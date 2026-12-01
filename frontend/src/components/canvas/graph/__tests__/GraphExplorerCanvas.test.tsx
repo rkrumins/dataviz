@@ -383,6 +383,29 @@ describe('GraphExplorerCanvas', () => {
     expect(report.childPages).toBe(0)
   }, 30000)
 
+  it('browses every type from the structure: counts from the server, a type’s entities page by page, a click goes there', async () => {
+    await mount()
+    const panel = screen.getByRole('complementary', { name: 'Structure' })
+    await act(async () => { fireEvent.mouseDown(within(panel).getByRole('tab', { name: /Types/ })) })
+    const types = await within(panel).findByRole('list', { name: 'Entity types' })
+    const tables = types.querySelector<HTMLElement>('[data-type="table"]')!
+    expect(tables).toHaveTextContent('Tables')
+    const counts = defaultEstate(shape).typeCounts!()
+    await waitFor(() => expect(tables).toHaveTextContent(counts.table.toLocaleString()))
+    await act(async () => { fireEvent.click(tables) })
+    // Its first page, from the server.
+    const list = await within(panel).findByRole('list', { name: 'Tables' })
+    await waitFor(() => expect(within(list).getAllByRole('listitem').length).toBeGreaterThan(0), { timeout: 8000 })
+    // A find box over them, answered by the server.
+    const first = within(list).getAllByRole('listitem')[0]
+    const urn = first.getAttribute('data-entity')!
+    fireEvent.change(within(panel).getByRole('searchbox', { name: 'Find in Tables' }), { target: { value: nameOf(urn) } })
+    await waitFor(() => expect(within(list).getAllByRole('listitem').every((el) => el.textContent?.includes(nameOf(urn)))).toBe(true), { timeout: 8000 })
+    // A click goes there on the board, however deep.
+    await act(async () => { fireEvent.click(within(list).getAllByRole('listitem').find((el) => el.getAttribute('data-entity') === urn)!) })
+    await waitFor(() => expect(nodeEl(urn)).not.toBeNull(), { timeout: 8000 })
+  }, 30000)
+
   it('folds a row’s other cards into a deck in the Tree, and gives one back from its list', async () => {
     await mount()
     await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Tree' })) })

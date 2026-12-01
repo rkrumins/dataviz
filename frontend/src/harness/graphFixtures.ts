@@ -416,6 +416,8 @@ export interface EstateModel {
   rollups(sources: readonly string[], targets: readonly string[]): Array<{ s: string; t: string; n: number }>
   /** About how many entities the estate holds (generated, never held). */
   total(): number
+  /** How many of each entity type it holds (the server's statistics). */
+  typeCounts?(): Record<string, number>
 }
 
 /** The default estate as a model (domain → system → application → container → container → table
@@ -441,11 +443,75 @@ export function defaultEstate(shape: EstateShape): EstateModel {
       const perNested = s.tables * (1 + s.columns)
       return s.domains * (1 + s.systems * (1 + s.applications * (1 + s.containers * (1 + s.nested * (1 + perNested)))))
     },
+    typeCounts: () => {
+      const s = shape
+      const containers = s.domains * s.systems * s.applications * s.containers
+      // Tables: each nested container's own count (a few are huge).
+      let tables = 0
+      for (let d = 0; d < s.domains; d++) for (let y = 0; y < s.systems; y++) for (let a = 0; a < s.applications; a++) {
+        for (let c = 0; c < s.containers; c++) for (let n = 0; n < s.nested; n++) tables += childCountOf(`d:${d}/s:${y}/a:${a}/c:${c}/n:${n}`, s)
+      }
+      return {
+        domain: s.domains, system: s.domains * s.systems, application: s.domains * s.systems * s.applications,
+        container: containers + containers * s.nested, table: tables, column: tables * s.columns,
+      }
+    },
   }
 }
 
 export function estateProvider(shape: EstateShape, latencyMs: number, report: HarnessReport): GraphDataProvider {
   return modelProvider(defaultEstate(shape), latencyMs, report)
+}
+
+/** The most entities a walk for one page of a type visits (a generated estate is never held). */
+const TYPE_WALK_BUDGET = 300_000
+
+/** A page of one type's entities (optionally those whose names hold `search`), depth first from
+ *  the top of the estate — the server's `/nodes/page`, by walking (its first entities are a few
+ *  levels away, never past a whole level of containers): bounded, and giving the page its turn
+ *  every 30 ms. The first page says how many the type holds. */
+async function entitiesOfType(model: EstateModel, types: readonly string[], search: string | undefined, offset: number, limit: number) {
+  const wanted = new Set(types)
+  // Only into what can hold one, however deep (a table's columns are never walked for tables).
+  const reach = new Set<string>()
+  for (let grew = true; grew;) {
+    grew = false
+    for (const t of model.types) {
+      if (!reach.has(t.id) && t.holds.some((h) => wanted.has(h) || reach.has(h))) { reach.add(t.id); grew = true }
+    }
+  }
+  const needle = search?.trim().toLowerCase() ?? ''
+  const found: GraphNode[] = []
+  const stack = [...model.topLevel()].reverse()
+  let seen = 0
+  let skipped = 0
+  let more = false
+  let visited = 0
+  let slice = performance.now()
+  while (stack.length > 0 && visited++ < TYPE_WALK_BUDGET) {
+    if (performance.now() - slice > 30) {
+      await new Promise((r) => setTimeout(r, 0))
+      slice = performance.now()
+    }
+    const urn = stack.pop()!
+    const node = model.nodeOf(urn)
+    if (wanted.has(node.entityType) && (!needle || (node.displayName ?? '').toLowerCase().includes(needle))) {
+      seen++
+      if (skipped < offset) skipped++
+      else if (found.length < limit) found.push(node)
+      else { more = true; break }
+    }
+    if (!reach.has(node.entityType)) continue
+    const kids = model.childrenOf(urn)
+    for (let k = kids.length - 1; k >= 0; k--) stack.push(kids[k])
+  }
+  const counts = model.typeCounts?.()
+  return {
+    nodes: found,
+    hasMore: more,
+    nextOffset: offset + found.length,
+    totalCount: offset === 0 && !needle && counts ? types.reduce((n, t) => n + (counts[t] ?? 0), 0) : offset === 0 && !more ? seen : null,
+  }
 }
 
 /** Most provider calls a trace keeps (the newest win). */
@@ -505,10 +571,20 @@ export function modelProvider(model: EstateModel, latencyMs: number, report: Har
         orphanCount: 0,
       }
     }),
-    getNodesPage: () => track('getNodesPage', {}, () => {
+    getSchemaStats: () => track('getSchemaStats', {}, () => {
+      const counts = model.typeCounts?.() ?? {}
+      return {
+        totalNodes: model.total(), totalEdges: 0, edgeTypeStats: [], tagStats: [],
+        entityTypeStats: model.types.map((t) => ({ id: t.id, name: t.name, count: counts[t.id] ?? 0, icon: t.icon, color: t.color, sampleNames: [] })),
+      }
+    }),
+    getNodesPage: (q?: { entityTypes?: string[]; searchQuery?: string; offset?: number; limit?: number }) => (q?.entityTypes?.length
+      // A type's entities, as /nodes/page pages them (a bounded walk, giving the page its turn).
+      ? track('getNodesPage', { types: q.entityTypes, offset: q.offset ?? 0 }, () => entitiesOfType(model, q.entityTypes!, q.searchQuery, q.offset ?? 0, q.limit ?? 50))
+      : track('getNodesPage', {}, () => {
       const all = model.topLevel()
       return { nodes: all.map((id) => model.nodeOf(id)), hasMore: false, nextOffset: all.length }
-    }),
+    })),
     getChildren: (urn: string) => track('getChildren', { urn }, () => model.childrenOf(urn).map((k) => model.nodeOf(k))),
     getChildrenWithEdges: (urn: string, opts?: { offset?: number; limit?: number; lineageEdgeTypes?: string[] }) => track('getChildrenWithEdges', { urn, offset: opts?.offset ?? 0, limit: opts?.limit }, () => {
       report.childPages += 1

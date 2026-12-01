@@ -41,7 +41,8 @@ import { sameBoardNode, type BoardNode, type EntityNodeData } from '../toFlow'
 import { ColumnRow, ExpandPill, FactsLine } from './CardParts'
 import { cardFacts, type CardFacts } from './cardFacts'
 import { PortRails } from './PortRails'
-import { MatchBadge, searchClass, useSearchMark } from './SearchMarks'
+import { MatchBadge } from './SearchMarks'
+import { searchClass, useSearchMark } from './searchMark'
 
 /** The loaded entity behind an id — the same object until that entity changes. */
 function useEntityNode(id: string): LineageNode | undefined {

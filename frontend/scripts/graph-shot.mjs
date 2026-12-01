@@ -42,6 +42,8 @@
  *             lines of what hangs below it
  *   where:flow  `where` in Flow: its path chip names it lit; pointing at a container on a chip lights
  *             that container's cards in every column
+ *   types     the structure's Types tab: every type with its count; Tables opened, a page of them
+ *             from the server, one found by name and gone to on the board
  *   search    type a table's name in the toolbar's box: closed containers holding matches say how
  *             many, the rest steps back; the box's top match goes there, however deep (its path
  *             alone); the results open beside the board (⌘⇧F)
@@ -73,7 +75,7 @@ const OUT = '.harness'
 const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
   : ['top', 'deep', 'islands-deep', 'islands-deep:dark', 'zoom', 'huge', 'tree', 'tree:dark', 'deep:dark', 'business', 'lines', 'system',
     'columns', 'columns:dark', 'flow', 'flow:dark', 'flow-columns', 'dive', 'dive:tree', 'dive:dark', 'links', 'hover', 'focus',
-    'focus:dark', 'arrange', 'restore', 'where', 'where:tree', 'where:flow', 'where:dark', 'reveal', 'search', 'search:dark',
+    'focus:dark', 'arrange', 'restore', 'where', 'where:tree', 'where:flow', 'where:dark', 'reveal', 'search', 'search:dark', 'types', 'types:dark',
     'navigator', 'navigator:dark', 'navigator:business', 'morph', 'overview', 'overview:tree', 'overview:flow', 'overview:dark']
 /** The board's Edge density per fixture (Display › Lines); the rest keep its default, Adaptive. */
 const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto', flow: 'auto', 'flow-columns': 'auto', hover: 'stubs' }
@@ -717,6 +719,36 @@ try {
       await page.waitForTimeout(700)
     }
 
+    if (name === 'types') {
+      await settled(page)
+      const panel = page.getByRole('complementary', { name: 'Structure' })
+      await panel.getByRole('tab', { name: /Types/ }).click()
+      const tables = panel.locator('[data-type="table"]')
+      await tables.waitFor({ timeout: 10_000 })
+      await page.waitForFunction(() => /\d/.test(document.querySelector('[data-type="table"]')?.textContent ?? ''), null, { timeout: 15_000 })
+        .then(() => ok('each type says how many the graph holds'), () => fail(spec, 'the types never said how many they hold'))
+      await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-list.png` })
+      await tables.click()
+      const rows = panel.locator('[data-entity]')
+      await rows.first().waitFor({ timeout: 15_000 }).then(() => ok('Tables opens on a page of them from the server'), () => fail(spec, 'Tables listed nothing'))
+      const urn = await rows.first().getAttribute('data-entity')
+      const name = (await rows.first().textContent())?.trim() ?? ''
+      await panel.getByRole('searchbox', { name: 'Find in Tables' }).fill(name)
+      // The server's answer, once it lands (every row then holds the words).
+      await page.waitForFunction((name) => {
+        const els = [...document.querySelectorAll('[data-entity]')]
+        return els.length > 0 && els.every((el) => el.textContent?.includes(name))
+      }, name, { timeout: 15_000 }).catch(() => {})
+      const hits = await rows.allTextContents()
+      if (hits.length === 0 || hits.some((t) => !t.includes(name))) fail(spec, `finding "${name}" listed ${hits.length} rows, not only its matches`)
+      else ok(`finding "${name}" keeps its ${hits.length} matches`)
+      await panel.locator(`[data-entity="${urn}"]`).click()
+      await page.waitForFunction((u) => !!document.querySelector(`.react-flow__node[data-id="${u}"]`), urn, { timeout: 15_000 })
+        .then(() => ok('a click goes there on the board'), () => fail(spec, `${urn} was not drawn`))
+      await page.waitForTimeout(900)
+      checkGeometry(spec, await geometry(page))
+    }
+
     if (name === 'top') {
       // Framed again once its lineage lands and re-sorts it.
       await settled(page)
@@ -1026,7 +1058,7 @@ try {
       await page.waitForTimeout(400)
     }
 
-    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'search', 'navigator', 'morph', 'overview'].includes(name)) {
+    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'search', 'types', 'navigator', 'morph', 'overview'].includes(name)) {
       // Tree: the whole board; Islands: the opened domain (Flow frames itself: it draws no domain).
       await page.evaluate((tree) => window.__rf.fitView(tree ? { padding: 0.04 } : { nodes: [{ id: 'd:0' }], padding: 0.04 }), name === 'tree')
       await page.waitForTimeout(400)

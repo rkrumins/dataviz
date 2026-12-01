@@ -16,7 +16,8 @@
  */
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ChevronRight, EyeOff, Globe2, ListTree, Loader2, PanelLeftClose, RotateCw, Search, X } from 'lucide-react'
+import { ChevronRight, EyeOff, Globe2, ListTree, Loader2, PanelLeftClose, RotateCw, Search, Shapes, X } from 'lucide-react'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/Tabs'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { useViewEntityType } from '@/hooks/useViewSchema'
 import { generateColorFromType, generateIconFallback } from '@/lib/type-visuals'
@@ -32,6 +33,7 @@ import { useStep } from '../chrome/useStep'
 import { pathClass, useBoardFocus, usePathLight } from '../state/boardFocus'
 import { useInView } from '../state/boardView'
 import { navigatorRows, SEARCH_MAX, type EntityRow, type MoreRow, type NavigatorInput } from './navigatorRows'
+import { TypesPanel } from './TypesPanel'
 import type { AncestorRef } from '@/types/search'
 import { formatPath } from '@/components/canvas/context-view/header/search/dropdownModel'
 
@@ -90,6 +92,8 @@ export const StructurePanel = memo(function StructurePanel({
   const focus = useBoardFocus()
   // Closed under the pointer: the row it was on is no longer shown on the board.
   useEffect(() => () => focus.show(null), [focus])
+  // Structure (what is loaded, as a tree) or Types (every type in the graph, from the server).
+  const [tab, setTab] = useState<'structure' | 'types'>('structure')
   const [ownQuery, setOwnQuery] = useState('')
   // Sharing the board's search, the box is its box: one query, on the board and here.
   const query = search ? search.query : ownQuery
@@ -220,6 +224,13 @@ export const StructurePanel = memo(function StructurePanel({
           <PanelLeftClose className="w-4 h-4" />
         </button>
       </header>
+      <Tabs value={tab} onValueChange={(v) => setTab(v as 'structure' | 'types')}>
+        <TabsList aria-label="Browse by" className="mx-3 mb-2">
+          <TabsTrigger value="structure" icon={ListTree} className="h-7 text-[12px]">Structure</TabsTrigger>
+          <TabsTrigger value="types" icon={Shapes} className="h-7 text-[12px]">Types</TabsTrigger>
+        </TabsList>
+      </Tabs>
+      {tab === 'types' ? <TypesPanel /> : (<>
       <div className="px-3 pb-2 flex-shrink-0">
         <label className="relative flex items-center">
           <Search className="absolute left-2.5 w-3.5 h-3.5 text-ink-muted pointer-events-none" aria-hidden />
@@ -298,6 +309,7 @@ export const StructurePanel = memo(function StructurePanel({
           <p className="px-4 py-6 text-[12px] text-ink-muted">Nothing loaded yet.</p>
         )}
       </div>
+      </>)}
       <ResizeHandle
         width={shownWidth}
         min={NAVIGATOR_MIN}

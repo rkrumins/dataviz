@@ -20,6 +20,8 @@
  *   scale-search     search the whole estate from the toolbar's box (timed to the board's marks); then
  *                    search inside a chain's first folder for an entity 20–30 levels down and go to it
  *                    from the box's list (timed to the card)
+ *   scale-types      the Types tab over 4.2M tables: their count, a page of them, one found by name
+ *                    and gone to on the board (timed)
  *   scale-deep30     open a chain thirty levels down, one level at a time
  *   scale-fanout     Open level twice over a domain of 300 (hundreds of hundreds)
  *   scale-churn      300 seeded random actions; the gate at every settle, glides sampled
@@ -39,7 +41,7 @@ const args = process.argv.slice(2)
 const DEV = args.includes('--dev')
 const BUILD = !args.includes('--no-build')
 const NAMES = args.filter((a) => !a.startsWith('--'))
-const ALL = ['scale-first', 'scale-wide', 'scale-wide-100k', 'scale-reveal', 'scale-search', 'scale-deep30', 'scale-fanout', 'scale-churn']
+const ALL = ['scale-first', 'scale-wide', 'scale-wide-100k', 'scale-reveal', 'scale-search', 'scale-types', 'scale-deep30', 'scale-fanout', 'scale-churn']
 const FIXTURES = NAMES.length ? NAMES : ALL
 const PORT = DEV ? 5199 : 5299
 const OUT = '.harness'
@@ -364,6 +366,44 @@ try {
         else ok(`a match ${deep.split('/').length - 1} levels down, found inside the chain, drawn in ${drawnMs} ms`)
       })
       if (row.nodes > 600) fail(fixture, `${row.nodes} cards drawn for one hit`)
+    }
+
+    if (fixture === 'scale-types') {
+      const panel = page.getByRole('complementary', { name: 'Structure' })
+      await panel.getByRole('tab', { name: /Types/ }).click()
+      const tables = panel.locator('[data-type="table"]')
+      await tables.waitFor({ timeout: 15_000 })
+      const counted = await page.waitForFunction(() => document.querySelector('[data-type="table"]')?.textContent?.match(/[\d,]{5,}/)?.[0] ?? false, null, { timeout: 30_000 })
+        .then((h) => h.jsonValue(), () => null)
+      if (!counted) fail(fixture, 'Tables never said how many the graph holds')
+      else ok(`Tables: ${counted} in the graph`)
+      const opened = Date.now()
+      await tables.click()
+      const rows = panel.locator('[data-entity]')
+      await rows.first().waitFor({ timeout: 30_000 })
+      ok(`a page of tables in ${Date.now() - opened} ms`)
+      ;(results[fixture] ??= []).push({ label: 'first page of a 4.2M type', ms: Date.now() - opened })
+      // One deep in the estate (not a top-level table the board already draws), found by its name.
+      const urn = await page.evaluate(() => {
+        const e = window.__harness.estate
+        for (const top of e.topLevel()) {
+          if (e.kindOf(top) !== 'domain') continue
+          for (const f of e.childrenOf(top)) {
+            if (e.kindOf(f) !== 'folder') continue
+            for (const t of e.childrenOf(f)) if (e.kindOf(t) === 'table') return t
+          }
+        }
+        return null
+      })
+      const found = Date.now()
+      await panel.getByRole('searchbox', { name: 'Find in Tables' }).fill(await page.evaluate((u) => window.__harness.estate.nameOf(u), urn))
+      await panel.locator(`[data-entity="${urn}"]`).waitFor({ timeout: 30_000 })
+        .then(() => ok(`found by name among 4.2M tables in ${Date.now() - found} ms (300 ms of it the box's pause)`), () => fail(fixture, `${urn} never listed`))
+      await step(page, fixture, 'go to a table from its type', async () => {
+        await panel.locator(`[data-entity="${urn}"]`).click()
+        await page.waitForFunction((u) => !!document.querySelector(`.react-flow__node[data-id="${CSS.escape(u)}"]`), urn, { timeout: 15_000 })
+          .then(() => ok(`${urn} drawn on the board`), () => fail(fixture, `${urn} was not drawn`))
+      })
     }
 
     if (fixture === 'scale-deep30') {

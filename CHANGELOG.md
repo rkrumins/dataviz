@@ -183,6 +183,10 @@ Every new capability ships behind its own switch, off by default.
     alone, in about a fifth of a second however deep. The structure panel's find box is the same
     search: what is loaded filters the tree, and what the graph holds beyond it lists below
     ("Found elsewhere in the graph", each with its path), a click away on the board.
+  - **Browse by type:** the structure panel's Types tab lists every entity type of the view with
+    how many the graph holds; a type opens to its entities a page at a time from the server, with a
+    find box over them, and a click goes there on the board. On the 5.3-million-entity harness:
+    4.2 million tables counted, a page of them in 0.2 s, one found by name in under a second.
 - **Playground** (`playgroundEnabled`): your own workspace at its first stage — one shared sandbox
   anyone who can sign in may join, on its own sandbox provider, with a per-person graph quota.
   - **Three ways to start:** a sample (a retail pipeline, a customer 360, an ML feature pipeline),

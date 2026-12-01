@@ -15,7 +15,7 @@
  * Warming a hit up (`prefetch`, as a search row rests under the pointer) loads its path the same
  * way, without its lineage: nothing on the board changes until the reveal is asked for.
  */
-import { useCallback, useRef } from 'react'
+import { useCallback, useLayoutEffect, useRef } from 'react'
 
 import { LANDED_NOWHERE, type RevealOutcome } from '@/hooks/useRevealSearchHit'
 import { toCanvasEdge, toCanvasNode } from '@/lib/canvasNodeMapper'
@@ -93,8 +93,9 @@ function cleanPath(urn: string, path: readonly string[]): string[] {
 }
 
 export function useBoardReveal({ provider, containmentTypes, lineageTypes, goThere }: BoardRevealDeps): BoardReveal {
+  // What the callbacks read when they run (their identities stay put across renders).
   const deps = useRef({ provider, containmentTypes, lineageTypes, goThere })
-  deps.current = { provider, containmentTypes, lineageTypes, goThere }
+  useLayoutEffect(() => { deps.current = { provider, containmentTypes, lineageTypes, goThere } })
 
   /** The containers above an entity, outermost first, with whatever the server sent of them. */
   const pathOf = useCallback(async (urn: string, given?: readonly AncestorRef[]): Promise<{ path: string[]; sent: GraphNode[] }> => {
