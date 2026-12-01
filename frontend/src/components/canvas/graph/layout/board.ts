@@ -6,8 +6,11 @@
  * which are placed inside it (positions relative to the frame, as React Flow's sub-flows want);
  * an open one whose children are all leaves is a card listing them as rows.
  *
- * TREE: a tidy tree. Every entity is a card (or a rows card); an open one's children sit in a row
- * below it — wrapping past `TREE_WRAP` — centred under it, joined by structure lines.
+ * TREE: top down, in lanes. Every entity is a card (or a rows card). An open one with something
+ * under it stands in its parent's row, what it holds hanging beneath it, and it is centred over
+ * that; its other siblings stack in columns of up to `STACK_MAX` on a spine. Every card of one depth
+ * sits in that depth's lane, as tall as the tallest thing in it — so below an open card its lane is
+ * empty, and the line down to what it holds crosses nothing.
  *
  * Each container's arrangement is cached on what decides it (its children, their sizes, the links
  * between them, the cards moved by hand, the direction and the geometry), so opening one container
@@ -17,7 +20,7 @@
  * their arranged place unless a moved card is in the way, then step down past it — nothing ever
  * overlaps, and a frame grows to hold what was moved.
  */
-import type { FlowDirection, VisibleEntity, VisibleItem, VisibleTree } from '../model/types'
+import type { FlowDirection, VisibleEntity, VisibleTree } from '../model/types'
 import { pinKey, type Pins } from '../state/explorerStore'
 import { arrange, type Arranged, type Point, type Size } from './arrange'
 import { orderChildren, type ChildOrder, type SiblingEdge } from './order'
@@ -36,7 +39,19 @@ export interface BoardLayout {
   /** The board's extent. */
   width: number
   height: number
+  /** Tree: what hangs from each open card (null: the top of the board), and each depth's lane. */
+  segments?: ReadonlyMap<string | null, readonly TreeSegment[]>
+  lanes?: readonly TreeLane[]
 }
+
+/** Tree: a parent's children in order — an open child stands alone, its subtree beneath it; each
+ *  run of the others stacks into columns of up to STACK_MAX on a spine. */
+export type TreeSegment =
+  | { kind: 'branch'; id: string }
+  | { kind: 'stack'; columns: readonly (readonly string[])[] }
+
+/** Tree: the band every card of one depth sits in. */
+export interface TreeLane { depth: number; y: number; h: number }
 
 export interface LayoutOptions {
   tree: VisibleTree
@@ -53,8 +68,11 @@ export interface LayoutOptions {
   scopeRootId?: string | null
 }
 
-/** Children per row under an open card in the tree arrangement. */
-export const TREE_WRAP = 8
+/** Tree: the most cards a stack holds in one column, the space between them, and how far right
+ *  of its spine they sit. */
+export const STACK_MAX = 4
+export const STACK_GAP = 10
+export const STACK_INSET = 16
 const NO_EDGES: readonly SiblingEdge[] = []
 
 interface CacheEntry { key: string; positions: Map<string, Point>; width: number; height: number }
@@ -218,98 +236,109 @@ export function layoutNested(opts: LayoutOptions): BoardLayout {
 }
 
 export function layoutTree(opts: LayoutOptions): BoardLayout {
-  const { tree, tokens: t, direction } = opts
-  const lr = direction === 'LR'
+  const { tree, tokens: t } = opts
   const boxes = new Map<string, Box>()
   const card: Size = { w: t.cardW, h: t.cardH }
-
-  const nodeSize = (item: VisibleItem | undefined): Size => {
+  const sizeOf = (id: string): Size => {
+    const item = tree.items.get(id)
     if (item?.kind === 'more') return { w: t.cardW, h: t.moreH }
     if (item?.kind === 'entity' && item.display === 'rows') return { w: t.cardW, h: rowsCardHeight(item, t) }
     return card
   }
-  // Along the axis children hang from their parent (down for TB, right for LR) and across it.
-  const along = (s: Size) => (lr ? s.w : s.h)
-  const across = (s: Size) => (lr ? s.h : s.w)
+  const kidsOf = (id: string) => tree.children.get(id) ?? []
+  // An open card with something drawn under it hangs its subtree; anything else stacks.
+  const hangs = (id: string) => tree.items.get(id)?.kind === 'entity' && kidsOf(id).length > 0
 
-  interface Extent { across: number; along: number }
-  const extents = new Map<string, Extent>()
-  const rowsOf = (kids: readonly string[]) => {
-    const rows: string[][] = []
-    for (let i = 0; i < kids.length; i += TREE_WRAP) rows.push(kids.slice(i, i + TREE_WRAP))
-    return rows
-  }
-  const measure = (id: string): Extent => {
-    const own = nodeSize(tree.items.get(id))
-    const kids = tree.children.get(id) ?? []
-    if (kids.length === 0) {
-      const e = { across: across(own), along: along(own) }
-      extents.set(id, e)
-      return e
+  const segmentsMemo = new Map<string | null, TreeSegment[]>()
+  const segmentsOf = (parent: string | null): TreeSegment[] => {
+    const known = segmentsMemo.get(parent)
+    if (known) return known
+    const out: TreeSegment[] = []
+    let run: string[] = []
+    const flush = () => {
+      if (run.length === 0) return
+      const columns: string[][] = []
+      for (let i = 0; i < run.length; i += STACK_MAX) columns.push(run.slice(i, i + STACK_MAX))
+      out.push({ kind: 'stack', columns })
+      run = []
     }
-    let blockAcross = 0
-    let blockAlong = 0
-    for (const row of rowsOf(kids)) {
-      const ex = row.map(measure)
-      blockAcross = Math.max(blockAcross, ex.reduce((s, e) => s + e.across, 0) + t.gapCross * 2 * (row.length - 1))
-      blockAlong += Math.max(...ex.map((e) => e.along)) + t.levelGap
+    for (const id of parent == null ? tree.roots : kidsOf(parent)) {
+      if (hangs(id)) { flush(); out.push({ kind: 'branch', id }) } else run.push(id)
     }
-    const e = { across: Math.max(across(own), blockAcross), along: along(own) + t.levelGap + blockAlong - t.levelGap }
-    extents.set(id, e)
-    return e
+    flush()
+    segmentsMemo.set(parent, out)
+    return out
   }
-  const placeAt = (id: string, a: number, b: number) => {
-    // a: across-axis start of this subtree's extent; b: along-axis start.
-    const own = nodeSize(tree.items.get(id))
-    const ext = extents.get(id)!
-    const nodeAcross = a + (ext.across - across(own)) / 2
-    boxes.set(id, lr ? { x: b, y: nodeAcross, w: own.w, h: own.h } : { x: nodeAcross, y: b, w: own.w, h: own.h })
-    const kids = tree.children.get(id) ?? []
-    let rowAlong = b + along(own) + t.levelGap
-    for (const row of rowsOf(kids)) {
-      const width = row.reduce((s, k) => s + extents.get(k)!.across, 0) + t.gapCross * 2 * (row.length - 1)
-      let cursor = a + (ext.across - width) / 2
-      for (const k of row) {
-        placeAt(k, cursor, rowAlong)
-        cursor += extents.get(k)!.across + t.gapCross * 2
+
+  const columnW = (column: readonly string[]) => STACK_INSET + Math.max(...column.map((id) => sizeOf(id).w))
+  const columnH = (column: readonly string[]) => column.reduce((sum, id) => sum + sizeOf(id).h, 0) + (column.length - 1) * STACK_GAP
+  const segmentGap = t.gapCross * 2
+  const widths = new Map<string, number>()
+  const segmentW = (seg: TreeSegment): number => {
+    if (seg.kind === 'branch') return subtreeW(seg.id)
+    return seg.columns.reduce((sum, c) => sum + columnW(c), 0) + (seg.columns.length - 1) * t.gapCross
+  }
+  const rowW = (segs: readonly TreeSegment[]) =>
+    segs.reduce((sum, seg) => sum + segmentW(seg), 0) + Math.max(0, segs.length - 1) * segmentGap
+  function subtreeW(id: string): number {
+    const known = widths.get(id)
+    if (known !== undefined) return known
+    const w = Math.max(sizeOf(id).w, rowW(segmentsOf(id)))
+    widths.set(id, w)
+    return w
+  }
+
+  // Each depth's lane is as tall as the tallest thing in it: a hanging card, or a stack.
+  const laneH: number[] = []
+  const measure = (segs: readonly TreeSegment[], depth: number) => {
+    for (const seg of segs) {
+      const h = seg.kind === 'branch' ? sizeOf(seg.id).h : Math.max(...seg.columns.map(columnH))
+      laneH[depth] = Math.max(laneH[depth] ?? 0, h)
+      if (seg.kind === 'branch') measure(segmentsOf(seg.id), depth + 1)
+    }
+  }
+  const rootSegs = segmentsOf(null)
+  measure(rootSegs, 0)
+  const laneY: number[] = []
+  for (let d = 0; d < laneH.length; d++) laneY[d] = d === 0 ? 0 : laneY[d - 1] + laneH[d - 1] + t.levelGap
+
+  // Top down: each card centred over what hangs from it.
+  const place = (segs: readonly TreeSegment[], depth: number, x0: number) => {
+    let x = x0
+    for (const seg of segs) {
+      const w = segmentW(seg)
+      if (seg.kind === 'branch') {
+        const s = sizeOf(seg.id)
+        boxes.set(seg.id, { x: x + (w - s.w) / 2, y: laneY[depth], w: s.w, h: s.h })
+        const kids = segmentsOf(seg.id)
+        place(kids, depth + 1, x + (w - rowW(kids)) / 2)
+      } else {
+        let cx = x
+        for (const column of seg.columns) {
+          let y = laneY[depth]
+          for (const id of column) {
+            const s = sizeOf(id)
+            boxes.set(id, { x: cx + STACK_INSET, y, w: s.w, h: s.h })
+            y += s.h + STACK_GAP
+          }
+          cx += columnW(column) + t.gapCross
+        }
       }
-      rowAlong += Math.max(...row.map((k) => extents.get(k)!.along)) + t.levelGap
+      x += w + segmentGap
     }
   }
+  place(rootSegs, 0, 0)
 
-  // The top of the board: subtrees side by side, wrapping into bands no wider than the widest
-  // subtree (or a roughly square board, when they are all small) — a wide open subtree gets a band
-  // to itself rather than stretching one with every closed card beside it.
-  const roots = tree.roots
-  roots.forEach(measure)
-  const gap = t.gapComponent * 2
-  const widest = Math.max(0, ...roots.map((id) => extents.get(id)!.across))
-  const area = roots.reduce((sum, id) => sum + extents.get(id)!.across * extents.get(id)!.along, 0)
-  const bandMax = Math.max(widest, Math.sqrt(area * 1.6))
-  const bands: string[][] = []
-  let used = 0
-  for (const id of roots) {
-    const w = extents.get(id)!.across
-    if (bands.length === 0 || (used > 0 && used + gap + w > bandMax)) { bands.push([]); used = 0 }
-    bands[bands.length - 1].push(id)
-    used += (used > 0 ? gap : 0) + w
+  const lanes: TreeLane[] = laneH.map((h, depth) => ({ depth, y: laneY[depth], h }))
+  const last = lanes.at(-1)
+  return {
+    boxes,
+    absolute: boxes,
+    width: rowW(rootSegs),
+    height: last ? last.y + last.h : 0,
+    segments: segmentsMemo,
+    lanes,
   }
-  let bandAlong = 0
-  let width = 0
-  let height = 0
-  for (const band of bands) {
-    let cursor = 0
-    for (const id of band) {
-      placeAt(id, cursor, bandAlong)
-      cursor += extents.get(id)!.across + gap
-    }
-    const bandAlongExtent = Math.max(...band.map((id) => extents.get(id)!.along))
-    const bandAcross = cursor - gap
-    if (lr) { height = Math.max(height, bandAcross); width = bandAlong + bandAlongExtent }
-    else { width = Math.max(width, bandAcross); height = bandAlong + bandAlongExtent }
-    bandAlong += bandAlongExtent + t.levelGap * 2
-  }
-  return { boxes, absolute: boxes, width, height }
 }
 
 /** Forget containers no longer on the board, so the cache never outgrows it. */

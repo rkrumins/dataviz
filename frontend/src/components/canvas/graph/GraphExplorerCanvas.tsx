@@ -72,9 +72,11 @@ import { BoardLead } from './chrome/BoardLead'
 import { BoardLegend } from './chrome/BoardLegend'
 import { BoardMap } from './chrome/BoardMap'
 import { BoardPath } from './chrome/BoardPath'
+import { LaneLabels, type NamedLane } from './chrome/LaneLabels'
 import { ZoomPill } from './chrome/ZoomPill'
 import { GraphBoard } from './GraphBoard'
 import type { LineLayerProps, LineLook } from './lines/LineLayer'
+import type { StructureLayerProps } from './lines/StructureLayer'
 import { reducedMotion, TWEEN_MS } from './motion'
 import { layoutBoard, newLayoutCache, type Box } from './layout/board'
 import type { SiblingEdge } from './layout/order'
@@ -86,7 +88,7 @@ import { BoardFocus, BoardFocusContext } from './state/boardFocus'
 import { BoardPorts, BoardPortsContext } from './state/boardPorts'
 import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, writeMine, type Camera } from './state/arrangement'
 import { createExplorerStore, ExplorerStoreContext, pinKey, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
-import { NODE_TYPE, newFlowCache, toFlowNodes, toStructureEdges, toStubNodes, type BoardNode } from './toFlow'
+import { NODE_TYPE, newFlowCache, toFlowNodes, toStubNodes, type BoardNode } from './toFlow'
 
 export function GraphExplorerCanvas({ className }: { className?: string }) {
   const viewId = useActiveView()?.id ?? 'none'
@@ -260,7 +262,33 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     const board = toFlowNodes(visible, layout, arrangement, direction, flowCache)
     return stubs.length === 0 ? board : [...board, ...toStubNodes(stubs, layout, tokens)]
   }, [visible, layout, arrangement, direction, flowCache, stubs, tokens])
-  const flowEdges = useMemo<Edge[]>(() => toStructureEdges(visible, arrangement, flowCache), [visible, arrangement, flowCache])
+  // The tree's structure lines and lanes, each lane named for the type most of its cards are.
+  const structure = useMemo<StructureLayerProps | undefined>(() => (
+    arrangement === 'tree' && layout.segments && layout.lanes
+      ? { segments: layout.segments, lanes: layout.lanes, levelGap: tokens.levelGap }
+      : undefined
+  ), [arrangement, layout, tokens])
+  const namedLanes = useMemo<NamedLane[]>(() => {
+    if (!structure) return []
+    const byDepth = new Map<number, Map<string, number>>()
+    for (const item of visible.items.values()) {
+      if (item.kind !== 'entity') continue
+      const type = String(nodeIndex.get(item.id)?.data?.type ?? '')
+      const counts = byDepth.get(item.depth) ?? new Map<string, number>()
+      counts.set(type, (counts.get(type) ?? 0) + 1)
+      byDepth.set(item.depth, counts)
+    }
+    return structure.lanes.map((lane) => {
+      const counts = [...(byDepth.get(lane.depth) ?? new Map<string, number>())]
+      const type = counts.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0]?.[0] ?? ''
+      const et = entityTypes.find((e) => e.id === type)
+      return { ...lane, label: et?.pluralName ?? (et?.name ? `${et.name}s` : type) }
+    })
+  }, [structure, visible, nodeIndex, entityTypes])
+  // For the harness: the tree's lanes and what hangs from each open card.
+  useEffect(() => {
+    if (import.meta.env.DEV) (window as unknown as { __gxTree?: unknown }).__gxTree = structure && { lanes: structure.lanes, segments: [...structure.segments] }
+  }, [structure])
 
   // An entity's menu, opened from somewhere other than its own node (a level named in an island's
   // tab); set once the canvas's interactions exist, below.
@@ -837,8 +865,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
               <BoardPortsContext.Provider value={boardPorts}>
               <GraphBoard
                 nodes={flowNodes}
-                edges={flowEdges}
                 lines={lineLayer}
+                structure={structure}
                 onInit={setRf}
                 onNodeClick={onNodeClick}
                 onNodeDoubleClick={onNodeDoubleClick}
@@ -849,6 +877,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
                 onNodeDrop={onNodeDrop}
                 showGrid={showGrid}
               >
+                {namedLanes.length > 0 && <LaneLabels lanes={namedLanes} />}
                 <ZoomPill><BoardLegend /></ZoomPill>
                 {showMinimap && <BoardMap colorOf={colorOf} />}
               </GraphBoard>

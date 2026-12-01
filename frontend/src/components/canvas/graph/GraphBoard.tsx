@@ -17,18 +17,18 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import {
   Background, BackgroundVariant, ReactFlow, useStoreApi,
-  type Edge, type EdgeTypes, type NodeChange, type NodeMouseHandler, type NodeTypes, type ReactFlowInstance, type XYPosition,
+  type Edge, type NodeChange, type NodeMouseHandler, type NodeTypes, type ReactFlowInstance, type XYPosition,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import './board.css'
 import { EntityNode } from './nodes/EntityNode'
 import { MoreTile, SkeletonCard, StubTile } from './nodes/BoardTiles'
-import { StructureEdge } from './edges/StructureEdge'
 import { LineLayer, type LineLayerProps } from './lines/LineLayer'
+import { StructureLayer, type StructureLayerProps } from './lines/StructureLayer'
 import { invZoomStep, lodBand, reducedMotion, TWEEN_MAX, TWEEN_MS, type LodBand } from './motion'
 import { useBoardTokens } from './boardContext'
 import { useBoardFocus } from './state/boardFocus'
-import { EDGE_TYPE, NODE_TYPE, type BoardNode } from './toFlow'
+import { NODE_TYPE, type BoardNode } from './toFlow'
 
 const nodeTypes: NodeTypes = {
   [NODE_TYPE.entity]: EntityNode,
@@ -36,7 +36,8 @@ const nodeTypes: NodeTypes = {
   [NODE_TYPE.skeleton]: SkeletonCard,
   [NODE_TYPE.stub]: StubTile,
 } as NodeTypes
-const edgeTypes: EdgeTypes = { [EDGE_TYPE.structure]: StructureEdge } as EdgeTypes
+/** The board draws its own lines (lineage, and the tree's structure): React Flow draws none. */
+const NO_EDGES: Edge[] = []
 
 interface Geometry { x: number; y: number; w: number; h: number; parent: string | undefined }
 const geometryOf = (nodes: readonly BoardNode[]) =>
@@ -167,9 +168,10 @@ function pointedAt(el: Element): { entity: string | null; line: string | null } 
 
 export interface GraphBoardProps {
   nodes: BoardNode[]
-  edges: Edge[]
   /** The lineage lines; absent: none. */
   lines?: LineLayerProps
+  /** The tree arrangement's structure lines and lanes; absent: none. */
+  structure?: StructureLayerProps
   onInit?: (rf: ReactFlowInstance<BoardNode, Edge>) => void
   onNodeClick?: NodeMouseHandler<BoardNode>
   onNodeDoubleClick?: NodeMouseHandler<BoardNode>
@@ -188,7 +190,7 @@ export interface GraphBoardProps {
 }
 
 export function GraphBoard({
-  nodes, edges, lines, onInit, onNodeClick, onNodeDoubleClick, onNodeContextMenu, onPaneClick, onMoveStart, onMoveEnd, onNodeDrop,
+  nodes, lines, structure, onInit, onNodeClick, onNodeDoubleClick, onNodeContextMenu, onPaneClick, onMoveStart, onMoveEnd, onNodeDrop,
   showGrid = true, cull = true, children,
 }: GraphBoardProps) {
   const boardRef = useRef<HTMLDivElement>(null)
@@ -227,11 +229,10 @@ export function GraphBoard({
     >
       <ReactFlow<BoardNode, Edge>
         nodes={shown}
-        edges={edges}
+        edges={NO_EDGES}
         onNodesChange={onNodesChange}
         onNodeDragStop={onNodeDragStop}
         nodeTypes={nodeTypes}
-        edgeTypes={edgeTypes}
         onInit={onInit}
         onNodeClick={onNodeClick}
         onNodeDoubleClick={onNodeDoubleClick}
@@ -256,6 +257,7 @@ export function GraphBoard({
         className="bg-canvas"
       >
         <LevelOfDetail target={boardRef} />
+        {structure && <StructureLayer nodes={shown} {...structure} />}
         {lines && <LineLayer nodes={shown} {...lines} />}
         {showGrid && <Background variant={BackgroundVariant.Dots} gap={22} size={1} className="opacity-40" />}
         <div className="gx-vignette" aria-hidden />

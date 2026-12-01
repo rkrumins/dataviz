@@ -10,16 +10,6 @@
   outline: none;
 }
 
-.gx-board .gx-handle {
-  opacity: 0;
-  pointer-events: none;
-  width: 6px;
-  height: 6px;
-  min-width: 0;
-  min-height: 0;
-  border: 0;
-}
-
 /* ── Cards ───────────────────────────────────────────────────── */
 
 /* A card: an elevated surface on the board, a hairline edge and a soft layered shadow that
@@ -124,12 +114,34 @@
   border-color: color-mix(in srgb, var(--gx-type) 40%, transparent);
 }
 
-.gx-board .gx-structure-edge {
-  stroke: rgb(148 163 184 / 0.7);
-  stroke-width: 1.25px;
+/* ── The tree's structure ─────────────────────────────────────── */
+
+/* One SVG in the viewport (lines/StructureLayer.tsx): under the lineage lines and the cards. */
+.gx-board .gx-structure {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
 }
-.dark .gx-board .gx-structure-edge {
-  stroke: rgb(100 116 139 / 0.8);
+.gx-board .gx-structure__path {
+  fill: none;
+  stroke: rgb(148 163 184 / 0.75);
+  stroke-width: 1.5px;
+  /* As wide on screen at every zoom: far out the tree's shape is what there is to read. */
+  vector-effect: non-scaling-stroke;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.dark .gx-board .gx-structure__path {
+  stroke: rgb(100 116 139 / 0.85);
+}
+/* Every other depth's lane, faintly. */
+.gx-board .gx-lane-band {
+  fill: rgb(15 23 42 / 0.022);
+}
+.dark .gx-board .gx-lane-band {
+  fill: rgb(255 255 255 / 0.025);
 }
 
 /* A soft vignette over the dot grid, under everything on it (React Flow's background is at -1;

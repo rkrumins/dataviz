@@ -7,7 +7,7 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
-import { layoutNested, layoutTree, newLayoutCache, type Box, type BoardLayout } from '../layout/board'
+import { layoutNested, layoutTree, newLayoutCache, STACK_GAP, STACK_INSET, type Box, type BoardLayout } from '../layout/board'
 import { orderChildren } from '../layout/order'
 import { boardTokens, frameChrome } from '../layout/tokens'
 import type { VisibleEntity, VisibleTree } from '../model/types'
@@ -125,6 +125,71 @@ describe('nested layout', () => {
 })
 
 describe('tree layout', () => {
+  const stackedIn = (layout: BoardLayout) => {
+    const out = new Set<string>()
+    for (const segs of layout.segments!.values()) {
+      for (const seg of segs) if (seg.kind === 'stack') for (const column of seg.columns) for (const id of column) out.add(id)
+    }
+    return out
+  }
+
+  it('centres every open card over what hangs from it, and keeps every card in its depth’s lane', () => {
+    fc.assert(fc.property(openSet(EST), (expanded) => {
+      const vt = tree(EST, { expanded })
+      const layout = layoutTree({ tree: vt, tokens: t, direction: 'TB' })
+      const stacked = stackedIn(layout)
+      const box = (id: string) => layout.absolute.get(id)!
+      // A stacked card's column starts at its spine, left of the card.
+      const left = (id: string) => box(id).x - (stacked.has(id) ? STACK_INSET : 0)
+      const below = (id: string): string[] => (vt.children.get(id) ?? []).flatMap((k) => [k, ...below(k)])
+      for (const [parent, kids] of vt.children) {
+        if (kids.length === 0) continue
+        const all = below(parent)
+        const l = Math.min(...all.map(left))
+        const r = Math.max(...all.map((id) => box(id).x + box(id).w))
+        expect(Math.abs(box(parent).x + box(parent).w / 2 - (l + r) / 2)).toBeLessThan(1)
+      }
+      for (const [id, item] of vt.items) {
+        if (item.kind === 'row') continue
+        const lane = layout.lanes![item.depth]
+        expect(box(id).y).toBeGreaterThanOrEqual(lane.y)
+        expect(box(id).y + box(id).h).toBeLessThanOrEqual(lane.y + lane.h + 0.001)
+      }
+    }), { numRuns: 60 })
+  })
+
+  it('stacks a card’s closed children in columns of four', () => {
+    const vt = tree(estate(1, 14), { expanded: new Set(['d0']), frameWindow: 200 })
+    const layout = layoutTree({ tree: vt, tokens: t, direction: 'TB' })
+    const segs = layout.segments!.get('d0')!
+    expect(segs).toHaveLength(1)
+    const seg = segs[0]
+    expect(seg.kind === 'stack' && seg.columns.map((c) => c.length)).toEqual([4, 4, 4, 2])
+    if (seg.kind !== 'stack') return
+    for (const column of seg.columns) {
+      const xs = new Set(column.map((id) => layout.absolute.get(id)!.x))
+      expect(xs.size).toBe(1)
+      column.slice(1).forEach((id, i) => {
+        const above = layout.absolute.get(column[i])!
+        expect(layout.absolute.get(id)!.y).toBe(above.y + above.h + STACK_GAP)
+      })
+    }
+  })
+
+  it('stands an open child in its parent’s row, what it holds hanging below it', () => {
+    const vt = tree(estate(1, 3), { expanded: new Set(['d0', 'd0.s1']) })
+    const layout = layoutTree({ tree: vt, tokens: t, direction: 'TB' })
+    expect(layout.segments!.get('d0')!.map((g) => g.kind === 'branch' ? g.id : g.columns.flat())).toEqual([['d0.s0'], 'd0.s1', ['d0.s2']])
+    expect(layout.absolute.get('d0.s1.a0')!.y).toBe(layout.lanes![2].y)
+  })
+
+  it('lays out the top of the board the same way, without wrapping it into bands', () => {
+    const vt = tree(estate(9, 2), { expanded: new Set(['d4']) })
+    const layout = layoutTree({ tree: vt, tokens: t, direction: 'TB' })
+    expect(layout.segments!.get(null)!.map((g) => g.kind === 'branch' ? g.id : g.columns.map((c) => c.length))).toEqual([[4], 'd4', [4]])
+    expect(layout.absolute.get('d4')!.y).toBe(0)
+  })
+
   it('never overlaps two cards, and hangs every child below its parent', () => {
     fc.assert(fc.property(openSet(EST), (expanded) => {
       const vt = tree(EST, { expanded })

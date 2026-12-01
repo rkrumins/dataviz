@@ -14,7 +14,7 @@
  * the stores with a primitive selector, so a click re-renders the card it touched and no other.
  */
 import { memo, useMemo, useRef, type CSSProperties } from 'react'
-import { Handle, Position, type NodeProps } from '@xyflow/react'
+import type { NodeProps } from '@xyflow/react'
 import { ChevronRight, Ellipsis, Focus, Info, Loader2, Plus, RotateCw } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
@@ -172,19 +172,6 @@ function CardText({ look, facts, lines }: { look: Look; facts: CardFacts | null;
   )
 }
 
-/** Where the tree arrangement's structure connectors plug in. Invisible. (Lineage lines are the
- *  board's own layer: they need no handles.) */
-function Handles({ data }: { data: EntityNodeData }) {
-  if (data.arrangement !== 'tree') return null
-  const lr = data.direction === 'LR'
-  return (
-    <>
-      <Handle type="target" id="struct-in" position={lr ? Position.Left : Position.Top} className="gx-handle" isConnectable={false} />
-      <Handle type="source" id="struct-out" position={lr ? Position.Right : Position.Bottom} className="gx-handle" isConnectable={false} />
-    </>
-  )
-}
-
 /** The hover tools: focus inside it, its details. On a card they sit on its top edge (the card
  *  rises above its neighbours while pointed at: `.gx-n-card:hover`); in a frame's header, at its
  *  right end. Drawn while the pointer is on it (the board's focus store, which every move off a
@@ -337,7 +324,6 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
       <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
       <HoverTools id={id} name={look.name} deep={entity.deep} />
       <PortRails end={id} />
-      <Handles data={data} />
     </div>
   )
 }
@@ -372,7 +358,6 @@ function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; 
       </div>
       <span className="gx-far-title" aria-hidden>{look.name}</span>
       <FrameNote id={id} entity={entity} top={chrome.header} />
-      <Handles data={data} />
     </div>
   )
 }
@@ -405,7 +390,6 @@ function SectionView({ id, data, selected }: { id: string; data: EntityNodeData;
       </div>
       <span className="gx-far-title" aria-hidden>{look.name}</span>
       <FrameNote id={id} entity={entity} top={chrome.header} />
-      <Handles data={data} />
     </div>
   )
 }
@@ -468,7 +452,6 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
           <PortRails end={`${id}#more`} />
         </div>
       )}
-      <Handles data={data} />
     </div>
   )
 }

@@ -13,7 +13,8 @@
  *   islands-deep  `deep` with one application per system: the system holding only the opened
  *             application merges into its island (one tab names both), and at most two levels are
  *             ever tinted — the rest are sections
- *   tree      `deep`, in the Tree arrangement
+ *   tree      `deep`, in the Tree arrangement: one structure line per open card, each centred over
+ *             what hangs from it, every card in its depth's lane
  *   business  `deep` in the Business view
  *   lines     the top level's roll-up lineage (Adaptive): every line reads left to right
  *   system    a domain opened: its systems ordered by their lineage, their lines out of it
@@ -40,7 +41,7 @@ const { chromium } = createRequire(import.meta.url)('playwright')
 const PORT = 5199
 const OUT = '.harness'
 const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
-  : ['top', 'deep', 'islands-deep', 'islands-deep:dark', 'zoom', 'huge', 'tree', 'deep:dark', 'business', 'lines', 'system',
+  : ['top', 'deep', 'islands-deep', 'islands-deep:dark', 'zoom', 'huge', 'tree', 'tree:dark', 'deep:dark', 'business', 'lines', 'system',
     'columns', 'columns:dark', 'hover', 'focus', 'focus:dark', 'arrange', 'restore']
 /** Edge density per fixture (Display › Edge density); the rest keep the default, On hover. */
 const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto' }
@@ -156,6 +157,41 @@ function checkGeometry(fixture, nodes, { nested = true } = {}) {
   if (problems === 0) ok(`geometry holds for ${nodes.length} nodes (no overlaps, children inside frames, no shared spots)`)
 }
 
+/** The tree: one structure line per open card, each open card centred over what hangs from it,
+ *  and every card inside its depth's lane. */
+async function checkTree(page, fixture) {
+  const { lanes, segments } = await page.evaluate(() => window.__gxTree)
+  const byId = new Map((await geometry(page)).map((n) => [n.id, n]))
+  const kidsOf = new Map(segments.map(([p, segs]) => [p, segs.flatMap((g) => (g.kind === 'branch' ? [g.id] : g.columns.flat()))]))
+  const stacked = new Set(segments.flatMap(([, segs]) => segs.flatMap((g) => (g.kind === 'stack' ? g.columns.flat() : []))))
+  const parents = segments.filter(([p]) => p != null).map(([p]) => p)
+  const paths = await page.locator('.gx-structure__path').count()
+  if (paths !== parents.length) fail(fixture, `${paths} structure lines for ${parents.length} open cards`)
+  else ok(`one structure line per open card (${paths})`)
+  const below = (id) => (kidsOf.get(id) ?? []).flatMap((k) => [k, ...below(k)])
+  const offCentre = parents.filter((p) => {
+    const all = below(p).map((id) => byId.get(id)).filter(Boolean)
+    const l = Math.min(...all.map((n) => n.x - (stacked.has(n.id) ? 16 : 0)))
+    const r = Math.max(...all.map((n) => n.x + n.w))
+    const card = byId.get(p)
+    return Math.abs(card.x + card.w / 2 - (l + r) / 2) > 1
+  })
+  if (offCentre.length) fail(fixture, `not centred over what hangs from them: ${offCentre.slice(0, 3).join(', ')}`)
+  else ok('every open card is centred over what hangs from it')
+  const outside = []
+  const walk = (parent, depth) => {
+    for (const id of kidsOf.get(parent) ?? []) {
+      const n = byId.get(id)
+      const lane = lanes[depth]
+      if (n && (n.y < lane.y - 0.5 || n.y + n.h > lane.y + lane.h + 0.5)) outside.push(id)
+      walk(id, depth + 1)
+    }
+  }
+  walk(null, 0)
+  if (outside.length) fail(fixture, `outside their lane: ${outside.slice(0, 3).join(', ')}`)
+  else ok(`every card sits in its depth's lane (${lanes.length} lanes)`)
+}
+
 const lineIds = (page) => page.$$eval('.gx-lines .gx-line', (els) => els.map((e) => e.getAttribute('data-line-id')))
 
 async function watchLongTasks(page) {
@@ -217,9 +253,14 @@ try {
       if (name === 'tree') {
         await page.getByRole('radio', { name: 'Tree' }).click()
         await page.waitForTimeout(500)
-        const lines = await page.locator('.react-flow__edge').count()
-        if (lines === 0) fail(spec, 'no structure lines in the Tree arrangement')
-        else ok(`${lines} structure lines`)
+        await checkTree(page, spec)
+        // Close up: the spines and ticks into a stack, and a card's own words.
+        await centreOn(page, 'd:0/s:0/a:0/c:0', 0.7)
+        await page.mouse.move(5, 995)
+        await page.waitForTimeout(300)
+        await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-near.png` })
+        await page.evaluate(() => window.__rf.fitView({ padding: 0.05 }))
+        await page.waitForTimeout(300)
       }
       checkGeometry(spec, await geometry(page), { nested: name !== 'tree' })
       if (name !== 'tree') {

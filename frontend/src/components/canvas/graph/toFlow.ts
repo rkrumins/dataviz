@@ -1,13 +1,13 @@
 /**
- * The board as React Flow nodes and edges. Pure, and identity-keeping: a node whose item and box
+ * The board as React Flow nodes. Pure, and identity-keeping: a node whose item and box
  * are unchanged is the SAME object as last time, so React Flow re-renders only what changed — an
  * expand touches the opened frame and what it moved, never the whole board.
  *
- * Stacking (`zIndexMode="manual"`; edges and nodes share one stacking context): open frames by
- * depth, then structure lines, lineage lines and their labels, then cards — lines run over frame
- * backgrounds and under cards.
+ * Stacking (`zIndexMode="manual"`; the board's line layers and its nodes share one stacking
+ * context): open frames by depth, then the tree's structure lines, lineage lines and their labels,
+ * then cards — lines run over frame backgrounds and under cards.
  */
-import type { Edge, Node } from '@xyflow/react'
+import type { Node } from '@xyflow/react'
 import type { BoardLayout, Box } from './layout/board'
 import type { BoardTokens } from './layout/tokens'
 import type { BoundaryStub } from './model/lines'
@@ -47,16 +47,14 @@ export const NODE_TYPE = { entity: 'gxEntity', more: 'gxMore', skeleton: 'gxSkel
  *  box gliding to its new place re-renders nothing inside it. */
 export const sameBoardNode = (a: { id: string; data: BoardNodeData }, b: { id: string; data: BoardNodeData }) =>
   a.id === b.id && a.data === b.data
-export const EDGE_TYPE = { structure: 'gxStructure' } as const
 
 interface Cached<T> { key: string; value: T }
 export interface FlowCache {
   /** A node, and what its data was made from: a box that only moved keeps its data object, so
    *  the card inside it does not re-render (`sameBoardNode`). */
   nodes: Map<string, Cached<BoardNode> & { dataKey: string }>
-  edges: Map<string, Cached<Edge>>
 }
-export const newFlowCache = (): FlowCache => ({ nodes: new Map(), edges: new Map() })
+export const newFlowCache = (): FlowCache => ({ nodes: new Map() })
 
 const boxKey = (b: Box) => `${b.x},${b.y},${b.w},${b.h}`
 
@@ -156,32 +154,5 @@ export function toStubNodes(stubs: readonly BoundaryStub[], layout: BoardLayout,
       y += h + STUB_GAP
     }
   }
-  return out
-}
-
-/** The tree arrangement's structure lines: each open card to what it holds. */
-export function toStructureEdges(tree: VisibleTree, arrangement: Arrangement, cache: FlowCache): Edge[] {
-  if (arrangement !== 'tree') { cache.edges.clear(); return [] }
-  const out: Edge[] = []
-  const seen = new Set<string>()
-  for (const [parent, kids] of tree.children) {
-    for (const kid of kids) {
-      const id = `s:${parent}>${kid}`
-      let entry = cache.edges.get(id)
-      if (!entry) {
-        entry = {
-          key: id,
-          value: {
-            id, source: parent, target: kid, sourceHandle: 'struct-out', targetHandle: 'struct-in',
-            type: EDGE_TYPE.structure, zIndex: Z.structure, selectable: false, focusable: false,
-          },
-        }
-        cache.edges.set(id, entry)
-      }
-      out.push(entry.value)
-      seen.add(id)
-    }
-  }
-  for (const id of cache.edges.keys()) if (!seen.has(id)) cache.edges.delete(id)
   return out
 }

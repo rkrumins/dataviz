@@ -31,6 +31,11 @@ Every new capability ships behind its own switch, off by default.
     open entity is a section — a title over a hairline rule — so no more than two tinted levels are
     ever on screen. An open entity holding only one open entity is one island with it, its tab
     naming both ("Payments Hub › payments-hub-events"); a click on a name opens that level's menu.
+  - **A Tree that reads as a map:** every depth has its own lane, named at the board's left
+    ("1 Domains", "2 Systems", …) and banded every other one; an open entity stands in its parent's
+    row with what it holds hanging below it, centred over it, and its closed siblings stack in
+    columns of four on a spine — no more rows wrapping into crossing lines. The lines are one
+    rounded path per open entity, as clear far out as close up.
   - **Calm:** opening one entity moves only what comes after it, gliding; zooming changes only how
     much each card says (far out, the board reads like a map of titles) and never opens, closes or
     moves anything.
