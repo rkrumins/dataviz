@@ -83,9 +83,14 @@ export const KEEP_WALKED_FOCALS = 4
  *  drains what it named or advances a cursor, so this should be
  *  unreachable). Reached, it is reported as an ERROR, never as silence. */
 export const WALK_REQUEST_FAILSAFE = 2_000
+/** Consecutive failed bulk re-seeds a direction tolerates while it isolates
+ *  the anchor that fails them (halving the batch each time — two passes of a
+ *  full bisection). Past it the direction stops as a failed step: an outage,
+ *  where everything fails, must stop, not bisect forever. */
+export const WALK_ISOLATION_ATTEMPTS = 2 * Math.ceil(Math.log2(WALK_BATCH_SIZE))
 /** `truncationReason`s that mean the server could not read part of the page
  *  (as opposed to `max_nodes`, a budget cut that a continuation completes). */
-const FAILED_PAGE_REASONS: ReadonlySet<string> = new Set(['timeout', 'seed_failed', 'nodes_failed'])
+const FAILED_PAGE_REASONS: ReadonlySet<string> = new Set(['timeout', 'seed_failed', 'nodes_failed', 'ancestors_failed'])
 /** Known urns shipped as `excludeUrns` (wire cap). Budget steering, not
  *  correctness — an edge into an un-excluded known node simply re-arrives
  *  and `mergeClosures` dedupes it. */
@@ -162,6 +167,21 @@ interface WalkMeta {
     unbounded: boolean
 }
 const EMPTY_META: WalkMeta = { requests: 0, unbounded: false }
+
+/** One direction's bulk re-seed size, and how many in a row have failed. */
+interface BulkIsolation {
+    cap: number
+    failures: number
+}
+const FULL_BATCH: BulkIsolation = { cap: WALK_BATCH_SIZE, failures: 0 }
+
+/** A page the server failed (`FAILED_PAGE_REASONS`) that brought nothing the
+ *  model did not already hold: re-firing it as-is would get the same answer. */
+function stalledPage(before: LensWalkModel, after: LensWalkModel, reason: string | null | undefined): boolean {
+    return FAILED_PAGE_REASONS.has(reason ?? '')
+        && after.nodes.length === before.nodes.length
+        && after.lineageEdges.length === before.lineageEdges.length
+}
 
 /** Client-side caches keyed by urn must fold in provider identity, or the
  *  same urn across two graphs/data sources collides (GraphDataProvider's
@@ -268,6 +288,15 @@ export function useLensWalk(
     // callback reads it.
     const stateRef = useRef(state)
     useEffect(() => { stateRef.current = state }, [state])
+    // Requests issued per cacheKey, counted SYNCHRONOUSLY beside `walkMeta`:
+    // a seed-cursor follow-up chain reads it to stop at the failsafe like the
+    // driver does. Not the state's mirror — a chain whose pages resolve with
+    // no render in between would never see that mirror move.
+    const requestsRef = useRef<Map<string, number>>(new Map())
+    // Bulk isolation, per `${cacheKey}|${dir}` (see `settleStatus`). A ref:
+    // it only sizes the NEXT batch the driver slices, which runs off the
+    // state change the settling response causes anyway.
+    const isolationRef = useRef<Map<string, BulkIsolation>>(new Map())
 
     // Recency of walked focals (cache keys, oldest first), and the ones being
     // driven now — never evicted.
@@ -283,7 +312,12 @@ export function useLensWalk(
         if (idle.length <= keep) return
         const release = new Set(idle.slice(0, idle.length - keep))
         recentRef.current = recentRef.current.filter(k => !release.has(k))
-        for (const k of release) startedRef.current.delete(k)
+        for (const k of release) {
+            startedRef.current.delete(k)
+            requestsRef.current.delete(k)
+            isolationRef.current.delete(`${k}|up`)
+            isolationRef.current.delete(`${k}|down`)
+        }
         const without = <V,>(prev: Map<string, V>): Map<string, V> => {
             if (![...release].some(k => prev.has(k))) return prev
             const next = new Map(prev)
@@ -295,6 +329,7 @@ export function useLensWalk(
     }, [])
 
     const bumpRequests = useCallback((cacheKey: string, n: number) => {
+        requestsRef.current.set(cacheKey, (requestsRef.current.get(cacheKey) ?? 0) + n)
         setWalkMeta(prev => {
             const meta = prev.get(cacheKey) ?? EMPTY_META
             const next = new Map(prev)
@@ -394,6 +429,50 @@ export function useLensWalk(
         await coarseLeg
     }, [provider, initialDepth, fullWalk, bumpRequests, releaseStaleFocals])
 
+    /** How a settled op leaves its status key — and, for a BULK re-seed, the
+     *  next batch's size. One anchor the server cannot answer used to fail
+     *  the whole batch of up to `WALK_BATCH_SIZE`, and the batch's single
+     *  status key then stopped every other cut/depth entry in that direction
+     *  for good (a retry re-sent the same batch, and failed the same way). So
+     *  a failed bulk is ISOLATED instead: it clears and the driver re-sends
+     *  half of it, down to the one anchor that fails alone — which becomes
+     *  its own failed step (`${dir}:${urn}`, which the driver already skips
+     *  and `retryWalk` re-arms) while everything else drains. A clean bulk
+     *  doubles the size back. Bounded by `WALK_ISOLATION_ATTEMPTS` failures in
+     *  a row. A seed-cursor CONTINUATION is not isolated: its anchors already
+     *  left the frontier with its first page, so re-sending them would not
+     *  resume it — it fails as a step, as every other op does. Mutates the
+     *  isolation ref HERE, once, and returns the pure update to apply. */
+    const settleStatus = useCallback((
+        cacheKey: string,
+        dir: LensWalkDir | 'both',
+        statusKey: string,
+        request: TraceClosureRequest,
+        failed: boolean,
+    ): ((entry: WalkEntry) => WalkEntry) => {
+        const plain = (entry: WalkEntry) => withExtendStatus(entry, statusKey, failed ? 'error' : null)
+        if (!statusKey.startsWith('bulk:') || dir === 'both' || request.seedCursor) return plain
+        const isoKey = `${cacheKey}|${dir}`
+        const iso = isolationRef.current.get(isoKey) ?? FULL_BATCH
+        if (!failed) {
+            isolationRef.current.set(isoKey, { cap: Math.min(WALK_BATCH_SIZE, iso.cap * 2), failures: 0 })
+            return plain
+        }
+        const failures = iso.failures + 1
+        const sent = request.seedUrns ?? []
+        if (failures > WALK_ISOLATION_ATTEMPTS || sent.length === 0) {
+            isolationRef.current.set(isoKey, { ...iso, failures })
+            return plain
+        }
+        if (sent.length === 1) {
+            // Found it. The rest of the direction goes back to full batches.
+            isolationRef.current.set(isoKey, { cap: WALK_BATCH_SIZE, failures })
+            return entry => withExtendStatus(withExtendStatus(entry, statusKey, null), `${dir}:${sent[0]}`, 'error')
+        }
+        isolationRef.current.set(isoKey, { cap: Math.ceil(sent.length / 2), failures })
+        return entry => withExtendStatus(entry, statusKey, null)
+    }, [])
+
     /** Shared by every continuation op: fetch one further page and merge it
      *  into the CURRENT focal's model — `focusUrn` is captured here at call
      *  time, so a response landing after a re-center still lands on the
@@ -419,6 +498,12 @@ export function useLensWalk(
         buildRequest: (baseModel: LensWalkModel) => TraceClosureRequest,
         statusKey: string,
         mergeCtx: { rootUrn: string; direction: 'up' | 'down' | 'both'; clearFrontierRoots?: string[] },
+        /** A seed-cursor follow-up of this same op: the cursor, and the model
+         *  (this page merged in) its excludes are built from. An argument, not
+         *  a builder wrapping `buildRequest`: one wrapper per follow-up nested
+         *  N deep and overflowed the stack on a long chain, leaving the op
+         *  'loading' for good. */
+        follow?: { cursor: string; base: LensWalkModel | null },
     ) => {
         if (!focusUrn) return
         if (typeof provider?.traceClosure !== 'function') return   // unsupported: nothing to extend/page
@@ -431,7 +516,9 @@ export function useLensWalk(
         const session = sessionRef.current
         const signal = abortRef.current.signal
         const baseModel = startEntry.model
-        const request = buildRequest(baseModel)
+        const request: TraceClosureRequest = follow
+            ? { ...buildRequest(follow.base ?? baseModel), seedCursor: follow.cursor, maxNodes: WALK_PAGE_NODES }
+            : buildRequest(baseModel)
 
         // Seeded from `prev`, NEVER from the entry read out of the ref
         // above: that mirror is a render behind, so a second op fired in
@@ -452,43 +539,49 @@ export function useLensWalk(
         try {
             const res = await provider.traceClosure(request, { signal })
             if (session !== sessionRef.current) return   // lens closed mid-flight
+            const latest = stateRef.current.get(cacheKey)?.model ?? baseModel
+            // A page the server failed (it hands the same anchors or cursor
+            // back) that brought nothing would be re-fired by the driver
+            // as-is, up to the failsafe. It is a failed step instead: the
+            // walk stops honestly and `retryWalk` re-arms it. Decided here,
+            // once, not inside the state updater (which may run twice).
+            const stalled = FAILED_PAGE_REASONS.has(res.truncationReason ?? '')
+                && stalledPage(latest, mergeClosures(latest, res, mergeCtx), res.truncationReason)
             // A seeded request that still owes contents is followed, with
-            // the same shape plus the cursor. The focus's own cursor rides
-            // in the model instead (the driver pages it).
-            if (res.seedCursor && request.seedUrns && mergeCtx.rootUrn !== focusUrn) {
-                followUp = res.seedCursor
-                const latest = stateRef.current.get(cacheKey)?.model ?? baseModel
+            // the same shape plus the cursor — unless this page stalled (the
+            // cursor would only loop on the same failure) or the focal is at
+            // the request failsafe the driver stops at too, where what is
+            // still owed is a FAILED step, never silence. The focus's own
+            // cursor rides in the model instead (the driver pages it).
+            const owesMore = !stalled && !!res.seedCursor && !!request.seedUrns && mergeCtx.rootUrn !== focusUrn
+            const atFailsafe = (requestsRef.current.get(cacheKey) ?? 0) >= WALK_REQUEST_FAILSAFE
+            if (owesMore && !atFailsafe) {
+                followUp = res.seedCursor!
                 mergedModel = mergeClosures(latest, res, mergeCtx)
             }
+            const settle = owesMore && atFailsafe
+                ? (entry: WalkEntry) => withExtendStatus(entry, statusKey, 'error')
+                : settleStatus(cacheKey, dir, statusKey, request, stalled)
             setState(prev => {
                 const entry = prev.get(cacheKey)
                 if (!entry) return prev   // session cleared/re-created before this landed
-                const merged = mergeClosures(entry.model, res, mergeCtx)
-                // A page the server failed (it hands the same anchors or
-                // cursor back) that brought nothing would be re-fired by the
-                // driver as-is, up to the failsafe. Keep it as a failed step
-                // instead: the walk stops honestly and `retryWalk` re-arms it.
-                const stalled = FAILED_PAGE_REASONS.has(res.truncationReason ?? '')
-                    && merged.nodes.length === entry.model.nodes.length
-                    && merged.lineageEdges.length === entry.model.lineageEdges.length
-                return setEntry(prev, cacheKey, withExtendStatus({ ...entry, model: merged }, statusKey, stalled ? 'error' : null))
+                return setEntry(prev, cacheKey, settle({ ...entry, model: mergeClosures(entry.model, res, mergeCtx) }))
             })
         } catch {
             if (session !== sessionRef.current) return
+            const settle = settleStatus(cacheKey, dir, statusKey, request, true)
             setState(prev => {
                 const entry = prev.get(cacheKey)
                 if (!entry) return prev
-                return setEntry(prev, cacheKey, withExtendStatus(entry, statusKey, 'error'))
+                return setEntry(prev, cacheKey, settle(entry))
             })
         } finally {
             inFlightRef.current.delete(flightKey)
         }
         if (followUp !== null) {
-            const cursor = followUp
-            const base = mergedModel
-            void runFrontierOp(focusUrn, cardUrn, dir, (m) => ({ ...buildRequest(base ?? m), seedCursor: cursor, maxNodes: WALK_PAGE_NODES }), statusKey, mergeCtx)
+            void runFrontierOp(focusUrn, cardUrn, dir, buildRequest, statusKey, mergeCtx, { cursor: followUp, base: mergedModel })
         }
-    }, [provider, bumpRequests])
+    }, [provider, bumpRequests, settleStatus])
 
     const extend = useCallback((cardUrn: string, dir: LensWalkDir, seedLeaves: string[]) => {
         void runFrontierOp(primaryFocusUrn, cardUrn, dir, (baseModel) => ({
@@ -608,7 +701,7 @@ export function useLensWalk(
                 const anchors = owedEntries(entry.model, dir, fullWalk)
                     .filter(fr => fr.nextCursor === null && !entry.extendStatus.has(`${dir}:${fr.urn}`))
                     .map(fr => fr.urn)
-                    .slice(0, WALK_BATCH_SIZE)
+                    .slice(0, (isolationRef.current.get(`${cacheKey}|${dir}`) ?? FULL_BATCH).cap)
                 if (anchors.length === 0) continue
                 bulk(anchors, dir, focusUrn)
                 slots--
@@ -647,7 +740,14 @@ export function useLensWalk(
         if (!meta.unbounded && entry.model.nodes.length >= checkpointNodes) {
             return { ...base, phase: 'checkpoint', pending: owed }
         }
-        if (anyError) return { ...base, phase: 'error', pending: owed, error: entry.model.truncationReason ?? 'a step failed' }
+        if (anyError) {
+            // In error, `pending` is the steps that FAILED — what the banners
+            // say ("N steps failed at the data source") — not every entry
+            // still owed, most of which nothing has even asked for yet.
+            let failed = 0
+            for (const v of entry.extendStatus.values()) if (v === 'error') failed++
+            return { ...base, phase: 'error', pending: failed, error: entry.model.truncationReason ?? 'a step failed' }
+        }
         // Candidates remain and nothing is in flight: the driver is about to
         // fire (it runs after this render).
         return { ...base, phase: fullWalk ? 'walking' : 'seeding', pending: owed }
@@ -687,6 +787,9 @@ export function useLensWalk(
         const cacheKey = cacheKeyFor(provider, urn)
         // Failed steps get one more attempt: clearing the 'error' markers
         // makes them candidates for the driver again.
+        // …each direction back to full batches, with its failure count reset.
+        isolationRef.current.delete(`${cacheKey}|up`)
+        isolationRef.current.delete(`${cacheKey}|down`)
         setState(prev => {
             const entry = prev.get(cacheKey)
             if (!entry) return prev
@@ -738,6 +841,8 @@ export function useLensWalk(
         sessionRef.current += 1
         startedRef.current.clear()
         inFlightRef.current.clear()
+        isolationRef.current.clear()
+        requestsRef.current.clear()
         setState(new Map())
         setWalkMeta(new Map())
     }, [focusUrns])
