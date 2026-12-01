@@ -20,8 +20,8 @@ import re
 
 import pytest
 
-from backend.app.providers.falkordb_provider import FalkorDBProvider, _encode_keyset_cursor
-from backend.common.models.graph import ChildrenBatchParent, EdgeQuery
+from backend.app.providers.falkordb_provider import AggRunMeta, FalkorDBProvider, _encode_keyset_cursor
+from backend.common.models.graph import ChildrenBatchParent, EdgeQuery, NodeQuery
 from backend.tests.test_falkordb_trace_structural import _Result, _run
 
 _CHILDREN = [[{"urn": "c1", "displayName": "c1"}, 0, "p1", "HAS", {}],
@@ -59,15 +59,24 @@ def _recording_provider(ident=None, projection_mode=None):
             return _Result(_CHILDREN)
         if cypher.rstrip().endswith("RETURN count(r)"):
             return _Result([[1]])
+        if "(n)-[:HAS]->() RETURN" in cypher:      # leafness: the "k…" urns are containers
+            return _Result([[u] for u in (params or {}).get("urns", []) if u.startswith("k")])
         return _Result([])
 
     async def proj(cypher, params=None, timeout=None, **kw):
         rec.append("PROJ " + cypher)
         return _Result([])
 
+    async def rw(cypher, params=None, timeout=None, **kw):
+        rec.append("RW " + cypher)
+        if cypher.rstrip().endswith("LIMIT 1"):
+            return _Result([["FLOWS", {"id": "e1"}]])
+        return _Result([])
+
     p._ensure_connected = _noop
     p._ro_query = ro
     p._proj_ro_query = proj
+    p._query = rw
     p._get_containment_edge_types = lambda: ["HAS"]
     p._get_lineage_edge_types = lambda: ["FLOWS"]
     return p, rec
@@ -110,7 +119,38 @@ _CALLS = {
     "synth.pairs": lambda p: p._synthesize_raw_lineage_pairs(["u1"], ["u2"], ["FLOWS"]),
     "synth.target": lambda p: p._synthesize_raw_lineage_pairs([], ["u9"], ["FLOWS"]),
     "scan.edges": lambda p: _drain(p.scan_edges(page_size=10)),
+    # Node reads: by urn (search-hit reveal, bootstrap, view members, and the
+    # ancestors a reveal hydrates), by search, by page.
+    "nodes.one": lambda p: p.get_nodes(NodeQuery(urns=["u1"])),
+    "nodes.many_counted": lambda p: p.get_nodes(NodeQuery(urns=["u1", "u2"], include_child_count=True)),
+    "nodes.search": lambda p: p.get_nodes(NodeQuery(search_query="x")),
+    "nodes.types_search": lambda p: p.get_nodes(NodeQuery(entity_types=["Col"], search_query="x")),
+    "nodes.page": lambda p: p.get_nodes_page(NodeQuery(entity_types=["Col"], search_query="x")),
+    "nodes.parent": lambda p: p.get_parent("u1"),
+    "nodes.parent_labeled": _labeled(lambda p: p.get_parent("u1")),
+    # Browsing: top-level and layer pages resume on (displayName, identity).
+    "nodes.top": lambda p: p.get_top_level_or_orphan_nodes(limit=10),
+    "nodes.top_search_cursor": lambda p: p.get_top_level_or_orphan_nodes(
+        search_query="x", limit=10, cursor=_encode_keyset_cursor("n0", "u0", "desc"), sort_direction="desc"),
+    "nodes.top_roots": lambda p: p.get_top_level_or_orphan_nodes(
+        root_entity_types=["Tbl"], limit=10, cursor=_encode_keyset_cursor("n0", "u0", "asc")),
+    "nodes.layer": lambda p: p.get_nodes_by_layer("L1"),
+    "nodes.layer_cursor": lambda p: p.get_nodes_by_layer("L1", cursor=_encode_keyset_cursor("n0", "u0", "asc")),
+    "nodes.descendants": lambda p: p.get_descendants("u1", entity_types=["Col"]),
+    # The container lines once aggregated (boundary cells, stamp v2): raw
+    # lineage completes the cells, by pair (leaf and container sources),
+    # source or target.
+    "ondemand.pairs": lambda p: p._synthesize_ondemand_lineage_pairs(["u1"], ["u2"], ["HAS"], ["FLOWS"], meta=_B2),
+    "ondemand.container_pairs": lambda p: p._synthesize_ondemand_lineage_pairs(
+        ["k1"], ["u2"], ["HAS"], ["FLOWS"], meta=_B2),
+    "ondemand.source": lambda p: p._synthesize_ondemand_lineage_pairs(["u1"], None, ["HAS"], ["FLOWS"], meta=_B2),
+    "ondemand.target": lambda p: p._synthesize_ondemand_lineage_pairs([], ["u2"], ["HAS"], ["FLOWS"], meta=_B2),
+    # A view's export / import asks which entities exist; an edit returns the edge.
+    "identities.resolve": lambda p: p.resolve_identities(["u1"]),
+    "edge.update": lambda p: p.update_edge("e1", {"note": "x"}),
 }
+
+_B2 = AggRunMeta("boundary", 2, 3, None)
 
 
 async def _drain(gen):
@@ -287,6 +327,105 @@ _GOLDEN_CONFORMING.update({'synth.source': ['CALL db.labels() YIELD label RETURN
  'scan.edges': ['MATCH (a)-[r]->(b) WHERE ID(a) >= $lo AND ID(a) < $hi RETURN a.urn, b.urn, '
                 'type(r), properties(r) SKIP $skip LIMIT $limit']})
 
+_GOLDEN_CONFORMING.update({'edge.update': ['RW MATCH ()-[r]->() WHERE r.id = $eid RETURN type(r), properties(r) LIMIT 1',
+                 'RW CALL db.propertyKeys() YIELD propertyKey RETURN propertyKey',
+                 'RW CREATE (r:_PropReserve) SET r += $names',
+                 'RW MATCH (r:_PropReserve) DELETE r',
+                 'RW MATCH (a)-[r]->(b) WHERE r.id = $eid SET r += $gone SET r.properties = $props '
+                 'SET r += $native RETURN a.urn, b.urn, type(r), properties(r)'],
+ 'identities.resolve': ['CALL db.labels() YIELD label RETURN label',
+                        'MATCH (n:Col) WHERE n.urn IN $urns RETURN n.urn, labels(n)[0], '
+                        'coalesce(n.displayName, n.name, n.title, n.label), n.qualifiedName'],
+ 'nodes.descendants': ['MATCH (root)-[:HAS*1..5]->(desc) WHERE root.urn = $urn AND labels(desc)[0] '
+                       'IN $entityTypes RETURN DISTINCT desc SKIP $skip LIMIT $lim'],
+ 'nodes.layer': ['MATCH (n) WHERE n.layerAssignment = $lid WITH n ORDER BY n.displayName ASC, '
+                 'n.urn ASC SKIP $skip LIMIT $limit RETURN n'],
+ 'nodes.layer_cursor': ['MATCH (n) WHERE n.layerAssignment = $lid AND (n.displayName > $cursorName '
+                        'OR (n.displayName = $cursorName AND n.urn > $cursorUrn)) WITH n ORDER BY '
+                        'n.displayName ASC, n.urn ASC LIMIT $limit RETURN n'],
+ 'nodes.many_counted': ['CALL db.labels() YIELD label RETURN label',
+                        'MATCH (n:Col) WHERE n.urn IN $urns RETURN n.urn AS u',
+                        'MATCH (n:Col) WHERE n.urn IN $urnList WITH n OPTIONAL MATCH '
+                        '(n)-[:HAS]->(child) RETURN n, count(child) as childCount'],
+ 'nodes.one': ['CALL db.labels() YIELD label RETURN label',
+               'MATCH (n:Col) WHERE n.urn IN $urns RETURN n.urn AS u',
+               'MATCH (n:Col) WHERE n.urn IN $urnList WITH n OPTIONAL MATCH (n)-[:HAS]->(child) '
+               'RETURN n, count(child) as childCount'],
+ 'nodes.page': ['CALL { MATCH (n:Col) WHERE (toLower(toString(n.displayName)) CONTAINS $search OR '
+                'toLower(toString(n.urn)) CONTAINS $search) RETURN n } WITH n ORDER BY '
+                'n.displayName, n.urn, id(n) SKIP $skip LIMIT $limit RETURN n, '
+                'size([(n)-[:HAS]->(child) | 1]) as childCount'],
+ 'nodes.parent': ['MATCH (p)-[r:HAS]->(c {urn: $child}) RETURN p'],
+ 'nodes.parent_labeled': ['MATCH (p)-[r:HAS]->(c:Tbl {urn: $child}) RETURN p'],
+ 'nodes.search': ['MATCH (n) WHERE (toLower(toString(n.displayName)) CONTAINS $search OR '
+                  'toLower(toString(n.urn)) CONTAINS $search) WITH n SKIP $skip LIMIT $limit '
+                  'OPTIONAL MATCH (n)-[:HAS]->(child) RETURN n, count(child) as childCount'],
+ 'nodes.top': ['MATCH (n) WHERE NOT (n)<-[:HAS]-() WITH n ORDER BY n.displayName ASC, n.urn ASC '
+               'LIMIT $limit OPTIONAL MATCH (n)-[:HAS]->(child) WITH n, count(child) as childCount '
+               'ORDER BY n.displayName ASC, n.urn ASC RETURN n, childCount',
+               'MATCH (n) WHERE NOT (n)<-[:HAS]-() RETURN count(n) as total'],
+ 'nodes.top_roots': ['MATCH (n) WHERE NOT (n)<-[:HAS]-() AND (n.displayName > $cursorName OR '
+                     '(n.displayName = $cursorName AND n.urn > $cursorUrn)) WITH n ORDER BY '
+                     'n.displayName ASC, n.urn ASC LIMIT $limit OPTIONAL MATCH (n)-[:HAS]->(child) '
+                     'WITH n, count(child) as childCount ORDER BY n.displayName ASC, n.urn ASC '
+                     'RETURN n, childCount',
+                     'MATCH (n) WHERE NOT (n)<-[:HAS]-() RETURN count(n) as total'],
+ 'nodes.top_search_cursor': ['MATCH (n) WHERE (toLower(toString(n.displayName)) CONTAINS $search '
+                             'OR toLower(toString(n.urn)) CONTAINS $search) AND NOT (n)<-[:HAS]-() '
+                             'AND (n.displayName < $cursorName OR (n.displayName = $cursorName AND '
+                             'n.urn < $cursorUrn)) WITH n ORDER BY n.displayName DESC, n.urn DESC '
+                             'LIMIT $limit OPTIONAL MATCH (n)-[:HAS]->(child) WITH n, count(child) '
+                             'as childCount ORDER BY n.displayName DESC, n.urn DESC RETURN n, '
+                             'childCount',
+                             'MATCH (n) WHERE (toLower(toString(n.displayName)) CONTAINS $search '
+                             'OR toLower(toString(n.urn)) CONTAINS $search) AND NOT (n)<-[:HAS]-() '
+                             'RETURN count(n) as total'],
+ 'nodes.types_search': ['CALL { MATCH (n:Col) WHERE (toLower(toString(n.displayName)) CONTAINS '
+                        '$search OR toLower(toString(n.urn)) CONTAINS $search) RETURN n } WITH n '
+                        'ORDER BY n.displayName, n.urn, id(n) SKIP $skip LIMIT $limit RETURN n, '
+                        'size([(n)-[:HAS]->(child) | 1]) as childCount'],
+ 'ondemand.container_pairs': ['CALL db.labels() YIELD label RETURN label',
+                              'MATCH (n:Col) WHERE n.urn IN $urns RETURN n.urn AS u',
+                              'MATCH (n:Col) WHERE n.urn IN $urns AND (n)-[:HAS]->() RETURN n.urn',
+                              'CALL db.labels() YIELD label RETURN label',
+                              'MATCH (n:Col) WHERE n.urn IN $urns RETURN n.urn AS u',
+                              'PROJ MATCH (f:Col)-[r:AGGREGATED]->() WHERE f.urn IN $urns AND '
+                              'r.sourceDepth IS NOT NULL RETURN f.urn, max(r.sourceDepth)',
+                              'PROJ MATCH ()-[r:AGGREGATED]->(f:Col) WHERE f.urn IN $urns AND '
+                              'r.targetDepth IS NOT NULL RETURN f.urn, max(r.targetDepth)',
+                              'CALL db.labels() YIELD label RETURN label',
+                              'MATCH (n:Col) WHERE n.urn IN $urns RETURN n.urn AS u',
+                              'MATCH (n:Col) WHERE n.urn IN $urns AND (n)-[:HAS]->() RETURN n.urn',
+                              'CALL db.labels() YIELD label RETURN label',
+                              'MATCH (n:Col) WHERE n.urn IN $urns RETURN n.urn AS u',
+                              'MATCH (s)-[r:FLOWS]->(y:Col) WHERE y.urn IN $ys RETURN y.urn, '
+                              's.urn, count(r), collect(DISTINCT type(r)) LIMIT 1000000'],
+ 'ondemand.pairs': ['CALL db.labels() YIELD label RETURN label',
+                    'MATCH (n:Col) WHERE n.urn IN $urns RETURN n.urn AS u',
+                    'MATCH (n:Col) WHERE n.urn IN $urns AND (n)-[:HAS]->() RETURN n.urn',
+                    'CALL db.labels() YIELD label RETURN label',
+                    'MATCH (n:Col) WHERE n.urn IN $urns RETURN n.urn AS u',
+                    'MATCH (n:Col) WHERE n.urn IN $urns AND (n)-[:HAS]->() RETURN n.urn',
+                    'CALL db.labels() YIELD label RETURN label',
+                    'MATCH (n:Col) WHERE n.urn IN $urns RETURN n.urn AS u',
+                    'MATCH (x:Col)-[r:FLOWS]->(t) WHERE x.urn IN $xs RETURN x.urn, t.urn, '
+                    'count(r), collect(DISTINCT type(r)) LIMIT 1000000'],
+ 'ondemand.source': ['CALL db.labels() YIELD label RETURN label',
+                     'MATCH (n:Col) WHERE n.urn IN $urns RETURN n.urn AS u',
+                     'MATCH (n:Col) WHERE n.urn IN $urns AND (n)-[:HAS]->() RETURN n.urn',
+                     'CALL db.labels() YIELD label RETURN label',
+                     'MATCH (n:Col) WHERE n.urn IN $urns RETURN n.urn AS u',
+                     'MATCH (x:Col)-[r:FLOWS]->(t) WHERE x.urn IN $xs AND t.urn <> x.urn RETURN '
+                     'x.urn AS sUrn, t.urn AS tUrn, count(r) AS weight, collect(DISTINCT type(r)) '
+                     'AS types LIMIT 1000000'],
+ 'ondemand.target': ['CALL db.labels() YIELD label RETURN label',
+                     'MATCH (n:Col) WHERE n.urn IN $urns RETURN n.urn AS u',
+                     'MATCH (n:Col) WHERE n.urn IN $urns AND (n)-[:HAS]->() RETURN n.urn',
+                     'CALL db.labels() YIELD label RETURN label',
+                     'MATCH (n:Col) WHERE n.urn IN $urns RETURN n.urn AS u',
+                     'MATCH (s)-[r:FLOWS]->(y:Col) WHERE y.urn IN $ys AND s.urn <> y.urn RETURN '
+                     's.urn AS sUrn, y.urn AS tUrn, count(r) AS weight, collect(DISTINCT type(r)) '
+                     'AS types LIMIT 1000000']})
 
 @pytest.mark.parametrize("name", list(_CALLS))
 def test_a_conforming_source_runs_the_historical_cypher_byte_for_byte(name):
@@ -313,9 +452,15 @@ def test_a_mapped_source_anchors_and_reads_the_mapped_identity_everywhere(name):
     p, rec = _recording_provider("id")
     _run(_CALLS[name](p))
     for q in rec:
-        if q.startswith("CALL db.labels") or "_AggMeta" in q:
+        if q.startswith("CALL db.labels") or "_AggMeta" in q or any(c in q for c in _ROLLUP_CELLS):
             continue
         assert not _unmapped(q), q
+
+
+#: Reads of rollup cells alone, which stay on urn: the materialiser writes a
+#: cell only between nodes it matched by urn (falkordb_materialize), so
+#: every cell end has one.
+_ROLLUP_CELLS = ("max(r.sourceDepth)", "max(r.targetDepth)")
 
 
 @pytest.mark.parametrize("name", ["expand.set_out", "sets.agg"])
@@ -335,3 +480,22 @@ def test_an_unstamped_containers_search_reads_its_identity_as_text():
     p, rec = _recording_provider("id")
     _run(_CALLS["children.search_cursor"](p))
     assert "toLower(toString(coalesce(c.`urn`, c.`id`))) CONTAINS" in rec[0]
+
+
+@pytest.mark.parametrize("ends, expected", [(("c2", "c3"), ("c2", "c3")), ((7, "c3"), ("7", "c3")), (("c2", None), None)])
+def test_an_edited_edge_comes_back_by_its_mapped_ends(ends, expected, caplog):
+    """The edit is applied either way; the reply carries the ends as the client
+    holds them, and an end with no identity at all is reported, not a 500."""
+    p, rec = _recording_provider("id")
+
+    async def rw(cypher, params=None, timeout=None, **kw):
+        if cypher.rstrip().endswith("LIMIT 1"):
+            return _Result([["FLOWS", {"id": "e1"}]])
+        if "RETURN coalesce(a.`urn`, a.`id`), coalesce(b.`urn`, b.`id`)" in cypher:
+            return _Result([[*ends, "FLOWS", {"id": "e1"}]])
+        return _Result([])
+
+    p._query = rw
+    edge = _run(p.update_edge("e1", {"note": "x"}))
+    assert (edge and (edge.source_urn, edge.target_urn)) == expected
+    assert ("an end has no identity" in caplog.text) == (expected is None)

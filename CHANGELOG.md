@@ -171,6 +171,19 @@ Every new capability ships behind its own switch, off by default.
   classic trace's expansion, the container lines drawn before a source's first aggregation run and
   an export of its relationships now read identity as above, and a source that uses `urn` runs
   exactly the queries it did.
+- **The rest of the app reads a source whose node identity is mapped the same way, too.** The
+  Graph and Hierarchy canvases' trace (finding its anchor, inheriting a container's lineage) and
+  its drill-down; showing a search hit or jumping to an entity (its ancestors, its parent);
+  browsing top-level entities, a layer's entities or an entity's descendants, where a page could
+  stop at an unstamped entity; the container lines drawn once a source is aggregated; checking
+  which entities a view's export or import holds, which reported an unstamped one as absent; and
+  editing a relationship, whose reply said the edit failed when it had not. A source that uses
+  `urn` runs exactly the queries it did, and a test now fails if a new graph read keys on `urn`
+  directly. Search does not read a mapped identity yet.
+- **The classic trace's drill-down to a level, and its level-0 anchor, work on the graph store.**
+  Both read their containment walk in a form FalkorDB 4.18 rejects as soon as the walk finds
+  something: drilling a pair to a level answered with nothing ("descendants failed") on every
+  source, and a level-0 trace always fell back from its root anchor.
 - **One entity the data source cannot answer no longer stops, or falsely fails, the rest of a
   trace.** The walk sends the entries it still owes up to 500 at a time; one that failed stopped
   that whole direction, and Try again re-sent the same batch. A failed batch now narrows to the

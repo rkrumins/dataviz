@@ -1715,6 +1715,7 @@ class ContextEngine:
         containment_types = list(resolved.containment_edge_types or [])
 
         async with self._trace_semaphore():
+            self._inject_identity(getattr(self, "_node_identity", None))   # see trace_closure
             return await self.provider.trace_at_level(
                 urn=req.urn,
                 level=level,
@@ -1969,6 +1970,7 @@ class ContextEngine:
         use_raw = (level is not None and finest_level is not None and level >= finest_level)
 
         async with self._trace_semaphore():
+            self._inject_identity(getattr(self, "_node_identity", None))   # see trace_closure
             return await self.provider.expand_aggregated(
                 source_urn=req.source_urn,
                 target_urn=req.target_urn,
