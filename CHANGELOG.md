@@ -44,8 +44,10 @@ Every new capability ships behind its own switch, off by default.
     on the left to consumers on the right, each container's cards kept together in a column, and
     the cards no lineage links in a grid below. Each card names where it sits
     ("Finance › Payments Hub"), and a click on a name opens that level's menu, to close it or focus
-    inside it. While lineage is still landing nothing jumps: what you open appears where it was,
-    and the board settles once, in one glide. **Islands | Flow | Tree** sit on one switch, and a
+    inside it. Each column is headed, as the Context View heads its layers — Sources, each stage,
+    Consumers, and the cards no lineage links — with how many cards it holds. While lineage is
+    still landing nothing jumps: what you open appears where it was, and the board settles once,
+    in one glide. **Islands | Flow | Tree** sit on one switch, and a
     view's default can be any of them.
   - **Diving deep, no dead ends:** in the Tree, siblings read in their lineage's direction and
     lines that run back along a lane, or between lanes, follow the empty gaps between lanes rather
@@ -60,7 +62,8 @@ Every new capability ships behind its own switch, off by default.
     the estate at a glance. An open entity becomes a summary card — larger, its name on a wash of
     its type's colour, and a row of figures: how many it holds, its lineage in and out, its owner
     and tags — with what it holds hanging in one row below it, centred under it, on branches that
-    shade from its type's colour into each child's. A row keeps what is open and, beside it, the
+    shade from its type's colour into each child's ("Finance · 8 systems · 1.2k out" — the flows
+    crossing its edge, whatever is drawn inside it). A row keeps what is open and, beside it, the
     two closed cards nearest it; the rest fold into a deck at the row's end ("+5 more systems"), a
     small stack of cards that lists them, to show one in the row or open it — and what you select
     or go to is never folded. The tree packs tight, a closed card right beside an open one,

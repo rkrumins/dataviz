@@ -19,8 +19,9 @@ import type { BoardTokens } from './tokens'
 /** Between the cards of one container in a column, and between two containers' runs. */
 export const RUN_GAP = 8
 export const GROUP_GAP = 24
-/** The most columns the grid of unlinked cards takes. */
+/** The most columns the grid of unlinked cards takes, and the room above it for its header. */
 const GRID_MAX = 6
+const GRID_HEAD = 56
 
 export interface FlowItems {
   /** Every card Flow draws, in pre-order: closed cards, rows cards, "+N more" tiles, and open
@@ -87,9 +88,16 @@ export interface FlowOptions {
   settled: boolean
 }
 
+/** A column of Flow (or its grid of the unlinked): where it stands and how many cards it holds. */
+export interface FlowColumnBox { x: number; w: number; count: number }
+
 export interface FlowLayout extends BoardLayout {
   /** Each card's run (`FlowItems.groupOf`). */
   groups: ReadonlyMap<string, string | null>
+  /** The lineage's columns, left to right — sources first. */
+  columns: FlowColumnBox[]
+  /** The grid of cards no lineage links, below the columns (and where it starts). */
+  grid?: FlowColumnBox & { y: number }
 }
 
 export function layoutFlow({ tree, tokens: t, edges, memory, settled }: FlowOptions): FlowLayout {
@@ -113,9 +121,11 @@ export function layoutFlow({ tree, tokens: t, edges, memory, settled }: FlowOpti
 
   const boxes = new Map<string, Box>()
   const places = new Map<string, Place>()
+  const columnBoxes: FlowColumnBox[] = []
   let x = 0
   let blockH = 0
   columns.forEach((column, c) => {
+    columnBoxes.push({ x, w: t.cardW, count: column.length })
     let y = 0
     column.forEach((id, i) => {
       if (i > 0) y += groupOf.get(id) === groupOf.get(column[i - 1]) ? RUN_GAP : GROUP_GAP
@@ -130,7 +140,8 @@ export function layoutFlow({ tree, tokens: t, edges, memory, settled }: FlowOpti
   const blockW = columns.length > 0 ? x - t.gapFlow : 0
 
   // The unlinked, below: filled column by column, so a container's cards stay one under another.
-  const top = columns.length > 0 ? blockH + t.gapComponent * 2 : 0
+  // Room above the grid for its header (chrome/FlowHeaders.tsx).
+  const top = columns.length > 0 ? blockH + t.gapComponent * 2 + GRID_HEAD : 0
   let gridW = 0
   let gridH = 0
   grid.forEach((column, g) => {
@@ -148,12 +159,15 @@ export function layoutFlow({ tree, tokens: t, edges, memory, settled }: FlowOpti
   })
 
   if (settled) memory.remember(places)
+  const unlinked = grid.reduce((sum, column) => sum + column.length, 0)
   return {
     boxes,
     absolute: boxes,
     width: Math.max(blockW, gridW),
     height: Math.max(blockH, gridH),
     groups: groupOf,
+    columns: columnBoxes,
+    ...(unlinked > 0 ? { grid: { x: 0, y: top, w: gridW, count: unlinked } } : {}),
     elapsedMs: performance.now() - started,
   }
 }

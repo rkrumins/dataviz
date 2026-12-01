@@ -74,6 +74,7 @@ import { BoardLegend, type LegendRow } from './chrome/BoardLegend'
 import { BoardMap } from './chrome/BoardMap'
 import { BoardPath } from './chrome/BoardPath'
 import { BoardTrail } from './chrome/BoardTrail'
+import { FlowHeaders } from './chrome/FlowHeaders'
 import { LaneLabels, type NamedLane } from './chrome/LaneLabels'
 import { ZoomPill } from './chrome/ZoomPill'
 import { GraphBoard } from './GraphBoard'
@@ -82,7 +83,7 @@ import type { LineLayerProps, LineLook } from './lines/LineLayer'
 import type { StructureLayerProps } from './lines/StructureLayer'
 import { reducedMotion, TWEEN_MS } from './motion'
 import { layoutBoard, newLayoutCache, type BoardLayout, type Box } from './layout/board'
-import { flowEdges, flowItems, FlowMemory, layoutFlow } from './layout/flow'
+import { flowEdges, flowItems, FlowMemory, layoutFlow, type FlowLayout } from './layout/flow'
 import type { SiblingEdge } from './layout/order'
 import { OrderMemory } from './layout/orderMemory'
 import { boardTokens, frameChrome } from './layout/tokens'
@@ -90,6 +91,7 @@ import {
   boundaryStubs, fanSlots, FOLD, foldIntoDecks, foldStubs, LINEAGE_KEY, lineFrontier, linkTypesOf, portCounts, presentLines, projectLines, siblingLinks, TOP,
   type BoardLine, type PortCounts,
 } from './model/lines'
+import { crossings } from './model/figures'
 import { planIsDone, revealCamera, revealPlan } from './model/reveal'
 import type { VisibleTree } from './model/types'
 import { buildVisibleTree, isDrawable, stableOrder } from './model/visibleModel'
@@ -307,7 +309,16 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     ...(hiddenTypes.has(LINEAGE_KEY) ? [] : folding.lines),
     ...projection.links.filter((l) => !hiddenTypes.has(l.types[0])),
   ], [projection, folding, hiddenTypes])
-  const ports = useMemo(() => (hiddenTypes.has(LINEAGE_KEY) ? NO_PORTS : portCounts(projection)), [projection, hiddenTypes])
+  // Each drawn end's ports — and, per open container, the flows crossing its edge (a summary card's
+  // figures), under `crossing:{id}`.
+  const ports = useMemo(() => {
+    if (hiddenTypes.has(LINEAGE_KEY)) return NO_PORTS
+    const out = new Map(portCounts(projection))
+    for (const [id, c] of crossings(drawn, (n) => visible.items.get(n)?.parentId)) {
+      out.set(`crossing:${id}`, { in: c.in, out: c.out, beyondIn: 0, beyondOut: 0 })
+    }
+    return out
+  }, [projection, hiddenTypes, drawn, visible])
   // A container's children read in their lineage's direction, and keep that order once it settles.
   const links = useMemo(() => siblingLinks(projection.lines, visible), [projection, visible])
   const [orderMemory] = useState(() => new OrderMemory())
@@ -346,7 +357,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     () => (arrangement === 'tree' ? new Set([...selectedForRows, ...unfolded]) : EMPTY_SET),
     [arrangement, selectedForRows, unfolded])
   const [layoutCache] = useState(newLayoutCache)
-  const layout = useMemo<BoardLayout & { groups?: ReadonlyMap<string, string | null> }>(
+  const layout = useMemo<BoardLayout & Partial<Pick<FlowLayout, 'groups' | 'columns' | 'grid'>>>(
     () => arrangement === 'flow'
       ? layoutFlow({ tree: visible, tokens, edges: flowLinks, memory: flowMemory, settled: lineageSettled })
       : layoutBoard(arrangement, {
@@ -1271,6 +1282,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
           >
             {namedLanes.length > 0 && <LaneLabels lanes={namedLanes} />}
             {trail.length > 0 && <BoardTrail steps={trail} onGo={goToStep} />}
+            {arrangement === 'flow' && layout.columns && <FlowHeaders columns={layout.columns} grid={layout.grid} />}
             <ZoomPill>
               <BoardLegend
                 rows={legendRows}

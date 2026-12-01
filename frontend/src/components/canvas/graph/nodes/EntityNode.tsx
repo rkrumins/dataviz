@@ -563,9 +563,10 @@ function SummaryView({ id, data, selected }: { id: string; data: EntityNodeData;
   const facts = useFacts(node, true)
   const total = entity.childCount ?? entity.loadedChildren
   const noun = useChildNoun(look.childNoun, total)
-  const ports = usePorts(id)
-  const into = ports ? ports.in + ports.beyondIn : 0
-  const out = ports ? ports.out + ports.beyondOut : 0
+  // The flows crossing its edge: into what it holds, and out of it.
+  const crossing = usePorts(`crossing:${id}`)
+  const into = crossing?.in ?? 0
+  const out = crossing?.out ?? 0
   return (
     <div
       className={cn(
