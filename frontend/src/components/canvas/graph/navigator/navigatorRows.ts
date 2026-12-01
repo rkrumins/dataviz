@@ -1,0 +1,177 @@
+/**
+ * The structure navigator's rows: the whole loaded graph as one flat list — every top-level
+ * entity, and below each open container everything it has loaded (a window is the board's, not the
+ * list's), by name, then a row for what it has not loaded yet. Each row says where its entity is on
+ * the board: drawn, behind its container's "+N more", a step of the focus, or outside it.
+ *
+ * A search keeps the rows whose names hold it and the containers above them, opened. Pure.
+ */
+import type { ContainmentIndex } from '@/lib/storeIndex'
+import type { LineageNode } from '@/store/canvas'
+import type { VisibleTree } from '../model/types'
+import { isDrawable, stableOrder } from '../model/visibleModel'
+
+/** Where a row's entity is: drawn on the board; behind its open container's "+N more"; a container
+ *  the board is focused inside; outside what the board is focused inside. */
+export type RowPlace = 'board' | 'hidden' | 'scope' | 'outside'
+
+export interface EntityRow {
+  kind: 'entity'
+  id: string
+  depth: number
+  /** Open on the board — or a container the board is focused inside. */
+  open: boolean
+  isContainer: boolean
+  /** How many it holds, by the server's count; null when unknown. */
+  count: number | null
+  place: RowPlace
+  /** Its place among its siblings listed, from 1, and how many they are. */
+  posInSet: number
+  setSize: number
+  /** The containers above it, outermost first. */
+  ancestors: readonly string[]
+  /** A search is on, and its name holds it. */
+  match: boolean
+}
+
+/** What an open container has not loaded yet. */
+export interface MoreRow {
+  kind: 'more'
+  /** `more:{parentId}`. */
+  id: string
+  parentId: string
+  depth: number
+  /** How many; null when unknown but more exist. */
+  remaining: number | null
+  ancestors: readonly string[]
+}
+
+export type NavRow = EntityRow | MoreRow
+
+export interface NavigatorInput {
+  nodes: readonly LineageNode[]
+  nodeIndex: ReadonlyMap<string, LineageNode>
+  containment: ContainmentIndex
+  /** What the board has open. */
+  expanded: ReadonlySet<string>
+  /** Where the board is focused, outermost first. */
+  scope: readonly string[]
+  /** What the board draws. */
+  visible: VisibleTree
+  canContain: (typeId: string) => readonly string[]
+  pagerHasMore: (id: string) => boolean | undefined
+  /** An entity's name as the reader sees it (what a search matches). */
+  nameOf: (id: string) => string
+  /** Search: blank for none. */
+  query?: string
+}
+
+export interface Navigator {
+  rows: NavRow[]
+  /** Search: how many entities' names hold it (0 with no search). */
+  matches: number
+}
+
+/** The most matches a search lists (its count still says how many there are). */
+export const SEARCH_MAX = 500
+
+const NO_ANCESTORS: readonly string[] = []
+const NO_KIDS: readonly string[] = []
+
+// What is loaded changes far less often than what is open: a container's drawable children in
+// order, and the top level, are kept per loaded graph (per node index and containment index — both
+// new objects when anything loads), so opening, closing or panning reuses them.
+const kidsCache = new WeakMap<ReadonlyMap<string, LineageNode>, WeakMap<readonly string[], readonly string[]>>()
+const rootsCache = new WeakMap<ReadonlyMap<string, LineageNode>, WeakMap<ContainmentIndex, readonly string[]>>()
+
+function sortedKids(id: string, containment: ContainmentIndex, nodeIndex: ReadonlyMap<string, LineageNode>): readonly string[] {
+  const raw = containment.childrenOf.get(id)
+  if (!raw || raw.length === 0) return NO_KIDS
+  let byIndex = kidsCache.get(nodeIndex)
+  if (!byIndex) kidsCache.set(nodeIndex, (byIndex = new WeakMap()))
+  let kids = byIndex.get(raw)
+  if (!kids) byIndex.set(raw, (kids = stableOrder(raw.filter((k) => isDrawable(k, nodeIndex.get(k))), nodeIndex)))
+  return kids
+}
+
+function topLevel(nodes: readonly LineageNode[], containment: ContainmentIndex, nodeIndex: ReadonlyMap<string, LineageNode>): readonly string[] {
+  let byContainment = rootsCache.get(nodeIndex)
+  if (!byContainment) rootsCache.set(nodeIndex, (byContainment = new WeakMap()))
+  let roots = byContainment.get(containment)
+  if (!roots) {
+    const top = nodes.filter((n) => {
+      if (!isDrawable(n.id, n)) return false
+      const p = containment.parentEdgeOf.get(n.id)?.source
+      return !p || !nodeIndex.has(p)
+    }).map((n) => n.id)
+    byContainment.set(containment, (roots = stableOrder(top, nodeIndex)))
+  }
+  return roots
+}
+
+export function navigatorRows(input: NavigatorInput): Navigator {
+  const { nodes, nodeIndex, containment, expanded, scope, visible, canContain, pagerHasMore, nameOf } = input
+  const query = (input.query ?? '').trim().toLowerCase()
+  const parentOf = (id: string) => {
+    const p = containment.parentEdgeOf.get(id)?.source
+    return p && nodeIndex.has(p) ? p : undefined
+  }
+
+  // Search: what matches, and every container above it — opened.
+  let keep: Set<string> | null = null
+  let matched: Set<string> | null = null
+  let matches = 0
+  if (query) {
+    keep = new Set()
+    matched = new Set()
+    for (const n of nodes) {
+      if (!isDrawable(n.id, n) || !nameOf(n.id).toLowerCase().includes(query)) continue
+      matches++
+      if (matched.size >= SEARCH_MAX) continue
+      matched.add(n.id)
+      const seen = new Set<string>()
+      for (let id: string | undefined = n.id; id && !seen.has(id) && !keep.has(id); id = parentOf(id)) {
+        seen.add(id)
+        keep.add(id)
+      }
+    }
+  }
+
+  const steps = new Set(scope)
+  const scopeRoot = scope.length > 0 ? scope[scope.length - 1] : null
+  const rows: NavRow[] = []
+  const visiting = new Set<string>()
+
+  const visit = (ids: readonly string[], depth: number, ancestors: readonly string[], inScope: boolean) => {
+    const listed = keep ? ids.filter((id) => keep!.has(id)) : ids
+    listed.forEach((id, i) => {
+      const node = nodeIndex.get(id)
+      if (!node || visiting.has(id)) return
+      const kids = sortedKids(id, containment, nodeIndex)
+      const c = node.data?.childCount
+      const count = typeof c === 'number' && Number.isFinite(c) ? c : null
+      const isContainer = kids.length > 0 || (count == null ? canContain(String(node.data?.type ?? '')).length > 0 : count > 0)
+      const open = isContainer && (keep ? kids.some((k) => keep!.has(k)) : expanded.has(id) || steps.has(id))
+      const place: RowPlace = steps.has(id) ? 'scope'
+        : visible.items.has(id) ? 'board'
+        : inScope ? 'hidden' : 'outside'
+      rows.push({
+        kind: 'entity', id, depth, open, isContainer, count, place,
+        posInSet: i + 1, setSize: listed.length, ancestors, match: matched?.has(id) ?? false,
+      })
+      if (!open) return
+      visiting.add(id)
+      const below = ancestors.length === 0 ? [id] : [...ancestors, id]
+      visit(kids, depth + 1, below, inScope || id === scopeRoot)
+      visiting.delete(id)
+      if (keep) return
+      const remaining = count != null ? Math.max(0, count - kids.length) : pagerHasMore(id) ? null : 0
+      if (remaining === null || remaining > 0) {
+        rows.push({ kind: 'more', id: `more:${id}`, parentId: id, depth: depth + 1, remaining, ancestors: below })
+      }
+    })
+  }
+
+  visit(topLevel(nodes, containment, nodeIndex), 0, NO_ANCESTORS, scope.length === 0)
+  return { rows, matches }
+}

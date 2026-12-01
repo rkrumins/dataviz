@@ -180,6 +180,15 @@
   box-shadow: 0 0 0 calc(2.5px * var(--gx-inv-zoom, 1)) rgb(var(--nx-accent-lineage-rgb) / 0.5);
 }
 
+/* The structure navigator: where the reader is on the board lights its row, and the rows of the
+   containers above it name themselves in the accent — the board and the list say the same. */
+.gx-navigator .gx-nav-row.gx-here:not([aria-selected='true']) {
+  background: rgb(var(--nx-accent-lineage-rgb) / 0.08);
+}
+.gx-navigator .gx-nav-row:is(.gx-here, .gx-on-path) .gx-nav-name {
+  color: rgb(var(--nx-accent-lineage-rgb));
+}
+
 /* ── The tree's structure ─────────────────────────────────────── */
 
 /* One SVG in the viewport (lines/StructureLayer.tsx): under the lineage lines and the cards. */

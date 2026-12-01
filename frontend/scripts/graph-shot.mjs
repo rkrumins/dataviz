@@ -44,6 +44,9 @@
  *             that container's cards in every column
  *   reveal    go to the 40th table of a container of 1,200 (as the drawer's Locate does): the board
  *             opens the way, widens the window to hold it, and centres on it
+ *   navigator the structure beside the board: its chevrons open the board level after level, a click
+ *             (and Home, ↓, Enter) selects and goes there, pointing at a row lights it on the board,
+ *             its in-view bars follow a pan, and a search keeps what matches and what holds it
  *
  * Every fixture checks the board's geometry — no two siblings overlap, every child sits inside
  * its frame, no two cards share a spot — and its budgets: the slowest layout, and the longest task
@@ -61,7 +64,8 @@ const OUT = '.harness'
 const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
   : ['top', 'deep', 'islands-deep', 'islands-deep:dark', 'zoom', 'huge', 'tree', 'tree:dark', 'deep:dark', 'business', 'lines', 'system',
     'columns', 'columns:dark', 'flow', 'flow:dark', 'flow-columns', 'dive', 'dive:tree', 'dive:dark', 'links', 'hover', 'focus',
-    'focus:dark', 'arrange', 'restore', 'where', 'where:tree', 'where:flow', 'where:dark', 'reveal']
+    'focus:dark', 'arrange', 'restore', 'where', 'where:tree', 'where:flow', 'where:dark', 'reveal',
+    'navigator', 'navigator:dark', 'navigator:business']
 /** The board's Edge density per fixture (Display › Lines); the rest keep its default, Adaptive. */
 const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto', flow: 'auto', 'flow-columns': 'auto', hover: 'stubs' }
 
@@ -479,6 +483,74 @@ try {
       await page.waitForTimeout(400)
     }
 
+    if (name === 'navigator') {
+      const panel = page.getByRole('complementary', { name: 'Structure' })
+      const tree = panel.getByRole('tree')
+      const row = (id) => panel.locator(`[data-row="${id}"]`)
+      const here = () => page.evaluate(() => window.__gxFocus.hereId())
+      await settled(page)
+      const top = await tree.getByRole('treeitem').count()
+      if (top !== 12) fail(spec, `the structure lists ${top} rows, not the 12 domains`)
+      else ok('the structure lists the 12 domains')
+      // Its chevrons open the board's cards, level after level.
+      for (const id of ['d:0', 'd:0/s:0', 'd:0/s:0/a:0']) {
+        await row(id).locator('.gx-nav-chevron').click()
+        await page.waitForFunction((id) => document.querySelector(`.react-flow__node[data-id="${id}"] .gx-chevron`)?.getAttribute('aria-expanded') === 'true', id, { timeout: 10_000 })
+          .then(() => {}, () => fail(spec, `the structure's chevron did not open ${id} on the board`))
+        await settled(page)
+      }
+      ok('its chevrons open the board, level after level')
+      // A click selects it and goes there.
+      const target = 'd:0/s:0/a:0/c:3'
+      await row(target).click()
+      await page.mouse.move(5, 995)
+      await page.waitForTimeout(900)
+      const box = await page.locator(`.react-flow__node[data-id="${target}"]`).boundingBox()
+      const board = await page.locator('[data-testid="graph-board"]').boundingBox()
+      const off = box && board ? Math.hypot(box.x + box.width / 2 - (board.x + board.width / 2), box.y + box.height / 2 - (board.y + board.height / 2)) : Infinity
+      const picked = await here()
+      if (off > 40 || picked !== target) fail(spec, `a click on its row left it ${Math.round(off)}px off centre, selected ${picked}`)
+      else ok(`a click selects it and the board centres on it (${Math.round(off)}px off)`)
+      // Pointing at a row shows it on the board.
+      await row('d:0/s:0').hover()
+      await page.waitForTimeout(250)
+      const lit = await page.evaluate(() => document.querySelector('.react-flow__node[data-id="d:0/s:0"] .gx-island')?.classList.contains('gx-here'))
+      if (!lit) fail(spec, 'pointing at a row did not light it on the board')
+      else ok('pointing at a row lights its island on the board')
+      await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-point.png` })
+      await page.mouse.move(5, 995)
+      // The in-view bars follow the camera.
+      const inView = () => panel.locator('[data-in-view]').count()
+      const before = await inView()
+      await page.evaluate(() => window.__rf.setViewport({ x: 40_000, y: 40_000, zoom: 1 }))
+      await page.waitForTimeout(600)
+      const away = await inView()
+      if (before === 0 || away >= before) fail(spec, `the in-view bars did not follow a pan (${before} → ${away})`)
+      else ok(`the in-view bars follow the camera (${before} → ${away})`)
+      // Keys: one tab stop; the arrows walk it, Enter goes there.
+      await tree.focus()
+      await page.keyboard.press('Home')
+      await page.keyboard.press('ArrowDown')
+      const second = await tree.getByRole('treeitem').nth(1).getAttribute('data-row')
+      await page.keyboard.press('Enter')
+      await page.waitForTimeout(900)
+      const keyed = await here()
+      if (keyed !== second) fail(spec, `Home, ↓, Enter selected ${keyed}, not ${second}`)
+      else ok('Home, ↓, Enter selects the second row and goes there')
+      // A search keeps what matches and the containers above it.
+      const word = (await row(target).locator('.gx-nav-name').innerText()).slice(0, 5)
+      await panel.getByRole('searchbox', { name: 'Find in what’s loaded' }).fill(word)
+      await page.waitForTimeout(400)
+      const kept = await tree.getByRole('treeitem').evaluateAll((els) => els.map((e) => e.getAttribute('data-row')))
+      if (!kept.includes(target) || !kept.every((id) => target.startsWith(id) || id.startsWith('d:0/'))) fail(spec, `searching "${word}" kept ${kept.join(', ')}`)
+      else ok(`searching "${word}" keeps ${kept.length} rows: what matches, and what holds it`)
+      await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-search.png` })
+      await panel.getByRole('button', { name: 'Clear the search' }).click()
+      checkGeometry(spec, await geometry(page))
+      await page.evaluate(() => window.__rf.fitView({ nodes: [{ id: 'd:0/s:0' }], padding: 0.05 }))
+      await page.waitForTimeout(400)
+    }
+
     if (name === 'reveal') {
       await settled(page)
       const huge = await hugeContainer(page)
@@ -794,7 +866,7 @@ try {
       await page.waitForTimeout(400)
     }
 
-    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal'].includes(name)) {
+    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'navigator'].includes(name)) {
       // Tree: the whole board; Islands: the opened domain (Flow frames itself: it draws no domain).
       await page.evaluate((tree) => window.__rf.fitView(tree ? { padding: 0.04 } : { nodes: [{ id: 'd:0' }], padding: 0.04 }), name === 'tree')
       await page.waitForTimeout(400)

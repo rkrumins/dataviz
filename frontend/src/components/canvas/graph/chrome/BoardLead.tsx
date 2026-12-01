@@ -1,11 +1,11 @@
 /**
- * The left of the board's toolbar: where the board is (the whole graph, or the containers focused
- * inside), how the board is laid out (Islands, Flow or Tree), the level controls — open the next level
+ * The left of the board's toolbar: the structure navigator's switch, where the board is (the whole
+ * graph, or the containers focused inside), how the board is laid out (Islands, Flow or Tree), the level controls — open the next level
  * of everything shown, or close it all — and the Arrange menu. On the toolbar's own type scale,
  * so it reads as one row with the tools on its right.
  */
 import type { ReactNode } from 'react'
-import { ChevronsDown, ChevronsUp, Group, Network, Workflow } from 'lucide-react'
+import { ChevronsDown, ChevronsUp, Group, Network, PanelLeft, Workflow } from 'lucide-react'
 import { HoverTip } from '@/components/ui/HoverTip'
 import { Segmented } from '@/components/ui/Segmented'
 import { cn } from '@/lib/utils'
@@ -17,7 +17,9 @@ const ARRANGEMENTS = [
   { value: 'tree' as const, label: 'Tree', icon: Network },
 ]
 
-export function BoardLead({ path, arrangement, onArrangement, onOpenLevel, onCloseAll, canOpen, canClose, busy, arrange }: {
+export function BoardLead({ navigator, path, arrangement, onArrangement, onOpenLevel, onCloseAll, canOpen, canClose, busy, arrange }: {
+  /** The structure navigator: shown, and its switch. */
+  navigator?: { open: boolean; onToggle: () => void }
   /** Where the board is (BoardPath). */
   path: ReactNode
   arrangement: Arrangement
@@ -34,6 +36,19 @@ export function BoardLead({ path, arrangement, onArrangement, onOpenLevel, onClo
   const tool = 'inline-flex items-center gap-2 h-9 px-3 rounded-xl text-sm font-medium whitespace-nowrap transition-colors disabled:opacity-40 disabled:cursor-not-allowed'
   return (
     <>
+      {navigator && (
+        <HoverTip label={navigator.open ? 'Hide the structure' : 'Show the structure'} detail="Everything loaded, as a tree beside the board: what is in view marked, a click goes there.">
+          <button
+            type="button"
+            className={cn(tool, 'px-2.5', navigator.open ? 'text-accent-lineage bg-accent-lineage/10 hover:bg-accent-lineage/15' : 'text-ink-secondary hover:bg-black/[0.05] dark:hover:bg-white/[0.07]')}
+            aria-label="Structure"
+            aria-pressed={navigator.open}
+            onClick={navigator.onToggle}
+          >
+            <PanelLeft className="w-4 h-4" />
+          </button>
+        </HoverTip>
+      )}
       {path}
       <HoverTip label="How the board is laid out" detail="Islands draws what an entity holds inside it; Flow lays every card out by its lineage, sources first, each naming where it sits; Tree hangs what an entity holds below it, level by level. What is open stays open.">
         <Segmented label="How the board is laid out" options={ARRANGEMENTS} value={arrangement} onChange={onArrangement} size="lg" />

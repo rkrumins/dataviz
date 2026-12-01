@@ -71,6 +71,16 @@ Every new capability ships behind its own switch, off by default.
     arrives: the board backs out of a focus that leaves it out, opens the way down, widens a window
     that hides it (the 40th of 1,200 tables included) or, past a window's cap, focuses inside its
     container; then it centres on it, and stays on it while the board settles around it.
+  - **The structure beside the board:** a panel at the board's left lists everything loaded as a
+    tree — every top-level entity, and under each open container all it has loaded, by name, with
+    how many each holds and what is not loaded yet ("Load 38 more"). It and the board are one:
+    opening or closing a row opens or closes the card on the board (and the other way round); a
+    click selects an entity and goes there; pointing at a row lights it on the board, and pointing
+    at a card lights its row and the rows above it; a bar marks what is in view, and what lies
+    behind a "+N more" or outside where the board is focused says so. A search keeps what matches
+    and what holds it. It works from the keys alone (↑ ↓ Home End, → ← to open, close or step,
+    ⇧→ for the next level, Enter to go there, Space to add to the selection), can be resized, and
+    hides from the toolbar's first button.
   - **Calm:** opening one entity moves only what comes after it, gliding; zooming changes only how
     much each card says (far out, the board reads like a map of titles) and never opens, closes or
     moves anything.

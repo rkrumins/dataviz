@@ -93,8 +93,10 @@ import {
 import { planIsDone, revealCamera, revealPlan } from './model/reveal'
 import type { VisibleTree } from './model/types'
 import { buildVisibleTree, isDrawable, stableOrder } from './model/visibleModel'
+import { StructurePanel, type StructurePanelProps } from './navigator/StructurePanel'
 import { BoardFocus, BoardFocusContext } from './state/boardFocus'
 import { BoardPorts, BoardPortsContext } from './state/boardPorts'
+import { BoardView, BoardViewContext } from './state/boardView'
 import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, writeMine, type Camera } from './state/arrangement'
 import { createExplorerStore, directionOf, ExplorerStoreContext, pinKey, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
 import { NODE_TYPE, newFlowCache, STUBS_PER_SIDE, toFlowNodes, toStubNodes, type BoardNode } from './toFlow'
@@ -603,16 +605,37 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     }
     if (pending.length > 0) void loadChildrenBatch(pending)
   }, [rf, loadChildrenBatch])
+  // What is in view, for the structure navigator's bars: the entities and rows on screen, and the
+  // containers they are drawn in — published whenever the camera rests and when the board changes.
+  const [boardView] = useState(() => new BoardView())
+  const publishInView = useCallback(() => {
+    const L = latest.current
+    const board = document.querySelector('[data-testid="graph-board"]')?.getBoundingClientRect()
+    if (!rf || !board) return
+    const { x, y, zoom } = rf.getViewport()
+    const view = { x0: -x / zoom, y0: -y / zoom, x1: (board.width - x) / zoom, y1: (board.height - y) / zoom }
+    const ids = new Set<string>()
+    for (const item of L.visible.items.values()) {
+      if (item.kind !== 'entity' && item.kind !== 'row') continue
+      const card = L.layout.absolute.get(item.kind === 'row' ? item.parentId : item.id)
+      if (!card) continue
+      const b = item.kind === 'row' ? { x: card.x, y: card.y + tokens.cardH + item.index * tokens.rowH, w: card.w, h: tokens.rowH } : card
+      if (b.x > view.x1 || b.x + b.w < view.x0 || b.y > view.y1 || b.y + b.h < view.y0) continue
+      for (let p: string | null = item.id; p && !ids.has(p); p = L.visible.items.get(p)?.parentId ?? null) ids.add(p)
+    }
+    boardView.set(ids)
+  }, [rf, boardView, tokens])
   useEffect(() => {
-    const timer = setTimeout(loadInView, LINEAGE_SETTLE_MS)
+    const timer = setTimeout(() => { loadInView(); publishInView() }, LINEAGE_SETTLE_MS)
     return () => clearTimeout(timer)
-  }, [visible, loadInView])
+  }, [visible, layout, loadInView, publishInView])
 
   const onMoveEnd = useCallback((event: MouseEvent | TouchEvent | null, viewport: Camera) => {
     camera.current = viewport
     if (event) saveSoon.current?.()
     loadInView()
-  }, [loadInView])
+    publishInView()
+  }, [loadInView, publishInView])
 
   // A restored board's open containers load their first pages, level by level, until what it
   // has open is drawn (or the budget is spent); then opening is the reader's again.
@@ -962,6 +985,16 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     actions.reveal(id)
   }, [actions])
 
+  // ── The structure navigator ────────────────────────────────────
+  const showNavigator = usePreferencesStore((s) => s.showGraphNavigator) ?? true
+  const setShowNavigator = usePreferencesStore((s) => s.setShowGraphNavigator)
+  const navigatorWidth = usePreferencesStore((s) => s.graphNavigatorWidth) ?? 288
+  const setNavigatorWidth = usePreferencesStore((s) => s.setGraphNavigatorWidth)
+  const navInput = useMemo<StructurePanelProps['input']>(
+    () => ({ nodes, nodeIndex, containment, expanded, scope, visible, canContain, pagerHasMore }),
+    [nodes, nodeIndex, containment, expanded, scope, visible, canContain, pagerHasMore])
+  const onNavLoadMore = useCallback((id: string) => { void loadChildren(id) }, [loadChildren])
+
 
   // ── Open levels ────────────────────────────────────────────────
   const expandBelow = useExpandBelow({
@@ -980,6 +1013,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     labelOf: (id) => String(nodeIndex.get(id)?.data?.label ?? id),
   })
   const rootEntities = useMemo(() => visible.roots.filter((id) => visible.items.get(id)?.kind === 'entity'), [visible])
+  const expandLevels = expandBelow.expand
+  const onNavOpenLevel = useCallback((id: string) => expandLevels([id], false), [expandLevels])
 
   // ── Selection, menus, keys ─────────────────────────────────────
   const [multiSelectArmed, setMultiSelectArmed] = useState(false)
@@ -1089,10 +1124,12 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     <BoardActionsContext.Provider value={actions}>
     <BoardFocusContext.Provider value={focus}>
     <BoardPortsContext.Provider value={boardPorts}>
+    <BoardViewContext.Provider value={boardView}>
     <div className={cn('w-full h-full relative flex flex-col', className)}>
       <CanvasToolRow
         lead={(
           <BoardLead
+            navigator={{ open: showNavigator, onToggle: () => setShowNavigator(!showNavigator) }}
             path={<BoardPath scope={scope} onGo={(depth) => goTo(scope.slice(0, depth))} />}
             arrangement={arrangement}
             onArrangement={(a) => {
@@ -1144,6 +1181,21 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         onRevealOnCanvas={(id) => void reveal(id)}
       />
       <div className="flex-1 min-h-0 flex">
+        {showNavigator && (
+          <StructurePanel
+            width={navigatorWidth}
+            onWidth={setNavigatorWidth}
+            onClose={() => setShowNavigator(false)}
+            input={navInput}
+            loading={loadingNodes ?? EMPTY_SET}
+            failed={failedNodes ?? EMPTY_SET}
+            selectedIds={selectedIds}
+            onLoadMore={onNavLoadMore}
+            onOpenLevel={onNavOpenLevel}
+          />
+        )}
+        {/* The board and its drawers: a drawer's widest leaves the board room, not the panel. */}
+        <div className="flex-1 min-w-0 flex">
         <div className="relative flex-1 min-w-0">
           <GraphBoard
             nodes={flowNodes}
@@ -1187,6 +1239,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
             onReverseEdge={canEditGraph ? interactions.reverseEdge : undefined}
           />
         )}
+        </div>
       </div>
       <CanvasContextMenu
         isOpen={interactions.state.contextMenu.isOpen}
@@ -1199,6 +1252,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         viewOnly={!canEditGraph}
       />
     </div>
+    </BoardViewContext.Provider>
     </BoardPortsContext.Provider>
     </BoardFocusContext.Provider>
     </BoardActionsContext.Provider>

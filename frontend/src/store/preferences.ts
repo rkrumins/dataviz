@@ -196,6 +196,12 @@ interface PreferencesState {
    *  the Context View's. Default Adaptive — its lines show at rest. */
   boardLineMode: LineageRenderMode
   setBoardLineMode: (mode: LineageRenderMode) => void
+  /** The Graph board's structure navigator (everything loaded, as a tree at its left): shown, and
+   *  how wide. */
+  showGraphNavigator: boolean
+  setShowGraphNavigator: (show: boolean) => void
+  graphNavigatorWidth: number
+  setGraphNavigatorWidth: (width: number) => void
   /** "Expand" on a container (its menu, the selection bar, ⇧→): the next level
    *  inside at a time, or every level (with checkpoints) — see useExpandBelow. */
   expandDepthMode: 'level' | 'all'
@@ -573,6 +579,10 @@ export const usePreferencesStore = create<PreferencesState>()(
       setLineageRenderMode: (lineageRenderMode) => set({ lineageRenderMode }),
       boardLineMode: 'auto',
       setBoardLineMode: (boardLineMode) => set({ boardLineMode }),
+      showGraphNavigator: true,
+      setShowGraphNavigator: (showGraphNavigator) => set({ showGraphNavigator }),
+      graphNavigatorWidth: 288,
+      setGraphNavigatorWidth: (graphNavigatorWidth) => set({ graphNavigatorWidth }),
       expandDepthMode: 'level',
       setExpandDepthMode: (expandDepthMode) => set({ expandDepthMode }),
       lineageAutoThreshold: 5,

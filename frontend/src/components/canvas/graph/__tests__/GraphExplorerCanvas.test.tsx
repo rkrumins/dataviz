@@ -231,4 +231,27 @@ describe('GraphExplorerCanvas', () => {
     await act(async () => { fireEvent.click(finance) })
     expect(useCanvasStore.getState().selectedNodeIds).toEqual(['d:0'])
   }, 20000)
+
+  it('lists what is loaded beside the board: its chevron opens there, a click goes there, a search keeps what matches', async () => {
+    await mount()
+    const panel = screen.getByRole('complementary', { name: 'Structure' })
+    const items = () => within(panel).queryAllByRole('treeitem')
+    expect(items()).toHaveLength(3)
+    // One open set: the panel's chevron opens the card on the board.
+    await act(async () => { fireEvent.click(within(panel).getByRole('treeitem', { name: /Finance/ }).querySelector('.gx-nav-chevron')!) })
+    await waitFor(() => expect(nodeEl('d:0/s:0')).not.toBeNull())
+    expect(chevronOf('d:0')).toHaveAttribute('aria-expanded', 'true')
+    await waitFor(() => expect(items().length).toBe(3 + shape.systems))
+    // A click selects it and goes there.
+    const system = items()[1]
+    await act(async () => { fireEvent.click(system) })
+    expect(useCanvasStore.getState().selectedNodeIds).toEqual([system.getAttribute('data-row')])
+    // A search keeps what matches and the containers above it.
+    fireEvent.change(within(panel).getByRole('searchbox', { name: 'Find in what’s loaded' }), { target: { value: 'payments' } })
+    await waitFor(() => expect(items().length).toBeLessThan(3 + shape.systems))
+    const kept = items().map((el) => el.getAttribute('data-row'))
+    expect(kept[0]).toBe('d:0')
+    expect(kept.slice(1).every((id) => id!.startsWith('d:0/'))).toBe(true)
+    expect(within(panel).getByText(/found/)).toBeInTheDocument()
+  }, 20000)
 })
