@@ -729,8 +729,6 @@ running in any shipped deployment. The smaller ones:
   ([Versioning: Scale, Limits & Roadmap](versioning/09-scale-limits-and-roadmap.md) §5).
 - The Postgres property index ships a migration and a model, and nothing at
   runtime imports `backend/app/providers/property_index.py`.
-- `backend/app/graphql/types.py` defines a GraphQL schema that nothing imports
-  or mounts, for a library that is not installed.
 - And this register: its previous revision said a Redis outage fails readiness.
 
 **Recommendation — a recurring "assert the assertion" pass.** Once a release,

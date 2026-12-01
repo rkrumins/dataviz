@@ -787,11 +787,6 @@ is in the API Guide's [Run a lineage trace](/docs/api-guide#run-a-lineage-trace)
 | `POST /trace/expand` | `ExpandRequest{sourceUrn, targetUrn, nextLevel?, lineageEdgeTypes?, includeContainmentEdges (true), drillAnchor?}` | `TraceResult` — the finer nodes and edges inside one rolled-up edge; at the finest level it reads raw lineage edges |
 | `POST /trace/expand-batch` | `{pairs: [{sourceUrn, targetUrn, nextLevel}], lineageEdgeTypes?, includeContainmentEdges (true)}` | One merged `TraceResult`. A pair that fails is left out and the rest return; if every pair fails, **404**; a pair shed for load makes the whole batch **429** with `Retry-After`; an empty `pairs` is **400** |
 
-> **Limitation — v1 trace is gone.** `POST /api/v1/{ws_id}/graph/trace` answers **410** with RFC 8594
-> headers: `Sunset`, `Deprecation: true` and a `Link` to a successor. That `Link`, and the body's
-> `{"error": {"code": "v1_trace_deprecated", …}}`, name `/api/v2/{ws_id}/graph/trace` — **a router
-> this release does not mount**. Use `POST /api/v1/{ws_id}/graph/trace/v2` for rolled-up lineage, or
-> `/trace/closure` for an exact walk.
 
 ---
 
@@ -812,7 +807,7 @@ is in the API Guide's [Run a lineage trace](/docs/api-guide#run-a-lineage-trace)
 | Draft-aware graph plane | `backend/app/api/v1/endpoints/graph.py` | `get_context_engine`, `_cache_scope`, `_invalidate_cache`, `apply_graph_changes`, `delete_impact`, `_resolve_containment_types`, `_resolve_ontology_rules` |
 | Enablement and re-sync | `backend/app/api/v1/endpoints/graph.py`, `backend/app/services/versioning/bootstrap_worker.py` | `bootstrap_versioned_graph_endpoint`, `bootstrap_status_endpoint`, `bootstrap_retry_endpoint`, `bootstrap_abandon_endpoint`, `resync_versioned_graph_endpoint`; `bootstrap_status` |
 | The size guard's answer | `backend/app/main.py` | `_graph_too_large_to_sync_handler` |
-| Trace routes and models | `backend/app/api/v1/endpoints/graph.py`, `backend/common/models/graph.py` | `trace_v2`, `trace_closure`, `trace_expand`, `trace_expand_batch`, `get_lineage_trace_deprecated`; `TraceRequest`, `TraceClosureRequest`, `ExpandRequest`, `TraceResult`, `TraceClosureResult` |
+| Trace routes and models | `backend/app/api/v1/endpoints/graph.py`, `backend/common/models/graph.py` | `trace_v2`, `trace_closure`, `trace_expand`, `trace_expand_batch`; `TraceRequest`, `TraceClosureRequest`, `ExpandRequest`, `TraceResult`, `TraceClosureResult` |
 
 ## See also
 

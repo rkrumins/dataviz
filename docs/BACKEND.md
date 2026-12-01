@@ -91,7 +91,6 @@ All under `/api/v1/{ws_id}/graph`, in `backend/app/api/v1/endpoints/graph.py`:
 | `POST /trace/expand` | `sourceUrn`, `targetUrn`, `nextLevel`, optional `drillAnchor` | The finer entities and edges inside one rollup edge |
 | `POST /trace/expand-batch` | `pairs` (each `sourceUrn`, `targetUrn`, `nextLevel`), `lineageEdgeTypes` | The merged result for many rollup edges. A pair that fails is left out, and the result is marked truncated when a pair could not be answered right now; if every pair fails it answers `404` with the errors |
 | `POST /trace/closure` | `urn`, `direction`, `upstreamDepth` and `downstreamDepth` (default 1, at most 25), `maxNodes`, `seedUrns`, `excludeUrns`, `afterCursor`, `seedCursor`, `grain` | One page of a walk over raw lineage around a focus, with a frontier and cursors to continue it; `grain: "coarse"` returns the rollup cells around the focus in one shot |
-| `POST /trace` | — | `410 Gone`; the original trace is retired |
 
 What every trace endpoint shares:
 
@@ -169,7 +168,6 @@ They are on unless `ENV` is `prod` or `production`; set `API_DOCS_ENABLED=true` 
 | 403 | Not permitted (`missing_permission`, naming the permission); also `csrf_failed`, `feature_disabled` and `password_change_required`; and more than an API key may do (`api_key_not_allowed`, `api_key_read_only`, `api_key_out_of_scope`, `api_key_cannot_publish`) |
 | 404 | Not found |
 | 409 | A conflict: a duplicate, a stale version, a delete blocked by references, or an identity-provider-owned field |
-| 410 | A retired endpoint (`POST /{ws_id}/graph/trace`) |
 | 413 | The request body is too large |
 | 422 | The request failed validation |
 | 429 | Rate-limited or shed under load; honour `Retry-After`. The per-address limits from slowapi (sign-in, making keys) answer `{"error": "Rate limit exceeded: …"}` with no `Retry-After` |

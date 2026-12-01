@@ -10,7 +10,7 @@ from typing import AsyncIterator, Awaitable, Callable, List, Optional, Dict, Any
 from .native_query import NativeQueryResult
 from ..models.graph import (
     GraphNode, GraphEdge, NodeQuery, EdgeQuery,
-    LineageResult, GraphSchemaStats, OntologyMetadata,
+    GraphSchemaStats, OntologyMetadata,
     ChildrenWithEdgesResult, ChildrenBatchParent, TopLevelNodesResult, NodePage,
     TraceResult, TraceClosureResult,
 )
@@ -438,37 +438,6 @@ class GraphDataProvider(ABC):
     # ==========================================
 
     @abstractmethod
-    async def get_upstream(
-        self,
-        urn: str,
-        depth: int,
-        include_column_lineage: bool = False,
-        descendant_types: Optional[List[str]] = None,
-    ) -> LineageResult:
-        pass
-
-    @abstractmethod
-    async def get_downstream(
-        self,
-        urn: str,
-        depth: int,
-        include_column_lineage: bool = False,
-        descendant_types: Optional[List[str]] = None,
-    ) -> LineageResult:
-        pass
-
-    @abstractmethod
-    async def get_full_lineage(
-        self,
-        urn: str,
-        upstream_depth: int,
-        downstream_depth: int,
-        include_column_lineage: bool = False,
-        descendant_types: Optional[List[str]] = None,
-    ) -> LineageResult:
-        pass
-
-    @abstractmethod
     async def get_aggregated_edges_between(
         self,
         source_urns: List[str],
@@ -477,17 +446,6 @@ class GraphDataProvider(ABC):
         containment_edges: List[str],
         lineage_edges: List[str],
     ) -> Any:
-        pass
-
-    @abstractmethod
-    async def get_trace_lineage(
-        self,
-        urn: str,
-        direction: str,
-        depth: int,
-        containment_edges: List[str],
-        lineage_edges: List[str],
-    ) -> LineageResult:
         pass
 
     # ------------------------------------------------------------------ #

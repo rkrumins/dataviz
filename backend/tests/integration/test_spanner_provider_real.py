@@ -98,29 +98,6 @@ async def test_get_children_with_containment_types(spanner_provider):
 
 @skip_if_no_real_spanner
 @pytest.mark.asyncio
-async def test_get_full_lineage_via_quantified_path(spanner_provider):
-    nodes = [
-        GraphNode(urn="urn:test:ds:1", entityType="dataset", displayName="1"),
-        GraphNode(urn="urn:test:ds:2", entityType="dataset", displayName="2"),
-        GraphNode(urn="urn:test:ds:3", entityType="dataset", displayName="3"),
-    ]
-    edges = [
-        GraphEdge(id="e12", sourceUrn="urn:test:ds:1", targetUrn="urn:test:ds:2", edgeType="DERIVES_FROM"),
-        GraphEdge(id="e23", sourceUrn="urn:test:ds:2", targetUrn="urn:test:ds:3", edgeType="DERIVES_FROM"),
-    ]
-    spanner_provider.set_resolved_edge_metadata({}, ["DERIVES_FROM"])
-    await spanner_provider.save_custom_graph(nodes, edges)
-
-    res = await spanner_provider.get_full_lineage(
-        "urn:test:ds:1", upstream_depth=0, downstream_depth=3,
-    )
-    found = {n.urn for n in res.nodes}
-    assert "urn:test:ds:2" in found
-    assert "urn:test:ds:3" in found
-
-
-@skip_if_no_real_spanner
-@pytest.mark.asyncio
 async def test_aggregated_materialize_then_count(spanner_provider):
     # Set up a hierarchy: schemaA contains ds1, schemaB contains ds2.
     nodes = [

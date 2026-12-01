@@ -482,7 +482,7 @@ timeline
 | Integrations | Additional provider adapters (Apache Atlas, dbt, Airflow) | Not started |
 | Integrations | DataHub beyond connectivity | Not started — the adapter answers ping, stats and basic lineage only |
 | Integrations | Event-streaming lineage ingestion | Partly covered — a drift probe notices an external load within about a minute, and a refresh endpoint takes push notice ([External Change Notification](features/external-change-notification.md)) |
-| Enterprise | GraphQL API layer | Not started — `backend/app/graphql/types.py` is an unused sketch |
+| Enterprise | GraphQL API layer | Not started |
 | Enterprise | A general access-policy engine | Not started — workspace-scoped roles, group bindings, custom roles and per-view grants cover most needs today |
 | Collaboration | Conversations | Shipped as a preview behind `conversationsEnabled` (off by default) — questions on views and data sources reach their owners and data contacts, with replies, accepted answers, reminders, an Inbox and people's profiles ([Asking Questions](/guide/asking-questions)); change proposals ship as versioning pull requests with reviewers |
 | Collaboration | Annotations on the canvas; email or chat delivery and notification preferences | Not started — questions are answered in the app and its Inbox only |
