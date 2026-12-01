@@ -25,6 +25,14 @@ Every new capability ships behind its own switch, off by default.
   - **Containment you can see:** an open entity's children are drawn inside it, level after level
     (domain, system, application, container, table); a table lists its columns as rows. **Tree**
     hangs the same open entities below their parent on lines instead — one switch, nothing closes.
+  - **Every relationship, at every level:** what you open brings its relationships with it.
+    Lineage arrives rolled up to what is drawn, and the view's other relationship types —
+    ownership, usage, references and so on — each come in their own colour, dotted, with a badge
+    naming them when lit, landing on the nearest card drawn for each end. Lines between the same
+    two cards spread apart. The **Legend** lists what is on the board with counts; you can hide a
+    kind, show it alone, or show them all again, and it is kept for you per view. Lines now show at
+    rest: the board has its own **Display › Edge density** (On hover, On click, Adaptive, All
+    edges), Adaptive by default — the Context View keeps its own.
   - **Islands, not boxes in boxes:** an open domain or system is a soft region in its type's
     colour, named by a tab at its top left ("Finance · Domain · 8 systems", a chevron to close it, ⋯
     for its menu); the second level sits a little raised off the first. From the third level down an

@@ -192,6 +192,10 @@ interface PreferencesState {
   // Switching to 'raw' is the user's explicit opt-in to render everything.
   lineageRenderMode: LineageRenderMode
   setLineageRenderMode: (mode: LineageRenderMode) => void
+  /** The new Graph board's own edge density (Display › Lines): the same choices, kept apart from
+   *  the Context View's. Default Adaptive — its lines show at rest. */
+  boardLineMode: LineageRenderMode
+  setBoardLineMode: (mode: LineageRenderMode) => void
   /** "Expand" on a container (its menu, the selection bar, ⇧→): the next level
    *  inside at a time, or every level (with checkpoints) — see useExpandBelow. */
   expandDepthMode: 'level' | 'all'
@@ -567,6 +571,8 @@ export const usePreferencesStore = create<PreferencesState>()(
       // Lineage rendering
       lineageRenderMode: 'stubs',
       setLineageRenderMode: (lineageRenderMode) => set({ lineageRenderMode }),
+      boardLineMode: 'auto',
+      setBoardLineMode: (boardLineMode) => set({ boardLineMode }),
       expandDepthMode: 'level',
       setExpandDepthMode: (expandDepthMode) => set({ expandDepthMode }),
       lineageAutoThreshold: 5,
@@ -802,6 +808,7 @@ export const usePreferencesStore = create<PreferencesState>()(
       merge: (persisted, current) => {
         const state = { ...current, ...(persisted as Partial<PreferencesState>) }
         if (!LINEAGE_RENDER_MODES.includes(state.lineageRenderMode)) state.lineageRenderMode = current.lineageRenderMode
+        if (!LINEAGE_RENDER_MODES.includes(state.boardLineMode)) state.boardLineMode = current.boardLineMode
         return state
       },
       migrate: (persisted, version) => {

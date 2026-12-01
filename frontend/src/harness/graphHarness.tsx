@@ -98,7 +98,7 @@ const density = params.get('density') as CanvasDensity | null
 if (density) usePreferencesStore.setState({ canvasDensity: density } as never)
 // Edge density: stubs (On hover), click, auto (Adaptive), raw (All edges).
 const lines = params.get('lines') as LineageRenderMode | null
-if (lines) usePreferencesStore.setState({ lineageRenderMode: lines } as never)
+if (lines) usePreferencesStore.setState({ boardLineMode: lines } as never)
 useSchemaStore.setState({
   activeViewId: 'harness-view',
   schema: {

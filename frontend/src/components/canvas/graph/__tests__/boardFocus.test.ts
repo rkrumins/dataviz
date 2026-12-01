@@ -13,7 +13,7 @@ function line(source: LineEnd, target: LineEnd, sourceEntity = source.node, targ
   const key = (e: LineEnd) => (e.slot ? `${e.node}#${e.slot}` : e.node)
   return {
     id: `${key(source)}>${key(target)}`, source, target, sourceEntity, targetEntity,
-    weight: 1, types: [], members: [], rollup: false, partial: false,
+    weight: 1, types: [], members: [], rollup: false, partial: false, kind: 'lineage',
   }
 }
 
@@ -102,5 +102,19 @@ describe('pointing at the board', () => {
     expect(crowd.every((l) => f.lineLight(l.id) === 'out')).toBe(true)
     f.point(null, crowd[0].id)
     expect(f.lineLight(crowd[0].id)).toBe('on+')
+  })
+})
+
+describe('links on the board', () => {
+  it('lights what a link joins plainly, and never moves a link', () => {
+    const focus = new BoardFocus()
+    focus.configure('focus', true)
+    const flowLine = line(end('a'), end('b'))
+    const linkLine: BoardLine = { ...line(end('a'), end('c')), id: 'a>c>USES', types: ['USES'], kind: 'link' }
+    focus.setLines([flowLine, linkLine])
+    focus.point('a')
+    expect(focus.entityLight('b')).toBe('out')
+    expect(focus.entityLight('c')).toBe('host')
+    expect(focus.lineLight('a>c>USES')).toBe('out')
   })
 })

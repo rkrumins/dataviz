@@ -274,6 +274,95 @@ interface LineageDisplaySectionsProps {
 }
 
 /**
+ * EdgeDensitySection — how many lines a canvas draws at once: On hover, On click, Adaptive, All
+ * edges. The Context View's (with its budget and Flow ribbons, `extras`) and the new Graph
+ * board's, each on its own setting.
+ */
+export function EdgeDensitySection({ mode, onMode, disabled = false, simple = false, extras = true }: {
+  mode: LineageRenderMode
+  onMode: (mode: LineageRenderMode) => void
+  disabled?: boolean
+  simple?: boolean
+  /** The adaptive budget and Flow ribbons — settings the Context View shares. */
+  extras?: boolean
+}) {
+  const density = DENSITY_OPTIONS.find(o => o.mode === mode)
+  // The short form keeps a switch that is on, so it can still be turned off.
+  const showFlowRibbons = usePreferencesStore((s) => s.showFlowRibbons) ?? false
+  return (
+    // One section id under either title, so its open state carries.
+    <CollapsibleSection
+      id="edge-density"
+      icon={Layers}
+      title={simple ? 'How many lines' : 'Edge Density'}
+      summary={(simple ? density?.plainLabel : density?.label) ?? 'Adaptive'}
+    >
+      <p className="px-1 pt-1 pb-2 text-[11px] text-ink-muted/80 leading-snug">
+        {simple ? 'How many lines the canvas draws at once.' : 'How many edges materialise on the canvas at once.'}
+        <span className="block mt-0.5">A trace draws every line it walks, whatever this is set to.</span>
+      </p>
+      <div
+        role="radiogroup"
+        aria-label={simple ? 'How many lines' : 'Edge density'}
+        className="flex flex-col gap-1"
+      >
+        {DENSITY_OPTIONS.map(opt => {
+          const active = mode === opt.mode
+          return (
+            <button
+              key={opt.mode}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              disabled={disabled}
+              onClick={() => onMode(opt.mode)}
+              className={cn(
+                'flex items-start gap-2.5 px-2.5 py-2 rounded-lg border text-left transition-colors',
+                disabled && 'cursor-not-allowed',
+                active
+                  ? 'bg-accent-lineage/15 border-accent-lineage/40 shadow-sm shadow-accent-lineage/10 dark:bg-accent-lineage/20 dark:border-accent-lineage/35'
+                  : 'bg-black/[0.02] border-transparent hover:bg-black/[0.05] hover:border-black/[0.08] dark:bg-white/[0.02] dark:hover:bg-white/[0.05] dark:hover:border-white/[0.06]',
+              )}
+            >
+              <div
+                className={cn(
+                  'mt-0.5 w-3.5 h-3.5 rounded-full border-2 flex-shrink-0 flex items-center justify-center transition-colors',
+                  active ? 'border-accent-lineage' : 'border-ink-muted/40',
+                )}
+              >
+                {active && (
+                  <div className="w-1.5 h-1.5 rounded-full bg-accent-lineage" />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div
+                  className={cn(
+                    'text-[12px] font-medium leading-tight flex items-baseline gap-1.5',
+                    active ? 'text-accent-lineage' : 'text-ink',
+                  )}
+                >
+                  <span>{simple ? opt.plainLabel : opt.label}</span>
+                  {!simple && (
+                    <span className="text-[10px] text-ink-muted/60 font-normal">
+                      ({opt.technical})
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-ink-muted/80 leading-snug mt-0.5">
+                  {simple ? opt.plainDescription : opt.description}
+                </div>
+              </div>
+            </button>
+          )
+        })}
+      </div>
+      {extras && !simple && mode !== 'raw' && <AdaptiveBudgetSlider disabled={disabled} mode={mode} />}
+      {extras && mode === 'auto' && (!simple || showFlowRibbons) && <FlowRibbonsToggle disabled={disabled} />}
+    </CollapsibleSection>
+  )
+}
+
+/**
  * LineageDisplaySections — the Edge Density / Direction body shared by the
  * standalone LineageDisplayPopover and the header's consolidated
  * DisplayMenu. Pure content, no trigger/shell/title-bar of its own.
@@ -288,80 +377,9 @@ export function LineageDisplaySections({
   disabled = false,
   simple = false,
 }: LineageDisplaySectionsProps) {
-  const density = DENSITY_OPTIONS.find(o => o.mode === lineageRenderMode)
-  // The short form keeps a switch that is on, so it can still be turned off.
-  const showFlowRibbons = usePreferencesStore((s) => s.showFlowRibbons) ?? false
   return (
     <div className={cn(disabled && 'opacity-50')}>
-      {/* Edge Density — one section id under either title, so its open state carries */}
-      <CollapsibleSection
-        id="edge-density"
-        icon={Layers}
-        title={simple ? 'How many lines' : 'Edge Density'}
-        summary={(simple ? density?.plainLabel : density?.label) ?? 'Adaptive'}
-      >
-        <p className="px-1 pt-1 pb-2 text-[11px] text-ink-muted/80 leading-snug">
-          {simple ? 'How many lines the canvas draws at once.' : 'How many edges materialise on the canvas at once.'}
-          <span className="block mt-0.5">A trace draws every line it walks, whatever this is set to.</span>
-        </p>
-        <div
-          role="radiogroup"
-          aria-label={simple ? 'How many lines' : 'Edge density'}
-          className="flex flex-col gap-1"
-        >
-          {DENSITY_OPTIONS.map(opt => {
-            const active = lineageRenderMode === opt.mode
-            return (
-              <button
-                key={opt.mode}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                disabled={disabled}
-                onClick={() => onSetLineageRenderMode(opt.mode)}
-                className={cn(
-                  'flex items-start gap-2.5 px-2.5 py-2 rounded-lg border text-left transition-colors',
-                  disabled && 'cursor-not-allowed',
-                  active
-                    ? 'bg-accent-lineage/15 border-accent-lineage/40 shadow-sm shadow-accent-lineage/10 dark:bg-accent-lineage/20 dark:border-accent-lineage/35'
-                    : 'bg-black/[0.02] border-transparent hover:bg-black/[0.05] hover:border-black/[0.08] dark:bg-white/[0.02] dark:hover:bg-white/[0.05] dark:hover:border-white/[0.06]',
-                )}
-              >
-                <div
-                  className={cn(
-                    'mt-0.5 w-3.5 h-3.5 rounded-full border-2 flex-shrink-0 flex items-center justify-center transition-colors',
-                    active ? 'border-accent-lineage' : 'border-ink-muted/40',
-                  )}
-                >
-                  {active && (
-                    <div className="w-1.5 h-1.5 rounded-full bg-accent-lineage" />
-                  )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div
-                    className={cn(
-                      'text-[12px] font-medium leading-tight flex items-baseline gap-1.5',
-                      active ? 'text-accent-lineage' : 'text-ink',
-                    )}
-                  >
-                    <span>{simple ? opt.plainLabel : opt.label}</span>
-                    {!simple && (
-                      <span className="text-[10px] text-ink-muted/60 font-normal">
-                        ({opt.technical})
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-ink-muted/80 leading-snug mt-0.5">
-                    {simple ? opt.plainDescription : opt.description}
-                  </div>
-                </div>
-              </button>
-            )
-          })}
-        </div>
-        {!simple && lineageRenderMode !== 'raw' && <AdaptiveBudgetSlider disabled={disabled} mode={lineageRenderMode} />}
-        {lineageRenderMode === 'auto' && (!simple || showFlowRibbons) && <FlowRibbonsToggle disabled={disabled} />}
-      </CollapsibleSection>
+      <EdgeDensitySection mode={lineageRenderMode} onMode={onSetLineageRenderMode} disabled={disabled} simple={simple} />
 
       <div className="h-px bg-black/[0.08] dark:bg-white/[0.06] mx-3" />
 

@@ -47,8 +47,8 @@ const OUT = '.harness'
 const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
   : ['top', 'deep', 'islands-deep', 'islands-deep:dark', 'zoom', 'huge', 'tree', 'tree:dark', 'deep:dark', 'business', 'lines', 'system',
     'columns', 'columns:dark', 'flow', 'flow:dark', 'flow-columns', 'hover', 'focus', 'focus:dark', 'arrange', 'restore']
-/** Edge density per fixture (Display › Edge density); the rest keep the default, On hover. */
-const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto', flow: 'auto', 'flow-columns': 'auto' }
+/** The board's Edge density per fixture (Display › Lines); the rest keep its default, Adaptive. */
+const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto', flow: 'auto', 'flow-columns': 'auto', hover: 'stubs' }
 
 /** Budgets: the slowest single layout (ms) and the longest main-thread task (ms) while stepping. */
 const BUDGET = { layoutMs: 20, longTaskMs: 200 }
@@ -196,7 +196,8 @@ async function checkTree(page, fixture) {
   else ok(`every card sits in its depth's lane (${lanes.length} lanes)`)
 }
 
-const lineIds = (page) => page.$$eval('.gx-lines .gx-line', (els) => els.map((e) => e.getAttribute('data-line-id')))
+/** The lineage lines drawn (links — the view's other relationships — are counted apart). */
+const lineIds = (page) => page.$$eval('.gx-lines .gx-line[data-line-kind="lineage"]', (els) => els.map((e) => e.getAttribute('data-line-id')))
 
 async function watchLongTasks(page) {
   await page.evaluate(() => {

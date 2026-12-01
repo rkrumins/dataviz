@@ -529,6 +529,12 @@ interface UseGraphHydrationOptions {
      * only use loadChildren.
      */
     hydrate?: boolean
+    /**
+     * Relationship types to load with every child page and its priming beside the view's lineage
+     * — the new Graph board's other relationship types. None by default: every other caller asks
+     * exactly as before.
+     */
+    extraEdgeTypes?: readonly string[]
 }
 
 // ─── Conversion Utilities (exported for reuse) ──────────────────────────────
@@ -611,6 +617,16 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
     }, [providerWsId, providerDsId])
     const containmentEdgeTypes = useViewContainmentEdgeTypes()
     const lineageEdgeTypes = useViewLineageEdgeTypes()
+    // By value: a new array of the same types asks the same.
+    const extraKey = (options?.extraEdgeTypes ?? []).join('\u0000')
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the types' joined names
+    const extraEdgeTypes = useMemo(() => [...(options?.extraEdgeTypes ?? [])], [extraKey])
+    /** What a child page and its priming ask for beside containment: the view's lineage and the
+     *  extra types. Untyped, as before, when the view declares no lineage (everything comes). */
+    const pageEdgeTypes = useMemo(() => {
+        const lineage = lineageOnly(lineageEdgeTypes)
+        return lineage.length > 0 ? [...lineage, ...extraEdgeTypes] : undefined
+    }, [lineageEdgeTypes, extraEdgeTypes])
     const rootEntityTypes = useViewRootEntityTypes()
     const schemaEntityTypes = useViewEntityTypes()
     const isSchemaReady = useViewSchemaIsReady()
@@ -769,8 +785,9 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
     // Its flows land like a page does. A failure costs those rows their flows,
     // not the page.
     const unprimedRef = useRef<{ generation: number; ids: string[]; running: boolean }>({ generation: -1, ids: [], running: false })
-    const primeWithRef = useRef({ provider, lineageEdgeTypes, containmentEdgeTypes })
-    useEffect(() => { primeWithRef.current = { provider, lineageEdgeTypes, containmentEdgeTypes } })
+    const primeTypes = pageEdgeTypes ?? lineageEdgeTypes
+    const primeWithRef = useRef({ provider, lineageEdgeTypes: primeTypes, containmentEdgeTypes })
+    useEffect(() => { primeWithRef.current = { provider, lineageEdgeTypes: primeTypes, containmentEdgeTypes } })
     const primeSettled = useCallback(() => {
         const u = unprimedRef.current
         if (u.running || u.ids.length === 0) return
@@ -2090,7 +2107,6 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
             try {
                 const urn = (parentNode.data.urn as string) || parentId
                 const fetchTypes = containmentEdgeTypes.length > 0 ? containmentEdgeTypes : undefined
-                const lineage = lineageOnly(lineageEdgeTypes)
                 let added = 0
 
                 // One call makes progress or proves there is none. A page whose
@@ -2109,7 +2125,7 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
                     // Single round-trip: children + containment edges + lineage edges
                     const result = await provider.getChildrenWithEdges(urn, {
                         edgeTypes: fetchTypes,
-                        lineageEdgeTypes: lineage.length > 0 ? lineage : undefined,
+                        lineageEdgeTypes: pageEdgeTypes,
                         limit: CHILDREN_PAGE_SIZE,
                         // By POSITION, the next one taken from the server: works on
                         // every provider and every naming scheme (no name-based
@@ -2182,7 +2198,7 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
         // with the same key (the task never ran), and when the load aborted
         // or failed — in every one of those cases there is nothing to report.
         return summary
-    }, [provider, containmentEdgeTypes, lineageEdgeTypes, rootEntityTypes, schemaEntityTypes, isSchemaReady, loadingNodes, submitRootPage, markLoading, scheduleLanding, flushLandings])
+    }, [provider, containmentEdgeTypes, pageEdgeTypes, rootEntityTypes, schemaEntityTypes, isSchemaReady, loadingNodes, submitRootPage, markLoading, scheduleLanding, flushLandings])
 
     // ─── loadChildrenBatch ──────────────────────────────────────────────
 
@@ -2227,10 +2243,9 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
                     setFailedNodes(prev => asked.some(id => prev.has(id)) ? new Set([...prev].filter(id => !asked.includes(id))) : prev)
                     markLoading(asked)
                     try {
-                        const lineage = lineageOnly(lineageEdgeTypes)
                         const pages = await provider.getChildrenBatch!(asks.map(a => ({ urn: a.urn, offset: a.at.offset })), {
                             edgeTypes: containmentEdgeTypes.length > 0 ? containmentEdgeTypes : undefined,
-                            lineageEdgeTypes: lineage.length > 0 ? lineage : undefined,
+                            lineageEdgeTypes: pageEdgeTypes,
                             limit: CHILDREN_PAGE_SIZE,
                             includeLineageEdges: true,
                             lineageScope: 'siblings',
@@ -2270,7 +2285,7 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
             }
         }))
         await Promise.all(alone.map(id => loadChildren(id, options)))
-    }, [provider, containmentEdgeTypes, lineageEdgeTypes, loadingNodes, loadChildren, markLoading, scheduleLanding, flushLandings])
+    }, [provider, containmentEdgeTypes, pageEdgeTypes, loadingNodes, loadChildren, markLoading, scheduleLanding, flushLandings])
 
     /**
      * Cancel a queued or in-flight load for `parentId`. Aborts the

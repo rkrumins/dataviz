@@ -1,5 +1,6 @@
 /**
- * The board's lineage lines: one SVG in the viewport, above the open frames and below the cards,
+ * The board's lines — lineage, and the view's other relationships (links) — in one SVG in the
+ * viewport, above the open frames and below the cards,
  * drawn from the layout's boxes — so a line meets exactly the row, header or tile it belongs to,
  * follows a box while it glides, and costs no measuring.
  *
@@ -21,8 +22,12 @@ import { useBoardFocus, useLineLight, usePointedEntity } from '../state/boardFoc
 import { Z, type BoardNode } from '../toFlow'
 import { absoluteBoxes, anchorOf, baseWidth, formatCount, lineGeometry, type LineGeometry } from './geometry'
 
-/** How a line looks at rest: its main type's colour, and its dash. */
-export interface LineLook { color: string; dash: string }
+/** How a line looks at rest: its main type's colour and its dash — and, for a link, whether it
+ *  has a direction (an arrow) and its type's name (on its badge when lit). */
+export interface LineLook { color: string; dash: string; arrow?: boolean; label?: string }
+
+/** How far apart parallel lines between the same two ends are drawn (px per fan slot). */
+const FAN = 6
 
 export interface LineLayerProps {
   /** Drawn at rest. */
@@ -34,12 +39,14 @@ export interface LineLayerProps {
   showDirection: boolean
   /** Lines at rest move too (Line motion › All, on a sparse board). */
   moveAtRest: boolean
+  /** Parallel lines between the same two ends, each line's slot to the side (`fanSlots`). */
+  slots?: ReadonlyMap<string, number>
   onLineClick?: (line: BoardLine) => void
 }
 
 type Geometry = (line: BoardLine) => LineGeometry | null
 
-export function LineLayer({ nodes, shown: latest, fan, look, weight, showDirection, moveAtRest, onLineClick }: LineLayerProps & { nodes: readonly BoardNode[] }) {
+export function LineLayer({ nodes, shown: latest, fan, look, weight, showDirection, moveAtRest, slots, onLineClick }: LineLayerProps & { nodes: readonly BoardNode[] }) {
   const t = useBoardTokens()
   // A new set of lines draws in a pass of its own, after the cards: opening a container answers
   // first, its lineage a moment later. (Lines already drawn follow their boxes in the same frame.)
@@ -59,9 +66,19 @@ export function LineLayer({ nodes, shown: latest, fan, look, weight, showDirecti
       const same = line.source.node === line.target.node
       const from = anchorOf(line.source, 'out', s[0], s[1], t)
       const to = anchorOf(line.target, same ? 'out' : 'in', e[0], e[1], t)
+      // A line beside others between the same two ends sits its slot to the side, within what
+      // it meets (a row, a footer, a card).
+      const slot = slots?.get(line.id) ?? 0
+      if (slot !== 0) {
+        const room = (end: BoardLine['source'], box: Box) =>
+          (end.slot.startsWith('row:') ? t.rowH : end.slot === 'more' ? t.rowsFooter : Math.min(box.h, t.cardH)) / 2 - 4
+        const shift = (r: number) => Math.max(-r, Math.min(r, slot * FAN))
+        from.y += shift(room(line.source, s[1]))
+        to.y += shift(room(line.target, e[1]))
+      }
       return lineGeometry(from, to, same)
     }
-  }, [nodes, t])
+  }, [nodes, t, slots])
   // Roll-ups draw dashed only where a dash can be read: on a sparse board, or lit.
   const sparse = nextRenderTier(shown.length, 'premium') === 'premium'
   const shownIds = useMemo(() => new Set(shown.map((l) => l.id)), [shown])
@@ -123,20 +140,24 @@ const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, look, 
   const light = useLineLight(line.id)
   const lit = light !== ''
   const dir = light.replace('+', '')
-  const moving = light.endsWith('+') || (!lit && !!moveAtRest)
+  const link = line.kind === 'link'
+  // A link never moves (it carries no flow) and keeps its type's colour when lit.
+  const moving = !link && (light.endsWith('+') || (!lit && !!moveAtRest))
   const rest = look(line)
-  const color = dir === 'in' ? 'rgb(var(--nx-lineage-in-rgb))'
+  const color = link ? rest.color
+    : dir === 'in' ? 'rgb(var(--nx-lineage-in-rgb))'
     : dir === 'out' || dir === 'on' ? 'rgb(var(--nx-lineage-out-rgb))'
     : rest.color
   const width = lineStrokeWidth(baseWidth(line.weight), lit ? 'highlighted' : 'idle', weight)
-  const opacity = lit ? 0.95 : line.partial ? 0.35 : line.rollup ? 0.5 : 0.65
-  const dash = lineDash({ isGhost: line.rollup, dashArray: rest.dash }, lit || sparse)
+  const opacity = lit ? 0.95 : line.partial ? 0.35 : link ? 0.55 : line.rollup ? 0.5 : 0.65
+  const dash = link ? rest.dash : lineDash({ isGhost: line.rollup, dashArray: rest.dash }, lit || sparse)
+  const badge = link ? `${rest.label ?? line.types[0]}${line.weight > 1 ? ` · ${formatCount(line.weight)}` : ''}` : formatCount(line.weight)
   return (
-    <g className={cn('gx-line', lit && 'gx-lit')} data-line-id={line.id}>
+    <g className={cn('gx-line', lit && 'gx-lit')} data-line-id={line.id} data-line-kind={line.kind} data-line-type={link ? line.types[0] : undefined}>
       <path d={d} fill="none" stroke={color} strokeWidth={width} strokeOpacity={opacity} strokeLinecap="round" strokeDasharray={dash === 'none' ? undefined : dash} />
       {moving && <path d={d} className="gx-line__flow" fill="none" stroke={color} strokeWidth={Math.max(1.5, width * 0.8)} />}
-      {showDirection && <path d={arrow} fill={color} fillOpacity={opacity} />}
-      {lit && line.weight > 1 && <CountBadge x={labelX} y={labelY} text={formatCount(line.weight)} color={color} />}
+      {showDirection && rest.arrow !== false && <path d={arrow} fill={color} fillOpacity={opacity} />}
+      {lit && (link || line.weight > 1) && <CountBadge x={labelX} y={labelY} text={badge} color={color} />}
       <path
         d={d}
         className="gx-line__hit nopan"
@@ -150,7 +171,7 @@ const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, look, 
 })
 
 function CountBadge({ x, y, text, color }: { x: number; y: number; text: string; color: string }) {
-  const w = 10 + text.length * 6.5
+  const w = 10 + text.length * 6
   return (
     <g className="gx-line__count" transform={`translate(${x} ${y})`}>
       <rect x={-w / 2} y={-9} width={w} height={18} rx={9} fill="var(--nx-bg-elevated)" stroke={color} strokeWidth={1} />

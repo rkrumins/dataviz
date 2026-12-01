@@ -103,7 +103,8 @@ export class BoardFocus {
         if (near.node !== focus) mark(near.node, 'host')
         const far = out ? l.target : l.source
         const farEntity = out ? l.targetEntity : l.sourceEntity
-        mark(farEntity, out ? 'out' : 'in')
+        // Up- or downstream only along lineage: what a link joins is simply lit.
+        mark(farEntity, l.kind === 'link' ? 'host' : out ? 'out' : 'in')
         if (far.node !== farEntity) mark(far.node, 'host')
       }
     }
@@ -125,6 +126,8 @@ export class BoardFocus {
     const crowd = this.motion === 'calm' && lines.size > CALM_MOTION_AT
     let moving = 0
     for (const [id, light] of lines) {
+      // A link carries no flow: it never moves.
+      if (this.byId.get(id)?.kind === 'link') continue
       if (!off && (!crowd || light === 'on') && moving < MOTION_FOCUS_LIMIT) {
         lines.set(id, `${light}+` as LineLight)
         moving++

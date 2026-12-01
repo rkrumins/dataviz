@@ -107,7 +107,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   restoreFetch()
-  usePreferencesStore.setState({ lineageRenderMode: 'stubs' })
+  usePreferencesStore.setState({ boardLineMode: 'stubs' })
 })
 
 describe('GraphExplorerCanvas', () => {
@@ -155,7 +155,7 @@ describe('GraphExplorerCanvas', () => {
   }, 20000)
 
   it('draws the lineage between what it shows, sources first, and opens a line in the drawer', async () => {
-    usePreferencesStore.setState({ lineageRenderMode: 'auto' })
+    usePreferencesStore.setState({ boardLineMode: 'auto' })
     await mount()
     // Finance feeds Sales, Sales feeds Marketing (the estate's tiers).
     await waitFor(() => expect(document.querySelectorAll('.gx-lines .gx-line')).toHaveLength(2), { timeout: 5000 })

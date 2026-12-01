@@ -57,6 +57,9 @@ export interface BoardLine {
   rollup: boolean
   /** An end stands for children the board does not show ("+N more"). */
   partial: boolean
+  /** Lineage (flows: merged per pair, rolled up), or a link — another relationship type of the
+   *  view: one line per pair of drawn ends per type, never rolled up. */
+  kind: 'lineage' | 'link'
 }
 
 export interface LineFrontier {
@@ -77,11 +80,15 @@ export interface LineInput {
   /** Roll-ups among the frontier, and of the frontier with its holders. */
   cells: Iterable<AggregatedEdgeInfo>
   frontier: LineFrontier
+  /** The view's other relationships loaded with the entities (links): drawn per type. */
+  links?: readonly LineageEdge[]
 }
 
 export interface LineProjection {
   /** By id. */
   lines: BoardLine[]
+  /** The links: one per pair of drawn ends per type (`kind: 'link'`). */
+  links: BoardLine[]
   /** Per drawn end (`endKey`), flows to and from entities with nothing drawn for them. */
   outside: ReadonlyMap<string, { in: number; out: number }>
 }
@@ -115,7 +122,7 @@ interface Acc {
   rollupMember: boolean
 }
 
-export function projectLines({ tree, parentOf, relationships, cells, frontier }: LineInput): LineProjection {
+export function projectLines({ tree, parentOf, relationships, cells, frontier, links = [] }: LineInput): LineProjection {
   const items = tree.items
 
   /** An open container's end for what its window leaves out. */
@@ -270,10 +277,81 @@ export function projectLines({ tree, parentOf, relationships, cells, frontier }:
       members: a.members,
       rollup: a.rolled > a.raw || a.rollupMember,
       partial: isMore(a.source) || isMore(a.target),
+      kind: 'lineage',
     })
   }
-  lines.sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
-  return { lines, outside }
+  lines.sort(byId)
+
+  // Links: the view's other relationship types, one line per pair of drawn ends per type. Never
+  // rolled up, never to the board's edge chips (those say "flows"); an end with nothing drawn for
+  // it drops the link.
+  const linkAcc = new Map<string, { source: LineEnd; target: LineEnd; type: string; members: LineageEdge[] }>()
+  for (const edge of links) {
+    const type = normalizeEdgeType(edge)
+    const s = placeOf(edge.source)
+    const t = placeOf(edge.target)
+    if (!s || !t || endKey(s) === endKey(t)) continue
+    const id = `${endKey(s)}>${endKey(t)}>${type}`
+    const a = linkAcc.get(id)
+    if (a) a.members.push(edge)
+    else linkAcc.set(id, { source: s, target: t, type, members: [edge] })
+  }
+  const linkLines: BoardLine[] = [...linkAcc].map(([id, a]) => ({
+    id,
+    source: a.source,
+    target: a.target,
+    sourceEntity: entityOf(a.source),
+    targetEntity: entityOf(a.target),
+    weight: a.members.length,
+    types: [a.type],
+    members: a.members,
+    rollup: false,
+    partial: isMore(a.source) || isMore(a.target),
+    kind: 'link' as const,
+  })).sort(byId)
+  return { lines, links: linkLines, outside }
+}
+
+const byId = (x: BoardLine, y: BoardLine) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0)
+
+/** The filter's key for lineage: its lines merge their types, so lineage is shown or hidden whole. */
+export const LINEAGE_KEY = '__LINEAGE__'
+
+/** The view's other relationship types — what the board draws as links: the types the view shows
+ *  (or, when it names none, every type declared), less containment, lineage and roll-ups. */
+export function linkTypesOf(
+  shown: readonly string[] | undefined,
+  declared: readonly string[],
+  lineage: readonly string[],
+  containment: readonly string[],
+): string[] {
+  const not = new Set([...lineage, ...containment, 'AGGREGATED'].map((t) => t.toUpperCase()))
+  const pool = shown && shown.length > 0 ? shown : declared
+  return [...new Set(pool.map((t) => t.toUpperCase()))].filter((t) => !not.has(t)).sort()
+}
+
+/** Parallel lines between the same two ends, spread apart: lineage in the middle, each link type
+ *  a slot to either side (1, -1, 2, -2… in type order). Lines alone between their ends are left
+ *  out (slot 0). Over every drawn line, so showing one never moves another. */
+export function fanSlots(lines: readonly BoardLine[]): Map<string, number> {
+  const pairs = new Map<string, BoardLine[]>()
+  for (const l of lines) {
+    const key = `${endKey(l.source)}>${endKey(l.target)}`
+    const group = pairs.get(key)
+    if (group) group.push(l)
+    else pairs.set(key, [l])
+  }
+  const slots = new Map<string, number>()
+  for (const group of pairs.values()) {
+    if (group.length < 2) continue
+    const lineage = group.some((l) => l.kind === 'lineage')
+    const linked = group.filter((l) => l.kind === 'link').sort((a, b) => (a.types[0] < b.types[0] ? -1 : 1))
+    linked.forEach((l, i) => {
+      const n = i + (lineage ? 1 : 0)
+      slots.set(l.id, n % 2 === 1 ? (n + 1) / 2 : -n / 2)
+    })
+  }
+  return slots
 }
 
 /** A chip at the board's edge: lineage with an entity outside the scope. */

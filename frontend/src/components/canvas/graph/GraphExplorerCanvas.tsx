@@ -28,7 +28,7 @@ import { Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { isApplePlatform } from '@/lib/platform'
 import { childrenOf, containmentIndexOf, nodeIndexOf } from '@/lib/storeIndex'
-import { toCanvasNode } from '@/lib/canvasNodeMapper'
+import { toCanvasEdge, toCanvasNode } from '@/lib/canvasNodeMapper'
 import { targetFromLine } from '@/lib/drawerEdgeTarget'
 import { generateColorFromType } from '@/lib/type-visuals'
 import { getEdgeTypeDefinition } from '@/utils/edgeTypeUtils'
@@ -41,11 +41,12 @@ import { useCanvasInteractions } from '@/hooks/useCanvasInteractions'
 import { useCanvasKeyboard } from '@/hooks/useCanvasKeyboard'
 import {
   useViewContainmentEdgeTypes, useViewEntityTypeHierarchyMap, useViewEntityTypes, useViewIsContainmentEdge,
-  useViewRelationshipTypes, useViewSchemaIsReady,
+  useViewLineageEdgeTypes, useViewRelationshipTypes, useViewSchemaIsReady,
 } from '@/hooks/useViewSchema'
 import { useGraphProvider } from '@/providers/GraphProviderContext'
 import type { AggregatedEdgeInfo } from '@/providers/GraphDataProvider'
-import { useCanvasStore } from '@/store/canvas'
+import { useCanvasStore, type LineageEdge } from '@/store/canvas'
+import { useConnectionVisibility } from '@/store/connectionVisibility'
 import { useCanvasReveal } from '@/store/canvasReveal'
 import { EXPLORER_TOP_LEVEL_PAGE, useExplorerTopLevelFeed } from '@/store/graphExplorer'
 import { usePersonaMode } from '@/store/persona'
@@ -69,7 +70,7 @@ import { BuilderEmptyState } from '../create/BuilderEmptyState'
 import { BoardActionsContext, BoardTokensContext, type BoardActions } from './boardContext'
 import { ArrangeMenu } from './chrome/ArrangeMenu'
 import { BoardLead } from './chrome/BoardLead'
-import { BoardLegend } from './chrome/BoardLegend'
+import { BoardLegend, type LegendRow } from './chrome/BoardLegend'
 import { BoardMap } from './chrome/BoardMap'
 import { BoardPath } from './chrome/BoardPath'
 import { LaneLabels, type NamedLane } from './chrome/LaneLabels'
@@ -83,7 +84,10 @@ import { flowEdges, flowItems, FlowMemory, layoutFlow } from './layout/flow'
 import type { SiblingEdge } from './layout/order'
 import { OrderMemory } from './layout/orderMemory'
 import { boardTokens, frameChrome } from './layout/tokens'
-import { boundaryStubs, lineFrontier, portCounts, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from './model/lines'
+import {
+  boundaryStubs, fanSlots, LINEAGE_KEY, lineFrontier, linkTypesOf, portCounts, presentLines, projectLines, siblingLinks, TOP,
+  type BoardLine, type PortCounts,
+} from './model/lines'
 import type { VisibleTree } from './model/types'
 import { buildVisibleTree, isDrawable } from './model/visibleModel'
 import { BoardFocus, BoardFocusContext } from './state/boardFocus'
@@ -113,6 +117,9 @@ function ExplorerHost({ className }: { className?: string }) {
 
 const EMPTY_SET: ReadonlySet<string> = new Set()
 const NO_LINKS: readonly SiblingEdge[] = []
+const NO_PORTS: ReadonlyMap<string, PortCounts> = new Map()
+/** A link's stroke: round dots, never mistaken for a roll-up's dashes or a dashed lineage type. */
+const LINK_DASH = '1 5'
 /** The order memory's key for Flow's one layering of the whole board. */
 const FLOW_KEY = '__flow__'
 
@@ -132,6 +139,9 @@ const NO_IDS: readonly string[] = []
 const MAX_BOUNDARY = 200
 /** The board holds still this long before its lineage is asked about. */
 const LINEAGE_SETTLE_MS = 250
+/** The links read between top-level entities: of the first this many, at most this many links. */
+const TOP_LINKS_MAX = 2000
+const TOP_LINKS_LIMIT = 5000
 /** The reader's own arrangement saves this long after they last changed the board. */
 const SAVE_MS = 800
 /** A restored board's open containers load this many first pages per request, and at most this
@@ -163,7 +173,15 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const containmentTypes = useViewContainmentEdgeTypes()
   const hierarchy = useViewEntityTypeHierarchyMap()
   const entityTypes = useViewEntityTypes()
-  const hydration = useGraphHydration()
+  // The view's other relationship types (links): loaded with every page beside lineage, and drawn
+  // per type at whatever level is open.
+  const lineageTypes = useViewLineageEdgeTypes()
+  const relationshipTypes = useViewRelationshipTypes()
+  const linkTypesKey = linkTypesOf(
+    activeView?.content?.visibleRelationshipTypes, relationshipTypes.map((r) => r.id), lineageTypes, containmentTypes,
+  ).join('\u0000')
+  const linkTypes = useMemo(() => (linkTypesKey ? linkTypesKey.split('\u0000') : []), [linkTypesKey])
+  const hydration = useGraphHydration({ extraEdgeTypes: linkTypes })
   const { loadChildren, loadChildrenBatch, cancelChildLoad, loadingNodes, failedNodes, exhaustedParents } = hydration
   const feed = useExplorerTopLevelFeed()
 
@@ -200,7 +218,19 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
 
   // ── Lineage ────────────────────────────────────────────────────
   const isContainment = useViewIsContainmentEdge()
-  const relationships = useMemo(() => edges.filter((e) => !isContainment(normalizeEdgeType(e))), [edges, isContainment])
+  // Lineage (rolled up across levels) and links (the view's other types, drawn as loaded).
+  const { relationships, linkEdges } = useMemo(() => {
+    const linked = new Set(linkTypes)
+    const lineage: LineageEdge[] = []
+    const others: LineageEdge[] = []
+    for (const e of edges) {
+      const type = normalizeEdgeType(e)
+      if (isContainment(type)) continue
+      if (linked.has(type)) others.push(e)
+      else lineage.push(e)
+    }
+    return { relationships: lineage, linkEdges: others }
+  }, [edges, isContainment, linkTypes])
   // Focused inside a container, the rest of the graph as loaded: the entities beside the scope and
   // beside each container above it (the top level's included).
   const boundary = useMemo(() => {
@@ -233,9 +263,33 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   }, [aggregatedEdges, holderEdges])
   const parentOf = useCallback((id: string) => containment.parentEdgeOf.get(id)?.source, [containment])
   const projection = useMemo(
-    () => projectLines({ tree: visible, parentOf, relationships, cells, frontier }),
-    [visible, parentOf, relationships, cells, frontier])
-  const ports = useMemo(() => portCounts(projection), [projection])
+    () => projectLines({ tree: visible, parentOf, relationships, cells, frontier, links: linkEdges }),
+    [visible, parentOf, relationships, cells, frontier, linkEdges])
+  // The top level arrives without relationships (its pages carry entities alone): the links between
+  // its loaded entities are read once, when it holds still. Pages below bring their own.
+  const topIds = useMemo(
+    () => nodes.filter((n) => !containment.parentEdgeOf.has(n.id) && isDrawable(n.id, n)).map((n) => n.id),
+    [nodes, containment])
+  const topKey = topIds.join('\u0000')
+  useEffect(() => {
+    if (!provider || linkTypes.length === 0 || topIds.length < 2) return
+    let cancelled = false
+    const timer = setTimeout(() => {
+      provider.getEdgesBetween(topIds.slice(0, TOP_LINKS_MAX), linkTypes, TOP_LINKS_LIMIT)
+        .then((found) => { if (!cancelled && found.length > 0) useCanvasStore.getState().addGraph([], found.map(toCanvasEdge)) })
+        .catch((e) => console.warn('[graph] links between the top level could not be read', e))
+    }, LINEAGE_SETTLE_MS)
+    return () => { cancelled = true; clearTimeout(timer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- topKey: the top level's ids, by value
+  }, [provider, linkTypes, topKey])
+  // The legend's filter, per person and view: lineage shown or hidden whole, each link type alone.
+  const visibility = useConnectionVisibility(activeView?.id ?? '')
+  const hiddenTypes = visibility.hiddenTypes
+  const drawn = useMemo(() => [
+    ...(hiddenTypes.has(LINEAGE_KEY) ? [] : projection.lines),
+    ...projection.links.filter((l) => !hiddenTypes.has(l.types[0])),
+  ], [projection, hiddenTypes])
+  const ports = useMemo(() => (hiddenTypes.has(LINEAGE_KEY) ? NO_PORTS : portCounts(projection)), [projection, hiddenTypes])
   // A container's children read in their lineage's direction, and keep that order once it settles.
   const links = useMemo(() => siblingLinks(projection.lines, visible), [projection, visible])
   const [orderMemory] = useState(() => new OrderMemory())
@@ -346,29 +400,46 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   }, [askKey, fetchAggregated, fetchHolders])
 
   // ── How lines are drawn ────────────────────────────────────────
-  const renderMode = usePreferencesStore((s) => s.lineageRenderMode)
+  const renderMode = usePreferencesStore((s) => s.boardLineMode)
+  const setBoardLineMode = usePreferencesStore((s) => s.setBoardLineMode)
   const lineBudget = usePreferencesStore((s) => s.autoStubThreshold)
   const lineWeight = usePreferencesStore((s) => s.lineWeight)
   const lineMotion = usePreferencesStore((s) => s.lineageMotion)
   const showDirection = usePreferencesStore((s) => s.showEdgeDirection)
   const selectedIds = useCanvasStore((s) => s.selectedNodeIds)
-  const relationshipTypes = useViewRelationshipTypes()
   const presented = useMemo(
-    () => presentLines(projection.lines, renderMode, lineBudget, selectedIds),
-    [projection, renderMode, lineBudget, selectedIds])
-  // A line at rest wears its main type's colour and stroke style (a roll-up's dash over it),
-  // resolved once per type on the board.
+    () => presentLines(drawn, renderMode, lineBudget, selectedIds),
+    [drawn, renderMode, lineBudget, selectedIds])
+  const slots = useMemo(() => fanSlots(drawn), [drawn])
+  // A line at rest wears its main type's colour and stroke style (a roll-up's dash over it; a
+  // link's dots), resolved once per type on the board.
   const lineTypes = useMemo(
-    () => [...new Set(projection.lines.map((l) => l.types[0] ?? 'AGGREGATED'))].sort().join('\u0000'),
+    () => [...new Set([...projection.lines, ...projection.links].map((l) => l.types[0] ?? 'AGGREGATED'))].sort().join('\u0000'),
     [projection])
   const typeLooks = useMemo(() => new Map(lineTypes.split('\u0000').map((type) => {
     const def = getEdgeTypeDefinition(type, relationshipTypes, containmentTypes)
-    return [type, { color: def.color, strokeStyle: def.strokeStyle }] as const
+    const declared = relationshipTypes.find((r) => r.id.toUpperCase() === type)
+    return [type, { color: def.color, strokeStyle: def.strokeStyle, label: declared?.name ?? def.label, oneWay: !declared?.bidirectional }] as const
   })), [lineTypes, relationshipTypes, containmentTypes])
   const look = useCallback((line: BoardLine): LineLook => {
     const def = typeLooks.get(line.types[0] ?? 'AGGREGATED')
-    return { color: def?.color ?? 'rgb(148 163 184)', dash: edgeDashArray(line.rollup, def?.strokeStyle) }
+    const color = def?.color ?? 'rgb(148 163 184)'
+    if (line.kind === 'link') return { color, dash: LINK_DASH, arrow: def?.oneWay ?? true, label: def?.label }
+    return { color, dash: edgeDashArray(line.rollup, def?.strokeStyle) }
   }, [typeLooks])
+  // The legend: what is on the board — lineage, and each link type — whether shown or not.
+  const legendRows = useMemo<LegendRow[]>(() => {
+    const rows: LegendRow[] = []
+    const lineageWeight = projection.lines.reduce((sum, l) => sum + l.weight, 0)
+    if (lineageWeight > 0) rows.push({ key: LINEAGE_KEY, label: 'Lineage', color: 'rgb(var(--nx-accent-lineage-rgb))', dash: 'none', arrow: true, count: lineageWeight })
+    const byType = new Map<string, number>()
+    for (const l of projection.links) byType.set(l.types[0], (byType.get(l.types[0]) ?? 0) + l.weight)
+    for (const [type, count] of [...byType].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+      const def = typeLooks.get(type)
+      rows.push({ key: type, label: def?.label ?? type, color: def?.color ?? 'rgb(148 163 184)', dash: LINK_DASH, arrow: def?.oneWay ?? true, count })
+    }
+    return rows
+  }, [projection, typeLooks])
   // A click on a line opens what it stands for, resolved now: a line's id does not outlive the next
   // open or close.
   const onLineClick = useCallback((line: BoardLine) => {
@@ -385,12 +456,13 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     weight: lineWeight,
     showDirection,
     moveAtRest: lineMotion === 'all',
+    slots,
     onLineClick,
-  }), [presented, renderMode, lineBudget, look, lineWeight, showDirection, lineMotion, onLineClick])
+  }), [presented, renderMode, lineBudget, look, lineWeight, showDirection, lineMotion, slots, onLineClick])
 
   // What lights when the reader points: every line, the selection, the reader's motion.
   const [focus] = useState(() => new BoardFocus())
-  useEffect(() => { focus.setLines(projection.lines) }, [focus, projection])
+  useEffect(() => { focus.setLines(drawn) }, [focus, drawn])
   const [boardPorts] = useState(() => new BoardPorts())
   useEffect(() => { boardPorts.set(ports) }, [boardPorts, ports])
   useEffect(() => { focus.select(selectedIds) }, [focus, selectedIds])
@@ -883,6 +955,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
               onFit: () => void rf.fitView({ padding: 0.12, duration: 300 }),
             } : undefined}
             mapAndGrid
+            lines={{ mode: renderMode, onMode: setBoardLineMode }}
           />
         )}
         traceActive={false}
@@ -914,7 +987,15 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
                 showGrid={showGrid}
               >
                 {namedLanes.length > 0 && <LaneLabels lanes={namedLanes} />}
-                <ZoomPill><BoardLegend /></ZoomPill>
+                <ZoomPill>
+                  <BoardLegend
+                    rows={legendRows}
+                    hidden={hiddenTypes}
+                    onToggle={visibility.toggle}
+                    onSolo={(key) => visibility.solo(key, legendRows.map((r) => r.key))}
+                    onShowAll={visibility.showAll}
+                  />
+                </ZoomPill>
                 {showMinimap && <BoardMap colorOf={colorOf} />}
               </GraphBoard>
               </BoardPortsContext.Provider>

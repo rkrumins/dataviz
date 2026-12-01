@@ -9,7 +9,7 @@ import { containmentIndexOf } from '@/lib/storeIndex'
 import type { AggregatedEdgeInfo } from '@/providers/GraphDataProvider'
 import type { LineageEdge } from '@/store/canvas'
 import { OrderMemory } from '../layout/orderMemory'
-import { boundaryStubs, lineFrontier, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from '../model/lines'
+import { boundaryStubs, fanSlots, lineFrontier, linkTypesOf, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from '../model/lines'
 import { moreTileId } from '../model/types'
 import { isDrawable } from '../model/visibleModel'
 import { estate, node, tree, type Estate } from './fixtures'
@@ -139,7 +139,7 @@ describe('lines on the board', () => {
 
 const line = (id: string, weight: number, s: string, t: string): BoardLine => ({
   id, source: { node: s, slot: '' }, target: { node: t, slot: '' }, sourceEntity: s, targetEntity: t,
-  weight, types: [], members: [], rollup: true, partial: false,
+  weight, types: [], members: [], rollup: true, partial: false, kind: 'lineage',
 })
 
 describe('the line budget', () => {
@@ -215,5 +215,54 @@ describe('lineage leaving a scope', () => {
     const p = scoped(estate(2, 2), 'd0', ['d1'], [], [flow('d0.s0', 'd1.s1.a0')])
     expect(p.lines).toHaveLength(1)
     expect(p.lines[0]).toMatchObject({ id: 'd0.s0>stub:out:d1', targetEntity: 'd1', weight: 1 })
+  })
+})
+
+describe('links — the view’s other relationships', () => {
+  const est = estate(2, 3)
+  const link = (s: string, t: string, type: string, n = 0): LineageEdge =>
+    ({ id: `l:${s}>${t}:${type}:${n}`, source: s, target: t, data: { edgeType: type } }) as LineageEdge
+  const project = (expanded: string[], links: LineageEdge[], flows: LineageEdge[] = []) => {
+    const t = tree(est, { expanded: new Set(expanded) })
+    const containment = containmentIndexOf(est.edges, ['CONTAINS'])
+    const byId = new Map(est.nodes.map((n) => [n.id, n]))
+    return projectLines({
+      tree: t,
+      parentOf: (id) => containment.parentEdgeOf.get(id)?.source,
+      relationships: flows,
+      cells: [],
+      frontier: lineFrontier(t, (id) => (containment.childrenOf.get(id) ?? []).filter((k) => isDrawable(k, byId.get(k)))),
+      links,
+    })
+  }
+
+  it('draws one line per pair of drawn ends per type, never merged with lineage', () => {
+    const p = project(['d0', 'd1'], [link('d0.s0', 'd1.s0', 'USES'), link('d0.s0', 'd1.s0', 'USES', 1), link('d0.s0', 'd1.s0', 'OWNS')], [flow('d0.s0', 'd1.s0')])
+    expect(p.lines.map((l) => [l.id, l.kind])).toEqual([['d0.s0>d1.s0', 'lineage']])
+    expect(p.links.map((l) => [l.id, l.weight, l.kind])).toEqual([['d0.s0>d1.s0>OWNS', 1, 'link'], ['d0.s0>d1.s0>USES', 2, 'link']])
+  })
+
+  it('lands each end on the nearest card drawn for it', () => {
+    const p = project([], [link('d0.s0.a1', 'd1.s2', 'USES')])
+    expect(p.links.map((l) => l.id)).toEqual(['d0>d1>USES'])
+  })
+
+  it('draws nothing for a link within one card, or with an end nothing stands for', () => {
+    expect(project([], [link('d0.s0', 'd0.s1', 'USES')]).links).toEqual([])
+    expect(project([], [link('d0.s0', 'elsewhere', 'USES')]).links).toEqual([])
+  })
+
+  it('fans parallel lines apart: lineage in the middle, each link type a slot to a side', () => {
+    const p = project(['d0', 'd1'], [link('d0.s0', 'd1.s0', 'USES'), link('d0.s0', 'd1.s0', 'OWNS')], [flow('d0.s0', 'd1.s0')])
+    const slots = fanSlots([...p.lines, ...p.links])
+    expect(slots.get('d0.s0>d1.s0')).toBeUndefined()
+    expect([slots.get('d0.s0>d1.s0>OWNS'), slots.get('d0.s0>d1.s0>USES')]).toEqual([1, -1])
+    // Shuffled, the same slots.
+    expect(fanSlots([...p.links].reverse().concat(p.lines))).toEqual(slots)
+  })
+
+  it('chooses the view’s other types: those it shows, else every declared one, less lineage and containment', () => {
+    expect(linkTypesOf(['uses', 'flows_to', 'CONTAINS'], ['X'], ['FLOWS_TO'], ['CONTAINS'])).toEqual(['USES'])
+    expect(linkTypesOf([], ['owns', 'USES', 'AGGREGATED', 'FLOWS_TO'], ['FLOWS_TO'], ['CONTAINS'])).toEqual(['OWNS', 'USES'])
   })
 })

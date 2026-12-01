@@ -29,7 +29,7 @@ import { HoverTip } from '@/components/ui/HoverTip'
 import { usePreferencesStore, type CanvasDensity, type LineageRenderMode } from '@/store/preferences'
 import { usePersonaMode } from '@/store/persona'
 import { CollapsibleSection, DisplaySettingsSections, ToggleRow, isDefaultState } from '../DisplaySettingsPopover'
-import { LineageDisplaySections } from '../LineageDisplayPopover'
+import { EdgeDensitySection, LineageDisplaySections } from '../LineageDisplayPopover'
 import { useFolded } from './toolbarFold'
 
 export interface DisplayMenuProps {
@@ -334,6 +334,8 @@ export interface CanvasDisplayMenuProps {
   zoom?: { onZoomIn: () => void; onZoomOut: () => void; onFit: () => void }
   /** The Graph's minimap and dot grid switches. */
   mapAndGrid?: boolean
+  /** How many of its lines the canvas draws at once — the new Graph board's own setting. */
+  lines?: { mode: LineageRenderMode; onMode: (mode: LineageRenderMode) => void }
 }
 
 const ZOOM_BUTTON = 'flex-shrink-0 h-7 rounded-lg flex items-center justify-center border transition-colors '
@@ -345,7 +347,7 @@ const ZOOM_BUTTON = 'flex-shrink-0 h-7 rounded-lg flex items-center justify-cent
  * each entity's ID — the Technical view's, as on the Context View — and its
  * type badge.
  */
-export function CanvasDisplayMenu({ zoom, mapAndGrid = false }: CanvasDisplayMenuProps) {
+export function CanvasDisplayMenu({ zoom, mapAndGrid = false, lines }: CanvasDisplayMenuProps) {
   const technical = usePersonaMode() === 'technical'
   const showEntityIds = usePreferencesStore((s) => s.showCanvasEntityIds) ?? true
   const toggleEntityIds = usePreferencesStore((s) => s.toggleCanvasEntityIds)
@@ -387,6 +389,13 @@ export function CanvasDisplayMenu({ zoom, mapAndGrid = false }: CanvasDisplayMen
                   </button>
                 </div>
               </CollapsibleSection>
+              <div className="h-px bg-black/[0.08] dark:bg-white/[0.06] mx-3" />
+            </>
+          )}
+
+          {lines && (
+            <>
+              <EdgeDensitySection mode={lines.mode} onMode={lines.onMode} simple={!technical} extras={false} />
               <div className="h-px bg-black/[0.08] dark:bg-white/[0.06] mx-3" />
             </>
           )}
