@@ -13,7 +13,7 @@
  * grows. Everything a card shows of the reader's state (selected, pulsing) is read per card from
  * the stores with a primitive selector, so a click re-renders the card it touched and no other.
  */
-import { memo, useMemo, useRef, type CSSProperties } from 'react'
+import { memo, useMemo, useRef, type CSSProperties, type ReactNode } from 'react'
 import type { NodeProps } from '@xyflow/react'
 import { ChevronRight, Ellipsis, Focus, Info, Loader2, Plus, RotateCw } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -188,7 +188,7 @@ function PathChip({ path }: { path: readonly string[] }) {
 /** A card's words, each line a fixed height (`CARD_LINE`: Flow's path 16, name 18 a line,
  *  identifier 12, type line 14, facts 18, 2 apart), centred in the card: where it sits (Flow), its
  *  name, its identifier (Technical view), its type line, and its facts. */
-function CardText({ look, facts, lines, path }: { look: Look; facts: CardFacts | null; lines: 1 | 2; path?: readonly string[] }) {
+function CardText({ look, facts, lines, path, note }: { look: Look; facts: CardFacts | null; lines: 1 | 2; path?: readonly string[]; note?: ReactNode }) {
   return (
     <span className="gx-text flex flex-col justify-center gap-0.5 min-w-0 flex-1">
       {path && path.length > 0 && <PathChip path={path} />}
@@ -203,8 +203,27 @@ function CardText({ look, facts, lines, path }: { look: Look; facts: CardFacts |
           {look.technical.value}
         </span>
       )}
-      <Meta look={look} />
+      {note ?? <Meta look={look} />}
       {facts && <FactsLine facts={facts} />}
+    </span>
+  )
+}
+
+/** What an open container drawn as a card (Tree, Flow) says in place of its type when it has
+ *  nothing to draw: nothing inside, or a load that failed — to retry. */
+function CardNote({ id, entity }: { id: string; entity: VisibleEntity }) {
+  const actions = useBoardActions()
+  if (entity.empty) return <span className="gx-meta text-[11px] leading-[14px] text-ink-muted">Nothing inside</span>
+  return (
+    <span className="gx-meta flex items-center gap-1 text-[11px] leading-[14px] text-ink-muted">
+      Couldn’t load ·
+      <button
+        type="button"
+        className="nodrag nopan inline-flex items-center gap-0.5 font-medium text-accent-lineage hover:underline"
+        onClick={(e) => { e.stopPropagation(); actions.retry(id) }}
+      >
+        <RotateCw className="w-3 h-3" /> Retry
+      </button>
     </span>
   )
 }
@@ -357,7 +376,13 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
       data-entity-id={id}
     >
       <IconTile icon={look.icon} color={look.color} />
-      <CardText look={look} facts={facts} lines={facts ? 1 : t.titleLines} path={data.path} />
+      <CardText
+        look={look}
+        facts={facts}
+        lines={facts ? 1 : t.titleLines}
+        path={data.path}
+        note={entity.expanded && (entity.empty || (entity.failed && entity.loadedChildren === 0)) ? <CardNote id={id} entity={entity} /> : undefined}
+      />
       <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
       <HoverTools id={id} name={look.name} deep={entity.deep} />
       <PortRails end={id} />

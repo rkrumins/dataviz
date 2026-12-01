@@ -47,6 +47,14 @@ Every new capability ships behind its own switch, off by default.
     inside it. While lineage is still landing nothing jumps: what you open appears where it was,
     and the board settles once, in one glide. **Islands | Flow | Tree** sit on one switch, and a
     view's default can be any of them.
+  - **Diving deep, no dead ends:** in the Tree, siblings read in their lineage's direction and
+    lines that run back along a lane, or between lanes, follow the empty gaps between lanes rather
+    than crossing cards. An open container that is empty or failed to load says so on its card
+    ("Nothing inside", "Couldn't load · Retry"). A container showing as many children as a window
+    may says "Showing 200 of 1,240 · Focus inside" — and focusing inside shows them all. Open
+    containers past what a restored board loads up front load as they come into view. Focused
+    inside, the entities nearest the scope are the first shown at its edges, and chips past 24 on a
+    side fold into one "+37 more" chip that keeps their lines.
   - **A Tree that reads as a map:** every depth has its own lane, named at the board's left
     ("1 Domains", "2 Systems", …) and banded every other one; an open entity stands in its parent's
     row with what it holds hanging below it, centred over it, and its closed siblings stack in

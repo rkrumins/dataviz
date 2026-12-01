@@ -20,7 +20,7 @@ import type { Box } from '../layout/board'
 import { byStrength, type BoardLine } from '../model/lines'
 import { useBoardFocus, useLineLight, usePointedEntity } from '../state/boardFocus'
 import { Z, type BoardNode } from '../toFlow'
-import { absoluteBoxes, anchorOf, baseWidth, formatCount, lineGeometry, type LineGeometry } from './geometry'
+import { absoluteBoxes, anchorOf, baseWidth, formatCount, lineGeometry, treeRoute, type LineGeometry, type TreeRouting } from './geometry'
 
 /** How a line looks at rest: its main type's colour and its dash — and, for a link, whether it
  *  has a direction (an arrow) and its type's name (on its badge when lit). */
@@ -41,12 +41,14 @@ export interface LineLayerProps {
   moveAtRest: boolean
   /** Parallel lines between the same two ends, each line's slot to the side (`fanSlots`). */
   slots?: ReadonlyMap<string, number>
+  /** Tree: lines route through the gaps between its lanes. */
+  tree?: TreeRouting
   onLineClick?: (line: BoardLine) => void
 }
 
 type Geometry = (line: BoardLine) => LineGeometry | null
 
-export function LineLayer({ nodes, shown: latest, fan, look, weight, showDirection, moveAtRest, slots, onLineClick }: LineLayerProps & { nodes: readonly BoardNode[] }) {
+export function LineLayer({ nodes, shown: latest, fan, look, weight, showDirection, moveAtRest, slots, tree, onLineClick }: LineLayerProps & { nodes: readonly BoardNode[] }) {
   const t = useBoardTokens()
   // A new set of lines draws in a pass of its own, after the cards: opening a container answers
   // first, its lineage a moment later. (Lines already drawn follow their boxes in the same frame.)
@@ -76,9 +78,19 @@ export function LineLayer({ nodes, shown: latest, fan, look, weight, showDirecti
         from.y += shift(room(line.source, s[1]))
         to.y += shift(room(line.target, e[1]))
       }
+      if (tree && !same) {
+        const ls = tree.depthOf(line.source.node)
+        const lt = tree.depthOf(line.target.node)
+        if (ls != null && lt != null) {
+          return treeRoute(from, to,
+            { lane: ls, box: s[1], span: tree.extents?.get(line.source.node) },
+            { lane: lt, box: e[1], span: tree.extents?.get(line.target.node) },
+            tree, slot)
+        }
+      }
       return lineGeometry(from, to, same)
     }
-  }, [nodes, t, slots])
+  }, [nodes, t, slots, tree])
   // Roll-ups draw dashed only where a dash can be read: on a sparse board, or lit.
   const sparse = nextRenderTier(shown.length, 'premium') === 'premium'
   const shownIds = useMemo(() => new Set(shown.map((l) => l.id)), [shown])
@@ -104,7 +116,7 @@ export function LineLayer({ nodes, shown: latest, fan, look, weight, showDirecti
 }
 
 /** A line's geometry as plain values, so a line whose path did not change does not re-render. */
-const flat = (g: LineGeometry) => ({ d: g.d, arrow: g.arrow, labelX: g.label.x, labelY: g.label.y })
+const flat = (g: LineGeometry) => ({ d: g.d, arrow: g.arrow, labelX: g.label.x, labelY: g.label.y, route: g.route })
 
 interface PathProps {
   line: BoardLine
@@ -112,6 +124,7 @@ interface PathProps {
   arrow: string
   labelX: number
   labelY: number
+  route?: 'gutter'
   look: (line: BoardLine) => LineLook
   weight: LineWeight
   showDirection: boolean
@@ -121,7 +134,7 @@ interface PathProps {
 }
 
 /** The rest of the pointed-at entity's lines: those not drawn at rest, strongest first. */
-function HoverFan({ geometry, shownIds, budget, ...common }: Omit<PathProps, 'line' | 'd' | 'arrow' | 'labelX' | 'labelY'> & { geometry: Geometry; shownIds: ReadonlySet<string>; budget: number }) {
+function HoverFan({ geometry, shownIds, budget, ...common }: Omit<PathProps, 'line' | 'd' | 'arrow' | 'labelX' | 'labelY' | 'route'> & { geometry: Geometry; shownIds: ReadonlySet<string>; budget: number }) {
   const focus = useBoardFocus()
   const pointed = usePointedEntity()
   if (!pointed) return null
@@ -136,7 +149,7 @@ function HoverFan({ geometry, shownIds, budget, ...common }: Omit<PathProps, 'li
   )
 }
 
-const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, look, weight, showDirection, sparse, moveAtRest, onLineClick }: PathProps) {
+const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route, look, weight, showDirection, sparse, moveAtRest, onLineClick }: PathProps) {
   const light = useLineLight(line.id)
   const lit = light !== ''
   const dir = light.replace('+', '')
@@ -153,7 +166,7 @@ const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, look, 
   const dash = link ? rest.dash : lineDash({ isGhost: line.rollup, dashArray: rest.dash }, lit || sparse)
   const badge = link ? `${rest.label ?? line.types[0]}${line.weight > 1 ? ` · ${formatCount(line.weight)}` : ''}` : formatCount(line.weight)
   return (
-    <g className={cn('gx-line', lit && 'gx-lit')} data-line-id={line.id} data-line-kind={line.kind} data-line-type={link ? line.types[0] : undefined}>
+    <g className={cn('gx-line', lit && 'gx-lit')} data-line-id={line.id} data-line-kind={line.kind} data-line-type={link ? line.types[0] : undefined} data-route={route}>
       <path d={d} fill="none" stroke={color} strokeWidth={width} strokeOpacity={opacity} strokeLinecap="round" strokeDasharray={dash === 'none' ? undefined : dash} />
       {moving && <path d={d} className="gx-line__flow" fill="none" stroke={color} strokeWidth={Math.max(1.5, width * 0.8)} />}
       {showDirection && rest.arrow !== false && <path d={arrow} fill={color} fillOpacity={opacity} />}

@@ -299,3 +299,24 @@ describe('islands merged into one', () => {
   })
 })
 
+
+describe('tree order', () => {
+  it('puts a parent’s children in their lineage’s order, sources first, its tile last', () => {
+    const vt = tree(estate(1, 3), { expanded: new Set(['d0']), windows: { d0: 3 } })
+    const edges = [{ source: 'd0.s2', target: 'd0.s0' }]
+    const layout = layoutTree({ tree: vt, tokens: t, direction: 'TB', siblingEdges: () => edges })
+    const ids = layout.segments!.get('d0')!.flatMap((g) => (g.kind === 'branch' ? [g.id] : g.columns.flat()))
+    expect(ids.indexOf('d0.s2')).toBeLessThan(ids.indexOf('d0.s0'))
+  })
+
+  it('records each open card’s span: the width of what hangs from it', () => {
+    const vt = tree(estate(1, 3), { expanded: new Set(['d0', 'd0.s1']) })
+    const layout = layoutTree({ tree: vt, tokens: t, direction: 'TB' })
+    const span = layout.extents!.get('d0')!
+    for (const id of ['d0.s0', 'd0.s1', 'd0.s2', 'd0.s1.a0']) {
+      const b = layout.absolute.get(id)!
+      expect(b.x).toBeGreaterThanOrEqual(span.x0)
+      expect(b.x + b.w).toBeLessThanOrEqual(span.x1 + 0.001)
+    }
+  })
+})

@@ -9,7 +9,7 @@ import { containmentIndexOf } from '@/lib/storeIndex'
 import type { AggregatedEdgeInfo } from '@/providers/GraphDataProvider'
 import type { LineageEdge } from '@/store/canvas'
 import { OrderMemory } from '../layout/orderMemory'
-import { boundaryStubs, fanSlots, lineFrontier, linkTypesOf, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from '../model/lines'
+import { boundaryStubs, fanSlots, foldStubs, lineFrontier, linkTypesOf, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from '../model/lines'
 import { moreTileId } from '../model/types'
 import { isDrawable } from '../model/visibleModel'
 import { estate, node, tree, type Estate } from './fixtures'
@@ -264,5 +264,35 @@ describe('links — the view’s other relationships', () => {
   it('chooses the view’s other types: those it shows, else every declared one, less lineage and containment', () => {
     expect(linkTypesOf(['uses', 'flows_to', 'CONTAINS'], ['X'], ['FLOWS_TO'], ['CONTAINS'])).toEqual(['USES'])
     expect(linkTypesOf([], ['owns', 'USES', 'AGGREGATED', 'FLOWS_TO'], ['FLOWS_TO'], ['CONTAINS'])).toEqual(['OWNS', 'USES'])
+  })
+})
+
+describe('folding the board’s edge chips', () => {
+  const stubLine = (i: number, side: 'in' | 'out', w: number): BoardLine => {
+    const stub = { node: `stub:${side}:x${i}`, slot: '' }
+    const card = { node: 'card', slot: '' }
+    return {
+      id: side === 'in' ? `${stub.node}>card` : `card>${stub.node}`,
+      source: side === 'in' ? stub : card, target: side === 'in' ? card : stub,
+      sourceEntity: side === 'in' ? `x${i}` : 'card', targetEntity: side === 'in' ? 'card' : `x${i}`,
+      weight: w, types: ['FLOWS_TO'], members: [], rollup: false, partial: false, kind: 'lineage',
+    }
+  }
+
+  it('keeps every chip when a side holds them all', () => {
+    const lines = [1, 2, 3].map((i) => stubLine(i, 'in', i))
+    const { lines: out, folded } = foldStubs(lines, 3)
+    expect(folded.size).toBe(0)
+    expect(out).toHaveLength(3)
+  })
+
+  it('folds the lightest chips past what a side holds into one, their flows kept and merged per card', () => {
+    const lines = [5, 4, 3, 2, 1].map((w, i) => stubLine(i, 'in', w))
+    const { lines: out, folded } = foldStubs(lines, 3)
+    expect(folded.get('in')).toBe(3)
+    expect(out.map((l) => [l.source.node, l.weight])).toEqual([
+      ['stub:in:__more__', 6], ['stub:in:x0', 5], ['stub:in:x1', 4],
+    ].sort((a, b) => (`${a[0]}>card` < `${b[0]}>card` ? -1 : 1)))
+    expect(out.reduce((sum, l) => sum + l.weight, 0)).toBe(15)
   })
 })

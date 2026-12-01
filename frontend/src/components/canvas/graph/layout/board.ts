@@ -6,8 +6,8 @@
  * which are placed inside it (positions relative to the frame, as React Flow's sub-flows want);
  * an open one whose children are all leaves is a card listing them as rows.
  *
- * TREE: top down, in lanes. Every entity is a card (or a rows card). An open one with something
- * under it stands in its parent's row, what it holds hanging beneath it, and it is centred over
+ * TREE: top down, in lanes. Every entity is a card (or a rows card), siblings in their lineage's
+ * order, sources first. An open one with something under it stands in its parent's row, what it holds hanging beneath it, and it is centred over
  * that; its other siblings stack in columns of up to `STACK_MAX` on a spine. Every card of one depth
  * sits in that depth's lane, as tall as the tallest thing in it — so below an open card its lane is
  * empty, and the line down to what it holds crosses nothing.
@@ -42,6 +42,8 @@ export interface BoardLayout {
   /** Tree: what hangs from each open card (null: the top of the board), and each depth's lane. */
   segments?: ReadonlyMap<string | null, readonly TreeSegment[]>
   lanes?: readonly TreeLane[]
+  /** Tree: each open card's span — the width of what hangs from it (lines pass beside it). */
+  extents?: ReadonlyMap<string, { x0: number; x1: number }>
 }
 
 /** Tree: a parent's children in order — an open child stands alone, its subtree beneath it; each
@@ -249,6 +251,16 @@ export function layoutTree(opts: LayoutOptions): BoardLayout {
   // An open card with something drawn under it hangs its subtree; anything else stacks.
   const hangs = (id: string) => tree.items.get(id)?.kind === 'entity' && kidsOf(id).length > 0
 
+  // A parent's children in their lineage's order, sources first (as in Islands, and held there by
+  // the same order memory); its "+N more" tile and skeletons last.
+  const orderedKids = (parent: string | null): string[] => {
+    const kids = parent == null ? tree.roots : kidsOf(parent)
+    const order = orderChildren(kids, opts.siblingEdges?.(parent, kids) ?? NO_EDGES)
+    const all = [...order.components.flat(2), ...order.isolated]
+    const isEntity = (id: string) => tree.items.get(id)?.kind === 'entity'
+    return [...all.filter(isEntity), ...all.filter((id) => !isEntity(id))]
+  }
+
   const segmentsMemo = new Map<string | null, TreeSegment[]>()
   const segmentsOf = (parent: string | null): TreeSegment[] => {
     const known = segmentsMemo.get(parent)
@@ -262,7 +274,7 @@ export function layoutTree(opts: LayoutOptions): BoardLayout {
       out.push({ kind: 'stack', columns })
       run = []
     }
-    for (const id of parent == null ? tree.roots : kidsOf(parent)) {
+    for (const id of orderedKids(parent)) {
       if (hangs(id)) { flush(); out.push({ kind: 'branch', id }) } else run.push(id)
     }
     flush()
@@ -303,6 +315,7 @@ export function layoutTree(opts: LayoutOptions): BoardLayout {
   for (let d = 0; d < laneH.length; d++) laneY[d] = d === 0 ? 0 : laneY[d - 1] + laneH[d - 1] + t.levelGap
 
   // Top down: each card centred over what hangs from it.
+  const extents = new Map<string, { x0: number; x1: number }>()
   const place = (segs: readonly TreeSegment[], depth: number, x0: number) => {
     let x = x0
     for (const seg of segs) {
@@ -310,6 +323,7 @@ export function layoutTree(opts: LayoutOptions): BoardLayout {
       if (seg.kind === 'branch') {
         const s = sizeOf(seg.id)
         boxes.set(seg.id, { x: x + (w - s.w) / 2, y: laneY[depth], w: s.w, h: s.h })
+        extents.set(seg.id, { x0: x, x1: x + w })
         const kids = segmentsOf(seg.id)
         place(kids, depth + 1, x + (w - rowW(kids)) / 2)
       } else {
@@ -338,6 +352,7 @@ export function layoutTree(opts: LayoutOptions): BoardLayout {
     height: last ? last.y + last.h : 0,
     segments: segmentsMemo,
     lanes,
+    extents,
   }
 }
 

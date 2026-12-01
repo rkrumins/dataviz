@@ -6,7 +6,7 @@
  */
 import { memo } from 'react'
 import type { NodeProps } from '@xyflow/react'
-import { ArrowRight, Plus } from 'lucide-react'
+import { ArrowRight, Focus, Plus } from 'lucide-react'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { useViewEntityType } from '@/hooks/useViewSchema'
 import { resolveEntityName } from '@/lib/entityDisplayName'
@@ -27,6 +27,9 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
   if (data.kind !== 'more') return null
   const top = data.ownerId == null
   const count = data.hidden == null ? null : data.hidden.toLocaleString()
+  // A window at its cap: Show more would add none — focused inside, the container shows them all.
+  const capped = data.shown != null && data.ownerId != null
+  const of = capped && data.hidden != null ? `Showing ${data.shown!.toLocaleString()} of ${(data.shown! + data.hidden).toLocaleString()}` : null
   return (
     <button
       type="button"
@@ -35,12 +38,13 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
         lightClass(light),
       )}
       data-tile-id={id}
-      onClick={(e) => { e.stopPropagation(); actions.showMore(data.ownerId) }}
-      aria-label={top ? 'Load more top-level entities' : `Show more (${count ?? 'more'} not shown)`}
+      data-capped={capped || undefined}
+      onClick={(e) => { e.stopPropagation(); if (capped) actions.focusInside(data.ownerId!); else actions.showMore(data.ownerId) }}
+      aria-label={capped ? `${of ?? 'Showing as many as fit'} — focus inside to see them all` : top ? 'Load more top-level entities' : `Show more (${count ?? 'more'} not shown)`}
     >
-      <Plus className="w-3.5 h-3.5 text-accent-lineage" />
-      <span className="gx-tile-label font-medium text-ink">{count == null ? 'More' : `+${count} more`}</span>
-      <span className="gx-detail text-ink-muted">· {top ? 'Load more' : 'Show more'}</span>
+      {capped ? <Focus className="w-3.5 h-3.5 text-accent-lineage" /> : <Plus className="w-3.5 h-3.5 text-accent-lineage" />}
+      <span className="gx-tile-label font-medium text-ink">{capped ? (of ?? 'As many as fit') : count == null ? 'More' : `+${count} more`}</span>
+      <span className="gx-detail text-ink-muted">· {capped ? 'Focus inside' : top ? 'Load more' : 'Show more'}</span>
       <PortRails end={id} />
     </button>
   )
@@ -63,8 +67,30 @@ export const SkeletonCard = memo(function SkeletonCard({ data }: NodeProps<Board
  *  (left) or out to it (right). A click goes there. */
 export const StubTile = memo(function StubTile({ id, data }: NodeProps<BoardNode>) {
   if (data.kind !== 'stub') return null
-  return <Stub id={id} data={data} />
+  return data.folded ? <FoldChip id={id} data={data} /> : <Stub id={id} data={data} />
 }, sameBoardNode)
+
+/** The chips past what a side of the board holds, as one: how many, and what flows through them. */
+function FoldChip({ id, data }: { id: string; data: StubNodeData }) {
+  const light = useEntityLight(id)
+  const inbound = data.side === 'in'
+  const flows = `${formatCount(data.weight)} ${data.weight === 1 ? 'flow' : 'flows'} ${inbound ? 'in' : 'out'}`
+  return (
+    <div
+      className={cn(
+        'gx-stub relative h-full w-full rounded-xl border border-dashed bg-canvas-elevated/80 flex flex-col justify-center px-3',
+        inbound ? 'text-left' : 'text-right',
+        lightClass(light),
+      )}
+      style={{ borderColor: `rgb(var(--nx-lineage-${inbound ? 'in' : 'out'}-rgb) / 0.4)` }}
+      data-tile-id={id}
+      title={`${data.folded} more entities beside the board · ${flows}`}
+    >
+      <span className="gx-tile-label block truncate text-[12.5px] font-medium text-ink">+{data.folded} more</span>
+      <span className="gx-detail block text-[10.5px] text-ink-muted tabular-nums">{flows}</span>
+    </div>
+  )
+}
 
 function Stub({ id, data }: { id: string; data: StubNodeData }) {
   const actions = useBoardActions()

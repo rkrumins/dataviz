@@ -59,6 +59,9 @@ export interface VisibleEntity extends ItemBase {
    *  container focused inside): 1 and 2 draw as islands, 3 and deeper as sections. A pass-through
    *  takes its island's level. 0 for what is not open. */
   level: number
+  /** Open, showing as many of its children as a window may, with more left out: Show more can
+   *  add none — Focus inside shows them all. */
+  capped: boolean
 }
 
 export interface VisibleRow extends ItemBase {
@@ -75,6 +78,9 @@ export interface VisibleMore extends ItemBase {
   ownerId: string | null
   /** How many it stands for; null when unknown but more exist. */
   hidden: number | null
+  /** Its container shows all a window may (`VisibleEntity.capped`); how many that is. */
+  capped?: boolean
+  shown?: number
 }
 
 export interface VisibleSkeleton extends ItemBase {

@@ -122,4 +122,15 @@ describe('the board’s visible tree', () => {
       expect([entity(t, 'd0.s0').level, entity(t, 'd0.s0.a0').level]).toEqual([1, 2])
     })
   })
+
+  it('says a window is at its cap when Show more could add none', () => {
+    const est = estate(1, 5)
+    const capped = tree(est, { expanded: new Set(['d0']), windows: { d0: 3 }, windowMax: { frame: 3, rows: 3 } })
+    expect(entity(capped, 'd0').capped).toBe(true)
+    expect(capped.items.get(moreTileId('d0'))).toMatchObject({ capped: true, shown: 3, hidden: 2 })
+    const room = tree(est, { expanded: new Set(['d0']), windows: { d0: 3 }, windowMax: { frame: 4, rows: 4 } })
+    expect(entity(room, 'd0').capped).toBe(false)
+    const all = tree(est, { expanded: new Set(['d0']), windows: { d0: 5 }, windowMax: { frame: 5, rows: 5 } })
+    expect(entity(all, 'd0').capped).toBe(false)
+  })
 })

@@ -76,6 +76,7 @@ import { BoardPath } from './chrome/BoardPath'
 import { LaneLabels, type NamedLane } from './chrome/LaneLabels'
 import { ZoomPill } from './chrome/ZoomPill'
 import { GraphBoard } from './GraphBoard'
+import type { TreeRouting } from './lines/geometry'
 import type { LineLayerProps, LineLook } from './lines/LineLayer'
 import type { StructureLayerProps } from './lines/StructureLayer'
 import { reducedMotion, TWEEN_MS } from './motion'
@@ -85,7 +86,7 @@ import type { SiblingEdge } from './layout/order'
 import { OrderMemory } from './layout/orderMemory'
 import { boardTokens, frameChrome } from './layout/tokens'
 import {
-  boundaryStubs, fanSlots, LINEAGE_KEY, lineFrontier, linkTypesOf, portCounts, presentLines, projectLines, siblingLinks, TOP,
+  boundaryStubs, fanSlots, FOLD, foldStubs, LINEAGE_KEY, lineFrontier, linkTypesOf, portCounts, presentLines, projectLines, siblingLinks, TOP,
   type BoardLine, type PortCounts,
 } from './model/lines'
 import type { VisibleTree } from './model/types'
@@ -94,7 +95,7 @@ import { BoardFocus, BoardFocusContext } from './state/boardFocus'
 import { BoardPorts, BoardPortsContext } from './state/boardPorts'
 import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, writeMine, type Camera } from './state/arrangement'
 import { createExplorerStore, directionOf, ExplorerStoreContext, pinKey, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
-import { NODE_TYPE, newFlowCache, toFlowNodes, toStubNodes, type BoardNode } from './toFlow'
+import { NODE_TYPE, newFlowCache, STUBS_PER_SIDE, toFlowNodes, toStubNodes, type BoardNode } from './toFlow'
 
 export function GraphExplorerCanvas({ className }: { className?: string }) {
   const viewId = useActiveView()?.id ?? 'none'
@@ -118,6 +119,7 @@ function ExplorerHost({ className }: { className?: string }) {
 const EMPTY_SET: ReadonlySet<string> = new Set()
 const NO_LINKS: readonly SiblingEdge[] = []
 const NO_PORTS: ReadonlyMap<string, PortCounts> = new Map()
+const WINDOW_MAX = { frame: WINDOW.frameMax, rows: WINDOW.rowsMax }
 /** A link's stroke: round dots, never mistaken for a roll-up's dashes or a dashed lineage type. */
 const LINK_DASH = '1 5'
 /** The order memory's key for Flow's one layering of the whole board. */
@@ -214,6 +216,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     nodes, nodeIndex, containment, expanded, windows,
     loading: loadingNodes ?? EMPTY_SET, failed: failedNodes ?? EMPTY_SET, pagerHasMore,
     scopeRootId, canContain, frameWindow: WINDOW.frame, rowsWindow: WINDOW.rows, topMore,
+    windowMax: WINDOW_MAX,
   }), [nodes, nodeIndex, containment, expanded, windows, loadingNodes, failedNodes, pagerHasMore, scopeRootId, canContain, topMore])
 
   // ── Lineage ────────────────────────────────────────────────────
@@ -240,9 +243,11 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     const add = (ids: readonly string[]) => {
       for (const id of ids) if (!inPath.has(id) && isDrawable(id, nodeIndex.get(id))) out.push(id)
     }
+    // Nearest first — the siblings of each container on the path, innermost out — then the top
+    // level, so a full top level never crowds out what lies right beside the scope.
+    for (const id of [...scope.slice(0, -1)].reverse()) add(childrenOf(containment, id))
     add(nodes.filter((n) => !containment.parentEdgeOf.has(n.id)).map((n) => n.id))
-    for (const id of scope.slice(0, -1)) add(childrenOf(containment, id))
-    return out.slice(0, MAX_BOUNDARY)
+    return [...new Set(out)].slice(0, MAX_BOUNDARY)
   }, [scope, nodes, containment, nodeIndex])
   const frontier = useMemo(() => ({
     ...lineFrontier(visible, (id) => childrenOf(containment, id).filter((k) => isDrawable(k, nodeIndex.get(k)))),
@@ -285,10 +290,12 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // The legend's filter, per person and view: lineage shown or hidden whole, each link type alone.
   const visibility = useConnectionVisibility(activeView?.id ?? '')
   const hiddenTypes = visibility.hiddenTypes
+  // The edge chips past what a side holds fold into one, their lines kept.
+  const folding = useMemo(() => foldStubs(projection.lines, STUBS_PER_SIDE), [projection])
   const drawn = useMemo(() => [
-    ...(hiddenTypes.has(LINEAGE_KEY) ? [] : projection.lines),
+    ...(hiddenTypes.has(LINEAGE_KEY) ? [] : folding.lines),
     ...projection.links.filter((l) => !hiddenTypes.has(l.types[0])),
-  ], [projection, hiddenTypes])
+  ], [projection, folding, hiddenTypes])
   const ports = useMemo(() => (hiddenTypes.has(LINEAGE_KEY) ? NO_PORTS : portCounts(projection)), [projection, hiddenTypes])
   // A container's children read in their lineage's direction, and keep that order once it settles.
   const links = useMemo(() => siblingLinks(projection.lines, visible), [projection, visible])
@@ -343,7 +350,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   }, [lineageSettled])
 
   const [flowCache] = useState(newFlowCache)
-  const stubs = useMemo(() => boundaryStubs(projection.lines), [projection])
+  const stubs = useMemo(
+    () => boundaryStubs(folding.lines).map((st) => (st.entity === FOLD ? { ...st, folded: folding.folded.get(st.side) } : st)),
+    [folding])
   const flowNodes = useMemo(() => {
     const board = toFlowNodes(visible, layout, arrangement, direction, flowCache)
     return stubs.length === 0 ? board : [...board, ...toStubNodes(stubs, layout, tokens)]
@@ -449,6 +458,12 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       data: { members: line.members },
     }, (id) => storeEdges.find((e) => e.id === id)))
   }, [])
+  // Tree: lines between its lanes, or back along one, run through the gaps between lanes.
+  const treeRouting = useMemo<TreeRouting | undefined>(() => (
+    arrangement === 'tree' && layout.lanes
+      ? { lanes: layout.lanes, extents: layout.extents, depthOf: (id) => visible.items.get(id)?.depth }
+      : undefined
+  ), [arrangement, layout, visible])
   const lineLayer = useMemo<LineLayerProps>(() => ({
     shown: presented.shown,
     fan: renderMode === 'click' || !presented.budgeted ? null : lineBudget,
@@ -457,8 +472,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     showDirection,
     moveAtRest: lineMotion === 'all',
     slots,
+    tree: treeRouting,
     onLineClick,
-  }), [presented, renderMode, lineBudget, look, lineWeight, showDirection, lineMotion, slots, onLineClick])
+  }), [presented, renderMode, lineBudget, look, lineWeight, showDirection, lineMotion, slots, treeRouting, onLineClick])
 
   // What lights when the reader points: every line, the selection, the reader's motion.
   const [focus] = useState(() => new BoardFocus())
@@ -546,15 +562,41 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       leave()
     }
   }, [explorer, userId, viewId])
+  const restoring = useRef(!!start && start.expanded.length > 0)
+  const restoreBudget = useRef(RESTORE_MAX)
+  // What is open but has nothing loaded — past the restore budget, or never asked — loads as it
+  // comes into view: whenever the camera rests, and when the board changes, a batch at a time.
+  const loadInView = useCallback(() => {
+    const L = latest.current
+    const board = document.querySelector('[data-testid="graph-board"]')?.getBoundingClientRect()
+    if (!rf || !board || restoring.current) return
+    const { x, y, zoom } = rf.getViewport()
+    const margin = 200 / zoom
+    const view = { x0: -x / zoom - margin, y0: -y / zoom - margin, x1: (board.width - x) / zoom + margin, y1: (board.height - y) / zoom + margin }
+    const pending: string[] = []
+    for (const item of L.visible.items.values()) {
+      if (item.kind !== 'entity' || !item.expanded || item.loadedChildren > 0 || item.childCount === 0) continue
+      if (item.loading || item.failed || item.empty || L.loadingNodes.has(item.id)) continue
+      const b = L.layout.absolute.get(item.id)
+      if (!b || b.x > view.x1 || b.x + b.w < view.x0 || b.y > view.y1 || b.y + b.h < view.y0) continue
+      pending.push(item.id)
+      if (pending.length >= RESTORE_BATCH) break
+    }
+    if (pending.length > 0) void loadChildrenBatch(pending)
+  }, [rf, loadChildrenBatch])
+  useEffect(() => {
+    const timer = setTimeout(loadInView, LINEAGE_SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [visible, loadInView])
+
   const onMoveEnd = useCallback((event: MouseEvent | TouchEvent | null, viewport: Camera) => {
     camera.current = viewport
     if (event) saveSoon.current?.()
-  }, [])
+    loadInView()
+  }, [loadInView])
 
   // A restored board's open containers load their first pages, level by level, until what it
   // has open is drawn (or the budget is spent); then opening is the reader's again.
-  const restoring = useRef(!!start && start.expanded.length > 0)
-  const restoreBudget = useRef(RESTORE_MAX)
   useEffect(() => {
     if (!restoring.current) return
     const pending: string[] = []

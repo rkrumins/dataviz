@@ -18,6 +18,8 @@ export interface LineGeometry {
   arrow: string
   /** Where a label sits. */
   label: Point
+  /** Tree: routed through the gap between lanes rather than curved. */
+  route?: 'gutter'
 }
 
 /** Every node's box in board coordinates (nodes come parents first). */
@@ -88,4 +90,54 @@ export function formatCount(n: number): string {
   if (n < 1000) return String(n)
   const k = n / 1000
   return k < 10 ? `${k.toFixed(1).replace(/\.0$/, '')}k` : `${Math.round(k)}k`
+}
+
+/** Tree: its lanes, the depth of each drawn end, and the span of each open card — what hangs from
+ *  it — so a line passes beside it, not through it. */
+export interface TreeRouting {
+  lanes: readonly { depth: number; y: number; h: number }[]
+  depthOf: (id: string) => number | undefined
+  extents?: ReadonlyMap<string, { x0: number; x1: number }>
+}
+
+/** A path through points, its corners rounded (each by at most `r`, and never past half a leg). */
+export function roundedPath(points: readonly Point[], r = 8): string {
+  const pts = points.filter((p, i) => i === 0 || p.x !== points[i - 1].x || p.y !== points[i - 1].y)
+  const f = (n: number) => Math.round(n * 10) / 10
+  let d = `M ${f(pts[0].x)} ${f(pts[0].y)}`
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [a, b, c] = [pts[i - 1], pts[i], pts[i + 1]]
+    const into = Math.hypot(b.x - a.x, b.y - a.y)
+    const out = Math.hypot(c.x - b.x, c.y - b.y)
+    const k = Math.min(r, into / 2, out / 2)
+    const p1 = { x: b.x - ((b.x - a.x) / into) * k, y: b.y - ((b.y - a.y) / into) * k }
+    const p2 = { x: b.x + ((c.x - b.x) / out) * k, y: b.y + ((c.y - b.y) / out) * k }
+    d += ` L ${f(p1.x)} ${f(p1.y)} Q ${f(b.x)} ${f(b.y)} ${f(p2.x)} ${f(p2.y)}`
+  }
+  const last = pts[pts.length - 1]
+  return `${d} L ${f(last.x)} ${f(last.y)}`
+}
+
+interface RouteEnd { lane: number; box: Box; span?: { x0: number; x1: number } }
+
+/**
+ * A Tree line. Forward within one lane, it curves as anywhere else; any other line — backward, or
+ * between lanes — runs through the empty gap between lanes: out of its source and down (or up)
+ * beside it, along the gap, and into its target from beside it — never across a card. Below a
+ * lane for two ends in it, just above the deeper lane for ends in two. `slot` (its fan slot)
+ * staggers routes that would share a gap.
+ */
+export function treeRoute(s: Point, t: Point, from: RouteEnd, to: RouteEnd, routing: TreeRouting, slot = 0): LineGeometry {
+  const lane = routing.lanes[Math.max(from.lane, to.lane)]
+  if (!lane || (from.lane === to.lane && t.x >= s.x + 24)) return lineGeometry(s, t, false)
+  const k = Math.min(2, Math.abs(slot))
+  const sx = (from.span ? from.span.x1 : from.box.x + from.box.w) + 6 + 2 * k
+  const tx = (to.span ? to.span.x0 : to.box.x) - 18 - 2 * k
+  const gy = from.lane === to.lane ? lane.y + lane.h + 6 + 4 * k : lane.y - 6 - 4 * k
+  return {
+    d: roundedPath([s, { x: sx, y: s.y }, { x: sx, y: gy }, { x: tx, y: gy }, { x: tx, y: t.y }, t]),
+    arrow: `M ${t.x - ARROW} ${t.y - ARROW / 2} L ${t.x} ${t.y} L ${t.x - ARROW} ${t.y + ARROW / 2} Z`,
+    label: { x: (sx + tx) / 2, y: gy },
+    route: 'gutter',
+  }
 }

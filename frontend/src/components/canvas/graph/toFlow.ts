@@ -28,6 +28,8 @@ export interface MoreNodeData extends Record<string, unknown> {
   ownerId: string | null
   hidden: number | null
   depth: number
+  /** Its container shows all a window may: how many it shows (the tile offers Focus inside). */
+  shown?: number
 }
 export interface SkeletonNodeData extends Record<string, unknown> {
   kind: 'skeleton'
@@ -39,6 +41,8 @@ export interface StubNodeData extends Record<string, unknown> {
   side: 'in' | 'out'
   entity: string
   weight: number
+  /** The fold chip: how many chips past what a side holds it stands for. */
+  folded?: number
 }
 export type BoardNodeData = EntityNodeData | MoreNodeData | SkeletonNodeData | StubNodeData
 export type BoardNode = Node<BoardNodeData>
@@ -66,9 +70,9 @@ function itemKey(item: VisibleItem): string {
       return [
         'e', item.display, item.expanded, item.isContainer, item.deep, item.childCount, item.loadedChildren,
         item.rows.join(','), item.hiddenChildren, item.loading, item.failed, item.empty, item.depth,
-        item.passThrough, item.chain.join(','), item.level,
+        item.passThrough, item.chain.join(','), item.level, item.capped,
       ].join('|')
-    case 'more': return `m|${item.hidden}|${item.depth}|${item.ownerId}`
+    case 'more': return `m|${item.hidden}|${item.depth}|${item.ownerId}|${item.shown ?? ''}`
     case 'skeleton': return `s|${item.index}`
     default: return 'r'
   }
@@ -107,7 +111,7 @@ export function toFlowNodes(
         : item.kind === 'entity'
           ? { kind: 'entity', entity: item, arrangement, direction, ...(path ? { path } : {}) }
           : item.kind === 'more'
-            ? { kind: 'more', ownerId: item.ownerId, hidden: item.hidden, depth: item.depth }
+            ? { kind: 'more', ownerId: item.ownerId, hidden: item.hidden, depth: item.depth, ...(item.capped ? { shown: item.shown } : {}) }
             : { kind: 'skeleton', index: item.index }
       const node: BoardNode = {
         id,
@@ -160,7 +164,7 @@ export function toStubNodes(stubs: readonly BoundaryStub[], layout: BoardLayout,
       out.push({
         id: s.id, type: NODE_TYPE.stub, position: { x, y }, width: w, height: h,
         zIndex: Z.card, draggable: false, connectable: false, selectable: false,
-        data: { kind: 'stub', side, entity: s.entity, weight: s.weight },
+        data: { kind: 'stub', side, entity: s.entity, weight: s.weight, ...(s.folded ? { folded: s.folded } : {}) },
       })
       y += h + STUB_GAP
     }

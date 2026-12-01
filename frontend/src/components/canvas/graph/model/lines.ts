@@ -359,10 +359,47 @@ export interface BoundaryStub {
   /** Its node id (`stubTileId`). */
   id: string
   side: 'in' | 'out'
-  /** The entity outside the scope it stands for. */
+  /** The entity outside the scope it stands for (`FOLD`: the chips past what a side holds). */
   entity: string
   /** Flows between it and the board. */
   weight: number
+  /** The fold chip: how many chips it stands for. */
+  folded?: number
+}
+
+/** The entity a fold chip stands for: the chips past what a side of the board holds. */
+export const FOLD = '__more__'
+
+/**
+ * The board's edge chips past `perSide` on a side fold into one chip on that side: the heaviest
+ * `perSide - 1` keep their own, and the lines to the rest are re-pointed to the fold — merged per
+ * card — never dropped. Returns the lines and, per side, how many chips folded.
+ */
+export function foldStubs(lines: readonly BoardLine[], perSide: number): { lines: BoardLine[]; folded: Map<'in' | 'out', number> } {
+  const stubs = boundaryStubs(lines)
+  const keep = new Set<string>()
+  const folded = new Map<'in' | 'out', number>()
+  for (const side of ['in', 'out'] as const) {
+    const list = stubs.filter((st) => st.side === side)
+    const kept = list.length <= perSide ? list : list.slice(0, perSide - 1)
+    for (const st of kept) keep.add(st.id)
+    if (kept.length < list.length) folded.set(side, list.length - kept.length)
+  }
+  if (folded.size === 0) return { lines: [...lines], folded }
+  const fold = (end: LineEnd, side: 'in' | 'out'): LineEnd =>
+    end.node.startsWith('stub:') && !keep.has(end.node) ? { node: stubTileId(side, FOLD), slot: '' } : end
+  const out = new Map<string, BoardLine>()
+  for (const l of lines) {
+    const source = fold(l.source, 'in')
+    const target = fold(l.target, 'out')
+    if (source === l.source && target === l.target) { out.set(l.id, l); continue }
+    const id = `${endKey(source)}>${endKey(target)}`
+    const known = out.get(id)
+    out.set(id, known
+      ? { ...known, weight: known.weight + l.weight, members: [...known.members, ...l.members], types: [...new Set([...known.types, ...l.types])], rollup: known.rollup || l.rollup }
+      : { ...l, id, source, target, sourceEntity: source === l.source ? l.sourceEntity : FOLD, targetEntity: target === l.target ? l.targetEntity : FOLD })
+  }
+  return { lines: [...out.values()].sort(byId), folded }
 }
 
 /** The chips the board's lines reach, heaviest first on each side. */

@@ -42,6 +42,8 @@ export interface VisibleModelInput {
   rowsWindow: number
   /** Skeleton cards while a frame's first page loads, at most. */
   skeletonMax?: number
+  /** The most children a window may show, in a frame and as rows (Show more adds none past it). */
+  windowMax?: { frame: number; rows: number }
   /** Entities at the top of the board not loaded yet (the feed has more; drilled in, the scope's
    *  children not loaded): a tile at the top of the board stands for them. Null count = unknown.
    *  Absent = none. */
@@ -77,7 +79,7 @@ export const isDrawable = (id: string, node: LineageNode | undefined) =>
 export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
   const {
     nodes, nodeIndex, containment, expanded, windows, loading, failed, pagerHasMore,
-    scopeRootId, canContain, frameWindow, rowsWindow, skeletonMax = 6, topMore,
+    scopeRootId, canContain, frameWindow, rowsWindow, skeletonMax = 6, topMore, windowMax,
   } = input
   const items = new Map<string, VisibleItem>()
   const children = new Map<string, string[]>()
@@ -135,6 +137,7 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
       hiddenChildren: hidden, loading: isLoading, failed: isFailed,
       empty: open && kids.length === 0 && !isLoading && !isFailed && (count === 0 || pagerHasMore(id) === false),
       passThrough: false, chain: NO_CHAIN, level: 0,
+      capped: open && windowMax != null && window >= windowMax[display === 'rows' ? 'rows' : 'frame'] && (hidden == null || hidden > 0),
     }
     items.set(id, entity)
 
@@ -159,7 +162,7 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
       }
       if (hidden == null || hidden > 0) {
         const mid = moreTileId(id)
-        items.set(mid, { kind: 'more', id: mid, parentId: id, ownerId: id, depth: depth + 1, hidden })
+        items.set(mid, { kind: 'more', id: mid, parentId: id, ownerId: id, depth: depth + 1, hidden, ...(entity.capped ? { capped: true, shown: shown.length } : {}) })
         drawn.push(mid)
       }
       children.set(id, drawn)
