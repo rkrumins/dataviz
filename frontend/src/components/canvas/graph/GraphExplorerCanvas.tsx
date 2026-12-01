@@ -73,6 +73,7 @@ import { BoardLead } from './chrome/BoardLead'
 import { BoardLegend, type LegendRow } from './chrome/BoardLegend'
 import { BoardMap } from './chrome/BoardMap'
 import { BoardPath } from './chrome/BoardPath'
+import { BoardTrail } from './chrome/BoardTrail'
 import { LaneLabels, type NamedLane } from './chrome/LaneLabels'
 import { ZoomPill } from './chrome/ZoomPill'
 import { GraphBoard } from './GraphBoard'
@@ -89,8 +90,9 @@ import {
   boundaryStubs, fanSlots, FOLD, foldStubs, LINEAGE_KEY, lineFrontier, linkTypesOf, portCounts, presentLines, projectLines, siblingLinks, TOP,
   type BoardLine, type PortCounts,
 } from './model/lines'
+import { planIsDone, revealCamera, revealPlan } from './model/reveal'
 import type { VisibleTree } from './model/types'
-import { buildVisibleTree, isDrawable } from './model/visibleModel'
+import { buildVisibleTree, isDrawable, stableOrder } from './model/visibleModel'
 import { BoardFocus, BoardFocusContext } from './state/boardFocus'
 import { BoardPorts, BoardPortsContext } from './state/boardPorts'
 import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, writeMine, type Camera } from './state/arrangement'
@@ -117,6 +119,8 @@ function ExplorerHost({ className }: { className?: string }) {
 }
 
 const EMPTY_SET: ReadonlySet<string> = new Set()
+/** The shared reveal opens nothing on the board: the board opens the way itself. */
+const keepExpanded = () => {}
 const NO_LINKS: readonly SiblingEdge[] = []
 const NO_PORTS: ReadonlyMap<string, PortCounts> = new Map()
 const WINDOW_MAX = { frame: WINDOW.frameMax, rows: WINDOW.rowsMax }
@@ -150,6 +154,11 @@ const SAVE_MS = 800
  *  many in all (past it, they open as the reader opens them). */
 const RESTORE_BATCH = 50
 const RESTORE_MAX = 300
+/** Going to an entity gives the board this long to draw it before focusing inside what holds it,
+ *  and the camera stays on it this long after (while what was opened settles), unless the reader
+ *  moves it. */
+const REVEAL_GIVE_UP_MS = 2000
+const REVEAL_FOLLOW_MS = 3000
 
 function ExplorerCanvas({ className, start, userId }: { className?: string; start: GraphArrangement | null; userId: string | null }) {
   const isSchemaReady = useViewSchemaIsReady()
@@ -482,6 +491,12 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const [boardPorts] = useState(() => new BoardPorts())
   useEffect(() => { boardPorts.set(ports) }, [boardPorts, ports])
   useEffect(() => { focus.select(selectedIds) }, [focus, selectedIds])
+  // What holds what, for where the reader is: as loaded — a tile or a skeleton, the container it
+  // stands in.
+  const focusParentOf = useCallback(
+    (id: string) => containment.parentEdgeOf.get(id)?.source ?? visible.items.get(id)?.parentId ?? undefined,
+    [containment, visible])
+  useEffect(() => { focus.setParents(focusParentOf) }, [focus, focusParentOf])
   useEffect(() => { focus.configure(lineMotion, renderMode !== 'click') }, [focus, lineMotion, renderMode])
   // For the harness's hover budget: the focus store, to count what a hover notifies.
   useEffect(() => {
@@ -493,6 +508,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // Opening or closing a card keeps it still on screen: the camera follows it by however far the
   // layout moved it, in the same glide (in Flow, an open container is where its first card is).
   const anchor = useRef<{ id: string; before: Box } | null>(null)
+  // Going to an entity (below): the one asked for, until the board draws it — and once there, the
+  // camera keeps it where it put it while the board settles around it.
+  const pendingReveal = useRef<{ id: string } | null>(null)
+  const following = useRef<{ id: string; box: Box; zoom: number; until: number } | null>(null)
   useLayoutEffect(() => {
     const a = anchor.current
     if (!a || !rf) return
@@ -728,6 +747,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     // The new board is framed once more when its lineage lands, unless the reader moves first.
     reframed.current = false
     cameraTouched.current = false
+    following.current = null
     if (rf && box && !reducedMotion()) {
       void rf.fitBounds({ x: box.x, y: box.y, width: box.w, height: Math.min(box.h, 400) }, { padding: 0.2, duration: 220 })
       setTimeout(apply, 220)
@@ -764,11 +784,127 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     if (childrenOf(containment, root).length === 0 && !busy(root) && !done(root)) void loadChildren(root)
   }, [scope, nodeIndex, containment, loadingNodes, failedNodes, pagerHasMore, loadChildren, explorer])
 
+  // ── Go there: draw an entity, then bring it into view ──────────
+  // Back out of the scope as far as needed, open what is closed on the way, widen a window that
+  // leaves it out (or, past a window's cap, focus inside) — a step at a time, as each change is
+  // drawn — then bring it into view and pulse it. If the board has not drawn it in a while, it
+  // focuses inside what holds it.
+  /** Where an entity is drawn: its box — a row's strip of its card — or, in Flow, an open
+   *  container's cards together. */
+  const revealBoxOf = useCallback((id: string): Box | undefined => {
+    const L = latest.current
+    const item = L.visible.items.get(id)
+    if (item?.kind === 'row') {
+      const card = L.layout.absolute.get(item.parentId)
+      return card && { x: card.x, y: card.y + tokens.cardH + item.index * tokens.rowH, w: card.w, h: tokens.rowH }
+    }
+    if (item?.kind !== 'entity') return undefined
+    const own = L.layout.absolute.get(id)
+    if (own) return own
+    const boxes: Box[] = []
+    const collect = (at: string) => {
+      for (const kid of L.visible.children.get(at) ?? []) {
+        const b = L.layout.absolute.get(kid)
+        if (b) boxes.push(b)
+        else collect(kid)
+      }
+    }
+    collect(id)
+    if (boxes.length === 0) return undefined
+    const x = Math.min(...boxes.map((b) => b.x))
+    const y = Math.min(...boxes.map((b) => b.y))
+    return { x, y, w: Math.max(...boxes.map((b) => b.x + b.w)) - x, h: Math.max(...boxes.map((b) => b.y + b.h)) - y }
+  }, [tokens])
+  const advanceReveal = useCallback(() => {
+    const pending = pendingReveal.current
+    if (!pending || !rf) return
+    const box = revealBoxOf(pending.id)
+    if (box) {
+      pendingReveal.current = null
+      const el = document.querySelector('[data-testid="graph-board"]')?.getBoundingClientRect()
+      const cam = revealCamera(box, { w: el?.width ?? 0, h: el?.height ?? 0, zoom: rf.getZoom() })
+      void rf.setCenter(cam.x, cam.y, { zoom: cam.zoom, duration: reducedMotion() ? 0 : 450 })
+      following.current = { id: pending.id, box, zoom: cam.zoom, until: performance.now() + REVEAL_FOLLOW_MS }
+      useCanvasStore.getState().pulseNode(pending.id)
+      return
+    }
+    const L = latest.current
+    const s = explorer.getState()
+    const plan = revealPlan(pending.id, {
+      path: pathTo(pending.id),
+      scope: s.scope,
+      expanded: s.expanded,
+      kidsOf: (id) => stableOrder(childrenOf(L.containment, id).filter((k) => isDrawable(k, L.nodeIndex.get(k))), L.nodeIndex),
+      windowOf: (id) => {
+        const item = L.visible.items.get(id)
+        if (item?.kind !== 'entity' || !item.expanded) return null
+        const rows = item.display === 'rows'
+        return {
+          window: s.windows[id] ?? (rows ? WINDOW.rows : WINDOW.frame),
+          step: rows ? WINDOW.rowsStep : WINDOW.frameStep,
+          max: rows ? WINDOW.rowsMax : WINDOW.frameMax,
+        }
+      },
+    })
+    // Nothing left to change: what it waits for is loading (or never comes, and the timer gives up).
+    if (planIsDone(plan, s.scope)) return
+    if (plan.scope.length !== s.scope.length) s.setScope(plan.scope)
+    if (plan.open.length > 0) {
+      s.open(plan.open)
+      for (const id of plan.open) if (childrenOf(L.containment, id).length === 0) void L.loadChildren(id)
+    }
+    s.widen(plan.widen)
+  }, [rf, revealBoxOf, explorer, pathTo])
+  // Each change the board draws may be the one that draws it.
+  useEffect(() => { advanceReveal() }, [visible, layout, advanceReveal])
+  // Once there, a re-sort as its lineage lands moves it: the camera goes with it.
+  useLayoutEffect(() => {
+    const f = following.current
+    if (!f || !rf) return
+    if (performance.now() > f.until) { following.current = null; return }
+    const after = revealBoxOf(f.id)
+    if (!after || (after.x === f.box.x && after.y === f.box.y && after.w === f.box.w && after.h === f.box.h)) return
+    const el = document.querySelector('[data-testid="graph-board"]')?.getBoundingClientRect()
+    const cam = revealCamera(after, { w: el?.width ?? 0, h: el?.height ?? 0, zoom: f.zoom })
+    following.current = { ...f, box: after }
+    void rf.setCenter(cam.x, cam.y, { zoom: cam.zoom, duration: reducedMotion() ? 0 : TWEEN_MS })
+  }, [layout, visible, rf, revealBoxOf])
+  const goThere = useCallback((id: string) => {
+    const pending = { id }
+    pendingReveal.current = pending
+    // The reader asked for the camera: the board is not framed over it when its lineage lands.
+    cameraTouched.current = true
+    advanceReveal()
+    setTimeout(() => {
+      if (pendingReveal.current !== pending) return
+      pendingReveal.current = null
+      // Still not drawn: focused inside what holds it, it is — if the board can draw it at all.
+      if (isDrawable(id, latest.current.nodeIndex.get(id))) goTo(pathTo(id), { pulse: id })
+    }, REVEAL_GIVE_UP_MS)
+  }, [advanceReveal, goTo, pathTo])
+  // The drawer's Locate, a search hit's "Show on canvas" and the toolbar's reveal all come here,
+  // after an entity not loaded yet has had its containers loaded down to it.
+  const parentMap = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const [child, edge] of containment.parentEdgeOf) m.set(child, edge.source)
+    return m
+  }, [containment])
+  const reveal = useRevealNode({
+    parentMap,
+    // The board opens the way itself (`goThere`): only what lies below its scope, and widened.
+    setExpandedNodes: keepExpanded,
+    loadChildren,
+    provider,
+    focus: goThere,
+  })
+  useCanvasReveal(reveal)
+
   const actions = useMemo<BoardActions>(() => ({
     toggle: (id) => {
       const L = latest.current
       const before = boxOf(L.layout, L.visible, id)
       if (before) anchor.current = { id, before }
+      following.current = null
       const open = explorer.getState().toggle(id)
       if (open) {
         if (childrenOf(L.containment, id).length === 0) void L.loadChildren(id)
@@ -803,36 +939,29 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     focusInside: (id) => goTo([...pathTo(id), id], { diveInto: id }),
     reach: (id) => goTo(pathTo(id), { pulse: id }),
     openMenu: (id, event) => openMenu.current(id, event),
-  }), [explorer, loadMoreTopLevel, goTo, pathTo])
+    reveal: (id) => { void reveal(id) },
+  }), [explorer, loadMoreTopLevel, goTo, pathTo, reveal])
 
+  // ── The selection trail ────────────────────────────────────────
+  // The containers above what the reader selected (below where the board is focused), then it.
+  const selectedId = selectedIds.at(-1) ?? null
+  const trail = useMemo(() => {
+    if (!selectedId || !nodeIndex.has(selectedId)) return NO_IDS
+    const up: string[] = []
+    const seen = new Set([selectedId])
+    for (let p = containment.parentEdgeOf.get(selectedId)?.source; p && !seen.has(p); p = containment.parentEdgeOf.get(p)?.source) {
+      seen.add(p)
+      up.unshift(p)
+    }
+    const inScope = scope.every((step, i) => up[i] === step)
+    return [...(inScope ? up.slice(scope.length) : up), selectedId]
+  }, [selectedId, nodeIndex, containment, scope])
+  const goToStep = useCallback((id: string) => {
+    const { selectedNodeIds, selectNode: select } = useCanvasStore.getState()
+    if (selectedNodeIds.length !== 1 || selectedNodeIds[0] !== id) select(id)
+    actions.reveal(id)
+  }, [actions])
 
-  // ── Reveal: open the path to an entity, then frame and pulse it ──
-  const parentMap = useMemo(() => {
-    const m = new Map<string, string>()
-    for (const [child, edge] of containment.parentEdgeOf) m.set(child, edge.source)
-    return m
-  }, [containment])
-  const setExpandedNodes = useCallback((next: Set<string> | ((prev: Set<string>) => Set<string>)) => {
-    const cur = new Set(explorer.getState().expanded)
-    explorer.getState().setExpanded(typeof next === 'function' ? next(cur) : next)
-  }, [explorer])
-  const reveal = useRevealNode({
-    parentMap,
-    setExpandedNodes,
-    loadChildren,
-    provider,
-    focus: (id) => {
-      if (!rf) return
-      const L = latest.current
-      const item = L.visible.items.get(id)
-      const target = item?.kind === 'row' ? item.parentId : id
-      const box = L.layout.absolute.get(target)
-      if (!box) return
-      void rf.setCenter(box.x + box.w / 2, box.y + Math.min(box.h, 120) / 2, { zoom: Math.max(rf.getZoom(), 0.85), duration: reducedMotion() ? 0 : 400 })
-      useCanvasStore.getState().pulseNode(id)
-    },
-  })
-  useCanvasReveal(reveal)
 
   // ── Open levels ────────────────────────────────────────────────
   const expandBelow = useExpandBelow({
@@ -953,7 +1082,13 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
 
   const isEmpty = nodes.length === 0 && hydrationPhase === 'complete'
   const relationshipOpen = !!drawerEdge && !nodeDrawerOpen
+  // The board's providers hold the whole canvas: its chrome (the trail, the navigator) reads where the
+  // reader is and asks the board to go places, as its cards do.
   return (
+    <BoardTokensContext.Provider value={tokens}>
+    <BoardActionsContext.Provider value={actions}>
+    <BoardFocusContext.Provider value={focus}>
+    <BoardPortsContext.Provider value={boardPorts}>
     <div className={cn('w-full h-full relative flex flex-col', className)}>
       <CanvasToolRow
         lead={(
@@ -1010,40 +1145,37 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       />
       <div className="flex-1 min-h-0 flex">
         <div className="relative flex-1 min-w-0">
-          <BoardTokensContext.Provider value={tokens}>
-            <BoardActionsContext.Provider value={actions}>
-              <BoardFocusContext.Provider value={focus}>
-              <BoardPortsContext.Provider value={boardPorts}>
-              <GraphBoard
-                nodes={flowNodes}
-                lines={lineLayer}
-                structure={structure}
-                onInit={setRf}
-                onNodeClick={onNodeClick}
-                onNodeDoubleClick={onNodeDoubleClick}
-                onNodeContextMenu={onNodeContextMenu}
-                onPaneClick={clearSelection}
-                onMoveStart={(event) => { if (event) cameraTouched.current = true }}
-                onMoveEnd={onMoveEnd}
-                onNodeDrop={onNodeDrop}
-                showGrid={showGrid}
-              >
-                {namedLanes.length > 0 && <LaneLabels lanes={namedLanes} />}
-                <ZoomPill>
-                  <BoardLegend
-                    rows={legendRows}
-                    hidden={hiddenTypes}
-                    onToggle={visibility.toggle}
-                    onSolo={(key) => visibility.solo(key, legendRows.map((r) => r.key))}
-                    onShowAll={visibility.showAll}
-                  />
-                </ZoomPill>
-                {showMinimap && <BoardMap colorOf={colorOf} />}
-              </GraphBoard>
-              </BoardPortsContext.Provider>
-              </BoardFocusContext.Provider>
-            </BoardActionsContext.Provider>
-          </BoardTokensContext.Provider>
+          <GraphBoard
+            nodes={flowNodes}
+            lines={lineLayer}
+            structure={structure}
+            onInit={setRf}
+            onNodeClick={onNodeClick}
+            onNodeDoubleClick={onNodeDoubleClick}
+            onNodeContextMenu={onNodeContextMenu}
+            onPaneClick={clearSelection}
+            onMoveStart={(event) => {
+              if (!event) return
+              cameraTouched.current = true
+              following.current = null
+            }}
+            onMoveEnd={onMoveEnd}
+            onNodeDrop={onNodeDrop}
+            showGrid={showGrid}
+          >
+            {namedLanes.length > 0 && <LaneLabels lanes={namedLanes} />}
+            {trail.length > 0 && <BoardTrail steps={trail} onGo={goToStep} />}
+            <ZoomPill>
+              <BoardLegend
+                rows={legendRows}
+                hidden={hiddenTypes}
+                onToggle={visibility.toggle}
+                onSolo={(key) => visibility.solo(key, legendRows.map((r) => r.key))}
+                onShowAll={visibility.showAll}
+              />
+            </ZoomPill>
+            {showMinimap && <BoardMap colorOf={colorOf} />}
+          </GraphBoard>
           {isEmpty && <BuilderEmptyState />}
         </div>
         <EntityDrawer canEdit={canEditGraph} onFocusNode={(id) => reveal(id)} />
@@ -1067,6 +1199,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         viewOnly={!canEditGraph}
       />
     </div>
+    </BoardPortsContext.Provider>
+    </BoardFocusContext.Provider>
+    </BoardActionsContext.Provider>
+    </BoardTokensContext.Provider>
   )
 }
 

@@ -60,6 +60,17 @@ Every new capability ships behind its own switch, off by default.
     row with what it holds hanging below it, centred over it, and its closed siblings stack in
     columns of four on a spine — no more rows wrapping into crossing lines. The lines are one
     rounded path per open entity, as clear far out as close up.
+  - **Where you are, and getting there:** pointing at a card lights the containers around it —
+    each island's tab rings, a section's rule turns the accent, the Tree lights its route down from
+    the top and the lines below it, and in Flow the names on its path light — and pointing anywhere
+    inside an island lights that island. What you select keeps its place lit, and a trail at the
+    top of the board names where it sits ("Finance › Payments Hub › payments-hub-events ›
+    s3-prod"): pointing at a step shows it on the board (its island, its Tree branch, or in Flow its
+    cards wherever their columns put them), and a click selects it and goes there. **Going to an
+    entity** — the drawer's Locate, a search hit's Show on canvas, a step of the trail — now always
+    arrives: the board backs out of a focus that leaves it out, opens the way down, widens a window
+    that hides it (the 40th of 1,200 tables included) or, past a window's cap, focuses inside its
+    container; then it centres on it, and stays on it while the board settles around it.
   - **Calm:** opening one entity moves only what comes after it, gliding; zooming changes only how
     much each card says (far out, the board reads like a map of titles) and never opens, closes or
     moves anything.

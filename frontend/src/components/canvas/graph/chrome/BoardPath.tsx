@@ -6,28 +6,12 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { ChevronRight, Ellipsis, Network } from 'lucide-react'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
-import { useViewEntityType } from '@/hooks/useViewSchema'
-import { resolveEntityName } from '@/lib/entityDisplayName'
-import { nodeIndexOf } from '@/lib/storeIndex'
-import { generateColorFromType, generateIconFallback } from '@/lib/type-visuals'
 import { cn } from '@/lib/utils'
-import { useCanvasStore } from '@/store/canvas'
-import { usePersonaMode } from '@/store/persona'
+import { useStep } from './useStep'
 
 /** Steps shown before the middle of a path folds away. */
 const SHOWN = 3
 
-function useStep(id: string) {
-  const node = useCanvasStore((s) => nodeIndexOf(s.nodes).get(id))
-  const persona = usePersonaMode()
-  const typeId = String(node?.data?.type ?? '')
-  const type = useViewEntityType(typeId)
-  return {
-    name: resolveEntityName(node?.data, persona, id),
-    icon: type?.visual?.icon ?? generateIconFallback(typeId),
-    color: type?.visual?.color ?? generateColorFromType(typeId),
-  }
-}
 
 const crumb = 'inline-flex items-center gap-1.5 h-9 px-2.5 rounded-xl text-sm whitespace-nowrap min-w-0 transition-colors'
 
@@ -50,12 +34,15 @@ function Step({ id, current, onGo }: { id: string; current: boolean; onGo: () =>
   )
 }
 
-function FoldedStep({ id, onGo }: { id: string; onGo: () => void }) {
+/** A step folded into the path's menu. `onPoint`: the pointer is on it (its id), or left it (null). */
+export function FoldedStep({ id, onGo, onPoint }: { id: string; onGo: () => void; onPoint?: (id: string | null) => void }) {
   const { name, icon, color } = useStep(id)
   return (
     <DropdownMenu.Item
       className="flex items-center gap-2 px-2.5 py-1.5 text-xs text-ink rounded-lg cursor-pointer outline-none hover:bg-accent-lineage/10 focus:bg-accent-lineage/10"
       onSelect={onGo}
+      onPointerEnter={onPoint && (() => onPoint(id))}
+      onPointerLeave={onPoint && (() => onPoint(null))}
     >
       <DynamicIcon name={icon} className="w-3.5 h-3.5 flex-shrink-0" style={{ color }} />
       <span className="truncate">{name}</span>

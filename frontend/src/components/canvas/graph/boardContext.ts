@@ -22,10 +22,12 @@ export interface BoardActions {
   reach: (id: string) => void
   /** Open an entity's menu where the pointer is (a level named in an island's tab). */
   openMenu: (id: string, event: MouseEvent) => void
+  /** Go to an entity: open, widen or re-scope the board until it is drawn, then bring it into view. */
+  reveal: (id: string) => void
 }
 
 const noop = () => {}
-const NOOP_ACTIONS: BoardActions = { toggle: noop, showMore: noop, openDetails: noop, retry: noop, prefetch: noop, focusInside: noop, reach: noop, openMenu: noop }
+const NOOP_ACTIONS: BoardActions = { toggle: noop, showMore: noop, openDetails: noop, retry: noop, prefetch: noop, focusInside: noop, reach: noop, openMenu: noop, reveal: noop }
 
 export const BoardActionsContext = createContext<BoardActions>(NOOP_ACTIONS)
 export const useBoardActions = () => useContext(BoardActionsContext)

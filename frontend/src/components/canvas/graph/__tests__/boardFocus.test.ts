@@ -118,3 +118,80 @@ describe('links on the board', () => {
     expect(focus.lineLight('a>c>USES')).toBe('out')
   })
 })
+
+describe('where the reader is', () => {
+  // d ⊃ s ⊃ a ⊃ t ⊃ r (a row), and a cycle x ⊃ y ⊃ x.
+  const PARENT: Record<string, string> = { s: 'd', a: 's', t: 'a', r: 't', x: 'y', y: 'x' }
+  const parentOf = (id: string) => PARENT[id]
+
+  function where() {
+    const f = new BoardFocus()
+    f.setLines([ab, bc, rc])
+    f.setParents(parentOf)
+    let notified = 0
+    f.subscribe(() => { notified++ })
+    return { f, notified: () => notified }
+  }
+
+  it('lights what is pointed at as here and every container above it as the path — in one notification', () => {
+    const { f, notified } = where()
+    f.point('t')
+    expect(notified()).toBe(1)
+    expect(f.litPath()).toEqual(['d', 's', 'a', 't'])
+    expect(['d', 's', 'a', 't', 'r'].map(f.pathLight)).toEqual(['path', 'path', 'path', 'here', ''])
+    expect(f.hereId()).toBe('t')
+  })
+
+  it('is inside the island whose body the pointer is in, when on no card', () => {
+    const { f } = where()
+    f.point(null, null, 'a')
+    expect(f.litPath()).toEqual(['d', 's', 'a'])
+    f.point('r')
+    expect(f.pathLight('a')).toBe('path')
+    expect(f.pathLight('r')).toBe('here')
+  })
+
+  it('falls back to what is selected, and a step of the chrome under the pointer wins over both', () => {
+    const { f } = where()
+    f.select(['s'])
+    expect(f.litPath()).toEqual(['d', 's'])
+    f.point('t')
+    expect(f.hereId()).toBe('t')
+    f.show('a')
+    expect(f.hereId()).toBe('a')
+    expect(f.pathLight('t')).toBe('')
+    f.show(null)
+    f.point(null)
+    expect(f.hereId()).toBe('s')
+  })
+
+  it('never dims a line for it', () => {
+    const { f } = where()
+    f.show('t')
+    expect(f.dimming()).toBe(false)
+    expect(f.lineLight(rc.id)).toBe('')
+  })
+
+  it('keeps the same path array while it holds, so what draws it does not re-render', () => {
+    const { f } = where()
+    f.point('t')
+    const path = f.litPath()
+    f.point('t', null)
+    f.setParents((id) => PARENT[id])
+    expect(f.litPath()).toBe(path)
+  })
+
+  it('walks a containment cycle once', () => {
+    const { f } = where()
+    f.point('x')
+    expect(f.litPath()).toEqual(['y', 'x'])
+  })
+
+  it('takes no light from a hover in On click, but keeps the selection’s', () => {
+    const { f } = where()
+    f.configure('focus', false)
+    f.select(['a'])
+    f.point('t')
+    expect(f.hereId()).toBe('a')
+  })
+})

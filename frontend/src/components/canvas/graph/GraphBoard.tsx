@@ -4,8 +4,9 @@
  *
  * - Boxes that moved glide to their new place (a short tween of only those boxes, so lines stay
  *   attached); arriving cards fade in; nothing moves on its own otherwise.
- * - What the pointer is over (a card, a row, a tile, a line) goes to the board's focus store, which
- *   lights what it reaches (lines/LineLayer.tsx dims the other lines).
+ * - What the pointer is over (a card, a row, a tile, a line — or the island it is in) goes to the
+ *   board's focus store, which lights what it reaches (lines/LineLayer.tsx dims the other lines)
+ *   and where the reader is.
  * - Zoom never changes structure: one tiny component flips `data-lod` on the board as the zoom
  *   crosses a band, and writes `--gx-inv-zoom` straight to the DOM so titles keep a size that
  *   reads at mid and far zoom — no card re-renders.
@@ -147,23 +148,24 @@ function LevelOfDetail({ target }: { target: React.RefObject<HTMLDivElement | nu
   return null
 }
 
-/** What the pointer is over: a line, a row, a tile, a card or a frame's header — or nothing. */
-function pointedAt(el: Element): { entity: string | null; line: string | null } {
+/** What the pointer is over: a line, a row, a tile, a card or a frame's header — or nothing; and,
+ *  on no card, the open container whose body it is in. */
+function pointedAt(el: Element): { entity: string | null; line: string | null; within: string | null } {
   const line = el.closest('[data-line-id]')
-  if (line) return { entity: null, line: line.getAttribute('data-line-id') }
+  if (line) return { entity: null, line: line.getAttribute('data-line-id'), within: null }
   const row = el.closest<HTMLElement>('[data-row-id]')
-  if (row) return { entity: row.dataset.rowId ?? null, line: null }
+  if (row) return { entity: row.dataset.rowId ?? null, line: null, within: null }
   const tile = el.closest<HTMLElement>('[data-tile-id]')
-  if (tile) return { entity: tile.dataset.tileId ?? null, line: null }
+  if (tile) return { entity: tile.dataset.tileId ?? null, line: null, within: null }
   // A level an island's tab names (the containers merged into it).
   const level = el.closest<HTMLElement>('[data-menu-id]')
-  if (level) return { entity: level.dataset.menuId ?? null, line: null }
+  if (level) return { entity: level.dataset.menuId ?? null, line: null, within: null }
   const card = el.closest<HTMLElement>('[data-entity-id]')
-  // A frame is pointed at by its header; its body is the board around what it holds.
+  // A frame is pointed at by its header; its body is the board around what it holds — inside it.
   if (card && (!card.classList.contains('gx-frame') || el.closest('.gx-frame__header'))) {
-    return { entity: card.dataset.entityId ?? null, line: null }
+    return { entity: card.dataset.entityId ?? null, line: null, within: null }
   }
-  return { entity: null, line: null }
+  return { entity: null, line: null, within: card?.dataset.entityId ?? null }
 }
 
 export interface GraphBoardProps {
@@ -224,7 +226,7 @@ export function GraphBoard({
       className="gx-board relative w-full h-full"
       style={{ '--gx-title-lines': t.titleLines } as CSSProperties}
       data-testid="graph-board"
-      onPointerOver={(e) => { const p = pointedAt(e.target as Element); focus.point(p.entity, p.line) }}
+      onPointerOver={(e) => { const p = pointedAt(e.target as Element); focus.point(p.entity, p.line, p.within) }}
       onPointerLeave={() => focus.point(null)}
     >
       <ReactFlow<BoardNode, Edge>

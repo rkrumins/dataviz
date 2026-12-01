@@ -3,9 +3,10 @@
  * top level; a chevron opens its entity in place, fetching its first page once, its children drawn
  * inside it; a second press closes it; Close all goes back to the top level; Tree draws structure
  * lines; nothing the reader does writes the canvas store's nodes; and the lineage between what it
- * shows is drawn — sources first — and opens in the relationship drawer.
+ * shows is drawn — sources first — and opens in the relationship drawer. Going to an entity draws
+ * it, wherever it is; the selection's trail shows where it sits.
  */
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -13,10 +14,11 @@ import { ReactFlowProvider } from '@xyflow/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { GraphExplorerCanvas } from '../GraphExplorerCanvas'
-import { DEFAULT_SHAPE, ESTATE_TYPES, estateProvider, nodeOf, topLevel, type HarnessReport } from '@/harness/graphFixtures'
+import { childrenOf, DEFAULT_SHAPE, ESTATE_TYPES, estateProvider, nodeOf, topLevel, type HarnessReport } from '@/harness/graphFixtures'
 import { ProviderOverride } from '@/providers/GraphProviderContext'
 import { toCanvasNode } from '@/lib/canvasNodeMapper'
 import { useCanvasStore, type LineageEdge } from '@/store/canvas'
+import { revealNodeOnCanvas } from '@/store/canvasReveal'
 import { useSchemaStore } from '@/store/schema'
 import { useBranchStore } from '@/store/branchStore'
 import { DEFAULT_FEATURES, useFeaturesStore } from '@/store/features'
@@ -197,5 +199,36 @@ describe('GraphExplorerCanvas', () => {
     await act(async () => { fireEvent.click(chevronOf('d:0')) })
     // Closing changed the board, not what is loaded.
     expect(useCanvasStore.getState().nodes).toBe(loaded)
+  }, 20000)
+
+  it('goes to an entity behind a window: opens the way down to it and widens the window that left it out', async () => {
+    await mount()
+    const zone = 'd:0/s:0/a:0/c:0/n:0'
+    const target = childrenOf(zone, shape)[30]
+    await act(async () => { revealNodeOnCanvas(target) })
+    await waitFor(() => expect(nodeEl(target)).not.toBeNull(), { timeout: 8000 })
+    for (const id of ['d:0', 'd:0/s:0', 'd:0/s:0/a:0', 'd:0/s:0/a:0/c:0', zone]) expect(chevronOf(id)).toHaveAttribute('aria-expanded', 'true')
+    // Widened a Show more at a time, to the first window that holds it: 12 → 36.
+    expect(document.querySelectorAll(`.react-flow__node[data-id^="${zone}/t:"]`)).toHaveLength(36)
+    expect(nodeEl(`more:${zone}`)).not.toBeNull()
+  }, 20000)
+
+  it('names where the selection sits, and pointing at a step lights that island', async () => {
+    await mount()
+    await act(async () => { fireEvent.click(chevronOf('d:0')) })
+    await waitFor(() => expect(nodeEl('d:0/s:0')).not.toBeNull())
+    await act(async () => { useCanvasStore.getState().selectNode('d:0/s:0') })
+    const trail = await screen.findByRole('navigation', { name: 'Where the selection is' })
+    const island = () => nodeEl('d:0')!.querySelector('.gx-island')!
+    // The island the selection sits in rings its tab.
+    expect(island()).toHaveClass('gx-on-path')
+    const finance = within(trail).getByRole('button', { name: /Finance/ })
+    fireEvent.pointerEnter(finance)
+    expect(island()).toHaveClass('gx-here')
+    fireEvent.pointerLeave(finance)
+    expect(island()).toHaveClass('gx-on-path')
+    // A step goes there, and selects it.
+    await act(async () => { fireEvent.click(finance) })
+    expect(useCanvasStore.getState().selectedNodeIds).toEqual(['d:0'])
   }, 20000)
 })

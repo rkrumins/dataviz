@@ -6,6 +6,11 @@
  * rest; a selection lights its lines and dims nothing. Each line and card reads its own light with
  * a primitive selector, so pointing at a card re-renders only what it lights and what it stopped
  * lighting — one notification per change of what is pointed at.
+ *
+ * It also says where the reader is: what they point at — a card, a row, a tile, or the island or
+ * section around the pointer — or a step of the board's chrome they point at (`show`), or else what
+ * they selected; and the containers above it, each lit on its way to the top of the board (its
+ * island's tab, its Tree route, its cards in Flow). That light never dims a line.
  */
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import type { LineageMotion } from '@/store/preferences'
@@ -22,15 +27,35 @@ export type EntityLight = '' | 'self' | 'in' | 'out' | 'host'
 
 const RANK: Record<EntityLight, number> = { '': 0, host: 1, in: 2, out: 2, self: 3 }
 
+/** Where the reader is: 'here' — what they point at, or a step of the board's chrome they point
+ *  at, or else what they selected; 'path' — a container above it. '' neither. */
+export type PathLight = '' | 'here' | 'path'
+
+/** The most containers a path walks up (and the guard against a containment cycle). */
+const PATH_MAX = 64
+const NO_PATH: readonly string[] = []
+
 /** The classes a light puts on what it lights. */
 export const lightClass = (light: EntityLight) => light && `gx-lit gx-lit-${light}`
+/** The class where the reader is puts on what it lights. */
+export const pathClass = (light: PathLight) => (light === 'here' ? 'gx-here' : light === 'path' ? 'gx-on-path' : '')
 
 export class BoardFocus {
   private byId = new Map<string, BoardLine>()
   private byEntity = new Map<string, BoardLine[]>()
   private entity: string | null = null
   private line: string | null = null
+  /** The open container whose body is under the pointer (not its header, nor a card in it). */
+  private within: string | null = null
   private selection: readonly string[] = []
+  private parentOf: (id: string) => string | undefined = () => undefined
+  /** A step of the board's chrome under the pointer (the selection trail, the navigator). */
+  private shown: string | null = null
+  private here: string | null = null
+  /** The containers above `here`, outermost first, then it. */
+  private path: readonly string[] = NO_PATH
+  private pathStale = false
+  private pathLights = new Map<string, PathLight>()
   private motion: LineageMotion = 'focus'
   private hoverLights = true
   private lineLights = new Map<string, LineLight>()
@@ -47,6 +72,12 @@ export class BoardFocus {
   /** A hover lights part of the board: the rest is dimmed. */
   dimming = () => this.dims
   pointedEntity = () => this.entity
+  pathLight = (id: string): PathLight => this.pathLights.get(id) ?? ''
+  /** Where the reader is (see `PathLight`). */
+  hereId = () => this.here
+  /** The containers above where the reader is, outermost first, then it — the same array until it
+   *  changes. */
+  litPath = () => this.path
   /** Every line meeting an entity (its card, rows, tile) or a node. */
   linesOf = (id: string): readonly BoardLine[] => this.byEntity.get(id) ?? []
 
@@ -64,11 +95,29 @@ export class BoardFocus {
     this.update()
   }
 
-  /** What is under the pointer: an entity (card, row, tile) or a line, or nothing. */
-  point(entity: string | null, line: string | null = null) {
-    if (entity === this.entity && line === this.line) return
+  /** What is under the pointer: an entity (card, row, tile) or a line, or nothing — and the open
+   *  container whose body it is in, when it is on no card. */
+  point(entity: string | null, line: string | null = null, within: string | null = null) {
+    if (entity === this.entity && line === this.line && within === this.within) return
     this.entity = entity
     this.line = line
+    this.within = within
+    this.update()
+  }
+
+  /** What holds what, as loaded: an entity's container. */
+  setParents(parentOf: (id: string) => string | undefined) {
+    if (parentOf === this.parentOf) return
+    this.parentOf = parentOf
+    this.pathStale = true
+    this.update()
+  }
+
+  /** A step of the board's chrome is under the pointer (null: none) — where the reader is, while
+   *  it is. */
+  show(id: string | null) {
+    if (id === this.shown) return
+    this.shown = id
     this.update()
   }
 
@@ -136,7 +185,29 @@ export class BoardFocus {
     this.lineLights = lines
     this.entityLights = entities
     this.dims = entities.size > 0
+    this.place()
     for (const l of this.listeners) l()
+  }
+
+  /** Where the reader is, and the containers above it. */
+  private place() {
+    const pointed = this.hoverLights ? this.entity ?? this.within : null
+    const here = this.shown ?? pointed ?? this.selection.at(-1) ?? null
+    if (here === this.here && !this.pathStale) return
+    this.here = here
+    this.pathStale = false
+    const path: string[] = []
+    if (here) {
+      const seen = new Set([here])
+      for (let p = this.parentOf(here); p != null && !seen.has(p) && path.length < PATH_MAX; p = this.parentOf(p)) {
+        seen.add(p)
+        path.push(p)
+      }
+      path.reverse().push(here)
+    }
+    if (path.length === this.path.length && path.every((id, i) => id === this.path[i])) return
+    this.path = path.length > 0 ? path : NO_PATH
+    this.pathLights = new Map(path.map((id, i) => [id, i === path.length - 1 ? 'here' : 'path']))
   }
 }
 
@@ -168,4 +239,25 @@ export function useIsPointedAt(id: string): boolean {
 
 export function useBoardFocus(): BoardFocus {
   return useFocus()
+}
+
+/** Whether this entity is where the reader is, or above it. */
+export function usePathLight(id: string): PathLight {
+  const focus = useFocus()
+  return useSyncExternalStore(focus.subscribe, () => focus.pathLight(id), () => '')
+}
+
+/** The containers above where the reader is, outermost first, then it (empty: nowhere). */
+export function useLitPath(): readonly string[] {
+  const focus = useFocus()
+  return useSyncExternalStore(focus.subscribe, focus.litPath, () => NO_PATH)
+}
+
+/** Flow: whether where the reader is holds this card (it is on the card's path). */
+export function useInsideHere(path: readonly string[] | undefined): boolean {
+  const focus = useFocus()
+  return useSyncExternalStore(focus.subscribe, () => {
+    const here = focus.hereId()
+    return here != null && path != null && path.includes(here)
+  }, () => false)
 }

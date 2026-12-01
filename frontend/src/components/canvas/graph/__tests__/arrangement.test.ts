@@ -69,6 +69,19 @@ describe('the board as an arrangement', () => {
   })
 })
 
+describe('widening a window', () => {
+  it('shows at least as many as asked, never fewer than it did, and says nothing when nothing grows', () => {
+    const store = createExplorerStore()
+    store.getState().showMore('c', 'frame', 300)
+    let notified = 0
+    store.subscribe(() => { notified++ })
+    store.getState().widen({ c: 20, d: 60 })
+    expect(store.getState().windows).toEqual({ c: 36, d: 60 })
+    store.getState().widen({ c: 30, d: 60 })
+    expect(notified).toBe(1)
+  })
+})
+
 describe('each reader’s own', () => {
   beforeEach(() => localStorage.clear())
 

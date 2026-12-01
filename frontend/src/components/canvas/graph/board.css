@@ -114,6 +114,72 @@
   border-color: color-mix(in srgb, var(--gx-type) 40%, transparent);
 }
 
+/* ── Where the reader is ───────────────────────────────────────── */
+
+/* What the reader points at (or a step of the board's chrome they point at, or else what they
+   selected) is HERE; every container above it is ON THE PATH. Islands ring their tab and warm
+   their edge, sections draw their rule in the accent, Tree's open cards their edge, a path chip
+   or a tab's merged level its name — so the containers around a card read at a glance, at every
+   zoom. Few things light at once: these ease in and out. */
+.gx-board .gx-island,
+.gx-board .gx-tab,
+.gx-board .gx-section > .gx-frame__header {
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.gx-board .gx-island.gx-on-path {
+  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.32);
+}
+/* Here (pointed at, or a step of the chrome under the pointer): the island answers whole, with a
+   ring in the accent. */
+.gx-board .gx-island.gx-here {
+  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.6);
+  box-shadow: 0 0 0 2px rgb(var(--nx-accent-lineage-rgb) / 0.3);
+}
+.gx-board .gx-island.gx-on-path > .gx-frame__header .gx-tab {
+  box-shadow: 0 0 0 1.5px rgb(var(--nx-accent-lineage-rgb) / 0.5), 0 4px 12px -4px rgb(var(--nx-accent-lineage-rgb) / 0.35);
+}
+.gx-board .gx-island.gx-here > .gx-frame__header .gx-tab {
+  box-shadow: 0 0 0 2px rgb(var(--nx-accent-lineage-rgb) / 0.8), 0 6px 16px -6px rgb(var(--nx-accent-lineage-rgb) / 0.5);
+}
+.gx-board .gx-section.gx-on-path > .gx-frame__header,
+.gx-board .gx-section.gx-here > .gx-frame__header {
+  border-bottom-color: rgb(var(--nx-accent-lineage-rgb) / 0.6);
+}
+.gx-board .gx-section.gx-here > .gx-frame__header {
+  box-shadow: inset 0 -1px 0 rgb(var(--nx-accent-lineage-rgb) / 0.6);
+}
+.gx-board .gx-card.gx-on-path {
+  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.55);
+}
+/* Here, from the chrome (a trail step, a navigator row): the card answers with a ring. */
+.gx-board .gx-card.gx-here:not(.gx-selected) {
+  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.6);
+  box-shadow: 0 0 0 2px rgb(var(--nx-accent-lineage-rgb) / 0.22), 0 10px 24px -12px rgb(var(--nx-accent-lineage-rgb) / 0.45);
+}
+/* Flow: the cards a container holds, wherever their columns put them. */
+.gx-board .gx-card.gx-inside:not(.gx-selected) {
+  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.5);
+  box-shadow: 0 0 0 2px rgb(var(--nx-accent-lineage-rgb) / 0.16);
+}
+.gx-board .gx-step.gx-on-path,
+.gx-board .gx-step.gx-here {
+  color: rgb(var(--nx-accent-lineage-rgb));
+}
+.gx-board[data-lod='mid'] .gx-card:is(.gx-here, .gx-inside):not(.gx-selected),
+.gx-board[data-lod='far'] .gx-card:is(.gx-here, .gx-inside):not(.gx-selected) {
+  box-shadow: 0 0 0 calc(2px * var(--gx-inv-zoom, 1)) rgb(var(--nx-accent-lineage-rgb) / 0.4);
+}
+/* Zoomed out, the rings keep their width on screen, so the islands around where the reader is
+   still read — like a map's highlighted region. */
+.gx-board[data-lod='mid'] .gx-island.gx-on-path,
+.gx-board[data-lod='far'] .gx-island.gx-on-path {
+  box-shadow: 0 0 0 calc(1.25px * var(--gx-inv-zoom, 1)) rgb(var(--nx-accent-lineage-rgb) / 0.4);
+}
+.gx-board[data-lod='mid'] .gx-island.gx-here,
+.gx-board[data-lod='far'] .gx-island.gx-here {
+  box-shadow: 0 0 0 calc(2.5px * var(--gx-inv-zoom, 1)) rgb(var(--nx-accent-lineage-rgb) / 0.5);
+}
+
 /* ── The tree's structure ─────────────────────────────────────── */
 
 /* One SVG in the viewport (lines/StructureLayer.tsx): under the lineage lines and the cards. */
@@ -135,6 +201,30 @@
 }
 .dark .gx-board .gx-structure__path {
   stroke: rgb(100 116 139 / 0.85);
+}
+/* The route down to where the reader is, and the lines of what hangs below it: a soft band in the
+   accent under the structure line drawn darker — a highlighter over the tree, never mistaken for
+   a lineage line running through the same gaps. */
+.gx-board .gx-structure__glow,
+.gx-board .gx-structure__lit {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.gx-board .gx-structure__glow {
+  stroke: rgb(var(--nx-accent-lineage-rgb) / 0.2);
+  stroke-width: 9px;
+}
+.gx-board .gx-structure__lit {
+  stroke: rgb(71 85 105);
+  stroke-width: 2px;
+}
+.dark .gx-board .gx-structure__glow {
+  stroke: rgb(var(--nx-accent-lineage-rgb) / 0.3);
+}
+.dark .gx-board .gx-structure__lit {
+  stroke: rgb(203 213 225);
 }
 /* Every other depth's lane, faintly. */
 .gx-board .gx-lane-band {

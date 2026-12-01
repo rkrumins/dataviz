@@ -10,8 +10,9 @@
  *    with its data type).
  *
  * Sizes come from the board's tokens, never from the content: text truncates, the card never
- * grows. Everything a card shows of the reader's state (selected, pulsing) is read per card from
- * the stores with a primitive selector, so a click re-renders the card it touched and no other.
+ * grows. Everything a card shows of the reader's state (selected, pulsing, where the reader is) is
+ * read per card from the stores with a primitive selector, so a click re-renders the card it
+ * touched and no other.
  */
 import { memo, useMemo, useRef, type CSSProperties, type ReactNode } from 'react'
 import type { NodeProps } from '@xyflow/react'
@@ -29,7 +30,7 @@ import { usePreferencesStore } from '@/store/preferences'
 import { useBoardActions, useBoardTokens } from '../boardContext'
 import { frameChrome } from '../layout/tokens'
 import type { VisibleEntity } from '../model/types'
-import { lightClass, useEntityLight, useIsPointedAt } from '../state/boardFocus'
+import { lightClass, pathClass, useEntityLight, useInsideHere, useIsPointedAt, usePathLight } from '../state/boardFocus'
 import { sameBoardNode, type BoardNode, type EntityNodeData } from '../toFlow'
 import { ColumnRow, ExpandPill, FactsLine } from './CardParts'
 import { cardFacts, type CardFacts } from './cardFacts'
@@ -155,10 +156,11 @@ function PathStep({ id }: { id: string }) {
   const node = useEntityNode(id)
   const persona = usePersonaMode()
   const name = resolveEntityName(node?.data, persona, id)
+  const where = usePathLight(id)
   return (
     <button
       type="button"
-      className="gx-step nodrag nopan truncate min-w-0 max-w-[110px] hover:text-ink transition-colors"
+      className={cn('gx-step nodrag nopan truncate min-w-0 max-w-[110px] hover:text-ink transition-colors', pathClass(where))}
       data-menu-id={id}
       title={name}
       onClick={(e) => { e.stopPropagation(); actions.openMenu(id, e) }}
@@ -280,11 +282,12 @@ function ChainStep({ id }: { id: string }) {
   const node = useEntityNode(id)
   const persona = usePersonaMode()
   const name = resolveEntityName(node?.data, persona, id)
+  const where = usePathLight(id)
   return (
     <>
       <button
         type="button"
-        className="gx-step nodrag nopan truncate min-w-0 max-w-[200px] text-ink-secondary hover:text-ink transition-colors"
+        className={cn('gx-step nodrag nopan truncate min-w-0 max-w-[200px] text-ink-secondary hover:text-ink transition-colors', pathClass(where))}
         data-menu-id={id}
         title={name}
         onClick={(e) => { e.stopPropagation(); actions.openMenu(id, e) }}
@@ -360,6 +363,8 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
   const t = useBoardTokens()
   const pulsing = usePulsing(id)
   const light = useEntityLight(id)
+  const where = usePathLight(id)
+  const inside = useInsideHere(data.path)
   const entity = data.entity
   const facts = useFacts(node, t.facts)
   const noun = useChildNoun(look.childNoun, entity.childCount ?? entity.loadedChildren)
@@ -371,6 +376,8 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
         selected && 'gx-selected',
         pulsing && 'lineage-pulse',
         lightClass(light),
+        pathClass(where),
+        inside && 'gx-inside',
       )}
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
@@ -401,9 +408,10 @@ function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; 
   const entity = data.entity
   const chrome = frameChrome(entity, t)
   const holding = useHolding(entity, look)
+  const where = usePathLight(id)
   return (
     <div
-      className={cn('gx-frame gx-island relative h-full w-full', selected && 'gx-selected', pulsing && 'lineage-pulse')}
+      className={cn('gx-frame gx-island relative h-full w-full', selected && 'gx-selected', pulsing && 'lineage-pulse', pathClass(where))}
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
       data-island-level={entity.level}
@@ -434,9 +442,10 @@ function SectionView({ id, data, selected }: { id: string; data: EntityNodeData;
   const entity = data.entity
   const chrome = frameChrome(entity, t)
   const holding = useHolding(entity, look)
+  const where = usePathLight(id)
   return (
     <div
-      className={cn('gx-frame gx-section relative h-full w-full', selected && 'gx-selected', pulsing && 'lineage-pulse')}
+      className={cn('gx-frame gx-section relative h-full w-full', selected && 'gx-selected', pulsing && 'lineage-pulse', pathClass(where))}
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
       data-section-level={entity.level}
@@ -464,6 +473,8 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
   const actions = useBoardActions()
   const pulsing = usePulsing(id)
   const light = useEntityLight(id)
+  const where = usePathLight(id)
+  const inside = useInsideHere(data.path)
   const entity = data.entity
   const facts = useFacts(node, t.facts)
   const noun = useChildNoun(look.childNoun, entity.childCount ?? entity.loadedChildren)
@@ -475,6 +486,8 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
         selected && 'gx-selected',
         pulsing && 'lineage-pulse',
         lightClass(light),
+        pathClass(where),
+        inside && 'gx-inside',
       )}
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}

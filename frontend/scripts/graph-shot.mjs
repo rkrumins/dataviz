@@ -35,6 +35,15 @@
  *   arrange   drag a card by hand: it stays where it was let go, nothing overlaps, a reload brings
  *             it back there, and Tidy up puts it back in line
  *   restore   open a path, reload: the board comes back as it was, what was open loaded again
+ *   where     three levels open and a container selected: the trail at the top names where it sits,
+ *             and the islands (and the section) around it light; pointing at a step of the trail
+ *             lights that island; pointing at another card notifies the board once
+ *   where:tree  `where` in the Tree: its route down from the top is lit, and a step lights the
+ *             lines of what hangs below it
+ *   where:flow  `where` in Flow: its path chip names it lit; pointing at a container on a chip lights
+ *             that container's cards in every column
+ *   reveal    go to the 40th table of a container of 1,200 (as the drawer's Locate does): the board
+ *             opens the way, widens the window to hold it, and centres on it
  *
  * Every fixture checks the board's geometry — no two siblings overlap, every child sits inside
  * its frame, no two cards share a spot — and its budgets: the slowest layout, and the longest task
@@ -52,7 +61,7 @@ const OUT = '.harness'
 const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
   : ['top', 'deep', 'islands-deep', 'islands-deep:dark', 'zoom', 'huge', 'tree', 'tree:dark', 'deep:dark', 'business', 'lines', 'system',
     'columns', 'columns:dark', 'flow', 'flow:dark', 'flow-columns', 'dive', 'dive:tree', 'dive:dark', 'links', 'hover', 'focus',
-    'focus:dark', 'arrange', 'restore']
+    'focus:dark', 'arrange', 'restore', 'where', 'where:tree', 'where:flow', 'where:dark', 'reveal']
 /** The board's Edge density per fixture (Display › Lines); the rest keep its default, Adaptive. */
 const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto', flow: 'auto', 'flow-columns': 'auto', hover: 'stubs' }
 
@@ -204,6 +213,28 @@ async function checkTree(page, fixture) {
 
 /** The lineage lines drawn (links — the view's other relationships — are counted apart). */
 const lineIds = (page) => page.$$eval('.gx-lines .gx-line[data-line-kind="lineage"]', (els) => els.map((e) => e.getAttribute('data-line-id')))
+
+/** The first nested container of Finance whose id hashes huge (1,200 tables). */
+const hugeContainer = (page) => page.evaluate(() => {
+  const h = (s) => { let x = 2166136261; for (let i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 16777619) } return x >>> 0 }
+  for (let s = 0; s < 8; s++) for (let a = 0; a < 6; a++) for (let c = 0; c < 5; c++) for (let n = 0; n < 4; n++) {
+    const id = `d:0/s:${s}/a:${a}/c:${c}/n:${n}`
+    if (h(id) % 13 === 0) return id
+  }
+  return null
+})
+
+/** Where the reader is, on the board: what is lit as here, on the path, or inside it. */
+const whereLit = (page) => page.evaluate(() => ({
+  islands: document.querySelectorAll('.gx-island.gx-on-path').length,
+  hereIslands: [...document.querySelectorAll('.gx-island.gx-here')].map((e) => e.closest('.react-flow__node').getAttribute('data-id')),
+  sections: document.querySelectorAll('.gx-section.gx-on-path').length,
+  cards: document.querySelectorAll('.gx-card.gx-on-path').length,
+  inside: document.querySelectorAll('.gx-card.gx-inside').length,
+  steps: document.querySelectorAll('.gx-step.gx-on-path, .gx-step.gx-here').length,
+  route: document.querySelectorAll('.gx-structure__lit[data-route="path"]').length,
+  lit: document.querySelectorAll('.gx-structure__lit').length,
+}))
 
 async function watchLongTasks(page) {
   await page.evaluate(() => {
@@ -369,6 +400,104 @@ try {
       await page.waitForTimeout(400)
     }
 
+    if (name === 'where') {
+      const tree = flags.includes('tree')
+      const flow = flags.includes('flow')
+      if (flow) { await page.getByRole('radio', { name: 'Flow' }).click(); await page.waitForTimeout(500) }
+      for (const id of ['d:0', 'd:0/s:0', 'd:0/s:0/a:0']) {
+        await settled(page)
+        await centreOn(page, id)
+        await press(page, page.locator(`.react-flow__node[data-id="${id}"] .gx-chevron`).first())
+        await page.waitForTimeout(450)
+      }
+      if (tree) { await page.getByRole('radio', { name: 'Tree' }).click(); await page.waitForTimeout(500) }
+      await settled(page)
+      const picked = 'd:0/s:0/a:0/c:0'
+      await centreOn(page, picked)
+      await page.locator(`.react-flow__node[data-id="${picked}"] .gx-name`).first().click()
+      await page.mouse.move(5, 995)
+      // The whole board in view: React Flow draws only what is on screen.
+      await page.evaluate(() => window.__rf.fitView({ padding: 0.05 }))
+      await page.waitForTimeout(400)
+      const trail = page.getByRole('navigation', { name: 'Where the selection is' })
+      const steps = await trail.getByRole('button').count()
+      if (steps !== 4) fail(spec, `the trail holds ${steps} steps, not the selection and the three containers above it`)
+      else ok(`the trail names where it sits: ${(await trail.innerText()).replace(/\s+/g, ' ').trim()}`)
+      const lit = await whereLit(page)
+      /** Flow: the cards drawn whose path chip names this container. */
+      const holding = (id) => page.evaluate((id) => [...document.querySelectorAll('.react-flow__node')]
+        .filter((el) => window.__rf.getNode(el.getAttribute('data-id'))?.data?.path?.includes(id)).length, id)
+      if (tree) {
+        if (lit.route !== 1 || lit.cards !== 3) fail(spec, `the Tree lit ${lit.route} routes and ${lit.cards} open cards on the way (expected 1 and 3)`)
+        else ok('its route down from the top is lit, and the three open cards on the way')
+      } else if (flow) {
+        const chip = await page.locator(`.react-flow__node[data-id="${picked}"] .gx-step:is(.gx-on-path, .gx-here)`).count()
+        if (chip !== 2) fail(spec, `its path chip lit ${chip} of its two steps`)
+        else ok('its path chip names the containers above it, lit')
+      } else if (lit.islands !== 2 || lit.sections !== 1) {
+        fail(spec, `${lit.islands} islands and ${lit.sections} sections lit around it (expected 2 and 1)`)
+      } else ok('the two islands and the section around it light')
+      // Pointing at a step of the trail shows it on the board.
+      await trail.getByRole('button').nth(1).hover()
+      await page.waitForTimeout(300)
+      const shown = await whereLit(page)
+      if (tree) {
+        if (shown.lit < 3) fail(spec, `pointing at the trail's system lit ${shown.lit - 1} lines below it`)
+        else ok(`pointing at a step lights the ${shown.lit - 1} lines below it`)
+      } else if (flow) {
+        const expected = await holding('d:0/s:0')
+        if (expected === 0 || shown.inside !== expected) fail(spec, `pointing at the trail's system lit ${shown.inside} of its ${expected} cards`)
+        else ok(`pointing at a step lights its ${shown.inside} cards, wherever their columns put them`)
+      } else if (!shown.hereIslands.includes('d:0/s:0')) fail(spec, 'pointing at the trail’s system did not light its island')
+      else ok('pointing at a step lights its island')
+      await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-step.png` })
+      if (flow) {
+        // A container named on a chip lights its cards (the chip reads at near zoom).
+        await centreOn(page, picked, 0.8)
+        await page.locator(`.react-flow__node[data-id="${picked}"] .gx-step[data-menu-id="d:0/s:0/a:0"]`).first().hover()
+        await page.waitForTimeout(300)
+        const inside = (await whereLit(page)).inside
+        const expected = await holding('d:0/s:0/a:0')
+        if (expected === 0 || inside !== expected) fail(spec, `pointing at its application on a chip lit ${inside} of its ${expected} cards`)
+        else ok(`pointing at its application on a chip lights its ${inside} card${inside === 1 ? "" : "s"} in view`)
+      }
+      // From nowhere onto a card: one notification.
+      const other = 'd:0/s:0/a:0/c:1'
+      await centreOn(page, other)
+      await page.mouse.move(5, 995)
+      await page.waitForTimeout(200)
+      await page.evaluate(() => { window.__notified = 0; window.__gxFocus.subscribe(() => { window.__notified++ }) })
+      const box = await page.locator(`.react-flow__node[data-id="${other}"] .gx-name`).first().boundingBox()
+      await page.mouse.move(box.x + 4, box.y + box.height / 2)
+      await page.waitForTimeout(200)
+      const notified = await page.evaluate(() => window.__notified)
+      if (notified > 2) fail(spec, `pointing at a card notified the board ${notified} times (budget 2)`)
+      else ok(`pointing at a card notified the board ${notified} time${notified === 1 ? '' : 's'}`)
+      await page.mouse.move(5, 995)
+      checkGeometry(spec, await geometry(page), { nested: !tree && !flow })
+      await page.evaluate((whole) => window.__rf.fitView(whole ? { padding: 0.05 } : { nodes: [{ id: 'd:0/s:0' }], padding: 0.05 }), tree || flow)
+      await page.waitForTimeout(400)
+    }
+
+    if (name === 'reveal') {
+      await settled(page)
+      const huge = await hugeContainer(page)
+      const target = await page.evaluate((c) => window.__harness.childrenOf(c)[39], huge)
+      await page.evaluate((t) => window.__harness.reveal(t), target)
+      await page.waitForFunction((t) => !!document.querySelector(`.react-flow__node[data-id="${t}"]`), target, { timeout: 15_000 })
+        .catch(() => fail(spec, `going to ${target} never drew it`))
+      await page.waitForTimeout(900)
+      const shown = await page.evaluate((c) => window.__rf.getNodes().filter((n) => n.parentId === c && n.type === 'gxEntity').length, huge)
+      if (shown !== 60) fail(spec, `the window shows ${shown} tables, not the 60 that first hold the 40th`)
+      else ok(`the window widened to hold it: ${shown} of 1,200 tables`)
+      const box = await page.locator(`.react-flow__node[data-id="${target}"]`).boundingBox()
+      const board = await page.locator('[data-testid="graph-board"]').boundingBox()
+      const off = box && board ? Math.hypot(box.x + box.width / 2 - (board.x + board.width / 2), box.y + box.height / 2 - (board.y + board.height / 2)) : Infinity
+      if (off > 40) fail(spec, `it is ${Math.round(off)}px from the board's centre`)
+      else ok(`it is drawn and centred (${Math.round(off)}px off)`)
+      checkGeometry(spec, await geometry(page))
+    }
+
     if (name === 'top') {
       // Framed again once its lineage lands and re-sorts it.
       await settled(page)
@@ -435,14 +564,7 @@ try {
 
     if (name === 'huge') {
       // The first nested container whose id hashes huge: open the path to it.
-      const target = await page.evaluate(() => {
-        const h = (s) => { let x = 2166136261; for (let i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 16777619) } return x >>> 0 }
-        for (let s = 0; s < 8; s++) for (let a = 0; a < 6; a++) for (let c = 0; c < 5; c++) for (let n = 0; n < 4; n++) {
-          const id = `d:0/s:${s}/a:${a}/c:${c}/n:${n}`
-          if (h(id) % 13 === 0) return id
-        }
-        return null
-      })
+      const target = await hugeContainer(page)
       if (!target) fail(spec, 'no huge container in the estate')
       else {
         const parts = target.split('/')
@@ -562,7 +684,7 @@ try {
       const seen = await page.evaluate(() => ({
         notified: window.__notified,
         mutated: [...window.__mutated],
-        lit: [...document.querySelectorAll('.react-flow__node .gx-lit')].map((e) => e.closest('.react-flow__node').getAttribute('data-id')),
+        lit: [...document.querySelectorAll('.react-flow__node :is(.gx-lit, .gx-here, .gx-on-path, .gx-inside)')].map((e) => e.closest('.react-flow__node').getAttribute('data-id')),
         lines: document.querySelectorAll('.gx-lines .gx-line').length,
       }))
       if (seen.lines === 0) fail(spec, 'pointing at a domain drew none of its lines')
@@ -672,7 +794,7 @@ try {
       await page.waitForTimeout(400)
     }
 
-    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore'].includes(name)) {
+    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal'].includes(name)) {
       // Tree: the whole board; Islands: the opened domain (Flow frames itself: it draws no domain).
       await page.evaluate((tree) => window.__rf.fitView(tree ? { padding: 0.04 } : { nodes: [{ id: 'd:0' }], padding: 0.04 }), name === 'tree')
       await page.waitForTimeout(400)

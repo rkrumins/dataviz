@@ -47,6 +47,8 @@ export interface ExplorerState {
   setExpanded: (next: ReadonlySet<string>) => void
   /** Show more of a container's children; returns the new window. */
   showMore: (id: string, display: 'frame' | 'rows', loaded: number) => number
+  /** Show at least this many of each container's children (going to one past its window). */
+  widen: (windows: Readonly<Record<string, number>>) => void
   setScope: (path: readonly string[]) => void
   /** Move a card by hand in the current arrangement. */
   pin: (key: string, at: Point) => void
@@ -120,6 +122,11 @@ export function createExplorerStore(init?: GraphArrangement | null): ExplorerSto
       const next = Math.min(max, base + step, Math.max(base, loaded) + step)
       set({ windows: { ...s.windows, [id]: next } })
       return next
+    },
+    widen: (wider) => {
+      const cur = get().windows
+      const grow = Object.entries(wider).filter(([id, n]) => n > (cur[id] ?? 0))
+      if (grow.length > 0) set({ windows: { ...cur, ...Object.fromEntries(grow) } })
     },
     setScope: (scope) => set({ scope: [...scope] }),
     pin: (key, at) => set((s) => {

@@ -34,6 +34,7 @@ import { DEFAULT_FEATURES, useFeaturesStore } from '../store/features'
 import { useExplorerTopLevelFeed } from '../store/graphExplorer'
 import { usePersonaStore } from '../store/persona'
 import { usePreferencesStore, type CanvasDensity, type LineageRenderMode } from '../store/preferences'
+import { revealNodeOnCanvas } from '../store/canvasReveal'
 import { useSchemaStore } from '../store/schema'
 import { appLinks, childrenOf, DEFAULT_SHAPE, ESTATE_PEOPLE, ESTATE_TYPES, estateProvider, LINK_TYPES, nameOf, nodeOf, topLevel, type EstateShape, type HarnessReport } from './graphFixtures'
 
@@ -67,6 +68,8 @@ const report: HarnessReport = { childPages: 0, topLevelPages: 0, rollupAsks: 0, 
    *  downstream applications. */
   childrenOf: (urn: string) => childrenOf(urn, shape),
   appLinks: (app: string) => appLinks(app, shape),
+  /** Go to an entity on the board, as the drawer's Locate does. */
+  reveal: (urn: string) => revealNodeOnCanvas(urn),
   /** Entities in the estate (a number: they are generated, never held). */
   total: (() => {
     const s = shape
