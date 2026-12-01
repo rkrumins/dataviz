@@ -153,6 +153,20 @@ Every new capability ships behind its own switch, off by default.
 
 ### Fixed
 
+- **The Graph canvas opens what you click.** A card's chevron (and its load-more button) took a
+  press that moved a pixel for a drag of the card, so the click never arrived; a card whose child
+  count the server didn't give now offers its chevron when its type holds others.
+- **Zooming the Graph canvas no longer opens or closes entities.** Level of detail by zoom is off
+  until the Technical view's LOD switch turns it on; it re-laid out the whole board under the
+  reader.
+- **An expand's children are never drawn stacked at one spot or lost.** A layout asked for while
+  another ran came back unpositioned, and a layout that finished late drew the older set over the
+  newer one.
+- **A saved entity stays inside its parent on the Graph canvas** after a draft save rewrites the
+  graph, instead of appearing on its own at the top level.
+- **Links drawn or moved between Graph canvas cards are kept.** They went straight onto the canvas
+  and were never saved; they are now staged for Review & Save, and only offered where the canvas
+  takes edits.
 - **The property catalog never loses rows past one reply from the graph store**, which cuts a
   reply at 10,000 rows without saying so. Keys come back as one row, values kept as raw text are
   read in pages, statements about keys ask about 500 at a time, and the tag-set cutoff fits inside a
