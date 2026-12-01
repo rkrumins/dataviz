@@ -315,11 +315,59 @@ export interface HarnessReport {
   topLevelPages: number
   /** Roll-up requests (`getAggregatedEdges`). */
   rollupAsks: number
+  /** Edge reads (`getEdges`, `getEdgesBetween`): links. */
+  edgeAsks: number
   inFlight: number
   maxInFlight: number
 }
 
 /** The in-memory provider the canvas reads the estate through. */
+// ── Links: the estate's other relationship types ────────────────────────
+//
+// Beside lineage, three kinds of relationship, each between neighbours so either end can list
+// them: a domain SHARES_WITH the next domain (one in three), an application USES the next
+// application in its system (one in three), a table REFERENCES the next table in its container
+// (one in two). Pages carry those among their children; the edge reads answer them by type.
+
+export const LINK_TYPES = [
+  { id: 'SHARES_WITH', name: 'Shares with', color: '#f59e0b', bidirectional: true },
+  { id: 'USES', name: 'Uses', color: '#ec4899', bidirectional: false },
+  { id: 'REFERENCES', name: 'References', color: '#0ea5e9', bidirectional: false },
+] as const
+
+function siblingAt(urn: string, delta: number): string | null {
+  const parts = urn.split('/')
+  const [prefix, n] = parts[parts.length - 1].split(':')
+  const i = Number(n) + delta
+  return i < 0 ? null : [...parts.slice(0, -1), `${prefix}:${i}`].join('/')
+}
+
+/** The link `urn` starts, if any: to its next sibling, by its level's type and odds. */
+function linkFrom(urn: string, shape: EstateShape): GraphEdge | null {
+  const level = levelOf(urn)
+  const type = level === 'domain' ? 'SHARES_WITH' : level === 'application' ? 'USES' : level === 'table' ? 'REFERENCES' : null
+  if (!type || hash(`${urn}#${type}`) % (type === 'REFERENCES' ? 2 : 3) !== 0) return null
+  const next = siblingAt(urn, 1)
+  const parent = parentOf(urn)
+  const count = parent ? childCountOf(parent, shape) : shape.domains
+  if (!next || Number(next.split(':').pop()) >= count) return null
+  return { id: `link:${type}:${urn}>${next}`, sourceUrn: urn, targetUrn: next, edgeType: type, confidence: 1 } as unknown as GraphEdge
+}
+
+/** Every link touching `urn`: the one it starts, and the one its previous sibling starts to it. */
+export function linksOf(urn: string, shape: EstateShape): GraphEdge[] {
+  const out: GraphEdge[] = []
+  const own = linkFrom(urn, shape)
+  if (own) out.push(own)
+  const prev = siblingAt(urn, -1)
+  const into = prev ? linkFrom(prev, shape) : null
+  if (into) out.push(into)
+  return out
+}
+
+const typed = (edges: GraphEdge[], types?: readonly string[]) =>
+  !types || types.length === 0 ? edges : edges.filter((e) => types.includes((e as unknown as { edgeType: string }).edgeType))
+
 export function estateProvider(shape: EstateShape, latencyMs: number, report: HarnessReport): GraphDataProvider {
   const wait = () => (latencyMs > 0 ? new Promise((r) => setTimeout(r, latencyMs)) : Promise.resolve())
   const track = async <T,>(work: () => T): Promise<T> => {
@@ -327,15 +375,23 @@ export function estateProvider(shape: EstateShape, latencyMs: number, report: Ha
     report.maxInFlight = Math.max(report.maxInFlight, report.inFlight)
     try { await wait(); return work() } finally { report.inFlight -= 1 }
   }
-  const page = (urn: string, opts?: { offset?: number; limit?: number }) => {
+  const page = (urn: string, opts?: { offset?: number; limit?: number; lineageEdgeTypes?: string[] }) => {
     const all = childrenOf(urn, shape)
     const offset = opts?.offset ?? 0
     const kids = all.slice(offset, offset + (opts?.limit ?? 100))
     const next = offset + kids.length
+    // The links among the page's children (siblings), when asked for.
+    const ids = new Set(kids)
+    const links = typed(kids.flatMap((k) => linksOf(k, shape)), opts?.lineageEdgeTypes)
+      .filter((e, i, arr) => arr.findIndex((o) => o.id === e.id) === i)
+      .filter((e) => {
+        const { sourceUrn, targetUrn } = e as unknown as { sourceUrn: string; targetUrn: string }
+        return ids.has(sourceUrn) || ids.has(targetUrn)
+      })
     return {
       children: kids.map((k) => nodeOf(k, shape)),
       containmentEdges: kids.map((k) => containmentEdge(urn, k)),
-      lineageEdges: columnFlows(kids, shape),
+      lineageEdges: [...columnFlows(kids, shape), ...links],
       totalChildren: all.length,
       hasMore: next < all.length,
       nextOffset: next < all.length ? next : null,
@@ -366,13 +422,13 @@ export function estateProvider(shape: EstateShape, latencyMs: number, report: Ha
     }),
     getNodesPage: () => track(() => ({ nodes: topLevel(shape).map((id) => nodeOf(id, shape)), hasMore: false, nextOffset: shape.domains })),
     getChildren: (urn: string) => track(() => childrenOf(urn, shape).map((k) => nodeOf(k, shape))),
-    getChildrenWithEdges: (urn: string, opts?: { offset?: number; limit?: number }) => track(() => {
+    getChildrenWithEdges: (urn: string, opts?: { offset?: number; limit?: number; lineageEdgeTypes?: string[] }) => track(() => {
       report.childPages += 1
       return page(urn, opts)
     }),
-    getChildrenBatch: (parents: Array<{ urn: string; offset?: number }>, opts?: { limit?: number }) => track(() => {
+    getChildrenBatch: (parents: Array<{ urn: string; offset?: number }>, opts?: { limit?: number; lineageEdgeTypes?: string[] }) => track(() => {
       report.childPages += parents.length
-      return Object.fromEntries(parents.map((p) => [p.urn, page(p.urn, { offset: p.offset, limit: opts?.limit })]))
+      return Object.fromEntries(parents.map((p) => [p.urn, page(p.urn, { offset: p.offset, limit: opts?.limit, lineageEdgeTypes: opts?.lineageEdgeTypes })]))
     }),
     getNodes: (q?: { urns?: string[] }) => track(() => (q?.urns ?? []).map((u) => nodeOf(u, shape))),
     getParent: (urn: string) => track(() => { const p = parentOf(urn); return p ? nodeOf(p, shape) : null }),
@@ -380,8 +436,29 @@ export function estateProvider(shape: EstateShape, latencyMs: number, report: Ha
     getAncestorChains: (urns: string[]) => track(() => ({
       chains: Object.fromEntries(urns.map((u) => [u, ancestors(u).map((a) => a.urn)])),
     })),
-    getEdges: () => track(() => [] as GraphEdge[]),
-    getEdgesBetween: () => track(() => [] as GraphEdge[]),
+    // Links only: lineage arrives with pages and roll-ups.
+    getEdges: (q?: { sourceUrns?: string[]; targetUrns?: string[]; anyUrns?: string[]; edgeTypes?: string[]; limit?: number }) => track(() => {
+      report.edgeAsks += 1
+      const urns = [...(q?.sourceUrns ?? []), ...(q?.targetUrns ?? []), ...(q?.anyUrns ?? [])]
+      const found = new Map<string, GraphEdge>()
+      for (const u of urns) for (const e of typed(linksOf(u, shape), q?.edgeTypes)) {
+        const { sourceUrn, targetUrn } = e as unknown as { sourceUrn: string; targetUrn: string }
+        if (q?.sourceUrns && !q.sourceUrns.includes(sourceUrn)) continue
+        if (q?.targetUrns && !q.targetUrns.includes(targetUrn)) continue
+        found.set(e.id, e)
+      }
+      return [...found.values()].slice(0, q?.limit ?? 500)
+    }),
+    getEdgesBetween: (urns: string[], edgeTypes?: string[], limit?: number) => track(() => {
+      report.edgeAsks += 1
+      const set = new Set(urns)
+      const found = new Map<string, GraphEdge>()
+      for (const u of urns) for (const e of typed(linksOf(u, shape), edgeTypes)) {
+        const { sourceUrn, targetUrn } = e as unknown as { sourceUrn: string; targetUrn: string }
+        if (set.has(sourceUrn) && set.has(targetUrn)) found.set(e.id, e)
+      }
+      return [...found.values()].slice(0, limit ?? 50_000)
+    }),
     getAggregatedEdges: (q: { sourceUrns: string[]; targetUrns?: string[] }) => track(() => {
       report.rollupAsks += 1
       const cells = rollups(q.sourceUrns, q.targetUrns ?? [], shape)

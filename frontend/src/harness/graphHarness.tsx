@@ -35,7 +35,7 @@ import { useExplorerTopLevelFeed } from '../store/graphExplorer'
 import { usePersonaStore } from '../store/persona'
 import { usePreferencesStore, type CanvasDensity, type LineageRenderMode } from '../store/preferences'
 import { useSchemaStore } from '../store/schema'
-import { appLinks, childrenOf, DEFAULT_SHAPE, ESTATE_PEOPLE, ESTATE_TYPES, estateProvider, nameOf, nodeOf, topLevel, type EstateShape, type HarnessReport } from './graphFixtures'
+import { appLinks, childrenOf, DEFAULT_SHAPE, ESTATE_PEOPLE, ESTATE_TYPES, estateProvider, LINK_TYPES, nameOf, nodeOf, topLevel, type EstateShape, type HarnessReport } from './graphFixtures'
 
 const params = new URLSearchParams(window.location.search)
 const num = (key: string, fallback: number) => (params.has(key) ? Number(params.get(key)) : fallback)
@@ -59,7 +59,7 @@ if (params.get('motion') !== 'on') document.documentElement.classList.add('reduc
 document.documentElement.classList.toggle('dark', dark)
 document.body.style.margin = '0'
 
-const report: HarnessReport = { childPages: 0, topLevelPages: 0, rollupAsks: 0, inFlight: 0, maxInFlight: 0 }
+const report: HarnessReport = { childPages: 0, topLevelPages: 0, rollupAsks: 0, edgeAsks: 0, inFlight: 0, maxInFlight: 0 }
 ;(window as unknown as { __harness: unknown }).__harness = {
   report,
   shape,
@@ -109,7 +109,19 @@ useSchemaStore.setState({
       hierarchy: { level, canContain: [...t.holds], canBeContainedBy: [], defaultExpanded: false, rollUpFields: [] },
       behavior: { selectable: true, draggable: true, expandable: t.holds.length > 0, traceable: true, clickAction: 'select', doubleClickAction: 'expand' },
     })),
-    relationshipTypes: [], globalVisuals: {},
+    // Containment, lineage, and the estate's other relationship types (links). The view names none
+    // of them (`visibleRelationshipTypes: []`): the board draws every declared type.
+    relationshipTypes: [
+      { id: 'CONTAINS', name: 'Contains', color: '#94a3b8', containment: true },
+      { id: 'FLOWS_TO', name: 'Flows to', color: '#6366f1', lineage: true },
+      ...LINK_TYPES,
+    ].map((r) => ({
+      id: r.id, name: r.name, sourceTypes: [], targetTypes: [],
+      visual: { strokeColor: r.color, strokeWidth: 1.5, strokeStyle: 'solid', animated: false, animationSpeed: 'normal', arrowType: 'arrow', curveType: 'bezier' },
+      bidirectional: 'bidirectional' in r ? r.bidirectional : false, showLabel: false,
+      isContainment: 'containment' in r, isLineage: 'lineage' in r,
+    })),
+    globalVisuals: {},
     containmentEdgeTypes: ['CONTAINS'], lineageEdgeTypes: ['FLOWS_TO'],
     rootEntityTypes: ['domain'], defaultViewId: 'harness-view',
     views: [{

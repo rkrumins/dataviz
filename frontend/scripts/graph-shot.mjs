@@ -17,6 +17,11 @@
  *             reads left to right, each container's cards stay together in a column, and each card
  *             names where it sits
  *   flow-columns  `columns` in Flow: column-to-column lines between two tables, left to right
+ *   dive      the board's default (lines at rest): six levels opened one by one — after each, its
+ *             lineage is drawn without hovering and reaches the new level; links (the estate's other
+ *             relationship types) are drawn in their own style
+ *   dive:tree `dive` in the Tree: lines that run back or between lanes take the gaps between lanes
+ *   links     the links on an opened domain: their type's style, and the legend hides and restores them
  *   tree      `deep`, in the Tree arrangement: one structure line per open card, each centred over
  *             what hangs from it, every card in its depth's lane
  *   business  `deep` in the Business view
@@ -46,7 +51,8 @@ const PORT = 5199
 const OUT = '.harness'
 const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
   : ['top', 'deep', 'islands-deep', 'islands-deep:dark', 'zoom', 'huge', 'tree', 'tree:dark', 'deep:dark', 'business', 'lines', 'system',
-    'columns', 'columns:dark', 'flow', 'flow:dark', 'flow-columns', 'hover', 'focus', 'focus:dark', 'arrange', 'restore']
+    'columns', 'columns:dark', 'flow', 'flow:dark', 'flow-columns', 'dive', 'dive:tree', 'dive:dark', 'links', 'hover', 'focus',
+    'focus:dark', 'arrange', 'restore']
 /** The board's Edge density per fixture (Display › Lines); the rest keep its default, Adaptive. */
 const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto', flow: 'auto', 'flow-columns': 'auto', hover: 'stubs' }
 
@@ -240,6 +246,86 @@ try {
     if (name.startsWith('flow')) {
       await page.getByRole('radio', { name: 'Flow' }).click()
       await page.waitForTimeout(500)
+    }
+    if (name === 'dive' && flags.includes('tree')) {
+      await page.getByRole('radio', { name: 'Tree' }).click()
+      await page.waitForTimeout(500)
+    }
+
+    if (name === 'dive') {
+      const drawn = () => page.$$eval('.gx-lines .gx-line', (els) => els.map((e) => ({ id: e.getAttribute('data-line-id'), kind: e.getAttribute('data-line-kind'), type: e.getAttribute('data-line-type'), route: e.getAttribute('data-route') })))
+      await settled(page)
+      await page.waitForTimeout(600)
+      const atTop = await drawn()
+      const report = [`top: ${atTop.filter((l) => l.kind === 'lineage').length} lineage, ${atTop.filter((l) => l.kind === 'link').length} links`]
+      if (atTop.filter((l) => l.kind === 'lineage').length === 0) fail(spec, 'no lineage drawn at rest at the top level')
+      const linkTypes = new Set(atTop.filter((l) => l.kind === 'link').map((l) => l.type))
+      // Down to a table the estate's flows reach (they run through each application's first zone).
+      const zone = 'd:0/s:0/a:0/c:0/n:0'
+      const table = await page.evaluate((zone) => {
+        const shown = window.__harness.childrenOf(zone).slice(0, 12)
+        return shown.find((t) => [0, 1, 2, 3, 4].some((k) => t === `${zone}/t:${k}`)) ?? shown[0]
+      }, zone)
+      for (const id of ['d:0', 'd:0/s:0', 'd:0/s:0/a:0', 'd:0/s:0/a:0/c:0', zone, table]) {
+        await centreOn(page, id)
+        await press(page, page.locator(`.react-flow__node[data-id="${CSS_ESCAPE(id)}"] .gx-chevron`).first())
+        await page.waitForTimeout(450)
+        await settled(page)
+        await page.waitForTimeout(400)
+        const lines = await drawn()
+        const lineage = lines.filter((l) => l.kind === 'lineage')
+        const links = lines.filter((l) => l.kind === 'link')
+        for (const l of links) linkTypes.add(l.type)
+        // At rest, the new level's lineage is drawn: a line meets something inside what just opened.
+        // (A table's columns are rows of its card: `table#row:column`.)
+        const reaches = lineage.some((l) => l.id.split('>').some((end) => end.startsWith(`${id}/`) || end.startsWith(`${id}#row:`)))
+        report.push(`${id.split('/').pop()}: ${lineage.length} lineage${reaches ? ' (reaching in)' : ''}, ${links.length} links`)
+        if (lineage.length === 0) fail(spec, `opening ${id} left no lineage drawn at rest`)
+        else if (!reaches) fail(spec, `opening ${id} drew no line to what it holds`)
+      }
+      ok(`lines at rest at every level — ${report.join(' · ')}`)
+      if (linkTypes.size === 0) fail(spec, 'no links (the other relationship types) drawn on the dive')
+      else ok(`links drawn in their own style: ${[...linkTypes].join(', ')}`)
+      if (flags.includes('tree')) {
+        const routed = (await drawn()).filter((l) => l.route === 'gutter').length
+        if (routed === 0) fail(spec, 'no Tree line took the gaps between lanes')
+        else ok(`${routed} Tree lines run through the gaps between lanes`)
+      }
+      checkGeometry(spec, await geometry(page), { nested: !flags.includes('tree') })
+    }
+
+    if (name === 'links') {
+      await settled(page)
+      await centreOn(page, 'd:0')
+      await press(page, page.locator('.react-flow__node[data-id="d:0"] .gx-chevron').first())
+      await page.waitForTimeout(450)
+      await settled(page)
+      await page.waitForTimeout(500)
+      const links = () => page.$$eval('.gx-lines .gx-line[data-line-kind="link"]', (els) => els.map((e) => ({ type: e.getAttribute('data-line-type'), dash: e.querySelector('path')?.getAttribute('stroke-dasharray') })))
+      const before = await links()
+      if (before.length === 0) fail(spec, 'no links drawn on an opened domain')
+      else if (before.some((l) => l.dash !== '1 5')) fail(spec, 'a link is not drawn in the link style')
+      else ok(`${before.length} links, dotted in their type's colour (${[...new Set(before.map((l) => l.type))].join(', ')})`)
+      if (before.length > 0) {
+        const type = before[0].type
+        await page.getByRole('button', { name: /^Legend/ }).click()
+        await page.waitForTimeout(200)
+        const row = page.getByRole('list', { name: 'Relationships on the board' }).getByRole('button', { name: /^Hide / })
+        const labels = await row.evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))
+        const label = labels.find((l) => l && l !== 'Hide Lineage')
+        await page.getByRole('button', { name: label }).click()
+        await page.waitForTimeout(400)
+        const hidden = await links()
+        if (hidden.length >= before.length) fail(spec, `hiding ${label?.slice(5)} in the legend hid no links`)
+        else ok(`the legend hides ${label?.slice(5)}: ${before.length} → ${hidden.length} links`)
+        await page.getByRole('button', { name: 'Show all' }).click()
+        await page.waitForTimeout(400)
+        const back = await links()
+        if (back.length !== before.length) fail(spec, `Show all brought back ${back.length} of ${before.length} links`)
+        else ok('Show all brings them back')
+        await page.getByRole('button', { name: 'Close the legend' }).click()
+        void type
+      }
     }
     await watchLongTasks(page)
 
@@ -586,7 +672,7 @@ try {
       await page.waitForTimeout(400)
     }
 
-    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'hover', 'focus', 'arrange', 'restore'].includes(name)) {
+    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore'].includes(name)) {
       // Tree: the whole board; Islands: the opened domain (Flow frames itself: it draws no domain).
       await page.evaluate((tree) => window.__rf.fitView(tree ? { padding: 0.04 } : { nodes: [{ id: 'd:0' }], padding: 0.04 }), name === 'tree')
       await page.waitForTimeout(400)

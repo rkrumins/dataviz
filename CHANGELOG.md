@@ -94,6 +94,9 @@ Every new capability ships behind its own switch, off by default.
     rest steps back. A zoom pill (− 85% + · fit), a legend of what the lines and ports mean, and a
     foldable map that flies to the card you click sit at the board's corners; the switch reads
     **Islands | Tree**.
+  - The harness estate carries relationships beyond lineage (domains sharing with domains,
+    applications using applications, tables referencing tables), and its `dive` fixtures open six
+    levels in Islands and in the Tree and fail unless every level draws its relationships at rest.
   - A harness (`npm run harness:graph`) drives it over a generated estate of millions of entities
     with real pointer presses, and fails on overlaps, cards outside their frame, a zoom that moves
     anything, lineage that reads right to left, or a hover that touches cards it does not light.

@@ -77,7 +77,7 @@ async function mount(viewDefault?: GraphArrangement) {
   installJsdomLayout()
   stubFetch()
   seed(viewDefault)
-  report = { childPages: 0, topLevelPages: 0, rollupAsks: 0, inFlight: 0, maxInFlight: 0 }
+  report = { childPages: 0, topLevelPages: 0, rollupAsks: 0, edgeAsks: 0, inFlight: 0, maxInFlight: 0 }
   const provider = estateProvider(shape, 0, report)
   render(
     <MemoryRouter>
