@@ -2234,11 +2234,17 @@ def _ident_of(ident: Optional[str], var: str) -> str:
     return node_identity_expr(ident, var)
 
 
+def _ident_cmp(ident: Optional[str], var: str, op: str, operand: str) -> str:
+    """An index-seekable comparison of a node's identity with ``operand`` (a
+    parameter, or an ``UNWIND`` row's field such as ``q.urn``)."""
+    if not _identity_mapped(ident):
+        return f"{var}.urn {op} {operand}"
+    return f"({var}.urn {op} {operand} OR {var}.{quote_property(ident)} {op} {operand})"
+
+
 def _ident_match(ident: Optional[str], var: str, param: str, op: str = "IN") -> str:
     """An index-seekable anchor on a node's identity (``op`` is ``IN`` or ``=``)."""
-    if not _identity_mapped(ident):
-        return f"{var}.urn {op} ${param}"
-    return f"({var}.urn {op} ${param} OR {var}.{quote_property(ident)} {op} ${param})"
+    return _ident_cmp(ident, var, op, f"${param}")
 
 
 def _ident_node(ident: Optional[str], var: str, label_clause: str, param: str) -> Tuple[str, str]:
@@ -2364,6 +2370,17 @@ def _countable_edge_properties(props: Optional[Dict[str, Any]]) -> Dict[str, Any
     """An edge's properties as :func:`_admit_native_keys` counts them: without the envelope,
     whose names stay in the bag (:func:`_split_edge_properties`)."""
     return {k: v for k, v in (props or {}).items() if k not in _EDGE_ENVELOPE_KEYS}
+
+
+def _edge_from_cells(source: Any, target: Any, rel_type: str, props: Dict[str, Any]) -> Optional[GraphEdge]:
+    """:func:`_edge_from_row` over two identity cells read from the graph — or None
+    when either end has no identity (no ``urn`` and no mapped property). Such an
+    end can never be drawn or looked up, and building the edge raised: one such
+    neighbour failed the whole read with a 500."""
+    src, tgt = _identity_str(source), _identity_str(target)
+    if src is None or tgt is None:
+        return None
+    return _edge_from_row(src, tgt, rel_type, props)
 
 
 def _edge_from_row(source_urn: str, target_urn: str, rel_type: str, props: Dict[str, Any]) -> GraphEdge:
@@ -6277,6 +6294,15 @@ class FalkorDBProvider(GraphDataProvider):
             return snap[1]
         return getattr(self, "_node_identity_property", None) or DEFAULT_IDENTITY_PROPERTY
 
+    def _proj_identity_property(self) -> str:
+        """The identity to read on the PROJECTION graph. In-source it is the
+        source graph, so the source's. A dedicated projection's copies are keyed
+        by ``urn`` (they are written by it), and only the source graph's labels
+        are indexed on the mapped property — an OR on it there would scan."""
+        if getattr(self, "_projection_mode", None) == "dedicated":
+            return DEFAULT_IDENTITY_PROPERTY
+        return self._identity_property()
+
     def _extract_node_from_result(self, row) -> Optional[GraphNode]:
         """Extract GraphNode from a FalkorDB result row (Node or dict of properties)."""
         if not row:
@@ -7180,13 +7206,15 @@ class FalkorDBProvider(GraphDataProvider):
         # at offset 0. offset>0 or anyUrns fall back to the legacy single
         # query below — those shapes have no index-friendly form.
         anchor_urns = query.source_urns or query.target_urns
+        ident = self._identity_property()
+        a_of, b_of = _ident_of(ident, "a"), _ident_of(ident, "b")
         if anchor_urns and offset == 0 and not query.any_urns:
             anchor_on_source = bool(query.source_urns)
             conditions = list(extra_conditions)
             params: Dict[str, Any] = {**extra_params, "limit": limit}
             if anchor_on_source and query.target_urns:
                 params["targetUrns"] = query.target_urns
-                conditions.append("b.urn IN $targetUrns")
+                conditions.append(f"{b_of} IN $targetUrns")
 
             async def _run_bucket(label: str, bucket: List[str]) -> list:
                 var = "a" if anchor_on_source else "b"
@@ -7195,11 +7223,11 @@ class FalkorDBProvider(GraphDataProvider):
                     f"MATCH {node}-{rel_pattern}->(b)" if anchor_on_source
                     else f"MATCH (a)-{rel_pattern}->{node}"
                 )
-                where = " AND ".join([f"{var}.urn IN $anchorUrns"] + conditions)
+                where = " AND ".join([_ident_match(ident, var, "anchorUrns")] + conditions)
                 try:
                     res = await self._ro_query(
                         f"{pattern} WHERE {where} "
-                        "RETURN a.urn AS src, b.urn AS tgt, type(r) AS relType, "
+                        f"RETURN {a_of} AS src, {b_of} AS tgt, type(r) AS relType, "
                         "properties(r) AS rprops LIMIT $limit",
                         params={**params, "anchorUrns": bucket},
                         timeout=timeout, op=op,
@@ -7225,7 +7253,9 @@ class FalkorDBProvider(GraphDataProvider):
             edges: List[GraphEdge] = []
             for rows in rows_per_bucket:
                 for row in rows:
-                    edges.append(_edge_from_row(row[0], row[1], row[2], row[3] or {}))
+                    edge = _edge_from_cells(row[0], row[1], row[2], row[3] or {})
+                    if edge is not None:
+                        edges.append(edge)
                     if len(edges) >= limit:
                         break
                 if len(edges) >= limit:
@@ -7237,24 +7267,25 @@ class FalkorDBProvider(GraphDataProvider):
         conditions = list(extra_conditions)
         if query.source_urns:
             params["sourceUrns"] = query.source_urns
-            conditions.append("a.urn IN $sourceUrns")
+            conditions.append(_ident_match(ident, "a", "sourceUrns"))
         if query.target_urns:
             params["targetUrns"] = query.target_urns
-            conditions.append("b.urn IN $targetUrns")
+            conditions.append(f"{b_of} IN $targetUrns")
         if query.any_urns:
             params["anyUrns"] = query.any_urns
-            conditions.append("(a.urn IN $anyUrns OR b.urn IN $anyUrns)")
+            conditions.append(f"({a_of} IN $anyUrns OR {b_of} IN $anyUrns)")
         if conditions:
             cypher += " WHERE " + " AND ".join(conditions)
         params["skip"] = offset
         params["limit"] = limit
-        cypher += " RETURN a.urn AS src, b.urn AS tgt, type(r) AS relType, properties(r) AS rprops SKIP $skip LIMIT $limit"
+        cypher += f" RETURN {a_of} AS src, {b_of} AS tgt, type(r) AS relType, properties(r) AS rprops SKIP $skip LIMIT $limit"
 
         result = await self._ro_query(cypher, params=params, timeout=timeout, op=op)
         edges = []
         for row in (result.result_set or []):
-            src, tgt, rel_type, rprops = row[0], row[1], row[2], (row[3] or {})
-            edges.append(_edge_from_row(src, tgt, rel_type, rprops))
+            edge = _edge_from_cells(row[0], row[1], row[2], row[3] or {})
+            if edge is not None:
+                edges.append(edge)
         return edges
 
     #: Source × target URN pairs up to which ``get_edges`` binds both ends by index.
@@ -7283,11 +7314,14 @@ class FalkorDBProvider(GraphDataProvider):
         # unless a pair holds over fifty.
         step = 200
 
+        ident = self._identity_property()
+
         async def read(src_label: str, tgt_label: str, part: List[List[str]]) -> list:
             res = await self._ro_query(
-                f"UNWIND $_pairs AS _p MATCH (a:{src_label}) WHERE a.urn = _p[0] "
-                f"MATCH (b:{tgt_label}) WHERE b.urn = _p[1] "
-                "WITH a, b MATCH (a)-[r]->(b) RETURN a.urn, b.urn, type(r), properties(r)",
+                f"UNWIND $_pairs AS _p MATCH (a:{src_label}) WHERE {_ident_cmp(ident, 'a', '=', '_p[0]')} "
+                f"MATCH (b:{tgt_label}) WHERE {_ident_cmp(ident, 'b', '=', '_p[1]')} "
+                f"WITH a, b MATCH (a)-[r]->(b) RETURN {_ident_of(ident, 'a')}, {_ident_of(ident, 'b')}, "
+                "type(r), properties(r)",
                 params={"_pairs": part}, op="edges.between")
             return res.result_set or []
 
@@ -7296,7 +7330,9 @@ class FalkorDBProvider(GraphDataProvider):
                                          for i in range(0, len(part), step)))
         for rows in answers:
             for s, t, rel_type, props in rows:
-                out.setdefault((s, t), []).append((str(rel_type), dict(props or {})))
+                s, t = _identity_str(s), _identity_str(t)
+                if s is not None and t is not None:
+                    out.setdefault((s, t), []).append((str(rel_type), dict(props or {})))
         return out
 
     async def relationships_at(self, urns: Sequence[str], *,
@@ -7325,9 +7361,12 @@ class FalkorDBProvider(GraphDataProvider):
         skip = sorted({str(t).upper() for t in (*DERIVED_EDGE_TYPES, *except_types)})
         where = "" if types else " AND NOT toUpper(type(r)) IN $_skip"
 
+        ident = self._identity_property()
+
         def pattern(label: str, outgoing: bool) -> str:
-            return (f"MATCH (a:{label})-{rel}->(b) WHERE a.urn IN $_urns{where}" if outgoing
-                    else f"MATCH (a)-{rel}->(b:{label}) WHERE b.urn IN $_urns{where}")
+            return (f"MATCH (a:{label})-{rel}->(b) WHERE {_ident_match(ident, 'a', '_urns')}{where}"
+                    if outgoing
+                    else f"MATCH (a)-{rel}->(b:{label}) WHERE {_ident_match(ident, 'b', '_urns')}{where}")
 
         async def held(label: str, bucket: List[str], outgoing: bool) -> int:
             # ``LIMIT`` ends the traversal there: an entity past ``limit`` costs ``limit + 1``.
@@ -7347,7 +7386,8 @@ class FalkorDBProvider(GraphDataProvider):
             while True:
                 res = await self._ro_query(
                     f"{pattern(label, outgoing)} AND ID(r) > $_after WITH a, b, r ORDER BY ID(r) "
-                    "LIMIT $_page RETURN ID(r), a.urn, b.urn, type(r), properties(r)",
+                    f"LIMIT $_page RETURN ID(r), {_ident_of(ident, 'a')}, {_ident_of(ident, 'b')}, "
+                    "type(r), properties(r)",
                     params={"_urns": bucket, "_skip": skip, "_after": after, "_page": page},
                     op="edges.at")
                 got = res.result_set or []
@@ -7376,8 +7416,9 @@ class FalkorDBProvider(GraphDataProvider):
         for rows in answers:
             for s, t, rel_type, props in rows:
                 props = dict(props or {})
-                out.setdefault((s, t, str(rel_type), str(props.get("id"))),
-                               _edge_from_row(s, t, str(rel_type), props))
+                edge = _edge_from_cells(s, t, str(rel_type), props)
+                if edge is not None:
+                    out.setdefault((edge.source_urn, edge.target_urn, str(rel_type), str(props.get("id"))), edge)
         return None if len(out) > limit else list(out.values())
 
     async def _edges_between_pairs(
@@ -7410,14 +7451,15 @@ class FalkorDBProvider(GraphDataProvider):
         if any(not label for label, _ in src_buckets) or any(not label for label, _ in tgt_buckets):
             return None
         where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+        ident = self._identity_property()
 
         async def _run_pair(src_label: str, srcs: List[str], tgt_label: str, tgts: List[str]) -> list:
             try:
                 res = await self._ro_query(
-                    f"MATCH (a:{src_label}) WHERE a.urn IN $sourceUrns "
-                    f"MATCH (b:{tgt_label}) WHERE b.urn IN $targetUrns "
+                    f"MATCH (a:{src_label}) WHERE {_ident_match(ident, 'a', 'sourceUrns')} "
+                    f"MATCH (b:{tgt_label}) WHERE {_ident_match(ident, 'b', 'targetUrns')} "
                     f"WITH a, b MATCH (a)-{rel_pattern}->(b){where} "
-                    "RETURN a.urn AS src, b.urn AS tgt, type(r) AS relType, "
+                    f"RETURN {_ident_of(ident, 'a')} AS src, {_ident_of(ident, 'b')} AS tgt, type(r) AS relType, "
                     "properties(r) AS rprops LIMIT $limit",
                     params={**params, "sourceUrns": srcs, "targetUrns": tgts, "limit": limit},
                     timeout=timeout, op=op,
@@ -7438,7 +7480,9 @@ class FalkorDBProvider(GraphDataProvider):
         edges: List[GraphEdge] = []
         for rows in rows_per_pair:
             for row in rows:
-                edges.append(_edge_from_row(row[0], row[1], row[2], row[3] or {}))
+                edge = _edge_from_cells(row[0], row[1], row[2], row[3] or {})
+                if edge is not None:
+                    edges.append(edge)
                 if len(edges) >= limit:
                     return edges
         return edges
@@ -7515,9 +7559,15 @@ class FalkorDBProvider(GraphDataProvider):
 
         search_where = ""
         params: Dict[str, Any] = {"parent": parent_urn, "lim": limit, "relTypes": rel_list}
+        # The source's identity, everywhere a child or the parent is matched,
+        # ordered or returned: an unstamped container listed no children, and
+        # an unstamped sibling's lineage came back with a null end (a 500).
+        ident = self._identity_property()
+        c_of, p_of = _ident_of(ident, "c"), _ident_of(ident, "p")
+        c_text = c_of if not _identity_mapped(ident) else f"toString({c_of})"
 
         if search_query:
-            search_where = "AND (toLower(c.displayName) CONTAINS toLower($searchQuery) OR toLower(c.urn) CONTAINS toLower($searchQuery)) "
+            search_where = f"AND (toLower(c.displayName) CONTAINS toLower($searchQuery) OR toLower({c_text}) CONTAINS toLower($searchQuery)) "
             params["searchQuery"] = search_query
 
         # Keyset pagination (O(log N) with FalkorDB indices vs O(N) for SKIP).
@@ -7531,7 +7581,7 @@ class FalkorDBProvider(GraphDataProvider):
             if cursor_urn:
                 cursor_where = (
                     f"AND (c.displayName {cmp} $cursorName "
-                    f"OR (c.displayName = $cursorName AND c.urn {cmp} $cursorUrn)) "
+                    f"OR (c.displayName = $cursorName AND {c_of} {cmp} $cursorUrn)) "
                 )
                 params["cursorUrn"] = cursor_urn
             else:
@@ -7546,7 +7596,7 @@ class FalkorDBProvider(GraphDataProvider):
             safe_prop = _sanitize_label(sort_property)
             dir_kw = " DESC" if sort_direction == "desc" else ""
             # id(c) last: a TOTAL order even when siblings share a name and a urn.
-            order_suffix = f" ORDER BY c.{safe_prop}{dir_kw}, c.urn{dir_kw}, id(c){dir_kw}"
+            order_suffix = f" ORDER BY c.{safe_prop}{dir_kw}, {c_of}{dir_kw}, id(c){dir_kw}"
 
         # Use SKIP only when no cursor is provided (first page)
         skip_clause = "" if cursor else " SKIP $skip"
@@ -7555,7 +7605,7 @@ class FalkorDBProvider(GraphDataProvider):
             rel = _sanitize_label(rel_list[0])
             cypher = (
                 f"MATCH (p)-[r:{rel}]->(c) "
-                f"WHERE p.urn = $parent {search_where}{cursor_where}"
+                f"WHERE {_ident_match(ident, 'p', 'parent', '=')} {search_where}{cursor_where}"
                 f"WITH c{order_suffix}{skip_clause} LIMIT $lim "
                 f"OPTIONAL MATCH (c)-[rc]->(gc) WHERE type(rc) IN $relTypes "
                 f"RETURN c, count(gc) as childCount"
@@ -7563,7 +7613,7 @@ class FalkorDBProvider(GraphDataProvider):
         else:
             cypher = (
                 f"MATCH (p)-[r]->(c) "
-                f"WHERE p.urn = $parent AND type(r) IN $relTypes {search_where}{cursor_where}"
+                f"WHERE {_ident_match(ident, 'p', 'parent', '=')} AND type(r) IN $relTypes {search_where}{cursor_where}"
                 f"WITH c{order_suffix}{skip_clause} LIMIT $lim "
                 f"OPTIONAL MATCH (c)-[rc]->(gc) WHERE type(rc) IN $relTypes "
                 f"RETURN c, count(gc) as childCount"
@@ -7631,9 +7681,15 @@ class FalkorDBProvider(GraphDataProvider):
 
         search_where = ""
         params: Dict[str, Any] = {"parent": parent_urn, "lim": limit, "relTypes": rel_list}
+        # The source's identity, everywhere a child or the parent is matched,
+        # ordered or returned: an unstamped container listed no children, and
+        # an unstamped sibling's lineage came back with a null end (a 500).
+        ident = self._identity_property()
+        c_of, p_of = _ident_of(ident, "c"), _ident_of(ident, "p")
+        c_text = c_of if not _identity_mapped(ident) else f"toString({c_of})"
 
         if search_query:
-            search_where = "AND (toLower(c.displayName) CONTAINS toLower($searchQuery) OR toLower(c.urn) CONTAINS toLower($searchQuery)) "
+            search_where = f"AND (toLower(c.displayName) CONTAINS toLower($searchQuery) OR toLower({c_text}) CONTAINS toLower($searchQuery)) "
             params["searchQuery"] = search_query
 
         # Keyset pagination, O(log N) vs SKIP's O(N). The keyset is COMPOSITE
@@ -7648,7 +7704,7 @@ class FalkorDBProvider(GraphDataProvider):
             if cursor_urn:
                 cursor_where = (
                     f"AND (c.displayName {cmp} $cursorName "
-                    f"OR (c.displayName = $cursorName AND c.urn {cmp} $cursorUrn)) "
+                    f"OR (c.displayName = $cursorName AND {c_of} {cmp} $cursorUrn)) "
                 )
                 params["cursorUrn"] = cursor_urn
             else:
@@ -7663,7 +7719,7 @@ class FalkorDBProvider(GraphDataProvider):
             safe_prop = _sanitize_label(sort_property)
             dir_kw = " DESC" if sort_direction == "desc" else ""
             # id(c) last: a TOTAL order even when siblings share a name and a urn.
-            order_suffix = f" ORDER BY c.{safe_prop}{dir_kw}, c.urn{dir_kw}, id(c){dir_kw}"
+            order_suffix = f" ORDER BY c.{safe_prop}{dir_kw}, {c_of}{dir_kw}, id(c){dir_kw}"
 
         skip_clause = "" if cursor else " SKIP $skip"
 
@@ -7681,10 +7737,10 @@ class FalkorDBProvider(GraphDataProvider):
         p_anchor = f"(p:{_sanitize_label(parent_label)})" if parent_label else "(p)"
         cypher = (
             f"MATCH {p_anchor}-[r:{rel_alt}]->(c) "
-            f"WHERE p.urn = $parent {search_where}{cursor_where}"
+            f"WHERE {_ident_match(ident, 'p', 'parent', '=')} {search_where}{cursor_where}"
             f"WITH p, r, c{order_suffix}{skip_clause} LIMIT $lim "
             f"OPTIONAL MATCH (c)-[rc:{rel_alt}]->(gc) "
-            f"RETURN c, count(gc) as childCount, p.urn as parentUrn, type(r) as relType, properties(r) as rprops"
+            f"RETURN c, count(gc) as childCount, {p_of} as parentUrn, type(r) as relType, properties(r) as rprops"
         )
 
         from ..config.resilience import FALKORDB_CHILDREN_QUERY_TIMEOUT_SECS
@@ -7746,8 +7802,8 @@ class FalkorDBProvider(GraphDataProvider):
                 try:
                     res = await self._ro_query(
                         f"MATCH {a_anchor}-{lr_pattern}->(b) "
-                        f"WHERE a.urn IN $bucketUrns AND b.urn IN $pageUrns {lineage_where}"
-                        f"RETURN a.urn, b.urn, type(lr), properties(lr)",
+                        f"WHERE {_ident_match(ident, 'a', 'bucketUrns')} AND {_ident_of(ident, 'b')} IN $pageUrns {lineage_where}"
+                        f"RETURN {_ident_of(ident, 'a')}, {_ident_of(ident, 'b')}, type(lr), properties(lr)",
                         params={**lineage_params, "bucketUrns": bucket},
                         timeout=FALKORDB_CHILDREN_QUERY_TIMEOUT_SECS,
                         op="children.lineage",
@@ -7764,12 +7820,13 @@ class FalkorDBProvider(GraphDataProvider):
             async def _sibling_lineage_for(label: str, bucket: List[str], outgoing: bool) -> list:
                 a_anchor = f"(a:{label})" if label else "(a)"
                 hop = f"{a_anchor}-{lr_pattern}->(b)" if outgoing else f"(b)-{lr_pattern}->{a_anchor}"
-                ret = "a.urn, b.urn" if outgoing else "b.urn, a.urn"
+                a_id, b_id = _ident_of(ident, "a"), _ident_of(ident, "b")
+                ret = f"{a_id}, {b_id}" if outgoing else f"{b_id}, {a_id}"
                 try:
                     res = await self._ro_query(
-                        f"MATCH {p_anchor} WHERE p.urn = $parent "
+                        f"MATCH {p_anchor} WHERE {_ident_match(ident, 'p', 'parent', '=')} "
                         f"MATCH {hop} "
-                        f"WHERE a.urn IN $bucketUrns {lineage_where}"
+                        f"WHERE {_ident_match(ident, 'a', 'bucketUrns')} {lineage_where}"
                         f"AND (b = p OR (p)-[:{rel_alt}]->(b)) "
                         f"RETURN {ret}, type(lr), properties(lr)",
                         params={**lineage_params, "bucketUrns": bucket, "parent": parent_urn},
@@ -7800,11 +7857,14 @@ class FalkorDBProvider(GraphDataProvider):
             for rows in lineage_rows:
                 for row in rows:
                     props = row[3] or {}
-                    key = (row[0], row[1], str(row[2]).upper(), str(props.get("id", "")))
+                    edge = _edge_from_cells(row[0], row[1], row[2], props)
+                    if edge is None:
+                        continue        # a sibling with no identity: nothing to draw it to
+                    key = (edge.source_urn, edge.target_urn, str(row[2]).upper(), str(props.get("id", "")))
                     if key in seen_lineage:
                         continue
                     seen_lineage.add(key)
-                    lineage_edges_list.append(_edge_from_row(row[0], row[1], row[2], props))
+                    lineage_edges_list.append(edge)
 
         next_cursor = (
             _encode_keyset_cursor(children[-1].display_name, children[-1].urn, sort_direction)
@@ -7875,6 +7935,9 @@ class FalkorDBProvider(GraphDataProvider):
         from ..config.resilience import FALKORDB_CHILDREN_QUERY_TIMEOUT_SECS
         rows_of: Dict[str, list] = {urn: [] for urn in asks}
         alone: List[ChildrenBatchParent] = []
+        # The source's identity, as the single read matches, orders and returns it.
+        ident = self._identity_property()
+        c_of = _ident_of(ident, "c")
         for label, urns in await self._label_buckets(list(asks)):
             if not label:
                 alone.extend(firsts[u] for u in urns)
@@ -7885,10 +7948,10 @@ class FalkorDBProvider(GraphDataProvider):
             result = await self._ro_query(
                 "UNWIND $parents AS q "
                 "CALL { WITH q "
-                f"MATCH (p:{label})-[r:{rel_alt}]->(c) WHERE p.urn = q.urn "
+                f"MATCH (p:{label})-[r:{rel_alt}]->(c) WHERE {_ident_cmp(ident, 'p', '=', 'q.urn')} "
                 f"AND (q.cn IS NULL OR c.displayName {cmp} q.cn "
-                f"OR (q.cu IS NOT NULL AND c.displayName = q.cn AND c.urn {cmp} q.cu)) "
-                f"WITH r, c ORDER BY c.displayName{dir_kw}, c.urn{dir_kw}, id(c){dir_kw} LIMIT $window "
+                f"OR (q.cu IS NOT NULL AND c.displayName = q.cn AND {c_of} {cmp} q.cu)) "
+                f"WITH r, c ORDER BY c.displayName{dir_kw}, {c_of}{dir_kw}, id(c){dir_kw} LIMIT $window "
                 "RETURN collect([c, type(r), properties(r)]) AS page } "
                 "WITH q, page[q.skip..q.skip + $lim] AS page "
                 "UNWIND range(0, size(page) - 1) AS i "
@@ -7949,26 +8012,28 @@ class FalkorDBProvider(GraphDataProvider):
             if siblings_scope:
                 kids = [u for urns in wanted.values() for u in urns]
                 reads = []
+                a_id, b_id, p_id = _ident_of(ident, "a"), _ident_of(ident, "b"), _ident_of(ident, "p")
                 for label, bucket in await self._label_buckets(kids):
                     a_anchor = f"(a:{label})" if label else "(a)"
                     for outgoing in (True, False):
                         hop = f"{a_anchor}-[lr]->(b)" if outgoing else f"(b)-[lr]->{a_anchor}"
-                        ret = "a.urn AS src, b.urn AS tgt" if outgoing else "b.urn AS src, a.urn AS tgt"
+                        ret = f"{a_id} AS src, {b_id} AS tgt" if outgoing else f"{b_id} AS src, {a_id} AS tgt"
                         # The near end's parent among the batch's, read from the near
                         # end (a short hop), and the far end that parent or under it.
                         reads.append(_read(
-                            f"MATCH {hop} WHERE a.urn IN $bucketUrns {lineage_where}"
-                            f"MATCH (p)-[:{rel_alt}]->(a) WHERE p.urn IN $parentUrns "
+                            f"MATCH {hop} WHERE {_ident_match(ident, 'a', 'bucketUrns')} {lineage_where}"
+                            f"MATCH (p)-[:{rel_alt}]->(a) WHERE {p_id} IN $parentUrns "
                             f"WITH p, a, b, lr WHERE b = p OR (p)-[:{rel_alt}]->(b) "
-                            f"RETURN p.urn AS parent, a.urn AS near, {ret}, type(lr), properties(lr)",
+                            f"RETURN {p_id} AS parent, {a_id} AS near, {ret}, type(lr), properties(lr)",
                             {"bucketUrns": bucket, "parentUrns": list(wanted)},
                             "children.batch.lineage.siblings",
                         ))
                 on_page = {urn: set(urns) for urn, urns in wanted.items()}
                 for rows in await asyncio.gather(*reads):
                     for parent_u, near, src, tgt, rel_type, props in rows:
+                        parent_u, near = _identity_str(parent_u), _identity_str(near)
                         # A child under two of the batch's parents is on the page of one.
-                        if near in on_page[parent_u]:
+                        if parent_u in on_page and near in on_page[parent_u]:
                             dealt.append((parent_u, src, tgt, rel_type, props or {}))
             else:
                 scope = {urn: {urn, *urns} for urn, urns in wanted.items()}
@@ -7976,8 +8041,8 @@ class FalkorDBProvider(GraphDataProvider):
                 rows = [row for part in await asyncio.gather(*[
                     _read(
                         f"MATCH {f'(a:{label})' if label else '(a)'}-[lr]->(b) "
-                        f"WHERE a.urn IN $bucketUrns AND b.urn IN $pageUrns {lineage_where}"
-                        f"RETURN a.urn, b.urn, type(lr), properties(lr)",
+                        f"WHERE {_ident_match(ident, 'a', 'bucketUrns')} AND {_ident_of(ident, 'b')} IN $pageUrns {lineage_where}"
+                        f"RETURN {_ident_of(ident, 'a')}, {_ident_of(ident, 'b')}, type(lr), properties(lr)",
                         {"bucketUrns": bucket, "pageUrns": page_urns},
                         "children.batch.lineage",
                     )
@@ -7985,16 +8050,20 @@ class FalkorDBProvider(GraphDataProvider):
                 ]) for row in part]
                 for urn, ends in scope.items():
                     for row in rows:
-                        if row[0] in ends and row[1] in ends:
-                            dealt.append((urn, row[0], row[1], row[2], row[3] or {}))
+                        src, tgt = _identity_str(row[0]), _identity_str(row[1])
+                        if src in ends and tgt in ends:
+                            dealt.append((urn, src, tgt, row[2], row[3] or {}))
             # An edge read from both of its ends (two children of one page) is kept once.
             seen: Set[Tuple[str, str, str, str, str]] = set()
             for parent_u, src, tgt, rel_type, props in dealt:
-                key = (parent_u, src, tgt, str(rel_type).upper(), str(props.get("id", "")))
+                edge = _edge_from_cells(src, tgt, rel_type, props)
+                if edge is None:
+                    continue        # a sibling with no identity: nothing to draw it to
+                key = (parent_u, edge.source_urn, edge.target_urn, str(rel_type).upper(), str(props.get("id", "")))
                 if key in seen:
                     continue
                 seen.add(key)
-                lineage_of[parent_u].append(_edge_from_row(src, tgt, rel_type, props))
+                lineage_of[parent_u].append(edge)
 
         degraded = (
             f"lineage incomplete: {len(lineage_failures)} lineage "
@@ -8039,7 +8108,7 @@ class FalkorDBProvider(GraphDataProvider):
         for row in rows:
             n = self._extract_node_from_result(row[0])
             child_count = row[1]
-            parent_u = row[2]
+            parent_u = _identity_str(row[2])
             rel_type = row[3]
             rprops = row[4] or {}
 
@@ -13256,6 +13325,8 @@ class FalkorDBProvider(GraphDataProvider):
         else:
             arrow_template = "-[r{rel}]->"
             source_var, target_var = "f", "other"
+        # These read the projection (see ``_proj_identity_property``).
+        pident = self._proj_identity_property()
 
         def _build(rel_clause: str, *, where_parts: List[str], order_by_weight: bool) -> str:
             # WS1.5: Replace ``UNWIND $frontier AS u MATCH (f {urn:u})``
@@ -13266,7 +13337,7 @@ class FalkorDBProvider(GraphDataProvider):
             # ``:Label(urn)`` index still drives the seek via the IN
             # predicate; when F_LABEL is empty, this still pays exactly
             # one scan rather than N.
-            extended = ["f.urn IN $frontier"] + where_parts
+            extended = [_ident_match(pident, "f", "frontier")] + where_parts
             where = "WHERE " + " AND ".join(extended) + " "
             # For AGGREGATED edges, ORDER BY r.weight DESC ensures the
             # per-source LIMIT keeps the highest-confidence edges first
@@ -13277,7 +13348,7 @@ class FalkorDBProvider(GraphDataProvider):
             return (
                 f"MATCH (f{{F_LABEL}}){arrow_template.format(rel=rel_clause)}(other) "
                 + where
-                + f"WITH {source_var}.urn AS sourceUrn, {target_var}.urn AS targetUrn, "
+                + f"WITH {_ident_of(pident, source_var)} AS sourceUrn, {_ident_of(pident, target_var)} AS targetUrn, "
                 "id(r) AS edgeId, type(r) AS edgeType, "
                 "COALESCE(r.sourceEdgeTypes, [type(r)]) AS edgeTypes, "
                 "COALESCE(r.weight, 1) AS weight, other AS otherNode "
@@ -13403,9 +13474,12 @@ class FalkorDBProvider(GraphDataProvider):
                 continue
             for row in (result.result_set or []):
                 try:
+                    src, tgt = _identity_str(row[0]), _identity_str(row[1])
+                    if src is None or tgt is None:
+                        continue    # a neighbour with no identity: nothing to draw it to
                     edge_type = str(row[3]) if row[3] is not None else "AGGREGATED"
                     eid = str(row[2]) if row[2] is not None else (
-                        f"{edge_type.lower()}-{row[0]}-{row[1]}"
+                        f"{edge_type.lower()}-{src}-{tgt}"
                     )
                     # Dedupe across the AGGREGATED + raw-lineage sub-queries:
                     # a raw lineage edge might also appear in the AGGREGATED
@@ -13414,8 +13488,8 @@ class FalkorDBProvider(GraphDataProvider):
                         continue
                     seen_edge_ids.add(eid)
                     rec = {
-                        "sourceUrn": row[0],
-                        "targetUrn": row[1],
+                        "sourceUrn": src,
+                        "targetUrn": tgt,
                         "edgeId": eid,
                         "edgeType": edge_type,
                         "edgeTypes": row[4] if isinstance(row[4], list) else (
@@ -14667,22 +14741,24 @@ class FalkorDBProvider(GraphDataProvider):
             ltypes_eff = ltypes or []
             if not ltypes_eff:
                 return []
+            ident = self._identity_property()
             cypher = (
                 "MATCH (s)-[r]->(t) "
-                "WHERE s.urn IN $sUrns AND t.urn IN $tUrns "
+                f"WHERE {_ident_match(ident, 's', 'sUrns')} AND {_ident_of(ident, 't')} IN $tUrns "
                 "  AND type(r) IN $ltypes "
-                "RETURN s.urn AS sUrn, t.urn AS tUrn, type(r) AS edgeType, "
+                f"RETURN {_ident_of(ident, 's')} AS sUrn, {_ident_of(ident, 't')} AS tUrn, type(r) AS edgeType, "
                 "id(r) AS edgeId, properties(r) AS props "
                 "LIMIT $limit"
             )
             params = {"sUrns": s_urns, "tUrns": t_urns, "ltypes": ltypes_eff, "limit": limit}
             graph_query = self._ro_query
         else:
+            pident = self._proj_identity_property()
             cypher = (
                 "MATCH (s)-[r:AGGREGATED]->(t) "
-                "WHERE s.urn IN $sUrns AND t.urn IN $tUrns "
+                f"WHERE {_ident_match(pident, 's', 'sUrns')} AND {_ident_of(pident, 't')} IN $tUrns "
                 + ("AND any(et IN r.sourceEdgeTypes WHERE et IN $ltypes) " if ltypes else "")
-                + "RETURN s.urn AS sUrn, t.urn AS tUrn, 'AGGREGATED' AS edgeType, "
+                + f"RETURN {_ident_of(pident, 's')} AS sUrn, {_ident_of(pident, 't')} AS tUrn, 'AGGREGATED' AS edgeType, "
                 "id(r) AS edgeId, "
                 "{sourceEdgeTypes: r.sourceEdgeTypes, weight: r.weight} AS props "
                 "LIMIT $limit"
@@ -14709,8 +14785,8 @@ class FalkorDBProvider(GraphDataProvider):
                 props = row[4] if isinstance(row[4], dict) else {}
                 out.append(GraphEdge(
                     id=edge_id,
-                    sourceUrn=row[0],
-                    targetUrn=row[1],
+                    sourceUrn=_identity_str(row[0]),
+                    targetUrn=_identity_str(row[1]),
                     edgeType=str(row[2]),
                     properties=props or {},
                 ))

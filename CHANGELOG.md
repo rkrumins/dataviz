@@ -163,6 +163,13 @@ Every new capability ships behind its own switch, off by default.
   identity at all is left out, once per trace, with a server warning naming it, never a 500. The
   mapped property's index is now created on the first index sweep, and the coarse first paint
   reads the roll-ups where they live in a dedicated projection.
+- **The canvas reads a source whose node identity is mapped the same way.** Expanding a container
+  with its sibling lineage — which the Context View does for every container — and reading the
+  relationships from, to or around an entity failed with a 500 when one end had not been stamped
+  yet, an unstamped container listed no children, and lineage into an unstamped entity was
+  missing. Container pages (single and batched), relationship reads, the relationship drawer and
+  the classic trace's expansion now read identity as above, and a source that uses `urn` runs
+  exactly the queries it did.
 - **One entity the data source cannot answer no longer stops, or falsely fails, the rest of a
   trace.** The walk sends the entries it still owes up to 500 at a time; one that failed stopped
   that whole direction, and Try again re-sent the same batch. A failed batch now narrows to the
