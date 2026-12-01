@@ -167,8 +167,9 @@ Every new capability ships behind its own switch, off by default.
   with its sibling lineage — which the Context View does for every container — and reading the
   relationships from, to or around an entity failed with a 500 when one end had not been stamped
   yet, an unstamped container listed no children, and lineage into an unstamped entity was
-  missing. Container pages (single and batched), relationship reads, the relationship drawer and
-  the classic trace's expansion now read identity as above, and a source that uses `urn` runs
+  missing. Container pages (single and batched), relationship reads, the relationship drawer, the
+  classic trace's expansion, the container lines drawn before a source's first aggregation run and
+  an export of its relationships now read identity as above, and a source that uses `urn` runs
   exactly the queries it did.
 - **One entity the data source cannot answer no longer stops, or falsely fails, the rest of a
   trace.** The walk sends the entries it still owes up to 500 at a time; one that failed stopped

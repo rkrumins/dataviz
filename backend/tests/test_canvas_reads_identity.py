@@ -42,6 +42,11 @@ def _recording_provider(ident=None, projection_mode=None):
     async def _noop():
         return None
 
+    async def _top():
+        return 5
+
+    p._scan_top = _top
+
     async def ro(cypher, params=None, timeout=None, **kw):
         rec.append(cypher)
         if "db.labels()" in cypher:
@@ -99,7 +104,18 @@ _CALLS = {
     "expand.set_in": lambda p: p._expand_aggregated_set(["u1"], {"u1": "Col"}, "incoming", 1, ["FLOWS"], 10, 1.0),
     "sets.raw": lambda p: p._edges_between_sets_once(["u1"], ["u2"], ["FLOWS"], True, 10),
     "sets.agg": lambda p: p._edges_between_sets_once(["u1"], ["u2"], ["FLOWS"], False, 10),
+    # The container lines before a source's first aggregation run (nothing
+    # stamped yet): synthesised from raw lineage, by source, pair or target.
+    "synth.source": lambda p: p._synthesize_raw_lineage_pairs(["u1"], None, ["FLOWS"]),
+    "synth.pairs": lambda p: p._synthesize_raw_lineage_pairs(["u1"], ["u2"], ["FLOWS"]),
+    "synth.target": lambda p: p._synthesize_raw_lineage_pairs([], ["u9"], ["FLOWS"]),
+    "scan.edges": lambda p: _drain(p.scan_edges(page_size=10)),
 }
+
+
+async def _drain(gen):
+    async for _ in gen:
+        pass
 
 # Captured from these reads BEFORE the identity work; no difference intended.
 _GOLDEN_CONFORMING = {'children.page': ['MATCH (p)-[r:HAS]->(c) WHERE p.urn = $parent WITH p, r, c ORDER BY '
@@ -252,6 +268,24 @@ _GOLDEN_CONFORMING = {'children.page': ['MATCH (p)-[r:HAS]->(c) WHERE p.urn = $p
               'any(et IN r.sourceEdgeTypes WHERE et IN $ltypes) RETURN s.urn AS sUrn, t.urn AS '
               "tUrn, 'AGGREGATED' AS edgeType, id(r) AS edgeId, {sourceEdgeTypes: "
               'r.sourceEdgeTypes, weight: r.weight} AS props LIMIT $limit']}
+
+_GOLDEN_CONFORMING.update({'synth.source': ['CALL db.labels() YIELD label RETURN label',
+                  'MATCH (n:Col) WHERE n.urn IN $urns RETURN n.urn AS u',
+                  'MATCH (s:Col)-[r]->(t) WHERE s.urn IN $sourceUrns AND type(r) IN $ltypes AND '
+                  's.urn <> t.urn RETURN s.urn AS sUrn, t.urn AS tUrn, count(r) AS weight, '
+                  'collect(DISTINCT type(r)) AS types'],
+ 'synth.pairs': ['CALL db.labels() YIELD label RETURN label',
+                 'MATCH (n:Col) WHERE n.urn IN $urns RETURN n.urn AS u',
+                 'MATCH (s:Col)-[r]->(t) WHERE s.urn IN $sourceUrns AND t.urn IN $targetUrns AND '
+                 'type(r) IN $ltypes AND s.urn <> t.urn RETURN s.urn AS sUrn, t.urn AS tUrn, '
+                 'count(r) AS weight, collect(DISTINCT type(r)) AS types'],
+ 'synth.target': ['CALL db.labels() YIELD label RETURN label',
+                  'MATCH (n:Col) WHERE n.urn IN $urns RETURN n.urn AS u',
+                  'MATCH (s)-[r]->(t:Col) WHERE t.urn IN $targetUrns AND type(r) IN $ltypes AND '
+                  's.urn <> t.urn RETURN s.urn AS sUrn, t.urn AS tUrn, count(r) AS weight, '
+                  'collect(DISTINCT type(r)) AS types'],
+ 'scan.edges': ['MATCH (a)-[r]->(b) WHERE ID(a) >= $lo AND ID(a) < $hi RETURN a.urn, b.urn, '
+                'type(r), properties(r) SKIP $skip LIMIT $limit']})
 
 
 @pytest.mark.parametrize("name", list(_CALLS))

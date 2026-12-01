@@ -7507,18 +7507,22 @@ class FalkorDBProvider(GraphDataProvider):
         paged within a window so a hub node never comes back whole. Materialised edges
         (aggregation rollups) are left out: the platform derives them again."""
         await self._ensure_connected()
+        ident = self._identity_property()
         top = await self._scan_top()
         for lo in range(0, top + 1, page_size):
             skip = 0
             while True:
                 res = await self._ro_query(
                     "MATCH (a)-[r]->(b) WHERE ID(a) >= $lo AND ID(a) < $hi "
-                    "RETURN a.urn, b.urn, type(r), properties(r) SKIP $skip LIMIT $limit",
+                    f"RETURN {_ident_of(ident, 'a')}, {_ident_of(ident, 'b')}, type(r), properties(r) "
+                    "SKIP $skip LIMIT $limit",
                     params={"lo": lo, "hi": lo + page_size, "skip": skip, "limit": page_size},
                     op="export.edges")
                 rows = res.result_set or []
-                page = [_edge_from_row(r[0], r[1], r[2], r[3] or {}) for r in rows
-                        if not is_derived_edge_type(r[2])]
+                # An end with no identity has nothing an import could attach the
+                # edge to (``scan_nodes`` leaves such a node out too).
+                page = [e for e in (_edge_from_cells(r[0], r[1], r[2], r[3] or {}) for r in rows
+                                    if not is_derived_edge_type(r[2])) if e is not None]
                 if page:
                     yield page
                 if len(rows) < page_size:
@@ -11265,32 +11269,35 @@ class FalkorDBProvider(GraphDataProvider):
         # (``_anchor_on_targets``), as the stored-cell read does.
         by_target = _anchor_on_targets(source_urns, target_urns)
         anchored = "targetUrns" if by_target else "sourceUrns"
+        # The source graph, under the source's identity: before a source's
+        # first aggregation run — when nothing is stamped yet — this is all
+        # the canvas's container lines are made of. (`<>` drops an end with
+        # no identity at all: it compares as null.)
+        ident = self._identity_property()
+        s_of, t_of = _ident_of(ident, "s"), _ident_of(ident, "t")
+        ends = (f"AND type(r) IN $ltypes AND {s_of} <> {t_of} "
+                f"RETURN {s_of} AS sUrn, {t_of} AS tUrn, "
+                "count(r) AS weight, collect(DISTINCT type(r)) AS types")
 
         def _cypher_for(label: str) -> str:
             if by_target:
                 return (
                     f"MATCH (s)-[r]->(t{':' + label if label else ''}) "
-                    "WHERE t.urn IN $targetUrns "
-                    + ("AND s.urn IN $sourceUrns " if source_urns else "")
-                    + "AND type(r) IN $ltypes AND s.urn <> t.urn "
-                    "RETURN s.urn AS sUrn, t.urn AS tUrn, "
-                    "count(r) AS weight, collect(DISTINCT type(r)) AS types"
+                    f"WHERE {_ident_match(ident, 't', 'targetUrns')} "
+                    + (f"AND {s_of} IN $sourceUrns " if source_urns else "")
+                    + ends
                 )
             anchor = f"(s:{label})" if label else "(s)"
             if target_urns:
                 return (
                     f"MATCH {anchor}-[r]->(t) "
-                    "WHERE s.urn IN $sourceUrns AND t.urn IN $targetUrns "
-                    "AND type(r) IN $ltypes AND s.urn <> t.urn "
-                    "RETURN s.urn AS sUrn, t.urn AS tUrn, "
-                    "count(r) AS weight, collect(DISTINCT type(r)) AS types"
+                    f"WHERE {_ident_match(ident, 's', 'sourceUrns')} AND {t_of} IN $targetUrns "
+                    + ends
                 )
             return (
                 f"MATCH {anchor}-[r]->(t) "
-                "WHERE s.urn IN $sourceUrns "
-                "AND type(r) IN $ltypes AND s.urn <> t.urn "
-                "RETURN s.urn AS sUrn, t.urn AS tUrn, "
-                "count(r) AS weight, collect(DISTINCT type(r)) AS types"
+                f"WHERE {_ident_match(ident, 's', 'sourceUrns')} "
+                + ends
             )
 
         record = pressure if pressure is not None else _ReadPressure()
@@ -11405,7 +11412,9 @@ class FalkorDBProvider(GraphDataProvider):
         aggregated = []
         total_edges = 0
         for row in rows:
-            s_urn, t_urn, weight, types = row[0], row[1], row[2], row[3]
+            s_urn, t_urn, weight, types = _identity_str(row[0]), _identity_str(row[1]), row[2], row[3]
+            if s_urn is None or t_urn is None:
+                continue        # an end with no identity: nothing to draw the line to
             w = int(weight) if weight else 1
             edge_types = types if isinstance(types, list) else [str(types)] if types else []
             aggregated.append(AggregatedEdgeInfo(

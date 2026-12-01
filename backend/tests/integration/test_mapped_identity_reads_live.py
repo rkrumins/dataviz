@@ -127,3 +127,19 @@ async def test_the_mapped_container_anchor_is_an_index_scan(mapped):
     ):
         plan = str(await mapped._graph.explain(cypher, params))
         assert "Index Scan" in plan and "Label Scan" not in plan, f"{cypher}\n{plan}"
+
+
+async def test_the_container_lines_before_aggregation_include_unstamped_entities(mapped):
+    """No rollups yet (the regime before a source's first aggregation run,
+    when nothing is stamped): the canvas's container lines are synthesised
+    from raw lineage — and an unstamped end used to drop out of them."""
+    rows = await mapped._synthesize_raw_lineage_pairs(["c1", "c2"], None, ["FLOWS_TO"])
+    assert sorted((r[0], r[1]) for r in rows) == [("c1", "c2"), ("c2", "c3")]
+
+
+async def test_an_export_carries_every_edge_it_can_attach(mapped):
+    edges = []
+    async for page in mapped.scan_edges(page_size=50):
+        edges.extend(page)
+    lineage = sorted((e.source_urn, e.target_urn) for e in edges if e.edge_type == "FLOWS_TO")
+    assert lineage == [("c1", "c2"), ("c2", "c3"), ("c3", "c4")]      # c2 -> ghost has nothing to attach to
