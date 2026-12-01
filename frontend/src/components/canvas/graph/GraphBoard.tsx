@@ -2,8 +2,11 @@
  * The board itself: React Flow, drawing the laid-out nodes, and the board's lineage lines over
  * them (lines/LineLayer.tsx).
  *
- * - Boxes that moved glide to their new place (a short tween of only those boxes, so lines stay
- *   attached); arriving cards fade in; nothing moves on its own otherwise.
+ * - Boxes that moved glide to their new place — in board coordinates, so a card glides straight
+ *   into a container or out of one, and a switch between Islands, Flow and Tree morphs the board
+ *   rather than redrawing it (a little slower: everything moves). Lines follow the gliding boxes;
+ *   arriving cards fade in; past what a glide may carry, the boxes nearest the middle of the view
+ *   glide and the rest jump. Nothing moves on its own otherwise.
  * - What the pointer is over (a card, a row, a tile, a line — or the island it is in) goes to the
  *   board's focus store, which lights what it reaches (lines/LineLayer.tsx dims the other lines)
  *   and where the reader is.
@@ -25,9 +28,10 @@ import './board.css'
 import { EntityNode } from './nodes/EntityNode'
 import { MoreTile, SkeletonCard, StubTile } from './nodes/BoardTiles'
 import { DeckTile } from './nodes/DeckTile'
+import { absoluteBoxes } from './lines/geometry'
 import { LineLayer, type LineLayerProps } from './lines/LineLayer'
 import { StructureLayer, type StructureLayerProps } from './lines/StructureLayer'
-import { invZoomStep, lodBand, reducedMotion, TWEEN_MAX, TWEEN_MS, type LodBand } from './motion'
+import { easeOut, glideSet, invZoomStep, lodBand, MORPH_MS, reducedMotion, tweenFrame, TWEEN_MS, type LodBand, type Rect } from './motion'
 import { useBoardTokens } from './boardContext'
 import { useBoardFocus } from './state/boardFocus'
 import { NODE_TYPE, type BoardNode } from './toFlow'
@@ -41,11 +45,6 @@ const nodeTypes: NodeTypes = {
 } as NodeTypes
 /** The board draws its own lines (lineage, and the tree's structure): React Flow draws none. */
 const NO_EDGES: Edge[] = []
-
-interface Geometry { x: number; y: number; w: number; h: number; parent: string | undefined }
-const geometryOf = (nodes: readonly BoardNode[]) =>
-  new Map(nodes.map((n) => [n.id, { x: n.position.x, y: n.position.y, w: n.width ?? 0, h: n.height ?? 0, parent: n.parentId }]))
-const lerp = (a: number, b: number, t: number) => a + (b - a) * t
 
 /** A glide in progress: the frame to draw instead of the targets (null when none is). */
 class TweenFrames {
@@ -63,57 +62,71 @@ class TweenFrames {
   }
 }
 
-/** The nodes to draw: the targets, with boxes that moved gliding there from where they were — and
- *  a way to say a box is somewhere else now (dropped by hand), so its glide starts there. */
-function useTweenedNodes(targets: BoardNode[]): [BoardNode[], (id: string, at: XYPosition) => void] {
+/** The nodes to draw: the targets, with boxes that moved gliding there from where they were drawn
+ *  (in board coordinates) — longer when `morphKey` changed (the board switched arrangement) — and a
+ *  way to say a box is somewhere else now (dropped by hand), so its glide starts there. */
+function useTweenedNodes(targets: BoardNode[], morphKey: string | undefined): [BoardNode[], (id: string, at: XYPosition) => void] {
+  const store = useStoreApi()
   const [frames] = useState(() => new TweenFrames())
   const frame = useSyncExternalStore(frames.subscribe, frames.get, frames.get)
-  const last = useRef(new Map<string, Geometry>())
+  /** Every box as last drawn, in board coordinates; and what holds each. */
+  const last = useRef(new Map<string, Rect>())
+  const holders = useRef(new Map<string, string | undefined>())
+  const lastKey = useRef(morphKey)
   useLayoutEffect(() => {
-    const from = last.current
-    const moving = new Set<string>()
-    for (const n of targets) {
-      const f = from.get(n.id)
-      if (!f || f.parent !== n.parentId) continue
-      if (f.x !== n.position.x || f.y !== n.position.y || f.w !== n.width || f.h !== n.height) moving.add(n.id)
+    const to = absoluteBoxes(targets)
+    const was = last.current
+    holders.current = new Map(targets.map((n) => [n.id, n.parentId]))
+    const morph = lastKey.current !== morphKey
+    lastKey.current = morphKey
+    const moved = new Map<string, Rect>()
+    for (const [id, b] of to) {
+      const f = was.get(id)
+      if (f && (f.x !== b.x || f.y !== b.y || f.w !== b.w || f.h !== b.h)) moved.set(id, f)
     }
-    if (moving.size === 0 || moving.size > TWEEN_MAX || reducedMotion()) {
-      last.current = geometryOf(targets)
+    if (moved.size === 0 || reducedMotion()) {
+      last.current = to
       frames.set(null)
       return
     }
-    const at = (p: number) => {
-      const e = 1 - Math.pow(1 - p, 3)
-      return targets.map((n) => {
-        if (!moving.has(n.id)) return n
-        const f = from.get(n.id)!
-        return {
-          ...n,
-          position: { x: lerp(f.x, n.position.x, e), y: lerp(f.y, n.position.y, e) },
-          width: lerp(f.w, n.width ?? f.w, e),
-          height: lerp(f.h, n.height ?? f.h, e),
-        }
-      })
-    }
+    const { transform: [tx, ty, zoom], width, height } = store.getState()
+    const gliding = glideSet(moved, { x: (width / 2 - tx) / zoom, y: (height / 2 - ty) / zoom })
+    const ms = morph ? MORPH_MS : TWEEN_MS
+    const at = (e: number) => tweenFrame(targets, to, moved, gliding, e)
     // The first frame (where the boxes were) is in place before the browser paints.
     const first = at(0)
-    last.current = geometryOf(first)
+    last.current = absoluteBoxes(first)
     frames.set(first)
     const start = performance.now()
     let raf = 0
     const tick = (now: number) => {
-      const p = Math.min(1, (now - start) / TWEEN_MS)
-      const next = p < 1 ? at(p) : null
-      last.current = geometryOf(next ?? targets)
+      // A frame's time can fall a moment before the glide began: never ease outside 0…1.
+      const p = Math.min(1, Math.max(0, (now - start) / ms))
+      const next = p < 1 ? at(easeOut(p)) : null
+      last.current = next ? absoluteBoxes(next) : to
       frames.set(next)
       if (p < 1) raf = requestAnimationFrame(tick)
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [targets, frames])
+  }, [targets, frames, morphKey, store])
   const movedTo = useCallback((id: string, at: XYPosition) => {
-    const g = last.current.get(id)
-    if (g) last.current.set(id, { ...g, x: at.x, y: at.y })
+    // Let go at `at`, in what holds it: it is there now — and so is everything it holds.
+    const box = last.current.get(id)
+    if (!box) return
+    const holder = holders.current.get(id)
+    const origin = holder ? last.current.get(holder) : undefined
+    const dx = at.x + (origin?.x ?? 0) - box.x
+    const dy = at.y + (origin?.y ?? 0) - box.y
+    if (dx === 0 && dy === 0) return
+    const held = new Map<string, string[]>()
+    for (const [kid, h] of holders.current) if (h) held.set(h, [...(held.get(h) ?? []), kid])
+    const shift = (n: string) => {
+      const b = last.current.get(n)
+      if (b) last.current.set(n, { ...b, x: b.x + dx, y: b.y + dy })
+      for (const kid of held.get(n) ?? []) shift(kid)
+    }
+    shift(id)
   }, [])
   return [frame ?? targets, movedTo]
 }
@@ -208,15 +221,17 @@ export interface GraphBoardProps {
   showGrid?: boolean
   /** Lay out only what is on screen (off in tests and while exporting a picture). */
   cull?: boolean
+  /** Changes when the board switches arrangement: the next glide is a morph. */
+  morphKey?: string
   children?: ReactNode
 }
 
 export function GraphBoard({
   nodes, lines, structure, onInit, onNodeClick, onNodeDoubleClick, onNodeContextMenu, onPaneClick, onMoveStart, onMoveEnd, onNodeDrop,
-  showGrid = true, cull = true, children,
+  showGrid = true, cull = true, morphKey, children,
 }: GraphBoardProps) {
   const boardRef = useRef<HTMLDivElement>(null)
-  const [tweened, movedTo] = useTweenedNodes(nodes)
+  const [tweened, movedTo] = useTweenedNodes(nodes, morphKey)
   // The card being dragged, where the pointer has it.
   const [drag, setDrag] = useState<{ id: string; at: XYPosition } | null>(null)
   const dragRef = useRef(drag)

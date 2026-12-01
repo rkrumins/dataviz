@@ -81,7 +81,7 @@ import { GraphBoard } from './GraphBoard'
 import type { TreeRouting } from './lines/geometry'
 import type { LineLayerProps, LineLook } from './lines/LineLayer'
 import type { StructureLayerProps } from './lines/StructureLayer'
-import { reducedMotion, TWEEN_MS } from './motion'
+import { easeOut, MORPH_MS, reducedMotion, TWEEN_MS } from './motion'
 import { layoutBoard, newLayoutCache, type BoardLayout, type Box } from './layout/board'
 import { flowEdges, flowItems, FlowMemory, layoutFlow, type FlowLayout } from './layout/flow'
 import type { SiblingEdge } from './layout/order'
@@ -560,8 +560,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // ── The camera ─────────────────────────────────────────────────
   const [rf, setRf] = useState<ReactFlowInstance<BoardNode, Edge> | null>(null)
   // Opening or closing a card keeps it still on screen: the camera follows it by however far the
-  // layout moved it, in the same glide (in Flow, an open container is where its first card is).
-  const anchor = useRef<{ id: string; before: Box } | null>(null)
+  // layout moved it, in the same glide (in Flow, an open container is where its first card is) —
+  // on the cards' own curve, in a straight line, so it never drifts against them. A switch of
+  // arrangement keeps one card still the same way, through the longer morph.
+  const anchor = useRef<{ id: string; before: Box; morph?: boolean } | null>(null)
   // Going to an entity (below): the one asked for, until the board draws it — and once there, the
   // camera keeps it where it put it while the board settles around it.
   const pendingReveal = useRef<{ id: string } | null>(null)
@@ -576,7 +578,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     const dy = after.y - a.before.y
     if (dx === 0 && dy === 0) return
     const vp = rf.getViewport()
-    void rf.setViewport({ x: vp.x - dx * vp.zoom, y: vp.y - dy * vp.zoom, zoom: vp.zoom }, { duration: reducedMotion() ? 0 : TWEEN_MS })
+    void rf.setViewport(
+      { x: vp.x - dx * vp.zoom, y: vp.y - dy * vp.zoom, zoom: vp.zoom },
+      { duration: reducedMotion() ? 0 : a.morph ? MORPH_MS : TWEEN_MS, ease: easeOut, interpolate: 'linear' },
+    )
   }, [layout, visible, rf])
   // The first board of a view is framed once — and once more when its lineage first lands and
   // re-sorts it, unless the reader has moved the camera by then. After that the camera moves only
@@ -1160,6 +1165,35 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     return items
   }, [menuTarget, visible, interactions.closeContextMenu, actions, expandBelow, arrangement, tidy])
 
+  // ── Morphing between arrangements ──────────────────────────────
+  /** The card the camera keeps still through a switch of arrangement: the selection when it is in
+   *  view, else the card nearest the middle of the view. A card, not an open container: a card is
+   *  a card in every arrangement. */
+  const morphAnchor = useCallback((): string | null => {
+    const board = document.querySelector('[data-testid="graph-board"]')?.getBoundingClientRect()
+    if (!rf || !board) return null
+    const { x, y, zoom } = rf.getViewport()
+    const view = { x0: -x / zoom, y0: -y / zoom, x1: (board.width - x) / zoom, y1: (board.height - y) / zoom }
+    const isCard = (id: string) => {
+      const item = visible.items.get(id)
+      return item?.kind === 'entity' && !(item.expanded && item.display === 'frame')
+    }
+    const inView = (b: Box) => b.x < view.x1 && b.x + b.w > view.x0 && b.y < view.y1 && b.y + b.h > view.y0
+    const selected = useCanvasStore.getState().selectedNodeIds.at(-1)
+    const at = selected && isCard(selected) ? layout.absolute.get(selected) : undefined
+    if (selected && at && inView(at)) return selected
+    const cx = (view.x0 + view.x1) / 2
+    const cy = (view.y0 + view.y1) / 2
+    let best: string | null = null
+    let nearest = Infinity
+    for (const [id, b] of layout.absolute) {
+      if (!isCard(id) || !inView(b)) continue
+      const d = Math.hypot(b.x + b.w / 2 - cx, b.y + b.h / 2 - cy)
+      if (d < nearest) { nearest = d; best = id }
+    }
+    return best
+  }, [rf, visible, layout])
+
   // ── Map colours ────────────────────────────────────────────────
   const colorOf = useMemo(() => {
     const byType = new Map(entityTypes.map((et) => [et.id, et.visual?.color]))
@@ -1198,8 +1232,14 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
             path={<BoardPath scope={scope} onGo={(depth) => goTo(scope.slice(0, depth))} />}
             arrangement={arrangement}
             onArrangement={(a) => {
+              if (a === arrangement) return
               // Flow lays out afresh each time it is chosen.
-              if (a === 'flow' && arrangement !== 'flow') { flowMemory.forget(); orderMemory.forget([FLOW_KEY]) }
+              if (a === 'flow') { flowMemory.forget(); orderMemory.forget([FLOW_KEY]) }
+              // The board morphs into the new arrangement around one card that holds still.
+              const still = morphAnchor()
+              const before = still ? boxOf(layout, visible, still) : undefined
+              anchor.current = still && before ? { id: still, before, morph: true } : null
+              following.current = null
               explorer.getState().setArrangement(a)
             }}
             onOpenLevel={() => expandBelow.expand(rootEntities, false)}
@@ -1279,6 +1319,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
             onMoveEnd={onMoveEnd}
             onNodeDrop={onNodeDrop}
             showGrid={showGrid}
+            morphKey={arrangement}
           >
             {namedLanes.length > 0 && <LaneLabels lanes={namedLanes} />}
             {trail.length > 0 && <BoardTrail steps={trail} onGo={goToStep} />}

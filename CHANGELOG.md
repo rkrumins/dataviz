@@ -98,7 +98,11 @@ Every new capability ships behind its own switch, off by default.
     hides from the toolbar's first button.
   - **Calm:** opening one entity moves only what comes after it, gliding; zooming changes only how
     much each card says (far out, the board reads like a map of titles) and never opens, closes or
-    moves anything.
+    moves anything. Switching between Islands, Flow and Tree morphs the board rather than redrawing
+    it: every card glides straight to its new place — into an island or out of one — while the card
+    you selected (or the one in the middle of the view) holds still on screen, the camera moving on
+    the cards' own curve. On a big board the cards nearest the middle of the view glide and the
+    rest move at once; with reduced motion, nothing glides.
   - **At scale:** a container shows its first 12 children and a "+N more" tile; its first page
     loads as it opens (or while the pointer rests on its chevron); **Open level** opens the next
     level of everything shown, pausing every 2,000 entities.

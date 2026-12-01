@@ -44,6 +44,8 @@
  *             that container's cards in every column
  *   reveal    go to the 40th table of a container of 1,200 (as the drawer's Locate does): the board
  *             opens the way, widens the window to hold it, and centres on it
+ *   morph     with motion on: switching Islands → Tree → Flow → Islands glides the cards there (most
+ *             of them under way at 60 and 150 ms), the selected card holding still on screen
  *   navigator the structure beside the board: its chevrons open the board level after level, a click
  *             (and Home, ↓, Enter) selects and goes there, pointing at a row lights it on the board,
  *             its in-view bars follow a pan, and a search keeps what matches and what holds it
@@ -65,7 +67,7 @@ const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
   : ['top', 'deep', 'islands-deep', 'islands-deep:dark', 'zoom', 'huge', 'tree', 'tree:dark', 'deep:dark', 'business', 'lines', 'system',
     'columns', 'columns:dark', 'flow', 'flow:dark', 'flow-columns', 'dive', 'dive:tree', 'dive:dark', 'links', 'hover', 'focus',
     'focus:dark', 'arrange', 'restore', 'where', 'where:tree', 'where:flow', 'where:dark', 'reveal',
-    'navigator', 'navigator:dark', 'navigator:business']
+    'navigator', 'navigator:dark', 'navigator:business', 'morph']
 /** The board's Edge density per fixture (Display › Lines); the rest keep its default, Adaptive. */
 const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto', flow: 'auto', 'flow-columns': 'auto', hover: 'stubs' }
 
@@ -274,6 +276,7 @@ try {
       ...(density ? { density } : {}),
       ...(name === 'islands-deep' ? { applications: '1' } : {}),
       ...(LINE_MODE[name] ? { lines: LINE_MODE[name] } : {}),
+      ...(name === 'morph' ? { motion: 'on' } : {}),
     })
     await page.goto(`http://localhost:${PORT}/graph-harness.html?${query}`)
     await page.waitForSelector('.react-flow__node', { timeout: 30_000 })
@@ -302,9 +305,10 @@ try {
         return shown.find((t) => [0, 1, 2, 3, 4].some((k) => t === `${zone}/t:${k}`)) ?? shown[0]
       }, zone)
       for (const id of ['d:0', 'd:0/s:0', 'd:0/s:0/a:0', 'd:0/s:0/a:0/c:0', zone, table]) {
-        if (!(await page.locator(`.react-flow__node[data-id="${CSS_ESCAPE(id)}"]`).count())) {
+        // (React Flow draws only what is on screen: ask it whether the card is on the board at all.)
+        if (!(await page.evaluate((id) => !!window.__rf.getNode(id), id))) {
           // The Tree folded it into its row's deck: take it out, as a reader would.
-          const parent = id.split('/').slice(0, -1).join('/')
+          const parent = id.split('/').slice(0, -1).join('/') || '__top__'
           await centreOn(page, `deck:${parent}`)
           await page.locator(`.react-flow__node[data-id="deck:${CSS_ESCAPE(parent)}"] .gx-deck`).click()
           await page.locator(`[data-deck-row="${CSS_ESCAPE(id)}"]`).click()
@@ -560,6 +564,56 @@ try {
       checkGeometry(spec, await geometry(page))
       await page.evaluate(() => window.__rf.fitView({ nodes: [{ id: 'd:0/s:0' }], padding: 0.05 }))
       await page.waitForTimeout(400)
+    }
+
+    if (name === 'morph') {
+      // Islands with a domain and a system open, a card selected near the middle of the view.
+      for (const id of ['d:0', 'd:0/s:0']) {
+        await settled(page)
+        await centreOn(page, id)
+        await press(page, page.locator(`.react-flow__node[data-id="${id}"] .gx-chevron`).first())
+        await page.waitForTimeout(500)
+      }
+      await settled(page)
+      const still = 'd:0/s:0/a:1'
+      await centreOn(page, still)
+      await page.locator(`.react-flow__node[data-id="${still}"] .gx-name`).first().click()
+      await page.mouse.move(5, 995)
+      await page.waitForTimeout(700)
+      const onScreen = async (id) => {
+        const b = await page.locator(`.react-flow__node[data-id="${id}"]`).boundingBox()
+        return b && { x: b.x, y: b.y }
+      }
+      const positions = () => page.evaluate(() => Object.fromEntries(window.__rf.getNodes().map((n) => {
+        const i = window.__rf.getInternalNode(n.id)
+        return [n.id, [i.internals.positionAbsolute.x, i.internals.positionAbsolute.y]]
+      })))
+      for (const [label, arrangement] of [['Tree', 'tree'], ['Flow', 'flow'], ['Islands', 'nested']]) {
+        const before = await onScreen(still)
+        const start = await positions()
+        await page.getByRole('radio', { name: label }).click()
+        const t0 = Date.now()
+        const samples = []
+        for (const t of [60, 150, 240]) {
+          await page.waitForTimeout(Math.max(0, t - (Date.now() - t0)))
+          samples.push(await positions())
+        }
+        await page.waitForTimeout(600)
+        const end = await positions()
+        const after = await onScreen(still)
+        const away = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
+        const moved = Object.keys(end).filter((id) => start[id] && away(start[id], end[id]) > 8)
+        const underway = samples.map((mid) => moved.filter((id) => mid[id] && away(mid[id], start[id]) > 2 && away(mid[id], end[id]) > 2).length)
+        // Eased out: most of the way is travelled early — under way at 60 and 150 ms, arriving by 240.
+        if (moved.length === 0 || underway[0] < moved.length / 2 || underway[1] < moved.length / 2) {
+          fail(spec, `→ ${label}: of ${moved.length} cards moving, ${underway.join(' · ')} on their way at 60 · 150 · 240 ms`)
+        } else ok(`→ ${label}: of ${moved.length} cards moving, ${underway.join(' · ')} on their way at 60 · 150 · 240 ms`)
+        const drift = before && after ? Math.hypot(after.x - before.x, after.y - before.y) : Infinity
+        if (drift > 4) fail(spec, `→ ${label}: the selected card drifted ${drift.toFixed(1)}px on screen`)
+        else ok(`→ ${label}: the selected card held still (${drift.toFixed(1)}px)`)
+        checkGeometry(spec, await geometry(page), { nested: arrangement === 'nested' })
+        if (arrangement === 'tree') await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-tree.png` })
+      }
     }
 
     if (name === 'reveal') {
@@ -877,7 +931,7 @@ try {
       await page.waitForTimeout(400)
     }
 
-    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'navigator'].includes(name)) {
+    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'navigator', 'morph'].includes(name)) {
       // Tree: the whole board; Islands: the opened domain (Flow frames itself: it draws no domain).
       await page.evaluate((tree) => window.__rf.fitView(tree ? { padding: 0.04 } : { nodes: [{ id: 'd:0' }], padding: 0.04 }), name === 'tree')
       await page.waitForTimeout(400)
