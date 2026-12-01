@@ -128,6 +128,15 @@
   display: none;
 }
 
+/* A rows card keeps its rows at every zoom — far out, as a striped texture rather than an empty
+   card its height. */
+.gx-board[data-lod='far'] .gx-row > * {
+  visibility: hidden;
+}
+.gx-board[data-lod='far'] .gx-row {
+  border-top-color: color-mix(in srgb, var(--gx-type) 30%, transparent);
+}
+
 /* Far: coloured blocks and titles that read like map labels. */
 .gx-board[data-lod='far'] .gx-detail,
 .gx-board[data-lod='far'] .gx-actions,

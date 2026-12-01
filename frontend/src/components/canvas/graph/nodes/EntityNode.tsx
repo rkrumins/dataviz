@@ -342,7 +342,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
         <HoverTools id={id} name={look.name} deep={entity.deep} />
         <PortRails end={id} />
       </div>
-      <div className="gx-detail">
+      <div className="gx-rows-list">
         {entity.rows.map((rowId, i) => <Row key={rowId} id={rowId} index={i} color={look.color} card={id} />)}
         {entity.rows.length === 0 && entity.loading && [0, 1, 2].map((i) => (
           <div key={i} className="flex items-center gap-2 px-3 border-t border-black/[0.04] dark:border-white/[0.05]" style={{ height: t.rowH }}>
