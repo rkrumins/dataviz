@@ -8,6 +8,9 @@
  *    nothing at all when it holds only one open container (its island's tab names it).
  *  - ROWS: open, its children all leaves — listed as rows inside the card (a table's columns, each
  *    with its data type).
+ *  - SUMMARY (Tree): open, what it holds hanging below it — a larger card: its words on a wash of
+ *    its type's colour, and a row of figures: how many it holds, its lineage in and out, its
+ *    owner and tags.
  *
  * Sizes come from the board's tokens, never from the content: text truncates, the card never
  * grows. Everything a card shows of the reader's state (selected, pulsing, where the reader is) is
@@ -16,7 +19,7 @@
  */
 import { memo, useMemo, useRef, type CSSProperties, type ReactNode } from 'react'
 import type { NodeProps } from '@xyflow/react'
-import { ChevronRight, Ellipsis, Focus, Info, Loader2, Plus, RotateCw } from 'lucide-react'
+import { ArrowDownLeft, ArrowUpRight, ChevronRight, Ellipsis, Focus, Info, Layers, Loader2, Plus, RotateCw } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { useCanvasIdentityProperty } from '@/components/dataSource/NodeIdentity'
@@ -28,9 +31,11 @@ import { useCanvasStore, type LineageNode } from '@/store/canvas'
 import { usePersonaMode } from '@/store/persona'
 import { usePreferencesStore } from '@/store/preferences'
 import { useBoardActions, useBoardTokens } from '../boardContext'
-import { frameChrome } from '../layout/tokens'
+import { formatCount } from '../lines/geometry'
+import { frameChrome, KPI_ROW_H } from '../layout/tokens'
 import type { VisibleEntity } from '../model/types'
 import { lightClass, pathClass, useEntityLight, useInsideHere, useIsPointedAt, usePathLight } from '../state/boardFocus'
+import { usePorts } from '../state/boardPorts'
 import { sameBoardNode, type BoardNode, type EntityNodeData } from '../toFlow'
 import { ColumnRow, ExpandPill, FactsLine } from './CardParts'
 import { cardFacts, type CardFacts } from './cardFacts'
@@ -531,6 +536,66 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
   )
 }
 
+/** One figure on a summary card: a glyph, a number, what it counts. */
+function Figure({ icon: Icon, value, label, tone }: { icon: typeof Layers; value: string; label: string; tone?: 'in' | 'out' }) {
+  return (
+    <span className="gx-figure flex items-center gap-1 min-w-0 whitespace-nowrap text-[11.5px] text-ink-secondary" title={`${value} ${label}`}>
+      <Icon
+        className="w-3.5 h-3.5 flex-shrink-0"
+        style={tone ? { color: `rgb(var(--nx-lineage-${tone}-rgb))` } : undefined}
+        aria-hidden
+      />
+      <span className="font-semibold tabular-nums text-ink">{value}</span>
+      <span className="truncate">{label}</span>
+    </span>
+  )
+}
+
+/** Tree: an open entity, what it holds hanging below it — the card the branches grow from. */
+function SummaryView({ id, data, selected }: { id: string; data: EntityNodeData; selected: boolean }) {
+  const node = useEntityNode(id)
+  const look = useEntityLook(id, node)
+  const t = useBoardTokens()
+  const pulsing = usePulsing(id)
+  const light = useEntityLight(id)
+  const where = usePathLight(id)
+  const entity = data.entity
+  const facts = useFacts(node, true)
+  const total = entity.childCount ?? entity.loadedChildren
+  const noun = useChildNoun(look.childNoun, total)
+  const ports = usePorts(id)
+  const into = ports ? ports.in + ports.beyondIn : 0
+  const out = ports ? ports.out + ports.beyondOut : 0
+  return (
+    <div
+      className={cn(
+        'gx-card gx-summary nx-row-card group/gx relative h-full w-full rounded-[16px] border flex flex-col',
+        selected && 'gx-selected',
+        pulsing && 'lineage-pulse',
+        lightClass(light),
+        pathClass(where),
+      )}
+      style={{ '--gx-type': look.color } as CSSProperties}
+      data-entity-id={id}
+    >
+      <div className="gx-summary__head relative flex items-center gap-3 px-3 rounded-t-[15px]" style={{ height: t.heroH - KPI_ROW_H }}>
+        <IconTile icon={look.icon} color={look.color} />
+        <CardText look={look} facts={null} lines={t.titleLines} />
+        <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
+      </div>
+      <div className="gx-summary__figures flex items-center gap-3 px-3.5 min-w-0" style={{ height: KPI_ROW_H }}>
+        {total > 0 && <Figure icon={Layers} value={formatCount(total)} label={noun} />}
+        {into > 0 && <Figure icon={ArrowDownLeft} value={formatCount(into)} label="in" tone="in" />}
+        {out > 0 && <Figure icon={ArrowUpRight} value={formatCount(out)} label="out" tone="out" />}
+        <span className="flex-1" />
+        {facts && <FactsLine facts={facts} />}
+      </div>
+      <HoverTools id={id} name={look.name} deep={entity.deep} />
+      <PortRails end={id} />
+    </div>
+  )
+}
+
 export const EntityNode = memo(function EntityNode({ id, data }: NodeProps<BoardNode>) {
   const selected = useSelected(id)
   if (data.kind !== 'entity') return null
@@ -545,5 +610,8 @@ export const EntityNode = memo(function EntityNode({ id, data }: NodeProps<Board
       : <IslandView id={id} data={data} selected={selected} />
   }
   if (view === 'rows') return <RowsView id={id} data={data} selected={selected} />
+  if (data.arrangement === 'tree' && data.entity.expanded && data.entity.display === 'frame') {
+    return <SummaryView id={id} data={data} selected={selected} />
+  }
   return <CardView id={id} data={data} selected={selected} />
 }, sameBoardNode)

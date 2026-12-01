@@ -55,11 +55,23 @@ Every new capability ships behind its own switch, off by default.
     containers past what a restored board loads up front load as they come into view. Focused
     inside, the entities nearest the scope are the first shown at its edges, and chips past 24 on a
     side fold into one "+37 more" chip that keeps their lines.
-  - **A Tree that reads as a map:** every depth has its own lane, named at the board's left
-    ("1 Domains", "2 Systems", …) and banded every other one; an open entity stands in its parent's
-    row with what it holds hanging below it, centred over it, and its closed siblings stack in
-    columns of four on a spine — no more rows wrapping into crossing lines. The lines are one
-    rounded path per open entity, as clear far out as close up.
+  - **A Tree you can present — an org chart:** every depth has its own lane, named at the board's
+    left ("1 Domains", "2 Systems", …). With nothing open, the top level is a grid of its domains —
+    the estate at a glance. An open entity becomes a summary card — larger, its name on a wash of
+    its type's colour, and a row of figures: how many it holds, its lineage in and out, its owner
+    and tags — with what it holds hanging in one row below it, centred under it, on branches that
+    shade from its type's colour into each child's. A row keeps what is open and, beside it, the
+    two closed cards nearest it; the rest fold into a deck at the row's end ("+5 more systems"), a
+    small stack of cards that lists them, to show one in the row or open it — and what you select
+    or go to is never folded. The tree packs tight, a closed card right beside an open one,
+    whatever hangs below it, so a six-level dive fits one screen.
+  - **One card language, after the Context View's:** every card carries a bar of its type's colour
+    down its left edge, and washes from the left when pointed at or selected. While a hover lights
+    an entity's lineage, every card it does not reach steps back (the containers around where you
+    are stay lit). At rest, a line between siblings — in one island, along one row — reads as
+    usual, and a line that crosses the board stays quiet until you point at or select one of its
+    ends, so the board's structure is what reads first. A section's title sits on a soft band of
+    its type's colour.
   - **Where you are, and getting there:** pointing at a card lights the containers around it —
     each island's tab rings, a section's rule turns the accent, the Tree lights its route down from
     the top and the lines below it, and in Flow the names on its path light — and pointing anywhere

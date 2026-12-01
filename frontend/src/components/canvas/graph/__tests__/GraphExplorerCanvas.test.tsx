@@ -151,8 +151,10 @@ describe('GraphExplorerCanvas', () => {
     expect(nodeEl('d:0')!.querySelector('.gx-frame')).not.toBeNull()
     await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Tree' })) })
     await waitFor(() => expect(nodeEl('d:0')!.querySelector('.gx-frame')).toBeNull())
-    expect(nodeEl('d:0')!.querySelector('.gx-card')).not.toBeNull()
-    expect(nodeEl('d:0/s:0')).not.toBeNull()
+    // A summary card, its row of systems below it — six, the rest in a deck.
+    expect(nodeEl('d:0')!.querySelector('.gx-summary')).not.toBeNull()
+    expect(document.querySelectorAll('.react-flow__node[data-id^="d:0/s:"]')).toHaveLength(6)
+    expect(nodeEl('deck:d:0')).not.toBeNull()
     expect(chevronOf('d:0')).toHaveAttribute('aria-expanded', 'true')
   }, 20000)
 
@@ -253,5 +255,23 @@ describe('GraphExplorerCanvas', () => {
     expect(kept[0]).toBe('d:0')
     expect(kept.slice(1).every((id) => id!.startsWith('d:0/'))).toBe(true)
     expect(within(panel).getByText(/found/)).toBeInTheDocument()
+  }, 20000)
+
+  it('folds a row’s other cards into a deck in the Tree, and gives one back from its list', async () => {
+    await mount()
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Tree' })) })
+    await act(async () => { fireEvent.click(chevronOf('d:0')) })
+    await waitFor(() => expect(nodeEl('deck:d:0')).not.toBeNull())
+    const folded = [...document.querySelectorAll('.react-flow__node')].map((n) => n.getAttribute('data-id'))
+    const user = userEvent.setup()
+    await user.click(nodeEl('deck:d:0')!.querySelector('.gx-deck')!)
+    const list = await screen.findByRole('listbox', { name: /More systems/ })
+    const rows = within(list).getAllByRole('option')
+    expect(rows).toHaveLength(2)
+    const pick = rows[0].getAttribute('data-deck-row')!
+    expect(folded).not.toContain(pick)
+    await user.click(rows[0])
+    await waitFor(() => expect(nodeEl(pick)).not.toBeNull())
+    expect(useCanvasStore.getState().selectedNodeIds).toEqual([pick])
   }, 20000)
 })

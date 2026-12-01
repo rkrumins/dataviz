@@ -402,6 +402,30 @@ export function foldStubs(lines: readonly BoardLine[], perSide: number): { lines
   return { lines: [...out.values()].sort(byId), folded }
 }
 
+/** Tree: lines whose ends sit on cards a row folds into its deck meet the deck instead — merged
+ *  per pair of ends (and per type, for links), a line between two cards of one deck dropped. The
+ *  entities each end stands for stay as they were (a hover on a card still lights its lines). */
+export function foldIntoDecks(lines: readonly BoardLine[], foldedTo: ReadonlyMap<string, string>): BoardLine[] {
+  if (foldedTo.size === 0) return lines as BoardLine[]
+  const move = (end: LineEnd): LineEnd => {
+    const deck = foldedTo.get(end.node)
+    return deck ? { node: deck, slot: '' } : end
+  }
+  const out = new Map<string, BoardLine>()
+  for (const l of lines) {
+    const source = move(l.source)
+    const target = move(l.target)
+    if (source === l.source && target === l.target) { out.set(l.id, l); continue }
+    if (source.node === target.node) continue
+    const id = `${endKey(source)}>${endKey(target)}${l.kind === 'link' ? `>${l.types[0]}` : ''}`
+    const known = out.get(id)
+    out.set(id, known
+      ? { ...known, weight: known.weight + l.weight, members: [...known.members, ...l.members], types: [...new Set([...known.types, ...l.types])], rollup: known.rollup || l.rollup, partial: true }
+      : { ...l, id, source, target, partial: true })
+  }
+  return [...out.values()].sort(byId)
+}
+
 /** The chips the board's lines reach, heaviest first on each side. */
 export function boundaryStubs(lines: readonly BoardLine[]): BoundaryStub[] {
   const stubs = new Map<string, BoundaryStub>()

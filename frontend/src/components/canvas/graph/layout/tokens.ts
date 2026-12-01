@@ -33,11 +33,15 @@ export interface BoardTokens {
   gapCross: number
   /** Between groups of linked siblings, and between columns of unlinked ones. */
   gapComponent: number
-  /** Tree arrangement: from a card to the row of its children. */
+  /** Tree arrangement: from a card to the row of its children (room for its branches to curve). */
   levelGap: number
+  /** Tree: an open entity's summary card — wider, and a row of what it holds and where its lineage
+   *  goes below its words. */
+  heroW: number
+  heroH: number
 }
 
-const BY_DENSITY: Record<CanvasDensity, Omit<BoardTokens, 'gapFlow' | 'gapComponent' | 'levelGap'>> = {
+const BY_DENSITY: Record<CanvasDensity, Omit<BoardTokens, 'gapFlow' | 'gapComponent' | 'levelGap' | 'heroW' | 'heroH'>> = {
   minimal: { cardW: 232, cardH: 44, cardPad: 5, titleLines: 1, facts: false, islandTab: 30, islandPad: 8, sectionTitle: 26, sectionPad: 2, rowH: 22, rowsFooter: 26, moreH: 40, gapCross: 10 },
   compact: { cardW: 248, cardH: 60, cardPad: 8, titleLines: 1, facts: false, islandTab: 32, islandPad: 10, sectionTitle: 28, sectionPad: 3, rowH: 24, rowsFooter: 28, moreH: 48, gapCross: 12 },
   comfortable: { cardW: 264, cardH: 76, cardPad: 10, titleLines: 2, facts: true, islandTab: 36, islandPad: 12, sectionTitle: 30, sectionPad: 4, rowH: 28, rowsFooter: 30, moreH: 56, gapCross: 14 },
@@ -52,6 +56,10 @@ export const CARD_LINE = { path: 16, title: 18, id: 12, meta: 14, facts: 18, gap
 export const ID_LINE_H = CARD_LINE.id + CARD_LINE.gap
 /** Flow's path chip above a name (with its gap). */
 export const PATH_LINE_H = CARD_LINE.path + CARD_LINE.gap
+/** A summary card's row of figures (what it holds, its lineage in and out, its owner), with the
+ *  hairline above it; and how much wider it is than a card. */
+export const KPI_ROW_H = 34
+const HERO_EXTRA_W = 56
 
 export function boardTokens(density: CanvasDensity | undefined, opts: { idLine?: boolean; pathLine?: boolean } = {}): BoardTokens {
   const base = BY_DENSITY[density ?? 'comfortable'] ?? BY_DENSITY.comfortable
@@ -61,13 +69,15 @@ export function boardTokens(density: CanvasDensity | undefined, opts: { idLine?:
     cardH: base.cardH + extra,
     gapFlow: 120,
     gapComponent: 28,
-    levelGap: 44,
+    levelGap: 72,
+    heroW: base.cardW + HERO_EXTRA_W,
+    heroH: base.cardH + extra + KPI_ROW_H,
   }
 }
 
 /** A key that changes exactly when the geometry does (for layout caches). */
 export const tokensKey = (t: BoardTokens) =>
-  `${t.cardW}x${t.cardH}|${t.islandTab}|${t.islandPad}|${t.sectionTitle}|${t.sectionPad}|${t.rowH}|${t.rowsFooter}|${t.moreH}|${t.gapFlow}|${t.gapCross}|${t.gapComponent}|${t.levelGap}`
+  `${t.cardW}x${t.cardH}|${t.heroW}x${t.heroH}|${t.islandTab}|${t.islandPad}|${t.sectionTitle}|${t.sectionPad}|${t.rowH}|${t.rowsFooter}|${t.moreH}|${t.gapFlow}|${t.gapCross}|${t.gapComponent}|${t.levelGap}`
 
 /** An open container's chrome: the band above what it holds (`header`), the inset around it
  *  (`pad`), and the height of its label (where its own lines meet it). An island has a tab, a

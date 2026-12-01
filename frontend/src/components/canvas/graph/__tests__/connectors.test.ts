@@ -1,31 +1,30 @@
 import { describe, expect, it } from 'vitest'
 import { layoutTree } from '../layout/board'
 import { boardTokens } from '../layout/tokens'
-import { pathConnector, subtreeParents, treeConnectors } from '../lines/connectors'
+import { pathConnector, subtreeParents, treeBranches } from '../lines/connectors'
 import { estate, tree } from './fixtures'
 
 const t = boardTokens('comfortable')
 
-describe('the tree’s structure lines', () => {
+describe('the tree’s branches', () => {
   const vt = tree(estate(2, 3), { expanded: new Set(['d0', 'd0.s1']) })
   const layout = layoutTree({ tree: vt, tokens: t, direction: 'TB' })
-  const connectors = treeConnectors(layout.segments!, (id) => layout.absolute.get(id), t.levelGap)
+  const boxOf = (id: string) => layout.absolute.get(id)
+  const branches = treeBranches(layout.rows!, boxOf)
 
-  it('draws one path per open card with something under it, and none for the top of the board', () => {
-    expect(connectors.map((c) => c.id).sort()).toEqual(['d0', 'd0.s1'])
+  it('draws one branch to every card in a row, and none to the top of the board', () => {
+    expect(branches.map((b) => b.id).sort()).toEqual([
+      'd0.s1>d0.s1.a0', 'd0.s1>d0.s1.a1', 'd0.s1>d0.s1.a2', 'd0>d0.s0', 'd0>d0.s1', 'd0>d0.s2',
+    ])
+    expect(branches.find((b) => b.id === 'd0>d0.s1')!.kind).toBe('branch')
   })
 
-  it('starts each at its card’s bottom centre', () => {
-    for (const c of connectors) {
-      const b = layout.absolute.get(c.id)!
-      expect(c.d.startsWith(`M ${b.x + b.w / 2} ${b.y + b.h} V `)).toBe(true)
-    }
-  })
-
-  it('ticks into every stacked card, at its left edge', () => {
-    const d0 = connectors.find((c) => c.id === 'd0.s1')!
-    for (const id of vt.children.get('d0.s1')!) {
-      expect(d0.d).toContain(`H ${layout.absolute.get(id)!.x}`)
+  it('runs each from its card’s foot to the head of the card below', () => {
+    for (const b of branches) {
+      const p = boxOf(b.parent)!
+      const c = boxOf(b.child)!
+      expect(b.d.startsWith(`M ${p.x + p.w / 2} ${p.y + p.h} C`)).toBe(true)
+      expect(b.d.endsWith(`${c.x + c.w / 2} ${c.y}`)).toBe(true)
     }
   })
 })
@@ -35,24 +34,31 @@ describe('the route down to where the reader is', () => {
   const layout = layoutTree({ tree: vt, tokens: t, direction: 'TB' })
   const boxOf = (id: string) => layout.absolute.get(id)
 
-  it('runs from each open card down to the next one on the way, into a stacked card at its tick', () => {
-    const d = pathConnector(layout.segments!, boxOf, t.levelGap, ['d0', 'd0.s1', 'd0.s1.a0', 'd0.s1.a0.t2'])!
-    expect(d).not.toBeNull()
-    // Three legs, each starting at its card's bottom centre.
+  it('runs from each open card down to the next one on the way', () => {
+    const d = pathConnector(layout.rows!, boxOf, ['d0', 'd0.s1', 'd0.s1.a0', 'd0.s1.a0.t2'])!
     const starts = [...d.matchAll(/M ([\d.-]+) ([\d.-]+)/g)].map((m) => [Number(m[1]), Number(m[2])])
     expect(starts).toEqual(['d0', 'd0.s1', 'd0.s1.a0'].map((id) => { const b = boxOf(id)!; return [b.x + b.w / 2, b.y + b.h] }))
-    // It ends at the stacked table's left edge.
-    expect(d.trimEnd().endsWith(`L ${boxOf('d0.s1.a0.t2')!.x} ${boxOf('d0.s1.a0.t2')!.y + 16}`)).toBe(true)
+    const leaf = boxOf('d0.s1.a0.t2')!
+    expect(d.endsWith(`${leaf.x + leaf.w / 2} ${leaf.y}`)).toBe(true)
+  })
+
+  it('ends at the deck a card is folded into', () => {
+    const wide = tree(estate(2, 14), { expanded: new Set(['d0']), frameWindow: 200 })
+    const l = layoutTree({ tree: wide, tokens: t, direction: 'TB' })
+    const folded = l.decks!.get('deck:d0')!.folded[0]
+    const deck = l.absolute.get('deck:d0')!
+    const d = pathConnector(l.rows!, (id) => l.absolute.get(id), ['d0', folded], l.foldedTo)!
+    expect(d.endsWith(`${deck.x + deck.w / 2} ${deck.y}`)).toBe(true)
   })
 
   it('draws nothing for a path with no drawn step', () => {
-    expect(pathConnector(layout.segments!, boxOf, t.levelGap, ['elsewhere', 'd0'])).toBeNull()
-    expect(pathConnector(layout.segments!, boxOf, t.levelGap, ['d1'])).toBeNull()
+    expect(pathConnector(layout.rows!, boxOf, ['elsewhere', 'd0'])).toBeNull()
+    expect(pathConnector(layout.rows!, boxOf, ['d1'])).toBeNull()
   })
 
-  it('lights the lines of everything that hangs below an open card', () => {
-    expect([...subtreeParents(layout.segments!, 'd0')].sort()).toEqual(['d0', 'd0.s1', 'd0.s1.a0'])
-    expect([...subtreeParents(layout.segments!, 'd0.s1.a0')]).toEqual(['d0.s1.a0'])
-    expect(subtreeParents(layout.segments!, 'd1').size).toBe(0)
+  it('lights the branches of everything that hangs below an open card', () => {
+    expect([...subtreeParents(layout.rows!, 'd0')].sort()).toEqual(['d0', 'd0.s1', 'd0.s1.a0'])
+    expect([...subtreeParents(layout.rows!, 'd0.s1.a0')]).toEqual(['d0.s1.a0'])
+    expect(subtreeParents(layout.rows!, 'd1').size).toBe(0)
   })
 })

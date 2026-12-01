@@ -9,7 +9,7 @@ import { containmentIndexOf } from '@/lib/storeIndex'
 import type { AggregatedEdgeInfo } from '@/providers/GraphDataProvider'
 import type { LineageEdge } from '@/store/canvas'
 import { OrderMemory } from '../layout/orderMemory'
-import { boundaryStubs, fanSlots, foldStubs, lineFrontier, linkTypesOf, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from '../model/lines'
+import { boundaryStubs, fanSlots, foldIntoDecks, foldStubs, lineFrontier, linkTypesOf, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from '../model/lines'
 import { moreTileId } from '../model/types'
 import { isDrawable } from '../model/visibleModel'
 import { estate, node, tree, type Estate } from './fixtures'
@@ -294,5 +294,34 @@ describe('folding the board’s edge chips', () => {
       ['stub:in:__more__', 6], ['stub:in:x0', 5], ['stub:in:x1', 4],
     ].sort((a, b) => (`${a[0]}>card` < `${b[0]}>card` ? -1 : 1)))
     expect(out.reduce((sum, l) => sum + l.weight, 0)).toBe(15)
+  })
+})
+
+describe('lines meeting a deck', () => {
+  const end = (node: string, slot = '') => ({ node, slot })
+  const lineOf = (s: string, t: string, kind: 'lineage' | 'link' = 'lineage', weight = 1): BoardLine => ({
+    id: `${s}>${t}`, source: end(s), target: end(t), sourceEntity: s, targetEntity: t,
+    weight, types: kind === 'link' ? ['USES'] : [], members: [], rollup: false, partial: false, kind,
+  })
+  const foldedTo = new Map([['b', 'deck:p'], ['c', 'deck:p']])
+
+  it('moves an end on a folded card to its deck, merged per pair, and keeps whom it stands for', () => {
+    const out = foldIntoDecks([lineOf('a', 'b', 'lineage', 2), lineOf('a', 'c', 'lineage', 3), lineOf('a', 'd')], foldedTo)
+    const deck = out.find((l) => l.target.node === 'deck:p')!
+    expect(deck.weight).toBe(5)
+    expect(deck.partial).toBe(true)
+    expect(out.find((l) => l.target.node === 'd')).toBeDefined()
+    expect(out).toHaveLength(2)
+  })
+
+  it('drops a line between two cards of one deck, and keeps links apart per type', () => {
+    expect(foldIntoDecks([lineOf('b', 'c')], foldedTo)).toHaveLength(0)
+    const links = foldIntoDecks([lineOf('a', 'b', 'link'), lineOf('a', 'c', 'link'), lineOf('a', 'b')], foldedTo)
+    expect(links.map((l) => l.kind).sort()).toEqual(['lineage', 'link'])
+  })
+
+  it('leaves the lines alone when nothing is folded', () => {
+    const lines = [lineOf('a', 'b')]
+    expect(foldIntoDecks(lines, new Map())).toBe(lines)
   })
 })

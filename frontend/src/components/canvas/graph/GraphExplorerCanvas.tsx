@@ -87,7 +87,7 @@ import type { SiblingEdge } from './layout/order'
 import { OrderMemory } from './layout/orderMemory'
 import { boardTokens, frameChrome } from './layout/tokens'
 import {
-  boundaryStubs, fanSlots, FOLD, foldStubs, LINEAGE_KEY, lineFrontier, linkTypesOf, portCounts, presentLines, projectLines, siblingLinks, TOP,
+  boundaryStubs, fanSlots, FOLD, foldIntoDecks, foldStubs, LINEAGE_KEY, lineFrontier, linkTypesOf, portCounts, presentLines, projectLines, siblingLinks, TOP,
   type BoardLine, type PortCounts,
 } from './model/lines'
 import { planIsDone, revealCamera, revealPlan } from './model/reveal'
@@ -338,6 +338,13 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     return orderMemory.edgesFor(FLOW_KEY, items, flowEdges(projection.lines, new Set(items)), lineageSettled)
   }, [arrangement, visible, projection, orderMemory, lineageSettled])
 
+  // Tree: what a row's deck never folds away — the selection, and the cards the reader took out of
+  // a deck (for this visit).
+  const selectedForRows = useCanvasStore((s) => s.selectedNodeIds)
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(EMPTY_SET)
+  const featured = useMemo(
+    () => (arrangement === 'tree' ? new Set([...selectedForRows, ...unfolded]) : EMPTY_SET),
+    [arrangement, selectedForRows, unfolded])
   const [layoutCache] = useState(newLayoutCache)
   const layout = useMemo<BoardLayout & { groups?: ReadonlyMap<string, string | null> }>(
     () => arrangement === 'flow'
@@ -345,8 +352,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       : layoutBoard(arrangement, {
         tree: visible, tokens, direction, siblingEdges, pins, scopeRootId,
         cache: arrangement === 'nested' ? layoutCache : undefined,
+        featured,
       }),
-    [arrangement, visible, tokens, direction, siblingEdges, pins, scopeRootId, layoutCache, flowLinks, flowMemory, lineageSettled])
+    [arrangement, visible, tokens, direction, siblingEdges, pins, scopeRootId, layoutCache, flowLinks, flowMemory, lineageSettled, featured])
   // For the harness: each Flow card's run (the container it is drawn out of).
   useEffect(() => {
     if (import.meta.env.DEV) (window as unknown as { __gxFlow?: unknown }).__gxFlow = layout.groups && { groups: [...layout.groups] }
@@ -368,12 +376,17 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     const board = toFlowNodes(visible, layout, arrangement, direction, flowCache)
     return stubs.length === 0 ? board : [...board, ...toStubNodes(stubs, layout, tokens)]
   }, [visible, layout, arrangement, direction, flowCache, stubs, tokens])
-  // The tree's structure lines and lanes, each lane named for the type most of its cards are.
+  // An entity's type colour (the tree's branches shade from a parent's to its child's).
+  const typeColorOf = useCallback((id: string) => {
+    const type = String(nodeIndex.get(id)?.data?.type ?? '')
+    return entityTypes.find((et) => et.id === type)?.visual?.color ?? generateColorFromType(type)
+  }, [nodeIndex, entityTypes])
+  // The tree's branches and lanes, each lane named for the type most of its cards are.
   const structure = useMemo<StructureLayerProps | undefined>(() => (
-    arrangement === 'tree' && layout.segments && layout.lanes
-      ? { segments: layout.segments, lanes: layout.lanes, levelGap: tokens.levelGap }
+    arrangement === 'tree' && layout.rows && layout.lanes
+      ? { rows: layout.rows, lanes: layout.lanes, levelGap: tokens.levelGap, foldedTo: layout.foldedTo, colorOf: typeColorOf }
       : undefined
-  ), [arrangement, layout, tokens])
+  ), [arrangement, layout, tokens, typeColorOf])
   const namedLanes = useMemo<NamedLane[]>(() => {
     if (!structure) return []
     const byDepth = new Map<number, Map<string, number>>()
@@ -393,8 +406,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   }, [structure, visible, nodeIndex, entityTypes])
   // For the harness: the tree's lanes and what hangs from each open card.
   useEffect(() => {
-    if (import.meta.env.DEV) (window as unknown as { __gxTree?: unknown }).__gxTree = structure && { lanes: structure.lanes, segments: [...structure.segments] }
-  }, [structure])
+    if (import.meta.env.DEV) (window as unknown as { __gxTree?: unknown }).__gxTree = structure && { lanes: structure.lanes, rows: [...structure.rows], decks: [...(layout.decks?.keys() ?? [])] }
+  }, [structure, layout])
 
   // An entity's menu, opened from somewhere other than its own node (a level named in an island's
   // tab); set once the canvas's interactions exist, below.
@@ -427,10 +440,12 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const lineMotion = usePreferencesStore((s) => s.lineageMotion)
   const showDirection = usePreferencesStore((s) => s.showEdgeDirection)
   const selectedIds = useCanvasStore((s) => s.selectedNodeIds)
+  // Tree: a line to a card a row folded away meets its deck.
+  const onBoard = useMemo(() => (layout.foldedTo ? foldIntoDecks(drawn, layout.foldedTo) : drawn), [drawn, layout])
   const presented = useMemo(
-    () => presentLines(drawn, renderMode, lineBudget, selectedIds),
-    [drawn, renderMode, lineBudget, selectedIds])
-  const slots = useMemo(() => fanSlots(drawn), [drawn])
+    () => presentLines(onBoard, renderMode, lineBudget, selectedIds),
+    [onBoard, renderMode, lineBudget, selectedIds])
+  const slots = useMemo(() => fanSlots(onBoard), [onBoard])
   // A line at rest wears its main type's colour and stroke style (a roll-up's dash over it; a
   // link's dots), resolved once per type on the board.
   const lineTypes = useMemo(
@@ -472,11 +487,37 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // Tree: lines between its lanes, or back along one, run through the gaps between lanes.
   const treeRouting = useMemo<TreeRouting | undefined>(() => (
     arrangement === 'tree' && layout.lanes
-      ? { lanes: layout.lanes, extents: layout.extents, depthOf: (id) => visible.items.get(id)?.depth }
+      ? {
+        lanes: layout.lanes,
+        extents: layout.extents,
+        // A deck sits in the lane below the card its row hangs from.
+        depthOf: (id) => {
+          const deck = layout.decks?.get(id)
+          if (!deck) return visible.items.get(id)?.depth
+          return deck.parent ? (visible.items.get(deck.parent)?.depth ?? -1) + 1 : 0
+        },
+      }
       : undefined
   ), [arrangement, layout, visible])
+  // Calm at rest. Islands and Tree: a line between siblings — in one island, along one row (forward:
+  // a line back along a row takes the gaps between lanes) — reads as usual; any other line leaves
+  // its island or its row and crosses the board, so at rest it stays quiet (faint, thin) and never
+  // reads as the board's structure. Pointed at or selected, every line is drawn in full. (Flow's
+  // lines are its story: none is quiet.)
+  const quietLines = useMemo<ReadonlySet<string> | undefined>(() => {
+    if (arrangement === 'flow') return undefined
+    const holderOf = (node: string) => layout.decks?.get(node)?.parent ?? visible.items.get(node)?.parentId ?? null
+    const xOf = (node: string) => layout.absolute.get(node)?.x ?? 0
+    const back = (l: BoardLine) => arrangement === 'tree' && xOf(l.target.node) <= xOf(l.source.node)
+    const picked = new Set(selectedIds)
+    return new Set(presented.shown
+      .filter((l) => (holderOf(l.source.node) !== holderOf(l.target.node) || back(l))
+        && !picked.has(l.sourceEntity) && !picked.has(l.targetEntity))
+      .map((l) => l.id))
+  }, [arrangement, presented, layout, visible, selectedIds])
   const lineLayer = useMemo<LineLayerProps>(() => ({
     shown: presented.shown,
+    quiet: quietLines,
     fan: renderMode === 'click' || !presented.budgeted ? null : lineBudget,
     look,
     weight: lineWeight,
@@ -485,11 +526,11 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     slots,
     tree: treeRouting,
     onLineClick,
-  }), [presented, renderMode, lineBudget, look, lineWeight, showDirection, lineMotion, slots, treeRouting, onLineClick])
+  }), [presented, quietLines, renderMode, lineBudget, look, lineWeight, showDirection, lineMotion, slots, treeRouting, onLineClick])
 
   // What lights when the reader points: every line, the selection, the reader's motion.
   const [focus] = useState(() => new BoardFocus())
-  useEffect(() => { focus.setLines(drawn) }, [focus, drawn])
+  useEffect(() => { focus.setLines(onBoard) }, [focus, onBoard])
   const [boardPorts] = useState(() => new BoardPorts())
   useEffect(() => { boardPorts.set(ports) }, [boardPorts, ports])
   useEffect(() => { focus.select(selectedIds) }, [focus, selectedIds])
@@ -852,6 +893,11 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       return
     }
     const L = latest.current
+    // Tree: folded into its row's deck — taken out of it.
+    if (L.layout.foldedTo?.has(pending.id)) {
+      setUnfolded((cur) => new Set([...cur, pending.id]))
+      return
+    }
     const s = explorer.getState()
     const plan = revealPlan(pending.id, {
       path: pathTo(pending.id),
@@ -963,6 +1009,14 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     reach: (id) => goTo(pathTo(id), { pulse: id }),
     openMenu: (id, event) => openMenu.current(id, event),
     reveal: (id) => { void reveal(id) },
+    unfold: (id, openIt) => {
+      setUnfolded((cur) => (cur.has(id) ? cur : new Set([...cur, id])))
+      const { selectedNodeIds, selectNode: select } = useCanvasStore.getState()
+      if (selectedNodeIds.length !== 1 || selectedNodeIds[0] !== id) select(id)
+      if (openIt && !explorer.getState().expanded.has(id)) explorer.getState().toggle(id)
+      if (openIt && childrenOf(latest.current.containment, id).length === 0) void latest.current.loadChildren(id)
+      void reveal(id)
+    },
   }), [explorer, loadMoreTopLevel, goTo, pathTo, reveal])
 
   // ── The selection trail ────────────────────────────────────────

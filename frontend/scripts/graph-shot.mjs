@@ -22,8 +22,8 @@
  *             relationship types) are drawn in their own style
  *   dive:tree `dive` in the Tree: lines that run back or between lanes take the gaps between lanes
  *   links     the links on an opened domain: their type's style, and the legend hides and restores them
- *   tree      `deep`, in the Tree arrangement: one structure line per open card, each centred over
- *             what hangs from it, every card in its depth's lane
+ *   tree      `deep`, in the Tree (an org chart): one branch to every card in a row, each open card
+ *             centred over what hangs below it, every card in its depth's lane, decks for the rest
  *   business  `deep` in the Business view
  *   lines     the top level's roll-up lineage (Adaptive): every line reads left to right
  *   system    a domain opened: its systems ordered by their lineage, their lines out of it
@@ -180,34 +180,34 @@ function checkGeometry(fixture, nodes, { nested = true } = {}) {
   if (problems === 0) ok(`geometry holds for ${nodes.length} nodes (no overlaps, children inside frames, no shared spots)`)
 }
 
-/** The tree: one structure line per open card, each open card centred over what hangs from it,
- *  and every card inside its depth's lane. */
+/** The tree (an org chart): one branch to every card in a row, each open card centred over the row
+ *  hanging below it, and every card in its depth's lane. */
 async function checkTree(page, fixture) {
-  const { lanes, segments } = await page.evaluate(() => window.__gxTree)
+  const { lanes, rows, decks } = await page.evaluate(() => window.__gxTree)
   const byId = new Map((await geometry(page)).map((n) => [n.id, n]))
-  const kidsOf = new Map(segments.map(([p, segs]) => [p, segs.flatMap((g) => (g.kind === 'branch' ? [g.id] : g.columns.flat()))]))
-  const stacked = new Set(segments.flatMap(([, segs]) => segs.flatMap((g) => (g.kind === 'stack' ? g.columns.flat() : []))))
-  const parents = segments.filter(([p]) => p != null).map(([p]) => p)
-  const paths = await page.locator('.gx-structure__path').count()
-  if (paths !== parents.length) fail(fixture, `${paths} structure lines for ${parents.length} open cards`)
-  else ok(`one structure line per open card (${paths})`)
-  const below = (id) => (kidsOf.get(id) ?? []).flatMap((k) => [k, ...below(k)])
+  const rowOf = new Map(rows)
+  const parents = rows.filter(([p]) => p != null).map(([p]) => p)
+  const expected = parents.reduce((sum, p) => sum + rowOf.get(p).length, 0)
+  const branches = await page.locator('.gx-branch').count()
+  if (branches !== expected) fail(fixture, `${branches} branches for ${expected} cards in rows`)
+  else ok(`one branch to every card in a row (${branches}), ${decks.length} deck${decks.length === 1 ? '' : 's'}`)
   const offCentre = parents.filter((p) => {
-    const all = below(p).map((id) => byId.get(id)).filter(Boolean)
-    const l = Math.min(...all.map((n) => n.x - (stacked.has(n.id) ? 16 : 0)))
-    const r = Math.max(...all.map((n) => n.x + n.w))
+    const row = rowOf.get(p).map((c) => byId.get(c.id)).filter(Boolean)
     const card = byId.get(p)
+    if (!card || row.length === 0) return false
+    const l = Math.min(...row.map((n) => n.x))
+    const r = Math.max(...row.map((n) => n.x + n.w))
     return Math.abs(card.x + card.w / 2 - (l + r) / 2) > 1
   })
-  if (offCentre.length) fail(fixture, `not centred over what hangs from them: ${offCentre.slice(0, 3).join(', ')}`)
-  else ok('every open card is centred over what hangs from it')
+  if (offCentre.length) fail(fixture, `not centred over their row: ${offCentre.slice(0, 3).join(', ')}`)
+  else ok('every open card is centred over the row hanging below it')
   const outside = []
   const walk = (parent, depth) => {
-    for (const id of kidsOf.get(parent) ?? []) {
-      const n = byId.get(id)
+    for (const c of rowOf.get(parent) ?? []) {
+      const n = byId.get(c.id)
       const lane = lanes[depth]
-      if (n && (n.y < lane.y - 0.5 || n.y + n.h > lane.y + lane.h + 0.5)) outside.push(id)
-      walk(id, depth + 1)
+      if (n && (n.y < lane.y - 0.5 || n.y + n.h > lane.y + lane.h + 0.5)) outside.push(c.id)
+      if (c.kind === 'branch') walk(c.id, depth + 1)
     }
   }
   walk(null, 0)
@@ -302,6 +302,16 @@ try {
         return shown.find((t) => [0, 1, 2, 3, 4].some((k) => t === `${zone}/t:${k}`)) ?? shown[0]
       }, zone)
       for (const id of ['d:0', 'd:0/s:0', 'd:0/s:0/a:0', 'd:0/s:0/a:0/c:0', zone, table]) {
+        if (!(await page.locator(`.react-flow__node[data-id="${CSS_ESCAPE(id)}"]`).count())) {
+          // The Tree folded it into its row's deck: take it out, as a reader would.
+          const parent = id.split('/').slice(0, -1).join('/')
+          await centreOn(page, `deck:${parent}`)
+          await page.locator(`.react-flow__node[data-id="deck:${CSS_ESCAPE(parent)}"] .gx-deck`).click()
+          await page.locator(`[data-deck-row="${CSS_ESCAPE(id)}"]`).click()
+          await page.waitForSelector(`.react-flow__node[data-id="${CSS_ESCAPE(id)}"]`, { timeout: 10_000 })
+            .then(() => ok(`${id.split('/').pop()} taken out of its row's deck`), () => fail(spec, `the deck did not give back ${id}`))
+          await page.waitForTimeout(500)
+        }
         await centreOn(page, id)
         await press(page, page.locator(`.react-flow__node[data-id="${CSS_ESCAPE(id)}"] .gx-chevron`).first())
         await page.waitForTimeout(450)
@@ -312,8 +322,9 @@ try {
         const links = lines.filter((l) => l.kind === 'link')
         for (const l of links) linkTypes.add(l.type)
         // At rest, the new level's lineage is drawn: a line meets something inside what just opened.
-        // (A table's columns are rows of its card: `table#row:column`.)
-        const reaches = lineage.some((l) => l.id.split('>').some((end) => end.startsWith(`${id}/`) || end.startsWith(`${id}#row:`)))
+        // (A table's columns are rows of its card: `table#row:column`; in the Tree, the cards a row
+        // folds away are its deck: `deck:container`.)
+        const reaches = lineage.some((l) => l.id.split('>').some((end) => end.startsWith(`${id}/`) || end.startsWith(`${id}#row:`) || end === `deck:${id}`))
         report.push(`${id.split('/').pop()}: ${lineage.length} lineage${reaches ? ' (reaching in)' : ''}, ${links.length} links`)
         if (lineage.length === 0) fail(spec, `opening ${id} left no lineage drawn at rest`)
         else if (!reaches) fail(spec, `opening ${id} drew no line to what it holds`)
@@ -590,7 +601,7 @@ try {
         await page.getByRole('radio', { name: 'Tree' }).click()
         await page.waitForTimeout(500)
         await checkTree(page, spec)
-        // Close up: the spines and ticks into a stack, and a card's own words.
+        // Close up: the branches into a row, a summary card's figures, a deck.
         await centreOn(page, 'd:0/s:0/a:0/c:0', 0.7)
         await page.mouse.move(5, 995)
         await page.waitForTimeout(300)

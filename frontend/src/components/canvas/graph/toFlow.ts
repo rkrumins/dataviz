@@ -44,10 +44,20 @@ export interface StubNodeData extends Record<string, unknown> {
   /** The fold chip: how many chips past what a side holds it stands for. */
   folded?: number
 }
-export type BoardNodeData = EntityNodeData | MoreNodeData | SkeletonNodeData | StubNodeData
+/** Tree: the closed children a row folds away (`TreeDeck`). */
+export interface DeckNodeData extends Record<string, unknown> {
+  kind: 'deck'
+  /** The card the row hangs below (null: the top of the board). */
+  parentId: string | null
+  folded: readonly string[]
+  hidden: number | null
+  capped: boolean
+  shown?: number
+}
+export type BoardNodeData = EntityNodeData | MoreNodeData | SkeletonNodeData | StubNodeData | DeckNodeData
 export type BoardNode = Node<BoardNodeData>
 
-export const NODE_TYPE = { entity: 'gxEntity', more: 'gxMore', skeleton: 'gxSkeleton', stub: 'gxStub' } as const
+export const NODE_TYPE = { entity: 'gxEntity', more: 'gxMore', skeleton: 'gxSkeleton', stub: 'gxStub', deck: 'gxDeck' } as const
 
 /** A board node draws from its id and data alone — never from where React Flow says it is — so a
  *  box gliding to its new place re-renders nothing inside it. */
@@ -141,6 +151,29 @@ export function toFlowNodes(
     for (const kid of tree.children.get(id) ?? []) visit(kid)
   }
   for (const id of tree.roots) visit(id)
+  // Tree: each row's deck.
+  for (const deck of layout.decks?.values() ?? []) {
+    const box = layout.absolute.get(deck.id)
+    if (!box) continue
+    const dataKey = `k|${deck.parent ?? ''}|${deck.folded.join(',')}|${deck.hidden}|${deck.capped}|${deck.shown ?? ''}`
+    const key = `${dataKey}|${boxKey(box)}`
+    let entry = cache.nodes.get(deck.id)
+    if (!entry || entry.key !== key) {
+      const data: BoardNodeData = entry && entry.dataKey === dataKey ? entry.value.data
+        : { kind: 'deck', parentId: deck.parent, folded: deck.folded, hidden: deck.hidden, capped: deck.capped, ...(deck.shown != null ? { shown: deck.shown } : {}) }
+      entry = {
+        key,
+        dataKey,
+        value: {
+          id: deck.id, type: NODE_TYPE.deck, position: { x: box.x, y: box.y }, width: box.w, height: box.h,
+          zIndex: Z.card, className: 'gx-n-card', draggable: false, connectable: false, selectable: false, data,
+        },
+      }
+      cache.nodes.set(deck.id, entry)
+    }
+    out.push(entry.value)
+    seen.add(deck.id)
+  }
   for (const id of cache.nodes.keys()) if (!seen.has(id)) cache.nodes.delete(id)
   return out
 }

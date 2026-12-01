@@ -13,11 +13,21 @@
 /* ── Cards ───────────────────────────────────────────────────── */
 
 /* A card: an elevated surface on the board, a hairline edge and a soft layered shadow that
-   deepens under the pointer. No transitions: a hover lights many cards at once. */
+   deepens under the pointer — and, as the Context View's rows carry their layer's colour, a bar of
+   its type's colour down its left edge, so a level reads at a glance. Hover and selection wash it
+   from the left (background images, over the surface). No transitions: a hover lights many cards
+   at once. */
 .gx-board .gx-card {
   background-color: var(--nx-bg-elevated);
   border-color: rgb(15 23 42 / 0.09);
+  border-left: 3px solid color-mix(in srgb, var(--gx-type) 62%, transparent);
   box-shadow: 0 1px 2px rgb(15 23 42 / 0.05), 0 4px 10px -6px rgb(15 23 42 / 0.1);
+}
+.gx-board .gx-card:hover {
+  background-image: linear-gradient(to right, rgb(var(--nx-accent-lineage-rgb) / 0.06), transparent 70%);
+}
+.dark .gx-board .gx-card:hover {
+  background-image: linear-gradient(to right, rgb(var(--nx-accent-lineage-rgb) / 0.12), transparent 70%);
 }
 .dark .gx-board .gx-card {
   border-color: rgb(255 255 255 / 0.08);
@@ -100,11 +110,15 @@
 }
 .gx-board .gx-section > .gx-frame__header {
   border-bottom: 1px solid color-mix(in srgb, var(--gx-type) 30%, transparent);
+  border-radius: 10px 10px 0 0;
+  background-image: linear-gradient(90deg, color-mix(in srgb, var(--gx-type) 11%, transparent), transparent 65%);
 }
 
-/* A card or frame the reader picked: a ring in the accent, never in the type's colour. */
+/* A card or frame the reader picked: a ring and a wash in the accent, never in the type's colour. */
 .gx-board .gx-card.gx-selected {
   border-color: rgb(var(--nx-accent-lineage-rgb) / 0.75);
+  border-left-color: rgb(var(--nx-accent-lineage-rgb));
+  background-image: linear-gradient(to right, rgb(var(--nx-accent-lineage-rgb) / 0.14), rgb(var(--nx-accent-lineage-rgb) / 0.05) 55%, transparent);
   box-shadow: 0 0 0 3px rgb(var(--nx-accent-lineage-rgb) / 0.18), 0 12px 26px -12px rgb(var(--nx-accent-lineage-rgb) / 0.5);
 }
 .gx-board .gx-frame.gx-selected {
@@ -189,6 +203,54 @@
   color: rgb(var(--nx-accent-lineage-rgb));
 }
 
+/* ── The tree's summary cards and decks ────────────────────────── */
+
+/* An open entity in the Tree: the card its branches grow from. Its words sit on a wash of its
+   type's colour; its figures (what it holds, its lineage in and out, its owner) below a hairline. */
+.gx-board .gx-summary {
+  border-left-width: 4px;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.06), 0 10px 28px -14px color-mix(in srgb, var(--gx-type) 55%, transparent);
+}
+.dark .gx-board .gx-summary {
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.45), 0 12px 30px -14px color-mix(in srgb, var(--gx-type) 50%, transparent);
+}
+.gx-board .gx-summary__head {
+  background-image: linear-gradient(120deg, color-mix(in srgb, var(--gx-type) 16%, transparent), color-mix(in srgb, var(--gx-type) 3%, transparent) 70%);
+}
+.gx-board .gx-summary__head .gx-name {
+  font-size: 15px;
+  line-height: 19px;
+}
+.gx-board .gx-summary__figures {
+  border-top: 1px solid color-mix(in srgb, var(--gx-type) 18%, transparent);
+}
+
+/* A deck: the closed cards a row folds away — a small stack of cards. */
+.gx-board .gx-deck {
+  background-color: var(--nx-bg-elevated);
+  border-color: rgb(15 23 42 / 0.1);
+  box-shadow:
+    0 1px 2px rgb(15 23 42 / 0.05),
+    5px 5px 0 -1px var(--nx-bg-elevated), 5px 5px 0 0 rgb(15 23 42 / 0.09),
+    10px 10px 0 -1px var(--nx-bg-elevated), 10px 10px 0 0 rgb(15 23 42 / 0.06);
+  transition: transform 140ms ease, box-shadow 140ms ease;
+}
+.gx-board .gx-deck:hover {
+  transform: translateY(-1px);
+  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.35);
+  box-shadow:
+    0 8px 20px -10px rgb(15 23 42 / 0.3),
+    5px 5px 0 -1px var(--nx-bg-elevated), 5px 5px 0 0 rgb(var(--nx-accent-lineage-rgb) / 0.18),
+    10px 10px 0 -1px var(--nx-bg-elevated), 10px 10px 0 0 rgb(var(--nx-accent-lineage-rgb) / 0.1);
+}
+.dark .gx-board .gx-deck {
+  border-color: rgb(255 255 255 / 0.1);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.4),
+    5px 5px 0 -1px var(--nx-bg-elevated), 5px 5px 0 0 rgb(255 255 255 / 0.08),
+    10px 10px 0 -1px var(--nx-bg-elevated), 10px 10px 0 0 rgb(255 255 255 / 0.05);
+}
+
 /* ── The tree's structure ─────────────────────────────────────── */
 
 /* One SVG in the viewport (lines/StructureLayer.tsx): under the lineage lines and the cards. */
@@ -199,17 +261,31 @@
   overflow: visible;
   pointer-events: none;
 }
-.gx-board .gx-structure__path {
+/* A branch: from an open card's foot to the head of each card in the row below, shading from its
+   type's colour to the child's (a gradient per branch). Fuller into an open child — the way the
+   reader went — lighter into a closed one, dotted into a deck. As wide on screen at every zoom:
+   far out, the tree's shape is what there is to read. */
+.gx-board .gx-branch {
   fill: none;
-  stroke: rgb(148 163 184 / 0.75);
-  stroke-width: 1.5px;
-  /* As wide on screen at every zoom: far out the tree's shape is what there is to read. */
+  stroke-width: 1.75px;
+  opacity: 0.55;
   vector-effect: non-scaling-stroke;
   stroke-linecap: round;
-  stroke-linejoin: round;
 }
-.dark .gx-board .gx-structure__path {
-  stroke: rgb(100 116 139 / 0.85);
+.gx-board .gx-branch--branch {
+  stroke-width: 2.75px;
+  opacity: 0.9;
+}
+.gx-board .gx-branch--deck {
+  stroke-dasharray: 1 6;
+  stroke-width: 2px;
+  opacity: 0.6;
+}
+.dark .gx-board .gx-branch {
+  opacity: 0.6;
+}
+.dark .gx-board .gx-branch--branch {
+  opacity: 0.95;
 }
 /* The route down to where the reader is, and the lines of what hangs below it: a soft band in the
    accent under the structure line drawn darker — a highlighter over the tree, never mistaken for
@@ -311,6 +387,15 @@
 .gx-board .gx-lines[data-gx-focus] .gx-line:not(.gx-lit) {
   opacity: 0.08;
 }
+/* The spotlight (as the Context View's): while a hover lights an entity's lineage, every card it
+   does not reach steps back — but never where the reader is (the containers around it stay). One
+   attribute on the board, written outside React: no card re-renders for it. */
+.gx-board[data-gx-spot] :is(.gx-card, .gx-deck, .gx-more, .gx-stub):not(.gx-lit, .gx-here, .gx-on-path, .gx-inside) {
+  opacity: 0.38;
+}
+.gx-board[data-gx-spot] .gx-card.gx-lit:not(.gx-lit-self) {
+  background-image: linear-gradient(to right, rgb(var(--nx-accent-lineage-rgb) / 0.06), transparent 70%);
+}
 /* At the far end of a lit line: upstream in the incoming colour, downstream in the outgoing. */
 .gx-board .gx-card.gx-lit-in {
   box-shadow: 0 0 0 2px rgb(var(--nx-lineage-in-rgb) / 0.55), 0 6px 16px -8px rgb(var(--nx-lineage-in-rgb) / 0.5);
@@ -363,6 +448,18 @@
 .gx-board[data-lod='mid'] .gx-tile-label {
   font-size: calc(12px * min(2.2, max(1, var(--gx-inv-zoom, 1) * 0.9)));
   line-height: 1.1;
+}
+/* A summary card's figures keep reading at mid zoom (its owner and tags step back with the
+   facts); far out, the card is its name. */
+.gx-board[data-lod='mid'] .gx-summary__figures .gx-figure {
+  font-size: calc(11.5px * min(2, max(1, var(--gx-inv-zoom, 1) * 0.8)));
+}
+.gx-board[data-lod='mid'] .gx-summary__figures .gx-figure svg {
+  width: 1.15em;
+  height: 1.15em;
+}
+.gx-board[data-lod='far'] .gx-summary__figures {
+  visibility: hidden;
 }
 .gx-board[data-lod='mid'] .gx-row-name {
   font-size: calc(12px * min(2, max(1, var(--gx-inv-zoom, 1) * 0.75)));

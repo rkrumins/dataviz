@@ -24,10 +24,13 @@ export interface BoardActions {
   openMenu: (id: string, event: MouseEvent) => void
   /** Go to an entity: open, widen or re-scope the board until it is drawn, then bring it into view. */
   reveal: (id: string) => void
+  /** Tree: show a card its row's deck folded away (it stays shown), selected and in view — and
+   *  open it. */
+  unfold: (id: string, open?: boolean) => void
 }
 
 const noop = () => {}
-const NOOP_ACTIONS: BoardActions = { toggle: noop, showMore: noop, openDetails: noop, retry: noop, prefetch: noop, focusInside: noop, reach: noop, openMenu: noop, reveal: noop }
+const NOOP_ACTIONS: BoardActions = { toggle: noop, showMore: noop, openDetails: noop, retry: noop, prefetch: noop, focusInside: noop, reach: noop, openMenu: noop, reveal: noop, unfold: noop }
 
 export const BoardActionsContext = createContext<BoardActions>(NOOP_ACTIONS)
 export const useBoardActions = () => useContext(BoardActionsContext)

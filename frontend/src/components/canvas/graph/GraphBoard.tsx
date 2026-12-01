@@ -24,6 +24,7 @@ import '@xyflow/react/dist/style.css'
 import './board.css'
 import { EntityNode } from './nodes/EntityNode'
 import { MoreTile, SkeletonCard, StubTile } from './nodes/BoardTiles'
+import { DeckTile } from './nodes/DeckTile'
 import { LineLayer, type LineLayerProps } from './lines/LineLayer'
 import { StructureLayer, type StructureLayerProps } from './lines/StructureLayer'
 import { invZoomStep, lodBand, reducedMotion, TWEEN_MAX, TWEEN_MS, type LodBand } from './motion'
@@ -36,6 +37,7 @@ const nodeTypes: NodeTypes = {
   [NODE_TYPE.more]: MoreTile,
   [NODE_TYPE.skeleton]: SkeletonCard,
   [NODE_TYPE.stub]: StubTile,
+  [NODE_TYPE.deck]: DeckTile,
 } as NodeTypes
 /** The board draws its own lines (lineage, and the tree's structure): React Flow draws none. */
 const NO_EDGES: Edge[] = []
@@ -145,6 +147,24 @@ function LevelOfDetail({ target }: { target: React.RefObject<HTMLDivElement | nu
     apply()
     return store.subscribe(apply)
   }, [store, target])
+  return null
+}
+
+/** The spotlight: while a hover lights an entity's lineage, `data-gx-spot` on the board steps every
+ *  card it does not reach back (board.css) — written outside React, so no card re-renders for it. */
+function Spotlight({ target }: { target: React.RefObject<HTMLDivElement | null> }) {
+  const focus = useBoardFocus()
+  useLayoutEffect(() => {
+    let on = false
+    const apply = () => {
+      const next = focus.dimming()
+      if (next === on) return
+      on = next
+      target.current?.toggleAttribute('data-gx-spot', next)
+    }
+    apply()
+    return focus.subscribe(apply)
+  }, [focus, target])
   return null
 }
 
@@ -259,6 +279,7 @@ export function GraphBoard({
         className="bg-canvas"
       >
         <LevelOfDetail target={boardRef} />
+        <Spotlight target={boardRef} />
         {structure && <StructureLayer nodes={shown} {...structure} />}
         {lines && <LineLayer nodes={shown} {...lines} />}
         {showGrid && <Background variant={BackgroundVariant.Dots} gap={22} size={1} className="opacity-40" />}

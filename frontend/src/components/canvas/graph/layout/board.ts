@@ -6,11 +6,14 @@
  * which are placed inside it (positions relative to the frame, as React Flow's sub-flows want);
  * an open one whose children are all leaves is a card listing them as rows.
  *
- * TREE: top down, in lanes. Every entity is a card (or a rows card), siblings in their lineage's
- * order, sources first. An open one with something under it stands in its parent's row, what it holds hanging beneath it, and it is centred over
- * that; its other siblings stack in columns of up to `STACK_MAX` on a spine. Every card of one depth
- * sits in that depth's lane, as tall as the tallest thing in it — so below an open card its lane is
- * empty, and the line down to what it holds crosses nothing.
+ * TREE: an org chart, top down, in lanes. What an open entity holds hangs in one row beneath it,
+ * centred under it, in its lineage's order, sources first: every open child (a summary card, with
+ * its own row beneath it), and closed ones up to a few — with something open in the row, the ones
+ * nearest it — while the rest fold into one deck at the row's end, with what the window leaves
+ * out. What the reader selected or asked to see is never folded. Rows pack as a tidy tree — a
+ * subtree as close to its neighbour as their outlines allow at every depth — so a closed card sits
+ * right beside an open one. Every card of one depth sits in that depth's lane, as tall as the
+ * tallest card in it. With nothing open, the top of the board is a grid: the estate at a glance.
  *
  * Each container's arrangement is cached on what decides it (its children, their sizes, the links
  * between them, the cards moved by hand, the direction and the geometry), so opening one container
@@ -39,18 +42,30 @@ export interface BoardLayout {
   /** The board's extent. */
   width: number
   height: number
-  /** Tree: what hangs from each open card (null: the top of the board), and each depth's lane. */
-  segments?: ReadonlyMap<string | null, readonly TreeSegment[]>
+  /** Tree: the row hanging below each open card (null: the top of the board); each row's deck;
+   *  the deck each folded card is in; and each depth's lane. */
+  rows?: ReadonlyMap<string | null, readonly TreeChild[]>
+  decks?: ReadonlyMap<string, TreeDeck>
+  foldedTo?: ReadonlyMap<string, string>
   lanes?: readonly TreeLane[]
   /** Tree: each open card's span — the width of what hangs from it (lines pass beside it). */
   extents?: ReadonlyMap<string, { x0: number; x1: number }>
 }
 
-/** Tree: a parent's children in order — an open child stands alone, its subtree beneath it; each
- *  run of the others stacks into columns of up to STACK_MAX on a spine. */
-export type TreeSegment =
-  | { kind: 'branch'; id: string }
-  | { kind: 'stack'; columns: readonly (readonly string[])[] }
+/** Tree: one place in the row below an open card — an open child with its own row beneath it
+ *  ('branch'), a closed card ('card'), or the deck the rest fold into ('deck'). */
+export interface TreeChild { id: string; kind: 'branch' | 'card' | 'deck' }
+
+/** Tree: what a row folds away — the loaded children it does not show, and how many more its window
+ *  leaves out (null: unknown, more exist). Capped: the window shows all it may (`shown`). */
+export interface TreeDeck {
+  id: string
+  parent: string | null
+  folded: readonly string[]
+  hidden: number | null
+  capped: boolean
+  shown?: number
+}
 
 /** Tree: the band every card of one depth sits in. */
 export interface TreeLane { depth: number; y: number; h: number }
@@ -68,14 +83,22 @@ export interface LayoutOptions {
   pins?: Pins
   /** Focused inside a container: the container the top of the board stands in (for its pins). */
   scopeRootId?: string | null
+  /** Tree: entities never folded into a deck (the selection, what the reader asked to see). */
+  featured?: ReadonlySet<string>
 }
 
-/** Tree: the most cards a stack holds in one column, the space between them, and how far right
- *  of its spine they sit. */
-export const STACK_MAX = 4
-export const STACK_GAP = 10
-export const STACK_INSET = 16
+/** Tree: the closed children a row shows with nothing open in it (at the top of the board, and
+ *  below), and beside what is open in it — the ones nearest it; the rest fold into the row's deck.
+ *  With nothing open at all, the top of the board is a grid this many wide: the estate at a
+ *  glance. */
+export const ROOT_MAX = 12
+export const ROW_MAX = 6
+export const DECK_AFTER = 2
+export const ROOT_GRID = 6
+/** The id of the deck in the row below a card (null: the top of the board). */
+export const deckId = (parent: string | null) => `deck:${parent ?? '__top__'}`
 const NO_EDGES: readonly SiblingEdge[] = []
+const NO_FEATURED: ReadonlySet<string> = new Set()
 
 interface CacheEntry { key: string; positions: Map<string, Point>; width: number; height: number }
 export type LayoutCache = Map<string, CacheEntry>
@@ -239,118 +262,181 @@ export function layoutNested(opts: LayoutOptions): BoardLayout {
 
 export function layoutTree(opts: LayoutOptions): BoardLayout {
   const { tree, tokens: t } = opts
+  const featured = opts.featured ?? NO_FEATURED
   const boxes = new Map<string, Box>()
-  const card: Size = { w: t.cardW, h: t.cardH }
+  const entityOf = (id: string) => {
+    const item = tree.items.get(id)
+    return item?.kind === 'entity' ? item : undefined
+  }
+  const isOpen = (id: string) => entityOf(id)?.expanded === true
+  // An open container drawing what it holds below it: a summary card.
+  const isHero = (id: string) => {
+    const e = entityOf(id)
+    return !!e && e.expanded && e.display === 'frame'
+  }
   const sizeOf = (id: string): Size => {
     const item = tree.items.get(id)
-    if (item?.kind === 'more') return { w: t.cardW, h: t.moreH }
     if (item?.kind === 'entity' && item.display === 'rows') return { w: t.cardW, h: rowsCardHeight(item, t) }
-    return card
+    if (isHero(id)) return { w: t.heroW, h: t.heroH }
+    return { w: t.cardW, h: t.cardH }
   }
   const kidsOf = (id: string) => tree.children.get(id) ?? []
-  // An open card with something drawn under it hangs its subtree; anything else stacks.
-  const hangs = (id: string) => tree.items.get(id)?.kind === 'entity' && kidsOf(id).length > 0
+  // An open card with something drawn under it hangs its row.
+  const hangs = (id: string) => !!entityOf(id) && kidsOf(id).length > 0
 
   // A parent's children in their lineage's order, sources first (as in Islands, and held there by
-  // the same order memory); its "+N more" tile and skeletons last.
+  // the same order memory); its skeletons and "+N more" last.
   const orderedKids = (parent: string | null): string[] => {
     const kids = parent == null ? tree.roots : kidsOf(parent)
     const order = orderChildren(kids, opts.siblingEdges?.(parent, kids) ?? NO_EDGES)
     const all = [...order.components.flat(2), ...order.isolated]
-    const isEntity = (id: string) => tree.items.get(id)?.kind === 'entity'
-    return [...all.filter(isEntity), ...all.filter((id) => !isEntity(id))]
+    return [...all.filter((id) => !!entityOf(id)), ...all.filter((id) => !entityOf(id))]
   }
 
-  const segmentsMemo = new Map<string | null, TreeSegment[]>()
-  const segmentsOf = (parent: string | null): TreeSegment[] => {
-    const known = segmentsMemo.get(parent)
+  const decks = new Map<string, TreeDeck>()
+  const foldedTo = new Map<string, string>()
+  const rows = new Map<string | null, TreeChild[]>()
+  const rowOf = (parent: string | null): TreeChild[] => {
+    const known = rows.get(parent)
     if (known) return known
-    const out: TreeSegment[] = []
-    let run: string[] = []
-    const flush = () => {
-      if (run.length === 0) return
-      const columns: string[][] = []
-      for (let i = 0; i < run.length; i += STACK_MAX) columns.push(run.slice(i, i + STACK_MAX))
-      out.push({ kind: 'stack', columns })
-      run = []
+    const kids = orderedKids(parent)
+    const opened = kids.filter(isOpen)
+    const closed = kids.filter((id) => !!entityOf(id) && !isOpen(id))
+    const limit = opened.length > 0 ? DECK_AFTER : parent == null ? ROOT_MAX : ROW_MAX
+    let shown: Set<string>
+    if (closed.length <= limit) shown = new Set(closed)
+    else if (opened.length === 0) shown = new Set(closed.slice(0, limit))
+    else {
+      // Beside what is open: the closed ones nearest it in the row.
+      const at = new Map(kids.map((id, i) => [id, i]))
+      const away = (id: string) => Math.min(...opened.map((o) => Math.abs(at.get(id)! - at.get(o)!)))
+      shown = new Set([...closed].sort((a, b) => away(a) - away(b) || at.get(a)! - at.get(b)!).slice(0, limit))
     }
-    for (const id of orderedKids(parent)) {
-      if (hangs(id)) { flush(); out.push({ kind: 'branch', id }) } else run.push(id)
+    for (const id of closed) if (featured.has(id)) shown.add(id)
+    const folded = closed.filter((id) => !shown.has(id))
+    const more = kids.map((id) => tree.items.get(id)).find((item) => item?.kind === 'more')
+    const row: TreeChild[] = []
+    for (const id of kids) {
+      const kind = tree.items.get(id)?.kind
+      if (kind === 'skeleton') row.push({ id, kind: 'card' })
+      else if (kind !== 'entity') continue
+      else if (hangs(id)) row.push({ id, kind: 'branch' })
+      else if (isOpen(id) || shown.has(id)) row.push({ id, kind: 'card' })
     }
-    flush()
-    segmentsMemo.set(parent, out)
-    return out
+    if (folded.length > 0 || (more?.kind === 'more' && (more.hidden == null || more.hidden > 0))) {
+      const id = deckId(parent)
+      const m = more?.kind === 'more' ? more : undefined
+      decks.set(id, { id, parent, folded, hidden: m ? m.hidden : 0, capped: !!m?.capped, ...(m?.shown != null ? { shown: m.shown } : {}) })
+      for (const f of folded) foldedTo.set(f, id)
+      row.push({ id, kind: 'deck' })
+    }
+    rows.set(parent, row)
+    return row
   }
 
-  const columnW = (column: readonly string[]) => STACK_INSET + Math.max(...column.map((id) => sizeOf(id).w))
-  const columnH = (column: readonly string[]) => column.reduce((sum, id) => sum + sizeOf(id).h, 0) + (column.length - 1) * STACK_GAP
-  const segmentGap = t.gapCross * 2
-  const widths = new Map<string, number>()
-  const segmentW = (seg: TreeSegment): number => {
-    if (seg.kind === 'branch') return subtreeW(seg.id)
-    return seg.columns.reduce((sum, c) => sum + columnW(c), 0) + (seg.columns.length - 1) * t.gapCross
-  }
-  const rowW = (segs: readonly TreeSegment[]) =>
-    segs.reduce((sum, seg) => sum + segmentW(seg), 0) + Math.max(0, segs.length - 1) * segmentGap
-  function subtreeW(id: string): number {
-    const known = widths.get(id)
-    if (known !== undefined) return known
-    const w = Math.max(sizeOf(id).w, rowW(segmentsOf(id)))
-    widths.set(id, w)
-    return w
+  const gap = t.gapCross * 2
+  const top = rowOf(null)
+  // Nothing open: the top of the board as a grid — the estate at a glance.
+  if (top.length > ROOT_GRID && top.every((c) => c.kind !== 'branch')) {
+    const columns = Math.min(ROOT_GRID, top.length)
+    const rowsOf = Math.ceil(top.length / columns)
+    const cell = Math.max(...top.map((c) => sizeOf(c.id).h))
+    top.forEach((c, i) => {
+      const s = sizeOf(c.id)
+      boxes.set(c.id, { x: (i % columns) * (t.cardW + gap), y: Math.floor(i / columns) * (cell + gap), w: s.w, h: s.h })
+    })
+    const height = rowsOf * cell + (rowsOf - 1) * gap
+    return {
+      boxes, absolute: boxes, width: columns * t.cardW + (columns - 1) * gap, height,
+      rows, decks, foldedTo, lanes: [{ depth: 0, y: 0, h: height }], extents: new Map(),
+    }
   }
 
-  // Each depth's lane is as tall as the tallest thing in it: a hanging card, or a stack.
+  // A tidy tree. Each subtree's shape: where its cards sit (x, from its own card's left), and its
+  // contour — its left and right edge at each depth below it. A row packs its children left to
+  // right, each as close to the ones before it as their contours allow at every depth — so a closed
+  // card sits right beside an open one, whatever hangs below that — and its card is centred over
+  // the row.
+  interface Shape { at: Map<string, number>; contour: { l: number; r: number }[] }
+  const shapes = new Map<string, Shape>()
+  const pack = (row: readonly TreeChild[]): Shape & { span: { l: number; r: number } } => {
+    const at = new Map<string, number>()
+    const acc: { l: number; r: number }[] = []
+    let spanL = 0
+    let spanR = 0
+    row.forEach((c, i) => {
+      const shape = shapeOf(c)
+      let offset = 0
+      if (i > 0) {
+        offset = acc[0].r + gap - shape.contour[0].l
+        for (let d = 1; d < Math.min(acc.length, shape.contour.length); d++) offset = Math.max(offset, acc[d].r + gap - shape.contour[d].l)
+      }
+      for (const [id, x] of shape.at) at.set(id, x + offset)
+      shape.contour.forEach((k, d) => {
+        acc[d] = acc[d] ? { l: Math.min(acc[d].l, k.l + offset), r: Math.max(acc[d].r, k.r + offset) } : { l: k.l + offset, r: k.r + offset }
+      })
+      if (i === 0) spanL = offset
+      spanR = offset + sizeOf(c.id).w
+    })
+    return { at, contour: acc, span: { l: spanL, r: spanR } }
+  }
+  function shapeOf(c: TreeChild): Shape {
+    const known = shapes.get(c.id)
+    if (known) return known
+    const s = sizeOf(c.id)
+    let shape: Shape
+    if (c.kind !== 'branch') {
+      shape = { at: new Map([[c.id, 0]]), contour: [{ l: 0, r: s.w }] }
+    } else {
+      const kids = pack(rowOf(c.id))
+      const x = (kids.span.l + kids.span.r) / 2 - s.w / 2
+      const at = new Map([[c.id, 0]])
+      for (const [id, kx] of kids.at) at.set(id, kx - x)
+      shape = { at, contour: [{ l: 0, r: s.w }, ...kids.contour.map((k) => ({ l: k.l - x, r: k.r - x }))] }
+    }
+    shapes.set(c.id, shape)
+    return shape
+  }
+
+  // Each depth's lane is as tall as the tallest card in it.
   const laneH: number[] = []
-  const measure = (segs: readonly TreeSegment[], depth: number) => {
-    for (const seg of segs) {
-      const h = seg.kind === 'branch' ? sizeOf(seg.id).h : Math.max(...seg.columns.map(columnH))
-      laneH[depth] = Math.max(laneH[depth] ?? 0, h)
-      if (seg.kind === 'branch') measure(segmentsOf(seg.id), depth + 1)
+  const depthOf = new Map<string, number>()
+  const measure = (row: readonly TreeChild[], depth: number) => {
+    for (const c of row) {
+      depthOf.set(c.id, depth)
+      laneH[depth] = Math.max(laneH[depth] ?? 0, sizeOf(c.id).h)
+      if (c.kind === 'branch') measure(rowOf(c.id), depth + 1)
     }
   }
-  const rootSegs = segmentsOf(null)
-  measure(rootSegs, 0)
+  measure(top, 0)
   const laneY: number[] = []
   for (let d = 0; d < laneH.length; d++) laneY[d] = d === 0 ? 0 : laneY[d - 1] + laneH[d - 1] + t.levelGap
 
-  // Top down: each card centred over what hangs from it.
-  const extents = new Map<string, { x0: number; x1: number }>()
-  const place = (segs: readonly TreeSegment[], depth: number, x0: number) => {
-    let x = x0
-    for (const seg of segs) {
-      const w = segmentW(seg)
-      if (seg.kind === 'branch') {
-        const s = sizeOf(seg.id)
-        boxes.set(seg.id, { x: x + (w - s.w) / 2, y: laneY[depth], w: s.w, h: s.h })
-        extents.set(seg.id, { x0: x, x1: x + w })
-        const kids = segmentsOf(seg.id)
-        place(kids, depth + 1, x + (w - rowW(kids)) / 2)
-      } else {
-        let cx = x
-        for (const column of seg.columns) {
-          let y = laneY[depth]
-          for (const id of column) {
-            const s = sizeOf(id)
-            boxes.set(id, { x: cx + STACK_INSET, y, w: s.w, h: s.h })
-            y += s.h + STACK_GAP
-          }
-          cx += columnW(column) + t.gapCross
-        }
-      }
-      x += w + segmentGap
-    }
+  const board = pack(top)
+  const minX = board.contour.length > 0 ? Math.min(...board.contour.map((k) => k.l)) : 0
+  const maxX = board.contour.length > 0 ? Math.max(...board.contour.map((k) => k.r)) : 0
+  for (const [id, x] of board.at) {
+    const s = sizeOf(id)
+    boxes.set(id, { x: x - minX, y: laneY[depthOf.get(id) ?? 0], w: s.w, h: s.h })
   }
-  place(rootSegs, 0, 0)
+  // Each open card's span: the width of what hangs below it (lines pass beside it).
+  const extents = new Map<string, { x0: number; x1: number }>()
+  for (const [id, shape] of shapes) {
+    const b = boxes.get(id)
+    if (shape.contour.length < 2 || !b) continue
+    extents.set(id, { x0: b.x + Math.min(...shape.contour.map((k) => k.l)), x1: b.x + Math.max(...shape.contour.map((k) => k.r)) })
+  }
 
   const lanes: TreeLane[] = laneH.map((h, depth) => ({ depth, y: laneY[depth], h }))
   const last = lanes.at(-1)
   return {
     boxes,
     absolute: boxes,
-    width: rowW(rootSegs),
+    width: maxX - minX,
     height: last ? last.y + last.h : 0,
-    segments: segmentsMemo,
+    rows,
+    decks,
+    foldedTo,
     lanes,
     extents,
   }

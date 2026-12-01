@@ -43,12 +43,14 @@ export interface LineLayerProps {
   slots?: ReadonlyMap<string, number>
   /** Tree: lines route through the gaps between its lanes. */
   tree?: TreeRouting
+  /** Lines drawn quietly at rest — faint, thin, no arrow — and in full when lit. */
+  quiet?: ReadonlySet<string>
   onLineClick?: (line: BoardLine) => void
 }
 
 type Geometry = (line: BoardLine) => LineGeometry | null
 
-export function LineLayer({ nodes, shown: latest, fan, look, weight, showDirection, moveAtRest, slots, tree, onLineClick }: LineLayerProps & { nodes: readonly BoardNode[] }) {
+export function LineLayer({ nodes, shown: latest, fan, look, weight, showDirection, moveAtRest, slots, tree, quiet, onLineClick }: LineLayerProps & { nodes: readonly BoardNode[] }) {
   const t = useBoardTokens()
   // A new set of lines draws in a pass of its own, after the cards: opening a container answers
   // first, its lineage a moment later. (Lines already drawn follow their boxes in the same frame.)
@@ -107,7 +109,7 @@ export function LineLayer({ nodes, shown: latest, fan, look, weight, showDirecti
       <svg ref={svg} className="gx-lines" style={{ zIndex: Z.line }} width={1} height={1} aria-hidden>
         {shown.map((line) => {
           const g = geometry(line)
-          return g && <LinePath key={line.id} line={line} {...flat(g)} moveAtRest={moveAtRest && sparse} {...common} />
+          return g && <LinePath key={line.id} line={line} {...flat(g)} moveAtRest={moveAtRest && sparse} quiet={quiet?.has(line.id)} {...common} />
         })}
         {fan != null && <HoverFan geometry={geometry} shownIds={shownIds} budget={fan} {...common} />}
       </svg>
@@ -130,6 +132,8 @@ interface PathProps {
   showDirection: boolean
   sparse: boolean
   moveAtRest?: boolean
+  /** Faint at rest (see `LineLayerProps.quiet`). */
+  quiet?: boolean
   onLineClick?: (line: BoardLine) => void
 }
 
@@ -149,7 +153,7 @@ function HoverFan({ geometry, shownIds, budget, ...common }: Omit<PathProps, 'li
   )
 }
 
-const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route, look, weight, showDirection, sparse, moveAtRest, onLineClick }: PathProps) {
+const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route, look, weight, showDirection, sparse, moveAtRest, quiet, onLineClick }: PathProps) {
   const light = useLineLight(line.id)
   const lit = light !== ''
   const dir = light.replace('+', '')
@@ -161,15 +165,16 @@ const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route,
     : dir === 'in' ? 'rgb(var(--nx-lineage-in-rgb))'
     : dir === 'out' || dir === 'on' ? 'rgb(var(--nx-lineage-out-rgb))'
     : rest.color
-  const width = lineStrokeWidth(baseWidth(line.weight), lit ? 'highlighted' : 'idle', weight)
-  const opacity = lit ? 0.95 : line.partial ? 0.35 : link ? 0.55 : line.rollup ? 0.5 : 0.65
+  const hush = quiet && !lit
+  const width = hush ? 1 : lineStrokeWidth(baseWidth(line.weight), lit ? 'highlighted' : 'idle', weight)
+  const opacity = lit ? 0.95 : hush ? 0.2 : line.partial ? 0.35 : link ? 0.55 : line.rollup ? 0.5 : 0.65
   const dash = link ? rest.dash : lineDash({ isGhost: line.rollup, dashArray: rest.dash }, lit || sparse)
   const badge = link ? `${rest.label ?? line.types[0]}${line.weight > 1 ? ` · ${formatCount(line.weight)}` : ''}` : formatCount(line.weight)
   return (
     <g className={cn('gx-line', lit && 'gx-lit')} data-line-id={line.id} data-line-kind={line.kind} data-line-type={link ? line.types[0] : undefined} data-route={route}>
       <path d={d} fill="none" stroke={color} strokeWidth={width} strokeOpacity={opacity} strokeLinecap="round" strokeDasharray={dash === 'none' ? undefined : dash} />
       {moving && <path d={d} className="gx-line__flow" fill="none" stroke={color} strokeWidth={Math.max(1.5, width * 0.8)} />}
-      {showDirection && rest.arrow !== false && <path d={arrow} fill={color} fillOpacity={opacity} />}
+      {showDirection && rest.arrow !== false && !hush && <path d={arrow} fill={color} fillOpacity={opacity} />}
       {lit && (link || line.weight > 1) && <CountBadge x={labelX} y={labelY} text={badge} color={color} />}
       <path
         d={d}
