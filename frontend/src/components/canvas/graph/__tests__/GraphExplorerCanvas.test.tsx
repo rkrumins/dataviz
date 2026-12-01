@@ -206,13 +206,35 @@ describe('GraphExplorerCanvas', () => {
     expect(useCanvasStore.getState().nodes).toBe(loaded)
   }, 20000)
 
-  it('goes to an entity behind a window: opens the way down to it and widens the window that left it out', async () => {
+  it('goes to an entity no page has loaded, five levels down: opens the way and draws it — not the thirty before it', async () => {
     await mount()
     const zone = 'd:0/s:0/a:0/c:0/n:0'
     const target = childrenOf(zone, shape)[30]
     await act(async () => { revealNodeOnCanvas(target) })
     await waitFor(() => expect(nodeEl(target)).not.toBeNull(), { timeout: 8000 })
     for (const id of ['d:0', 'd:0/s:0', 'd:0/s:0/a:0', 'd:0/s:0/a:0/c:0', zone]) expect(chevronOf(id)).toHaveAttribute('aria-expanded', 'true')
+    // Its path alone, loaded in one go: no container's page, and beside each window only the step.
+    expect(report.childPages).toBe(0)
+    expect(document.querySelectorAll(`.react-flow__node[data-id^="${zone}/t:"]`)).toHaveLength(1)
+    expect(nodeEl(`more:${zone}`)).not.toBeNull()
+    expect(document.querySelectorAll('.react-flow__node[data-id^="d:0/s:"]:not([data-id*="/a:"])')).toHaveLength(1)
+    // Nothing on the way is drawn at the top of the board.
+    expect(document.querySelectorAll('.react-flow__node:not([data-id*="/"]):not([data-id^="more:"])')).toHaveLength(3)
+  }, 20000)
+
+  it('goes to an entity behind a window its pages brought: widens the window that left it out', async () => {
+    await mount()
+    const path = ['d:0', 'd:0/s:0', 'd:0/s:0/a:0', 'd:0/s:0/a:0/c:0', 'd:0/s:0/a:0/c:0/n:0']
+    for (const [i, id] of path.entries()) {
+      await act(async () => { fireEvent.click(chevronOf(id)) })
+      const next = path[i + 1]
+      if (next) await waitFor(() => expect(nodeEl(next)).not.toBeNull(), { timeout: 8000 })
+    }
+    const zone = path.at(-1)!
+    await waitFor(() => expect(document.querySelectorAll(`.react-flow__node[data-id^="${zone}/t:"]`)).toHaveLength(12), { timeout: 8000 })
+    const target = childrenOf(zone, shape)[30]
+    await act(async () => { revealNodeOnCanvas(target) })
+    await waitFor(() => expect(nodeEl(target)).not.toBeNull(), { timeout: 8000 })
     // Widened a Show more at a time, to the first window that holds it: 12 → 36.
     expect(document.querySelectorAll(`.react-flow__node[data-id^="${zone}/t:"]`)).toHaveLength(36)
     expect(nodeEl(`more:${zone}`)).not.toBeNull()

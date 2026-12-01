@@ -404,6 +404,8 @@ export interface EstateModel {
   /** What an entity holds, in the server's order. */
   childrenOf(urn: string): string[]
   parentOf(urn: string): string | null
+  /** Every container holding an entity, the primary first (absent: `parentOf` alone). */
+  parentsOf?(urn: string): string[]
   nameOf(urn: string): string
   nodeOf(urn: string): GraphNode
   /** The lineage and links a page of these children carries (of these edge types, when given). */
@@ -535,10 +537,20 @@ export function modelProvider(model: EstateModel, latencyMs: number, report: Har
       }
       return [...found.values()].slice(0, q?.limit ?? 500)
     }),
-    getEdgesBetween: (urns: string[], edgeTypes?: string[], limit?: number) => track('getEdgesBetween', { urns: urns.length, limit }, () => {
+    getEdgesBetween: (urns: string[], edgeTypes?: string[], limit?: number) => track('getEdgesBetween', { urns: urns.length, types: edgeTypes, limit }, () => {
       report.edgeAsks += 1
       const set = new Set(urns)
       const found = new Map<string, GraphEdge>()
+      // Containment between them, when asked for (a reveal attaching each step of its path).
+      if (!edgeTypes || edgeTypes.length === 0 || edgeTypes.includes(model.containment)) {
+        for (const u of urns) {
+          for (const p of model.parentsOf?.(u) ?? [model.parentOf(u)]) {
+            if (!p || !set.has(p)) continue
+            const e = containmentEdge(p, u)
+            found.set(e.id, e)
+          }
+        }
+      }
       for (const u of urns) for (const e of typed(model.linksOf(u), edgeTypes)) {
         const { sourceUrn, targetUrn } = e as unknown as { sourceUrn: string; targetUrn: string }
         if (set.has(sourceUrn) && set.has(targetUrn)) found.set(e.id, e)

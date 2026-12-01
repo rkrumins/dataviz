@@ -3,10 +3,12 @@
  * selection trail): what the board must do to draw it, and where the camera then goes. Pure.
  *
  * The board draws an entity when it lies inside the scope, every container between the scope and
- * it is open, and each of them shows the next step within its window. So: back out of the scope
- * as far as it and the entity's path agree; open what is closed on the way down; widen a window
- * that leaves the next step out — and where no window may reach it (past its cap), focus inside
- * that container instead, which draws what it holds whole.
+ * it is open, and each of them draws the next step: within its window, or kept beside it. So: back
+ * out of the scope as far as it and the entity's path agree; open what is closed on the way down;
+ * widen a window that a Show more would reach the next step with — and keep a step no window
+ * reaches (past the window's cap, or brought by the reveal alone, not by a page) beside its
+ * container's window, drawn after it, so going to the 50,000th child of a container draws one card,
+ * not fifty thousand.
  */
 import type { Box } from '../layout/board'
 
@@ -16,11 +18,16 @@ export interface RevealInput {
   /** Where the board is focused, outermost first. */
   scope: readonly string[]
   expanded: ReadonlySet<string>
-  /** A container's children the board may draw, in the order its windows take them. */
+  /** A container's children its pages brought, in the order its windows take them (not those a
+   *  reveal alone brought: no window counts them). */
   kidsOf: (id: string) => readonly string[]
   /** An open container's window: how many it shows, what Show more adds, the most it may show.
    *  Null while that is not known (not open yet): the plan opens it, and a next plan widens it. */
   windowOf: (id: string) => { window: number; step: number; max: number } | null
+  /** Whether no page brought this entity — a reveal did, to draw the way to something. */
+  revealOnly: (id: string) => boolean
+  /** Whether a container (null: the top of the board) already keeps this child beside its window. */
+  kept: (container: string | null, id: string) => boolean
 }
 
 export interface RevealPlan {
@@ -29,38 +36,41 @@ export interface RevealPlan {
   open: string[]
   /** Containers to widen: how many children each shows. */
   widen: Record<string, number>
+  /** Children to draw beside their container's window: `[container, child]` (null: the top). */
+  keep: Array<readonly [string | null, string]>
 }
 
-export function revealPlan(id: string, { path, scope, expanded, kidsOf, windowOf }: RevealInput): RevealPlan {
+export function revealPlan(id: string, { path, scope, expanded, kidsOf, windowOf, revealOnly, kept }: RevealInput): RevealPlan {
   let depth = 0
   while (depth < scope.length && depth < path.length && scope[depth] === path[depth]) depth++
-  let open: string[] = []
-  let widen: Record<string, number> = {}
+  const open: string[] = []
+  const widen: Record<string, number> = {}
+  const keep: Array<readonly [string | null, string]> = []
+  // The first step below the scope is drawn at the top of the board — unless only a reveal brought
+  // it (a root past the top level's first page, a container's child no page has brought yet).
+  const first = depth < path.length ? path[depth] : id
+  const top = depth > 0 ? path[depth - 1] : null
+  if (revealOnly(first) && !kept(top, first)) keep.push([top, first])
   for (let i = depth; i < path.length; i++) {
     const container = path[i]
     const next = i + 1 < path.length ? path[i + 1] : id
     if (!expanded.has(container)) open.push(container)
-    const w = windowOf(container)
-    if (!w) continue
+    if (kept(container, next)) continue
     const index = kidsOf(container).indexOf(next)
-    if (index >= 0 && index < w.window) continue
-    if (index >= 0 && index < w.max) {
-      // As Show more would: a step at a time, to the first window that holds it.
-      widen[container] = Math.min(w.max, w.window + Math.ceil((index + 1 - w.window) / w.step) * w.step)
-      continue
-    }
-    // No window reaches it: focused inside this container, what it holds is the top of the board,
-    // drawn whole — and nothing above it needs opening.
-    depth = i + 1
-    open = []
-    widen = {}
+    // No page brought it: no window holds it, whatever its size.
+    if (index < 0) { keep.push([container, next]); continue }
+    const w = windowOf(container)
+    if (!w || index < w.window) continue
+    // As Show more would: a step at a time, to the first window that holds it.
+    if (index < w.max) widen[container] = Math.min(w.max, w.window + Math.ceil((index + 1 - w.window) / w.step) * w.step)
+    else keep.push([container, next])
   }
-  return { scope: path.slice(0, depth), open, widen }
+  return { scope: path.slice(0, depth), open, widen, keep }
 }
 
 /** Whether a plan changes nothing on a board. */
 export const planIsDone = (plan: RevealPlan, scope: readonly string[]) =>
-  plan.open.length === 0 && Object.keys(plan.widen).length === 0
+  plan.open.length === 0 && Object.keys(plan.widen).length === 0 && plan.keep.length === 0
   && plan.scope.length === scope.length && plan.scope.every((s, i) => s === scope[i])
 
 /** The zoom a reveal never goes below, and the most it zooms in to. */

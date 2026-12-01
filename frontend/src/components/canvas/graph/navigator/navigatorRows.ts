@@ -9,7 +9,7 @@
 import type { ContainmentIndex } from '@/lib/storeIndex'
 import type { LineageNode } from '@/store/canvas'
 import type { VisibleTree } from '../model/types'
-import { isDrawable, stableOrder } from '../model/visibleModel'
+import { isDrawable, isRevealOnly, stableOrder } from '../model/visibleModel'
 
 /** Where a row's entity is: drawn on the board; behind its open container's "+N more"; a container
  *  the board is focused inside; outside what the board is focused inside. */
@@ -116,6 +116,9 @@ export function navigatorRows(input: NavigatorInput): Navigator {
     const p = containment.parentEdgeOf.get(id)?.source
     return p && nodeIndex.has(p) ? p : undefined
   }
+  // What only a reveal brought (a search hit warmed up, the way to one) is listed once the board
+  // draws it — so warming a hit up never shifts the list.
+  const listedHere = (id: string) => !isRevealOnly(nodeIndex.get(id)) || visible.items.has(id)
 
   // Search: what matches, and every container above it — opened.
   let keep: Set<string> | null = null
@@ -125,7 +128,7 @@ export function navigatorRows(input: NavigatorInput): Navigator {
     keep = new Set()
     matched = new Set()
     for (const n of nodes) {
-      if (!isDrawable(n.id, n) || !nameOf(n.id).toLowerCase().includes(query)) continue
+      if (!isDrawable(n.id, n) || !listedHere(n.id) || !nameOf(n.id).toLowerCase().includes(query)) continue
       matches++
       if (matched.size >= SEARCH_MAX) continue
       matched.add(n.id)
@@ -143,15 +146,15 @@ export function navigatorRows(input: NavigatorInput): Navigator {
   const visiting = new Set<string>()
 
   const visit = (ids: readonly string[], depth: number, ancestors: readonly string[], inScope: boolean) => {
-    const listed = keep ? ids.filter((id) => keep!.has(id)) : ids
+    const listed = ids.filter((id) => (!keep || keep.has(id)) && listedHere(id))
     listed.forEach((id, i) => {
       const node = nodeIndex.get(id)
       if (!node || visiting.has(id)) return
-      const kids = sortedKids(id, containment, nodeIndex)
+      const all = sortedKids(id, containment, nodeIndex)
       const c = node.data?.childCount
       const count = typeof c === 'number' && Number.isFinite(c) ? c : null
-      const isContainer = kids.length > 0 || (count == null ? canContain(String(node.data?.type ?? '')).length > 0 : count > 0)
-      const open = isContainer && (keep ? kids.some((k) => keep!.has(k)) : expanded.has(id) || steps.has(id))
+      const isContainer = all.length > 0 || (count == null ? canContain(String(node.data?.type ?? '')).length > 0 : count > 0)
+      const open = isContainer && (keep ? all.some((k) => keep!.has(k)) : expanded.has(id) || steps.has(id))
       const place: RowPlace = steps.has(id) ? 'scope'
         : visible.items.has(id) ? 'board'
         : inScope ? 'hidden' : 'outside'
@@ -160,6 +163,7 @@ export function navigatorRows(input: NavigatorInput): Navigator {
         posInSet: i + 1, setSize: listed.length, ancestors, match: matched?.has(id) ?? false,
       })
       if (!open) return
+      const kids = all.some((k) => !listedHere(k)) ? all.filter(listedHere) : all
       visiting.add(id)
       const below = ancestors.length === 0 ? [id] : [...ancestors, id]
       visit(kids, depth + 1, below, inScope || id === scopeRoot)

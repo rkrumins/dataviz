@@ -13,7 +13,7 @@
 import type { ContainmentIndex } from '@/lib/storeIndex'
 import type { LineageNode } from '@/store/canvas'
 import {
-  moreTileId, skeletonId,
+  TOP, moreTileId, skeletonId,
   type EntityDisplay, type VisibleEntity, type VisibleItem, type VisibleTree,
 } from './types'
 
@@ -48,6 +48,10 @@ export interface VisibleModelInput {
    *  children not loaded): a tile at the top of the board stands for them. Null count = unknown.
    *  Absent = none. */
   topMore?: { hidden: number | null }
+  /** Per container (`TOP`: the top of the board), children drawn beside its window — a reveal's way
+   *  down. A child only a reveal brought (no page) is drawn only when kept: warming a search hit up
+   *  never shifts a window. */
+  kept?: ReadonlyMap<string, ReadonlySet<string>>
 }
 
 /** Natural order ("table_2" before "table_10"), case-insensitive. */
@@ -76,16 +80,24 @@ const isOpenFrame = (item: VisibleItem | undefined): item is VisibleEntity =>
 export const isDrawable = (id: string, node: LineageNode | undefined) =>
   !!node && !id.startsWith('logical:') && node.data?.type !== 'ghost'
 
+/** Brought by a reveal (or a search hit warmed up), not by a page: no window counts it. */
+export const isRevealOnly = (node: LineageNode | undefined) => node?.data?.viaReveal === true
+
 export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
   const {
     nodes, nodeIndex, containment, expanded, windows, loading, failed, pagerHasMore,
-    scopeRootId, canContain, frameWindow, rowsWindow, skeletonMax = 6, topMore, windowMax,
+    scopeRootId, canContain, frameWindow, rowsWindow, skeletonMax = 6, topMore, windowMax, kept,
   } = input
   const items = new Map<string, VisibleItem>()
   const children = new Map<string, string[]>()
 
-  const kidsOf = (id: string): string[] =>
-    (containment.childrenOf.get(id) ?? []).filter((k) => isDrawable(k, nodeIndex.get(k)))
+  const kidsOf = (id: string): string[] => {
+    const keptHere = kept?.get(id)
+    return (containment.childrenOf.get(id) ?? []).filter((k) => {
+      const node = nodeIndex.get(k)
+      return isDrawable(k, node) && (!isRevealOnly(node) || !!keptHere?.has(k))
+    })
+  }
 
   const childCountOf = (node: LineageNode): number | null => {
     const c = node.data?.childCount
@@ -120,12 +132,20 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     const open = isContainer && expanded.has(id)
     const isLoading = loading.has(id)
     const isFailed = failed.has(id)
-    const leavesOnly = opensAsRows(node, kids)
+    // Told by what pages brought: one child a reveal keeps says too little (a folder of a hundred
+    // thousand would open as a table's rows because the step kept in it is a table).
+    const leavesOnly = opensAsRows(node, kept?.has(id) ? kids.filter((k) => !isRevealOnly(nodeIndex.get(k))) : kids)
     const display: EntityDisplay = !open ? 'card' : leavesOnly ? 'rows' : 'frame'
     const window = Math.max(0, windows[id] ?? (display === 'rows' ? rowsWindow : frameWindow))
-    const shown = open ? kids.slice(0, window) : []
+    const keptHere = kept?.get(id)
+    let paged = 0
+    // The window takes the first children pages brought; what is kept is drawn beside it, in order.
+    const shown = !open ? [] : !keptHere ? kids.slice(0, window)
+      : kids.filter((k) => (!isRevealOnly(nodeIndex.get(k)) && paged++ < window) || keptHere.has(k))
     const total = count != null ? Math.max(count, kids.length) : null
-    const moreOnServer = pagerHasMore(id) ?? (total != null ? total > kids.length : false)
+    // No page read yet and nothing counted: a container a reveal went through holds more than the
+    // step it keeps, as far as anyone knows.
+    const moreOnServer = pagerHasMore(id) ?? (total != null ? total > kids.length : !!keptHere)
     const hidden = !open ? 0
       : total != null ? total - shown.length
       : kids.length - shown.length > 0 ? kids.length - shown.length
@@ -191,8 +211,9 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     rootIds = stableOrder(kidsOf(scopeRootId), nodeIndex)
   } else {
     const top: string[] = []
+    const keptTop = kept?.get(TOP)
     for (const n of nodes) {
-      if (!isDrawable(n.id, n)) continue
+      if (!isDrawable(n.id, n) || (isRevealOnly(n) && !keptTop?.has(n.id))) continue
       const parentEdge = containment.parentEdgeOf.get(n.id)
       if (!parentEdge || !nodeIndex.has(parentEdge.source)) top.push(n.id)
     }

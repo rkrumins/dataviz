@@ -1,7 +1,8 @@
 /**
  * Going to an entity: what the board must change to draw it — back out of the scope as far as it
- * and the entity's path agree, open the way down, widen a window that leaves it out, focus inside
- * past a window's cap — and where the camera goes.
+ * and the entity's path agree, open the way down, widen a window that leaves it out, keep beside
+ * the window a step no window reaches (past the cap, or brought by the reveal alone) — and where
+ * the camera goes.
  */
 import { describe, expect, it } from 'vitest'
 import { planIsDone, revealCamera, revealPlan, type RevealInput } from '../model/reveal'
@@ -17,31 +18,54 @@ function input(over: Partial<RevealInput> = {}): RevealInput {
     expanded: new Set(['a', 'b', 'c']),
     kidsOf: (id) => (id === 'a' ? ['b', ...kids('a')] : id === 'b' ? ['c', ...kids('b')] : kids(id)),
     windowOf: () => FRAME,
+    revealOnly: () => false,
+    kept: () => false,
     ...over,
   }
 }
 
 describe('what going to an entity changes', () => {
   it('widens the window that leaves it out, a Show more at a time', () => {
-    expect(revealPlan('target', input())).toEqual({ scope: [], open: [], widen: { c: 60 } })
+    expect(revealPlan('target', input())).toEqual({ scope: [], open: [], widen: { c: 60 }, keep: [] })
   })
 
   it('opens what is closed on the way down — and widens it once it is open', () => {
     const plan = revealPlan('target', input({ expanded: new Set(['a']), windowOf: (id) => (id === 'a' ? FRAME : null) }))
-    expect(plan).toEqual({ scope: [], open: ['b', 'c'], widen: {} })
+    expect(plan).toEqual({ scope: [], open: ['b', 'c'], widen: {}, keep: [] })
   })
 
   it('keeps the scope when it holds the entity, and backs out only as far as they agree', () => {
     expect(revealPlan('target', input({ scope: ['a', 'b'], windowOf: (id) => (id === 'c' ? { ...FRAME, window: 60 } : FRAME) })))
-      .toEqual({ scope: ['a', 'b'], open: [], widen: {} })
+      .toEqual({ scope: ['a', 'b'], open: [], widen: {}, keep: [] })
     expect(revealPlan('target', input({ scope: ['a', 'x'], windowOf: () => ({ ...FRAME, window: 60 }) })).scope).toEqual(['a'])
     // Focused inside the entity itself: back out to where it is drawn.
     expect(revealPlan('c', input({ path: ['a', 'b'], scope: ['a', 'b', 'c'] })).scope).toEqual(['a', 'b'])
   })
 
-  it('focuses inside the container no window can reach it in', () => {
+  it('keeps a step no window can reach beside its container’s window — the board stays where it is', () => {
     const far = { ...input(), kidsOf: (id: string) => (id === 'c' ? [...kids('c').slice(0, 40), ...kids('x').slice(0, 250), 'target'] : input().kidsOf(id)) }
-    expect(revealPlan('target', { ...far, expanded: new Set() })).toEqual({ scope: ['a', 'b', 'c'], open: [], widen: {} })
+    expect(revealPlan('target', { ...far, expanded: new Set() })).toEqual({ scope: [], open: ['a', 'b', 'c'], widen: {}, keep: [['c', 'target']] })
+  })
+
+  it('keeps every step only the reveal brought, the top one at the top of the board — before a window is known', () => {
+    const brought = new Set(['a', 'b', 'target'])
+    const plan = revealPlan('target', input({
+      expanded: new Set(),
+      windowOf: () => null,
+      kidsOf: (id) => input().kidsOf(id).filter((k) => !brought.has(k)),
+      revealOnly: (id) => brought.has(id),
+    }))
+    expect(plan).toEqual({ scope: [], open: ['a', 'b', 'c'], widen: {}, keep: [[null, 'a'], ['a', 'b'], ['c', 'target']] })
+    // Drilled in: the top is the scope's own children.
+    expect(revealPlan('target', input({ scope: ['a'], kidsOf: (id) => input().kidsOf(id).filter((k) => k !== 'b'), revealOnly: (id) => id === 'b' })).keep)
+      .toEqual([['a', 'b']])
+  })
+
+  it('keeps nothing twice: what is kept already is drawn', () => {
+    const kept = (c: string | null, id: string) => (c === 'c' && id === 'target') || (c === null && id === 'a')
+    const plan = revealPlan('target', input({ kidsOf: (id) => input().kidsOf(id).filter((k) => k !== 'target'), revealOnly: (id) => id === 'target' || id === 'a', kept }))
+    expect(plan).toEqual({ scope: [], open: [], widen: {}, keep: [] })
+    expect(planIsDone(plan, [])).toBe(true)
   })
 
   it('stops at a rows card’s own cap', () => {

@@ -101,7 +101,9 @@ export interface VisibleTree {
 }
 
 /** Id of a container's "+N more" tile; `null` owner = the top of the board. */
-export const moreTileId = (ownerId: string | null) => `more:${ownerId ?? '__top__'}`
+/** The key the top of the board goes by where a container's id would (tiles, pins, kept children). */
+export const TOP = '__top__'
+export const moreTileId = (ownerId: string | null) => `more:${ownerId ?? TOP}`
 /** Id of the chip at the board's edge for lineage with an entity outside the scope: on the left
  *  for what flows in from it, on the right for what flows out to it. */
 export const stubTileId = (side: 'in' | 'out', entityId: string) => `stub:${side}:${entityId}`

@@ -10,7 +10,7 @@
 import { createContext, useContext } from 'react'
 import { createStore, useStore, type StoreApi } from 'zustand'
 import type { GraphArrangement } from '@/types/schema'
-import type { Arrangement, Containment, FlowDirection } from '../model/types'
+import { TOP, type Arrangement, type Containment, type FlowDirection } from '../model/types'
 
 /** A card moved by hand: where it sits, relative to what holds it. */
 export interface Point { x: number; y: number }
@@ -18,10 +18,27 @@ export interface Point { x: number; y: number }
 export type Pins = Readonly<Record<string, Point>>
 /** The key a card moved by hand is kept under: per container, so a card moved inside one
  *  container keeps its place there (`__top__`: the top of the board). */
-export const pinKey = (containerId: string | null, id: string) => `${containerId ?? '__top__'}>${id}`
+export const pinKey = (containerId: string | null, id: string) => `${containerId ?? TOP}>${id}`
 
 /** Children shown in a frame, and as rows, before a "+N more"; what each "Show more" adds; caps. */
 export const WINDOW = { frame: 12, rows: 12, frameStep: 24, rowsStep: 25, frameMax: 200, rowsMax: 100 } as const
+
+/** A child drawn beside its container's window: `[container, child]` (`TOP`: the top of the board). */
+export type Kept = readonly [string, string]
+/** The most children kept beside one container's window, and in all (the oldest go first). */
+export const KEPT_PER_CONTAINER = 24
+export const KEPT_MAX = 500
+
+/** Per container (`TOP`: the top of the board), the children kept beside its window. */
+export function keptIndex(kept: readonly Kept[]): ReadonlyMap<string, ReadonlySet<string>> {
+  const index = new Map<string, Set<string>>()
+  for (const [container, id] of kept) {
+    const set = index.get(container)
+    if (set) set.add(id)
+    else index.set(container, new Set([id]))
+  }
+  return index
+}
 
 export interface ExplorerState {
   arrangement: Arrangement
@@ -35,6 +52,10 @@ export interface ExplorerState {
   scope: readonly string[]
   /** Cards moved by hand, per arrangement (Flow lays itself out: none). */
   pins: Readonly<Record<Containment, Pins>>
+  /** Children a reveal drew beside their container's window, oldest first — so going to one deep in
+   *  a container of thousands draws it, not the thousands before it. For this session only: a saved
+   *  arrangement does not carry them. */
+  kept: readonly Kept[]
 
   setArrangement: (a: Arrangement) => void
   setDirection: (d: FlowDirection) => void
@@ -49,6 +70,8 @@ export interface ExplorerState {
   showMore: (id: string, display: 'frame' | 'rows', loaded: number) => number
   /** Show at least this many of each container's children (going to one past its window). */
   widen: (windows: Readonly<Record<string, number>>) => void
+  /** Draw these children beside their container's window (null: the top of the board). */
+  keep: (pairs: ReadonlyArray<readonly [string | null, string]>) => void
   setScope: (path: readonly string[]) => void
   /** Move a card by hand in the current arrangement. */
   pin: (key: string, at: Point) => void
@@ -88,6 +111,7 @@ export function createExplorerStore(init?: GraphArrangement | null): ExplorerSto
     windows: start?.windows ?? {},
     scope: start?.scope ?? [],
     pins: start?.pins ?? NO_PINS,
+    kept: [],
 
     setArrangement: (arrangement) => set({ arrangement }),
     setDirection: (d) => set((s) => (s.arrangement === 'flow' ? s : { directions: { ...s.directions, [s.arrangement]: d } })),
@@ -127,6 +151,23 @@ export function createExplorerStore(init?: GraphArrangement | null): ExplorerSto
       const cur = get().windows
       const grow = Object.entries(wider).filter(([id, n]) => n > (cur[id] ?? 0))
       if (grow.length > 0) set({ windows: { ...cur, ...Object.fromEntries(grow) } })
+    },
+    keep: (pairs) => {
+      if (pairs.length === 0) return
+      const fresh = pairs.map(([c, id]): Kept => [c ?? TOP, id])
+      const isFresh = new Set(fresh.map(([c, id]) => `${c}>${id}`))
+      if (get().kept.filter(([c, id]) => isFresh.has(`${c}>${id}`)).length === isFresh.size) return
+      // Kept again: moved to the newest.
+      const all = [...get().kept.filter(([c, id]) => !isFresh.has(`${c}>${id}`)), ...fresh]
+      const per = new Map<string, number>()
+      const next: Kept[] = []
+      for (let i = all.length - 1; i >= 0 && next.length < KEPT_MAX; i--) {
+        const n = per.get(all[i][0]) ?? 0
+        if (n >= KEPT_PER_CONTAINER) continue
+        per.set(all[i][0], n + 1)
+        next.push(all[i])
+      }
+      set({ kept: next.reverse() })
     },
     setScope: (scope) => set({ scope: [...scope] }),
     pin: (key, at) => set((s) => {

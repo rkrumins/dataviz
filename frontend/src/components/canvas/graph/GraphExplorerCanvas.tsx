@@ -36,7 +36,6 @@ import { useAggregatedEdgesCacheVersion, useAggregatedLineage } from '@/hooks/us
 import { useGraphHydration } from '@/hooks/useGraphHydration'
 import { useHolderRollups } from '@/hooks/useHolderRollups'
 import { useViewLibrary } from '@/hooks/useViewLibrary'
-import { useRevealNode } from '@/hooks/useRevealNode'
 import { useCanvasInteractions } from '@/hooks/useCanvasInteractions'
 import { useCanvasKeyboard } from '@/hooks/useCanvasKeyboard'
 import {
@@ -45,7 +44,7 @@ import {
 } from '@/hooks/useViewSchema'
 import { useGraphProvider } from '@/providers/GraphProviderContext'
 import type { AggregatedEdgeInfo } from '@/providers/GraphDataProvider'
-import { useCanvasStore, type LineageEdge } from '@/store/canvas'
+import { useCanvasStore, type LineageEdge, type LineageNode } from '@/store/canvas'
 import { useConnectionVisibility } from '@/store/connectionVisibility'
 import { useCanvasReveal } from '@/store/canvasReveal'
 import { EXPLORER_TOP_LEVEL_PAGE, useExplorerTopLevelFeed } from '@/store/graphExplorer'
@@ -96,13 +95,15 @@ import { crossings } from './model/figures'
 import { overviewBlocks, type OverviewBlock } from './model/overview'
 import { planIsDone, revealCamera, revealPlan } from './model/reveal'
 import type { VisibleTree } from './model/types'
-import { buildVisibleTree, isDrawable, stableOrder } from './model/visibleModel'
+import { buildVisibleTree, isDrawable, isRevealOnly, stableOrder } from './model/visibleModel'
+import { useBoardReveal } from './useBoardReveal'
+import { LANDED_NOWHERE, type RevealOutcome } from '@/hooks/useRevealSearchHit'
 import { StructurePanel, type StructurePanelProps } from './navigator/StructurePanel'
 import { BoardFocus, BoardFocusContext } from './state/boardFocus'
 import { BoardPorts, BoardPortsContext } from './state/boardPorts'
 import { BoardView, BoardViewContext } from './state/boardView'
 import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, writeMine, type Camera } from './state/arrangement'
-import { createExplorerStore, directionOf, ExplorerStoreContext, pinKey, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
+import { createExplorerStore, directionOf, ExplorerStoreContext, keptIndex, pinKey, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
 import { NODE_TYPE, newFlowCache, STUBS_PER_SIDE, toFlowNodes, toStubNodes, type BoardNode } from './toFlow'
 import { geometryCheck } from './layout/geometryCheck'
 import { PROBES, probe } from '@/lib/probes'
@@ -127,8 +128,6 @@ function ExplorerHost({ className }: { className?: string }) {
 }
 
 const EMPTY_SET: ReadonlySet<string> = new Set()
-/** The shared reveal opens nothing on the board: the board opens the way itself. */
-const keepExpanded = () => {}
 const NO_LINKS: readonly SiblingEdge[] = []
 const NO_PORTS: ReadonlyMap<string, PortCounts> = new Map()
 const WINDOW_MAX = { frame: WINDOW.frameMax, rows: WINDOW.rowsMax }
@@ -168,6 +167,17 @@ const RESTORE_MAX = 300
 const REVEAL_GIVE_UP_MS = 2000
 const REVEAL_FOLLOW_MS = 3000
 
+/** An entity the board is going to: the path it was asked along (else as loaded), and who waits to
+ *  hear where the reader landed. */
+interface PendingReveal {
+  id: string
+  path?: readonly string[]
+  landed?: (outcome: RevealOutcome) => void
+}
+
+/** What an entity is called on the board, for a note about where a reveal landed. */
+const nameOf = (node: LineageNode | undefined, id: string) => String(node?.data?.label ?? id)
+
 function ExplorerCanvas({ className, start, userId }: { className?: string; start: GraphArrangement | null; userId: string | null }) {
   const isSchemaReady = useViewSchemaIsReady()
   const activeView = useActiveView()
@@ -179,6 +189,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const expanded = useExplorer((s) => s.expanded)
   const windows = useExplorer((s) => s.windows)
   const scope = useExplorer((s) => s.scope)
+  const kept = useExplorer((s) => s.kept)
+  const keptMap = useMemo(() => keptIndex(kept), [kept])
 
   // ── What is loaded ──────────────────────────────────────────────
   const nodes = useCanvasStore((s) => s.nodes)
@@ -215,7 +227,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // ── What the board shows ───────────────────────────────────────
   const topLevelCount = useMemo(() => {
     let n = 0
-    for (const node of nodes) if (!containment.parentEdgeOf.has(node.id)) n++
+    for (const node of nodes) if (!containment.parentEdgeOf.has(node.id) && !isRevealOnly(node)) n++
     return n
   }, [nodes, containment])
   const scopeRootId = scope.length > 0 ? scope[scope.length - 1] : null
@@ -233,8 +245,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     nodes, nodeIndex, containment, expanded, windows,
     loading: loadingNodes ?? EMPTY_SET, failed: failedNodes ?? EMPTY_SET, pagerHasMore,
     scopeRootId, canContain, frameWindow: WINDOW.frame, rowsWindow: WINDOW.rows, topMore,
-    windowMax: WINDOW_MAX,
-  })), [nodes, nodeIndex, containment, expanded, windows, loadingNodes, failedNodes, pagerHasMore, scopeRootId, canContain, topMore])
+    windowMax: WINDOW_MAX, kept: keptMap,
+  })), [nodes, nodeIndex, containment, expanded, windows, loadingNodes, failedNodes, pagerHasMore, scopeRootId, canContain, topMore, keptMap])
 
   // ── Lineage ────────────────────────────────────────────────────
   const isContainment = useViewIsContainmentEdge()
@@ -630,7 +642,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const anchor = useRef<{ id: string; before: Box; morph?: boolean } | null>(null)
   // Going to an entity (below): the one asked for, until the board draws it — and once there, the
   // camera keeps it where it put it while the board settles around it.
-  const pendingReveal = useRef<{ id: string } | null>(null)
+  const pendingReveal = useRef<PendingReveal | null>(null)
   const following = useRef<{ id: string; box: Box; zoom: number; until: number } | null>(null)
   useLayoutEffect(() => {
     const a = anchor.current
@@ -970,6 +982,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       void rf.setCenter(cam.x, cam.y, { zoom: cam.zoom, duration: reducedMotion() ? 0 : 450 })
       following.current = { id: pending.id, box, zoom: cam.zoom, until: performance.now() + REVEAL_FOLLOW_MS }
       useCanvasStore.getState().pulseNode(pending.id)
+      pending.landed?.({ landedOn: 'hit', urn: pending.id, displayName: nameOf(latest.current.nodeIndex.get(pending.id), pending.id) })
       return
     }
     const L = latest.current
@@ -979,11 +992,16 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       return
     }
     const s = explorer.getState()
+    const keptHere = keptIndex(s.kept)
     const plan = revealPlan(pending.id, {
-      path: pathTo(pending.id),
+      path: pending.path ?? pathTo(pending.id),
       scope: s.scope,
       expanded: s.expanded,
-      kidsOf: (id) => stableOrder(childrenOf(L.containment, id).filter((k) => isDrawable(k, L.nodeIndex.get(k))), L.nodeIndex),
+      // What pages brought, in the order windows take them: a step only a reveal brought is kept.
+      kidsOf: (id) => stableOrder(childrenOf(L.containment, id).filter((k) => {
+        const node = L.nodeIndex.get(k)
+        return isDrawable(k, node) && !isRevealOnly(node)
+      }), L.nodeIndex),
       windowOf: (id) => {
         const item = L.visible.items.get(id)
         if (item?.kind !== 'entity' || !item.expanded) return null
@@ -994,13 +1012,20 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
           max: rows ? WINDOW.rowsMax : WINDOW.frameMax,
         }
       },
+      revealOnly: (id) => isRevealOnly(L.nodeIndex.get(id)),
+      kept: (container, id) => !!keptHere.get(container ?? TOP)?.has(id),
     })
     // Nothing left to change: what it waits for is loading (or never comes, and the timer gives up).
     if (planIsDone(plan, s.scope)) return
-    if (plan.scope.length !== s.scope.length) s.setScope(plan.scope)
+    if (plan.scope.length !== s.scope.length || plan.scope.some((id, i) => id !== s.scope[i])) s.setScope(plan.scope)
+    s.keep(plan.keep)
     if (plan.open.length > 0) {
       s.open(plan.open)
-      for (const id of plan.open) if (childrenOf(L.containment, id).length === 0) void L.loadChildren(id)
+      // A container opened on the way with nothing from a page shows what its first page brings —
+      // unless the reveal keeps its step there, which is all the way needs.
+      for (const id of plan.open) {
+        if (childrenOf(L.containment, id).length === 0) void L.loadChildren(id)
+      }
     }
     s.widen(plan.widen)
   }, [rf, revealBoxOf, explorer, pathTo])
@@ -1018,8 +1043,11 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     following.current = { ...f, box: after }
     void rf.setCenter(cam.x, cam.y, { zoom: cam.zoom, duration: reducedMotion() ? 0 : TWEEN_MS })
   }, [layout, visible, rf, revealBoxOf])
-  const goThere = useCallback((id: string) => {
-    const pending = { id }
+  /** Draw an entity (its path loaded) and bring it into view; resolves where the reader landed. */
+  const goThere = useCallback((id: string, path?: readonly string[]): Promise<RevealOutcome> => new Promise((resolve) => {
+    // A reveal asked before this one landed lands nowhere now.
+    pendingReveal.current?.landed?.(LANDED_NOWHERE)
+    const pending: PendingReveal = { id, path, landed: resolve }
     pendingReveal.current = pending
     // The reader asked for the camera: the board is not framed over it when its lineage lands.
     cameraTouched.current = true
@@ -1027,25 +1055,21 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     setTimeout(() => {
       if (pendingReveal.current !== pending) return
       pendingReveal.current = null
+      const L = latest.current
       // Still not drawn: focused inside what holds it, it is — if the board can draw it at all.
-      if (isDrawable(id, latest.current.nodeIndex.get(id))) goTo(pathTo(id), { pulse: id })
+      if (isDrawable(id, L.nodeIndex.get(id))) {
+        goTo(path ?? pathTo(id), { pulse: id })
+        resolve({ landedOn: 'hit', urn: id, displayName: nameOf(L.nodeIndex.get(id), id) })
+        return
+      }
+      const deepest = [...(path ?? pathTo(id))].reverse().find((step) => revealBoxOf(step))
+      resolve(deepest ? { landedOn: 'ancestor', urn: deepest, displayName: nameOf(L.nodeIndex.get(deepest), deepest) } : LANDED_NOWHERE)
     }, REVEAL_GIVE_UP_MS)
-  }, [advanceReveal, goTo, pathTo])
-  // The drawer's Locate, a search hit's "Show on canvas" and the toolbar's reveal all come here,
-  // after an entity not loaded yet has had its containers loaded down to it.
-  const parentMap = useMemo(() => {
-    const m = new Map<string, string>()
-    for (const [child, edge] of containment.parentEdgeOf) m.set(child, edge.source)
-    return m
-  }, [containment])
-  const reveal = useRevealNode({
-    parentMap,
-    // The board opens the way itself (`goThere`): only what lies below its scope, and widened.
-    setExpandedNodes: keepExpanded,
-    loadChildren,
-    provider,
-    focus: goThere,
-  })
+  }), [advanceReveal, goTo, pathTo, revealBoxOf])
+  // The drawer's Locate, a search hit's "Show on canvas", the trail and the toolbar's reveal all
+  // come here — for an entity loaded or not, however deep (`useBoardReveal`).
+  const { revealPath } = useBoardReveal({ provider, containmentTypes, lineageTypes, goThere })
+  const reveal = useCallback((id: string) => revealPath(id), [revealPath])
   useCanvasReveal(reveal)
 
   const actions = useMemo<BoardActions>(() => ({
@@ -1139,7 +1163,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       return item?.kind === 'entity' ? item.isContainer : false
     },
     open: (ids) => explorer.getState().open(ids),
-    parentOf: (id) => parentMap.get(id),
+    parentOf: (id) => containment.parentEdgeOf.get(id)?.source,
     loadFirstPages: (ids) => loadChildrenBatch(ids),
     cancelLoad: cancelChildLoad,
     loading: loadingNodes ?? EMPTY_SET,

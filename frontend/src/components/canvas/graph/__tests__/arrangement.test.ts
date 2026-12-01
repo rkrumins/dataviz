@@ -7,7 +7,8 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import type { GraphArrangement } from '@/types/schema'
 import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, writeMine } from '../state/arrangement'
-import { createExplorerStore } from '../state/explorerStore'
+import { KEPT_MAX, KEPT_PER_CONTAINER, createExplorerStore, keptIndex } from '../state/explorerStore'
+import { TOP } from '../model/types'
 
 const A: GraphArrangement = {
   v: 1, arrangement: 'tree', directions: { nested: 'LR', tree: 'TB' },
@@ -33,13 +34,13 @@ describe('reading an arrangement back', () => {
   it('drops what it can not hold rather than failing the board', () => {
     const got = sanitizeArrangement({
       v: 1, arrangement: 'grid', directions: { nested: 'RL', tree: 'TB' },
-      expanded: ['d:0', '', 7, 'd:0'], scope: 'd:0', windows: { 'd:0': 0, 'd:1': 24, 'd:2': Infinity },
+      expanded: ['d:0', '', 7, 'd:0'], scope: 'd:0', windows: { 'd:0': 0, 'd:1': 24, 'd:2': Infinity, 'd:3': 5000 },
       pins: { nested: { a: { x: 1, y: Number.NaN }, b: { x: 2, y: 3 } }, sideways: { c: { x: 0, y: 0 } } },
       viewport: { x: 0, y: 0, zoom: 40 },
     })
     expect(got).toEqual({
       v: 1, arrangement: 'nested', directions: { tree: 'TB' },
-      expanded: ['d:0'], scope: [], windows: { 'd:1': 24 }, pins: { nested: { b: { x: 2, y: 3 } } },
+      expanded: ['d:0'], scope: [], windows: { 'd:1': 24, 'd:3': 200 }, pins: { nested: { b: { x: 2, y: 3 } } },
     })
   })
 
@@ -79,6 +80,37 @@ describe('widening a window', () => {
     expect(store.getState().windows).toEqual({ c: 36, d: 60 })
     store.getState().widen({ c: 30, d: 60 })
     expect(notified).toBe(1)
+  })
+})
+
+describe('children kept beside a window', () => {
+  it('keeps each once, newest last, the top of the board under its own key — and says nothing when nothing changes', () => {
+    const store = createExplorerStore()
+    store.getState().keep([['c', 'x'], [null, 'r']])
+    store.getState().keep([['c', 'y']])
+    let notified = 0
+    store.subscribe(() => { notified++ })
+    store.getState().keep([['c', 'x']])
+    expect(notified).toBe(0)
+    expect(store.getState().kept).toEqual([['c', 'x'], [TOP, 'r'], ['c', 'y']])
+    expect(keptIndex(store.getState().kept).get('c')).toEqual(new Set(['x', 'y']))
+  })
+
+  it('keeps at most so many per container and in all, letting the oldest go', () => {
+    const store = createExplorerStore()
+    store.getState().keep(Array.from({ length: KEPT_PER_CONTAINER + 5 }, (_, i) => ['c', `k${i}`] as const))
+    const inC = store.getState().kept.filter(([c]) => c === 'c').map(([, id]) => id)
+    expect(inC).toHaveLength(KEPT_PER_CONTAINER)
+    expect(inC[0]).toBe('k5')
+    store.getState().keep(Array.from({ length: KEPT_MAX }, (_, i) => [`p${i}`, 'k'] as const))
+    expect(store.getState().kept).toHaveLength(KEPT_MAX)
+    expect(store.getState().kept.some(([c]) => c === 'c')).toBe(false)
+  })
+
+  it('is not saved with the board', () => {
+    const store = createExplorerStore()
+    store.getState().keep([['c', 'x']])
+    expect(JSON.stringify(arrangementOf(store.getState()))).not.toContain('"x"')
   })
 })
 

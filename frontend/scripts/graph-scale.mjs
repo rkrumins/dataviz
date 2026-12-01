@@ -14,6 +14,9 @@
  *   scale-wide       a domain, then its 100,000-child folder: Show more to the cap, Focus inside,
  *                    page the top, pan
  *   scale-wide-100k  go to child #50,000 of the 100,000-child folder (Locate)
+ *   scale-reveal     go to entities no page has loaded: 20 and 30 levels down, child #50,000, an
+ *                    orphan past the top level's first page, a member of a containment cycle — each
+ *                    drawn with its path alone, timed to the pulse
  *   scale-deep30     open a chain thirty levels down, one level at a time
  *   scale-fanout     Open level twice over a domain of 300 (hundreds of hundreds)
  *   scale-churn      300 seeded random actions; the gate at every settle, glides sampled
@@ -33,7 +36,7 @@ const args = process.argv.slice(2)
 const DEV = args.includes('--dev')
 const BUILD = !args.includes('--no-build')
 const NAMES = args.filter((a) => !a.startsWith('--'))
-const ALL = ['scale-first', 'scale-wide', 'scale-wide-100k', 'scale-deep30', 'scale-fanout', 'scale-churn']
+const ALL = ['scale-first', 'scale-wide', 'scale-wide-100k', 'scale-reveal', 'scale-deep30', 'scale-fanout', 'scale-churn']
 const FIXTURES = NAMES.length ? NAMES : ALL
 const PORT = DEV ? 5199 : 5299
 const OUT = '.harness'
@@ -191,6 +194,19 @@ async function panFrames(page) {
   })
 }
 
+/** The first folder three levels down that a self-containing chain starts from (in the page). */
+function findChain() {
+  const e = window.__harness.estate
+  for (let r = 0; r < 300; r++) for (const f1 of e.childrenOf(`r:${r}`)) {
+    if (e.kindOf(f1) !== 'folder') continue
+    for (const f2 of e.childrenOf(f1)) {
+      if (e.kindOf(f2) !== 'folder') continue
+      for (const f3 of e.childrenOf(f2)) if (e.kindOf(f3) === 'folder') return f3
+    }
+  }
+  return null
+}
+
 /** A seeded random number generator, so a churn run can be replayed. */
 function rng(seed) {
   let s = seed >>> 0 || 1
@@ -259,24 +275,44 @@ try {
     if (fixture === 'scale-wide-100k') {
       await loadTopUntil(page, fixture, 'r:0')
       const target = await page.evaluate(() => window.__harness.childrenOf('r:0/f:0')[50_000])
-      const row = await step(page, fixture, `go to ${target}`, () => page.evaluate((u) => window.__harness.reveal(u), target))
-      const there = await page.evaluate((u) => !!window.__rf.getInternalNode(u), target)
-      if (!there) console.log(`  · not drawn after the reveal (expected until PS1's revealPath): ${row.wall} ms`)
+      const row = await step(page, fixture, `go to ${target}`, async () => {
+        await page.evaluate((u) => window.__harness.reveal(u), target)
+        await page.waitForFunction((u) => !!(window.__rf.getInternalNode(u) || document.querySelector(`[data-row-id="${CSS.escape(u)}"]`)), target, { timeout: 15_000 }).catch(() => {})
+      })
+      const there = await page.evaluate((u) => !!(window.__rf.getInternalNode(u) || document.querySelector(`[data-row-id="${CSS.escape(u)}"]`)), target)
+      if (!there) fail(fixture, `child #50,000 not drawn after the reveal (${row.wall} ms)`)
       else ok(`child #50,000 drawn in ${row.wall} ms`)
     }
 
+    if (fixture === 'scale-reveal') {
+      const chain = await page.evaluate(findChain)
+      const deep = (d) => { let u = chain; while (u.split('/').length - 1 < d) u += '/f:0'; return u }
+      const targets = await page.evaluate(() => ({
+        wide: window.__harness.childrenOf('r:0/f:0')[50_000],
+        cycle: window.__harness.estate.parentsOf('r:2/f:1')[1] ?? 'r:2/f:1',
+      }))
+      for (const [label, target] of [
+        ['20 levels down', deep(20)], ['30 levels down', deep(30)], ['child #50,000', targets.wide],
+        ['an orphan past the first page', 'o:900'], ['a member of a cycle', targets.cycle],
+      ]) {
+        let drawnMs = null
+        const row = await step(page, fixture, `go to ${label}`, async () => {
+          const t0 = Date.now()
+          await page.evaluate((u) => window.__harness.reveal(u), target)
+          // Drawn as a card, or as a row of its table's card.
+          drawnMs = await page.waitForFunction((u) => !!(document.querySelector(`.react-flow__node[data-id="${CSS.escape(u)}"]`) || document.querySelector(`[data-row-id="${CSS.escape(u)}"]`)), target, { timeout: 15_000 })
+            .then(() => Date.now() - t0).catch(() => null)
+        })
+        row.drawnMs = drawnMs
+        if (drawnMs == null) fail(fixture, `${label}: ${target} never drawn`)
+        else ok(`${label} (${target.length > 48 ? `…${target.slice(-40)}` : target}) drawn in ${drawnMs} ms, ${row.nodes} cards on the board`)
+        // A reveal draws a path, not what lies beside it.
+        if (row.nodes > 600) fail(fixture, `${label}: ${row.nodes} cards drawn for one reveal`)
+      }
+    }
+
     if (fixture === 'scale-deep30') {
-      const chain = await page.evaluate(() => {
-        const e = window.__harness.estate
-        for (let r = 0; r < 300; r++) for (const f1 of e.childrenOf(`r:${r}`)) {
-          if (e.kindOf(f1) !== 'folder') continue
-          for (const f2 of e.childrenOf(f1)) {
-            if (e.kindOf(f2) !== 'folder') continue
-            for (const f3 of e.childrenOf(f2)) if (e.kindOf(f3) === 'folder') return f3
-          }
-        }
-        return null
-      })
+      const chain = await page.evaluate(findChain)
       if (!chain) fail(fixture, 'no chain in the estate')
       else {
         const path = chain.split('/')

@@ -161,6 +161,14 @@ Every new capability ships behind its own switch, off by default.
     frame, no card drawn twice, every card exactly where the layout put it), recording how long each
     step took, the longest task, memory and what the board did; a `graph-scale` workflow runs it on
     every change to the board.
+  - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
+    canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
+    container, a top-level entity past the first page, inside a containment cycle — in about a
+    tenth of a second over a 40 ms link. Only its path is loaded (one store update: the entities on
+    it, the containment between them and its lineage) and drawn: each container on the way keeps
+    the step beside its window rather than widening to it, so going to the 50,000th child draws
+    one card, not fifty thousand. Warming a search hit up loads its path without moving anything on
+    the board, and the shared reveal of the other canvases no longer loops on a containment cycle.
 - **Playground** (`playgroundEnabled`): your own workspace at its first stage — one shared sandbox
   anyone who can sign in may join, on its own sandbox provider, with a per-person graph quota.
   - **Three ways to start:** a sample (a retail pipeline, a customer 360, an ML feature pipeline),

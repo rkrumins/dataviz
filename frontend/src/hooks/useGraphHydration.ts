@@ -6,6 +6,7 @@ import type { ViewFeedPage } from '@/types/searchView'
 import { httpStatusOf } from '@/services/graphRequestFailure'
 import { probe } from '@/lib/probes'
 import { primeLineageFor } from '@/lib/primeLineageFor'
+import { childrenOf, containmentIndexOf, nodeIndexOf } from '@/lib/storeIndex'
 import { useGraphProvider, useGraphProviderContext } from '@/providers/GraphProviderContext'
 import { useViewExecutionContext } from '@/providers/ViewExecutionContext'
 import {
@@ -130,8 +131,11 @@ function childPagerAt(
     parentId: string, direction: 'asc' | 'desc', containmentEdgeTypes: string[],
 ): { parentNode: LineageNode; childCount: number; at: ChildPageState } | null {
     const { nodes, edges, _nodeIndex, childPaging } = useCanvasStore.getState()
-    const parentNode = nodes.find(n => n.id === parentId)
-    if (!parentNode) return null
+    // Read through the indexes built once per array (`lib/storeIndex.ts`): asked once per page of
+    // every parent, a scan of the whole store each time grew with everything loaded.
+    const held = nodeIndexOf(nodes)
+    const parentNode = held.get(parentId)
+    if (!parentNode || parentNode.id !== parentId) return null
     const nodeData = parentNode.data as { childCount?: number | null; metadata?: { childCount?: number | null } }
     // UNKNOWN IS NOT ZERO.
     //
@@ -150,26 +154,23 @@ function childPagerAt(
     const resumable = !!live && live.direction === direction && live.childCount === childCount
         && (live.lastUrn === null || _nodeIndex.has(live.lastUrn))
     if (resumable) return live.hasMore ? { parentNode, childCount, at: live } : null
-    const existingNodeIds = new Set(nodes.map(n => n.id))
-    // Optimistic, unsaved children aren't part of the backend's `childCount` and have no
-    // server page — counting them would trip the "all loaded" short-circuit.
-    // Tally only SAVED children here.
-    const pendingNodeIds = new Set(
-        nodes.filter(n => n.data?.isPending === 'create').map(n => n.id),
-    )
-    // A child primed out of band by a search reveal (`useRevealSearchHit`)
-    // is not "loaded" by any page — same rule as optimistic children.
-    const revealedNodeIds = new Set(
-        nodes.filter(n => n.data?.viaReveal).map(n => n.id),
-    )
-    // Count loaded SAVED children via containment edges (ontology-driven)
-    const currentChildrenCount = edges.filter(e => {
-        if (e.source !== parentId) return false
-        if (!existingNodeIds.has(e.target)) return false
-        if (e.data?.isPending === 'create' || pendingNodeIds.has(e.target)) return false
-        if (revealedNodeIds.has(e.target)) return false
-        return isContainmentEdgeType(normalizeEdgeType(e), containmentEdgeTypes)
-    }).length
+    // Count loaded SAVED children via containment edges (ontology-driven). Optimistic, unsaved
+    // children aren't part of the backend's `childCount` and have no server page — counting them
+    // would trip the "all loaded" short-circuit; nor is a child primed out of band by a search
+    // reveal (`viaReveal`), which no page loaded.
+    const containment = containmentIndexOf(edges, containmentEdgeTypes)
+    let currentChildrenCount = 0
+    for (const kid of childrenOf(containment, parentId)) {
+        const child = held.get(kid)
+        if (!child || child.id !== kid) continue
+        if (child.data?.isPending === 'create' || child.data?.viaReveal) continue
+        // The edge placing it here, when it is the one the index kept; a child with a second parent
+        // is looked for among this parent's edges.
+        const placing = containment.parentEdgeOf.get(kid)
+        const edge = placing?.source === parentId ? placing : edges.find((e) => e.source === parentId && e.target === kid)
+        if (edge?.data?.isPending === 'create') continue
+        currentChildrenCount += 1
+    }
     // If we have all children, don't refetch
     if (currentChildrenCount >= childCount && childCount > 0) return null
     return { parentNode, childCount, at: { offset: 0, hasMore: true, direction, lastUrn: null, childCount } }

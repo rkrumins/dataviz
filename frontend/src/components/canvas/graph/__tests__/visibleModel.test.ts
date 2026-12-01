@@ -4,8 +4,8 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { moreTileId, skeletonId, type VisibleEntity } from '../model/types'
-import { contains, estate, node, tree } from './fixtures'
+import { TOP, moreTileId, skeletonId, type VisibleEntity } from '../model/types'
+import { contains, estate, node, tree, type Estate } from './fixtures'
 
 const entity = (t: ReturnType<typeof tree>, id: string) => t.items.get(id) as VisibleEntity
 
@@ -134,3 +134,62 @@ describe('the board’s visible tree', () => {
     expect(entity(all, 'd0').capped).toBe(false)
   })
 })
+
+describe('children a reveal keeps beside a window', () => {
+  /** d0's 20 systems, every one brought by a page, plus `extra` brought by a reveal alone. */
+  const revealed = (extra: string[]): Estate => {
+    const est = estate(1, 20)
+    for (const id of extra) {
+      est.nodes.push({ ...node(id, 'system', id, 0), data: { ...node(id, 'system', id, 0).data, viaReveal: true } } as typeof est.nodes[number])
+      est.edges.push(contains('d0', id))
+    }
+    return est
+  }
+  const kept = (pairs: Array<[string, string]>) => {
+    const map = new Map<string, Set<string>>()
+    for (const [c, id] of pairs) map.set(c, new Set([...(map.get(c) ?? []), id]))
+    return map
+  }
+
+  it('draws a kept child past the window beside it, in order, and counts it as shown', () => {
+    const t = tree(estate(1, 20), { expanded: new Set(['d0']), kept: kept([['d0', 'd0.s17']]) })
+    const kids = t.children.get('d0')!
+    expect(kids).toHaveLength(14)                  // the window's 12, the kept one, the tile
+    expect(kids[12]).toBe('d0.s17')
+    expect(t.items.get(moreTileId('d0'))).toMatchObject({ hidden: 7 })
+  })
+
+  it('never draws a child only a reveal brought unless it is kept — warming a hit up shifts no window', () => {
+    // "d0.a" sorts before every other system: drawn, it would push the 12th out of the window.
+    const est = revealed(['d0.a'])
+    const before = tree(estate(1, 20), { expanded: new Set(['d0']) }).children.get('d0')
+    expect(tree(est, { expanded: new Set(['d0']) }).children.get('d0')).toEqual(before)
+    const t = tree(est, { expanded: new Set(['d0']), kept: kept([['d0', 'd0.a']]) })
+    // Kept, it is drawn — beside the window, which still takes the first 12 pages brought.
+    expect(t.children.get('d0')!.slice(0, 13)).toEqual(['d0.a', ...before!.slice(0, 12)])
+  })
+
+  it('opens a container as a frame or rows by what pages brought — not by the one step a reveal keeps', () => {
+    // A domain no page has opened, keeping a column a reveal went to: a domain holds systems.
+    const est = { nodes: [node('d', 'domain', 'Finance', 400)], edges: [contains('d', 'col')] }
+    est.nodes.push({ ...node('col', 'column', 'id', 0), data: { ...node('col', 'column', 'id', 0).data, viaReveal: true } } as typeof est.nodes[number])
+    const t = tree(est, { expanded: new Set(['d']), pagerHasMore: () => undefined, kept: kept([['d', 'col']]) })
+    expect(entity(t, 'd')).toMatchObject({ display: 'frame', hiddenChildren: 399 })
+    expect(t.children.get('d')).toEqual(['col', moreTileId('d')])
+  })
+
+  it('draws a root only a reveal brought at the top only when kept there', () => {
+    const est = estate(2, 1)
+    const stray = { ...node('d9', 'domain', 'Zeta', 3), data: { ...node('d9', 'domain', 'Zeta', 3).data, viaReveal: true } } as typeof est.nodes[number]
+    est.nodes.push(stray)
+    expect(tree(est).roots).toEqual(['d0', 'd1'])
+    expect(tree(est, { kept: kept([[TOP, 'd9']]) }).roots).toEqual(['d0', 'd1', 'd9'])
+  })
+
+  it('keeps beside a drilled-into container’s children what a reveal brought there', () => {
+    const est = revealed(['d0.zz'])
+    expect(tree(est, { scopeRootId: 'd0' }).roots).not.toContain('d0.zz')
+    expect(tree(est, { scopeRootId: 'd0', kept: kept([['d0', 'd0.zz']]) }).roots).toContain('d0.zz')
+  })
+})
+

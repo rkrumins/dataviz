@@ -29,7 +29,7 @@ import type { AggregatedEdgeInfo } from '@/providers/GraphDataProvider'
 import type { LineageEdge } from '@/store/canvas'
 import { normalizeEdgeType } from '@/store/schema'
 import type { SiblingEdge } from '../layout/order'
-import { moreTileId, stubTileId, type VisibleEntity, type VisibleTree } from './types'
+import { TOP, moreTileId, stubTileId, type VisibleEntity, type VisibleTree } from './types'
 
 /** Where a line meets the board. */
 export interface LineEnd {
@@ -500,7 +500,7 @@ export function presentLines(lines: readonly BoardLine[], mode: LineMode, budget
 }
 
 /** The board's top level, as a container key. */
-export const TOP = '__top__'
+export { TOP }
 
 /**
  * Lineage between siblings, per container (`TOP` for the top of the board): each line projected

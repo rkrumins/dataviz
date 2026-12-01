@@ -528,8 +528,10 @@ function mergeGraphNow(
   batchNodes.forEach((id) => nodeIndex.add(id))
   batchEdges.forEach((id) => edgeIndex.add(id))
   return {
-    nodes: [...(enriched ?? state.nodes), ...uniqueNodes],
-    edges: [...state.edges, ...uniqueEdges],
+    // An array nothing was added to or filled in stays the same array: everything indexed by it
+    // (`lib/storeIndex.ts`) holds, and what reads only nodes does not re-render for an edge.
+    nodes: uniqueNodes.length > 0 ? [...(enriched ?? state.nodes), ...uniqueNodes] : enriched ?? state.nodes,
+    edges: uniqueEdges.length > 0 ? [...state.edges, ...uniqueEdges] : state.edges,
     _nodeIndex: nodeIndex,
     _edgeIndex: edgeIndex,
   }
@@ -1176,25 +1178,42 @@ function enrichNode(existing: LineageNode, incoming: LineageNode): LineageNode {
   return filled ? ({ ...existing, data: filled } as LineageNode) : existing
 }
 
+/** Each held node's position in a `nodes` array, built once per array (the store replaces the
+ *  array on every change, so a different array is a different key). */
+const POSITIONS = new WeakMap<readonly LineageNode[], Map<string, number>>()
+
+function positionsOf(nodes: readonly LineageNode[]): Map<string, number> {
+  let at = POSITIONS.get(nodes)
+  if (!at) {
+    at = new Map()
+    for (let i = 0; i < nodes.length; i++) at.set(nodes[i].id, i)
+    POSITIONS.set(nodes, at)
+  }
+  return at
+}
+
 /**
- * One pass over the held nodes, filling whatever the incoming duplicates can
- * complete. Returns null when nothing changed — the caller then keeps the
- * existing array and React re-renders nothing. O(nodes + dupes), the same
- * order as the copy the caller was doing anyway.
+ * Fill whatever the incoming duplicates can complete, each found by its
+ * position. Returns null when nothing changed — the caller then keeps the
+ * existing array and React re-renders nothing. The copy is made only when
+ * something did change, and keeps every position (so it shares the map).
  */
 function enrichAll(
   nodes: LineageNode[],
   dupes: Map<string, LineageNode>,
 ): LineageNode[] | null {
-  let changed = false
-  const next = nodes.map((n) => {
-    const incoming = dupes.get(n.id)
-    if (!incoming) return n
-    const merged = enrichNode(n, incoming)
-    if (merged !== n) changed = true
-    return merged
-  })
-  return changed ? next : null
+  const at = positionsOf(nodes)
+  let next: LineageNode[] | null = null
+  for (const [id, incoming] of dupes) {
+    const i = at.get(id)
+    if (i === undefined || nodes[i]?.id !== id) continue
+    const merged = enrichNode(nodes[i], incoming)
+    if (merged === nodes[i]) continue
+    next ??= nodes.slice()
+    next[i] = merged
+  }
+  if (next) POSITIONS.set(next, at)
+  return next
 }
 
 /** Record a drawer move. A move from the middle of the trail drops whatever

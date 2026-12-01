@@ -10,12 +10,14 @@
  * limits the server holds a default to, so a stale or tampered copy can never break a board.
  */
 import type { GraphArrangement } from '@/types/schema'
-import type { ExplorerState } from './explorerStore'
+import { WINDOW, type ExplorerState } from './explorerStore'
 
 /** The server's limits (backend `GraphArrangement`). */
 const MAX_IDS = 5000
 const MAX_SCOPE = 64
 const MAX_ID_LENGTH = 2048
+/** The most children any window shows (a saved window past it would draw thousands of cards). */
+const WINDOW_MOST = Math.max(WINDOW.frameMax, WINDOW.rowsMax)
 
 export interface Camera { x: number; y: number; zoom: number }
 
@@ -43,7 +45,7 @@ export function sanitizeArrangement(raw: unknown): GraphArrangement | null {
   const windows: Record<string, number> = {}
   if (record(raw.windows)) {
     for (const [id, n] of Object.entries(raw.windows).slice(-MAX_IDS)) {
-      if (isId(id) && finite(n) && n >= 1 && n <= 10_000) windows[id] = Math.round(n)
+      if (isId(id) && finite(n) && n >= 1 && n <= 10_000) windows[id] = Math.min(WINDOW_MOST, Math.round(n))
     }
   }
   const pins: NonNullable<GraphArrangement['pins']> = {}
