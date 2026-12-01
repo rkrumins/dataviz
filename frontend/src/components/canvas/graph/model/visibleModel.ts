@@ -40,8 +40,9 @@ export interface VisibleModelInput {
   rowsWindow: number
   /** Skeleton cards while a frame's first page loads, at most. */
   skeletonMax?: number
-  /** Top-level entities the board has not loaded yet (the feed has more): a tile at the top of the
-   *  board stands for them. Null count = unknown. Absent = none. */
+  /** Entities at the top of the board not loaded yet (the feed has more; drilled in, the scope's
+   *  children not loaded): a tile at the top of the board stands for them. Null count = unknown.
+   *  Absent = none. */
   topMore?: { hidden: number | null }
 }
 
@@ -109,7 +110,8 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     const open = isContainer && expanded.has(id)
     const isLoading = loading.has(id)
     const isFailed = failed.has(id)
-    const display: EntityDisplay = !open ? 'card' : opensAsRows(node, kids) ? 'rows' : 'frame'
+    const leavesOnly = opensAsRows(node, kids)
+    const display: EntityDisplay = !open ? 'card' : leavesOnly ? 'rows' : 'frame'
     const window = Math.max(0, windows[id] ?? (display === 'rows' ? rowsWindow : frameWindow))
     const shown = open ? kids.slice(0, window) : []
     const total = count != null ? Math.max(count, kids.length) : null
@@ -119,7 +121,7 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
       : kids.length - shown.length > 0 ? kids.length - shown.length
       : moreOnServer ? null : 0
     const entity: VisibleEntity = {
-      kind: 'entity', id, parentId, depth, display, expanded: open, isContainer,
+      kind: 'entity', id, parentId, depth, display, expanded: open, isContainer, deep: isContainer && !leavesOnly,
       childCount: count, loadedChildren: kids.length,
       rows: display === 'rows' ? shown : [],
       hiddenChildren: hidden, loading: isLoading, failed: isFailed,
@@ -172,7 +174,7 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     place(id, null, 0)
     if (items.has(id)) roots.push(id)
   }
-  if (topMore && !scopeRootId && (topMore.hidden == null || topMore.hidden > 0)) {
+  if (topMore && (topMore.hidden == null || topMore.hidden > 0)) {
     const mid = moreTileId(null)
     items.set(mid, { kind: 'more', id: mid, parentId: null, ownerId: null, depth: 0, hidden: topMore.hidden })
     roots.push(mid)

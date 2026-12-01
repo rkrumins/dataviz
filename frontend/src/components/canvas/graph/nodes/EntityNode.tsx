@@ -11,7 +11,7 @@
  */
 import { memo, useRef, type CSSProperties, type ReactNode } from 'react'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
-import { ChevronRight, Info, Loader2, Plus, RotateCw } from 'lucide-react'
+import { ChevronRight, Focus, Info, Loader2, Plus, RotateCw } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { useCanvasIdentityProperty } from '@/components/dataSource/NodeIdentity'
@@ -25,7 +25,7 @@ import { usePreferencesStore } from '@/store/preferences'
 import { useBoardActions, useBoardTokens } from '../boardContext'
 import { rowSlot } from '../model/lines'
 import type { VisibleEntity } from '../model/types'
-import { lightClass, useEntityLight } from '../state/boardFocus'
+import { lightClass, useEntityLight, useIsPointedAt } from '../state/boardFocus'
 import { sameBoardNode, type BoardNode, type EntityNodeData } from '../toFlow'
 import { PortRails } from './PortRails'
 
@@ -136,15 +136,31 @@ function Handles({ data }: { data: EntityNodeData }) {
 }
 
 
-/** The hover tools at a card's (or header's) right end. CSS-only, so a pointer that leaves
- *  without a mouseleave never strands them. */
-function HoverTools({ id, name }: { id: string; name: string }) {
+/** The hover tools at a card's (or header's) right end: focus inside it, its details. Drawn while
+ *  the pointer is on it (the board's focus store, which every move off a card clears). */
+const TOOL = 'nodrag nopan w-6 h-6 rounded-md flex items-center justify-center bg-canvas-elevated/90 text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/10 shadow-sm'
+
+function HoverTools({ id, name, deep }: { id: string; name: string; deep: boolean }) {
   const actions = useBoardActions()
+  // Drawn for the card under the pointer only: a board of hundreds of cards carries none of them.
+  const pointed = useIsPointedAt(id)
+  if (!pointed) return null
   return (
-    <span className="gx-actions absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-0 pointer-events-none group-hover/gx:opacity-100 group-hover/gx:pointer-events-auto transition-opacity duration-150">
+    <span className="gx-actions absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 animate-in fade-in duration-150">
+      {deep && (
+        <button
+          type="button"
+          className={TOOL}
+          aria-label={`Focus inside ${name}`}
+          title="Focus inside"
+          onClick={(e) => { e.stopPropagation(); actions.focusInside(id) }}
+        >
+          <Focus className="w-3.5 h-3.5" />
+        </button>
+      )}
       <button
         type="button"
-        className="nodrag nopan w-6 h-6 rounded-md flex items-center justify-center bg-canvas-elevated/90 text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/10 shadow-sm"
+        className={TOOL}
         aria-label={`Details of ${name}`}
         title="Details"
         onClick={(e) => { e.stopPropagation(); actions.openDetails(id) }}
@@ -212,7 +228,7 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
     >
       <span className="gx-accent absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full" style={{ backgroundColor: look.color }} aria-hidden />
       <Header id={id} entity={entity} look={look} />
-      <HoverTools id={id} name={look.name} />
+      <HoverTools id={id} name={look.name} deep={entity.deep} />
       <PortRails end={id} />
       <Handles data={data} />
     </div>
@@ -250,7 +266,7 @@ function FrameView({ id, data, selected }: { id: string; data: EntityNodeData; s
             </span>
           )}
         </Header>
-        <HoverTools id={id} name={look.name} />
+        <HoverTools id={id} name={look.name} deep={entity.deep} />
         <PortRails end={id} />
       </div>
       <span className="gx-far-title" aria-hidden>{look.name}</span>
@@ -323,7 +339,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
       <span className="gx-accent absolute left-0 top-2 w-[3px] rounded-r-full" style={{ backgroundColor: look.color, height: t.cardH - 16 }} aria-hidden />
       <div className="relative flex items-center pl-1.5 pr-2" style={{ height: t.cardH }}>
         <Header id={id} entity={entity} look={look} />
-        <HoverTools id={id} name={look.name} />
+        <HoverTools id={id} name={look.name} deep={entity.deep} />
         <PortRails end={id} />
       </div>
       <div className="gx-detail">

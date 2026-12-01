@@ -9,7 +9,7 @@ import { containmentIndexOf } from '@/lib/storeIndex'
 import type { AggregatedEdgeInfo } from '@/providers/GraphDataProvider'
 import type { LineageEdge } from '@/store/canvas'
 import { OrderMemory } from '../layout/orderMemory'
-import { lineFrontier, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from '../model/lines'
+import { boundaryStubs, lineFrontier, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from '../model/lines'
 import { moreTileId } from '../model/types'
 import { isDrawable } from '../model/visibleModel'
 import { estate, node, tree, type Estate } from './fixtures'
@@ -187,5 +187,33 @@ describe('the order a container keeps', () => {
     expect(memory.edgesFor('c', ['a', 'b'], ab, true)).toBe(ab)       // settles on the lineage that landed
     expect(memory.edgesFor('c', ['a', 'b'], ba, false)).toBe(ab)      // later lineage reshuffles nothing
     expect(memory.edgesFor('c', ['a', 'b', 'x'], ba, false)).toBe(ba) // new children: follows again
+  })
+})
+
+describe('lineage leaving a scope', () => {
+  function scoped(est: Estate, scope: string, boundary: string[], cells: AggregatedEdgeInfo[], flows: LineageEdge[] = []) {
+    const t = tree(est, { scopeRootId: scope })
+    const containment = containmentIndexOf(est.edges, ['CONTAINS'])
+    const byId = new Map(est.nodes.map((n) => [n.id, n]))
+    const frontier = lineFrontier(t, (id) => (containment.childrenOf.get(id) ?? []).filter((k) => isDrawable(k, byId.get(k))))
+    return projectLines({
+      tree: t, parentOf: (id) => containment.parentEdgeOf.get(id)?.source,
+      relationships: flows, cells, frontier: { ...frontier, boundary },
+    })
+  }
+
+  it('lands on a chip per entity outside: flows in on the left, flows out on the right', () => {
+    const p = scoped(estate(3, 2), 'd0', ['d1', 'd2'], [cell('d1', 'd0.s0', 7), cell('d0.s1', 'd2', 4), cell('d1', 'd2', 9)])
+    expect(p.lines.map((l) => l.id)).toEqual(['d0.s1>stub:out:d2', 'stub:in:d1>d0.s0'])
+    expect(boundaryStubs(p.lines)).toEqual([
+      { id: 'stub:in:d1', side: 'in', entity: 'd1', weight: 7 },
+      { id: 'stub:out:d2', side: 'out', entity: 'd2', weight: 4 },
+    ])
+  })
+
+  it('takes a loaded relationship whose far end is outside to the chip above it', () => {
+    const p = scoped(estate(2, 2), 'd0', ['d1'], [], [flow('d0.s0', 'd1.s1.a0')])
+    expect(p.lines).toHaveLength(1)
+    expect(p.lines[0]).toMatchObject({ id: 'd0.s0>stub:out:d1', targetEntity: 'd1', weight: 1 })
   })
 })

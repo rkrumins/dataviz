@@ -13,6 +13,11 @@
  * by the board's own line layer at Edge density's budget. A container's children read in their
  * lineage's direction, and keep that order once its lineage has settled.
  *
+ * Saving: what the reader does with the board saves itself, for them, as they go (in their
+ * browser); a view can carry a default arrangement for whoever has not arranged it (state/
+ * arrangement.ts). Opening a view takes the reader's own, else the view's default, else the top
+ * level — and loads what the restored board has open, level by level.
+ *
  * Data flow: the canvas store (what is loaded) + the explorer store (what the reader opened) →
  * the visible tree → lineage → the layout → React Flow nodes and the line layer. The board never
  * writes the canvas store's nodes: it holds what is loaded, for every drawer and panel to read.
@@ -30,6 +35,7 @@ import { getEdgeTypeDefinition } from '@/utils/edgeTypeUtils'
 import { useAggregatedEdgesCacheVersion, useAggregatedLineage } from '@/hooks/useAggregatedLineage'
 import { useGraphHydration } from '@/hooks/useGraphHydration'
 import { useHolderRollups } from '@/hooks/useHolderRollups'
+import { useViewLibrary } from '@/hooks/useViewLibrary'
 import { useRevealNode } from '@/hooks/useRevealNode'
 import { useCanvasInteractions } from '@/hooks/useCanvasInteractions'
 import { useCanvasKeyboard } from '@/hooks/useCanvasKeyboard'
@@ -44,7 +50,12 @@ import { useCanvasReveal } from '@/store/canvasReveal'
 import { EXPLORER_TOP_LEVEL_PAGE, useExplorerTopLevelFeed } from '@/store/graphExplorer'
 import { usePersonaMode } from '@/store/persona'
 import { usePreferencesStore } from '@/store/preferences'
-import { normalizeEdgeType, useActiveView } from '@/store/schema'
+import { normalizeEdgeType, useActiveView, useSchemaStore } from '@/store/schema'
+import { useAuthStore } from '@/store/auth'
+import { useEffectiveBranchId, useIsDraftMode } from '@/store/branchStore'
+import { useLibraryCanEdit } from '@/store/viewLibraryStore'
+import { updateViewArrangement, viewToViewConfig } from '@/services/viewApiService'
+import type { GraphArrangement } from '@/types/schema'
 import { useCanvasEditGate } from '@/features/versioning/canvas/useDraftSave'
 import { useAppNotifications } from '@/components/ui/notifications'
 import { EntityDrawer } from '@/components/panels/entity/EntityDrawer'
@@ -56,7 +67,9 @@ import { edgeDashArray } from '../context-view/edgeDash'
 import { useExpandBelow } from '../context-view/useExpandBelow'
 import { BuilderEmptyState } from '../create/BuilderEmptyState'
 import { BoardActionsContext, BoardTokensContext, type BoardActions } from './boardContext'
+import { ArrangeMenu } from './chrome/ArrangeMenu'
 import { BoardLead } from './chrome/BoardLead'
+import { BoardPath } from './chrome/BoardPath'
 import { GraphBoard } from './GraphBoard'
 import type { LineLayerProps, LineLook } from './lines/LineLayer'
 import { reducedMotion, TWEEN_MS } from './motion'
@@ -64,12 +77,13 @@ import { layoutBoard, newLayoutCache, type Box } from './layout/board'
 import type { SiblingEdge } from './layout/order'
 import { OrderMemory } from './layout/orderMemory'
 import { boardTokens } from './layout/tokens'
-import { lineFrontier, portCounts, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from './model/lines'
+import { boundaryStubs, lineFrontier, portCounts, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from './model/lines'
 import { buildVisibleTree, isDrawable } from './model/visibleModel'
 import { BoardFocus, BoardFocusContext } from './state/boardFocus'
 import { BoardPorts, BoardPortsContext } from './state/boardPorts'
-import { createExplorerStore, ExplorerStoreContext, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
-import { NODE_TYPE, newFlowCache, toFlowNodes, toStructureEdges, type BoardNode } from './toFlow'
+import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, writeMine, type Camera } from './state/arrangement'
+import { createExplorerStore, ExplorerStoreContext, pinKey, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
+import { NODE_TYPE, newFlowCache, toFlowNodes, toStructureEdges, toStubNodes, type BoardNode } from './toFlow'
 
 export function GraphExplorerCanvas({ className }: { className?: string }) {
   const viewId = useActiveView()?.id ?? 'none'
@@ -78,20 +92,33 @@ export function GraphExplorerCanvas({ className }: { className?: string }) {
 }
 
 function ExplorerHost({ className }: { className?: string }) {
-  const [store] = useState(() => createExplorerStore())
+  const view = useActiveView()
+  const userId = useAuthStore((s) => s.user?.id ?? null)
+  // The reader's own arrangement of this view, else the view's default, else the top level.
+  const [start] = useState(() => (view ? readMine(userId, view.id) : null) ?? sanitizeArrangement(view?.layout?.graphArrangement))
+  const [store] = useState(() => createExplorerStore(start))
   return (
     <ExplorerStoreContext.Provider value={store}>
-      <ExplorerCanvas className={className} />
+      <ExplorerCanvas className={className} start={start} userId={userId} />
     </ExplorerStoreContext.Provider>
   )
 }
 
 const EMPTY_SET: ReadonlySet<string> = new Set()
 const NO_LINKS: readonly SiblingEdge[] = []
+const NO_IDS: readonly string[] = []
+/** Entities outside a scope its lineage is asked about, at most. */
+const MAX_BOUNDARY = 200
 /** The board holds still this long before its lineage is asked about. */
 const LINEAGE_SETTLE_MS = 250
+/** The reader's own arrangement saves this long after they last changed the board. */
+const SAVE_MS = 800
+/** A restored board's open containers load this many first pages per request, and at most this
+ *  many in all (past it, they open as the reader opens them). */
+const RESTORE_BATCH = 50
+const RESTORE_MAX = 300
 
-function ExplorerCanvas({ className }: { className?: string }) {
+function ExplorerCanvas({ className, start, userId }: { className?: string; start: GraphArrangement | null; userId: string | null }) {
   const isSchemaReady = useViewSchemaIsReady()
   const activeView = useActiveView()
   const provider = useGraphProvider()
@@ -133,10 +160,17 @@ function ExplorerCanvas({ className }: { className?: string }) {
     for (const node of nodes) if (!containment.parentEdgeOf.has(node.id)) n++
     return n
   }, [nodes, containment])
-  const hasTopMore = feed.viewId === activeView?.id && feed.hasMore
-  const topHidden = feed.total != null ? Math.max(0, feed.total - topLevelCount) || null : null
-  const topMore = useMemo(() => (hasTopMore ? { hidden: topHidden } : undefined), [hasTopMore, topHidden])
   const scopeRootId = scope.length > 0 ? scope[scope.length - 1] : null
+  // What the top of the board has not loaded: the top level's next pages, or — focused inside a
+  // container — its children not loaded yet.
+  const scopeTotal = scopeRootId ? (nodeIndex.get(scopeRootId)?.data?.childCount as number | undefined) : undefined
+  const scopeLoaded = scopeRootId ? childrenOf(containment, scopeRootId).length : 0
+  const scopeMore = scopeRootId ? pagerHasMore(scopeRootId) ?? (scopeTotal != null && scopeTotal > scopeLoaded) : false
+  const hasTopMore = scopeRootId ? scopeMore && scopeLoaded > 0 : feed.viewId === activeView?.id && feed.hasMore
+  const topHidden = scopeRootId
+    ? (scopeTotal != null ? Math.max(0, scopeTotal - scopeLoaded) || null : null)
+    : feed.total != null ? Math.max(0, feed.total - topLevelCount) || null : null
+  const topMore = useMemo(() => (hasTopMore ? { hidden: topHidden } : undefined), [hasTopMore, topHidden])
   const visible = useMemo(() => buildVisibleTree({
     nodes, nodeIndex, containment, expanded, windows,
     loading: loadingNodes ?? EMPTY_SET, failed: failedNodes ?? EMPTY_SET, pagerHasMore,
@@ -146,14 +180,28 @@ function ExplorerCanvas({ className }: { className?: string }) {
   // ── Lineage ────────────────────────────────────────────────────
   const isContainment = useViewIsContainmentEdge()
   const relationships = useMemo(() => edges.filter((e) => !isContainment(normalizeEdgeType(e))), [edges, isContainment])
-  const frontier = useMemo(
-    () => lineFrontier(visible, (id) => childrenOf(containment, id).filter((k) => isDrawable(k, nodeIndex.get(k)))),
-    [visible, containment, nodeIndex])
+  // Focused inside a container, the rest of the graph as loaded: the entities beside the scope and
+  // beside each container above it (the top level's included).
+  const boundary = useMemo(() => {
+    if (scope.length === 0) return NO_IDS
+    const inPath = new Set(scope)
+    const out: string[] = []
+    const add = (ids: readonly string[]) => {
+      for (const id of ids) if (!inPath.has(id) && isDrawable(id, nodeIndex.get(id))) out.push(id)
+    }
+    add(nodes.filter((n) => !containment.parentEdgeOf.has(n.id)).map((n) => n.id))
+    for (const id of scope.slice(0, -1)) add(childrenOf(containment, id))
+    return out.slice(0, MAX_BOUNDARY)
+  }, [scope, nodes, containment, nodeIndex])
+  const frontier = useMemo(() => ({
+    ...lineFrontier(visible, (id) => childrenOf(containment, id).filter((k) => isDrawable(k, nodeIndex.get(k)))),
+    boundary,
+  }), [visible, containment, nodeIndex, boundary])
   const { aggregatedEdges, fetchAggregated } = useAggregatedLineage({ granularity: null })
   const { holderEdges, fetchHolders } = useHolderRollups(null)
   const lineageVersion = useAggregatedEdgesCacheVersion(provider?.scopeKey)
   // Asked once the board holds still; `answered` names the board whose lineage has landed.
-  const askKey = `${lineageVersion}|${frontier.rows.join(',')}|${frontier.holders.join(',')}`
+  const askKey = `${lineageVersion}|${frontier.rows.join(',')}|${frontier.holders.join(',')}|${boundary.join(',')}`
   const [answered, setAnswered] = useState<string | null>(null)
   const asking = useRef<string | null>(null)
   const cells = useMemo(() => {
@@ -170,11 +218,15 @@ function ExplorerCanvas({ className }: { className?: string }) {
   // A container's children read in their lineage's direction, and keep that order once it settles.
   const links = useMemo(() => siblingLinks(projection.lines, visible), [projection, visible])
   const [orderMemory] = useState(() => new OrderMemory())
+  // Bumped by Tidy up: containers re-sort by their lineage as it is now.
+  const [tidyEpoch, setTidyEpoch] = useState(0)
   const lineageSettled = answered === askKey
   const siblingEdges = useCallback(
     (container: string | null, kids: readonly string[]) =>
       orderMemory.edgesFor(container ?? TOP, kids, links.get(container ?? TOP) ?? NO_LINKS, lineageSettled),
-    [orderMemory, links, lineageSettled])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- tidyEpoch: a Tidy up re-orders by the lineage the memory forgot
+    [orderMemory, links, lineageSettled, tidyEpoch])
+  const pins = useExplorer((s) => s.pins.nested)
 
   const density = usePreferencesStore((s) => s.canvasDensity) ?? 'comfortable'
   const persona = usePersonaMode()
@@ -185,8 +237,11 @@ function ExplorerCanvas({ className }: { className?: string }) {
 
   const [layoutCache] = useState(newLayoutCache)
   const layout = useMemo(
-    () => layoutBoard(arrangement, { tree: visible, tokens, direction, siblingEdges, cache: arrangement === 'nested' ? layoutCache : undefined }),
-    [arrangement, visible, tokens, direction, siblingEdges, layoutCache])
+    () => layoutBoard(arrangement, {
+      tree: visible, tokens, direction, siblingEdges, pins, scopeRootId,
+      cache: arrangement === 'nested' ? layoutCache : undefined,
+    }),
+    [arrangement, visible, tokens, direction, siblingEdges, pins, scopeRootId, layoutCache])
   // For the harness (scripts/graph-shot.mjs): how long the last layout took, and whether the
   // board's lineage has landed (a container's children re-sort once when it does).
   useEffect(() => {
@@ -197,9 +252,11 @@ function ExplorerCanvas({ className }: { className?: string }) {
   }, [lineageSettled])
 
   const [flowCache] = useState(newFlowCache)
-  const flowNodes = useMemo(
-    () => toFlowNodes(visible, layout, arrangement, direction, flowCache),
-    [visible, layout, arrangement, direction, flowCache])
+  const stubs = useMemo(() => boundaryStubs(projection.lines), [projection])
+  const flowNodes = useMemo(() => {
+    const board = toFlowNodes(visible, layout, arrangement, direction, flowCache)
+    return stubs.length === 0 ? board : [...board, ...toStubNodes(stubs, layout, tokens)]
+  }, [visible, layout, arrangement, direction, flowCache, stubs, tokens])
   const flowEdges = useMemo<Edge[]>(() => toStructureEdges(visible, arrangement, flowCache), [visible, arrangement, flowCache])
 
   // What handlers read: always the latest, never a re-created callback.
@@ -215,7 +272,7 @@ function ExplorerCanvas({ className }: { className?: string }) {
     if (f.rows.length === 0) return
     const timer = setTimeout(() => {
       asking.current = askKey
-      void Promise.allSettled([fetchAggregated(f.rows, f.rows), fetchHolders(f.rows, f.holders)])
+      void Promise.allSettled([fetchAggregated(f.rows, f.rows), fetchHolders(f.rows, [...f.holders, ...(f.boundary ?? [])])])
         .then(() => { if (asking.current === askKey) setAnswered(askKey) })
     }, LINEAGE_SETTLE_MS)
     return () => clearTimeout(timer)
@@ -297,13 +354,16 @@ function ExplorerCanvas({ className }: { className?: string }) {
   // re-sorts it, unless the reader has moved the camera by then. After that the camera moves only
   // when asked.
   const framed = useRef(false)
-  const reframed = useRef(false)
+  // A restored board comes back where the reader left it, and is not framed again.
+  const reframed = useRef(!!start?.viewport)
   const cameraTouched = useRef(false)
+  const camera = useRef<Camera | null>(start?.viewport ?? null)
   useEffect(() => {
     if (framed.current || !rf || flowNodes.length === 0) return
     framed.current = true
-    requestAnimationFrame(() => { void rf.fitView({ padding: 0.12, maxZoom: 1.1 }) })
-  }, [rf, flowNodes.length])
+    const at = start?.viewport
+    requestAnimationFrame(() => { void (at ? rf.setViewport(at) : rf.fitView({ padding: 0.12, maxZoom: 1.1 })) })
+  }, [rf, flowNodes.length, start])
   useEffect(() => {
     if (reframed.current || !lineageSettled || !rf || !framed.current) return
     reframed.current = true
@@ -313,6 +373,108 @@ function ExplorerCanvas({ className }: { className?: string }) {
     }, TWEEN_MS + 40)
     return () => clearTimeout(timer)
   }, [lineageSettled, rf])
+
+  // ── Saving the board ───────────────────────────────────────────
+  // The reader's own arrangement saves itself a moment after they last changed the board or moved
+  // the camera, and at once when they leave the view or the page. A board that is just what the
+  // view opens on (its default, or the top level) keeps no copy: the reader follows the view.
+  const viewId = activeView?.id ?? null
+  const saveSoon = useRef<(() => void) | null>(null)
+  useEffect(() => {
+    if (!viewId) return
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const flush = () => {
+      if (timer) clearTimeout(timer)
+      timer = null
+      const mine = arrangementOf(explorer.getState(), camera.current ?? undefined)
+      const view = useSchemaStore.getState().schema?.views.find((v) => v.id === viewId)
+      const opensOn = sanitizeArrangement(view?.layout?.graphArrangement) ?? arrangementOf(createExplorerStore().getState())
+      if (sameBoard(mine, opensOn)) forgetMine(userId, viewId)
+      else writeMine(userId, viewId, mine)
+    }
+    const schedule = () => {
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(flush, SAVE_MS)
+    }
+    const leave = () => { if (timer) flush() }
+    const unsubscribe = explorer.subscribe(schedule)
+    saveSoon.current = schedule
+    window.addEventListener('pagehide', leave)
+    return () => {
+      unsubscribe()
+      window.removeEventListener('pagehide', leave)
+      saveSoon.current = null
+      leave()
+    }
+  }, [explorer, userId, viewId])
+  const onMoveEnd = useCallback((event: MouseEvent | TouchEvent | null, viewport: Camera) => {
+    camera.current = viewport
+    if (event) saveSoon.current?.()
+  }, [])
+
+  // A restored board's open containers load their first pages, level by level, until what it
+  // has open is drawn (or the budget is spent); then opening is the reader's again.
+  const restoring = useRef(!!start && start.expanded.length > 0)
+  const restoreBudget = useRef(RESTORE_MAX)
+  useEffect(() => {
+    if (!restoring.current) return
+    const pending: string[] = []
+    for (const item of visible.items.values()) {
+      if (item.kind !== 'entity' || !item.expanded || item.loadedChildren > 0) continue
+      if (item.loading || item.failed || item.childCount === 0) continue
+      pending.push(item.id)
+      if (pending.length >= RESTORE_BATCH) break
+    }
+    if (pending.length > 0 && restoreBudget.current > 0) {
+      restoreBudget.current -= pending.length
+      void loadChildrenBatch(pending)
+    } else if (hydrationPhase === 'complete' && (loadingNodes?.size ?? 0) === 0) {
+      restoring.current = false
+    }
+  }, [visible, loadChildrenBatch, hydrationPhase, loadingNodes])
+
+  // ── The view's default arrangement ─────────────────────────────
+  const libraryBranchId = useEffectiveBranchId(activeView?.workspaceId ?? '', activeView?.dataSourceId ?? null, viewId)
+  useViewLibrary(viewId, libraryBranchId)
+  const canEditView = useLibraryCanEdit()
+  const inDraft = useIsDraftMode()
+  const viewDefault = useMemo(() => sanitizeArrangement(activeView?.layout?.graphArrangement), [activeView])
+  const board = useExplorer((s) => s)
+  const atDefault = useMemo(() => (viewDefault ? sameBoard(arrangementOf(board), viewDefault)
+    : board.expanded.size === 0 && board.scope.length === 0 && Object.keys(board.windows).length === 0
+      && Object.keys(board.pins.nested).length === 0 && Object.keys(board.pins.tree).length === 0), [board, viewDefault])
+  const [savingDefault, setSavingDefault] = useState(false)
+  const setDefault = useCallback(async (next: GraphArrangement | null) => {
+    if (!viewId) return
+    setSavingDefault(true)
+    try {
+      const saved = await updateViewArrangement(viewId, next)
+      useSchemaStore.getState().addOrUpdateView(viewToViewConfig(saved))
+      notify('success', next ? 'Saved as this view’s default arrangement.' : 'Cleared this view’s default arrangement.')
+    } catch (e) {
+      notify('error', `Couldn’t save the view’s default: ${(e as Error).message}`)
+    } finally {
+      setSavingDefault(false)
+    }
+  }, [viewId, notify])
+  const resetToDefault = useCallback(() => {
+    if (!viewId) return
+    forgetMine(userId, viewId)
+    for (const id of explorer.getState().expanded) cancelChildLoad(id)
+    if (viewDefault) {
+      explorer.getState().restore(viewDefault)
+      restoring.current = viewDefault.expanded.length > 0
+      restoreBudget.current = RESTORE_MAX
+    } else {
+      explorer.getState().restore({ v: 1, arrangement: explorer.getState().arrangement, expanded: [], scope: [], windows: {} })
+    }
+    if (!rf) return
+    const at = viewDefault?.viewport
+    requestAnimationFrame(() => { void (at ? rf.setViewport(at, { duration: 300 }) : rf.fitView({ padding: 0.12, maxZoom: 1.1, duration: 300 })) })
+  }, [viewId, userId, explorer, viewDefault, cancelChildLoad, rf])
+  const saveDefaultWhyNot = !canEditView ? 'Only people who can edit this view set its default'
+    : inDraft ? 'Set on the published view: a draft changes the graph, not this'
+    : null
 
   // ── Actions ────────────────────────────────────────────────────
   const loadMoreTopLevel = useCallback(async () => {
@@ -329,6 +491,87 @@ function ExplorerCanvas({ className }: { className?: string }) {
     }
   }, [provider, notify])
 
+  // ── Arranging by hand ──────────────────────────────────────────
+  // A card let go is kept where it was put, inside what holds it (in its content's coordinates).
+  const onNodeDrop = useCallback((id: string, at: { x: number; y: number }) => {
+    const item = latest.current.visible.items.get(id)
+    if (item?.kind !== 'entity') return
+    const offset = item.parentId ? { x: tokens.framePad, y: tokens.frameHeader + tokens.framePad } : { x: 0, y: 0 }
+    const holder = item.parentId ?? explorer.getState().scope.at(-1) ?? null
+    explorer.getState().pin(pinKey(holder, id), { x: Math.round(at.x - offset.x), y: Math.round(at.y - offset.y) })
+  }, [explorer, tokens])
+  /** Cards moved by hand back in line, and the order back to the lineage as it is now — in one
+   *  container, or across the board. */
+  const tidy = useCallback((containerId?: string) => {
+    const all = Object.keys(explorer.getState().pins.nested)
+    explorer.getState().unpin(containerId ? all.filter((k) => k.startsWith(`${containerId}>`)) : all)
+    orderMemory.forget(containerId ? [containerId] : undefined)
+    setTidyEpoch((n) => n + 1)
+  }, [explorer, orderMemory])
+
+  // ── Focus inside: the board becomes what a container holds ─────
+  // The camera dives into the container, then the board re-roots to it and frames what it holds;
+  // stepping back out frames the board around the container it came out of.
+  /** The containers above an entity, outermost first (as loaded). */
+  const pathTo = useCallback((id: string) => {
+    const up: string[] = []
+    const seen = new Set([id])
+    for (let p = latest.current.containment.parentEdgeOf.get(id)?.source; p && !seen.has(p); p = latest.current.containment.parentEdgeOf.get(p)?.source) {
+      seen.add(p)
+      up.unshift(p)
+    }
+    return up
+  }, [])
+  const pendingFrame = useRef<{ pulse?: string } | null>(null)
+  const goTo = useCallback((path: readonly string[], opts: { diveInto?: string; pulse?: string } = {}) => {
+    const L = latest.current
+    const box = opts.diveInto ? L.layout.absolute.get(opts.diveInto) : undefined
+    const cameFrom = explorer.getState().scope.at(-1)
+    const apply = () => {
+      explorer.getState().setScope(path)
+      const root = path.at(-1)
+      if (root && childrenOf(latest.current.containment, root).length === 0) void latest.current.loadChildren(root)
+      pendingFrame.current = { pulse: opts.pulse ?? (cameFrom && !path.includes(cameFrom) ? cameFrom : undefined) }
+    }
+    // The new board is framed once more when its lineage lands, unless the reader moves first.
+    reframed.current = false
+    cameraTouched.current = false
+    if (rf && box && !reducedMotion()) {
+      void rf.fitBounds({ x: box.x, y: box.y, width: box.w, height: Math.min(box.h, 400) }, { padding: 0.2, duration: 220 })
+      setTimeout(apply, 220)
+    } else {
+      apply()
+    }
+  }, [explorer, rf])
+  // Frame the board a new scope made (and point out the container the reader came out of).
+  useEffect(() => {
+    const frame = pendingFrame.current
+    if (!frame || !rf) return
+    pendingFrame.current = null
+    requestAnimationFrame(() => {
+      void rf.fitView({ padding: 0.12, maxZoom: 1.1, duration: reducedMotion() ? 0 : 320 })
+      if (frame.pulse) useCanvasStore.getState().pulseNode(frame.pulse)
+    })
+  }, [layout, rf])
+  // The path a scope names must be loaded to be drawn (a restored board's may not be): each step's
+  // container pages until the next step is found — or, when it never is, the board stops at the
+  // last step it could reach.
+  useEffect(() => {
+    if (scope.length === 0) return
+    const busy = (id: string) => loadingNodes?.has(id) ?? false
+    const done = (id: string) => pagerHasMore(id) === false || (failedNodes?.has(id) ?? false)
+    for (let i = 0; i < scope.length; i++) {
+      if (nodeIndex.has(scope[i])) continue
+      const parent = i > 0 ? scope[i - 1] : null
+      if (parent && busy(parent)) return
+      if (!parent || done(parent)) { explorer.getState().setScope(scope.slice(0, i)); return }
+      void loadChildren(parent)
+      return
+    }
+    const root = scope[scope.length - 1]
+    if (childrenOf(containment, root).length === 0 && !busy(root) && !done(root)) void loadChildren(root)
+  }, [scope, nodeIndex, containment, loadingNodes, failedNodes, pagerHasMore, loadChildren, explorer])
+
   const actions = useMemo<BoardActions>(() => ({
     toggle: (id) => {
       const L = latest.current
@@ -342,7 +585,12 @@ function ExplorerCanvas({ className }: { className?: string }) {
       }
     },
     showMore: (ownerId) => {
-      if (ownerId == null) { void loadMoreTopLevel(); return }
+      if (ownerId == null) {
+        const root = explorer.getState().scope.at(-1)
+        if (root) void latest.current.loadChildren(root)
+        else void loadMoreTopLevel()
+        return
+      }
       const L = latest.current
       const item = L.visible.items.get(ownerId)
       const display = item?.kind === 'entity' && item.display === 'rows' ? 'rows' : 'frame'
@@ -360,7 +608,10 @@ function ExplorerCanvas({ className }: { className?: string }) {
       if (L.loadingNodes.size > 0 || childrenOf(L.containment, id).length > 0) return
       void L.loadChildren(id)
     },
-  }), [explorer, loadMoreTopLevel])
+    focusInside: (id) => goTo([...pathTo(id), id], { diveInto: id }),
+    reach: (id) => goTo(pathTo(id), { pulse: id }),
+  }), [explorer, loadMoreTopLevel, goTo, pathTo])
+
 
   // ── Reveal: open the path to an entity, then frame and pulse it ──
   const parentMap = useMemo(() => {
@@ -455,14 +706,30 @@ function ExplorerCanvas({ className }: { className?: string }) {
     const item = visible.items.get(menuTarget.id)
     if (item?.kind !== 'entity' || !item.isContainer) return []
     const close = interactions.closeContextMenu
-    return [
+    const canFocus = item.deep
+    const canTidy = item.expanded && arrangement === 'nested'
+    const focusItem = {
+      id: 'gx-focus', label: 'Focus inside', icon: 'Focus', dividerAfter: !canTidy,
+      onClick: () => { close(); actions.focusInside(item.id) },
+    } satisfies ContextMenuAction
+    const tidyItem = {
+      id: 'gx-tidy', label: 'Tidy up inside', icon: 'Sparkles', dividerAfter: true,
+      onClick: () => { close(); tidy(item.id) },
+    } satisfies ContextMenuAction
+    const items: ContextMenuAction[] = [
       item.expanded
         ? { id: 'gx-close', label: 'Close', icon: 'ChevronsUp', onClick: () => { close(); actions.toggle(item.id) } }
         : { id: 'gx-open', label: 'Open', icon: 'ChevronsDown', onClick: () => { close(); actions.toggle(item.id) } },
       { id: 'gx-open-level', label: 'Open the next level inside', icon: 'ListTree', onClick: () => { close(); expandBelow.expand([item.id], false) } },
-      { id: 'gx-open-all', label: 'Open every level inside', icon: 'ArrowDownToLine', onClick: () => { close(); expandBelow.expand([item.id], true) }, dividerAfter: true },
+      {
+        id: 'gx-open-all', label: 'Open every level inside', icon: 'ArrowDownToLine', dividerAfter: !canFocus && !canTidy,
+        onClick: () => { close(); expandBelow.expand([item.id], true) },
+      },
+      ...(canFocus ? [focusItem] : []),
+      ...(canTidy ? [tidyItem] : []),
     ]
-  }, [menuTarget, visible, interactions.closeContextMenu, actions, expandBelow])
+    return items
+  }, [menuTarget, visible, interactions.closeContextMenu, actions, expandBelow, arrangement, tidy])
 
   // ── Minimap colours ────────────────────────────────────────────
   const colorOf = useMemo(() => {
@@ -491,6 +758,7 @@ function ExplorerCanvas({ className }: { className?: string }) {
       <CanvasToolRow
         lead={(
           <BoardLead
+            path={<BoardPath scope={scope} onGo={(depth) => goTo(scope.slice(0, depth))} />}
             arrangement={arrangement}
             onArrangement={(a) => explorer.getState().setArrangement(a)}
             onOpenLevel={() => expandBelow.expand(rootEntities, false)}
@@ -502,6 +770,18 @@ function ExplorerCanvas({ className }: { className?: string }) {
             canOpen={rootEntities.length > 0}
             canClose={expanded.size > 0}
             busy={expandBelow.running}
+            arrange={(
+              <ArrangeMenu
+                onTidy={arrangement === 'nested' ? () => tidy() : undefined}
+                onSaveDefault={() => void setDefault(arrangementOf(explorer.getState(), camera.current ?? undefined))}
+                saveDefaultWhyNot={saveDefaultWhyNot}
+                hasDefault={!!viewDefault}
+                atDefault={atDefault}
+                onReset={resetToDefault}
+                onClearDefault={canEditView && !inDraft ? () => void setDefault(null) : undefined}
+                saving={savingDefault}
+              />
+            )}
           />
         )}
         search={null}
@@ -539,6 +819,8 @@ function ExplorerCanvas({ className }: { className?: string }) {
                 onNodeContextMenu={onNodeContextMenu}
                 onPaneClick={clearSelection}
                 onMoveStart={(event) => { if (event) cameraTouched.current = true }}
+                onMoveEnd={onMoveEnd}
+                onNodeDrop={onNodeDrop}
                 showGrid={showGrid}
               >
                 {showMinimap && (

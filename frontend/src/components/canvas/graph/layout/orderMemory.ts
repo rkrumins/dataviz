@@ -23,4 +23,10 @@ export class OrderMemory {
     this.entries.set(container, { kids: key, edges: live, frozen: settled })
     return live
   }
+
+  /** Order these containers (or every one) by their lineage as it is now (Tidy up). */
+  forget(containers?: readonly string[]): void {
+    if (!containers) this.entries.clear()
+    else for (const c of containers) this.entries.delete(c)
+  }
 }

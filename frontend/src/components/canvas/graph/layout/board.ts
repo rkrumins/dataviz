@@ -10,11 +10,16 @@
  * below it — wrapping past `TREE_WRAP` — centred under it, joined by structure lines.
  *
  * Each container's arrangement is cached on what decides it (its children, their sizes, the links
- * between them, the direction and the geometry), so opening one container re-arranges only the
- * containers that hold it.
+ * between them, the cards moved by hand, the direction and the geometry), so opening one container
+ * re-arranges only the containers that hold it.
+ *
+ * Cards moved by hand (pins, nested only) keep their place inside what holds them; the rest keep
+ * their arranged place unless a moved card is in the way, then step down past it — nothing ever
+ * overlaps, and a frame grows to hold what was moved.
  */
 import type { FlowDirection, VisibleEntity, VisibleItem, VisibleTree } from '../model/types'
-import { arrange, type Point, type Size } from './arrange'
+import { pinKey, type Pins } from '../state/explorerStore'
+import { arrange, type Arranged, type Point, type Size } from './arrange'
 import { orderChildren, type ChildOrder, type SiblingEdge } from './order'
 import { tokensKey, type BoardTokens } from './tokens'
 
@@ -41,6 +46,11 @@ export interface LayoutOptions {
   siblingEdges?: (containerId: string | null, kids: readonly string[]) => readonly SiblingEdge[]
   /** Kept across layouts: what each container was arranged from, and how. */
   cache?: LayoutCache
+  /** Cards moved by hand: where each sits inside what holds it (`pinKey`), in its content's
+   *  coordinates (nested only). */
+  pins?: Pins
+  /** Focused inside a container: the container the top of the board stands in (for its pins). */
+  scopeRootId?: string | null
 }
 
 /** Children per row under an open card in the tree arrangement. */
@@ -62,6 +72,57 @@ export function rowsCardHeight(entity: VisibleEntity, t: BoardTokens): number {
 const edgeKey = (edges: readonly SiblingEdge[]) =>
   edges.map((e) => `${e.source}>${e.target}`).sort().join(',')
 
+interface Placed { x: number; y: number; w: number; h: number }
+const clash = (a: Placed, b: Placed, gap: number) =>
+  a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap
+
+/** Moved cards where they were put (never above or left of the content; the most recently moved
+ *  first, so it wins a clash); every other card where it was arranged — each stepping down past
+ *  whatever is in its way. */
+export function applyPins(
+  arranged: Arranged,
+  kids: readonly string[],
+  pinOf: (id: string) => Point | undefined,
+  sizeOf: (id: string) => Size,
+  gap: number,
+  /** How recently a card was moved (higher: more recently). */
+  recency: (id: string) => number = () => 0,
+): Arranged {
+  if (!kids.some((k) => pinOf(k))) return arranged
+  const placed: Placed[] = []
+  const positions = new Map<string, Point>()
+  const settle = (box: Placed) => {
+    for (let moved = true; moved;) {
+      moved = false
+      for (const o of placed) {
+        if (clash(box, o, gap)) { box = { ...box, y: o.y + o.h + gap }; moved = true }
+      }
+    }
+    placed.push(box)
+    return box
+  }
+  for (const k of kids.filter((id) => pinOf(id)).sort((a, b) => recency(b) - recency(a))) {
+    const p = pinOf(k)!
+    const s = sizeOf(k)
+    const box = settle({ x: Math.max(0, p.x), y: Math.max(0, p.y), w: s.w, h: s.h })
+    positions.set(k, { x: box.x, y: box.y })
+  }
+  for (const k of kids) {
+    if (pinOf(k)) continue
+    const a = arranged.positions.get(k)!
+    const s = sizeOf(k)
+    const box = settle({ x: a.x, y: a.y, w: s.w, h: s.h })
+    positions.set(k, { x: box.x, y: box.y })
+  }
+  let width = 0
+  let height = 0
+  for (const b of placed) {
+    width = Math.max(width, b.x + b.w)
+    height = Math.max(height, b.y + b.h)
+  }
+  return { positions, width, height }
+}
+
 function cached(
   cache: LayoutCache | undefined,
   containerId: string,
@@ -76,7 +137,8 @@ function cached(
 }
 
 export function layoutNested(opts: LayoutOptions): BoardLayout {
-  const { tree, tokens: t, direction, siblingEdges, cache } = opts
+  const { tree, tokens: t, direction, siblingEdges, cache, pins, scopeRootId } = opts
+  const pinRank = new Map(Object.keys(pins ?? {}).map((key, i) => [key, i]))
   const tk = tokensKey(t)
   const boxes = new Map<string, Box>()
   const sizes = new Map<string, Size>()
@@ -101,10 +163,14 @@ export function layoutNested(opts: LayoutOptions): BoardLayout {
   const arrangeChildren = (containerId: string | null, kids: readonly string[]) => {
     const edges = siblingEdges?.(containerId, kids) ?? NO_EDGES
     const kidSizes = kids.map((k) => { const s = sizeOf(k); return `${k}:${s.w}x${s.h}` }).join('|')
-    const key = `${direction}|${tk}|${kidSizes}|${edgeKey(edges)}`
+    const holder = containerId ?? scopeRootId ?? null
+    const pinOf = (k: string) => pins?.[pinKey(holder, k)]
+    const pinned = kids.map((k) => { const p = pinOf(k); return p ? `${k}@${p.x},${p.y}` : '' }).join('|')
+    const key = `${direction}|${tk}|${kidSizes}|${edgeKey(edges)}|${pinned}`
     return cached(cache, containerId ?? '__top__', key, () => {
       const order: ChildOrder = orderChildren(kids, edges)
-      return arrange(order, sizeOf, direction, gaps, card)
+      return applyPins(arrange(order, sizeOf, direction, gaps, card), kids, pinOf, sizeOf, t.gapCross,
+        (k) => pinRank.get(pinKey(holder, k)) ?? -1)
     })
   }
 

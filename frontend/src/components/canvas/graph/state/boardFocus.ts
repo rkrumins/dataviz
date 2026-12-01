@@ -157,6 +157,12 @@ export function usePointedEntity(): string | null {
   return useSyncExternalStore(focus.subscribe, focus.pointedEntity, () => null)
 }
 
+/** Whether the pointer is on this entity — a boolean, so a move re-renders the two it concerns. */
+export function useIsPointedAt(id: string): boolean {
+  const focus = useFocus()
+  return useSyncExternalStore(focus.subscribe, () => focus.pointedEntity() === id, () => false)
+}
+
 export function useBoardFocus(): BoardFocus {
   return useFocus()
 }

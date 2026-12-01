@@ -1,15 +1,24 @@
 /**
- * The board's two stand-ins: the "+N more" tile a container shows for the children it doesn't
- * draw (or the top of the board for top-level entities not loaded yet), and the skeleton card a
- * container shows while its first page loads.
+ * The board's stand-ins: the "+N more" tile a container shows for the children it doesn't draw
+ * (or the top of the board for what it has not loaded), the skeleton card a container shows while
+ * its first page loads, and — focused inside a container — the chips at the board's edges for
+ * lineage with what lies outside it.
  */
 import { memo } from 'react'
 import type { NodeProps } from '@xyflow/react'
-import { Plus } from 'lucide-react'
+import { ArrowRight, Plus } from 'lucide-react'
+import { DynamicIcon } from '@/components/ui/DynamicIcon'
+import { useViewEntityType } from '@/hooks/useViewSchema'
+import { resolveEntityName } from '@/lib/entityDisplayName'
+import { nodeIndexOf } from '@/lib/storeIndex'
+import { generateColorFromType, generateIconFallback } from '@/lib/type-visuals'
 import { cn } from '@/lib/utils'
+import { useCanvasStore } from '@/store/canvas'
+import { usePersonaMode } from '@/store/persona'
+import { formatCount } from '../lines/geometry'
 import { useBoardActions } from '../boardContext'
 import { lightClass, useEntityLight } from '../state/boardFocus'
-import { sameBoardNode, type BoardNode } from '../toFlow'
+import { sameBoardNode, type BoardNode, type StubNodeData } from '../toFlow'
 import { PortRails } from './PortRails'
 
 export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode>) {
@@ -49,3 +58,50 @@ export const SkeletonCard = memo(function SkeletonCard({ data }: NodeProps<Board
     </div>
   )
 }, sameBoardNode)
+
+/** A chip at the board's edge: lineage with an entity outside the scope — what flows in from it
+ *  (left) or out to it (right). A click goes there. */
+export const StubTile = memo(function StubTile({ id, data }: NodeProps<BoardNode>) {
+  if (data.kind !== 'stub') return null
+  return <Stub id={id} data={data} />
+}, sameBoardNode)
+
+function Stub({ id, data }: { id: string; data: StubNodeData }) {
+  const actions = useBoardActions()
+  const light = useEntityLight(id)
+  const node = useCanvasStore((s) => nodeIndexOf(s.nodes).get(data.entity))
+  const persona = usePersonaMode()
+  const typeId = String(node?.data?.type ?? '')
+  const type = useViewEntityType(typeId)
+  const name = resolveEntityName(node?.data, persona, data.entity)
+  const color = type?.visual?.color ?? generateColorFromType(typeId)
+  const inbound = data.side === 'in'
+  const dir = inbound ? 'in' : 'out'
+  const count = formatCount(data.weight)
+  const says = inbound ? `${count} ${data.weight === 1 ? 'flow' : 'flows'} in` : `${count} ${data.weight === 1 ? 'flow' : 'flows'} out`
+  return (
+    <button
+      type="button"
+      className={cn(
+        'gx-stub nodrag nopan relative h-full w-full rounded-xl border bg-canvas-elevated/95 flex items-center gap-2.5 px-2.5',
+        'shadow-[0_1px_2px_rgb(0_0_0/0.06)] hover:shadow-[0_6px_16px_-6px_rgb(0_0_0/0.25)] transition-shadow duration-150',
+        inbound ? 'flex-row text-left' : 'flex-row-reverse text-right',
+        lightClass(light),
+      )}
+      style={{ borderColor: `rgb(var(--nx-lineage-${dir}-rgb) / 0.4)` }}
+      data-tile-id={id}
+      onClick={(e) => { e.stopPropagation(); actions.reach(data.entity) }}
+      aria-label={`${says} ${inbound ? 'from' : 'to'} ${name} — go there`}
+      title={`${says} ${inbound ? 'from' : 'to'} ${name}. Go there.`}
+    >
+      <span className="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0" style={{ background: `${color}22` }}>
+        <DynamicIcon name={type?.visual?.icon ?? generateIconFallback(typeId)} className="w-3.5 h-3.5" style={{ color }} />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[12.5px] font-medium text-ink">{name}</span>
+        <span className="gx-detail block text-[10.5px] text-ink-muted tabular-nums">{says}</span>
+      </span>
+      <ArrowRight className="w-3.5 h-3.5 flex-shrink-0" style={{ color: `rgb(var(--nx-lineage-${dir}-rgb))` }} aria-hidden />
+    </button>
+  )
+}

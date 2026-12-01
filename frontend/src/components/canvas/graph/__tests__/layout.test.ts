@@ -169,3 +169,46 @@ describe('child order', () => {
     ), { numRuns: 100 })
   })
 })
+
+describe('cards moved by hand', () => {
+  const est = estate(1, 6)
+  const vt = tree(est, { expanded: new Set(['d0']) })
+  const base = layoutNested({ tree: vt, tokens: t, direction: 'LR' })
+  const contentOf = (id: string) => {
+    const b = base.boxes.get(id)!
+    return { x: b.x - t.framePad, y: b.y - t.frameHeader - t.framePad }
+  }
+
+  it('keep where they were put, and nothing else lands on them', () => {
+    const at = { x: 40, y: 0 }
+    const layout = layoutNested({ tree: vt, tokens: t, direction: 'LR', pins: { 'd0>d0.s3': at } })
+    const b = layout.boxes.get('d0.s3')!
+    expect({ x: b.x - t.framePad, y: b.y - t.frameHeader - t.framePad }).toEqual(at)
+    expect(siblingsOverlap(vt, layout)).toBeNull()
+  })
+
+  it('grow their frame to hold them', () => {
+    const far = { x: 2000, y: 900 }
+    const layout = layoutNested({ tree: vt, tokens: t, direction: 'LR', pins: { 'd0>d0.s1': far } })
+    const frame = layout.boxes.get('d0')!
+    const card = layout.absolute.get('d0.s1')!
+    expect(frame.w).toBeGreaterThan(base.boxes.get('d0')!.w)
+    expect(card.x + card.w).toBeLessThanOrEqual(frame.x + frame.w)
+    expect(card.y + card.h).toBeLessThanOrEqual(frame.y + frame.h)
+  })
+
+  it('the one moved last keeps its place when two clash', () => {
+    const spot = contentOf('d0.s0')
+    const layout = layoutNested({ tree: vt, tokens: t, direction: 'LR', pins: { 'd0>d0.s4': spot, 'd0>d0.s5': spot } })
+    const last = layout.boxes.get('d0.s5')!
+    expect({ x: last.x - t.framePad, y: last.y - t.frameHeader - t.framePad }).toEqual(spot)
+    expect(siblingsOverlap(vt, layout)).toBeNull()
+  })
+
+  it('keep their place across the top of the board too', () => {
+    const top = tree(estate(4, 2))
+    const layout = layoutNested({ tree: top, tokens: t, direction: 'LR', pins: { '__top__>d2': { x: 900, y: 10 } } })
+    expect(layout.boxes.get('d2')).toMatchObject({ x: 900, y: 10 })
+    expect(siblingsOverlap(top, layout)).toBeNull()
+  })
+})

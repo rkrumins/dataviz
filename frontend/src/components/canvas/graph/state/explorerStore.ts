@@ -1,14 +1,24 @@
 /**
  * What the reader has done with the board: which containers are open, how much of each is shown,
- * where they drilled in, and how the board is arranged. One store per mounted board (per view —
- * the router does not remount between two Graph views, so the board keys its provider by view).
+ * where they drilled in, how the board is arranged and the cards they moved by hand. One store
+ * per mounted board (per view — the router does not remount between two Graph views, so the board
+ * keys its provider by view). It is what a saved arrangement saves (`arrangement.ts`).
  *
  * It never writes the canvas store, which stays the shared cache of what is loaded. Actions read
  * the state they change synchronously (`get()`), so a click is answered on the state it saw.
  */
 import { createContext, useContext } from 'react'
 import { createStore, useStore, type StoreApi } from 'zustand'
+import type { GraphArrangement } from '@/types/schema'
 import type { Arrangement, FlowDirection } from '../model/types'
+
+/** A card moved by hand: where it sits, relative to what holds it. */
+export interface Point { x: number; y: number }
+/** Cards moved by hand, keyed `pinKey(container, card)`. */
+export type Pins = Readonly<Record<string, Point>>
+/** The key a card moved by hand is kept under: per container, so a card moved inside one
+ *  container keeps its place there (`__top__`: the top of the board). */
+export const pinKey = (containerId: string | null, id: string) => `${containerId ?? '__top__'}>${id}`
 
 /** Children shown in a frame, and as rows, before a "+N more"; what each "Show more" adds; caps. */
 export const WINDOW = { frame: 12, rows: 12, frameStep: 24, rowsStep: 25, frameMax: 200, rowsMax: 100 } as const
@@ -22,6 +32,8 @@ export interface ExplorerState {
   windows: Readonly<Record<string, number>>
   /** Drilled-in path, outermost first (empty = the whole board). */
   scope: readonly string[]
+  /** Cards moved by hand, per arrangement. */
+  pins: Readonly<Record<Arrangement, Pins>>
 
   setArrangement: (a: Arrangement) => void
   setDirection: (d: FlowDirection) => void
@@ -35,17 +47,40 @@ export interface ExplorerState {
   /** Show more of a container's children; returns the new window. */
   showMore: (id: string, display: 'frame' | 'rows', loaded: number) => number
   setScope: (path: readonly string[]) => void
+  /** Move a card by hand in the current arrangement. */
+  pin: (key: string, at: Point) => void
+  /** Let cards moved by hand go back to their place (Tidy up). */
+  unpin: (keys: readonly string[]) => void
+  /** Become a saved arrangement, all at once. */
+  restore: (a: GraphArrangement) => void
 }
 
 export type ExplorerStore = StoreApi<ExplorerState>
 
-export function createExplorerStore(init: Partial<Pick<ExplorerState, 'arrangement' | 'directions' | 'expanded' | 'windows' | 'scope'>> = {}): ExplorerStore {
+const DIRECTIONS: Record<Arrangement, FlowDirection> = { nested: 'LR', tree: 'TB' }
+const NO_PINS: Readonly<Record<Arrangement, Pins>> = { nested: {}, tree: {} }
+
+/** The explorer state a saved arrangement stands for. */
+export function stateOf(a: GraphArrangement): Pick<ExplorerState, 'arrangement' | 'directions' | 'expanded' | 'windows' | 'scope' | 'pins'> {
+  return {
+    arrangement: a.arrangement,
+    directions: { ...DIRECTIONS, ...a.directions },
+    expanded: new Set(a.expanded),
+    windows: { ...a.windows },
+    scope: [...a.scope],
+    pins: { nested: { ...a.pins?.nested }, tree: { ...a.pins?.tree } },
+  }
+}
+
+export function createExplorerStore(init?: GraphArrangement | null): ExplorerStore {
+  const start = init ? stateOf(init) : null
   return createStore<ExplorerState>()((set, get) => ({
-    arrangement: init.arrangement ?? 'nested',
-    directions: init.directions ?? { nested: 'LR', tree: 'TB' },
-    expanded: init.expanded ?? new Set(),
-    windows: init.windows ?? {},
-    scope: init.scope ?? [],
+    arrangement: start?.arrangement ?? 'nested',
+    directions: start?.directions ?? DIRECTIONS,
+    expanded: start?.expanded ?? new Set(),
+    windows: start?.windows ?? {},
+    scope: start?.scope ?? [],
+    pins: start?.pins ?? NO_PINS,
 
     setArrangement: (arrangement) => set({ arrangement }),
     setDirection: (d) => set((s) => ({ directions: { ...s.directions, [s.arrangement]: d } })),
@@ -82,6 +117,21 @@ export function createExplorerStore(init: Partial<Pick<ExplorerState, 'arrangeme
       return next
     },
     setScope: (scope) => set({ scope: [...scope] }),
+    pin: (key, at) => set((s) => {
+      // Kept last: the card moved most recently wins a clash with an older one.
+      const rest = { ...s.pins[s.arrangement] }
+      delete rest[key]
+      return { pins: { ...s.pins, [s.arrangement]: { ...rest, [key]: at } } }
+    }),
+    unpin: (keys) => {
+      const s = get()
+      const cur = s.pins[s.arrangement]
+      if (!keys.some((k) => k in cur)) return
+      const next = { ...cur }
+      for (const k of keys) delete next[k]
+      set({ pins: { ...s.pins, [s.arrangement]: next } })
+    },
+    restore: (a) => set(stateOf(a)),
   }))
 }
 

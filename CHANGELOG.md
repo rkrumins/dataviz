@@ -39,6 +39,17 @@ Every new capability ships behind its own switch, off by default.
     the lineage colours — and steps the other lines back; a click opens it in the relationship
     drawer. Lines follow Display › Edge density (On hover by default: ports mark where lineage is),
     Line weight, Line motion and Direction.
+  - **Focus inside** a domain, a system or any container that holds more containers (its card's
+    hover tools or menu): the camera dives in and the board becomes what it holds, with a path to
+    step back out (`Graph › Finance › Billing`). Lineage with the rest of the graph waits at the
+    board's edges as chips — "Operations · 500 flows in" on the left, what flows out on the right —
+    and a click on one goes back out to it.
+  - **Arranged by hand, and kept:** drag a card (a frame by its header) and it stays where you let
+    it go — what was in its way steps aside, and its frame grows to hold it; **Arrange › Tidy up**
+    puts everything back in line. What you open, focus inside and move saves itself as you go, for
+    you, and a reload brings the board back as you left it. Editors can **save the board as the
+    view's default** — what everyone who hasn't arranged it first sees — and anyone can go back to
+    it (`PUT /views/{id}/arrangement`, on the published view).
   - A harness (`npm run harness:graph`) drives it over a generated estate of millions of entities
     with real pointer presses, and fails on overlaps, cards outside their frame, a zoom that moves
     anything, lineage that reads right to left, or a hover that touches cards it does not light.

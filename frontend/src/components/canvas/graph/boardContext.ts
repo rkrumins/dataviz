@@ -16,10 +16,14 @@ export interface BoardActions {
   retry: (id: string) => void
   /** The pointer rests on a closed container's chevron: fetch its first page ahead of the click. */
   prefetch: (id: string) => void
+  /** Focus inside a container: the board becomes what it holds. */
+  focusInside: (id: string) => void
+  /** Go to an entity outside the scope: back out to where it is drawn. */
+  reach: (id: string) => void
 }
 
 const noop = () => {}
-const NOOP_ACTIONS: BoardActions = { toggle: noop, showMore: noop, openDetails: noop, retry: noop, prefetch: noop }
+const NOOP_ACTIONS: BoardActions = { toggle: noop, showMore: noop, openDetails: noop, retry: noop, prefetch: noop, focusInside: noop, reach: noop }
 
 export const BoardActionsContext = createContext<BoardActions>(NOOP_ACTIONS)
 export const useBoardActions = () => useContext(BoardActionsContext)

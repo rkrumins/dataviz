@@ -29,6 +29,9 @@ export interface VisibleEntity extends ItemBase {
   expanded: boolean
   /** It holds others — by the server's count, by its type, or by children already loaded. */
   isContainer: boolean
+  /** What it holds holds more in turn (not just leaves, as a table's columns): worth focusing
+   *  inside. */
+  deep: boolean
   /** The server's count of its children; null when unknown. */
   childCount: number | null
   /** Its children loaded so far. */
@@ -81,5 +84,8 @@ export interface VisibleTree {
 
 /** Id of a container's "+N more" tile; `null` owner = the top of the board. */
 export const moreTileId = (ownerId: string | null) => `more:${ownerId ?? '__top__'}`
+/** Id of the chip at the board's edge for lineage with an entity outside the scope: on the left
+ *  for what flows in from it, on the right for what flows out to it. */
+export const stubTileId = (side: 'in' | 'out', entityId: string) => `stub:${side}:${entityId}`
 /** Id of a loading container's i-th skeleton card. */
 export const skeletonId = (ownerId: string, i: number) => `skeleton:${ownerId}:${i}`

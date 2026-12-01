@@ -9,6 +9,8 @@
  */
 import type { Edge, Node } from '@xyflow/react'
 import type { BoardLayout, Box } from './layout/board'
+import type { BoardTokens } from './layout/tokens'
+import type { BoundaryStub } from './model/lines'
 import type { Arrangement, FlowDirection, VisibleEntity, VisibleItem, VisibleTree } from './model/types'
 
 export const Z = { structure: 15, line: 20, label: 22, lineEmphasis: 25, card: 30 } as const
@@ -29,10 +31,17 @@ export interface SkeletonNodeData extends Record<string, unknown> {
   kind: 'skeleton'
   index: number
 }
-export type BoardNodeData = EntityNodeData | MoreNodeData | SkeletonNodeData
+/** A chip at the board's edge: lineage with an entity outside the scope. */
+export interface StubNodeData extends Record<string, unknown> {
+  kind: 'stub'
+  side: 'in' | 'out'
+  entity: string
+  weight: number
+}
+export type BoardNodeData = EntityNodeData | MoreNodeData | SkeletonNodeData | StubNodeData
 export type BoardNode = Node<BoardNodeData>
 
-export const NODE_TYPE = { entity: 'gxEntity', more: 'gxMore', skeleton: 'gxSkeleton' } as const
+export const NODE_TYPE = { entity: 'gxEntity', more: 'gxMore', skeleton: 'gxSkeleton', stub: 'gxStub' } as const
 
 /** A board node draws from its id and data alone — never from where React Flow says it is — so a
  *  box gliding to its new place re-renders nothing inside it. */
@@ -55,7 +64,7 @@ function itemKey(item: VisibleItem): string {
   switch (item.kind) {
     case 'entity':
       return [
-        'e', item.display, item.expanded, item.isContainer, item.childCount, item.loadedChildren,
+        'e', item.display, item.expanded, item.isContainer, item.deep, item.childCount, item.loadedChildren,
         item.rows.join(','), item.hiddenChildren, item.loading, item.failed, item.empty, item.depth,
       ].join('|')
     case 'more': return `m|${item.hidden}|${item.depth}|${item.ownerId}`
@@ -99,7 +108,10 @@ export function toFlowNodes(
         height: box.h,
         ...(parentId ? { parentId } : {}),
         zIndex: isFrame ? item.depth : Z.card,
-        draggable: false,
+        // Moved by hand in Nested: a card anywhere, a frame by its header — its body is the board
+        // around what it holds, and pans.
+        draggable: nested && item.kind === 'entity',
+        ...(isFrame ? { dragHandle: '.gx-frame__header' } : {}),
         connectable: false,
         selectable: item.kind === 'entity',
         data,
@@ -113,6 +125,33 @@ export function toFlowNodes(
   }
   for (const id of tree.roots) visit(id)
   for (const id of cache.nodes.keys()) if (!seen.has(id)) cache.nodes.delete(id)
+  return out
+}
+
+/** Chips at most, per side of the board: the heaviest. */
+export const STUBS_PER_SIDE = 24
+const STUB_GAP = 12
+
+/** The board's edge chips (`boundaryStubs`), in a column on each side of it: flows in on the
+ *  left, flows out on the right, heaviest first, centred on the board. */
+export function toStubNodes(stubs: readonly BoundaryStub[], layout: BoardLayout, t: BoardTokens): BoardNode[] {
+  const w = t.cardW - 24
+  const h = t.moreH
+  const out: BoardNode[] = []
+  for (const side of ['in', 'out'] as const) {
+    const list = stubs.filter((s) => s.side === side).slice(0, STUBS_PER_SIDE)
+    const total = list.length * h + Math.max(0, list.length - 1) * STUB_GAP
+    const x = side === 'in' ? -(w + t.gapFlow) : layout.width + t.gapFlow
+    let y = Math.max(0, (layout.height - total) / 2)
+    for (const s of list) {
+      out.push({
+        id: s.id, type: NODE_TYPE.stub, position: { x, y }, width: w, height: h,
+        zIndex: Z.card, draggable: false, connectable: false, selectable: false,
+        data: { kind: 'stub', side, entity: s.entity, weight: s.weight },
+      })
+      y += h + STUB_GAP
+    }
+  }
   return out
 }
 

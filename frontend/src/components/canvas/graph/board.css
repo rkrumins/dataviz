@@ -40,6 +40,16 @@
   stroke: rgb(100 116 139 / 0.8);
 }
 
+/* A card picked up by hand lifts off the board. */
+.gx-board .react-flow__node.dragging .gx-card,
+.gx-board .react-flow__node.dragging .gx-frame {
+  box-shadow: 0 22px 44px -14px rgb(0 0 0 / 0.35), 0 0 0 2px rgb(var(--nx-accent-lineage-rgb) / 0.35);
+  cursor: grabbing;
+}
+.gx-board .react-flow__node.dragging {
+  transition: none;
+}
+
 /* Arriving cards ease in; nothing else animates on its own. On the card, never on React Flow's
    node wrapper: the wrapper's transform IS its position. */
 .gx-board .gx-card,

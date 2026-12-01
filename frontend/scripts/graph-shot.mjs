@@ -17,6 +17,11 @@
  *   columns   two tables a flow joins, opened: lines from column to column
  *   hover     On hover (the default): no lines at rest; pointing at a domain draws its lines in
  *             one notification and changes only the cards it lights
+ *   focus     focus inside a domain, then a system: breadcrumbs, the board re-rooted, and lineage
+ *             leaving it as chips at the board's edge — one of which goes back out to its entity
+ *   arrange   drag a card by hand: it stays where it was let go, nothing overlaps, a reload brings
+ *             it back there, and Tidy up puts it back in line
+ *   restore   open a path, reload: the board comes back as it was, what was open loaded again
  *
  * Every fixture checks the board's geometry — no two siblings overlap, every child sits inside
  * its frame, no two cards share a spot — and its budgets: the slowest layout, and the longest task
@@ -32,9 +37,10 @@ const { chromium } = createRequire(import.meta.url)('playwright')
 const PORT = 5199
 const OUT = '.harness'
 const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
-  : ['top', 'deep', 'zoom', 'huge', 'tree', 'deep:dark', 'business', 'lines', 'system', 'columns', 'columns:dark', 'hover']
+  : ['top', 'deep', 'zoom', 'huge', 'tree', 'deep:dark', 'business', 'lines', 'system', 'columns', 'columns:dark', 'hover',
+    'focus', 'focus:dark', 'arrange', 'restore']
 /** Edge density per fixture (Display › Edge density); the rest keep the default, On hover. */
-const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto' }
+const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto' }
 
 /** Budgets: the slowest single layout (ms) and the longest main-thread task (ms) while stepping. */
 const BUDGET = { layoutMs: 20, longTaskMs: 200 }
@@ -366,7 +372,105 @@ try {
       else ok(`a hover changed only the ${seen.mutated.length} cards it lights`)
     }
 
-    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'hover'].includes(name)) {
+    if (name === 'focus') {
+      await settled(page)
+      const card = page.locator('.react-flow__node[data-id="d:9"] .gx-card').first()
+      const box = await card.boundingBox()
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      await page.getByRole('button', { name: 'Focus inside Data Platform' }).click()
+      await settled(page)
+      await page.waitForTimeout(500)
+      const crumbs = (await page.locator('nav[aria-label="Where the board is"]').innerText()).replace(/\s+/g, ' ').trim()
+      if (crumbs !== 'Graph Data Platform') fail(spec, `breadcrumbs read "${crumbs}"`)
+      else ok('breadcrumbs: Graph › Data Platform')
+      const top = await page.evaluate(() => window.__rf.getNodes().filter((n) => !n.parentId && n.type === 'gxEntity').map((n) => n.id))
+      if (top.length === 0 || !top.every((id) => id.startsWith('d:9/'))) fail(spec, `the board is not Data Platform's systems: ${top.slice(0, 4).join(', ')}`)
+      else ok(`the board is Data Platform's ${top.length} systems`)
+      const chips = await page.$$eval('.gx-stub', (els) => els.map((e) => e.getAttribute('aria-label')))
+      const sides = await page.evaluate(() => window.__rf.getNodes().filter((n) => n.type === 'gxStub').map((n) => n.data.side))
+      if (!sides.includes('in') || !sides.includes('out')) fail(spec, `expected chips on both sides, found ${sides.join(', ')}`)
+      else ok(`${chips.length} chips for lineage leaving it: ${chips.slice(0, 2).join(' · ')}`)
+      const toChips = (await lineIds(page)).filter((id) => id.includes('stub:'))
+      if (toChips.length === 0) fail(spec, 'no lines to the chips')
+      else ok(`${toChips.length} lines to them`)
+      checkGeometry(spec, await geometry(page))
+      await page.evaluate(() => window.__rf.fitView({ padding: 0.06 }))
+      await page.waitForTimeout(400)
+      if (flag !== 'dark') {
+        // A chip goes back out to its entity.
+        const target = await page.evaluate(() => window.__rf.getNodes().find((n) => n.type === 'gxStub')?.data.entity)
+        await page.locator('.gx-stub').first().click()
+        await settled(page)
+        const there = await page.locator(`.react-flow__node[data-id="${target}"]`).count()
+        const back = (await page.locator('nav[aria-label="Where the board is"]').innerText()).replace(/\s+/g, ' ').trim()
+        if (!there) fail(spec, `the chip did not go to ${target} (path: ${back})`)
+        else ok(`its chip went back out to ${target} (path: ${back})`)
+        await page.evaluate(() => window.__rf.fitView({ padding: 0.06 }))
+        await page.waitForTimeout(400)
+      }
+    }
+
+    if (name === 'arrange') {
+      await settled(page)
+      const at = (id) => page.evaluate((id) => {
+        const n = window.__rf.getInternalNode(id)
+        return n && { x: Math.round(n.internals.positionAbsolute.x), y: Math.round(n.internals.positionAbsolute.y) }
+      }, id)
+      const before = await at('d:4')
+      const box = await page.locator('.react-flow__node[data-id="d:4"] .gx-card').first().boundingBox()
+      const x0 = box.x + box.width / 2 + 40
+      const y0 = box.y + 20
+      await page.mouse.move(x0, y0)
+      await page.mouse.down()
+      for (let i = 1; i <= 12; i++) { await page.mouse.move(x0 + i * 25, y0 + i * 22); await page.waitForTimeout(16) }
+      await page.mouse.up()
+      await page.waitForTimeout(700)
+      const dropped = await at('d:4')
+      if (!dropped || Math.abs(dropped.x - before.x) < 100) fail(spec, `the card did not stay where it was let go (${JSON.stringify(before)} → ${JSON.stringify(dropped)})`)
+      else ok(`dragged by hand: ${JSON.stringify(before)} → ${JSON.stringify(dropped)}`)
+      checkGeometry(spec, await geometry(page))
+      await page.waitForTimeout(1200)               // the reader's arrangement saves itself
+      await page.reload()
+      await page.waitForSelector('.react-flow__node', { timeout: 30_000 })
+      await settled(page)
+      const reloaded = await at('d:4')
+      if (JSON.stringify(reloaded) !== JSON.stringify(dropped)) fail(spec, `after a reload the card is at ${JSON.stringify(reloaded)}, not ${JSON.stringify(dropped)}`)
+      else ok('a reload brings it back where it was left')
+      await page.screenshot({ path: `${OUT}/graph-arrange-moved.png` })
+      await page.getByRole('button', { name: /Arrange/ }).click()
+      await page.getByText('Tidy up', { exact: true }).click()
+      await page.waitForTimeout(700)
+      const tidied = await at('d:4')
+      if (JSON.stringify(tidied) !== JSON.stringify(before)) fail(spec, `Tidy up left it at ${JSON.stringify(tidied)}, not back at ${JSON.stringify(before)}`)
+      else ok('Tidy up put it back in line')
+    }
+
+    if (name === 'restore') {
+      await settled(page)
+      for (const id of ['d:0', 'd:0/s:0']) {
+        await settled(page)
+        await centreOn(page, id)
+        await press(page, page.locator(`.react-flow__node[data-id="${id}"] .gx-chevron`).first())
+        await page.waitForTimeout(500)
+      }
+      await settled(page)
+      const opened = await geometry(page)
+      await page.waitForTimeout(1200)
+      await page.reload()
+      await page.waitForSelector('.react-flow__node', { timeout: 30_000 })
+      await page.waitForFunction(() => window.__rf.getNodes().some((n) => n.id.startsWith('d:0/s:0/')), null, { timeout: 15_000 })
+        .catch(() => fail(spec, 'after a reload, what was open did not load again'))
+      await settled(page)
+      const back = await geometry(page)
+      const same = (a, b) => JSON.stringify(a.map((n) => n.id).sort()) === JSON.stringify(b.map((n) => n.id).sort())
+      if (!same(opened, back)) fail(spec, `after a reload the board holds ${back.length} nodes, not the ${opened.length} it had`)
+      else ok(`a reload brings back the same board: ${back.length} nodes, d:0 and d:0/s:0 open`)
+      checkGeometry(spec, back)
+      await page.evaluate(() => window.__rf.fitView({ nodes: [{ id: 'd:0' }], padding: 0.04 }))
+      await page.waitForTimeout(400)
+    }
+
+    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'hover', 'focus', 'arrange', 'restore'].includes(name)) {
       // Tree: the whole board; Nested: the opened domain.
       await page.evaluate((tree) => window.__rf.fitView(tree ? { padding: 0.04 } : { nodes: [{ id: 'd:0' }], padding: 0.04 }), name === 'tree')
       await page.waitForTimeout(400)

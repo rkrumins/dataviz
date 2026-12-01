@@ -855,6 +855,17 @@ def _keep_config_layout(new_config: Any, stored_config: dict) -> None:
             new_config[key] = stored_config[key]
         else:
             new_config.pop(key, None)
+    # And the Graph canvas's default arrangement, through PUT /views/{id}/arrangement: the
+    # settings wizard rebuilds `layout` whole, and would drop it on every save.
+    stored_layout = stored_config.get("layout")
+    arrangement = stored_layout.get("graphArrangement") if isinstance(stored_layout, dict) else None
+    layout = new_config.get("layout")
+    if arrangement is not None:
+        if not isinstance(layout, dict):
+            layout = new_config["layout"] = {}
+        layout["graphArrangement"] = arrangement
+    elif isinstance(layout, dict):
+        layout.pop("graphArrangement", None)
 
 
 def _subset_layout(config: dict, reference_layout: dict) -> bool:
@@ -1072,6 +1083,39 @@ async def update_view_layout(
             )
 
     await tell_followers(session, row, config)
+    row.config = json.dumps(config)
+    if user_id is not None:
+        row.updated_by = user_id
+    row.updated_at = datetime.now(timezone.utc).isoformat()
+    await session.flush()
+    return await _to_enriched_response(session, row)
+
+
+async def update_view_arrangement(
+    session: AsyncSession,
+    view_id: str,
+    arrangement: Optional[dict],
+    *,
+    user_id: Optional[str] = None,
+) -> Optional[ViewResponse]:
+    """Write (or, ``None``, clear) a view's default arrangement on the new Graph canvas,
+    ``config.layout.graphArrangement`` — and nothing else of its config. Only this writes it:
+    a whole-config save keeps the stored one (``_keep_config_layout``)."""
+    result = await session.execute(
+        select(ViewORM).where(ViewORM.id == view_id)
+        .with_for_update().execution_options(populate_existing=True)
+    )
+    row = result.scalar_one_or_none()
+    if not row:
+        return None
+    config = _load_config(row)
+    layout = config.get("layout")
+    if not isinstance(layout, dict):
+        layout = config["layout"] = {}
+    if arrangement is None:
+        layout.pop("graphArrangement", None)
+    else:
+        layout["graphArrangement"] = arrangement
     row.config = json.dumps(config)
     if user_id is not None:
         row.updated_by = user_id

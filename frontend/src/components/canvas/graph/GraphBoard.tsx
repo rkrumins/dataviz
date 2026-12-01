@@ -10,16 +10,19 @@
  *   crosses a band, and writes `--gx-inv-zoom` straight to the DOM for far-zoom titles — no card
  *   re-renders.
  * - Controls inside a card are clicks, not drags (`nodrag` on them; a few pixels of wander allowed).
+ * - A card dragged by hand follows the pointer (the board is controlled: the drag is drawn here),
+ *   and is handed back on release (`onNodeDrop`) to be kept where it was put; the boxes it moved
+ *   glide from where they were — it, from where it was dropped.
  */
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   Background, BackgroundVariant, ReactFlow, useStoreApi,
-  type Edge, type EdgeTypes, type NodeMouseHandler, type NodeTypes, type ReactFlowInstance,
+  type Edge, type EdgeTypes, type NodeChange, type NodeMouseHandler, type NodeTypes, type ReactFlowInstance, type XYPosition,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import './board.css'
 import { EntityNode } from './nodes/EntityNode'
-import { MoreTile, SkeletonCard } from './nodes/BoardTiles'
+import { MoreTile, SkeletonCard, StubTile } from './nodes/BoardTiles'
 import { StructureEdge } from './edges/StructureEdge'
 import { LineLayer, type LineLayerProps } from './lines/LineLayer'
 import { lodBand, reducedMotion, TWEEN_MAX, TWEEN_MS, type LodBand } from './motion'
@@ -30,6 +33,7 @@ const nodeTypes: NodeTypes = {
   [NODE_TYPE.entity]: EntityNode,
   [NODE_TYPE.more]: MoreTile,
   [NODE_TYPE.skeleton]: SkeletonCard,
+  [NODE_TYPE.stub]: StubTile,
 } as NodeTypes
 const edgeTypes: EdgeTypes = { [EDGE_TYPE.structure]: StructureEdge } as EdgeTypes
 
@@ -54,8 +58,9 @@ class TweenFrames {
   }
 }
 
-/** The nodes to draw: the targets, with boxes that moved gliding there from where they were. */
-function useTweenedNodes(targets: BoardNode[]): BoardNode[] {
+/** The nodes to draw: the targets, with boxes that moved gliding there from where they were — and
+ *  a way to say a box is somewhere else now (dropped by hand), so its glide starts there. */
+function useTweenedNodes(targets: BoardNode[]): [BoardNode[], (id: string, at: XYPosition) => void] {
   const [frames] = useState(() => new TweenFrames())
   const frame = useSyncExternalStore(frames.subscribe, frames.get, frames.get)
   const last = useRef(new Map<string, Geometry>())
@@ -101,7 +106,11 @@ function useTweenedNodes(targets: BoardNode[]): BoardNode[] {
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
   }, [targets, frames])
-  return frame ?? targets
+  const movedTo = useCallback((id: string, at: XYPosition) => {
+    const g = last.current.get(id)
+    if (g) last.current.set(id, { ...g, x: at.x, y: at.y })
+  }, [])
+  return [frame ?? targets, movedTo]
 }
 
 /** Writes the zoom band and the inverse zoom onto the board element — outside React. */
@@ -157,6 +166,10 @@ export interface GraphBoardProps {
   onPaneClick?: () => void
   /** The camera starts moving; `event` is null when the board moved it, not the reader. */
   onMoveStart?: (event: MouseEvent | TouchEvent | null) => void
+  /** The camera came to rest, there. */
+  onMoveEnd?: (event: MouseEvent | TouchEvent | null, viewport: { x: number; y: number; zoom: number }) => void
+  /** A card was dragged by hand and let go here (relative to what holds it). */
+  onNodeDrop?: (id: string, at: XYPosition) => void
   showGrid?: boolean
   /** Lay out only what is on screen (off in tests and while exporting a picture). */
   cull?: boolean
@@ -164,10 +177,32 @@ export interface GraphBoardProps {
 }
 
 export function GraphBoard({
-  nodes, edges, lines, onInit, onNodeClick, onNodeDoubleClick, onNodeContextMenu, onPaneClick, onMoveStart, showGrid = true, cull = true, children,
+  nodes, edges, lines, onInit, onNodeClick, onNodeDoubleClick, onNodeContextMenu, onPaneClick, onMoveStart, onMoveEnd, onNodeDrop,
+  showGrid = true, cull = true, children,
 }: GraphBoardProps) {
   const boardRef = useRef<HTMLDivElement>(null)
-  const shown = useTweenedNodes(nodes)
+  const [tweened, movedTo] = useTweenedNodes(nodes)
+  // The card being dragged, where the pointer has it.
+  const [drag, setDrag] = useState<{ id: string; at: XYPosition } | null>(null)
+  const dragRef = useRef(drag)
+  const shown = useMemo(
+    () => (drag ? tweened.map((n) => (n.id === drag.id ? { ...n, position: drag.at, zIndex: 1000 } : n)) : tweened),
+    [tweened, drag])
+  const onNodesChange = useCallback((changes: NodeChange<BoardNode>[]) => {
+    for (const c of changes) {
+      if (c.type !== 'position' || !c.dragging || !c.position) continue
+      dragRef.current = { id: c.id, at: c.position }
+      setDrag(dragRef.current)
+    }
+  }, [])
+  const onNodeDragStop = useCallback(() => {
+    const d = dragRef.current
+    dragRef.current = null
+    setDrag(null)
+    if (!d) return
+    movedTo(d.id, d.at)
+    onNodeDrop?.(d.id, d.at)
+  }, [movedTo, onNodeDrop])
   const focus = useBoardFocus()
   return (
     <div
@@ -180,6 +215,8 @@ export function GraphBoard({
       <ReactFlow<BoardNode, Edge>
         nodes={shown}
         edges={edges}
+        onNodesChange={onNodesChange}
+        onNodeDragStop={onNodeDragStop}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         onInit={onInit}
@@ -188,9 +225,10 @@ export function GraphBoard({
         onNodeContextMenu={onNodeContextMenu}
         onPaneClick={onPaneClick}
         onMoveStart={onMoveStart}
+        onMoveEnd={onMoveEnd}
         zIndexMode="manual"
         onlyRenderVisibleElements={cull}
-        nodesDraggable={false}
+        nodesDraggable
         nodesConnectable={false}
         elementsSelectable
         selectNodesOnDrag={false}

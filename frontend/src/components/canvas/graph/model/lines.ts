@@ -19,12 +19,17 @@
  * Roll-ups are asked about the frontier only, so an open container has none of its own — its
  * children carry its flows, one level down. A roll-up between an entity and one it holds is the
  * entity summarised against itself, and draws nothing.
+ *
+ * Focused inside a container, the rest of the graph is the BOUNDARY: the entities beside the
+ * scope and beside each container above it, each standing for everything under it. Lineage
+ * between the board and one of them lands on a chip at the board's edge (`stubTileId`): flows in
+ * from it on the left, flows out to it on the right.
  */
 import type { AggregatedEdgeInfo } from '@/providers/GraphDataProvider'
 import type { LineageEdge } from '@/store/canvas'
 import { normalizeEdgeType } from '@/store/schema'
 import type { SiblingEdge } from '../layout/order'
-import { moreTileId, type VisibleEntity, type VisibleTree } from './types'
+import { moreTileId, stubTileId, type VisibleEntity, type VisibleTree } from './types'
 
 /** Where a line meets the board. */
 export interface LineEnd {
@@ -59,6 +64,8 @@ export interface LineFrontier {
   rows: string[]
   /** Open containers with children not loaded yet. */
   holders: string[]
+  /** Focused inside a container: what lies outside the scope (see above). */
+  boundary?: readonly string[]
 }
 
 export interface LineInput {
@@ -152,7 +159,15 @@ export function projectLines({ tree, parentOf, relationships, cells, frontier }:
     return end
   }
 
+  const boundary = new Set(frontier.boundary ?? [])
+  /** The chip standing for an entity outside the scope — it, or the boundary entity above it. */
+  const stubOf = (id: string, side: 'in' | 'out'): LineEnd | null => {
+    const out = [id, ...ancestors(id)].find((u) => boundary.has(u))
+    return out === undefined ? null : { node: stubTileId(side, out), slot: '' }
+  }
+
   const entityOf = (end: LineEnd): string => {
+    if (end.node.startsWith('stub:')) return end.node.slice(end.node.indexOf(':', 5) + 1)
     if (end.slot.startsWith('row:')) return end.slot.slice(4)
     const item = items.get(end.node)
     return item?.kind === 'more' && item.ownerId != null ? item.ownerId : end.node
@@ -184,9 +199,10 @@ export function projectLines({ tree, parentOf, relationships, cells, frontier }:
     const type = normalizeEdgeType(edge)
     const isRollup = type === 'AGGREGATED' || !!edge.data?.isAggregated
     const weight = isRollup ? Math.max(1, Number(edge.data?.sourceEdgeCount) || 1) : 1
-    const s = placeOf(edge.source)
-    const t = placeOf(edge.target)
+    const s = placeOf(edge.source) ?? stubOf(edge.source, 'in')
+    const t = placeOf(edge.target) ?? stubOf(edge.target, 'out')
     if (!s && !t) continue
+    if (s?.node.startsWith('stub:') && t?.node.startsWith('stub:')) continue
     if (!s || !t) { bumpOutside((s ?? t)!, s ? 'out' : 'in', weight); continue }
     if (endKey(s) === endKey(t)) continue
     add(s, t, weight, [type], 'raw', edge)
@@ -200,7 +216,11 @@ export function projectLines({ tree, parentOf, relationships, cells, frontier }:
   const onBoard = (urn: string) => rows.has(urn) || holders.has(urn)
   const live: AggregatedEdgeInfo[] = []
   for (const c of cells) {
-    if (c.sourceUrn === c.targetUrn || !onBoard(c.sourceUrn) || !onBoard(c.targetUrn)) continue
+    if (c.sourceUrn === c.targetUrn) continue
+    // Both ends on the board — or one on it, and the other outside the scope.
+    const sIn = onBoard(c.sourceUrn)
+    const tIn = onBoard(c.targetUrn)
+    if (!(sIn && tIn) && !(sIn && boundary.has(c.targetUrn)) && !(tIn && boundary.has(c.sourceUrn))) continue
     // An end summarised against one it holds.
     if (ancestors(c.targetUrn).includes(c.sourceUrn) || ancestors(c.sourceUrn).includes(c.targetUrn)) continue
     live.push(c)
@@ -230,8 +250,8 @@ export function projectLines({ tree, parentOf, relationships, cells, frontier }:
   for (const c of live) {
     const weight = c.edgeCount - (shared.get(pairKey(c.sourceUrn, c.targetUrn)) ?? 0)
     if (weight <= 0) continue
-    const s = cellEnd(c.sourceUrn)
-    const t = cellEnd(c.targetUrn)
+    const s = boundary.has(c.sourceUrn) ? stubOf(c.sourceUrn, 'in') : cellEnd(c.sourceUrn)
+    const t = boundary.has(c.targetUrn) ? stubOf(c.targetUrn, 'out') : cellEnd(c.targetUrn)
     if (!s || !t || endKey(s) === endKey(t)) continue
     add(s, t, weight, c.edgeTypes.length > 0 ? c.edgeTypes : ['AGGREGATED'], 'rolled')
   }
@@ -254,6 +274,30 @@ export function projectLines({ tree, parentOf, relationships, cells, frontier }:
   }
   lines.sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
   return { lines, outside }
+}
+
+/** A chip at the board's edge: lineage with an entity outside the scope. */
+export interface BoundaryStub {
+  /** Its node id (`stubTileId`). */
+  id: string
+  side: 'in' | 'out'
+  /** The entity outside the scope it stands for. */
+  entity: string
+  /** Flows between it and the board. */
+  weight: number
+}
+
+/** The chips the board's lines reach, heaviest first on each side. */
+export function boundaryStubs(lines: readonly BoardLine[]): BoundaryStub[] {
+  const stubs = new Map<string, BoundaryStub>()
+  for (const l of lines) {
+    for (const [end, entity, side] of [[l.source, l.sourceEntity, 'in'], [l.target, l.targetEntity, 'out']] as const) {
+      if (!end.node.startsWith('stub:')) continue
+      const known = stubs.get(end.node)
+      stubs.set(end.node, { id: end.node, side, entity, weight: (known?.weight ?? 0) + l.weight })
+    }
+  }
+  return [...stubs.values()].sort((a, b) => b.weight - a.weight || (a.id < b.id ? -1 : 1))
 }
 
 /** Lineage meeting a drawn end: flows on lines of the board, and flows to entities off it. */

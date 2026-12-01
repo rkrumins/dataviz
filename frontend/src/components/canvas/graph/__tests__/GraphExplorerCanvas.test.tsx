@@ -5,7 +5,8 @@
  * lines; nothing the reader does writes the canvas store's nodes; and the lineage between what it
  * shows is drawn — sources first — and opens in the relationship drawer.
  */
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
@@ -23,12 +24,13 @@ import { usePersonaStore } from '@/store/persona'
 import { usePreferencesStore } from '@/store/preferences'
 import { useExplorerTopLevelFeed } from '@/store/graphExplorer'
 import { installJsdomLayout } from '@/test/canvasHarness'
+import type { GraphArrangement } from '@/types/schema'
 
 const shape = { ...DEFAULT_SHAPE, domains: 3 }
 let report: HarnessReport
 let restoreFetch = () => {}
 
-function seed() {
+function seed(viewDefault?: GraphArrangement) {
   usePersonaStore.setState({ mode: 'technical' })
   useFeaturesStore.setState({ values: { ...DEFAULT_FEATURES, graphExplorerEnabled: true } } as never)
   useBranchStore.setState({ workspaceId: null, dataSourceId: null, viewId: null, currentBranchId: null } as never)
@@ -48,7 +50,7 @@ function seed() {
       views: [{
         id: 'v1', name: 'Estate', workspaceId: 'ws',
         content: { visibleEntityTypes: [], visibleRelationshipTypes: [], defaultDepth: 3, maxDepth: 10, rootEntityTypes: [] },
-        layout: { type: 'graph' }, filters: {}, entityOverrides: {}, isDefault: true,
+        layout: { type: 'graph', ...(viewDefault ? { graphArrangement: viewDefault } : {}) }, filters: {}, entityOverrides: {}, isDefault: true,
       }],
     },
   } as never)
@@ -71,10 +73,10 @@ function stubFetch() {
   restoreFetch = () => { globalThis.fetch = original }
 }
 
-async function mount() {
+async function mount(viewDefault?: GraphArrangement) {
   installJsdomLayout()
   stubFetch()
-  seed()
+  seed(viewDefault)
   report = { childPages: 0, topLevelPages: 0, rollupAsks: 0, inFlight: 0, maxInFlight: 0 }
   const provider = estateProvider(shape, 0, report)
   render(
@@ -98,7 +100,11 @@ const nodeEl = (id: string) => document.querySelector<HTMLElement>(`.react-flow_
 const xOf = (id: string) => Number(/translate\(([-\d.]+)px/.exec(nodeEl(id)!.style.transform)?.[1])
 const chevronOf = (id: string) => nodeEl(id)!.querySelector<HTMLButtonElement>('.gx-chevron')!
 
-beforeEach(() => vi.useRealTimers())
+beforeEach(() => {
+  vi.useRealTimers()
+  // Each test opens the board afresh: no arrangement saved by the one before.
+  localStorage.clear()
+})
 afterEach(() => {
   restoreFetch()
   usePreferencesStore.setState({ lineageRenderMode: 'stubs' })
@@ -160,6 +166,27 @@ describe('GraphExplorerCanvas', () => {
     const hit = document.querySelector<SVGPathElement>('.gx-line[data-line-id="d:0>d:1"] .gx-line__hit')!
     await act(async () => { fireEvent.click(hit) })
     expect(useCanvasStore.getState().drawerEdge).toMatchObject({ kind: 'connection', source: 'd:0', target: 'd:1' })
+  }, 20000)
+
+  it('comes back as the reader left it, loading what they had open', async () => {
+    await mount()
+    await act(async () => { fireEvent.click(chevronOf('d:0')) })
+    await waitFor(() => expect(nodeEl('d:0/s:0')).not.toBeNull())
+    cleanup()                                    // leave the view: the board saves on the way out
+    await mount()
+    await waitFor(() => expect(nodeEl('d:0/s:0')).not.toBeNull())
+    expect(chevronOf('d:0')).toHaveAttribute('aria-expanded', 'true')
+  }, 20000)
+
+  it('opens on the view’s default when the reader has not arranged it, and goes back to it', async () => {
+    await mount({ v: 1, arrangement: 'nested', expanded: ['d:1'], scope: [], windows: {} })
+    await waitFor(() => expect(nodeEl('d:1/s:0')).not.toBeNull())
+    await act(async () => { fireEvent.click(chevronOf('d:1')) })
+    await waitFor(() => expect(nodeEl('d:1/s:0')).toBeNull())
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: /Arrange/ }))
+    await user.click(await screen.findByText('Back to the view’s default'))
+    await waitFor(() => expect(nodeEl('d:1/s:0')).not.toBeNull())
   }, 20000)
 
   it('never writes the canvas store’s nodes for what the reader opens', async () => {
