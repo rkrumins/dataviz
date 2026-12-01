@@ -160,7 +160,10 @@ Every new capability ships behind its own switch, off by default.
     every settled step to one no-overlap gate (no two siblings overlapping, children inside their
     frame, no card drawn twice, every card exactly where the layout put it), recording how long each
     step took, the longest task, memory and what the board did; a `graph-scale` workflow runs it on
-    every change to the board.
+    every change to the board. `backend/scripts/bench_board_scale.py` seeds the same estate into
+    FalkorDB (its Python port held to the harness's by a golden sample) and times the board's
+    requests at 1, 4 and 8 readers with their plans, replies cut at the row cap and memory, plus
+    the measurements the back end's scale work rests on (`--spikes`).
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a
