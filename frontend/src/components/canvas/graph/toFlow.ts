@@ -66,6 +66,7 @@ function itemKey(item: VisibleItem): string {
       return [
         'e', item.display, item.expanded, item.isContainer, item.deep, item.childCount, item.loadedChildren,
         item.rows.join(','), item.hiddenChildren, item.loading, item.failed, item.empty, item.depth,
+        item.passThrough, item.chain.join(','), item.level,
       ].join('|')
     case 'more': return `m|${item.hidden}|${item.depth}|${item.ownerId}`
     case 'skeleton': return `s|${item.index}`

@@ -75,6 +75,43 @@
   right: -3px;
 }
 
+/* ── Islands and sections ─────────────────────────────────────── */
+
+/* An open container at the first two levels: a soft region in its type's colour — no box, no
+   header bar — the second level raised a little off the first. */
+.gx-board .gx-island {
+  border-radius: 20px;
+  border: 1px solid color-mix(in srgb, var(--gx-type) 20%, transparent);
+  background: color-mix(in srgb, var(--gx-type) 6%, var(--nx-bg-canvas));
+}
+.gx-board .gx-island[data-island-level='2'] {
+  border-color: color-mix(in srgb, var(--gx-type) 16%, transparent);
+  background: color-mix(in srgb, var(--gx-type) 4%, var(--nx-bg-elevated));
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 6px 18px -12px rgb(15 23 42 / 0.12);
+}
+.dark .gx-board .gx-island {
+  border-color: color-mix(in srgb, var(--gx-type) 24%, transparent);
+  background: color-mix(in srgb, var(--gx-type) 10%, var(--nx-bg-canvas));
+}
+.dark .gx-board .gx-island[data-island-level='2'] {
+  background: color-mix(in srgb, var(--gx-type) 7%, var(--nx-bg-elevated));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 20px -12px rgb(0 0 0 / 0.6);
+}
+/* Its name, on a tab: an elevated pill at its top left. */
+.gx-board .gx-tab {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--gx-type) 24%, transparent), 0 2px 6px -2px rgb(15 23 42 / 0.14);
+}
+.dark .gx-board .gx-tab {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--gx-type) 30%, transparent), 0 2px 8px -2px rgb(0 0 0 / 0.5);
+}
+/* From the third level down: a section — a title row over a hairline rule, no fill, no border. */
+.gx-board .gx-section {
+  border-radius: 12px;
+}
+.gx-board .gx-section > .gx-frame__header {
+  border-bottom: 1px solid color-mix(in srgb, var(--gx-type) 30%, transparent);
+}
+
 /* A card or frame the reader picked: a ring in the accent, never in the type's colour. */
 .gx-board .gx-card.gx-selected {
   border-color: rgb(var(--nx-accent-lineage-rgb) / 0.75);
@@ -194,6 +231,7 @@
    screen, `--gx-inv-zoom`), and the rest steps back. */
 .gx-board[data-lod='mid'] .gx-detail,
 .gx-board[data-lod='mid'] .gx-actions,
+.gx-board[data-lod='mid'] .gx-tab-tool,
 .gx-board[data-lod='mid'] .gx-meta,
 .gx-board[data-lod='mid'] .gx-facts,
 .gx-board[data-lod='mid'] .gx-pill-count,
@@ -205,7 +243,8 @@
   line-height: 1.1;
   -webkit-line-clamp: var(--gx-title-lines, 2);
 }
-.gx-board[data-lod='mid'] .gx-frame__header .gx-name {
+.gx-board[data-lod='mid'] .gx-frame__header .gx-name,
+.gx-board[data-lod='mid'] .gx-frame__header .gx-step {
   font-size: calc(13px * min(2.4, max(1, var(--gx-inv-zoom, 1) * 0.85)));
   line-height: 1.1;
 }

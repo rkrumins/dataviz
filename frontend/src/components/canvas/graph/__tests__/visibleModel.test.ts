@@ -88,4 +88,38 @@ describe('the board’s visible tree', () => {
     expect(t.roots.at(-1)).toBe(moreTileId(null))
     expect(t.items.get(moreTileId(null))).toMatchObject({ hidden: 140, ownerId: null })
   })
+
+  describe('islands', () => {
+    it('merges a container holding only one open container into its island', () => {
+      const t = tree(estate(1, 1), { expanded: new Set(['d0', 'd0.s0']) })
+      expect(entity(t, 'd0')).toMatchObject({ passThrough: true, level: 1 })
+      expect(entity(t, 'd0.s0')).toMatchObject({ passThrough: false, chain: ['d0'], level: 1 })
+    })
+
+    it('chains every container that holds only the next', () => {
+      const t = tree(estate(1, 1), { expanded: new Set(['d0', 'd0.s0', 'd0.s0.a0']) })
+      expect(entity(t, 'd0').passThrough).toBe(true)
+      expect(entity(t, 'd0.s0').passThrough).toBe(true)
+      expect(entity(t, 'd0.s0.a0')).toMatchObject({ chain: ['d0', 'd0.s0'], level: 1 })
+    })
+
+    it('merges nothing when the one child is closed, or more is hidden', () => {
+      expect(entity(tree(estate(1, 1), { expanded: new Set(['d0']) }), 'd0').passThrough).toBe(false)
+      const windowed = tree(estate(1, 3), { expanded: new Set(['d0', 'd0.s0']), windows: { d0: 1 } })
+      expect(entity(windowed, 'd0')).toMatchObject({ passThrough: false, hiddenChildren: 2 })
+    })
+
+    it('counts levels in islands drawn, so a merged chain takes one', () => {
+      const t = tree(estate(1, 2), { expanded: new Set(['d0', 'd0.s0', 'd0.s0.a0']) })
+      expect([entity(t, 'd0').level, entity(t, 'd0.s0').level, entity(t, 'd0.s0.a0').level]).toEqual([1, 2, 3])
+      expect(entity(t, 'd0.s1').level).toBe(0)
+      const chained = tree(estate(1, 1), { expanded: new Set(['d0', 'd0.s0', 'd0.s0.a0']) })
+      expect(entity(chained, 'd0.s0.a0').level).toBe(1)
+    })
+
+    it('counts from the container focused inside', () => {
+      const t = tree(estate(1, 2), { expanded: new Set(['d0.s0', 'd0.s0.a0']), scopeRootId: 'd0' })
+      expect([entity(t, 'd0.s0').level, entity(t, 'd0.s0.a0').level]).toEqual([1, 2])
+    })
+  })
 })

@@ -21,7 +21,7 @@ import type { FlowDirection, VisibleEntity, VisibleItem, VisibleTree } from '../
 import { pinKey, type Pins } from '../state/explorerStore'
 import { arrange, type Arranged, type Point, type Size } from './arrange'
 import { orderChildren, type ChildOrder, type SiblingEdge } from './order'
-import { tokensKey, type BoardTokens } from './tokens'
+import { frameChrome, tokensKey, type BoardTokens } from './tokens'
 
 export interface Box { x: number; y: number; w: number; h: number }
 
@@ -164,9 +164,12 @@ export function layoutNested(opts: LayoutOptions): BoardLayout {
     const edges = siblingEdges?.(containerId, kids) ?? NO_EDGES
     const kidSizes = kids.map((k) => { const s = sizeOf(k); return `${k}:${s.w}x${s.h}` }).join('|')
     const holder = containerId ?? scopeRootId ?? null
-    const pinOf = (k: string) => pins?.[pinKey(holder, k)]
-    const pinned = kids.map((k) => { const p = pinOf(k); return p ? `${k}@${p.x},${p.y}` : '' }).join('|')
-    const key = `${direction}|${tk}|${kidSizes}|${edgeKey(edges)}|${pinned}`
+    // What a pass-through holds is its island: moved by hand, the island moves the whole chain.
+    const container = containerId ? tree.items.get(containerId) : undefined
+    const pinned = container?.kind === 'entity' && container.passThrough ? undefined : pins
+    const pinOf = (k: string) => pinned?.[pinKey(holder, k)]
+    const moved = kids.map((k) => { const p = pinOf(k); return p ? `${k}@${p.x},${p.y}` : '' }).join('|')
+    const key = `${direction}|${tk}|${kidSizes}|${edgeKey(edges)}|${moved}`
     return cached(cache, containerId ?? '__top__', key, () => {
       const order: ChildOrder = orderChildren(kids, edges)
       return applyPins(arrange(order, sizeOf, direction, gaps, card), kids, pinOf, sizeOf, t.gapCross,
@@ -176,19 +179,20 @@ export function layoutNested(opts: LayoutOptions): BoardLayout {
 
   const frameSize = (id: string): Size => {
     const kids = tree.children.get(id) ?? []
+    const { header, pad } = frameChrome(tree.items.get(id) as VisibleEntity, t)
     if (kids.length === 0) {
       // Open and nothing drawn inside: room for one line saying so (empty, or failed).
-      return { w: t.cardW + 2 * t.framePad, h: t.frameHeader + t.cardH + 2 * t.framePad }
+      return { w: t.cardW + 2 * pad, h: header + t.cardH + 2 * pad }
     }
     const arranged = arrangeChildren(id, kids)
     for (const k of kids) {
       const p = arranged.positions.get(k)!
       const s = sizeOf(k)
-      boxes.set(k, { x: t.framePad + p.x, y: t.frameHeader + t.framePad + p.y, w: s.w, h: s.h })
+      boxes.set(k, { x: pad + p.x, y: header + pad + p.y, w: s.w, h: s.h })
     }
     return {
-      w: Math.max(t.cardW + 2 * t.framePad, arranged.width + 2 * t.framePad),
-      h: t.frameHeader + arranged.height + 2 * t.framePad,
+      w: Math.max(t.cardW + 2 * pad, arranged.width + 2 * pad),
+      h: header + arranged.height + 2 * pad,
     }
   }
 

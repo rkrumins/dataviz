@@ -2,7 +2,7 @@
  * What the board's cards can ask the canvas to do, and the geometry they draw to. Both are given
  * by context with stable identities, so no card re-renders because the canvas did.
  */
-import { createContext, useContext } from 'react'
+import { createContext, useContext, type MouseEvent } from 'react'
 import { boardTokens, type BoardTokens } from './layout/tokens'
 
 export interface BoardActions {
@@ -20,10 +20,12 @@ export interface BoardActions {
   focusInside: (id: string) => void
   /** Go to an entity outside the scope: back out to where it is drawn. */
   reach: (id: string) => void
+  /** Open an entity's menu where the pointer is (a level named in an island's tab). */
+  openMenu: (id: string, event: MouseEvent) => void
 }
 
 const noop = () => {}
-const NOOP_ACTIONS: BoardActions = { toggle: noop, showMore: noop, openDetails: noop, retry: noop, prefetch: noop, focusInside: noop, reach: noop }
+const NOOP_ACTIONS: BoardActions = { toggle: noop, showMore: noop, openDetails: noop, retry: noop, prefetch: noop, focusInside: noop, reach: noop, openMenu: noop }
 
 export const BoardActionsContext = createContext<BoardActions>(NOOP_ACTIONS)
 export const useBoardActions = () => useContext(BoardActionsContext)

@@ -47,6 +47,15 @@ export interface VisibleEntity extends ItemBase {
   failed: boolean
   /** Open, loaded, and nothing inside. */
   empty: boolean
+  /** Open, and all it draws is one open container, with nothing else hidden: on the board the two
+   *  are one island (its chrome is the inner one's tab). Islands only. */
+  passThrough: boolean
+  /** An island's pass-throughs, outermost first — the levels its tab names before its own. */
+  chain: readonly string[]
+  /** An open container's level of nesting on the board, from the top of the board (or the
+   *  container focused inside): 1 and 2 draw as islands, 3 and deeper as sections. A pass-through
+   *  takes its island's level. 0 for what is not open. */
+  level: number
 }
 
 export interface VisibleRow extends ItemBase {

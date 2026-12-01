@@ -6,7 +6,9 @@
  * order — and a "+N more" tile for the rest. Its children are drawn inside it (a frame), unless
  * they are all leaves: then it is one card listing them as rows (a table and its columns).
  * Opening a container before its first page lands shows skeleton cards, so the board answers the
- * click at once.
+ * click at once. An open container holding nothing but one open container is drawn as one island
+ * with it (a pass-through), and each open container knows its level of nesting (islands, then
+ * sections).
  */
 import type { ContainmentIndex } from '@/lib/storeIndex'
 import type { LineageNode } from '@/store/canvas'
@@ -61,6 +63,12 @@ export function stableOrder(ids: readonly string[], nodeIndex: ReadonlyMap<strin
     return byName !== 0 ? byName : a < b ? -1 : a > b ? 1 : 0
   })
 }
+
+const NO_CHAIN: readonly string[] = []
+
+/** An open container drawing what it holds inside it (not a rows card). */
+const isOpenFrame = (item: VisibleItem | undefined): item is VisibleEntity =>
+  item?.kind === 'entity' && item.display === 'frame' && item.expanded
 
 /** Drawn on the board: a loaded entity, not a logical group or a ghost. */
 export const isDrawable = (id: string, node: LineageNode | undefined) =>
@@ -126,6 +134,7 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
       rows: display === 'rows' ? shown : [],
       hiddenChildren: hidden, loading: isLoading, failed: isFailed,
       empty: open && kids.length === 0 && !isLoading && !isFailed && (count === 0 || pagerHasMore(id) === false),
+      passThrough: false, chain: NO_CHAIN, level: 0,
     }
     items.set(id, entity)
 
@@ -137,7 +146,8 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
       const drawn: string[] = []
       for (const kid of shown) {
         place(kid, id, depth + 1)
-        if (items.has(kid)) drawn.push(kid)
+        // Placed here — not an entity already on the path to it (a containment cycle).
+        if (items.get(kid)?.parentId === id) drawn.push(kid)
       }
       if (kids.length === 0 && (isLoading || (!isFailed && pagerHasMore(id) === undefined && (count ?? 1) > 0))) {
         const n = Math.max(1, Math.min(skeletonMax, window, count ?? 3))
@@ -153,8 +163,24 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
         drawn.push(mid)
       }
       children.set(id, drawn)
+      const only = drawn.length === 1 ? items.get(drawn[0]) : undefined
+      entity.passThrough = display === 'frame' && hidden === 0 && isOpenFrame(only)
     }
     visiting.delete(id)
+  }
+
+  /** Each open container's level, and each island's chain of pass-throughs — top down. */
+  const finish = (id: string, chain: readonly string[], level: number): void => {
+    const entity = items.get(id) as VisibleEntity
+    if (entity.passThrough) {
+      const inner = children.get(id)![0]
+      finish(inner, [...chain, id], level)
+      entity.level = (items.get(inner) as VisibleEntity).level
+      return
+    }
+    entity.chain = chain.length > 0 ? chain : NO_CHAIN
+    entity.level = level
+    for (const kid of children.get(id) ?? []) if (isOpenFrame(items.get(kid))) finish(kid, NO_CHAIN, level + 1)
   }
 
   let rootIds: string[]
@@ -174,6 +200,7 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     place(id, null, 0)
     if (items.has(id)) roots.push(id)
   }
+  for (const id of roots) if (isOpenFrame(items.get(id))) finish(id, NO_CHAIN, 1)
   if (topMore && (topMore.hidden == null || topMore.hidden > 0)) {
     const mid = moreTileId(null)
     items.set(mid, { kind: 'more', id: mid, parentId: null, ownerId: null, depth: 0, hidden: topMore.hidden })

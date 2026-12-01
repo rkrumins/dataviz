@@ -10,6 +10,9 @@
  *             (a scripted .click() would hide the bug where a chevron press became a drag)
  *   zoom      after `deep`: a zoom sweep 0.1 → 2 → 0.1 moves nothing and opens/closes nothing
  *   huge      a container of 1,200 tables: a window of 12, a "+N more" tile, Show more
+ *   islands-deep  `deep` with one application per system: the system holding only the opened
+ *             application merges into its island (one tab names both), and at most two levels are
+ *             ever tinted — the rest are sections
  *   tree      `deep`, in the Tree arrangement
  *   business  `deep` in the Business view
  *   lines     the top level's roll-up lineage (Adaptive): every line reads left to right
@@ -37,8 +40,8 @@ const { chromium } = createRequire(import.meta.url)('playwright')
 const PORT = 5199
 const OUT = '.harness'
 const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
-  : ['top', 'deep', 'zoom', 'huge', 'tree', 'deep:dark', 'business', 'lines', 'system', 'columns', 'columns:dark', 'hover',
-    'focus', 'focus:dark', 'arrange', 'restore']
+  : ['top', 'deep', 'islands-deep', 'islands-deep:dark', 'zoom', 'huge', 'tree', 'deep:dark', 'business', 'lines', 'system',
+    'columns', 'columns:dark', 'hover', 'focus', 'focus:dark', 'arrange', 'restore']
 /** Edge density per fixture (Display › Edge density); the rest keep the default, On hover. */
 const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto' }
 
@@ -187,6 +190,7 @@ try {
       ...(flag === 'dark' ? { theme: 'dark' } : {}),
       ...(name === 'business' || flags.includes('business') ? { persona: 'business' } : {}),
       ...(density ? { density } : {}),
+      ...(name === 'islands-deep' ? { applications: '1' } : {}),
       ...(LINE_MODE[name] ? { lines: LINE_MODE[name] } : {}),
     })
     await page.goto(`http://localhost:${PORT}/graph-harness.html?${query}`)
@@ -204,7 +208,7 @@ try {
       checkGeometry(spec, await geometry(page))
     }
 
-    if (['deep', 'zoom', 'tree', 'business'].includes(name)) {
+    if (['deep', 'zoom', 'tree', 'business', 'islands-deep'].includes(name)) {
       await openChain(page, spec)
       ok('opened 6 containers by pointer, down to a table’s columns')
       const rows = await page.locator(`.react-flow__node[data-id="${CHAIN.at(-1)}"] [data-row-id]`).count()
@@ -218,6 +222,18 @@ try {
         else ok(`${lines} structure lines`)
       }
       checkGeometry(spec, await geometry(page), { nested: name !== 'tree' })
+      if (name !== 'tree') {
+        const levels = await page.$$eval('[data-island-level]', (els) => els.map((e) => Number(e.getAttribute('data-island-level'))))
+        if (levels.length === 0 || Math.max(...levels) > 2) fail(spec, `islands at levels ${levels.join(', ')} — at most two levels are tinted`)
+        else ok(`${levels.length} islands, at levels ${[...new Set(levels)].join(' and ')}; ${await page.locator('.gx-section').count()} sections below them`)
+      }
+      if (name === 'islands-deep') {
+        const merged = 'd:0/s:0'
+        const drawn = await page.locator(`.react-flow__node[data-id="${merged}"] > *`).count()
+        const named = await page.locator(`.react-flow__node[data-id="d:0/s:0/a:0"] .gx-tab [data-menu-id="${merged}"]`).count()
+        if (drawn !== 0 || named !== 1) fail(spec, `the system holding only its application is not merged (draws ${drawn}, named in the tab ${named} times)`)
+        else ok('the system holding only its opened application is one island with it, named in its tab')
+      }
       // A card stays light: the board holds hundreds of them.
       const heaviest = await page.$$eval('.react-flow__node .gx-card:not(.gx-rows)', (cards) => Math.max(0, ...cards.map((c) => c.querySelectorAll('*').length)))
       if (heaviest > 45) fail(spec, `a card holds ${heaviest} elements (budget 45)`)

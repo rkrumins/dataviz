@@ -25,6 +25,12 @@ Every new capability ships behind its own switch, off by default.
   - **Containment you can see:** an open entity's children are drawn inside it, level after level
     (domain, system, application, container, table); a table lists its columns as rows. **Tree**
     hangs the same open entities below their parent on lines instead — one switch, nothing closes.
+  - **Islands, not boxes in boxes:** an open domain or system is a soft region in its type's
+    colour, named by a tab at its top left ("Finance · Domain · 8 systems", a chevron to close it, ⋯
+    for its menu); the second level sits a little raised off the first. From the third level down an
+    open entity is a section — a title over a hairline rule — so no more than two tinted levels are
+    ever on screen. An open entity holding only one open entity is one island with it, its tab
+    naming both ("Payments Hub › payments-hub-events"); a click on a name opens that level's menu.
   - **Calm:** opening one entity moves only what comes after it, gliding; zooming changes only how
     much each card says (far out, the board reads like a map of titles) and never opens, closes or
     moves anything.

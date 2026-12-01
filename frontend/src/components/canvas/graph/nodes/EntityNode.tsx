@@ -3,7 +3,9 @@
  *  - CARD: closed. Its type's glyph, its name (business or technical), its identifier in the
  *    Technical view, its type and the system it lives in, its facts (tags, owner — only what it
  *    carries), and a pill saying how many it holds that opens it in place.
- *  - FRAME: open, holding its children (drawn as nodes inside it). Its header is the card's.
+ *  - FRAME: open, holding its children (drawn as nodes inside it): an island at the first two
+ *    levels (a soft region named by a tab), a section below them (a title row over a rule), and
+ *    nothing at all when it holds only one open container (its island's tab names it).
  *  - ROWS: open, its children all leaves — listed as rows inside the card (a table's columns, each
  *    with its data type).
  *
@@ -11,9 +13,9 @@
  * grows. Everything a card shows of the reader's state (selected, pulsing) is read per card from
  * the stores with a primitive selector, so a click re-renders the card it touched and no other.
  */
-import { memo, useMemo, useRef, type CSSProperties, type ReactNode } from 'react'
+import { memo, useMemo, useRef, type CSSProperties } from 'react'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
-import { ChevronRight, Focus, Info, Loader2, Plus, RotateCw } from 'lucide-react'
+import { ChevronRight, Ellipsis, Focus, Info, Loader2, Plus, RotateCw } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { useCanvasIdentityProperty } from '@/components/dataSource/NodeIdentity'
@@ -25,6 +27,7 @@ import { useCanvasStore, type LineageNode } from '@/store/canvas'
 import { usePersonaMode } from '@/store/persona'
 import { usePreferencesStore } from '@/store/preferences'
 import { useBoardActions, useBoardTokens } from '../boardContext'
+import { frameChrome } from '../layout/tokens'
 import type { VisibleEntity } from '../model/types'
 import { lightClass, useEntityLight, useIsPointedAt } from '../state/boardFocus'
 import { sameBoardNode, type BoardNode, type EntityNodeData } from '../toFlow'
@@ -111,15 +114,20 @@ function Chevron({ id, name, entity }: { id: string; name: string; entity: Visib
   )
 }
 
+const TILE = {
+  xs: { box: 'w-5 h-5 rounded-md', glyph: 'w-3 h-3' },
+  sm: { box: 'w-6 h-6 rounded-lg', glyph: 'w-3.5 h-3.5' },
+  lg: { box: 'w-9 h-9 rounded-[11px]', glyph: 'w-[18px] h-[18px]' },
+} as const
+
 /** The type's glyph: a squircle washed in its colour. */
-function IconTile({ icon, color, size = 'lg' }: { icon: string; color: string; size?: 'sm' | 'lg' }) {
-  const lg = size === 'lg'
+function IconTile({ icon, color, size = 'lg' }: { icon: string; color: string; size?: keyof typeof TILE }) {
   return (
     <span
-      className={cn('gx-icon flex-shrink-0 flex items-center justify-center', lg ? 'w-9 h-9 rounded-[11px]' : 'w-6 h-6 rounded-lg')}
+      className={cn('gx-icon flex-shrink-0 flex items-center justify-center', TILE[size].box)}
       style={{ background: `linear-gradient(140deg, ${color}38 0%, ${color}12 100%)`, boxShadow: `inset 0 0 0 1px ${color}2b` }}
     >
-      <DynamicIcon name={icon} className={lg ? 'w-[18px] h-[18px]' : 'w-3.5 h-3.5'} style={{ color }} />
+      <DynamicIcon name={icon} className={TILE[size].glyph} style={{ color }} />
     </span>
   )
 }
@@ -222,23 +230,83 @@ function HoverTools({ id, name, deep, edge = true }: { id: string; name: string;
   )
 }
 
-/** A frame's header line: its chevron, icon, name and type line, then `children`. */
-function FrameHeader({ id, entity, look, children }: { id: string; entity: VisibleEntity; look: Look; children?: ReactNode }) {
-  const noun = useChildNoun(look.childNoun, entity.childCount ?? entity.loadedChildren)
+/** A level an island's tab names before its own — a container merged into it, holding only it.
+ *  A click opens that level's menu (close it, focus inside it, its details). */
+function ChainStep({ id }: { id: string }) {
+  const actions = useBoardActions()
+  const node = useEntityNode(id)
+  const persona = usePersonaMode()
+  const name = resolveEntityName(node?.data, persona, id)
   return (
-    <div className="flex items-center gap-2 min-w-0 w-full">
-      <Chevron id={id} name={look.name} entity={entity} />
-      <IconTile icon={look.icon} color={look.color} size="sm" />
-      <span className="flex flex-col justify-center min-w-0 flex-1 gap-0.5">
-        <span className="gx-name text-ink text-[13px] font-semibold tracking-tight truncate" title={look.name}>{look.name}</span>
-        {look.technical && (
-          <span className="gx-detail text-[10px] leading-[12px] font-mono text-ink-muted/75 truncate" style={ID_STYLE} title={`${look.technical.property}: ${look.technical.value}`}>
-            {look.technical.value}
-          </span>
-        )}
-        <Meta look={look} count={entity.childCount ?? (entity.loadedChildren > 0 ? entity.loadedChildren : null)} noun={noun} />
-      </span>
-      {children}
+    <>
+      <button
+        type="button"
+        className="gx-step nodrag nopan truncate min-w-0 max-w-[200px] text-ink-secondary hover:text-ink transition-colors"
+        data-menu-id={id}
+        title={name}
+        onClick={(e) => { e.stopPropagation(); actions.openMenu(id, e) }}
+      >
+        {name}
+      </button>
+      <ChevronRight className="gx-step-sep w-3 h-3 flex-shrink-0 text-ink-muted/60" aria-hidden />
+    </>
+  )
+}
+
+/** The rest of an open container's menu (focus inside, open levels, details…). */
+function MenuButton({ id, name }: { id: string; name: string }) {
+  const actions = useBoardActions()
+  return (
+    <button
+      type="button"
+      className="gx-tab-tool nodrag nopan flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
+      aria-label={`More for ${name}`}
+      title="More"
+      onClick={(e) => { e.stopPropagation(); actions.openMenu(id, e) }}
+    >
+      <Ellipsis className="w-4 h-4" />
+    </button>
+  )
+}
+
+/** "System · 12 of 40" — its type, and how much of what it holds shows. */
+function useHolding(entity: VisibleEntity, look: Look): string {
+  const total = entity.childCount ?? entity.loadedChildren
+  const shown = entity.hiddenChildren != null ? total - entity.hiddenChildren : entity.loadedChildren
+  const noun = useChildNoun(look.childNoun, total)
+  if (entity.childCount != null && entity.childCount > 0 && shown < total) {
+    return `${look.typeName} · ${Math.max(0, Math.min(shown, total)).toLocaleString()} of ${total.toLocaleString()}`
+  }
+  return total > 0 ? `${look.typeName} · ${total.toLocaleString()} ${noun}` : look.typeName
+}
+
+/** An open container's names: the levels merged into it, then its own. */
+function Names({ entity, look }: { entity: VisibleEntity; look: Look }) {
+  return (
+    <span className="gx-names flex items-center gap-1 min-w-0 font-semibold tracking-tight">
+      {entity.chain.map((step) => <ChainStep key={step} id={step} />)}
+      <span className="gx-name truncate text-ink" title={look.name}>{look.name}</span>
+    </span>
+  )
+}
+
+/** What an open container shows when it holds nothing to draw: nothing inside, or a failed load. */
+function FrameNote({ id, entity, top }: { id: string; entity: VisibleEntity; top: number }) {
+  const actions = useBoardActions()
+  if (entity.empty) {
+    return (
+      <div className="absolute inset-x-0 bottom-0 flex items-center justify-center text-[12px] text-ink-muted" style={{ top }}>
+        Nothing inside
+      </div>
+    )
+  }
+  if (!entity.failed || entity.loadedChildren > 0) return null
+  return (
+    <div className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-2 text-[12px] text-ink-muted" style={{ top }}>
+      Couldn’t load what’s inside.
+      <button type="button" className="nodrag nopan inline-flex items-center gap-1 text-accent-lineage hover:underline" onClick={(e) => { e.stopPropagation(); actions.retry(id) }}>
+        <RotateCw className="w-3 h-3" /> Retry
+      </button>
     </div>
   )
 }
@@ -274,54 +342,69 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
   )
 }
 
-function FrameView({ id, data, selected }: { id: string; data: EntityNodeData; selected: boolean }) {
+/** An open container at the first or second level: an island — a soft region in its type's
+ *  colour, no box or header bar — named by a tab at its top left: its glyph, the levels merged
+ *  into it and its name, its type and how much shows, a chevron that closes it, and its menu. */
+function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; selected: boolean }) {
   const node = useEntityNode(id)
   const look = useEntityLook(id, node)
   const t = useBoardTokens()
-  const actions = useBoardActions()
   const pulsing = usePulsing(id)
   const entity = data.entity
-  const total = entity.childCount ?? entity.loadedChildren
-  const shown = entity.hiddenChildren != null ? total - entity.hiddenChildren : entity.loadedChildren
-  const odd = entity.depth % 2 === 1
+  const chrome = frameChrome(entity, t)
+  const holding = useHolding(entity, look)
   return (
     <div
-      className={cn('gx-frame group/gx relative h-full w-full rounded-2xl border-[1.5px]', selected && 'gx-selected', pulsing && 'lineage-pulse')}
-      style={{
-        '--gx-type': look.color,
-        background: `color-mix(in srgb, ${look.color} ${odd ? 9 : 5}%, var(--nx-bg-canvas))`,
-        borderColor: `color-mix(in srgb, ${look.color} ${selected ? 70 : 32}%, transparent)`,
-      } as CSSProperties}
+      className={cn('gx-frame gx-island relative h-full w-full', selected && 'gx-selected', pulsing && 'lineage-pulse')}
+      style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
+      data-island-level={entity.level}
     >
-      <div
-        className="gx-frame__header relative flex items-center pl-1.5 pr-2 rounded-t-[14px] border-b"
-        style={{ height: t.frameHeader, borderColor: `color-mix(in srgb, ${look.color} 22%, transparent)` }}
-      >
-        <FrameHeader id={id} entity={entity} look={look}>
-          {entity.childCount != null && entity.childCount > 0 && shown < total && (
-            <span className="gx-detail flex-shrink-0 text-[10.5px] tabular-nums text-ink-muted px-1.5 py-0.5 rounded-md bg-black/[0.04] dark:bg-white/[0.06]">
-              {Math.max(0, Math.min(shown, total)).toLocaleString()} of {total.toLocaleString()}
-            </span>
-          )}
-        </FrameHeader>
-        <HoverTools id={id} name={look.name} deep={entity.deep} edge={false} />
+      <div className="gx-frame__header relative flex items-center" style={{ height: chrome.header, paddingInline: chrome.pad }}>
+        <div className="gx-tab flex items-center gap-1.5 min-w-0 max-w-full min-h-7 py-0.5 pl-1 pr-0.5 rounded-full bg-canvas-elevated">
+          <IconTile icon={look.icon} color={look.color} size="xs" />
+          <span className="text-[13px] leading-[18px] min-w-0 flex"><Names entity={entity} look={look} /></span>
+          <span className="gx-meta flex-shrink-0 text-[11px] text-ink-muted whitespace-nowrap">{holding}</span>
+          <Chevron id={id} name={look.name} entity={entity} />
+          <MenuButton id={id} name={look.name} />
+        </div>
         <PortRails end={id} />
       </div>
       <span className="gx-far-title" aria-hidden>{look.name}</span>
-      {entity.empty && (
-        <div className="absolute inset-x-0 bottom-0 flex items-center justify-center text-[12px] text-ink-muted" style={{ top: t.frameHeader }}>
-          Nothing inside
-        </div>
-      )}
-      {entity.failed && entity.loadedChildren === 0 && (
-        <div className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-2 text-[12px] text-ink-muted" style={{ top: t.frameHeader }}>
-          Couldn’t load what’s inside.
-          <button type="button" className="nodrag nopan inline-flex items-center gap-1 text-accent-lineage hover:underline" onClick={(e) => { e.stopPropagation(); actions.retry(id) }}>
-            <RotateCw className="w-3 h-3" /> Retry
-          </button>
-        </div>
-      )}
+      <FrameNote id={id} entity={entity} top={chrome.header} />
+      <Handles data={data} />
+    </div>
+  )
+}
+
+/** An open container from the third level down: a section — no fill and no border, a title row
+ *  over a hairline rule, what it holds beneath — so at most two tinted levels are ever on screen. */
+function SectionView({ id, data, selected }: { id: string; data: EntityNodeData; selected: boolean }) {
+  const node = useEntityNode(id)
+  const look = useEntityLook(id, node)
+  const t = useBoardTokens()
+  const pulsing = usePulsing(id)
+  const entity = data.entity
+  const chrome = frameChrome(entity, t)
+  const holding = useHolding(entity, look)
+  return (
+    <div
+      className={cn('gx-frame gx-section relative h-full w-full', selected && 'gx-selected', pulsing && 'lineage-pulse')}
+      style={{ '--gx-type': look.color } as CSSProperties}
+      data-entity-id={id}
+      data-section-level={entity.level}
+    >
+      <div className="gx-frame__header relative flex items-center gap-1.5 pl-0.5 pr-0.5" style={{ height: chrome.header }}>
+        <Chevron id={id} name={look.name} entity={entity} />
+        <IconTile icon={look.icon} color={look.color} size="xs" />
+        <span className="text-[12.5px] leading-[18px] min-w-0 flex"><Names entity={entity} look={look} /></span>
+        <span className="gx-meta flex-shrink-0 text-[11px] text-ink-muted whitespace-nowrap">{holding}</span>
+        <span className="flex-1" />
+        <MenuButton id={id} name={look.name} />
+        <PortRails end={id} />
+      </div>
+      <span className="gx-far-title" aria-hidden>{look.name}</span>
+      <FrameNote id={id} entity={entity} top={chrome.header} />
       <Handles data={data} />
     </div>
   )
@@ -396,7 +479,13 @@ export const EntityNode = memo(function EntityNode({ id, data }: NodeProps<Board
   const view = data.entity.display === 'frame' && data.arrangement === 'nested'
     ? 'frame'
     : data.entity.display === 'rows' ? 'rows' : 'card'
-  if (view === 'frame') return <FrameView id={id} data={data} selected={selected} />
+  if (view === 'frame') {
+    // A pass-through draws nothing: its island (the one container it holds) names it in its tab.
+    if (data.entity.passThrough) return null
+    return data.entity.level >= 3
+      ? <SectionView id={id} data={data} selected={selected} />
+      : <IslandView id={id} data={data} selected={selected} />
+  }
   if (view === 'rows') return <RowsView id={id} data={data} selected={selected} />
   return <CardView id={id} data={data} selected={selected} />
 }, sameBoardNode)

@@ -1,12 +1,12 @@
 /**
  * Where a line meets the board, and the curve between its ends — from the layout's boxes and the
  * board's tokens, never measured from the DOM. Incoming lineage meets a card on its left, outgoing
- * leaves on its right; a row's at that row, a frame's at its header, a rows card's "+N more" at
- * its footer.
+ * leaves on its right; a row's at that row, an open container's at its label (tab or title), a
+ * rows card's "+N more" at its footer.
  */
 import { getBezierPath, Position } from '@xyflow/react'
 import type { Box } from '../layout/board'
-import type { BoardTokens } from '../layout/tokens'
+import { frameChrome, type BoardTokens } from '../layout/tokens'
 import type { LineEnd } from '../model/lines'
 import type { BoardNode } from '../toFlow'
 
@@ -45,7 +45,8 @@ export function anchorOf(end: LineEnd, side: 'in' | 'out', node: BoardNode, box:
   } else if (end.slot === 'more') {
     y = box.y + box.h - t.rowsFooter / 2
   } else if (data.kind === 'entity' && data.entity.display === 'frame' && data.arrangement === 'nested') {
-    y = box.y + t.frameHeader / 2
+    // At its label: an island's tab, a section's title — a pass-through's island's tab.
+    y = box.y + frameChrome(data.entity, t).label / 2
   } else if (data.kind === 'entity' && data.entity.display === 'rows') {
     y = box.y + t.cardH / 2
   }

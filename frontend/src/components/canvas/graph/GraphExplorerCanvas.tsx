@@ -79,7 +79,7 @@ import { reducedMotion, TWEEN_MS } from './motion'
 import { layoutBoard, newLayoutCache, type Box } from './layout/board'
 import type { SiblingEdge } from './layout/order'
 import { OrderMemory } from './layout/orderMemory'
-import { boardTokens } from './layout/tokens'
+import { boardTokens, frameChrome } from './layout/tokens'
 import { boundaryStubs, lineFrontier, portCounts, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from './model/lines'
 import { buildVisibleTree, isDrawable } from './model/visibleModel'
 import { BoardFocus, BoardFocusContext } from './state/boardFocus'
@@ -261,6 +261,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     return stubs.length === 0 ? board : [...board, ...toStubNodes(stubs, layout, tokens)]
   }, [visible, layout, arrangement, direction, flowCache, stubs, tokens])
   const flowEdges = useMemo<Edge[]>(() => toStructureEdges(visible, arrangement, flowCache), [visible, arrangement, flowCache])
+
+  // An entity's menu, opened from somewhere other than its own node (a level named in an island's
+  // tab); set once the canvas's interactions exist, below.
+  const openMenu = useRef<BoardActions['openMenu']>(() => {})
 
   // What handlers read: always the latest, never a re-created callback.
   const latest = useRef({ visible, layout, containment, nodeIndex, loadingNodes, pagerHasMore, loadChildren, cancelChildLoad, frontier })
@@ -497,11 +501,22 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // ── Arranging by hand ──────────────────────────────────────────
   // A card let go is kept where it was put, inside what holds it (in its content's coordinates).
   const onNodeDrop = useCallback((id: string, at: { x: number; y: number }) => {
-    const item = latest.current.visible.items.get(id)
+    const L = latest.current
+    let item = L.visible.items.get(id)
     if (item?.kind !== 'entity') return
-    const offset = item.parentId ? { x: tokens.framePad, y: tokens.frameHeader + tokens.framePad } : { x: 0, y: 0 }
+    // An island merged with the containers holding only it is moved by its tab: what moves is the
+    // chain's outermost level, in what holds that (each pass-through holds its one child at 0,0).
+    if (item.chain.length > 0) {
+      const head = L.layout.boxes.get(item.chain[0])
+      const headItem = L.visible.items.get(item.chain[0])
+      if (!head || headItem?.kind !== 'entity') return
+      at = { x: head.x + at.x, y: head.y + at.y }
+      item = headItem
+    }
+    const parent = item.parentId ? L.visible.items.get(item.parentId) : undefined
+    const chrome = parent?.kind === 'entity' ? frameChrome(parent, tokens) : { header: 0, pad: 0 }
     const holder = item.parentId ?? explorer.getState().scope.at(-1) ?? null
-    explorer.getState().pin(pinKey(holder, id), { x: Math.round(at.x - offset.x), y: Math.round(at.y - offset.y) })
+    explorer.getState().pin(pinKey(holder, item.id), { x: Math.round(at.x - chrome.pad), y: Math.round(at.y - chrome.header - chrome.pad) })
   }, [explorer, tokens])
   /** Cards moved by hand back in line, and the order back to the lineage as it is now — in one
    *  container, or across the board. */
@@ -613,6 +628,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     },
     focusInside: (id) => goTo([...pathTo(id), id], { diveInto: id }),
     reach: (id) => goTo(pathTo(id), { pulse: id }),
+    openMenu: (id, event) => openMenu.current(id, event),
   }), [explorer, loadMoreTopLevel, goTo, pathTo])
 
 
@@ -694,6 +710,13 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       && !(event.target as HTMLElement).closest('.gx-frame__header')) return
     if (node.data.entity.isContainer) actions.toggle(node.id)
   }, [actions])
+
+  useLayoutEffect(() => {
+    openMenu.current = (id, event) => {
+      event.preventDefault()
+      interactions.openContextMenu(event, { type: 'node', id, data: latest.current.nodeIndex.get(id)?.data })
+    }
+  })
 
   const onNodeContextMenu: NodeMouseHandler<BoardNode> = useCallback((event, node) => {
     if (node.type !== NODE_TYPE.entity) return

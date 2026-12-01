@@ -9,8 +9,8 @@ import { describe, expect, it } from 'vitest'
 
 import { layoutNested, layoutTree, newLayoutCache, type Box, type BoardLayout } from '../layout/board'
 import { orderChildren } from '../layout/order'
-import { boardTokens } from '../layout/tokens'
-import type { VisibleTree } from '../model/types'
+import { boardTokens, frameChrome } from '../layout/tokens'
+import type { VisibleEntity, VisibleTree } from '../model/types'
 import { estate, tree, type Estate } from './fixtures'
 
 const t = boardTokens('comfortable')
@@ -73,12 +73,13 @@ describe('nested layout', () => {
       const layout = layoutNested({ tree: vt, tokens: t, direction: 'LR' })
       for (const [frame, kids] of vt.children) {
         const f = layout.absolute.get(frame)!
+        const { header, pad } = frameChrome(vt.items.get(frame) as VisibleEntity, t)
         for (const k of kids) {
           const b = layout.absolute.get(k)!
-          expect(b.x).toBeGreaterThanOrEqual(f.x + t.framePad)
-          expect(b.y).toBeGreaterThanOrEqual(f.y + t.frameHeader + t.framePad)
-          expect(b.x + b.w).toBeLessThanOrEqual(f.x + f.w - t.framePad + 0.001)
-          expect(b.y + b.h).toBeLessThanOrEqual(f.y + f.h - t.framePad + 0.001)
+          expect(b.x).toBeGreaterThanOrEqual(f.x + pad)
+          expect(b.y).toBeGreaterThanOrEqual(f.y + header + pad)
+          expect(b.x + b.w).toBeLessThanOrEqual(f.x + f.w - pad + 0.001)
+          expect(b.y + b.h).toBeLessThanOrEqual(f.y + f.h - pad + 0.001)
         }
       }
     }), { numRuns: 60 })
@@ -174,16 +175,18 @@ describe('cards moved by hand', () => {
   const est = estate(1, 6)
   const vt = tree(est, { expanded: new Set(['d0']) })
   const base = layoutNested({ tree: vt, tokens: t, direction: 'LR' })
+  // d0 is an island: its tab above what it holds, its pad around it.
+  const { header, pad } = frameChrome(vt.items.get('d0') as VisibleEntity, t)
   const contentOf = (id: string) => {
     const b = base.boxes.get(id)!
-    return { x: b.x - t.framePad, y: b.y - t.frameHeader - t.framePad }
+    return { x: b.x - pad, y: b.y - header - pad }
   }
 
   it('keep where they were put, and nothing else lands on them', () => {
     const at = { x: 40, y: 0 }
     const layout = layoutNested({ tree: vt, tokens: t, direction: 'LR', pins: { 'd0>d0.s3': at } })
     const b = layout.boxes.get('d0.s3')!
-    expect({ x: b.x - t.framePad, y: b.y - t.frameHeader - t.framePad }).toEqual(at)
+    expect({ x: b.x - pad, y: b.y - header - pad }).toEqual(at)
     expect(siblingsOverlap(vt, layout)).toBeNull()
   })
 
@@ -201,7 +204,7 @@ describe('cards moved by hand', () => {
     const spot = contentOf('d0.s0')
     const layout = layoutNested({ tree: vt, tokens: t, direction: 'LR', pins: { 'd0>d0.s4': spot, 'd0>d0.s5': spot } })
     const last = layout.boxes.get('d0.s5')!
-    expect({ x: last.x - t.framePad, y: last.y - t.frameHeader - t.framePad }).toEqual(spot)
+    expect({ x: last.x - pad, y: last.y - header - pad }).toEqual(spot)
     expect(siblingsOverlap(vt, layout)).toBeNull()
   })
 
@@ -212,3 +215,22 @@ describe('cards moved by hand', () => {
     expect(siblingsOverlap(top, layout)).toBeNull()
   })
 })
+
+describe('islands merged into one', () => {
+  const est = estate(1, 1)
+  const vt = tree(est, { expanded: new Set(['d0', 'd0.s0']) })
+
+  it('gives a pass-through no chrome: its box is its island’s', () => {
+    const layout = layoutNested({ tree: vt, tokens: t, direction: 'LR' })
+    const outer = layout.absolute.get('d0')!
+    const inner = layout.absolute.get('d0.s0')!
+    expect(inner).toEqual(outer)
+    expect(layout.boxes.get('d0.s0')).toMatchObject({ x: 0, y: 0 })
+  })
+
+  it('ignores a pin inside a pass-through: the island moves with the chain', () => {
+    const layout = layoutNested({ tree: vt, tokens: t, direction: 'LR', pins: { 'd0>d0.s0': { x: 300, y: 200 } } })
+    expect(layout.boxes.get('d0.s0')).toMatchObject({ x: 0, y: 0 })
+  })
+})
+

@@ -154,6 +154,9 @@ function pointedAt(el: Element): { entity: string | null; line: string | null } 
   if (row) return { entity: row.dataset.rowId ?? null, line: null }
   const tile = el.closest<HTMLElement>('[data-tile-id]')
   if (tile) return { entity: tile.dataset.tileId ?? null, line: null }
+  // A level an island's tab names (the containers merged into it).
+  const level = el.closest<HTMLElement>('[data-menu-id]')
+  if (level) return { entity: level.dataset.menuId ?? null, line: null }
   const card = el.closest<HTMLElement>('[data-entity-id]')
   // A frame is pointed at by its header; its body is the board around what it holds.
   if (card && (!card.classList.contains('gx-frame') || el.closest('.gx-frame__header'))) {
