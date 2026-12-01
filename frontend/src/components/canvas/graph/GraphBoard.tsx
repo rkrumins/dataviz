@@ -1,8 +1,11 @@
 /**
- * The board itself: React Flow, drawing the laid-out nodes.
+ * The board itself: React Flow, drawing the laid-out nodes, and the board's lineage lines over
+ * them (lines/LineLayer.tsx).
  *
  * - Boxes that moved glide to their new place (a short tween of only those boxes, so lines stay
  *   attached); arriving cards fade in; nothing moves on its own otherwise.
+ * - What the pointer is over (a card, a row, a tile, a line) goes to the board's focus store, which
+ *   lights what it reaches (lines/LineLayer.tsx dims the other lines).
  * - Zoom never changes structure: one tiny component flips `data-lod` on the board as the zoom
  *   crosses a band, and writes `--gx-inv-zoom` straight to the DOM for far-zoom titles — no card
  *   re-renders.
@@ -18,7 +21,9 @@ import './board.css'
 import { EntityNode } from './nodes/EntityNode'
 import { MoreTile, SkeletonCard } from './nodes/BoardTiles'
 import { StructureEdge } from './edges/StructureEdge'
+import { LineLayer, type LineLayerProps } from './lines/LineLayer'
 import { lodBand, reducedMotion, TWEEN_MAX, TWEEN_MS, type LodBand } from './motion'
+import { useBoardFocus } from './state/boardFocus'
 import { EDGE_TYPE, NODE_TYPE, type BoardNode } from './toFlow'
 
 const nodeTypes: NodeTypes = {
@@ -124,14 +129,34 @@ function LevelOfDetail({ target }: { target: React.RefObject<HTMLDivElement | nu
   return null
 }
 
+/** What the pointer is over: a line, a row, a tile, a card or a frame's header — or nothing. */
+function pointedAt(el: Element): { entity: string | null; line: string | null } {
+  const line = el.closest('[data-line-id]')
+  if (line) return { entity: null, line: line.getAttribute('data-line-id') }
+  const row = el.closest<HTMLElement>('[data-row-id]')
+  if (row) return { entity: row.dataset.rowId ?? null, line: null }
+  const tile = el.closest<HTMLElement>('[data-tile-id]')
+  if (tile) return { entity: tile.dataset.tileId ?? null, line: null }
+  const card = el.closest<HTMLElement>('[data-entity-id]')
+  // A frame is pointed at by its header; its body is the board around what it holds.
+  if (card && (!card.classList.contains('gx-frame') || el.closest('.gx-frame__header'))) {
+    return { entity: card.dataset.entityId ?? null, line: null }
+  }
+  return { entity: null, line: null }
+}
+
 export interface GraphBoardProps {
   nodes: BoardNode[]
   edges: Edge[]
+  /** The lineage lines; absent: none. */
+  lines?: LineLayerProps
   onInit?: (rf: ReactFlowInstance<BoardNode, Edge>) => void
   onNodeClick?: NodeMouseHandler<BoardNode>
   onNodeDoubleClick?: NodeMouseHandler<BoardNode>
   onNodeContextMenu?: NodeMouseHandler<BoardNode>
   onPaneClick?: () => void
+  /** The camera starts moving; `event` is null when the board moved it, not the reader. */
+  onMoveStart?: (event: MouseEvent | TouchEvent | null) => void
   showGrid?: boolean
   /** Lay out only what is on screen (off in tests and while exporting a picture). */
   cull?: boolean
@@ -139,12 +164,19 @@ export interface GraphBoardProps {
 }
 
 export function GraphBoard({
-  nodes, edges, onInit, onNodeClick, onNodeDoubleClick, onNodeContextMenu, onPaneClick, showGrid = true, cull = true, children,
+  nodes, edges, lines, onInit, onNodeClick, onNodeDoubleClick, onNodeContextMenu, onPaneClick, onMoveStart, showGrid = true, cull = true, children,
 }: GraphBoardProps) {
   const boardRef = useRef<HTMLDivElement>(null)
   const shown = useTweenedNodes(nodes)
+  const focus = useBoardFocus()
   return (
-    <div ref={boardRef} className="gx-board relative w-full h-full" data-testid="graph-board">
+    <div
+      ref={boardRef}
+      className="gx-board relative w-full h-full"
+      data-testid="graph-board"
+      onPointerOver={(e) => { const p = pointedAt(e.target as Element); focus.point(p.entity, p.line) }}
+      onPointerLeave={() => focus.point(null)}
+    >
       <ReactFlow<BoardNode, Edge>
         nodes={shown}
         edges={edges}
@@ -155,6 +187,7 @@ export function GraphBoard({
         onNodeDoubleClick={onNodeDoubleClick}
         onNodeContextMenu={onNodeContextMenu}
         onPaneClick={onPaneClick}
+        onMoveStart={onMoveStart}
         zIndexMode="manual"
         onlyRenderVisibleElements={cull}
         nodesDraggable={false}
@@ -172,6 +205,7 @@ export function GraphBoard({
         className="bg-canvas"
       >
         <LevelOfDetail target={boardRef} />
+        {lines && <LineLayer nodes={shown} {...lines} />}
         {showGrid && <Background variant={BackgroundVariant.Dots} gap={22} size={1} className="opacity-40" />}
         {children}
       </ReactFlow>

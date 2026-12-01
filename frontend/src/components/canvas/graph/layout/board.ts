@@ -37,8 +37,8 @@ export interface LayoutOptions {
   tree: VisibleTree
   tokens: BoardTokens
   direction: FlowDirection
-  /** Lineage between a container's children (null = the top of the board). */
-  siblingEdges?: (containerId: string | null) => readonly SiblingEdge[]
+  /** The lineage to order a container's children by (null = the top of the board). */
+  siblingEdges?: (containerId: string | null, kids: readonly string[]) => readonly SiblingEdge[]
   /** Kept across layouts: what each container was arranged from, and how. */
   cache?: LayoutCache
 }
@@ -99,7 +99,7 @@ export function layoutNested(opts: LayoutOptions): BoardLayout {
 
   /** Arrange a container's children; returns their positions (relative to its content origin). */
   const arrangeChildren = (containerId: string | null, kids: readonly string[]) => {
-    const edges = siblingEdges?.(containerId) ?? NO_EDGES
+    const edges = siblingEdges?.(containerId, kids) ?? NO_EDGES
     const kidSizes = kids.map((k) => { const s = sizeOf(k); return `${k}:${s.w}x${s.h}` }).join('|')
     const key = `${direction}|${tk}|${kidSizes}|${edgeKey(edges)}`
     return cached(cache, containerId ?? '__top__', key, () => {

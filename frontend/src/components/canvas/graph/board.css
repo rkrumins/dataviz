@@ -53,6 +53,58 @@
   to { opacity: 1; transform: scale(1); }
 }
 
+/* ── Lineage ─────────────────────────────────────────────────── */
+
+/* One SVG in the viewport (lines/LineLayer.tsx): above the open frames, below the cards. */
+.gx-board .gx-lines {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.gx-board .gx-line {
+  transition: opacity 120ms ease;
+}
+.gx-board .gx-line__hit {
+  pointer-events: stroke;
+  cursor: pointer;
+}
+/* A moving line: dashes marching from its source to its target. */
+.gx-board .gx-line__flow {
+  stroke-dasharray: 2 10;
+  stroke-linecap: round;
+  animation: gx-flow 900ms linear infinite;
+}
+@keyframes gx-flow {
+  to { stroke-dashoffset: -12; }
+}
+
+/* Pointing at an entity or a line lights its lineage; the other lines step back. Lines only:
+   dimming every card would restyle the whole board on each hover. */
+.gx-board .gx-lines[data-gx-focus] .gx-line:not(.gx-lit) {
+  opacity: 0.08;
+}
+/* At the far end of a lit line: upstream in the incoming colour, downstream in the outgoing. */
+.gx-board .gx-card.gx-lit-in {
+  box-shadow: 0 0 0 2px rgb(var(--nx-lineage-in-rgb) / 0.55), 0 6px 16px -8px rgb(var(--nx-lineage-in-rgb) / 0.5);
+}
+.gx-board .gx-card.gx-lit-out {
+  box-shadow: 0 0 0 2px rgb(var(--nx-lineage-out-rgb) / 0.55), 0 6px 16px -8px rgb(var(--nx-lineage-out-rgb) / 0.5);
+}
+.gx-board .gx-row.gx-lit-in {
+  background: rgb(var(--nx-lineage-in-rgb) / 0.12);
+}
+.gx-board .gx-row.gx-lit-out {
+  background: rgb(var(--nx-lineage-out-rgb) / 0.12);
+}
+.gx-board .gx-row.gx-lit-self {
+  background: rgb(var(--nx-accent-lineage-rgb) / 0.1);
+}
+.gx-board[data-lod='far'] .gx-line__count {
+  display: none;
+}
+
 /* Far-zoom frame title: hidden until the board is far out. */
 .gx-board .gx-far-title {
   display: none;
@@ -110,10 +162,16 @@
   .gx-board .gx-skeleton {
     animation: none;
   }
+  .gx-board .gx-line__flow {
+    display: none;
+  }
 }
 :root.reduce-motion .gx-board .gx-card,
 :root.reduce-motion .gx-board .gx-frame,
 :root.reduce-motion .gx-board .gx-more,
 :root.reduce-motion .gx-board .gx-skeleton {
   animation: none;
+}
+:root.reduce-motion .gx-board .gx-line__flow {
+  display: none;
 }

@@ -7,6 +7,9 @@
  * An id spells its path (`d:3/s:2/a:1/c:0/n:2/t:17/col:4`); every child list, count and name is a
  * pure function of it. A few containers are huge (to exercise paging), and the counts are exact,
  * so the canvas can say "12 of 340".
+ *
+ * Lineage is defined between applications and carried column to column (see `appLinks`), so the
+ * roll-up between any two entities is counted, never enumerated.
  */
 import type { GraphDataProvider, GraphEdge, GraphNode } from '../providers/GraphDataProvider'
 
@@ -81,9 +84,9 @@ export function nameOf(urn: string): string {
     case 'domain': return DOMAINS[i % DOMAINS.length] + (i >= DOMAINS.length ? ` ${Math.floor(i / DOMAINS.length) + 1}` : '')
     case 'system': return SYSTEMS[(i + path[0] * 3) % SYSTEMS.length] + (i >= SYSTEMS.length ? ` ${i}` : '')
     case 'application': return `${SYSTEMS[(path[1] + path[0] * 3) % SYSTEMS.length].toLowerCase().replace(/\s+/g, '-')}-${APPS[(i + h) % APPS.length]}`
-    case 'container': return `${ENGINES[(h >> 3) % ENGINES.length]}-${['prod', 'analytics', 'shared', 'dr', 'dev'][i % 5]}`
-    case 'nested': return `${ZONES[(i + (h >> 5)) % ZONES.length]}_${i}`
-    case 'table': return `${TABLES[(i + (h >> 7)) % TABLES.length]}${i >= TABLES.length ? `_${Math.floor(i / TABLES.length)}` : ''}`
+    case 'container': return `${ENGINES[(h >>> 3) % ENGINES.length]}-${['prod', 'analytics', 'shared', 'dr', 'dev'][i % 5]}`
+    case 'nested': return `${ZONES[(i + (h >>> 5)) % ZONES.length]}_${i}`
+    case 'table': return `${TABLES[(i + (h >>> 7)) % TABLES.length]}${i >= TABLES.length ? `_${Math.floor(i / TABLES.length)}` : ''}`
     default: return COLUMNS[i % COLUMNS.length] + (i >= COLUMNS.length ? `_${Math.floor(i / COLUMNS.length)}` : '')
   }
 }
@@ -112,12 +115,148 @@ export function topLevel(shape: EstateShape): string[] {
     .sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true }))
 }
 
+// ── Lineage ─────────────────────────────────────────────────────────────
+//
+// Domains sit in four tiers (sources → consumers: domain index mod 4). Each application feeds an
+// application in a domain of the next tier; some systems hand on to the next system in their
+// domain, and some applications to the next application in their system. A link carries FLOW_TABLES × FLOW_COLUMNS
+// column flows: the first tables of its first container's first zone, column for column, into the
+// same tables and columns of the application it feeds.
+
+export const FLOW_TYPE = 'FLOWS_TO'
+const FLOW_TABLES = 5
+const FLOW_COLUMNS = 5
+const TIERS = 4
+
+const appUrn = (d: number, s: number, a: number) => `d:${d}/s:${s}/a:${a}`
+
+/** The applications an application feeds. */
+export function appLinks(app: string, shape: EstateShape): string[] {
+  const [d, s, a] = parse(app)
+  const h = hash(app)
+  const out = new Set<string>()
+  const tier = d % TIERS
+  if (tier < TIERS - 1) {
+    const peers = Math.ceil((shape.domains - tier - 1) / TIERS)
+    const td = tier + 1 + TIERS * ((h >>> 4) % Math.max(1, peers))
+    if (td < shape.domains) out.add(appUrn(td, (h >>> 8) % shape.systems, (h >>> 12) % shape.applications))
+  }
+  // One system in three hands on to the next through its first application; one application in
+  // three to the next in its system.
+  if (a === 0 && hash(`d:${d}/s:${s}`) % 3 === 0 && s + 1 < shape.systems) out.add(appUrn(d, s + 1, (h >>> 16) % shape.applications))
+  if ((h >>> 5) % 3 === 0 && a + 1 < shape.applications) out.add(appUrn(d, s, a + 1))
+  return [...out]
+}
+
+const reverseLinks = new WeakMap<EstateShape, Map<string, string[]>>()
+/** The applications that feed an application. */
+function appSources(app: string, shape: EstateShape): string[] {
+  let index = reverseLinks.get(shape)
+  if (!index) {
+    index = new Map()
+    for (let d = 0; d < shape.domains; d++) {
+      for (let s = 0; s < shape.systems; s++) {
+        for (let a = 0; a < shape.applications; a++) {
+          const src = appUrn(d, s, a)
+          for (const t of appLinks(src, shape)) index.set(t, [...(index.get(t) ?? []), src])
+        }
+      }
+    }
+    reverseLinks.set(shape, index)
+  }
+  return index.get(app) ?? []
+}
+
+/** The applications an entity's flows start or end in: those under it, or the one above it. */
+function appsOf(urn: string, shape: EstateShape): string[] {
+  const path = urn.split('/')
+  if (path.length >= 3) return [path.slice(0, 3).join('/')]
+  const out: string[] = []
+  const systems = path.length === 2 ? [Number(path[1].split(':')[1])] : Array.from({ length: shape.systems }, (_, i) => i)
+  const d = parse(urn)[0]
+  for (const s of systems) for (let a = 0; a < shape.applications; a++) out.push(appUrn(d, s, a))
+  return out
+}
+
+/** Which of an application's flows an entity holds: all of them, those of one table (and one
+ *  column), or none. */
+function flowSpan(urn: string, app: string): { t?: number; m?: number } | null {
+  if (urn === app || app.startsWith(`${urn}/`)) return {}
+  if (!urn.startsWith(`${app}/`)) return null
+  const [c, n, t, m] = parse(urn.slice(app.length + 1))
+  if (c !== 0 || (n !== undefined && n !== 0)) return null
+  if (t === undefined) return {}
+  if (t >= FLOW_TABLES) return null
+  if (m === undefined) return { t }
+  return m < FLOW_COLUMNS ? { t, m } : null
+}
+
+/** How many column flows of one link run from what `source` spans to what `target` spans. */
+function shared(a: { t?: number; m?: number }, b: { t?: number; m?: number }): number {
+  if (a.t !== undefined && b.t !== undefined && a.t !== b.t) return 0
+  if (a.m !== undefined && b.m !== undefined && a.m !== b.m) return 0
+  return (a.t ?? b.t) !== undefined ? ((a.m ?? b.m) !== undefined ? 1 : FLOW_COLUMNS) : ((a.m ?? b.m) !== undefined ? FLOW_TABLES : FLOW_TABLES * FLOW_COLUMNS)
+}
+
+/** The roll-ups between every source and every target with flows between them. */
+export function rollups(sources: readonly string[], targets: readonly string[], shape: EstateShape): Array<{ s: string; t: string; n: number }> {
+  // Targets by the application they sit under, and those at or above an application.
+  const under = new Map<string, string[]>()
+  const above = new Set<string>()
+  for (const t of targets) {
+    if (t.split('/').length > 3) {
+      const app = t.split('/').slice(0, 3).join('/')
+      under.set(app, [...(under.get(app) ?? []), t])
+    } else above.add(t)
+  }
+  const out = new Map<string, { s: string; t: string; n: number }>()
+  for (const s of sources) {
+    for (const app of appsOf(s, shape)) {
+      const from = flowSpan(s, app)
+      if (!from) continue
+      for (const to of appLinks(app, shape)) {
+        const path = to.split('/')
+        const candidates = [...(under.get(to) ?? []), ...[1, 2, 3].map((k) => path.slice(0, k).join('/')).filter((p) => above.has(p))]
+        for (const t of candidates) {
+          if (t === s) continue
+          const span = flowSpan(t, to)
+          const n = span ? shared(from, span) : 0
+          if (n === 0) continue
+          const key = `${s}>${t}`
+          const known = out.get(key)
+          out.set(key, { s, t, n: (known?.n ?? 0) + n })
+        }
+      }
+    }
+  }
+  return [...out.values()]
+}
+
+/** The column flows into and out of a table's columns, as a page of them carries them. */
+function columnFlows(columns: readonly string[], shape: EstateShape): GraphEdge[] {
+  const edges: GraphEdge[] = []
+  const edge = (s: string, t: string) =>
+    ({ id: `flow:${s}>${t}`, sourceUrn: s, targetUrn: t, edgeType: FLOW_TYPE, confidence: 1 }) as unknown as GraphEdge
+  for (const col of columns) {
+    const path = col.split('/')
+    if (path.length !== 7) continue
+    const app = path.slice(0, 3).join('/')
+    const rest = path.slice(3).join('/')
+    if (!flowSpan(col, app)) continue
+    for (const to of appLinks(app, shape)) edges.push(edge(col, `${to}/${rest}`))
+    for (const from of appSources(app, shape)) edges.push(edge(`${from}/${rest}`, col))
+  }
+  return edges
+}
+
 const containmentEdge = (parent: string, child: string): GraphEdge =>
   ({ id: `contains:${parent}>${child}`, sourceUrn: parent, targetUrn: child, edgeType: 'CONTAINS' }) as unknown as GraphEdge
 
 export interface HarnessReport {
   childPages: number
   topLevelPages: number
+  /** Roll-up requests (`getAggregatedEdges`). */
+  rollupAsks: number
   inFlight: number
   maxInFlight: number
 }
@@ -138,7 +277,7 @@ export function estateProvider(shape: EstateShape, latencyMs: number, report: Ha
     return {
       children: kids.map((k) => nodeOf(k, shape)),
       containmentEdges: kids.map((k) => containmentEdge(urn, k)),
-      lineageEdges: [] as GraphEdge[],
+      lineageEdges: columnFlows(kids, shape),
       totalChildren: all.length,
       hasMore: next < all.length,
       nextOffset: next < all.length ? next : null,
@@ -185,7 +324,17 @@ export function estateProvider(shape: EstateShape, latencyMs: number, report: Ha
     })),
     getEdges: () => track(() => [] as GraphEdge[]),
     getEdgesBetween: () => track(() => [] as GraphEdge[]),
-    getAggregatedEdges: () => track(() => ({ aggregatedEdges: [], totalSourceEdges: 0 })),
+    getAggregatedEdges: (q: { sourceUrns: string[]; targetUrns?: string[] }) => track(() => {
+      report.rollupAsks += 1
+      const cells = rollups(q.sourceUrns, q.targetUrns ?? [], shape)
+      return {
+        aggregatedEdges: cells.map((c) => ({
+          id: `agg-${c.s}-${c.t}`, sourceUrn: c.s, targetUrn: c.t, edgeCount: c.n,
+          edgeTypes: [FLOW_TYPE], confidence: 1, sourceEdgeIds: [],
+        })),
+        totalSourceEdges: cells.reduce((sum, c) => sum + c.n, 0),
+      }
+    }),
     getNodeDegrees: () => track(() => ({})),
   } as unknown as GraphDataProvider
 }

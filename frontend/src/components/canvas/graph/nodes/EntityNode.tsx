@@ -23,8 +23,11 @@ import { useCanvasStore, type LineageNode } from '@/store/canvas'
 import { usePersonaMode } from '@/store/persona'
 import { usePreferencesStore } from '@/store/preferences'
 import { useBoardActions, useBoardTokens } from '../boardContext'
+import { rowSlot } from '../model/lines'
 import type { VisibleEntity } from '../model/types'
-import type { BoardNode, EntityNodeData } from '../toFlow'
+import { lightClass, useEntityLight } from '../state/boardFocus'
+import { sameBoardNode, type BoardNode, type EntityNodeData } from '../toFlow'
+import { PortRails } from './PortRails'
 
 /** The loaded entity behind an id — the same object until that entity changes. */
 function useEntityNode(id: string): LineageNode | undefined {
@@ -70,7 +73,9 @@ function Chevron({ id, name, entity }: { id: string; name: string; entity: Visib
   const actions = useBoardActions()
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   if (!entity.isContainer) return <span className="w-6 flex-shrink-0" aria-hidden />
-  const busy = entity.loading && entity.loadedChildren === 0
+  // Loading what an OPEN card holds shows; a prefetch behind a closed one does not — and the icon
+  // takes no pointer, so a swap mid-press can never steal the click from the button.
+  const busy = entity.expanded && entity.loading && entity.loadedChildren === 0
   return (
     <button
       type="button"
@@ -86,8 +91,8 @@ function Chevron({ id, name, entity }: { id: string; name: string; entity: Visib
       onPointerLeave={() => { if (timer.current) clearTimeout(timer.current) }}
     >
       {busy
-        ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
-        : <ChevronRight className={cn('w-4 h-4 transition-transform duration-200', entity.expanded && 'rotate-90')} />}
+        ? <Loader2 className="w-3.5 h-3.5 animate-spin pointer-events-none" />
+        : <ChevronRight className={cn('w-4 h-4 pointer-events-none transition-transform duration-200', entity.expanded && 'rotate-90')} />}
     </button>
   )
 }
@@ -117,23 +122,19 @@ function Meta({ typeName, color, entity, noun }: { typeName: string; color: stri
   )
 }
 
-/** Where lines and structure connectors plug in. Invisible; the board draws the lines. */
+/** Where the tree arrangement's structure connectors plug in. Invisible. (Lineage lines are the
+ *  board's own layer: they need no handles.) */
 function Handles({ data }: { data: EntityNodeData }) {
+  if (data.arrangement !== 'tree') return null
   const lr = data.direction === 'LR'
-  const tree = data.arrangement === 'tree'
   return (
     <>
-      <Handle type="target" id="in" position={lr ? Position.Left : Position.Top} className="gx-handle" isConnectable={false} />
-      <Handle type="source" id="out" position={lr ? Position.Right : Position.Bottom} className="gx-handle" isConnectable={false} />
-      {tree && (
-        <>
-          <Handle type="target" id="struct-in" position={lr ? Position.Left : Position.Top} className="gx-handle" isConnectable={false} />
-          <Handle type="source" id="struct-out" position={lr ? Position.Right : Position.Bottom} className="gx-handle" isConnectable={false} />
-        </>
-      )}
+      <Handle type="target" id="struct-in" position={lr ? Position.Left : Position.Top} className="gx-handle" isConnectable={false} />
+      <Handle type="source" id="struct-out" position={lr ? Position.Right : Position.Bottom} className="gx-handle" isConnectable={false} />
     </>
   )
 }
+
 
 /** The hover tools at a card's (or header's) right end. CSS-only, so a pointer that leaves
  *  without a mouseleave never strands them. */
@@ -193,6 +194,7 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
   const node = useEntityNode(id)
   const look = useEntityLook(id, node)
   const pulsing = usePulsing(id)
+  const light = useEntityLight(id)
   const entity = data.entity
   return (
     <div
@@ -203,6 +205,7 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
         entity.expanded && 'gx-open',
         selected && 'gx-selected',
         pulsing && 'lineage-pulse',
+        lightClass(light),
       )}
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
@@ -210,6 +213,7 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
       <span className="gx-accent absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full" style={{ backgroundColor: look.color }} aria-hidden />
       <Header id={id} entity={entity} look={look} />
       <HoverTools id={id} name={look.name} />
+      <PortRails end={id} />
       <Handles data={data} />
     </div>
   )
@@ -247,6 +251,7 @@ function FrameView({ id, data, selected }: { id: string; data: EntityNodeData; s
           )}
         </Header>
         <HoverTools id={id} name={look.name} />
+        <PortRails end={id} />
       </div>
       <span className="gx-far-title" aria-hidden>{look.name}</span>
       {entity.empty && (
@@ -267,19 +272,21 @@ function FrameView({ id, data, selected }: { id: string; data: EntityNodeData; s
   )
 }
 
-function Row({ id, index, color }: { id: string; index: number; color: string }) {
+function Row({ id, index, color, card }: { id: string; index: number; color: string; card: string }) {
   const node = useEntityNode(id)
   const persona = usePersonaMode()
   const name = resolveEntityName(node?.data, persona, id)
   const selected = useSelected(id)
+  const light = useEntityLight(id)
   const typeId = String(node?.data?.type ?? '')
   const type = useViewEntityType(typeId)
   const t = useBoardTokens()
   return (
     <div
       className={cn(
-        'gx-row flex items-center gap-2 px-3 text-[12px] text-ink/90 border-t border-black/[0.04] dark:border-white/[0.05]',
+        'gx-row relative flex items-center gap-2 px-3 text-[12px] text-ink/90 border-t border-black/[0.04] dark:border-white/[0.05]',
         selected && 'bg-accent-lineage/10 text-ink',
+        lightClass(light),
       )}
       style={{ height: t.rowH }}
       data-row-id={id}
@@ -287,6 +294,7 @@ function Row({ id, index, color }: { id: string; index: number; color: string })
     >
       <DynamicIcon name={type?.visual?.icon ?? generateIconFallback(typeId)} className="w-3 h-3 flex-shrink-0 opacity-70" style={{ color: type?.visual?.color ?? color }} />
       <span className="truncate" title={name}>{name}</span>
+      <PortRails end={`${card}#${rowSlot(id)}`} />
     </div>
   )
 }
@@ -297,6 +305,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
   const t = useBoardTokens()
   const actions = useBoardActions()
   const pulsing = usePulsing(id)
+  const light = useEntityLight(id)
   const entity = data.entity
   const noun = useChildNoun(look.childNoun, entity.hiddenChildren ?? 2)
   return (
@@ -306,6 +315,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
         'border-black/[0.08] dark:border-white/[0.09] shadow-[0_1px_2px_rgb(0_0_0/0.06)]',
         selected && 'gx-selected',
         pulsing && 'lineage-pulse',
+        lightClass(light),
       )}
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
@@ -314,9 +324,10 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
       <div className="relative flex items-center pl-1.5 pr-2" style={{ height: t.cardH }}>
         <Header id={id} entity={entity} look={look} />
         <HoverTools id={id} name={look.name} />
+        <PortRails end={id} />
       </div>
       <div className="gx-detail">
-        {entity.rows.map((rowId, i) => <Row key={rowId} id={rowId} index={i} color={look.color} />)}
+        {entity.rows.map((rowId, i) => <Row key={rowId} id={rowId} index={i} color={look.color} card={id} />)}
         {entity.rows.length === 0 && entity.loading && [0, 1, 2].map((i) => (
           <div key={i} className="flex items-center gap-2 px-3 border-t border-black/[0.04] dark:border-white/[0.05]" style={{ height: t.rowH }}>
             <span className="h-2 rounded-full bg-black/[0.07] dark:bg-white/[0.08] animate-pulse" style={{ width: `${55 - i * 12}%` }} />
@@ -340,6 +351,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
               {entity.hiddenChildren == null ? 'Show more' : `${entity.hiddenChildren.toLocaleString()} more ${noun} · Show more`}
             </button>
           )}
+          <PortRails end={`${id}#more`} />
         </div>
       )}
       <Handles data={data} />
@@ -356,4 +368,4 @@ export const EntityNode = memo(function EntityNode({ id, data }: NodeProps<Board
   if (view === 'frame') return <FrameView id={id} data={data} selected={selected} />
   if (view === 'rows') return <RowsView id={id} data={data} selected={selected} />
   return <CardView id={id} data={data} selected={selected} />
-})
+}, sameBoardNode)

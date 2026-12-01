@@ -44,7 +44,7 @@ export function boardTokens(density: CanvasDensity | undefined, opts: { idLine?:
     ...base,
     cardH: base.cardH + extra,
     frameHeader: base.frameHeader + extra,
-    gapFlow: 72,
+    gapFlow: 120,
     gapComponent: 28,
     levelGap: 56,
   }

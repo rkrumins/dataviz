@@ -61,7 +61,8 @@ export function stableOrder(ids: readonly string[], nodeIndex: ReadonlyMap<strin
   })
 }
 
-const isDrawable = (id: string, node: LineageNode | undefined) =>
+/** Drawn on the board: a loaded entity, not a logical group or a ghost. */
+export const isDrawable = (id: string, node: LineageNode | undefined) =>
   !!node && !id.startsWith('logical:') && node.data?.type !== 'ghost'
 
 export function buildVisibleTree(input: VisibleModelInput): VisibleTree {

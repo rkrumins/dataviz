@@ -6,27 +6,36 @@
 import { memo } from 'react'
 import type { NodeProps } from '@xyflow/react'
 import { Plus } from 'lucide-react'
+import { cn } from '@/lib/utils'
 import { useBoardActions } from '../boardContext'
-import type { BoardNode } from '../toFlow'
+import { lightClass, useEntityLight } from '../state/boardFocus'
+import { sameBoardNode, type BoardNode } from '../toFlow'
+import { PortRails } from './PortRails'
 
-export const MoreTile = memo(function MoreTile({ data }: NodeProps<BoardNode>) {
+export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode>) {
   const actions = useBoardActions()
+  const light = useEntityLight(id)
   if (data.kind !== 'more') return null
   const top = data.ownerId == null
   const count = data.hidden == null ? null : data.hidden.toLocaleString()
   return (
     <button
       type="button"
-      className="gx-more nodrag nopan h-full w-full rounded-xl border border-dashed border-black/[0.16] dark:border-white/[0.18] bg-canvas-elevated/60 hover:bg-accent-lineage/[0.06] hover:border-accent-lineage/40 flex items-center justify-center gap-2 text-[12px] text-ink-secondary transition-colors"
+      className={cn(
+        'gx-more nodrag nopan relative h-full w-full rounded-xl border border-dashed border-black/[0.16] dark:border-white/[0.18] bg-canvas-elevated/60 hover:bg-accent-lineage/[0.06] hover:border-accent-lineage/40 flex items-center justify-center gap-2 text-[12px] text-ink-secondary transition-colors',
+        lightClass(light),
+      )}
+      data-tile-id={id}
       onClick={(e) => { e.stopPropagation(); actions.showMore(data.ownerId) }}
       aria-label={top ? 'Load more top-level entities' : `Show more (${count ?? 'more'} not shown)`}
     >
       <Plus className="w-3.5 h-3.5 text-accent-lineage" />
       <span className="font-medium text-ink">{count == null ? 'More' : `+${count} more`}</span>
       <span className="gx-detail text-ink-muted">· {top ? 'Load more' : 'Show more'}</span>
+      <PortRails end={id} />
     </button>
   )
-})
+}, sameBoardNode)
 
 export const SkeletonCard = memo(function SkeletonCard({ data }: NodeProps<BoardNode>) {
   const index = data.kind === 'skeleton' ? data.index : 0
@@ -39,4 +48,4 @@ export const SkeletonCard = memo(function SkeletonCard({ data }: NodeProps<Board
       </span>
     </div>
   )
-})
+}, sameBoardNode)

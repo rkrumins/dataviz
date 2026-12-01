@@ -33,9 +33,9 @@ import { useCanvasStore, type LineageEdge } from '../store/canvas'
 import { DEFAULT_FEATURES, useFeaturesStore } from '../store/features'
 import { useExplorerTopLevelFeed } from '../store/graphExplorer'
 import { usePersonaStore } from '../store/persona'
-import { usePreferencesStore, type CanvasDensity } from '../store/preferences'
+import { usePreferencesStore, type CanvasDensity, type LineageRenderMode } from '../store/preferences'
 import { useSchemaStore } from '../store/schema'
-import { DEFAULT_SHAPE, ESTATE_TYPES, estateProvider, nameOf, nodeOf, topLevel, type EstateShape, type HarnessReport } from './graphFixtures'
+import { appLinks, childrenOf, DEFAULT_SHAPE, ESTATE_TYPES, estateProvider, nameOf, nodeOf, topLevel, type EstateShape, type HarnessReport } from './graphFixtures'
 
 const params = new URLSearchParams(window.location.search)
 const num = (key: string, fallback: number) => (params.has(key) ? Number(params.get(key)) : fallback)
@@ -59,10 +59,14 @@ if (params.get('motion') !== 'on') document.documentElement.classList.add('reduc
 document.documentElement.classList.toggle('dark', dark)
 document.body.style.margin = '0'
 
-const report: HarnessReport = { childPages: 0, topLevelPages: 0, inFlight: 0, maxInFlight: 0 }
+const report: HarnessReport = { childPages: 0, topLevelPages: 0, rollupAsks: 0, inFlight: 0, maxInFlight: 0 }
 ;(window as unknown as { __harness: unknown }).__harness = {
   report,
   shape,
+  /** For the shot script: a container's children in the server's order, and an application's
+   *  downstream applications. */
+  childrenOf: (urn: string) => childrenOf(urn, shape),
+  appLinks: (app: string) => appLinks(app, shape),
   /** Entities in the estate (a number: they are generated, never held). */
   total: (() => {
     const s = shape
@@ -88,6 +92,9 @@ useFeaturesStore.setState({ values: { ...DEFAULT_FEATURES, graphExplorerEnabled:
 useBranchStore.setState({ workspaceId: null, dataSourceId: null, viewId: null, currentBranchId: null } as never)
 const density = params.get('density') as CanvasDensity | null
 if (density) usePreferencesStore.setState({ canvasDensity: density } as never)
+// Edge density: stubs (On hover), click, auto (Adaptive), raw (All edges).
+const lines = params.get('lines') as LineageRenderMode | null
+if (lines) usePreferencesStore.setState({ lineageRenderMode: lines } as never)
 useSchemaStore.setState({
   activeViewId: 'harness-view',
   schema: {

@@ -31,9 +31,17 @@ Every new capability ships behind its own switch, off by default.
   - **At scale:** a container shows its first 12 children and a "+N more" tile; its first page
     loads as it opens (or while the pointer rests on its chevron); **Open level** opens the next
     level of everything shown, pausing every 2,000 entities.
+  - **Lineage:** the flows between what the board shows, landed on the card, row or "+N more" tile
+    that stands for each end — one line per pair, as heavy as the flows it carries, dashed where it
+    sums them up; flows into children not loaded yet reach the container's "+N more". A container's
+    children read in their lineage's direction, sources first, and keep that order once it has
+    landed. Pointing at a card, a column or a line lights its lineage — upstream and downstream in
+    the lineage colours — and steps the other lines back; a click opens it in the relationship
+    drawer. Lines follow Display › Edge density (On hover by default: ports mark where lineage is),
+    Line weight, Line motion and Direction.
   - A harness (`npm run harness:graph`) drives it over a generated estate of millions of entities
-    with real pointer presses, and fails on overlaps, cards outside their frame, or a zoom that moves
-    anything.
+    with real pointer presses, and fails on overlaps, cards outside their frame, a zoom that moves
+    anything, lineage that reads right to left, or a hover that touches cards it does not light.
 - **Playground** (`playgroundEnabled`): your own workspace at its first stage — one shared sandbox
   anyone who can sign in may join, on its own sandbox provider, with a per-person graph quota.
   - **Three ways to start:** a sample (a retail pipeline, a customer 360, an ML feature pipeline),

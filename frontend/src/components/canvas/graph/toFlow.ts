@@ -33,11 +33,18 @@ export type BoardNodeData = EntityNodeData | MoreNodeData | SkeletonNodeData
 export type BoardNode = Node<BoardNodeData>
 
 export const NODE_TYPE = { entity: 'gxEntity', more: 'gxMore', skeleton: 'gxSkeleton' } as const
+
+/** A board node draws from its id and data alone — never from where React Flow says it is — so a
+ *  box gliding to its new place re-renders nothing inside it. */
+export const sameBoardNode = (a: { id: string; data: BoardNodeData }, b: { id: string; data: BoardNodeData }) =>
+  a.id === b.id && a.data === b.data
 export const EDGE_TYPE = { structure: 'gxStructure' } as const
 
 interface Cached<T> { key: string; value: T }
 export interface FlowCache {
-  nodes: Map<string, Cached<BoardNode>>
+  /** A node, and what its data was made from: a box that only moved keeps its data object, so
+   *  the card inside it does not re-render (`sameBoardNode`). */
+  nodes: Map<string, Cached<BoardNode> & { dataKey: string }>
   edges: Map<string, Cached<Edge>>
 }
 export const newFlowCache = (): FlowCache => ({ nodes: new Map(), edges: new Map() })
@@ -74,14 +81,16 @@ export function toFlowNodes(
     if (!item || !box || item.kind === 'row') return
     const parentId = nested && item.parentId ? item.parentId : undefined
     const isFrame = nested && item.kind === 'entity' && item.display === 'frame'
-    const key = `${itemKey(item)}|${boxKey(box)}|${parentId ?? ''}|${arrangement}|${direction}`
+    const dataKey = `${itemKey(item)}|${arrangement}|${direction}`
+    const key = `${dataKey}|${boxKey(box)}|${parentId ?? ''}`
     let entry = cache.nodes.get(id)
     if (!entry || entry.key !== key) {
-      const data: BoardNodeData = item.kind === 'entity'
-        ? { kind: 'entity', entity: item, arrangement, direction }
-        : item.kind === 'more'
-          ? { kind: 'more', ownerId: item.ownerId, hidden: item.hidden, depth: item.depth }
-          : { kind: 'skeleton', index: item.index }
+      const data: BoardNodeData = entry && entry.dataKey === dataKey ? entry.value.data
+        : item.kind === 'entity'
+          ? { kind: 'entity', entity: item, arrangement, direction }
+          : item.kind === 'more'
+            ? { kind: 'more', ownerId: item.ownerId, hidden: item.hidden, depth: item.depth }
+            : { kind: 'skeleton', index: item.index }
       const node: BoardNode = {
         id,
         type: item.kind === 'entity' ? NODE_TYPE.entity : item.kind === 'more' ? NODE_TYPE.more : NODE_TYPE.skeleton,
@@ -95,7 +104,7 @@ export function toFlowNodes(
         selectable: item.kind === 'entity',
         data,
       }
-      entry = { key, value: node }
+      entry = { key, dataKey, value: node }
       cache.nodes.set(id, entry)
     }
     out.push(entry.value)

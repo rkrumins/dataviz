@@ -2,7 +2,8 @@
  * The new Graph canvas, mounted for real over the harness's generated estate: it starts from the
  * top level; a chevron opens its entity in place, fetching its first page once, its children drawn
  * inside it; a second press closes it; Close all goes back to the top level; Tree draws structure
- * lines; and nothing the reader does writes the canvas store's nodes.
+ * lines; nothing the reader does writes the canvas store's nodes; and the lineage between what it
+ * shows is drawn — sources first — and opens in the relationship drawer.
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -19,6 +20,7 @@ import { useSchemaStore } from '@/store/schema'
 import { useBranchStore } from '@/store/branchStore'
 import { DEFAULT_FEATURES, useFeaturesStore } from '@/store/features'
 import { usePersonaStore } from '@/store/persona'
+import { usePreferencesStore } from '@/store/preferences'
 import { useExplorerTopLevelFeed } from '@/store/graphExplorer'
 import { installJsdomLayout } from '@/test/canvasHarness'
 
@@ -73,7 +75,7 @@ async function mount() {
   installJsdomLayout()
   stubFetch()
   seed()
-  report = { childPages: 0, topLevelPages: 0, inFlight: 0, maxInFlight: 0 }
+  report = { childPages: 0, topLevelPages: 0, rollupAsks: 0, inFlight: 0, maxInFlight: 0 }
   const provider = estateProvider(shape, 0, report)
   render(
     <MemoryRouter>
@@ -93,10 +95,14 @@ async function mount() {
 }
 
 const nodeEl = (id: string) => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)
+const xOf = (id: string) => Number(/translate\(([-\d.]+)px/.exec(nodeEl(id)!.style.transform)?.[1])
 const chevronOf = (id: string) => nodeEl(id)!.querySelector<HTMLButtonElement>('.gx-chevron')!
 
 beforeEach(() => vi.useRealTimers())
-afterEach(() => restoreFetch())
+afterEach(() => {
+  restoreFetch()
+  usePreferencesStore.setState({ lineageRenderMode: 'stubs' })
+})
 
 describe('GraphExplorerCanvas', () => {
   it('starts from the top level alone', async () => {
@@ -140,6 +146,20 @@ describe('GraphExplorerCanvas', () => {
     expect(nodeEl('d:0')!.querySelector('.gx-card')).not.toBeNull()
     expect(nodeEl('d:0/s:0')).not.toBeNull()
     expect(chevronOf('d:0')).toHaveAttribute('aria-expanded', 'true')
+  }, 20000)
+
+  it('draws the lineage between what it shows, sources first, and opens a line in the drawer', async () => {
+    usePreferencesStore.setState({ lineageRenderMode: 'auto' })
+    await mount()
+    // Finance feeds Sales, Sales feeds Marketing (the estate's tiers).
+    await waitFor(() => expect(document.querySelectorAll('.gx-lines .gx-line')).toHaveLength(2), { timeout: 5000 })
+    expect(report.rollupAsks).toBeGreaterThan(0)
+    await waitFor(() => expect(xOf('d:0')).toBeLessThan(xOf('d:1')), { timeout: 5000 })
+    expect(xOf('d:1')).toBeLessThan(xOf('d:2'))
+    expect(nodeEl('d:1')!.querySelectorAll('.nx-lineage-port')).toHaveLength(2)   // in and out
+    const hit = document.querySelector<SVGPathElement>('.gx-line[data-line-id="d:0>d:1"] .gx-line__hit')!
+    await act(async () => { fireEvent.click(hit) })
+    expect(useCanvasStore.getState().drawerEdge).toMatchObject({ kind: 'connection', source: 'd:0', target: 'd:1' })
   }, 20000)
 
   it('never writes the canvas store’s nodes for what the reader opens', async () => {

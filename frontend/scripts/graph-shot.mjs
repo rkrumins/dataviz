@@ -12,6 +12,11 @@
  *   huge      a container of 1,200 tables: a window of 12, a "+N more" tile, Show more
  *   tree      `deep`, in the Tree arrangement
  *   business  `deep` in the Business view
+ *   lines     the top level's roll-up lineage (Adaptive): every line reads left to right
+ *   system    a domain opened: its systems ordered by their lineage, their lines out of it
+ *   columns   two tables a flow joins, opened: lines from column to column
+ *   hover     On hover (the default): no lines at rest; pointing at a domain draws its lines in
+ *             one notification and changes only the cards it lights
  *
  * Every fixture checks the board's geometry — no two siblings overlap, every child sits inside
  * its frame, no two cards share a spot — and its budgets: the slowest layout, and the longest task
@@ -27,7 +32,9 @@ const { chromium } = createRequire(import.meta.url)('playwright')
 const PORT = 5199
 const OUT = '.harness'
 const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
-  : ['top', 'deep', 'zoom', 'huge', 'tree', 'deep:dark', 'business']
+  : ['top', 'deep', 'zoom', 'huge', 'tree', 'deep:dark', 'business', 'lines', 'system', 'columns', 'columns:dark', 'hover']
+/** Edge density per fixture (Display › Edge density); the rest keep the default, On hover. */
+const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto' }
 
 /** Budgets: the slowest single layout (ms) and the longest main-thread task (ms) while stepping. */
 const BUDGET = { layoutMs: 20, longTaskMs: 200 }
@@ -63,6 +70,13 @@ async function press(page, locator) {
   await page.mouse.up()
 }
 
+/** The board's lineage has landed: a container's children re-sort once when it does, so a press
+ *  waits for it rather than landing mid-glide. */
+async function settled(page) {
+  await page.waitForFunction(() => window.__gxLineageSettled === true, null, { timeout: 15_000 })
+  await page.waitForTimeout(300)
+}
+
 async function centreOn(page, id, zoom = 0.9) {
   await page.evaluate(({ id, zoom }) => {
     const n = window.__rf.getInternalNode(id)
@@ -73,6 +87,7 @@ async function centreOn(page, id, zoom = 0.9) {
 
 async function openChain(page, fixture) {
   for (const id of CHAIN) {
+    await settled(page)
     await centreOn(page, id)
     const chevron = page.locator(`.react-flow__node[data-id="${CSS_ESCAPE(id)}"] .gx-chevron`).first()
     await chevron.waitFor({ timeout: 10_000 })
@@ -129,6 +144,8 @@ function checkGeometry(fixture, nodes, { nested = true } = {}) {
   if (problems === 0) ok(`geometry holds for ${nodes.length} nodes (no overlaps, children inside frames, no shared spots)`)
 }
 
+const lineIds = (page) => page.$$eval('.gx-lines .gx-line', (els) => els.map((e) => e.getAttribute('data-line-id')))
+
 async function watchLongTasks(page) {
   await page.evaluate(() => {
     window.__longest = 0
@@ -154,13 +171,21 @@ try {
     const errors = []
     page.on('pageerror', (e) => errors.push(String(e)))
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()) })
-    const query = new URLSearchParams({ latency: '20', ...(flag === 'dark' ? { theme: 'dark' } : {}), ...(name === 'business' ? { persona: 'business' } : {}) })
+    const query = new URLSearchParams({
+      latency: '20',
+      ...(flag === 'dark' ? { theme: 'dark' } : {}),
+      ...(name === 'business' ? { persona: 'business' } : {}),
+      ...(LINE_MODE[name] ? { lines: LINE_MODE[name] } : {}),
+    })
     await page.goto(`http://localhost:${PORT}/graph-harness.html?${query}`)
     await page.waitForSelector('.react-flow__node', { timeout: 30_000 })
     await page.waitForTimeout(600)
     await watchLongTasks(page)
 
     if (name === 'top') {
+      // Framed again once its lineage lands and re-sorts it.
+      await settled(page)
+      await page.waitForTimeout(700)
       const count = await page.locator('.react-flow__node').count()
       if (count !== 12) fail(spec, `expected the 12 domains, found ${count} nodes`)
       else ok('the top level alone: 12 domains')
@@ -215,6 +240,7 @@ try {
         const parts = target.split('/')
         for (let i = 1; i <= parts.length; i++) {
           const id = parts.slice(0, i).join('/')
+          await settled(page)
           await centreOn(page, id)
           await press(page, page.locator(`.react-flow__node[data-id="${id}"] .gx-chevron`).first())
           await page.waitForTimeout(450)
@@ -235,14 +261,121 @@ try {
       }
     }
 
-    if (name !== 'zoom' && name !== 'huge' && name !== 'top') {
+    if (name === 'lines') {
+      await settled(page)
+      const ids = await lineIds(page)
+      if (ids.length === 0) fail(spec, 'no lineage between the domains')
+      else ok(`${ids.length} roll-up lines between the domains`)
+      const at = new Map((await geometry(page)).map((n) => [n.id, n]))
+      const backwards = ids.filter((id) => { const [s, t] = id.split('>'); return at.get(s).x >= at.get(t).x })
+      if (backwards.length) fail(spec, `${backwards.length} lines read right to left: ${backwards.slice(0, 3).join(', ')}`)
+      else ok('every line reads left to right: sources first, consumers after')
+      const ports = await page.locator('.nx-lineage-port').count()
+      if (ports === 0) fail(spec, 'no lineage ports on the cards')
+      else ok(`${ports} lineage ports on the cards`)
+      checkGeometry(spec, await geometry(page))
+      await page.evaluate(() => window.__rf.fitView({ padding: 0.08 }))
+      await page.waitForTimeout(300)
+    }
+
+    if (name === 'system') {
+      await settled(page)
+      await centreOn(page, 'd:0')
+      await press(page, page.locator('.react-flow__node[data-id="d:0"] .gx-chevron').first())
+      await settled(page)
+      const ids = await lineIds(page)
+      const at = new Map((await geometry(page)).map((n) => [n.id, n]))
+      const inside = ids.map((id) => id.split('>')).filter(([s, t]) => at.get(s)?.parent === 'd:0' && at.get(t)?.parent === 'd:0')
+      const fromInside = ids.filter((id) => at.get(id.split('>')[0])?.parent === 'd:0')
+      if (fromInside.length === 0) fail(spec, 'no lines out of the opened domain’s systems')
+      else ok(`${fromInside.length} lines out of Finance’s systems, ${inside.length} between them`)
+      const backwards = inside.filter(([s, t]) => at.get(s).x >= at.get(t).x)
+      if (backwards.length) fail(spec, `${backwards.length} lines between systems read right to left`)
+      else ok('its systems read in their lineage’s direction')
+      checkGeometry(spec, await geometry(page))
+      await page.evaluate(() => window.__rf.fitView({ padding: 0.05 }))
+      await page.waitForTimeout(300)
+    }
+
+    if (name === 'columns') {
+      // Two tables a flow joins: the first flow table shown in both containers' windows.
+      const pick = await page.evaluate(() => {
+        const H = window.__harness
+        const app = 'd:0/s:0/a:0'
+        const to = H.appLinks(app)[0]
+        const shown = (urn) => H.childrenOf(urn).slice(0, 12)
+        const k = [0, 1, 2, 3, 4].find((k) => shown(`${app}/c:0/n:0`).includes(`${app}/c:0/n:0/t:${k}`) && shown(`${to}/c:0/n:0`).includes(`${to}/c:0/n:0/t:${k}`))
+        return k === undefined ? null : { from: `${app}/c:0/n:0/t:${k}`, to: `${to}/c:0/n:0/t:${k}` }
+      })
+      if (!pick) fail(spec, 'no flow table shown on both sides')
+      else {
+        for (const table of [pick.from, pick.to]) {
+          const parts = table.split('/')
+          for (let i = 1; i <= parts.length; i++) {
+            const id = parts.slice(0, i).join('/')
+            await settled(page)
+            await centreOn(page, id)
+            await press(page, page.locator(`.react-flow__node[data-id="${id}"] .gx-chevron`).first())
+            await page.waitForTimeout(450)
+          }
+        }
+        await settled(page)
+        const rows = (await lineIds(page)).filter((id) => id.split('>').every((end) => end.includes('#row:')))
+        if (rows.length === 0) fail(spec, 'no column-to-column lines between the two tables')
+        else ok(`${rows.length} column-to-column lines between ${pick.from.split('/').pop()} and its consumer`)
+        await page.evaluate((id) => {
+          const n = window.__rf.getInternalNode(id)
+          window.__rf.setCenter(n.internals.positionAbsolute.x + 420, n.internals.positionAbsolute.y + 200, { zoom: 1 })
+        }, pick.from)
+        await page.waitForTimeout(400)
+      }
+    }
+
+    if (name === 'hover') {
+      await settled(page)
+      const atRest = (await lineIds(page)).length
+      if (atRest !== 0) fail(spec, `${atRest} lines at rest in On hover`)
+      else ok('no lines at rest in On hover; ports say where lineage is')
+      await page.evaluate(() => {
+        window.__notified = 0
+        window.__gxFocus.subscribe(() => { window.__notified++ })
+        window.__mutated = new Set()
+        new MutationObserver((list) => {
+          for (const m of list) {
+            const node = (m.target.nodeType === 1 ? m.target : m.target.parentElement)?.closest('.react-flow__node')
+            if (node) window.__mutated.add(node.getAttribute('data-id'))
+          }
+        }).observe(document.querySelector('.react-flow__nodes'), { attributes: true, childList: true, subtree: true, characterData: true })
+      })
+      const card = page.locator('.react-flow__node[data-id="d:9"] .gx-card').first()
+      const box = await card.boundingBox()
+      await page.mouse.move(box.x + box.width / 2, box.y + 12, { steps: 4 })
+      await page.waitForTimeout(400)
+      const seen = await page.evaluate(() => ({
+        notified: window.__notified,
+        mutated: [...window.__mutated],
+        lit: [...document.querySelectorAll('.react-flow__node .gx-lit')].map((e) => e.closest('.react-flow__node').getAttribute('data-id')),
+        lines: document.querySelectorAll('.gx-lines .gx-line').length,
+      }))
+      if (seen.lines === 0) fail(spec, 'pointing at a domain drew none of its lines')
+      else ok(`pointing at Data Platform draws its ${seen.lines} lines`)
+      if (seen.notified > 2) fail(spec, `a hover notified the board ${seen.notified} times (budget 2)`)
+      else ok(`a hover notified the board ${seen.notified} time${seen.notified === 1 ? '' : 's'}`)
+      const stray = seen.mutated.filter((id) => !seen.lit.includes(id))
+      if (stray.length) fail(spec, `a hover changed cards it does not light: ${stray.slice(0, 4).join(', ')}`)
+      else ok(`a hover changed only the ${seen.mutated.length} cards it lights`)
+    }
+
+    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'hover'].includes(name)) {
       // Tree: the whole board; Nested: the opened domain.
       await page.evaluate((tree) => window.__rf.fitView(tree ? { padding: 0.04 } : { nodes: [{ id: 'd:0' }], padding: 0.04 }), name === 'tree')
       await page.waitForTimeout(400)
     }
-    // No tooltip or hover state in the picture.
-    await page.mouse.move(5, 995)
-    await page.waitForTimeout(150)
+    // No tooltip or hover state in the picture (but for the hover fixture's).
+    if (name !== 'hover') {
+      await page.mouse.move(5, 995)
+      await page.waitForTimeout(300)
+    }
     await budgets(page, spec)
     if (errors.length) fail(spec, `console errors: ${errors.slice(0, 3).join(' | ')}`)
     await page.screenshot({ path: `${OUT}/graph-${spec.replace(':', '-')}.png` })

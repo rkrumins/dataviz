@@ -7,9 +7,15 @@
  * synchronous and deterministic: opening one container moves only what comes after it, and zooming
  * changes only how much each card says.
  *
+ * Lineage: the relationships loaded with the entities, and the roll-ups between what the board
+ * shows (asked once the board holds still: the pair ledger, and the holders' roll-ups), land on
+ * the drawn card, row or "+N more" tile of each end — one line per pair (model/lines.ts), drawn
+ * by the board's own line layer at Edge density's budget. A container's children read in their
+ * lineage's direction, and keep that order once its lineage has settled.
+ *
  * Data flow: the canvas store (what is loaded) + the explorer store (what the reader opened) →
- * the visible tree → the layout → React Flow nodes. The board never writes the canvas store's
- * nodes: it holds what is loaded, for every drawer and panel to read.
+ * the visible tree → lineage → the layout → React Flow nodes and the line layer. The board never
+ * writes the canvas store's nodes: it holds what is loaded, for every drawer and panel to read.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { MiniMap, type Edge, type NodeMouseHandler, type ReactFlowInstance } from '@xyflow/react'
@@ -18,36 +24,50 @@ import { cn } from '@/lib/utils'
 import { isApplePlatform } from '@/lib/platform'
 import { childrenOf, containmentIndexOf, nodeIndexOf } from '@/lib/storeIndex'
 import { toCanvasNode } from '@/lib/canvasNodeMapper'
+import { targetFromLine } from '@/lib/drawerEdgeTarget'
 import { generateColorFromType } from '@/lib/type-visuals'
+import { getEdgeTypeDefinition } from '@/utils/edgeTypeUtils'
+import { useAggregatedEdgesCacheVersion, useAggregatedLineage } from '@/hooks/useAggregatedLineage'
 import { useGraphHydration } from '@/hooks/useGraphHydration'
+import { useHolderRollups } from '@/hooks/useHolderRollups'
 import { useRevealNode } from '@/hooks/useRevealNode'
 import { useCanvasInteractions } from '@/hooks/useCanvasInteractions'
 import { useCanvasKeyboard } from '@/hooks/useCanvasKeyboard'
 import {
-  useViewContainmentEdgeTypes, useViewEntityTypeHierarchyMap, useViewEntityTypes, useViewSchemaIsReady,
+  useViewContainmentEdgeTypes, useViewEntityTypeHierarchyMap, useViewEntityTypes, useViewIsContainmentEdge,
+  useViewRelationshipTypes, useViewSchemaIsReady,
 } from '@/hooks/useViewSchema'
 import { useGraphProvider } from '@/providers/GraphProviderContext'
+import type { AggregatedEdgeInfo } from '@/providers/GraphDataProvider'
 import { useCanvasStore } from '@/store/canvas'
 import { useCanvasReveal } from '@/store/canvasReveal'
 import { EXPLORER_TOP_LEVEL_PAGE, useExplorerTopLevelFeed } from '@/store/graphExplorer'
 import { usePersonaMode } from '@/store/persona'
 import { usePreferencesStore } from '@/store/preferences'
-import { useActiveView } from '@/store/schema'
+import { normalizeEdgeType, useActiveView } from '@/store/schema'
 import { useCanvasEditGate } from '@/features/versioning/canvas/useDraftSave'
 import { useAppNotifications } from '@/components/ui/notifications'
 import { EntityDrawer } from '@/components/panels/entity/EntityDrawer'
+import { RelationshipDrawer } from '@/components/panels/RelationshipDrawer'
 import { CanvasToolRow } from '../CanvasToolRow'
 import { CanvasContextMenu, type ContextMenuAction } from '../CanvasContextMenu'
 import { CanvasDisplayMenu } from '../context-view/header/DisplayMenu'
+import { edgeDashArray } from '../context-view/edgeDash'
 import { useExpandBelow } from '../context-view/useExpandBelow'
 import { BuilderEmptyState } from '../create/BuilderEmptyState'
 import { BoardActionsContext, BoardTokensContext, type BoardActions } from './boardContext'
 import { BoardLead } from './chrome/BoardLead'
 import { GraphBoard } from './GraphBoard'
+import type { LineLayerProps, LineLook } from './lines/LineLayer'
 import { reducedMotion, TWEEN_MS } from './motion'
 import { layoutBoard, newLayoutCache, type Box } from './layout/board'
+import type { SiblingEdge } from './layout/order'
+import { OrderMemory } from './layout/orderMemory'
 import { boardTokens } from './layout/tokens'
-import { buildVisibleTree } from './model/visibleModel'
+import { lineFrontier, portCounts, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from './model/lines'
+import { buildVisibleTree, isDrawable } from './model/visibleModel'
+import { BoardFocus, BoardFocusContext } from './state/boardFocus'
+import { BoardPorts, BoardPortsContext } from './state/boardPorts'
 import { createExplorerStore, ExplorerStoreContext, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
 import { NODE_TYPE, newFlowCache, toFlowNodes, toStructureEdges, type BoardNode } from './toFlow'
 
@@ -67,6 +87,9 @@ function ExplorerHost({ className }: { className?: string }) {
 }
 
 const EMPTY_SET: ReadonlySet<string> = new Set()
+const NO_LINKS: readonly SiblingEdge[] = []
+/** The board holds still this long before its lineage is asked about. */
+const LINEAGE_SETTLE_MS = 250
 
 function ExplorerCanvas({ className }: { className?: string }) {
   const isSchemaReady = useViewSchemaIsReady()
@@ -87,6 +110,8 @@ function ExplorerCanvas({ className }: { className?: string }) {
   const hydrationPhase = useCanvasStore((s) => s.hydrationPhase)
   const selectNode = useCanvasStore((s) => s.selectNode)
   const clearSelection = useCanvasStore((s) => s.clearSelection)
+  const drawerEdge = useCanvasStore((s) => s.drawerEdge)
+  const nodeDrawerOpen = useCanvasStore((s) => !!s.drawerNodeId || !!s.drawerNodeIds)
   const containmentTypes = useViewContainmentEdgeTypes()
   const hierarchy = useViewEntityTypeHierarchyMap()
   const entityTypes = useViewEntityTypes()
@@ -118,6 +143,39 @@ function ExplorerCanvas({ className }: { className?: string }) {
     scopeRootId, canContain, frameWindow: WINDOW.frame, rowsWindow: WINDOW.rows, topMore,
   }), [nodes, nodeIndex, containment, expanded, windows, loadingNodes, failedNodes, pagerHasMore, scopeRootId, canContain, topMore])
 
+  // ── Lineage ────────────────────────────────────────────────────
+  const isContainment = useViewIsContainmentEdge()
+  const relationships = useMemo(() => edges.filter((e) => !isContainment(normalizeEdgeType(e))), [edges, isContainment])
+  const frontier = useMemo(
+    () => lineFrontier(visible, (id) => childrenOf(containment, id).filter((k) => isDrawable(k, nodeIndex.get(k)))),
+    [visible, containment, nodeIndex])
+  const { aggregatedEdges, fetchAggregated } = useAggregatedLineage({ granularity: null })
+  const { holderEdges, fetchHolders } = useHolderRollups(null)
+  const lineageVersion = useAggregatedEdgesCacheVersion(provider?.scopeKey)
+  // Asked once the board holds still; `answered` names the board whose lineage has landed.
+  const askKey = `${lineageVersion}|${frontier.rows.join(',')}|${frontier.holders.join(',')}`
+  const [answered, setAnswered] = useState<string | null>(null)
+  const asking = useRef<string | null>(null)
+  const cells = useMemo(() => {
+    const out: AggregatedEdgeInfo[] = []
+    for (const s of aggregatedEdges.values()) if (s.state === 'collapsed') out.push(s.aggregated)
+    for (const [id, c] of holderEdges) if (!aggregatedEdges.has(id)) out.push(c)
+    return out
+  }, [aggregatedEdges, holderEdges])
+  const parentOf = useCallback((id: string) => containment.parentEdgeOf.get(id)?.source, [containment])
+  const projection = useMemo(
+    () => projectLines({ tree: visible, parentOf, relationships, cells, frontier }),
+    [visible, parentOf, relationships, cells, frontier])
+  const ports = useMemo(() => portCounts(projection), [projection])
+  // A container's children read in their lineage's direction, and keep that order once it settles.
+  const links = useMemo(() => siblingLinks(projection.lines, visible), [projection, visible])
+  const [orderMemory] = useState(() => new OrderMemory())
+  const lineageSettled = answered === askKey
+  const siblingEdges = useCallback(
+    (container: string | null, kids: readonly string[]) =>
+      orderMemory.edgesFor(container ?? TOP, kids, links.get(container ?? TOP) ?? NO_LINKS, lineageSettled),
+    [orderMemory, links, lineageSettled])
+
   const density = usePreferencesStore((s) => s.canvasDensity) ?? 'comfortable'
   const persona = usePersonaMode()
   const showIds = usePreferencesStore((s) => s.showCanvasEntityIds) ?? true
@@ -127,22 +185,96 @@ function ExplorerCanvas({ className }: { className?: string }) {
 
   const [layoutCache] = useState(newLayoutCache)
   const layout = useMemo(
-    () => layoutBoard(arrangement, { tree: visible, tokens, direction, cache: arrangement === 'nested' ? layoutCache : undefined }),
-    [arrangement, visible, tokens, direction, layoutCache])
-  // For the harness's budgets (scripts/graph-shot.mjs): how long the last layout took.
+    () => layoutBoard(arrangement, { tree: visible, tokens, direction, siblingEdges, cache: arrangement === 'nested' ? layoutCache : undefined }),
+    [arrangement, visible, tokens, direction, siblingEdges, layoutCache])
+  // For the harness (scripts/graph-shot.mjs): how long the last layout took, and whether the
+  // board's lineage has landed (a container's children re-sort once when it does).
   useEffect(() => {
     if (import.meta.env.DEV) (window as unknown as { __gxLayoutMs?: number }).__gxLayoutMs = layout.elapsedMs
   }, [layout])
+  useEffect(() => {
+    if (import.meta.env.DEV) (window as unknown as { __gxLineageSettled?: boolean }).__gxLineageSettled = lineageSettled
+  }, [lineageSettled])
 
   const [flowCache] = useState(newFlowCache)
-  const flowNodes = useMemo(() => toFlowNodes(visible, layout, arrangement, direction, flowCache), [visible, layout, arrangement, direction, flowCache])
+  const flowNodes = useMemo(
+    () => toFlowNodes(visible, layout, arrangement, direction, flowCache),
+    [visible, layout, arrangement, direction, flowCache])
   const flowEdges = useMemo<Edge[]>(() => toStructureEdges(visible, arrangement, flowCache), [visible, arrangement, flowCache])
 
   // What handlers read: always the latest, never a re-created callback.
-  const latest = useRef({ visible, layout, containment, nodeIndex, loadingNodes, pagerHasMore, loadChildren, cancelChildLoad })
+  const latest = useRef({ visible, layout, containment, nodeIndex, loadingNodes, pagerHasMore, loadChildren, cancelChildLoad, frontier })
   useLayoutEffect(() => {
-    latest.current = { visible, layout, containment, nodeIndex, loadingNodes, pagerHasMore, loadChildren, cancelChildLoad }
+    latest.current = { visible, layout, containment, nodeIndex, loadingNodes, pagerHasMore, loadChildren, cancelChildLoad, frontier }
   })
+
+  // Ask about the board's lineage once it holds still: the roll-ups among its frontier (the pair
+  // ledger asks only what changed) and with its holders.
+  useEffect(() => {
+    const { frontier: f } = latest.current
+    if (f.rows.length === 0) return
+    const timer = setTimeout(() => {
+      asking.current = askKey
+      void Promise.allSettled([fetchAggregated(f.rows, f.rows), fetchHolders(f.rows, f.holders)])
+        .then(() => { if (asking.current === askKey) setAnswered(askKey) })
+    }, LINEAGE_SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [askKey, fetchAggregated, fetchHolders])
+
+  // ── How lines are drawn ────────────────────────────────────────
+  const renderMode = usePreferencesStore((s) => s.lineageRenderMode)
+  const lineBudget = usePreferencesStore((s) => s.autoStubThreshold)
+  const lineWeight = usePreferencesStore((s) => s.lineWeight)
+  const lineMotion = usePreferencesStore((s) => s.lineageMotion)
+  const showDirection = usePreferencesStore((s) => s.showEdgeDirection)
+  const selectedIds = useCanvasStore((s) => s.selectedNodeIds)
+  const relationshipTypes = useViewRelationshipTypes()
+  const presented = useMemo(
+    () => presentLines(projection.lines, renderMode, lineBudget, selectedIds),
+    [projection, renderMode, lineBudget, selectedIds])
+  // A line at rest wears its main type's colour and stroke style (a roll-up's dash over it),
+  // resolved once per type on the board.
+  const lineTypes = useMemo(
+    () => [...new Set(projection.lines.map((l) => l.types[0] ?? 'AGGREGATED'))].sort().join('\u0000'),
+    [projection])
+  const typeLooks = useMemo(() => new Map(lineTypes.split('\u0000').map((type) => {
+    const def = getEdgeTypeDefinition(type, relationshipTypes, containmentTypes)
+    return [type, { color: def.color, strokeStyle: def.strokeStyle }] as const
+  })), [lineTypes, relationshipTypes, containmentTypes])
+  const look = useCallback((line: BoardLine): LineLook => {
+    const def = typeLooks.get(line.types[0] ?? 'AGGREGATED')
+    return { color: def?.color ?? 'rgb(148 163 184)', dash: edgeDashArray(line.rollup, def?.strokeStyle) }
+  }, [typeLooks])
+  // A click on a line opens what it stands for, resolved now: a line's id does not outlive the next
+  // open or close.
+  const onLineClick = useCallback((line: BoardLine) => {
+    const { edges: storeEdges, openEdgeDrawer } = useCanvasStore.getState()
+    openEdgeDrawer(targetFromLine({
+      id: line.id, source: line.sourceEntity, target: line.targetEntity, types: line.types, edgeCount: line.weight,
+      data: { members: line.members },
+    }, (id) => storeEdges.find((e) => e.id === id)))
+  }, [])
+  const lineLayer = useMemo<LineLayerProps>(() => ({
+    shown: presented.shown,
+    fan: renderMode === 'click' || !presented.budgeted ? null : lineBudget,
+    look,
+    weight: lineWeight,
+    showDirection,
+    moveAtRest: lineMotion === 'all',
+    onLineClick,
+  }), [presented, renderMode, lineBudget, look, lineWeight, showDirection, lineMotion, onLineClick])
+
+  // What lights when the reader points: every line, the selection, the reader's motion.
+  const [focus] = useState(() => new BoardFocus())
+  useEffect(() => { focus.setLines(projection.lines) }, [focus, projection])
+  const [boardPorts] = useState(() => new BoardPorts())
+  useEffect(() => { boardPorts.set(ports) }, [boardPorts, ports])
+  useEffect(() => { focus.select(selectedIds) }, [focus, selectedIds])
+  useEffect(() => { focus.configure(lineMotion, renderMode !== 'click') }, [focus, lineMotion, renderMode])
+  // For the harness's hover budget: the focus store, to count what a hover notifies.
+  useEffect(() => {
+    if (import.meta.env.DEV) (window as unknown as { __gxFocus?: BoardFocus }).__gxFocus = focus
+  }, [focus])
 
   // ── The camera ─────────────────────────────────────────────────
   const [rf, setRf] = useState<ReactFlowInstance<BoardNode, Edge> | null>(null)
@@ -161,13 +293,26 @@ function ExplorerCanvas({ className }: { className?: string }) {
     const vp = rf.getViewport()
     void rf.setViewport({ x: vp.x - dx * vp.zoom, y: vp.y - dy * vp.zoom, zoom: vp.zoom }, { duration: reducedMotion() ? 0 : TWEEN_MS })
   }, [layout, rf])
-  // The first board of a view is framed once; after that the camera moves only when asked.
+  // The first board of a view is framed once — and once more when its lineage first lands and
+  // re-sorts it, unless the reader has moved the camera by then. After that the camera moves only
+  // when asked.
   const framed = useRef(false)
+  const reframed = useRef(false)
+  const cameraTouched = useRef(false)
   useEffect(() => {
     if (framed.current || !rf || flowNodes.length === 0) return
     framed.current = true
     requestAnimationFrame(() => { void rf.fitView({ padding: 0.12, maxZoom: 1.1 }) })
   }, [rf, flowNodes.length])
+  useEffect(() => {
+    if (reframed.current || !lineageSettled || !rf || !framed.current) return
+    reframed.current = true
+    // After the re-sort's glide, so the frame is the board's final shape.
+    const timer = setTimeout(() => {
+      if (!cameraTouched.current) void rf.fitView({ padding: 0.12, maxZoom: 1.1, duration: reducedMotion() ? 0 : 300 })
+    }, TWEEN_MS + 40)
+    return () => clearTimeout(timer)
+  }, [lineageSettled, rf])
 
   // ── Actions ────────────────────────────────────────────────────
   const loadMoreTopLevel = useCallback(async () => {
@@ -340,6 +485,7 @@ function ExplorerCanvas({ className }: { className?: string }) {
   }
 
   const isEmpty = nodes.length === 0 && hydrationPhase === 'complete'
+  const relationshipOpen = !!drawerEdge && !nodeDrawerOpen
   return (
     <div className={cn('w-full h-full relative flex flex-col', className)}>
       <CanvasToolRow
@@ -381,14 +527,18 @@ function ExplorerCanvas({ className }: { className?: string }) {
         <div className="relative flex-1 min-w-0">
           <BoardTokensContext.Provider value={tokens}>
             <BoardActionsContext.Provider value={actions}>
+              <BoardFocusContext.Provider value={focus}>
+              <BoardPortsContext.Provider value={boardPorts}>
               <GraphBoard
                 nodes={flowNodes}
                 edges={flowEdges}
+                lines={lineLayer}
                 onInit={setRf}
                 onNodeClick={onNodeClick}
                 onNodeDoubleClick={onNodeDoubleClick}
                 onNodeContextMenu={onNodeContextMenu}
                 onPaneClick={clearSelection}
+                onMoveStart={(event) => { if (event) cameraTouched.current = true }}
                 showGrid={showGrid}
               >
                 {showMinimap && (
@@ -401,11 +551,21 @@ function ExplorerCanvas({ className }: { className?: string }) {
                   />
                 )}
               </GraphBoard>
+              </BoardPortsContext.Provider>
+              </BoardFocusContext.Provider>
             </BoardActionsContext.Provider>
           </BoardTokensContext.Provider>
           {isEmpty && <BuilderEmptyState />}
         </div>
         <EntityDrawer canEdit={canEditGraph} onFocusNode={(id) => reveal(id)} />
+        {relationshipOpen && (
+          <RelationshipDrawer
+            canEdit={canEditGraph}
+            onFocusNode={(id) => reveal(id)}
+            onDeleteEdge={canEditGraph ? interactions.deleteEdge : undefined}
+            onReverseEdge={canEditGraph ? interactions.reverseEdge : undefined}
+          />
+        )}
       </div>
       <CanvasContextMenu
         isOpen={interactions.state.contextMenu.isOpen}
