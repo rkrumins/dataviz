@@ -844,6 +844,18 @@ class ContextEngine:
                     # queries (childCount, hierarchy) use the correct edge set.
                     # Always push — even an empty list is meaningful (= no containment).
                     self._inject_resolved(resolved)
+                    # Per-source node identity: which physical property plays
+                    # the role of `urn`, and where the human name lives.
+                    # Resolved from the data source's whole scope chain and
+                    # injected before the first read, so a mapping declared on
+                    # the provider or workspace applies immediately rather than
+                    # waiting for an aggregation run to stamp the graph. BEFORE
+                    # the index sweep below: the sweep indexes the mapped
+                    # property per label, which is what keeps every identity
+                    # anchor an index seek — injected after it, the first
+                    # sweep of a generation never created that index.
+                    self._node_identity = await self._resolve_node_identity()
+                    self._inject_identity(self._node_identity)
                     # Ensure indices exist for all ontology-defined entity types.
                     # Runs only on this full-resolution path (once per
                     # generation per pod) — a shared-cache hit skips the DDL.
@@ -861,14 +873,6 @@ class ContextEngine:
                             resolved, introspected_entity_ids, introspected_rel_ids)
                     except Exception as exc:
                         logger.warning("source vocabulary alignment failed (non-fatal): %s", exc)
-                    # Per-source node identity: which physical property plays
-                    # the role of `urn`, and where the human name lives.
-                    # Resolved from the data source's whole scope chain and
-                    # injected before the first read, so a mapping declared on
-                    # the provider or workspace applies immediately rather than
-                    # waiting for an aggregation run to stamp the graph.
-                    self._node_identity = await self._resolve_node_identity()
-                    self._inject_identity(self._node_identity)
                     if gen_before is not None:
                         from . import resolved_ontology_cache as ont_cache
                         ont_cache.store(
@@ -1775,6 +1779,11 @@ class ContextEngine:
             coarse_fn = getattr(self.provider, "trace_closure_coarse", None)
             if coarse_fn is not None:
                 async with self._trace_semaphore():
+                    # The provider instance is shared: another data source's
+                    # request may have re-pointed its identity while this one
+                    # queued. Re-assert ours with no await in between — the
+                    # provider pins it for the whole walk on entry.
+                    self._inject_identity(getattr(self, "_node_identity", None))
                     result = await coarse_fn(
                         urn=req.urn,
                         direction=req.direction,
@@ -1791,6 +1800,7 @@ class ContextEngine:
             raise NotImplementedError("provider does not support trace_closure")
 
         async with self._trace_semaphore():
+            self._inject_identity(getattr(self, "_node_identity", None))   # see the coarse lane above
             result = await fn(
                 urn=req.urn,
                 upstream_depth=req.upstream_depth if req.direction in ("upstream", "both") else 0,

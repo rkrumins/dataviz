@@ -59,6 +59,9 @@ from backend.common.derived_artifacts import (
     DERIVED_EDGE_TYPES, is_derived_edge_type, is_derived_label,
 )
 from backend.common.moments import from_cell
+from backend.common.providers.identity import (
+    DEFAULT_IDENTITY_PROPERTY, node_identity_expr, quote_property,
+)
 from backend.common.property_patch import apply_properties_patch
 from backend.app.services.native_query.parse_cost import MAX_PARSE_COST, parse_cost
 
@@ -2204,6 +2207,79 @@ def _node_from_props(
         return None
 
 
+# ── Node identity in Cypher ──────────────────────────────────────────────────
+#
+# ``_node_from_props`` reads a node's identity as its ``urn``, else the source's
+# mapped identity property (``id``…). Every query that anchors on, or returns,
+# an identity has to read it the same way, or a node the canvas shows (an
+# unstamped one — see ``stamp_identity_urns``) is one the trace cannot find:
+# its edges come back with a null end and its neighbours are never reached.
+# Each helper below emits EXACTLY the historical ``urn`` text when the source
+# conforms, so an unmapped graph runs byte-identical Cypher.
+#
+# A mapped anchor is ``(v.urn IN $p OR v.`id` IN $p)``, not a ``coalesce``:
+# both properties are indexed per label (``ensure_indices``) and FalkorDB
+# (v4.18) plans the OR as one ``Node By Index Scan``, where a function over the
+# property would scan the label. A stamped node (``urn == id``) matches both
+# branches and still comes back once.
+
+def _identity_mapped(ident: Optional[str]) -> bool:
+    return bool(ident) and ident != DEFAULT_IDENTITY_PROPERTY
+
+
+def _ident_of(ident: Optional[str], var: str) -> str:
+    """A node's identity as a RETURN/WITH expression."""
+    if not _identity_mapped(ident):
+        return f"{var}.urn"
+    return node_identity_expr(ident, var)
+
+
+def _ident_match(ident: Optional[str], var: str, param: str, op: str = "IN") -> str:
+    """An index-seekable anchor on a node's identity (``op`` is ``IN`` or ``=``)."""
+    if not _identity_mapped(ident):
+        return f"{var}.urn {op} ${param}"
+    return f"({var}.urn {op} ${param} OR {var}.{quote_property(ident)} {op} ${param})"
+
+
+def _ident_node(ident: Optional[str], var: str, label_clause: str, param: str) -> Tuple[str, str]:
+    """A single-node anchor: ``(pattern, predicate)``. The predicate is ``""``
+    when the source conforms (the identity sits in the pattern's map); a mapped
+    source has to say it in the WHERE."""
+    if not _identity_mapped(ident):
+        return f"({var}{label_clause} {{urn: ${param}}})", ""
+    return f"({var}{label_clause})", _ident_match(ident, var, param, "=")
+
+
+def _identity_str(value: Any) -> Optional[str]:
+    """An identity cell as the client holds it — the rule ``_node_from_props``
+    applies: nothing is None, anything else is its string."""
+    if not value:
+        return None
+    return value if isinstance(value, str) else str(value)
+
+
+#: The identity property ONE trace request runs under, tagged with the
+#: provider it belongs to. The provider instance is shared across requests and
+#: ``set_node_identity`` re-points it for each, so a walk that read the
+#: attribute at every query could change identity halfway through.
+_identity_snapshot: contextvars.ContextVar[Optional[Tuple[int, str]]] = contextvars.ContextVar(
+    "falkordb_identity_snapshot", default=None,
+)
+
+
+def _snapshots_identity(fn):
+    """Pin ``_identity_property()`` for the whole call (and every task it
+    gathers) to the value the provider held when it started."""
+    @functools.wraps(fn)
+    async def wrapper(self, *args, **kwargs):
+        token = _identity_snapshot.set((id(self), self._identity_property()))
+        try:
+            return await fn(self, *args, **kwargs)
+        finally:
+            _identity_snapshot.reset(token)
+    return wrapper
+
+
 #: A relationship's envelope, never one of its properties: its id, its confidence, the
 #: platform's JSON bag of properties (``r.properties``) and the projector's fingerprint.
 _EDGE_ENVELOPE_KEYS = frozenset({"id", "confidence", "properties", "gvHash"})
@@ -2333,9 +2409,31 @@ class _ClosureWalk:
     ring_up: List[Tuple[str, str]] = field(default_factory=list)          # partners found this hop
     ring_down: List[Tuple[str, str]] = field(default_factory=list)
     progress: int = 0                                                     # anchors walked this request
+    unaddressable: int = 0                                                # rows skipped: an end with no identity
+    unaddressable_sample: List[str] = field(default_factory=list)
 
     def query_timeout(self) -> float:
         return max(0.6, min(CLOSURE_QUERY_CAP_SECS, self.walk_deadline - time.monotonic()))
+
+    def addressable(self, rec: Dict[str, Any]) -> bool:
+        """Whether both ends of a hop row resolve to an identity — normalising
+        them, in place, to the strings the client holds. A node with none (no
+        ``urn`` and no mapped property) can never be hydrated, drawn or walked
+        from, so its row is skipped and counted, not shipped as an edge into
+        nothing (which raised, and failed the whole page with a 500). The row
+        still counted toward the query's LIMIT, which is what keeps a hub's
+        paging and the degree drift check honest."""
+        src = _identity_str(rec.get("sourceUrn"))
+        tgt = _identity_str(rec.get("targetUrn"))
+        if src is None or tgt is None:
+            self.unaddressable += 1
+            if len(self.unaddressable_sample) < 5:
+                self.unaddressable_sample.append(
+                    f"{rec.get('edgeId')}->{rec.get('otherLabel') or '?'}")
+            return False
+        rec["sourceUrn"], rec["targetUrn"] = src, tgt
+        rec["otherUrn"] = _identity_str(rec.get("otherUrn"))
+        return True
 
     def record_edge(self, rec: Dict[str, Any]) -> None:
         eid = rec["edgeId"]
@@ -6170,12 +6268,21 @@ class FalkorDBProvider(GraphDataProvider):
             "withinHops predicates)."
         )
 
+    def _identity_property(self) -> str:
+        """The node-identity property this read runs under: the request's
+        snapshot (``_snapshots_identity``) when one is pinned for this
+        provider, else the injected mapping, else ``urn``."""
+        snap = _identity_snapshot.get()
+        if snap is not None and snap[0] == id(self):
+            return snap[1]
+        return getattr(self, "_node_identity_property", None) or DEFAULT_IDENTITY_PROPERTY
+
     def _extract_node_from_result(self, row) -> Optional[GraphNode]:
         """Extract GraphNode from a FalkorDB result row (Node or dict of properties)."""
         if not row:
             return None
         cell = row[0] if isinstance(row, (list, tuple)) else row
-        ident = getattr(self, "_node_identity_property", None)
+        ident = self._identity_property()
         name_prop = getattr(self, "_name_property", None)
         if hasattr(cell, "properties"):
             props = cell.properties or {}
@@ -6486,10 +6593,12 @@ class FalkorDBProvider(GraphDataProvider):
             return self._extract_node_from_result(row)
 
         # Try label-aware lookup first (index-assisted, 10-50x faster)
+        ident = self._identity_property()
         label = await self._get_cached_label(urn)
         if label:
+            pattern, pred = _ident_node(ident, "n", f":{_sanitize_label(label)}", "urn")
             result = await self._ro_query(
-                f"MATCH (n:{_sanitize_label(label)} {{urn: $urn}}){count_clause}",
+                f"MATCH {pattern}{f' WHERE {pred}' if pred else ''}{count_clause}",
                 params={"urn": urn},
                 op="nodes.get",
             )
@@ -6498,7 +6607,7 @@ class FalkorDBProvider(GraphDataProvider):
 
         # Fallback: label-less scan (still works, just slower)
         result = await self._ro_query(
-            f"MATCH (n) WHERE n.urn = $urn{count_clause}",
+            f"MATCH (n) WHERE {_ident_match(ident, 'n', 'urn', '=')}{count_clause}",
             params={"urn": urn},
             op="nodes.get_unlabeled",
         )
@@ -8589,6 +8698,10 @@ class FalkorDBProvider(GraphDataProvider):
         failed on, and the hash's TTL is re-armed on every write, so they
         never expired. A new key abandons them; the ``:ancestors:*`` sweeps
         still match it.
+
+        A MAPPED identity (``id`` …) gets its own namespace too: chains read
+        under ``urn`` alone left out every unstamped ancestor, and they must
+        not answer a read that can now see them. Unmapped keys are unchanged.
         """
         import hashlib
 
@@ -8597,7 +8710,9 @@ class FalkorDBProvider(GraphDataProvider):
             types = set()
         normalised = ",".join(sorted(t.upper() for t in types))
         digest = hashlib.sha1(normalised.encode("utf-8")).hexdigest()[:12]
-        return f"{self._cache_ns}:ancestors:v2:{digest}"
+        ident = self._identity_property()
+        suffix = f":id={ident}" if _identity_mapped(ident) else ""
+        return f"{self._cache_ns}:ancestors:v2:{digest}{suffix}"
 
     async def _get_ancestor_chain(self, urn: str) -> List[str]:
         """Get pre-computed ancestor chain from Redis Hash, or compute + cache it.
@@ -8839,12 +8954,14 @@ class FalkorDBProvider(GraphDataProvider):
         # the path expansion anchors on ``(child:Label)`` — index seeks
         # end to end. URNs the query returns no row for are left out of
         # the result: unknown, never a root.
+        ident = self._identity_property()
+
         def _chain_cypher(label_clause: str) -> str:
             return (
-                f"MATCH (child{label_clause}) WHERE child.urn IN $urns "
+                f"MATCH (child{label_clause}) WHERE {_ident_match(ident, 'child', 'urns')} "
                 f"OPTIONAL MATCH path = (child)<-[:{containment_cypher}*1..{max_depth}]-(a) "
-                "WITH child.urn AS u, "
-                "     [n IN nodes(path)[1..] | n.urn] AS chain_candidate, "
+                f"WITH {_ident_of(ident, 'child')} AS u, "
+                f"     [n IN nodes(path)[1..] | {_ident_of(ident, 'n')}] AS chain_candidate, "
                 "     coalesce(length(path), 0) AS plen "
                 "ORDER BY u, plen DESC "
                 "WITH u, collect(chain_candidate) AS candidates "
@@ -8897,9 +9014,13 @@ class FalkorDBProvider(GraphDataProvider):
                     _chain_for(lbl, bucket) for lbl, bucket in buckets
                 ]):
                     for row in rows:
-                        # Drop None entries (node lacked .urn) so callers
-                        # don't defend against them.
-                        walked[row[0]] = [c for c in (row[1] or []) if c]
+                        # Drop None entries (node lacked an identity) so
+                        # callers don't defend against them.
+                        u = _identity_str(row[0])
+                        if u is not None:
+                            walked[u] = [
+                                _identity_str(c) for c in (row[1] or []) if c
+                            ]
             return walked
 
         out = await _walk(urns)
@@ -9142,6 +9263,7 @@ class FalkorDBProvider(GraphDataProvider):
                 # 200k nodes per label, so big graphs ALWAYS hit this
                 # path for most of their nodes.
                 rows: list = []
+                ident = self._identity_property()
                 try:
                     lbl_res = await self._ro_query(
                         "CALL db.labels() YIELD label RETURN label",
@@ -9162,12 +9284,12 @@ class FalkorDBProvider(GraphDataProvider):
                             break
                         safe = _sanitize_label(lbl)
                         res = await self._ro_query(
-                            f"MATCH (n:{safe}) WHERE n.urn IN $urns "
-                            "RETURN n.urn AS u",
+                            f"MATCH (n:{safe}) WHERE {_ident_match(ident, 'n', 'urns')} "
+                            f"RETURN {_ident_of(ident, 'n')} AS u",
                             params={"urns": unresolved},
                         )
                         hit = {
-                            r[0] for r in (res.result_set or []) if r and r[0]
+                            _identity_str(r[0]) for r in (res.result_set or []) if r and r[0]
                         }
                         rows.extend([u, lbl] for u in hit)
                         if hit:
@@ -9176,8 +9298,8 @@ class FalkorDBProvider(GraphDataProvider):
                 else:
                     # Label enumeration unavailable — legacy single scan.
                     res = await self._ro_query(
-                        "MATCH (n) WHERE n.urn IN $urns "
-                        "RETURN n.urn AS u, labels(n)[0] AS label",
+                        f"MATCH (n) WHERE {_ident_match(ident, 'n', 'urns')} "
+                        f"RETURN {_ident_of(ident, 'n')} AS u, labels(n)[0] AS label",
                         params={"urns": missing},
                     )
                 # The cache is an OPTIMIZATION, never a hard dependency. Resolve
@@ -9192,7 +9314,9 @@ class FalkorDBProvider(GraphDataProvider):
                 # A cache outage must not knock every label lookup off its index.
                 resolved_labels: List[Tuple[str, str]] = []
                 for row in res.result_set or []:
-                    urn, label = row[0], row[1]
+                    urn, label = _identity_str(row[0]), row[1]
+                    if urn is None:
+                        continue
                     if label:
                         safe = _sanitize_label(label)
                         out[urn] = safe
@@ -11939,6 +12063,7 @@ class FalkorDBProvider(GraphDataProvider):
             object.__setattr__(result, "_fallback_level", fallback_level)
         return result
 
+    @_snapshots_identity
     async def trace_closure(
         self,
         urn: str,
@@ -12096,6 +12221,8 @@ class FalkorDBProvider(GraphDataProvider):
                 # re-shipped and not re-attributed to a direction the client
                 # already filed them under.
                 for rec in rows:
+                    if not st.addressable(rec):
+                        continue
                     st.record_edge(rec)
                     other = rec.get("otherUrn")
                     if not other or other in st.visited:
@@ -12408,6 +12535,20 @@ class FalkorDBProvider(GraphDataProvider):
         if truncation_reason is None and ("max_nodes" in st.reasons or seed_truncated):
             truncation_reason = "max_nodes"
 
+        if st.unaddressable:
+            # Not a truncation: no retry can show an entity with no identity,
+            # and a reason here would pin a failure banner on the client for
+            # good. Said once per request, where an operator can act on it.
+            ident = self._identity_property()
+            logger.warning(
+                "trace_closure on %s from %s: skipped %d lineage edge(s) to entities with no "
+                "identity (%s); they cannot be shown until they have one (re-run aggregation "
+                "to stamp identities, or fix the source). Samples: %s",
+                self._graph_name, urn, st.unaddressable,
+                f"neither `urn` nor `{ident}`" if _identity_mapped(ident) else "no `urn`",
+                ", ".join(st.unaddressable_sample),
+            )
+
         return TraceClosureResult(
             nodes=list(nodes_by_urn.values()),
             edges=list(edges_by_id.values()),
@@ -12430,6 +12571,7 @@ class FalkorDBProvider(GraphDataProvider):
             seedCursor=(f"s:{next_seed_after}" if next_seed_after else None),
         )
 
+    @_snapshots_identity
     async def trace_closure_coarse(
         self,
         urn: str,
@@ -12494,6 +12636,7 @@ class FalkorDBProvider(GraphDataProvider):
         upstream_urns: Set[str] = set()
         downstream_urns: Set[str] = set()
         partners: Set[str] = set()
+        unaddressable = 0
         for incoming in (True, False):
             if incoming and direction == "downstream":
                 continue
@@ -12501,7 +12644,10 @@ class FalkorDBProvider(GraphDataProvider):
                 continue
             remaining = deadline - time.monotonic()
             try:
-                res = await self._ro_query(
+                # The cells live on the PROJECTION graph — the source graph in
+                # in_source mode, its own graph in dedicated mode, where the
+                # source holds none and this read used to come back empty.
+                res = await self._proj_ro_query(
                     _query(incoming),
                     {"urn": urn, "cap": cap + 1},
                     timeout=max(0.6, min(CLOSURE_QUERY_CAP_SECS, remaining)),
@@ -12516,7 +12662,11 @@ class FalkorDBProvider(GraphDataProvider):
                 reasons.append("max_nodes")
             for row in rows:
                 partner, _label, weight, sd, td, lu, types = (list(row) + [None] * 7)[:7]
-                if not partner or partner == urn:
+                partner = _identity_str(partner)
+                if partner is None:
+                    unaddressable += 1
+                    continue
+                if partner == urn:
                     continue
                 src, tgt = (partner, urn) if incoming else (urn, partner)
                 eid = f"agg:{src}>{tgt}"
@@ -12588,6 +12738,13 @@ class FalkorDBProvider(GraphDataProvider):
             if candidate in reasons:
                 truncation_reason = candidate
                 break
+
+        if unaddressable:
+            logger.warning(
+                "trace_closure_coarse on %s from %s: skipped %d rollup cell(s) whose partner "
+                "has no identity; they cannot be shown until it has one",
+                self._graph_name, urn, unaddressable,
+            )
 
         return TraceClosureResult(
             nodes=list(nodes_by_urn.values()),
@@ -13311,6 +13468,8 @@ class FalkorDBProvider(GraphDataProvider):
         for urn, label in anchors:
             by_label.setdefault(label or "", []).append(urn)
 
+        ident = self._identity_property()
+        anchor = f"WHERE {_ident_match(ident, 'n', 'urns')} RETURN {_ident_of(ident, 'n')} AS urn"
         queries: List[Tuple[str, str, List[str]]] = []
         for label, urns in by_label.items():
             sl = _sanitize_label(label) if label else ""
@@ -13318,15 +13477,13 @@ class FalkorDBProvider(GraphDataProvider):
             if up:
                 queries.append((
                     "in",
-                    f"MATCH (n{lbl})<-[r:{rel_alt}]-() WHERE n.urn IN $urns "
-                    "RETURN n.urn AS urn, count(r) AS degree",
+                    f"MATCH (n{lbl})<-[r:{rel_alt}]-() {anchor}, count(r) AS degree",
                     urns,
                 ))
             if down:
                 queries.append((
                     "out",
-                    f"MATCH (n{lbl})-[r:{rel_alt}]->() WHERE n.urn IN $urns "
-                    "RETURN n.urn AS urn, count(r) AS degree",
+                    f"MATCH (n{lbl})-[r:{rel_alt}]->() {anchor}, count(r) AS degree",
                     urns,
                 ))
 
@@ -13531,6 +13688,8 @@ class FalkorDBProvider(GraphDataProvider):
         stitches this step onto its graph. Returns the number of new nodes."""
         spent = 0
         for rec in rows:
+            if not st.addressable(rec):
+                continue
             other = rec.get("otherUrn")
             is_new = bool(other) and other not in st.visited
             if is_new and len(st.discovered) >= st.max_nodes:
@@ -13669,19 +13828,21 @@ class FalkorDBProvider(GraphDataProvider):
             source_var, target_var = "f", "o"
         rel_alt = "|".join(_sanitize_label(t) for t in ltypes)
         per_query_timeout = max(0.6, min(CLOSURE_QUERY_CAP_SECS, timeout_secs))
+        ident = self._identity_property()
 
         queries: List[Tuple[str, str, Dict[str, Any]]] = []
         for f_label, urns in by_label.items():
             sl = _sanitize_label(f_label) if f_label else ""
             label_clause = f":{sl}" if sl else ""
-            where_clause = "WHERE f.urn IN $frontier "
+            where_clause = f"WHERE {_ident_match(ident, 'f', 'frontier')} "
             params: Dict[str, Any] = {"frontier": urns, "limit": limit}
             cypher = (
                 f"MATCH (f{label_clause}){arrow.format(rel=rel_alt)}(o) "
                 + where_clause
-                + f"RETURN {source_var}.urn AS sourceUrn, {target_var}.urn AS targetUrn, "
+                + f"RETURN {_ident_of(ident, source_var)} AS sourceUrn, "
+                f"{_ident_of(ident, target_var)} AS targetUrn, "
                 "id(r) AS edgeId, type(r) AS edgeType, "
-                "o.urn AS otherUrn, labels(o)[0] AS otherLabel "
+                f"{_ident_of(ident, 'o')} AS otherUrn, labels(o)[0] AS otherLabel "
                 "LIMIT $limit"
             )
             queries.append((f_label, cypher, params))
@@ -13775,6 +13936,10 @@ class FalkorDBProvider(GraphDataProvider):
         per_query_timeout = max(0.6, min(CLOSURE_QUERY_CAP_SECS, timeout_secs))
         sl = _sanitize_label(focus_label) if focus_label else ""
         label_clause = f":{sl}" if sl else ""
+        ident = self._identity_property()
+        focus_pattern, focus_pred = _ident_node(ident, "f", label_clause, "urn")
+        focus_where = f"{focus_pred} AND " if focus_pred else ""
+        d_ident = _ident_of(ident, "d")
 
         # FalkorDB REJECTS the tempting single-round-trip form
         #     WITH [f] + collect(DISTINCT d) AS cands
@@ -13788,8 +13953,8 @@ class FalkorDBProvider(GraphDataProvider):
         # A seed-page CONTINUATION (after_urn) re-collects only descendants
         # past the keyset boundary; the focus-self seed belongs to page one.
         queries: List[Tuple[str, Dict[str, Any]]] = [] if after_urn else [(
-            f"MATCH (f{label_clause} {{urn: $urn}}) WHERE (f)-[:{rel_alt}]-() "
-            "RETURN f.urn AS urn, labels(f)[0] AS label",
+            f"MATCH {focus_pattern} WHERE {focus_where}(f)-[:{rel_alt}]-() "
+            f"RETURN {_ident_of(ident, 'f')} AS urn, labels(f)[0] AS label",
             {"urn": focus_urn},
         )]
         descendants_idx = len(queries)
@@ -13799,11 +13964,11 @@ class FalkorDBProvider(GraphDataProvider):
             # ORDER BY urn makes the page deterministic and the keyset
             # (`d.urn > $after`) a true resume point — SKIP-free, so a deep
             # page costs the same as the first.
-            after_clause = "AND d.urn >= $after " if after_urn else ""
+            after_clause = f"AND {d_ident} >= $after " if after_urn else ""
             queries.append((
-                f"MATCH (f{label_clause} {{urn: $urn}})-[c:{ct_alt}*1..{hops}]->(d) "
-                f"WHERE (d)-[:{rel_alt}]-() {after_clause}"
-                "RETURN DISTINCT d.urn AS urn, labels(d)[0] AS label "
+                f"MATCH {focus_pattern}-[c:{ct_alt}*1..{hops}]->(d) "
+                f"WHERE {focus_where}(d)-[:{rel_alt}]-() {after_clause}"
+                f"RETURN DISTINCT {d_ident} AS urn, labels(d)[0] AS label "
                 "ORDER BY urn LIMIT $cap",
                 {"urn": focus_urn, "cap": cap, **({"after": after_urn} if after_urn else {})},
             ))
@@ -13834,7 +13999,7 @@ class FalkorDBProvider(GraphDataProvider):
             if result is None:
                 continue
             for row in (result.result_set or []):
-                u = row[0]
+                u = _identity_str(row[0])
                 if not u or u in seen:
                     continue
                 seen.add(u)
@@ -13881,7 +14046,9 @@ class FalkorDBProvider(GraphDataProvider):
         ct_alt = "|".join(_sanitize_label(t) for t in ctypes)
         hops = self._containment_hop_bound()
         per_query_timeout = max(0.6, min(CLOSURE_QUERY_CAP_SECS, timeout_secs))
-        after_clause = "AND d.urn >= $after " if after_urn else ""
+        ident = self._identity_property()
+        d_ident = _ident_of(ident, "d")
+        after_clause = f"AND {d_ident} >= $after " if after_urn else ""
 
         by_label: Dict[str, List[str]] = {}
         for u in urns:
@@ -13892,8 +14059,8 @@ class FalkorDBProvider(GraphDataProvider):
             label_clause = f":{sl}" if sl else ""
             cypher = (
                 f"MATCH (f{label_clause})-[c:{ct_alt}*1..{hops}]->(d) "
-                f"WHERE f.urn IN $seeds AND (d)-[:{rel_alt}]-() {after_clause}"
-                "RETURN DISTINCT d.urn AS urn, labels(d)[0] AS label "
+                f"WHERE {_ident_match(ident, 'f', 'seeds')} AND (d)-[:{rel_alt}]-() {after_clause}"
+                f"RETURN DISTINCT {d_ident} AS urn, labels(d)[0] AS label "
                 "ORDER BY urn LIMIT $cap"
             )
             params: Dict[str, Any] = {"seeds": bucket, "cap": cap}
@@ -13922,7 +14089,7 @@ class FalkorDBProvider(GraphDataProvider):
                 continue
             rows = result.result_set or []
             for row in rows:
-                u = row[0]
+                u = _identity_str(row[0])
                 if not u or u in merged:
                     continue
                 merged[u] = (row[1] if len(row) > 1 else None) or ""
@@ -13971,19 +14138,22 @@ class FalkorDBProvider(GraphDataProvider):
         sl = _sanitize_label(label) if label else ""
         label_clause = f":{sl}" if sl else ""
         rel_alt = "|".join(_sanitize_label(t) for t in ltypes)
+        ident = self._identity_property()
+        f_ident, o_ident = _ident_of(ident, "f"), _ident_of(ident, "o")
+        anchor, anchor_pred = _ident_node(ident, "f", label_clause, "urn")
 
         if direction == "incoming":
             arrow = f"<-[r:{rel_alt}]-"
-            source_expr, target_expr = "o.urn", "f.urn"
+            source_expr, target_expr = o_ident, f_ident
         else:
             arrow = f"-[r:{rel_alt}]->"
-            source_expr, target_expr = "f.urn", "o.urn"
+            source_expr, target_expr = f_ident, o_ident
 
         cypher = (
-            f"MATCH (f{label_clause} {{urn: $urn}}){arrow}(o) "
-            "WHERE id(r) >= $after "
+            f"MATCH {anchor}{arrow}(o) "
+            f"WHERE {f'{anchor_pred} AND ' if anchor_pred else ''}id(r) >= $after "
             f"RETURN id(r) AS edgeId, {source_expr} AS sourceUrn, {target_expr} AS targetUrn, "
-            "type(r) AS edgeType, o.urn AS otherUrn, labels(o)[0] AS otherLabel "
+            f"type(r) AS edgeType, {o_ident} AS otherUrn, labels(o)[0] AS otherLabel "
             "ORDER BY id(r) "
             "LIMIT $limit"
         )
@@ -14578,6 +14748,10 @@ class FalkorDBProvider(GraphDataProvider):
 
         rel_alt = "|".join(_sanitize_label(c) for c in ctypes)
         urn_set = set(urns)
+        ident = self._identity_property()
+        # Parent seeked on its (indexed) identity; the child is reached by the
+        # hop, so it is tested as exactly the identity the caller holds.
+        s_of, t_of = _ident_of(ident, "s"), _ident_of(ident, "t")
 
         # Build (parent, child) pair candidates from cached chains —
         # reusing the caller's just-computed map when provided.
@@ -14633,8 +14807,8 @@ class FalkorDBProvider(GraphDataProvider):
                 s_clause = f":{sl}" if sl else ""
                 cypher = (
                     f"MATCH (s{s_clause})-[r:{rel_alt}]->(t) "
-                    "WHERE s.urn IN $sUrns AND t.urn IN $tUrns "
-                    "RETURN s.urn AS sUrn, t.urn AS tUrn, "
+                    f"WHERE {_ident_match(ident, 's', 'sUrns')} AND {t_of} IN $tUrns "
+                    f"RETURN {s_of} AS sUrn, {t_of} AS tUrn, "
                     "type(r) AS edgeType, id(r) AS edgeId"
                 )
                 resolved: Set[Tuple[str, str]] = set()
@@ -14645,11 +14819,12 @@ class FalkorDBProvider(GraphDataProvider):
                         timeout=2.0,
                     )
                     for row in (result.result_set or []):
-                        if (row[0], row[1]) not in chunk_set:
+                        pair = (_identity_str(row[0]), _identity_str(row[1]))
+                        if pair not in chunk_set:
                             continue
-                        resolved.add((row[0], row[1]))
+                        resolved.add(pair)
                         out.append(GraphEdge(
-                            id=str(row[3]), sourceUrn=row[0], targetUrn=row[1],
+                            id=str(row[3]), sourceUrn=pair[0], targetUrn=pair[1],
                             edgeType=str(row[2]), properties={},
                         ))
                 except Exception as exc:
@@ -14672,8 +14847,8 @@ class FalkorDBProvider(GraphDataProvider):
             # full edge scan of the legacy query).
             cypher = (
                 f"MATCH (s)-[r:{rel_alt}]->(t) "
-                "WHERE s.urn IN $urns AND t.urn IN $urns "
-                "RETURN s.urn AS sUrn, t.urn AS tUrn, "
+                f"WHERE {_ident_match(ident, 's', 'urns')} AND {t_of} IN $urns "
+                f"RETURN {s_of} AS sUrn, {t_of} AS tUrn, "
                 "type(r) AS edgeType, id(r) AS edgeId"
             )
             try:
@@ -14700,8 +14875,8 @@ class FalkorDBProvider(GraphDataProvider):
             try:
                 out.append(GraphEdge(
                     id=str(row[3]),
-                    sourceUrn=row[0],
-                    targetUrn=row[1],
+                    sourceUrn=_identity_str(row[0]),
+                    targetUrn=_identity_str(row[1]),
                     edgeType=str(row[2]),
                     properties={},
                 ))
@@ -14741,17 +14916,18 @@ class FalkorDBProvider(GraphDataProvider):
             _ct_for_count = []
         ctypes_for_count = [_sanitize_label(t) for t in _ct_for_count if t]
         ct_alt_count = "|".join(ctypes_for_count)
+        seek = _ident_match(self._identity_property(), "n", "urns")
 
         async def _fetch(label: str, bucket: List[str]) -> list:
             anchor = f"(n:{label})" if label else "(n)"
             if ct_alt_count:
                 cy = (
-                    f"MATCH {anchor} WHERE n.urn IN $urns "
+                    f"MATCH {anchor} WHERE {seek} "
                     f"OPTIONAL MATCH (n)-[:{ct_alt_count}]->(child) "
                     "RETURN n, count(child) as childCount"
                 )
             else:
-                cy = f"MATCH {anchor} WHERE n.urn IN $urns RETURN n"
+                cy = f"MATCH {anchor} WHERE {seek} RETURN n"
             try:
                 res = await self._ro_query(
                     cy,
@@ -15443,12 +15619,17 @@ class FalkorDBProvider(GraphDataProvider):
         rel_alt = "|".join(_sanitize_label(t) for t in types)
         rel_frag = f":{rel_alt}" if rel_alt else ""
         zero = {"in": 0, "out": 0, **({"rollupIn": 0, "rollupOut": 0} if include_rollups else {})}
+        ident = self._identity_property()
         for label, bucket_urns in await self._label_buckets(urns):
             lbl_frag = f":{label}" if label else ""
             bucket_ok = True
             lost: List[str] = []
             counts: Dict[str, Dict[str, int]] = {}
-            count = "WHERE n.urn IN $urns RETURN n.urn AS urn, count(r) AS c"
+            # The raw counts read the source graph, under the source's
+            # identity; the roll-up seeks below read cells, which are only
+            # ever attached by ``urn``.
+            count = (f"WHERE {_ident_match(ident, 'n', 'urns')} "
+                     f"RETURN {_ident_of(ident, 'n')} AS urn, count(r) AS c")
             asks = [
                 ("out", self._ro_query, f"MATCH (n{lbl_frag})-[r{rel_frag}]->() {count}"),
                 ("in", self._ro_query, f"MATCH (n{lbl_frag})<-[r{rel_frag}]-() {count}"),
