@@ -35,7 +35,7 @@ import { useExplorerTopLevelFeed } from '../store/graphExplorer'
 import { usePersonaStore } from '../store/persona'
 import { usePreferencesStore, type CanvasDensity, type LineageRenderMode } from '../store/preferences'
 import { useSchemaStore } from '../store/schema'
-import { appLinks, childrenOf, DEFAULT_SHAPE, ESTATE_TYPES, estateProvider, nameOf, nodeOf, topLevel, type EstateShape, type HarnessReport } from './graphFixtures'
+import { appLinks, childrenOf, DEFAULT_SHAPE, ESTATE_PEOPLE, ESTATE_TYPES, estateProvider, nameOf, nodeOf, topLevel, type EstateShape, type HarnessReport } from './graphFixtures'
 
 const params = new URLSearchParams(window.location.search)
 const num = (key: string, fallback: number) => (params.has(key) ? Number(params.get(key)) : fallback)
@@ -81,6 +81,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
   if (!url.includes('/api/')) return realFetch(input, init)
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+  if (url.includes('/directory/people')) {
+    const ids = (new URL(url, location.origin).searchParams.get('ids') ?? '').split(',')
+    return json(ESTATE_PEOPLE.filter((p) => ids.includes(p.id)))
+  }
   if (url.includes('/versioning/')) {
     return url.includes('/versioning/resolve') ? json({ graphId: 'g1', mainBranchId: 'main', mainHeadCommitSeq: 1 }) : json({ detail: 'not found' }, 404)
   }

@@ -20,10 +20,65 @@
   border: 0;
 }
 
+/* ── Cards ───────────────────────────────────────────────────── */
+
+/* A card: an elevated surface on the board, a hairline edge and a soft layered shadow that
+   deepens under the pointer. No transitions: a hover lights many cards at once. */
+.gx-board .gx-card {
+  background-color: var(--nx-bg-elevated);
+  border-color: rgb(15 23 42 / 0.09);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.05), 0 4px 10px -6px rgb(15 23 42 / 0.1);
+}
+.dark .gx-board .gx-card {
+  border-color: rgb(255 255 255 / 0.08);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 6px 14px -8px rgb(0 0 0 / 0.6);
+}
+[data-frosted-cards] .gx-board .gx-card {
+  background-color: color-mix(in srgb, var(--nx-bg-elevated) 72%, transparent);
+}
+.gx-board .gx-card:hover {
+  border-color: rgb(15 23 42 / 0.15);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.06), 0 14px 30px -14px rgb(15 23 42 / 0.32);
+}
+.dark .gx-board .gx-card:hover {
+  border-color: rgb(255 255 255 / 0.16);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.45), 0 16px 32px -14px rgb(0 0 0 / 0.75);
+}
+/* The pointed card rises above its neighbours, so the hover tools on its top edge are never
+   under the card above. Inline z-index is React Flow's: only !important outranks it. */
+.gx-board .react-flow__node.gx-n-card:hover {
+  z-index: 31 !important;
+}
+/* A table's last column, when nothing follows it, rounds with the card. */
+.gx-board .gx-rows-list > .gx-row:last-child {
+  border-bottom-left-radius: 13px;
+  border-bottom-right-radius: 13px;
+}
+
+/* Lineage ports as knobs at the mid-height of what they belong to — a card, a row, a header —
+   where its lines meet it. (The Context View's full-height rails stay as they are.) */
+.gx-board .nx-lineage-port {
+  top: 50%;
+  bottom: auto;
+  height: 18px;
+  width: 5px;
+  transform: translateY(-50%);
+}
+.gx-board .gx-row .nx-lineage-port {
+  height: 12px;
+  width: 4px;
+}
+.gx-board .nx-lineage-port-left {
+  left: -3px;
+}
+.gx-board .nx-lineage-port-right {
+  right: -3px;
+}
+
 /* A card or frame the reader picked: a ring in the accent, never in the type's colour. */
 .gx-board .gx-card.gx-selected {
   border-color: rgb(var(--nx-accent-lineage-rgb) / 0.75);
-  box-shadow: 0 0 0 3px rgb(var(--nx-accent-lineage-rgb) / 0.16), 0 6px 18px -6px rgb(0 0 0 / 0.22);
+  box-shadow: 0 0 0 3px rgb(var(--nx-accent-lineage-rgb) / 0.18), 0 12px 26px -12px rgb(var(--nx-accent-lineage-rgb) / 0.5);
 }
 .gx-board .gx-frame.gx-selected {
   box-shadow: 0 0 0 3px rgb(var(--nx-accent-lineage-rgb) / 0.14);
@@ -38,6 +93,19 @@
 }
 .dark .gx-board .gx-structure-edge {
   stroke: rgb(100 116 139 / 0.8);
+}
+
+/* A soft vignette over the dot grid, under everything on it (React Flow's background is at -1;
+   this comes after it). */
+.gx-board .gx-vignette {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(130% 95% at 50% 42%, transparent 58%, rgb(15 23 42 / 0.055) 100%);
+}
+.dark .gx-board .gx-vignette {
+  background: radial-gradient(130% 95% at 50% 42%, transparent 50%, rgb(0 0 0 / 0.38) 100%);
 }
 
 /* A card picked up by hand lifts off the board. */
@@ -122,10 +190,32 @@
 
 /* ── Level of detail ─────────────────────────────────────────── */
 
-/* Mid: names and counts; no identifiers, no hover tools. */
+/* Mid — where a deep board sits: a card says its name, at a size that reads (about 11px on
+   screen, `--gx-inv-zoom`), and the rest steps back. */
 .gx-board[data-lod='mid'] .gx-detail,
-.gx-board[data-lod='mid'] .gx-actions {
+.gx-board[data-lod='mid'] .gx-actions,
+.gx-board[data-lod='mid'] .gx-meta,
+.gx-board[data-lod='mid'] .gx-facts,
+.gx-board[data-lod='mid'] .gx-pill-count,
+.gx-board[data-lod='mid'] .gx-row-detail {
   display: none;
+}
+.gx-board[data-lod='mid'] .gx-card .gx-name {
+  font-size: calc(13.5px * min(2.25, max(1, var(--gx-inv-zoom, 1) * 0.815)));
+  line-height: 1.1;
+  -webkit-line-clamp: var(--gx-title-lines, 2);
+}
+.gx-board[data-lod='mid'] .gx-frame__header .gx-name {
+  font-size: calc(13px * min(2.4, max(1, var(--gx-inv-zoom, 1) * 0.85)));
+  line-height: 1.1;
+}
+.gx-board[data-lod='mid'] .gx-tile-label {
+  font-size: calc(12px * min(2.2, max(1, var(--gx-inv-zoom, 1) * 0.9)));
+  line-height: 1.1;
+}
+.gx-board[data-lod='mid'] .gx-row-name {
+  font-size: calc(12px * min(2, max(1, var(--gx-inv-zoom, 1) * 0.75)));
+  line-height: 1;
 }
 
 /* A rows card keeps its rows at every zoom — far out, as a striped texture rather than an empty
@@ -140,6 +230,7 @@
 /* Far: coloured blocks and titles that read like map labels. */
 .gx-board[data-lod='far'] .gx-detail,
 .gx-board[data-lod='far'] .gx-actions,
+.gx-board[data-lod='far'] .gx-facts,
 .gx-board[data-lod='far'] .gx-meta,
 .gx-board[data-lod='far'] .gx-chevron,
 .gx-board[data-lod='far'] .gx-icon {

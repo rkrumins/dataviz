@@ -3,7 +3,7 @@
  * `GraphExplorerCanvas` (graph-harness.html, src/harness/graphHarness.tsx) over a generated
  * enterprise of millions of entities.
  *
- *   node scripts/graph-shot.mjs [fixture[:dark] ...]
+ *   node scripts/graph-shot.mjs [fixture[:dark][:business][:minimal|compact|spacious] ...]
  *
  *   top       the top level only
  *   deep      a domain opened seven levels deep — with REAL pointer presses that wander a pixel
@@ -86,7 +86,10 @@ async function settled(page) {
 async function centreOn(page, id, zoom = 0.9) {
   await page.evaluate(({ id, zoom }) => {
     const n = window.__rf.getInternalNode(id)
-    if (n) window.__rf.setCenter(n.internals.positionAbsolute.x + 124, n.internals.positionAbsolute.y + 30, { zoom })
+    // A card's middle — a frame's header, whose controls are what a press wants.
+    const w = n?.measured?.width ?? n?.width ?? 264
+    const h = Math.min(n?.measured?.height ?? n?.height ?? 76, 76)
+    if (n) window.__rf.setCenter(n.internals.positionAbsolute.x + w / 2, n.internals.positionAbsolute.y + h / 2, { zoom })
   }, { id, zoom })
   await page.waitForTimeout(150)
 }
@@ -171,7 +174,9 @@ async function budgets(page, fixture) {
 const browser = await chromium.launch()
 try {
   for (const spec of FIXTURES) {
-    const [name, flag] = spec.split(':')
+    const [name, ...flags] = spec.split(':')
+    const flag = flags.includes('dark') ? 'dark' : undefined
+    const density = flags.find((f) => ['minimal', 'compact', 'spacious'].includes(f))
     console.log(`${spec}`)
     const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 })
     const errors = []
@@ -180,7 +185,8 @@ try {
     const query = new URLSearchParams({
       latency: '20',
       ...(flag === 'dark' ? { theme: 'dark' } : {}),
-      ...(name === 'business' ? { persona: 'business' } : {}),
+      ...(name === 'business' || flags.includes('business') ? { persona: 'business' } : {}),
+      ...(density ? { density } : {}),
       ...(LINE_MODE[name] ? { lines: LINE_MODE[name] } : {}),
     })
     await page.goto(`http://localhost:${PORT}/graph-harness.html?${query}`)
@@ -212,6 +218,10 @@ try {
         else ok(`${lines} structure lines`)
       }
       checkGeometry(spec, await geometry(page), { nested: name !== 'tree' })
+      // A card stays light: the board holds hundreds of them.
+      const heaviest = await page.$$eval('.react-flow__node .gx-card:not(.gx-rows)', (cards) => Math.max(0, ...cards.map((c) => c.querySelectorAll('*').length)))
+      if (heaviest > 45) fail(spec, `a card holds ${heaviest} elements (budget 45)`)
+      else ok(`the heaviest card holds ${heaviest} elements`)
     }
 
     if (name === 'zoom') {
@@ -482,7 +492,7 @@ try {
     }
     await budgets(page, spec)
     if (errors.length) fail(spec, `console errors: ${errors.slice(0, 3).join(' | ')}`)
-    await page.screenshot({ path: `${OUT}/graph-${spec.replace(':', '-')}.png` })
+    await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}.png` })
     await page.close()
   }
 } finally {

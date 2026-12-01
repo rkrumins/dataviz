@@ -108,6 +108,9 @@ export function toFlowNodes(
         height: box.h,
         ...(parentId ? { parentId } : {}),
         zIndex: isFrame ? item.depth : Z.card,
+        // A card rises above its neighbours while pointed at, so its hover tools (on its top edge)
+        // are never under the card above (board.css). Never a frame: it would cover what it holds.
+        ...(item.kind === 'entity' && !isFrame ? { className: 'gx-n-card' } : {}),
         // Moved by hand in Nested: a card anywhere, a frame by its header — its body is the board
         // around what it holds, and pans.
         draggable: nested && item.kind === 'entity',

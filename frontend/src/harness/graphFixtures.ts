@@ -91,6 +91,64 @@ export function nameOf(urn: string): string {
   }
 }
 
+// ── Facts ───────────────────────────────────────────────────────────────
+//
+// What the real seeds put on entities (`searchFixtures.ts` is the model), so the board's cards show
+// real-shaped facts: where an entity lives (`sourceSystem`: a container's engine, and everything in
+// it), tags on about one table in three, an owner on applications and most tables (a person, or a
+// team as a name), and a column's data type and whether it holds personal data.
+
+/** The people owners name, as the directory answers for them (`/api/v1/directory/people`). */
+export const ESTATE_PEOPLE = [
+  { id: 'usr_ada', displayName: 'Ada Lovelace', email: 'ada@example.com', deleted: false, hasImage: false },
+  { id: 'usr_grace', displayName: 'Grace Hopper', email: 'grace@example.com', deleted: false, hasImage: false },
+  { id: 'usr_alan', displayName: 'Alan Turing', email: 'alan@example.com', deleted: false, hasImage: false },
+]
+const OWNERS = ['usr_ada', 'data-platform', 'usr_grace', 'finance-data', 'usr_alan', 'analytics-eng']
+const TAG_SETS = [['pii'], ['certified'], ['gold', 'certified'], ['pii', 'gold', 'finance']]
+const SOURCES: Record<string, string> = {
+  postgres: 'PostgreSQL', snowflake: 'Snowflake', bigquery: 'BigQuery', oracle: 'Oracle', kafka: 'Kafka', s3: 'Amazon S3',
+}
+const COLUMN_TYPES: Record<string, string> = {
+  id: 'bigint', created_at: 'timestamp', updated_at: 'timestamp_ntz', amount: 'decimal(15,2)', currency: 'char(3)',
+  status: 'varchar(32)', customer_id: 'bigint', account_id: 'bigint', region: 'varchar(64)', channel: 'varchar(32)',
+  quantity: 'int', unit_price: 'decimal(12,4)', tax: 'decimal(12,2)', discount: 'decimal(5,2)', source_system: 'string',
+  batch_id: 'uuid', is_active: 'boolean', valid_from: 'date', valid_to: 'date', owner: 'varchar(128)',
+  description: 'text', category: 'array<string>', score: 'double', risk_band: 'varchar(8)', country: 'char(2)',
+}
+const PERSONAL = new Set(['customer_id', 'owner'])
+
+/** The engine a container runs on — and everything inside it. */
+function sourceOf(urn: string): string | undefined {
+  const parts = urn.split('/')
+  if (parts.length < 4) return undefined
+  const container = parts.slice(0, 4).join('/')
+  return SOURCES[ENGINES[(hash(container) >>> 3) % ENGINES.length]]
+}
+
+function factsOf(urn: string, level: Level): Record<string, unknown> {
+  const h = hash(urn)
+  switch (level) {
+    case 'application':
+      return { properties: { level, owner: OWNERS[(h >>> 6) % OWNERS.length] } }
+    case 'container':
+    case 'nested':
+      return { sourceSystem: sourceOf(urn), properties: { level } }
+    case 'table':
+      return {
+        sourceSystem: sourceOf(urn),
+        ...(h % 3 === 0 ? { tags: TAG_SETS[(h >>> 4) % TAG_SETS.length] } : {}),
+        properties: { level, ...(h % 3 !== 1 ? { owner: OWNERS[(h >>> 6) % OWNERS.length] } : {}) },
+      }
+    case 'column': {
+      const base = COLUMNS[parse(urn).at(-1)! % COLUMNS.length]
+      return { properties: { level, dataType: COLUMN_TYPES[base] ?? 'string', nullable: base !== 'id', isPii: PERSONAL.has(base) } }
+    }
+    default:
+      return { properties: { level } }
+  }
+}
+
 export function nodeOf(urn: string, shape: EstateShape): GraphNode {
   const level = levelOf(urn)
   return {
@@ -98,7 +156,7 @@ export function nodeOf(urn: string, shape: EstateShape): GraphNode {
     displayName: nameOf(urn),
     entityType: TYPE_OF[level],
     childCount: childCountOf(urn, shape),
-    properties: { level },
+    ...factsOf(urn, level),
   } as unknown as GraphNode
 }
 

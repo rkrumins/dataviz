@@ -7,14 +7,14 @@
  * - What the pointer is over (a card, a row, a tile, a line) goes to the board's focus store, which
  *   lights what it reaches (lines/LineLayer.tsx dims the other lines).
  * - Zoom never changes structure: one tiny component flips `data-lod` on the board as the zoom
- *   crosses a band, and writes `--gx-inv-zoom` straight to the DOM for far-zoom titles — no card
- *   re-renders.
+ *   crosses a band, and writes `--gx-inv-zoom` straight to the DOM so titles keep a size that
+ *   reads at mid and far zoom — no card re-renders.
  * - Controls inside a card are clicks, not drags (`nodrag` on them; a few pixels of wander allowed).
  * - A card dragged by hand follows the pointer (the board is controlled: the drag is drawn here),
  *   and is handed back on release (`onNodeDrop`) to be kept where it was put; the boxes it moved
  *   glide from where they were — it, from where it was dropped.
  */
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import {
   Background, BackgroundVariant, ReactFlow, useStoreApi,
   type Edge, type EdgeTypes, type NodeChange, type NodeMouseHandler, type NodeTypes, type ReactFlowInstance, type XYPosition,
@@ -25,7 +25,8 @@ import { EntityNode } from './nodes/EntityNode'
 import { MoreTile, SkeletonCard, StubTile } from './nodes/BoardTiles'
 import { StructureEdge } from './edges/StructureEdge'
 import { LineLayer, type LineLayerProps } from './lines/LineLayer'
-import { lodBand, reducedMotion, TWEEN_MAX, TWEEN_MS, type LodBand } from './motion'
+import { invZoomStep, lodBand, reducedMotion, TWEEN_MAX, TWEEN_MS, type LodBand } from './motion'
+import { useBoardTokens } from './boardContext'
 import { useBoardFocus } from './state/boardFocus'
 import { EDGE_TYPE, NODE_TYPE, type BoardNode } from './toFlow'
 
@@ -113,12 +114,15 @@ function useTweenedNodes(targets: BoardNode[]): [BoardNode[], (id: string, at: X
   return [frame ?? targets, movedTo]
 }
 
-/** Writes the zoom band and the inverse zoom onto the board element — outside React. */
+/** Writes the zoom band and the inverse zoom onto the board element — outside React. The inverse
+ *  zoom restyles the whole board when it changes, so it is written only in a step, and only where
+ *  something reads it (mid and far zoom). */
 function LevelOfDetail({ target }: { target: React.RefObject<HTMLDivElement | null> }) {
   const store = useStoreApi()
   useLayoutEffect(() => {
     let band: LodBand | null = null
     let lastZoom = -1
+    let lastStep = -1
     const apply = () => {
       const zoom = store.getState().transform[2]
       if (zoom === lastZoom) return
@@ -126,11 +130,15 @@ function LevelOfDetail({ target }: { target: React.RefObject<HTMLDivElement | nu
       const el = target.current
       if (!el) return
       const next = lodBand(zoom, band)
+      const step = invZoomStep(zoom)
+      if (next !== 'near' && step !== lastStep) {
+        lastStep = step
+        el.style.setProperty('--gx-inv-zoom', String(step))
+      }
       if (next !== band) {
         band = next
         el.setAttribute('data-lod', next)
       }
-      el.style.setProperty('--gx-inv-zoom', String(1 / zoom))
     }
     apply()
     return store.subscribe(apply)
@@ -204,10 +212,12 @@ export function GraphBoard({
     onNodeDrop?.(d.id, d.at)
   }, [movedTo, onNodeDrop])
   const focus = useBoardFocus()
+  const t = useBoardTokens()
   return (
     <div
       ref={boardRef}
       className="gx-board relative w-full h-full"
+      style={{ '--gx-title-lines': t.titleLines } as CSSProperties}
       data-testid="graph-board"
       onPointerOver={(e) => { const p = pointedAt(e.target as Element); focus.point(p.entity, p.line) }}
       onPointerLeave={() => focus.point(null)}
@@ -245,6 +255,7 @@ export function GraphBoard({
         <LevelOfDetail target={boardRef} />
         {lines && <LineLayer nodes={shown} {...lines} />}
         {showGrid && <Background variant={BackgroundVariant.Dots} gap={22} size={1} className="opacity-40" />}
+        <div className="gx-vignette" aria-hidden />
         {children}
       </ReactFlow>
     </div>

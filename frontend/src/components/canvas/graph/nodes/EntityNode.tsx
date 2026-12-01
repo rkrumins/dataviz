@@ -1,15 +1,17 @@
 /**
  * An entity on the board — one node type, so opening one never remounts it:
- *  - CARD: closed. Its type's icon tile, its name (business or technical), its identifier in the
- *    Technical view, its type and how many it holds, and a chevron that opens it in place.
+ *  - CARD: closed. Its type's glyph, its name (business or technical), its identifier in the
+ *    Technical view, its type and the system it lives in, its facts (tags, owner — only what it
+ *    carries), and a pill saying how many it holds that opens it in place.
  *  - FRAME: open, holding its children (drawn as nodes inside it). Its header is the card's.
- *  - ROWS: open, its children all leaves — listed as rows inside the card (a table's columns).
+ *  - ROWS: open, its children all leaves — listed as rows inside the card (a table's columns, each
+ *    with its data type).
  *
  * Sizes come from the board's tokens, never from the content: text truncates, the card never
  * grows. Everything a card shows of the reader's state (selected, pulsing) is read per card from
  * the stores with a primitive selector, so a click re-renders the card it touched and no other.
  */
-import { memo, useRef, type CSSProperties, type ReactNode } from 'react'
+import { memo, useMemo, useRef, type CSSProperties, type ReactNode } from 'react'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
 import { ChevronRight, Focus, Info, Loader2, Plus, RotateCw } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -23,10 +25,11 @@ import { useCanvasStore, type LineageNode } from '@/store/canvas'
 import { usePersonaMode } from '@/store/persona'
 import { usePreferencesStore } from '@/store/preferences'
 import { useBoardActions, useBoardTokens } from '../boardContext'
-import { rowSlot } from '../model/lines'
 import type { VisibleEntity } from '../model/types'
 import { lightClass, useEntityLight, useIsPointedAt } from '../state/boardFocus'
 import { sameBoardNode, type BoardNode, type EntityNodeData } from '../toFlow'
+import { ColumnRow, ExpandPill, FactsLine } from './CardParts'
+import { cardFacts, type CardFacts } from './cardFacts'
 import { PortRails } from './PortRails'
 
 /** The loaded entity behind an id — the same object until that entity changes. */
@@ -34,7 +37,8 @@ function useEntityNode(id: string): LineageNode | undefined {
   return useCanvasStore((s) => nodeIndexOf(s.nodes).get(id))
 }
 
-/** How an entity reads: its name for this persona, its identifier, its type's look. */
+/** How an entity reads: its name for this persona, its identifier, its type's look, and the
+ *  system it lives in. */
 function useEntityLook(id: string, node: LineageNode | undefined) {
   const persona = usePersonaMode()
   const identityProperty = useCanvasIdentityProperty()
@@ -44,6 +48,7 @@ function useEntityLook(id: string, node: LineageNode | undefined) {
   const name = resolveEntityName(node?.data, persona, id)
   const technical = showIds ? technicalIdentity(node?.data, persona, { identityProperty, urn: id, name }) : undefined
   const holds = type?.hierarchy?.canContain ?? []
+  const source = (node?.data as { sourceSystem?: unknown } | undefined)?.sourceSystem
   return {
     name,
     technical,
@@ -53,8 +58,11 @@ function useEntityLook(id: string, node: LineageNode | undefined) {
     icon: type?.visual?.icon ?? generateIconFallback(typeId),
     /** What it holds, as a noun: one type's plural, or "items". */
     childNoun: holds.length === 1 ? holds[0] : undefined,
+    /** The system it lives in, when it says. */
+    source: typeof source === 'string' && source.trim() ? source.trim() : undefined,
   }
 }
+type Look = ReturnType<typeof useEntityLook>
 
 function useChildNoun(childType: string | undefined, count: number): string {
   const type = useViewEntityType(childType ?? '')
@@ -67,8 +75,14 @@ function useChildNoun(childType: string | undefined, count: number): string {
 const useSelected = (id: string) => useCanvasStore((s) => s.selectedNodeIds.includes(id))
 const usePulsing = (id: string) => useCanvasStore((s) => s.pulseNodeIds.has(id))
 
-/** The open/close button. `nodrag`: React Flow would otherwise take a press that wanders a pixel
- *  for a node drag, and the click would never arrive. */
+/** Its facts line, when the density has room for one and it carries any. */
+function useFacts(node: LineageNode | undefined, room: boolean): CardFacts | null {
+  const data = node?.data as Record<string, unknown> | undefined
+  return useMemo(() => (room ? cardFacts(data) : null), [room, data])
+}
+
+/** A frame header's open/close button (a card's is its pill). `nodrag`: React Flow would
+ *  otherwise take a press that wanders a pixel for a node drag, and the click would never arrive. */
 function Chevron({ id, name, entity }: { id: string; name: string; entity: VisibleEntity }) {
   const actions = useBoardActions()
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -97,27 +111,55 @@ function Chevron({ id, name, entity }: { id: string; name: string; entity: Visib
   )
 }
 
-function IconTile({ icon, color, size = 'md' }: { icon: string; color: string; size?: 'sm' | 'md' }) {
+/** The type's glyph: a squircle washed in its colour. */
+function IconTile({ icon, color, size = 'lg' }: { icon: string; color: string; size?: 'sm' | 'lg' }) {
+  const lg = size === 'lg'
   return (
     <span
-      className={cn('gx-icon flex-shrink-0 rounded-lg flex items-center justify-center', size === 'md' ? 'w-8 h-8' : 'w-6 h-6')}
-      style={{ background: `linear-gradient(135deg, ${color}2e 0%, ${color}12 100%)`, boxShadow: `0 1px 2px ${color}22` }}
+      className={cn('gx-icon flex-shrink-0 flex items-center justify-center', lg ? 'w-9 h-9 rounded-[11px]' : 'w-6 h-6 rounded-lg')}
+      style={{ background: `linear-gradient(140deg, ${color}38 0%, ${color}12 100%)`, boxShadow: `inset 0 0 0 1px ${color}2b` }}
     >
-      <DynamicIcon name={icon} className={size === 'md' ? 'w-4 h-4' : 'w-3.5 h-3.5'} style={{ color }} />
+      <DynamicIcon name={icon} className={lg ? 'w-[18px] h-[18px]' : 'w-3.5 h-3.5'} style={{ color }} />
     </span>
   )
 }
 
-/** "Table · 40 columns" — the type, and how many it holds when known. */
-function Meta({ typeName, color, entity, noun }: { typeName: string; color: string; entity: VisibleEntity; noun: string }) {
-  const count = entity.childCount ?? (entity.loadedChildren > 0 ? entity.loadedChildren : null)
+/** "Table · Snowflake" — its type and the system it lives in; with a count, how many it holds
+ *  ("System · 6 applications"). */
+function Meta({ look, count, noun }: { look: Look; count?: number | null; noun?: string }) {
   return (
-    <span className="gx-meta flex items-center gap-1.5 min-w-0 text-[10.5px] leading-[14px] text-ink-muted">
-      <span className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ backgroundColor: color }} aria-hidden />
+    <span className="gx-meta flex items-center gap-1.5 min-w-0 text-[11px] leading-[14px] text-ink-muted">
+      <span className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ backgroundColor: look.color }} aria-hidden />
       <span className="truncate">
-        {typeName}
-        {entity.isContainer && count != null && count > 0 && <> · {count.toLocaleString()} {noun}</>}
+        {look.typeName}
+        {count != null && count > 0 && <> · {count.toLocaleString()} {noun}</>}
+        {look.source && <> · {look.source}</>}
       </span>
+    </span>
+  )
+}
+
+const ID_STYLE: CSSProperties = { direction: 'rtl', textAlign: 'left' }
+
+/** A card's words, each line a fixed height (`CARD_LINE`: name 18 a line, identifier 12, type
+ *  line 14, facts 18, 2 apart), centred in the card: its name, its identifier (Technical view),
+ *  its type line, and its facts. */
+function CardText({ look, facts, lines }: { look: Look; facts: CardFacts | null; lines: 1 | 2 }) {
+  return (
+    <span className="gx-text flex flex-col justify-center gap-0.5 min-w-0 flex-1">
+      <span
+        className={cn('gx-name text-ink text-[13.5px] leading-[18px] font-semibold tracking-tight break-words', lines === 1 ? 'line-clamp-1' : 'line-clamp-2')}
+        title={look.name}
+      >
+        {look.name}
+      </span>
+      {look.technical && (
+        <span className="gx-detail text-[10px] leading-[12px] font-mono text-ink-muted/75 truncate" style={ID_STYLE} title={`${look.technical.property}: ${look.technical.value}`}>
+          {look.technical.value}
+        </span>
+      )}
+      <Meta look={look} />
+      {facts && <FactsLine facts={facts} />}
     </span>
   )
 }
@@ -135,22 +177,31 @@ function Handles({ data }: { data: EntityNodeData }) {
   )
 }
 
+/** The hover tools: focus inside it, its details. On a card they sit on its top edge (the card
+ *  rises above its neighbours while pointed at: `.gx-n-card:hover`); in a frame's header, at its
+ *  right end. Drawn while the pointer is on it (the board's focus store, which every move off a
+ *  card clears). */
+const TOOL = 'nodrag nopan w-[22px] h-[22px] rounded-md flex items-center justify-center text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/10'
+const INLINE_TOOL = 'bg-canvas-elevated/90 shadow-sm'
 
-/** The hover tools at a card's (or header's) right end: focus inside it, its details. Drawn while
- *  the pointer is on it (the board's focus store, which every move off a card clears). */
-const TOOL = 'nodrag nopan w-6 h-6 rounded-md flex items-center justify-center bg-canvas-elevated/90 text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/10 shadow-sm'
-
-function HoverTools({ id, name, deep }: { id: string; name: string; deep: boolean }) {
+function HoverTools({ id, name, deep, edge = true }: { id: string; name: string; deep: boolean; edge?: boolean }) {
   const actions = useBoardActions()
   // Drawn for the card under the pointer only: a board of hundreds of cards carries none of them.
   const pointed = useIsPointedAt(id)
   if (!pointed) return null
   return (
-    <span className="gx-actions absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 animate-in fade-in duration-150">
+    <span
+      className={cn(
+        'gx-actions absolute flex items-center gap-0.5 animate-in fade-in duration-150',
+        edge
+          ? '-top-[13px] right-3 p-0.5 rounded-lg bg-canvas-elevated border border-black/[0.08] dark:border-white/[0.1] shadow-[0_6px_16px_-6px_rgb(0_0_0/0.3)]'
+          : 'right-1.5 top-1/2 -translate-y-1/2',
+      )}
+    >
       {deep && (
         <button
           type="button"
-          className={TOOL}
+          className={cn(TOOL, !edge && INLINE_TOOL)}
           aria-label={`Focus inside ${name}`}
           title="Focus inside"
           onClick={(e) => { e.stopPropagation(); actions.focusInside(id) }}
@@ -160,7 +211,7 @@ function HoverTools({ id, name, deep }: { id: string; name: string; deep: boolea
       )}
       <button
         type="button"
-        className={TOOL}
+        className={cn(TOOL, !edge && INLINE_TOOL)}
         aria-label={`Details of ${name}`}
         title="Details"
         onClick={(e) => { e.stopPropagation(); actions.openDetails(id) }}
@@ -171,35 +222,21 @@ function HoverTools({ id, name, deep }: { id: string; name: string; deep: boolea
   )
 }
 
-function Header({ id, entity, look, compactTitle, children }: {
-  id: string
-  entity: VisibleEntity
-  look: ReturnType<typeof useEntityLook>
-  compactTitle?: boolean
-  children?: ReactNode
-}) {
+/** A frame's header line: its chevron, icon, name and type line, then `children`. */
+function FrameHeader({ id, entity, look, children }: { id: string; entity: VisibleEntity; look: Look; children?: ReactNode }) {
   const noun = useChildNoun(look.childNoun, entity.childCount ?? entity.loadedChildren)
   return (
     <div className="flex items-center gap-2 min-w-0 w-full">
       <Chevron id={id} name={look.name} entity={entity} />
-      <IconTile icon={look.icon} color={look.color} size={compactTitle ? 'sm' : 'md'} />
+      <IconTile icon={look.icon} color={look.color} size="sm" />
       <span className="flex flex-col justify-center min-w-0 flex-1 gap-0.5">
-        <span
-          className={cn('gx-name text-ink font-medium tracking-tight', compactTitle ? 'text-[13px] truncate' : 'text-[13px] leading-[16px] line-clamp-2 break-words')}
-          title={look.name}
-        >
-          {look.name}
-        </span>
+        <span className="gx-name text-ink text-[13px] font-semibold tracking-tight truncate" title={look.name}>{look.name}</span>
         {look.technical && (
-          <span
-            className="gx-detail text-[10px] leading-[12px] font-mono text-ink-muted/75 truncate"
-            style={{ direction: 'rtl', textAlign: 'left' }}
-            title={`${look.technical.property}: ${look.technical.value}`}
-          >
+          <span className="gx-detail text-[10px] leading-[12px] font-mono text-ink-muted/75 truncate" style={ID_STYLE} title={`${look.technical.property}: ${look.technical.value}`}>
             {look.technical.value}
           </span>
         )}
-        <Meta typeName={look.typeName} color={look.color} entity={entity} noun={noun} />
+        <Meta look={look} count={entity.childCount ?? (entity.loadedChildren > 0 ? entity.loadedChildren : null)} noun={noun} />
       </span>
       {children}
     </div>
@@ -209,15 +246,16 @@ function Header({ id, entity, look, compactTitle, children }: {
 function CardView({ id, data, selected }: { id: string; data: EntityNodeData; selected: boolean }) {
   const node = useEntityNode(id)
   const look = useEntityLook(id, node)
+  const t = useBoardTokens()
   const pulsing = usePulsing(id)
   const light = useEntityLight(id)
   const entity = data.entity
+  const facts = useFacts(node, t.facts)
+  const noun = useChildNoun(look.childNoun, entity.childCount ?? entity.loadedChildren)
   return (
     <div
       className={cn(
-        'gx-card nx-row-card group/gx relative h-full w-full rounded-xl border pl-1.5 pr-2 flex items-center',
-        'border-black/[0.08] dark:border-white/[0.09] shadow-[0_1px_2px_rgb(0_0_0/0.06)]',
-        'transition-[box-shadow,border-color] duration-150 hover:shadow-[0_4px_14px_-4px_rgb(0_0_0/0.18)] hover:border-black/[0.14] dark:hover:border-white/[0.16]',
+        'gx-card nx-row-card group/gx relative h-full w-full rounded-[14px] border px-2.5 flex items-center gap-2.5',
         entity.expanded && 'gx-open',
         selected && 'gx-selected',
         pulsing && 'lineage-pulse',
@@ -226,8 +264,9 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
     >
-      <span className="gx-accent absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full" style={{ backgroundColor: look.color }} aria-hidden />
-      <Header id={id} entity={entity} look={look} />
+      <IconTile icon={look.icon} color={look.color} />
+      <CardText look={look} facts={facts} lines={facts ? 1 : t.titleLines} />
+      <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
       <HoverTools id={id} name={look.name} deep={entity.deep} />
       <PortRails end={id} />
       <Handles data={data} />
@@ -259,14 +298,14 @@ function FrameView({ id, data, selected }: { id: string; data: EntityNodeData; s
         className="gx-frame__header relative flex items-center pl-1.5 pr-2 rounded-t-[14px] border-b"
         style={{ height: t.frameHeader, borderColor: `color-mix(in srgb, ${look.color} 22%, transparent)` }}
       >
-        <Header id={id} entity={entity} look={look} compactTitle>
+        <FrameHeader id={id} entity={entity} look={look}>
           {entity.childCount != null && entity.childCount > 0 && shown < total && (
             <span className="gx-detail flex-shrink-0 text-[10.5px] tabular-nums text-ink-muted px-1.5 py-0.5 rounded-md bg-black/[0.04] dark:bg-white/[0.06]">
               {Math.max(0, Math.min(shown, total)).toLocaleString()} of {total.toLocaleString()}
             </span>
           )}
-        </Header>
-        <HoverTools id={id} name={look.name} deep={entity.deep} />
+        </FrameHeader>
+        <HoverTools id={id} name={look.name} deep={entity.deep} edge={false} />
         <PortRails end={id} />
       </div>
       <span className="gx-far-title" aria-hidden>{look.name}</span>
@@ -288,33 +327,7 @@ function FrameView({ id, data, selected }: { id: string; data: EntityNodeData; s
   )
 }
 
-function Row({ id, index, color, card }: { id: string; index: number; color: string; card: string }) {
-  const node = useEntityNode(id)
-  const persona = usePersonaMode()
-  const name = resolveEntityName(node?.data, persona, id)
-  const selected = useSelected(id)
-  const light = useEntityLight(id)
-  const typeId = String(node?.data?.type ?? '')
-  const type = useViewEntityType(typeId)
-  const t = useBoardTokens()
-  return (
-    <div
-      className={cn(
-        'gx-row relative flex items-center gap-2 px-3 text-[12px] text-ink/90 border-t border-black/[0.04] dark:border-white/[0.05]',
-        selected && 'bg-accent-lineage/10 text-ink',
-        lightClass(light),
-      )}
-      style={{ height: t.rowH }}
-      data-row-id={id}
-      data-row-index={index}
-    >
-      <DynamicIcon name={type?.visual?.icon ?? generateIconFallback(typeId)} className="w-3 h-3 flex-shrink-0 opacity-70" style={{ color: type?.visual?.color ?? color }} />
-      <span className="truncate" title={name}>{name}</span>
-      <PortRails end={`${card}#${rowSlot(id)}`} />
-    </div>
-  )
-}
-
+/** A table's card: its header as any card's, then its columns as rows, then how many more. */
 function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; selected: boolean }) {
   const node = useEntityNode(id)
   const look = useEntityLook(id, node)
@@ -323,12 +336,13 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
   const pulsing = usePulsing(id)
   const light = useEntityLight(id)
   const entity = data.entity
-  const noun = useChildNoun(look.childNoun, entity.hiddenChildren ?? 2)
+  const facts = useFacts(node, t.facts)
+  const noun = useChildNoun(look.childNoun, entity.childCount ?? entity.loadedChildren)
+  const moreNoun = useChildNoun(look.childNoun, entity.hiddenChildren ?? 2)
   return (
     <div
       className={cn(
-        'gx-card gx-rows nx-row-card group/gx relative h-full w-full rounded-xl border overflow-hidden',
-        'border-black/[0.08] dark:border-white/[0.09] shadow-[0_1px_2px_rgb(0_0_0/0.06)]',
+        'gx-card gx-rows nx-row-card group/gx relative h-full w-full rounded-[14px] border',
         selected && 'gx-selected',
         pulsing && 'lineage-pulse',
         lightClass(light),
@@ -336,27 +350,28 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
     >
-      <span className="gx-accent absolute left-0 top-2 w-[3px] rounded-r-full" style={{ backgroundColor: look.color, height: t.cardH - 16 }} aria-hidden />
-      <div className="relative flex items-center pl-1.5 pr-2" style={{ height: t.cardH }}>
-        <Header id={id} entity={entity} look={look} />
+      <div className="gx-rows-head relative flex items-center gap-2.5 px-2.5" style={{ height: t.cardH }}>
+        <IconTile icon={look.icon} color={look.color} />
+        <CardText look={look} facts={facts} lines={facts ? 1 : t.titleLines} />
+        <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
         <HoverTools id={id} name={look.name} deep={entity.deep} />
         <PortRails end={id} />
       </div>
       <div className="gx-rows-list">
-        {entity.rows.map((rowId, i) => <Row key={rowId} id={rowId} index={i} color={look.color} card={id} />)}
+        {entity.rows.map((rowId, i) => <ColumnRow key={rowId} id={rowId} index={i} color={look.color} card={id} />)}
         {entity.rows.length === 0 && entity.loading && [0, 1, 2].map((i) => (
-          <div key={i} className="flex items-center gap-2 px-3 border-t border-black/[0.04] dark:border-white/[0.05]" style={{ height: t.rowH }}>
+          <div key={i} className="flex items-center gap-2 px-3 border-t border-black/[0.045] dark:border-white/[0.05]" style={{ height: t.rowH }}>
             <span className="h-2 rounded-full bg-black/[0.07] dark:bg-white/[0.08] animate-pulse" style={{ width: `${55 - i * 12}%` }} />
           </div>
         ))}
         {entity.rows.length === 0 && entity.empty && (
-          <div className="flex items-center px-3 text-[11.5px] text-ink-muted border-t border-black/[0.04] dark:border-white/[0.05]" style={{ height: t.rowH }}>
+          <div className="flex items-center px-3 text-[11.5px] text-ink-muted border-t border-black/[0.045] dark:border-white/[0.05]" style={{ height: t.rowH }}>
             Nothing inside
           </div>
         )}
       </div>
       {(entity.hiddenChildren == null || entity.hiddenChildren > 0 || entity.failed) && (
-        <div className="gx-detail absolute inset-x-0 bottom-0 flex items-center px-3 border-t border-black/[0.05] dark:border-white/[0.06]" style={{ height: t.rowsFooter }}>
+        <div className="gx-detail absolute inset-x-0 bottom-0 flex items-center px-3 rounded-b-[13px] border-t border-black/[0.05] dark:border-white/[0.06] bg-black/[0.015] dark:bg-white/[0.02]" style={{ height: t.rowsFooter }}>
           {entity.failed ? (
             <button type="button" className="nodrag nopan inline-flex items-center gap-1 text-[11.5px] text-accent-lineage hover:underline" onClick={(e) => { e.stopPropagation(); actions.retry(id) }}>
               <RotateCw className="w-3 h-3" /> Couldn’t load — retry
@@ -364,7 +379,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
           ) : (
             <button type="button" className="nodrag nopan inline-flex items-center gap-1 text-[11.5px] font-medium text-accent-lineage hover:underline" onClick={(e) => { e.stopPropagation(); actions.showMore(id) }}>
               <Plus className="w-3 h-3" />
-              {entity.hiddenChildren == null ? 'Show more' : `${entity.hiddenChildren.toLocaleString()} more ${noun} · Show more`}
+              {entity.hiddenChildren == null ? 'Show more' : `${entity.hiddenChildren.toLocaleString()} more ${moreNoun} · Show more`}
             </button>
           )}
           <PortRails end={`${id}#more`} />

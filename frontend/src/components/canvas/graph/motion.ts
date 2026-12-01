@@ -29,3 +29,7 @@ export function lodBand(zoom: number, current: LodBand | null): LodBand {
   if (zoom <= far) return 'far'
   return 'mid'
 }
+
+/** The inverse zoom in eighth-octave steps: what is sized from it (titles that keep a size that
+ *  reads) changes a step at a time, not on every frame of a zoom. */
+export const invZoomStep = (zoom: number) => Math.pow(2, Math.round(Math.log2(1 / zoom) * 8) / 8)

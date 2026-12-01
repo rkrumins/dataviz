@@ -39,7 +39,7 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
       aria-label={top ? 'Load more top-level entities' : `Show more (${count ?? 'more'} not shown)`}
     >
       <Plus className="w-3.5 h-3.5 text-accent-lineage" />
-      <span className="font-medium text-ink">{count == null ? 'More' : `+${count} more`}</span>
+      <span className="gx-tile-label font-medium text-ink">{count == null ? 'More' : `+${count} more`}</span>
       <span className="gx-detail text-ink-muted">· {top ? 'Load more' : 'Show more'}</span>
       <PortRails end={id} />
     </button>
@@ -98,7 +98,7 @@ function Stub({ id, data }: { id: string; data: StubNodeData }) {
         <DynamicIcon name={type?.visual?.icon ?? generateIconFallback(typeId)} className="w-3.5 h-3.5" style={{ color }} />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[12.5px] font-medium text-ink">{name}</span>
+        <span className="gx-tile-label block truncate text-[12.5px] font-medium text-ink">{name}</span>
         <span className="gx-detail block text-[10.5px] text-ink-muted tabular-nums">{says}</span>
       </span>
       <ArrowRight className="w-3.5 h-3.5 flex-shrink-0" style={{ color: `rgb(var(--nx-lineage-${dir}-rgb))` }} aria-hidden />

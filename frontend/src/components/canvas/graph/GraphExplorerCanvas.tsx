@@ -23,7 +23,7 @@
  * writes the canvas store's nodes: it holds what is loaded, for every drawer and panel to read.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { MiniMap, type Edge, type NodeMouseHandler, type ReactFlowInstance } from '@xyflow/react'
+import type { Edge, NodeMouseHandler, ReactFlowInstance } from '@xyflow/react'
 import { Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { isApplePlatform } from '@/lib/platform'
@@ -69,7 +69,10 @@ import { BuilderEmptyState } from '../create/BuilderEmptyState'
 import { BoardActionsContext, BoardTokensContext, type BoardActions } from './boardContext'
 import { ArrangeMenu } from './chrome/ArrangeMenu'
 import { BoardLead } from './chrome/BoardLead'
+import { BoardLegend } from './chrome/BoardLegend'
+import { BoardMap } from './chrome/BoardMap'
 import { BoardPath } from './chrome/BoardPath'
+import { ZoomPill } from './chrome/ZoomPill'
 import { GraphBoard } from './GraphBoard'
 import type { LineLayerProps, LineLook } from './lines/LineLayer'
 import { reducedMotion, TWEEN_MS } from './motion'
@@ -731,7 +734,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     return items
   }, [menuTarget, visible, interactions.closeContextMenu, actions, expandBelow, arrangement, tidy])
 
-  // ── Minimap colours ────────────────────────────────────────────
+  // ── Map colours ────────────────────────────────────────────────
   const colorOf = useMemo(() => {
     const byType = new Map(entityTypes.map((et) => [et.id, et.visual?.color]))
     return (n: BoardNode) => {
@@ -823,15 +826,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
                 onNodeDrop={onNodeDrop}
                 showGrid={showGrid}
               >
-                {showMinimap && (
-                  <MiniMap<BoardNode>
-                    pannable
-                    zoomable
-                    nodeColor={colorOf}
-                    nodeStrokeWidth={0}
-                    className={cn('glass-panel-subtle !rounded-xl !overflow-hidden', '!bottom-4 !right-4', '[--xy-minimap-mask-background-color:rgb(0_0_0/0.1)]')}
-                  />
-                )}
+                <ZoomPill><BoardLegend /></ZoomPill>
+                {showMinimap && <BoardMap colorOf={colorOf} />}
               </GraphBoard>
               </BoardPortsContext.Provider>
               </BoardFocusContext.Provider>

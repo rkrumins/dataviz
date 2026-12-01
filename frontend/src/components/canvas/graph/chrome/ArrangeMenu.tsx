@@ -59,14 +59,14 @@ export function ArrangeMenu({ onTidy, onSaveDefault, saveDefaultWhyNot, hasDefau
           <button
             type="button"
             className={cn(
-              'inline-flex items-center gap-1.5 h-7 pl-2.5 pr-2 rounded-lg text-xs font-medium whitespace-nowrap transition-colors',
+              'inline-flex items-center gap-2 h-9 pl-3 pr-2.5 rounded-xl text-sm font-medium whitespace-nowrap transition-colors',
               'text-ink-secondary hover:bg-black/[0.05] dark:hover:bg-white/[0.07]',
               'data-[state=open]:bg-black/[0.06] dark:data-[state=open]:bg-white/[0.08] data-[state=open]:text-ink',
             )}
           >
-            <LayoutTemplate className="w-3.5 h-3.5" />
+            <LayoutTemplate className="w-4 h-4" />
             Arrange
-            <ChevronDown className="w-3 h-3 opacity-60" />
+            <ChevronDown className="w-3.5 h-3.5 opacity-60" />
           </button>
         </DropdownMenu.Trigger>
       </HoverTip>

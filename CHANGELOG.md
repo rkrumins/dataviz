@@ -50,6 +50,15 @@ Every new capability ships behind its own switch, off by default.
     you, and a reload brings the board back as you left it. Editors can **save the board as the
     view's default** — what everyone who hasn't arranged it first sees — and anyone can go back to
     it (`PUT /views/{id}/arrangement`, on the published view).
+  - **Cards that say more:** each card carries its type's glyph, its name, its type and the system
+    it lives in ("Table · Snowflake"), and — only where the entity has them — its owner and tags;
+    a pill says how many it holds ("25 ›") and opens it. A table's columns show what kind of value
+    each holds, its type as the source names it (`decimal(15,2)`) and a mark on personal data.
+    Hover tools sit on a card's top edge; ports are small knobs where its lines meet it.
+  - **Readable when zoomed out:** where a deep board sits, names keep about 11px on screen and the
+    rest steps back. A zoom pill (− 85% + · fit), a legend of what the lines and ports mean, and a
+    foldable map that flies to the card you click sit at the board's corners; the switch reads
+    **Islands | Tree**.
   - A harness (`npm run harness:graph`) drives it over a generated estate of millions of entities
     with real pointer presses, and fails on overlaps, cards outside their frame, a zoom that moves
     anything, lineage that reads right to left, or a hover that touches cards it does not light.

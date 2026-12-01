@@ -1,0 +1,144 @@
+/**
+ * The parts of a card that say more than its name: the pill that opens it (how many it holds),
+ * its facts line (tags, owner), and — in a table's card — a column's row with its data type.
+ */
+import { useMemo, useRef } from 'react'
+import { Binary, Braces, CalendarClock, ChevronRight, CircleDot, Hash, Loader2, ShieldAlert, ToggleLeft, Type, type LucideIcon } from 'lucide-react'
+import { DynamicIcon } from '@/components/ui/DynamicIcon'
+import { PersonChip } from '@/components/ui/PersonChip'
+import { UserAvatar } from '@/components/ui/UserAvatar'
+import { useViewEntityType } from '@/hooks/useViewSchema'
+import { resolveEntityName } from '@/lib/entityDisplayName'
+import { nodeIndexOf } from '@/lib/storeIndex'
+import { generateColorFromType, generateIconFallback } from '@/lib/type-visuals'
+import { cn } from '@/lib/utils'
+import { useCanvasStore } from '@/store/canvas'
+import { usePersonaMode } from '@/store/persona'
+import { useBoardActions, useBoardTokens } from '../boardContext'
+import { formatCount } from '../lines/geometry'
+import { rowSlot } from '../model/lines'
+import type { VisibleEntity } from '../model/types'
+import { lightClass, useEntityLight } from '../state/boardFocus'
+import { columnType, dataTypeFamily, isPersonalData, type CardFacts, type DataTypeFamily } from './cardFacts'
+import { PortRails } from './PortRails'
+
+/** The open/close pill: how many it holds, and a chevron. `nodrag`: React Flow would otherwise
+ *  take a press that wanders a pixel for a node drag, and the click would never arrive. */
+export function ExpandPill({ id, name, entity, noun }: { id: string; name: string; entity: VisibleEntity; noun: string }) {
+  const actions = useBoardActions()
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  if (!entity.isContainer) return null
+  const count = entity.childCount ?? (entity.loadedChildren > 0 ? entity.loadedChildren : null)
+  // Loading what an OPEN card holds shows; a prefetch behind a closed one does not — and the icon
+  // takes no pointer, so a swap mid-press can never steal the click from the button.
+  const busy = entity.expanded && entity.loading && entity.loadedChildren === 0
+  return (
+    <button
+      type="button"
+      className={cn(
+        'gx-chevron nodrag nopan flex-shrink-0 h-6 rounded-full inline-flex items-center justify-center gap-0.5 text-[11px] font-semibold tabular-nums ring-1 ring-inset transition-colors',
+        count != null && count > 0 ? 'pl-2 pr-1 min-w-[38px]' : 'w-6',
+        entity.expanded
+          ? 'bg-accent-lineage/12 text-accent-lineage ring-accent-lineage/25'
+          : 'bg-black/[0.035] dark:bg-white/[0.06] text-ink-secondary ring-black/[0.06] dark:ring-white/[0.08] hover:bg-accent-lineage/10 hover:text-accent-lineage hover:ring-accent-lineage/25',
+      )}
+      aria-label={entity.expanded ? `Close ${name}` : `Open ${name}`}
+      aria-expanded={entity.expanded}
+      title={count != null && count > 0 ? `${count.toLocaleString()} ${noun}` : undefined}
+      onClick={(e) => { e.stopPropagation(); actions.toggle(id) }}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onPointerEnter={() => {
+        if (entity.expanded || entity.loadedChildren > 0) return
+        timer.current = setTimeout(() => actions.prefetch(id), 200)
+      }}
+      onPointerLeave={() => { if (timer.current) clearTimeout(timer.current) }}
+    >
+      {count != null && count > 0 && <span className="gx-pill-count pointer-events-none">{formatCount(count)}</span>}
+      {busy
+        ? <Loader2 className="w-3.5 h-3.5 animate-spin pointer-events-none" />
+        : <ChevronRight className={cn('w-3.5 h-3.5 pointer-events-none transition-transform duration-200', entity.expanded && 'rotate-90')} />}
+    </button>
+  )
+}
+
+function TagChip({ tag }: { tag: string }) {
+  return (
+    <span className="inline-flex items-center gap-1 min-w-0 max-w-[96px] h-[18px] px-1.5 rounded-md bg-black/[0.035] dark:bg-white/[0.06] text-[10.5px] font-medium text-ink-secondary" title={tag}>
+      <span className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ backgroundColor: generateColorFromType(tag) }} aria-hidden />
+      <span className="truncate">{tag}</span>
+    </span>
+  )
+}
+
+function OwnerChip({ owner }: { owner: NonNullable<CardFacts['owner']> }) {
+  if (owner.person) return <PersonChip id={owner.id} size="xs" link={false} className="max-w-[112px]" />
+  return (
+    <span className="inline-flex items-center gap-1 min-w-0 max-w-[112px]" title={`Owner: ${owner.id}`}>
+      <UserAvatar name={owner.id} className="w-4 h-4 text-[7px] flex-shrink-0" />
+      <span className="truncate text-[11px] text-ink-secondary">{owner.id}</span>
+    </span>
+  )
+}
+
+/** Who owns it, then its tags — only what the entity carries. */
+export function FactsLine({ facts }: { facts: CardFacts }) {
+  return (
+    <span className="gx-facts flex items-center gap-1.5 min-w-0 h-[18px] overflow-hidden">
+      {facts.owner && <span className="min-w-0 flex flex-shrink"><OwnerChip owner={facts.owner} /></span>}
+      {facts.tags.map((tag) => <TagChip key={tag} tag={tag} />)}
+      {facts.more > 0 && <span className="flex-shrink-0 text-[10.5px] font-medium text-ink-muted tabular-nums">+{facts.more}</span>}
+    </span>
+  )
+}
+
+const FAMILY: Record<DataTypeFamily, { icon: LucideIcon; tone: string; says: string }> = {
+  text: { icon: Type, tone: 'text-sky-500', says: 'Text' },
+  number: { icon: Hash, tone: 'text-emerald-500', says: 'Number' },
+  boolean: { icon: ToggleLeft, tone: 'text-amber-500', says: 'True or false' },
+  datetime: { icon: CalendarClock, tone: 'text-violet-500', says: 'Date or time' },
+  binary: { icon: Binary, tone: 'text-slate-500', says: 'Binary' },
+  nested: { icon: Braces, tone: 'text-fuchsia-500', says: 'Nested' },
+  other: { icon: CircleDot, tone: 'text-ink-muted', says: 'Other' },
+}
+
+/** One of a rows card's rows — a table's column: what kind of value it holds, its name, its type
+ *  as its source names it, and whether it holds personal data. A row that is not a column (no
+ *  data type) shows its entity type's icon instead. */
+export function ColumnRow({ id, index, color, card }: { id: string; index: number; color: string; card: string }) {
+  const node = useCanvasStore((s) => nodeIndexOf(s.nodes).get(id))
+  const selected = useCanvasStore((s) => s.selectedNodeIds.includes(id))
+  const persona = usePersonaMode()
+  const light = useEntityLight(id)
+  const t = useBoardTokens()
+  const typeId = String(node?.data?.type ?? '')
+  const type = useViewEntityType(typeId)
+  const name = resolveEntityName(node?.data, persona, id)
+  const data = node?.data as Record<string, unknown> | undefined
+  const { raw, pii } = useMemo(() => ({ raw: columnType(data), pii: isPersonalData(data) }), [data])
+  const family = FAMILY[dataTypeFamily(raw)]
+  const Icon = family.icon
+  return (
+    <div
+      className={cn(
+        'gx-row relative flex items-center gap-2 pl-3 pr-2.5 text-[12px] text-ink/90 border-t border-black/[0.045] dark:border-white/[0.05]',
+        selected && 'bg-accent-lineage/10 text-ink',
+        lightClass(light),
+      )}
+      style={{ height: t.rowH }}
+      data-row-id={id}
+      data-row-index={index}
+    >
+      {raw
+        ? <Icon className={cn('gx-row-glyph w-3.5 h-3.5 flex-shrink-0 opacity-85', family.tone)} aria-label={family.says} />
+        : <DynamicIcon name={type?.visual?.icon ?? generateIconFallback(typeId)} className="gx-row-glyph w-3 h-3 flex-shrink-0 opacity-70" style={{ color: type?.visual?.color ?? color }} />}
+      <span className="gx-row-name truncate min-w-0 flex-1" title={name}>{name}</span>
+      {pii && <ShieldAlert className="gx-row-detail w-3 h-3 flex-shrink-0 text-rose-500" aria-label="Personal data" />}
+      {raw && (
+        <span className="gx-row-detail flex-shrink-0 max-w-[45%] truncate font-mono text-[10px] leading-[18px] h-[18px] px-1.5 rounded bg-black/[0.035] dark:bg-white/[0.06] text-ink-muted" title={raw}>
+          {raw}
+        </span>
+      )}
+      <PortRails end={`${card}#${rowSlot(id)}`} />
+    </div>
+  )
+}

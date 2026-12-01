@@ -29,14 +29,14 @@ function useStep(id: string) {
   }
 }
 
-const crumb = 'inline-flex items-center gap-1.5 h-7 px-2 rounded-lg text-[13px] whitespace-nowrap min-w-0 transition-colors'
+const crumb = 'inline-flex items-center gap-1.5 h-9 px-2.5 rounded-xl text-sm whitespace-nowrap min-w-0 transition-colors'
 
 function Step({ id, current, onGo }: { id: string; current: boolean; onGo: () => void }) {
   const { name, icon, color } = useStep(id)
   const body = (
     <>
-      <span className="w-[18px] h-[18px] rounded-md flex items-center justify-center flex-shrink-0" style={{ background: `${color}22` }}>
-        <DynamicIcon name={icon} className="w-3 h-3" style={{ color }} />
+      <span className="w-5 h-5 rounded-md flex items-center justify-center flex-shrink-0" style={{ background: `${color}22` }}>
+        <DynamicIcon name={icon} className="w-3.5 h-3.5" style={{ color }} />
       </span>
       <span className="truncate max-w-[180px]">{name}</span>
     </>
@@ -78,11 +78,11 @@ export function BoardPath({ scope, onGo }: {
     <nav aria-label="Where the board is" className="flex items-center gap-0.5 min-w-0">
       {scope.length === 0 ? (
         <span className={cn(crumb, 'font-semibold text-ink font-display')} aria-current="location">
-          <Network className="w-4 h-4 text-accent-lineage" /> Graph
+          <Network className="w-[18px] h-[18px] text-accent-lineage" /> Graph
         </span>
       ) : (
         <button type="button" className={cn(crumb, 'text-ink-secondary hover:text-ink hover:bg-black/[0.05] dark:hover:bg-white/[0.07] font-display')} onClick={() => onGo(0)} title="Back out to the whole graph">
-          <Network className="w-4 h-4 text-accent-lineage" /> Graph
+          <Network className="w-[18px] h-[18px] text-accent-lineage" /> Graph
         </button>
       )}
       {folded.length > 0 && (
