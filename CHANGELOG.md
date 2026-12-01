@@ -179,11 +179,25 @@ Every new capability ships behind its own switch, off by default.
   which entities a view's export or import holds, which reported an unstamped one as absent; and
   editing a relationship, whose reply said the edit failed when it had not. A source that uses
   `urn` runs exactly the queries it did, and a test now fails if a new graph read keys on `urn`
-  directly. Search does not read a mapped identity yet.
+  directly.
+- **Search finds every entity of a source whose node identity is mapped.** An entity the
+  identity stamp had not reached was in no search answer: no hit, count, catalog figure or
+  export row; a display rule never highlighted it; a name, a "within" or "inside" condition
+  could not name it; a Connections search left out its relationships. Every search reads the
+  mapped identity now, a page resumes on it, and a search kept from before a mapping changed is
+  not reused under it. A source that uses `urn` runs exactly the searches it did.
+- **Writing to an entity held by its mapped identity lands on it, never beside it.** A
+  relationship drawn to an entity the identity stamp had not reached, or a saved graph naming
+  one, created a second copy of it, or silently drew nothing while reporting success. The
+  entities a write addresses are stamped first, and the write then lands on them.
 - **The classic trace's drill-down to a level, and its level-0 anchor, work on the graph store.**
   Both read their containment walk in a form FalkorDB 4.18 rejects as soon as the walk finds
   something: drilling a pair to a level answered with nothing ("descendants failed") on every
   source, and a level-0 trace always fell back from its root anchor.
+- **The classic trace and its drill-down find their starting entities by type.** They looked
+  them up without one, which reads every entity in the graph: on 200,000 entities a drill to a
+  level took 47 ms (129 ms on a mapped identity) and now takes 2 ms; a column's trace took
+  48 ms (83 ms) and now takes 16 ms (19 ms).
 - **One entity the data source cannot answer no longer stops, or falsely fails, the rest of a
   trace.** The walk sends the entries it still owes up to 500 at a time; one that failed stopped
   that whole direction, and Try again re-sent the same batch. A failed batch now narrows to the
