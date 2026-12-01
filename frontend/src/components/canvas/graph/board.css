@@ -180,6 +180,41 @@
   border-color: color-mix(in srgb, var(--gx-type) 40%, transparent);
 }
 
+/* ── Search ─────────────────────────────────────────────────────── */
+
+/* A match: an amber outline (the Context View's match colour) that keeps its width at every zoom;
+   a container with matches below it carries "✦ N" — on a closed card's top edge, in an open one's
+   header. While a search stands, what neither matches nor holds a match steps back (one board
+   attribute: no card renders for it); the reader's selection never does. */
+.gx-board .gx-card.gx-match {
+  outline: calc(2px * var(--gx-inv-zoom, 1)) solid rgb(245 158 11 / 0.85);
+  outline-offset: 2px;
+}
+.gx-board .gx-row.gx-match {
+  background: rgb(245 158 11 / 0.14);
+  box-shadow: inset 3px 0 0 rgb(245 158 11);
+}
+.gx-board .gx-match-corner {
+  position: absolute;
+  top: -10px;
+  left: 14px;
+  z-index: 3;
+}
+.gx-board[data-gx-search='on'] .gx-card:not(.gx-match, .gx-has-match, .gx-selected),
+.gx-board[data-gx-search='on'] .gx-frame:not(.gx-match, .gx-has-match, .gx-selected) > .gx-frame__header,
+.gx-board[data-gx-search='on'] .gx-more:not(.gx-more--matches) {
+  opacity: 0.42;
+  transition: opacity 160ms ease;
+}
+.gx-board[data-gx-search='on'] .gx-has-match .gx-row:not(.gx-match) {
+  opacity: 0.55;
+}
+/* The lines step back with the cards (a line lit by the pointer still answers). */
+.gx-board[data-gx-search='on'] .gx-lines .gx-line:not(.gx-lit) {
+  opacity: 0.32;
+  transition: opacity 160ms ease;
+}
+
 /* ── Where the reader is ───────────────────────────────────────── */
 
 /* What the reader points at (or a step of the board's chrome they point at, or else what they

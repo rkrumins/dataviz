@@ -406,6 +406,10 @@ interface SearchStoreActions {
      *  Does NOT push to undo history — call ``commitDraft`` for that.
      *  This is the no-history mutation used by per-keystroke value
      *  edits inside ConditionRows. */
+    /** Matches found outside the result's pages — a container's own, asked for on the Graph
+     *  board — marked like the page's. The counts are the server's already; the next result
+     *  replaces them. */
+    addMatches: (urns: Iterable<string>) => void
     seedDraftPredicate: (predicate: Predicate | null) => void
     /** Like ``seedDraftPredicate``, but ALSO pushes the previous draft
      *  onto the undo stack and clears the redo stack. Use for
@@ -789,6 +793,19 @@ export const useSearchStore = create<SearchStoreState & SearchStoreActions>((set
             queryHash,
         })
     },
+
+    addMatches: (urns) => set((s) => {
+        let next: Set<string> | null = null
+        let ordered: string[] | null = null
+        for (const urn of urns) {
+            if (!urn || s.matchUrnSet.has(urn) || next?.has(urn)) continue
+            next ??= new Set(s.matchUrnSet)
+            ordered ??= [...s.orderedMatchUrns]
+            next.add(urn)
+            ordered.push(urn)
+        }
+        return next && ordered ? { matchUrnSet: next, orderedMatchUrns: ordered } : s
+    }),
 
     seedDraftPredicate: (predicate) => {
         set((s) => ({

@@ -16,6 +16,7 @@ import { useCanvasStore } from '@/store/canvas'
 import { useBoardActions } from '../boardContext'
 import { useStep } from '../chrome/useStep'
 import { lightClass, useBoardFocus, useEntityLight } from '../state/boardFocus'
+import { useHiddenMatches } from '../state/boardMatches'
 import { sameBoardNode, type BoardNode, type DeckNodeData } from '../toFlow'
 
 /** The glyphs fanned on a deck. */
@@ -85,6 +86,8 @@ export const DeckTile = memo(function DeckTile({ id, data }: NodeProps<BoardNode
   const actions = useBoardActions()
   const focus = useBoardFocus()
   const light = useEntityLight(id)
+  // Matches of the search standing folded into it (and behind its "+N more").
+  const matches = useHiddenMatches(id)
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const deck = data.kind === 'deck' ? data : null
@@ -110,10 +113,16 @@ export const DeckTile = memo(function DeckTile({ id, data }: NodeProps<BoardNode
       <Popover.Trigger asChild>
         <button
           type="button"
-          className={cn('gx-deck nodrag nopan relative h-full w-full rounded-[14px] border flex items-center gap-3 px-3 text-left', lightClass(light))}
+          className={cn('gx-deck nodrag nopan relative h-full w-full rounded-[14px] border flex items-center gap-3 px-3 text-left', matches > 0 && 'gx-has-match', lightClass(light))}
           data-tile-id={id}
-          aria-label={`${count.toLocaleString()}${unknown ? '+' : ''} more ${noun} — list them`}
+          data-matches={matches || undefined}
+          aria-label={`${count.toLocaleString()}${unknown ? '+' : ''} more ${noun}${matches > 0 ? `, ${matches.toLocaleString()} matching` : ''} — list them`}
         >
+          {matches > 0 && (
+            <span className="gx-match-corner inline-flex items-center h-5 px-2 rounded-full text-[10.5px] font-semibold whitespace-nowrap bg-amber-500 text-white" aria-hidden>
+              ✦ {matches.toLocaleString()}
+            </span>
+          )}
           <span className="flex items-center flex-shrink-0">
             {folded.slice(0, FAN).map((f, i) => <Glyph key={f} id={f} i={i} />)}
             {folded.length === 0 && (

@@ -20,7 +20,7 @@
  */
 import { memo, useMemo, type CSSProperties, type ReactNode } from 'react'
 import type { NodeProps } from '@xyflow/react'
-import { ArrowDownLeft, ArrowUpRight, ChevronRight, Ellipsis, Focus, Info, Layers, Plus, RotateCw } from 'lucide-react'
+import { ArrowDownLeft, ArrowUpRight, ChevronRight, Ellipsis, Focus, Info, Layers, Plus, RotateCw, Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { useCanvasIdentityProperty } from '@/components/dataSource/NodeIdentity'
@@ -41,6 +41,7 @@ import { sameBoardNode, type BoardNode, type EntityNodeData } from '../toFlow'
 import { ColumnRow, ExpandPill, FactsLine } from './CardParts'
 import { cardFacts, type CardFacts } from './cardFacts'
 import { PortRails } from './PortRails'
+import { MatchBadge, searchClass, useSearchMark } from './SearchMarks'
 
 /** The loaded entity behind an id — the same object until that entity changes. */
 function useEntityNode(id: string): LineageNode | undefined {
@@ -214,7 +215,7 @@ function CardNote({ id, entity }: { id: string; entity: VisibleEntity }) {
 const TOOL = 'nodrag nopan w-[22px] h-[22px] rounded-md flex items-center justify-center text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/10'
 const INLINE_TOOL = 'bg-canvas-elevated/90 shadow-sm'
 
-function HoverTools({ id, name, deep, edge = true }: { id: string; name: string; deep: boolean; edge?: boolean }) {
+function HoverTools({ id, name, deep, holds = deep, edge = true }: { id: string; name: string; deep: boolean; holds?: boolean; edge?: boolean }) {
   const actions = useBoardActions()
   // Drawn for the card under the pointer only: a board of hundreds of cards carries none of them.
   const pointed = useIsPointedAt(id)
@@ -237,6 +238,17 @@ function HoverTools({ id, name, deep, edge = true }: { id: string; name: string;
           onClick={(e) => { e.stopPropagation(); actions.focusInside(id) }}
         >
           <Focus className="w-3.5 h-3.5" />
+        </button>
+      )}
+      {holds && (
+        <button
+          type="button"
+          className={cn(TOOL, !edge && INLINE_TOOL)}
+          aria-label={`Search inside ${name}`}
+          title="Search inside"
+          onClick={(e) => { e.stopPropagation(); actions.searchInside(id) }}
+        >
+          <Search className="w-3.5 h-3.5" />
         </button>
       )}
       <button
@@ -345,6 +357,7 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
   const entity = data.entity
   const facts = useFacts(node, t.facts)
   const noun = useChildNoun(look.childNoun, entity.childCount ?? entity.loadedChildren)
+  const mark = useSearchMark(id)
   return (
     <div
       className={cn(
@@ -355,10 +368,12 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
         lightClass(light),
         pathClass(where),
         inside && 'gx-inside',
+        searchClass(mark),
       )}
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
     >
+      {mark.below > 0 && <MatchBadge id={id} count={mark.below} className="gx-match-corner" />}
       <IconTile icon={look.icon} color={look.color} />
       <CardText
         look={look}
@@ -368,7 +383,7 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
         note={entity.expanded && (entity.empty || (entity.failed && entity.loadedChildren === 0)) ? <CardNote id={id} entity={entity} /> : undefined}
       />
       <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
-      <HoverTools id={id} name={look.name} deep={entity.deep} />
+      <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} />
       <PortRails end={id} />
     </div>
   )
@@ -390,6 +405,15 @@ function HeadTools({ id, name, deep }: { id: string; name: string; deep: boolean
           <Focus className="w-3.5 h-3.5" />
         </button>
       )}
+      <button
+        type="button"
+        className={TOOL}
+        aria-label={`Search inside ${name}`}
+        title="Search inside"
+        onClick={(e) => { e.stopPropagation(); actions.searchInside(id) }}
+      >
+        <Search className="w-3.5 h-3.5" />
+      </button>
       <button
         type="button"
         className={TOOL}
@@ -451,9 +475,10 @@ function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; 
   const noun = useChildNoun(look.childNoun, entity.childCount ?? entity.loadedChildren)
   // Room for two lines (its name over what it is) at the roomier densities; else one.
   const twoLines = chrome.header >= 52
+  const mark = useSearchMark(id)
   return (
     <div
-      className={cn('gx-frame gx-island relative h-full w-full', selected && 'gx-selected', pulsing && 'lineage-pulse', pathClass(where))}
+      className={cn('gx-frame gx-island relative h-full w-full', selected && 'gx-selected', pulsing && 'lineage-pulse', pathClass(where), searchClass(mark))}
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
       data-island-level={entity.level}
@@ -464,6 +489,7 @@ function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; 
           <span className="gx-island__title min-w-0 flex"><Names entity={entity} look={look} /></span>
           <span className="gx-meta truncate text-[11.5px] leading-[15px] text-ink-muted">{holding}</span>
         </div>
+        {mark.below > 0 && <MatchBadge id={id} count={mark.below} />}
         <HeadFigures id={id} />
         {facts && entity.level === 1 && <span className="gx-head-facts flex-shrink min-w-0 max-w-[260px] flex"><FactsLine facts={facts} /></span>}
         <HeadTools id={id} name={look.name} deep={entity.deep} />
@@ -491,9 +517,10 @@ function SectionView({ id, data, selected }: { id: string; data: EntityNodeData;
   const holding = useHolding(entity, look)
   const where = usePathLight(id)
   const noun = useChildNoun(look.childNoun, entity.childCount ?? entity.loadedChildren)
+  const mark = useSearchMark(id)
   return (
     <div
-      className={cn('gx-frame gx-section relative h-full w-full', selected && 'gx-selected', pulsing && 'lineage-pulse', pathClass(where))}
+      className={cn('gx-frame gx-section relative h-full w-full', selected && 'gx-selected', pulsing && 'lineage-pulse', pathClass(where), searchClass(mark))}
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
       data-section-level={entity.level}
@@ -504,6 +531,7 @@ function SectionView({ id, data, selected }: { id: string; data: EntityNodeData;
           <span className="gx-section__title min-w-0 flex text-[13.5px] leading-[18px]"><Names entity={entity} look={look} /></span>
           <span className="gx-meta flex-shrink-0 text-[11px] text-ink-muted whitespace-nowrap">{holding}</span>
         </div>
+        {mark.below > 0 && <MatchBadge id={id} count={mark.below} />}
         <HeadFigures id={id} />
         <HeadTools id={id} name={look.name} deep={entity.deep} />
         <MenuButton id={id} name={look.name} />
@@ -530,6 +558,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
   const facts = useFacts(node, t.facts)
   const noun = useChildNoun(look.childNoun, entity.childCount ?? entity.loadedChildren)
   const moreNoun = useChildNoun(look.childNoun, entity.hiddenChildren ?? 2)
+  const mark = useSearchMark(id)
   return (
     <div
       className={cn(
@@ -539,15 +568,17 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
         lightClass(light),
         pathClass(where),
         inside && 'gx-inside',
+        searchClass(mark),
       )}
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
     >
+      {mark.below > 0 && <MatchBadge id={id} count={mark.below} className="gx-match-corner" />}
       <div className="gx-rows-head relative flex items-center gap-2.5 px-2.5" style={{ height: t.cardH }}>
         <IconTile icon={look.icon} color={look.color} />
         <CardText look={look} facts={facts} lines={facts ? 1 : t.titleLines} path={data.path} />
         <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
-        <HoverTools id={id} name={look.name} deep={entity.deep} />
+        <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} />
         <PortRails end={id} />
       </div>
       <div className="gx-rows-list">
@@ -613,6 +644,7 @@ function SummaryView({ id, data, selected }: { id: string; data: EntityNodeData;
   const crossing = usePorts(`crossing:${id}`)
   const into = crossing?.in ?? 0
   const out = crossing?.out ?? 0
+  const mark = useSearchMark(id)
   return (
     <div
       className={cn(
@@ -621,10 +653,12 @@ function SummaryView({ id, data, selected }: { id: string; data: EntityNodeData;
         pulsing && 'lineage-pulse',
         lightClass(light),
         pathClass(where),
+        searchClass(mark),
       )}
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
     >
+      {mark.below > 0 && <MatchBadge id={id} count={mark.below} className="gx-match-corner" />}
       <div className="gx-summary__head relative flex items-center gap-3 px-3 rounded-t-[15px]" style={{ height: t.heroH - KPI_ROW_H }}>
         <IconTile icon={look.icon} color={look.color} />
         <CardText look={look} facts={null} lines={t.titleLines} />
@@ -637,7 +671,7 @@ function SummaryView({ id, data, selected }: { id: string; data: EntityNodeData;
         <span className="flex-1" />
         {facts && <FactsLine facts={facts} />}
       </div>
-      <HoverTools id={id} name={look.name} deep={entity.deep} />
+      <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} />
       <PortRails end={id} />
     </div>
   )

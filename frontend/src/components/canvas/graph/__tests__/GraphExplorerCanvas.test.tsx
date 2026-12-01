@@ -14,7 +14,10 @@ import { ReactFlowProvider } from '@xyflow/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { GraphExplorerCanvas } from '../GraphExplorerCanvas'
-import { childrenOf, DEFAULT_SHAPE, ESTATE_TYPES, estateProvider, nodeOf, topLevel, type HarnessReport } from '@/harness/graphFixtures'
+import { childrenOf, DEFAULT_SHAPE, defaultEstate, ESTATE_TYPES, estateProvider, nameOf, nodeOf, topLevel, type HarnessReport } from '@/harness/graphFixtures'
+import { estateSearch } from '@/harness/graphSearch'
+import { RemoteGraphProvider } from '@/providers/RemoteGraphProvider'
+import { useSearchStore } from '@/store/searchStore'
 import { ProviderOverride } from '@/providers/GraphProviderContext'
 import { toCanvasNode } from '@/lib/canvasNodeMapper'
 import { useCanvasStore, type LineageEdge } from '@/store/canvas'
@@ -31,6 +34,15 @@ import type { GraphArrangement } from '@/types/schema'
 const shape = { ...DEFAULT_SHAPE, domains: 3 }
 let report: HarnessReport
 let restoreFetch = () => {}
+// The search pipeline asks only the live API: the provider a search test mounts passes for it. Its
+// walk covers this whole estate (the harness's default stops sooner).
+let searching: unknown = null
+const SEARCH_BUDGET = 200_000
+const plainInstanceOf = Function.prototype[Symbol.hasInstance]
+Object.defineProperty(RemoteGraphProvider, Symbol.hasInstance, {
+  value: (o: unknown) => (searching !== null && o === searching) || plainInstanceOf.call(RemoteGraphProvider, o),
+  configurable: true,
+})
 
 function seed(viewDefault?: GraphArrangement) {
   usePersonaStore.setState({ mode: 'technical' })
@@ -75,12 +87,17 @@ function stubFetch() {
   restoreFetch = () => { globalThis.fetch = original }
 }
 
-async function mount(viewDefault?: GraphArrangement) {
+async function mount(viewDefault?: GraphArrangement, { search = false } = {}) {
   installJsdomLayout()
   stubFetch()
   seed(viewDefault)
   report = { childPages: 0, topLevelPages: 0, rollupAsks: 0, edgeAsks: 0, inFlight: 0, maxInFlight: 0 }
   const provider = estateProvider(shape, 0, report)
+  searching = null
+  if (search) {
+    Object.assign(provider, { searchAdvanced: estateSearch(defaultEstate(shape), SEARCH_BUDGET) })
+    searching = provider
+  }
   render(
     <MemoryRouter>
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -110,6 +127,8 @@ beforeEach(() => {
 afterEach(() => {
   restoreFetch()
   usePreferencesStore.setState({ boardLineMode: 'stubs' })
+  useSearchStore.getState().clear()
+  searching = null
 })
 
 describe('GraphExplorerCanvas', () => {
@@ -240,6 +259,64 @@ describe('GraphExplorerCanvas', () => {
     expect(nodeEl(`more:${zone}`)).not.toBeNull()
   }, 20000)
 
+  it('searches the whole graph from the toolbar: marks what matches, counts what a closed card holds, goes to a hit however deep', async () => {
+    await mount(undefined, { search: true })
+    const name = nameOf(childrenOf('d:0/s:0/a:0/c:0/n:0', shape)[30])
+    const box = screen.getByRole('combobox', { name: 'Search this view' })
+    await act(async () => {
+      box.focus()
+      fireEvent.change(box, { target: { value: name } })
+    })
+    // The answer: a closed domain holding matches says how many; what holds none steps back.
+    await waitFor(() => expect(useSearchStore.getState().matchUrnSet.size).toBeGreaterThan(0), { timeout: 8000 })
+    expect(document.querySelector('[data-testid="graph-board"]')).toHaveAttribute('data-gx-search', 'on')
+    await waitFor(() => expect(nodeEl('d:0')!.querySelector('.gx-card')).toHaveClass('gx-has-match'))
+    expect(nodeEl('d:0')!.querySelector('.gx-match-badge')).not.toBeNull()
+    // A hit from the box's list goes there: its path alone, the hit marked. (The list's first is the
+    // server's first; names repeat across containers.)
+    const first = (await estateSearch(defaultEstate(shape), SEARCH_BUDGET)({ predicate: { kind: 'text', value: name, match: 'substring' }, options: { pageSize: 50 } } as never)).hits![0].node.urn
+    expect(first.split('/')).toHaveLength(6)
+    const option = (await screen.findAllByRole('option', { name: new RegExp(name) }))[0]
+    await act(async () => { fireEvent.click(option) })
+    await waitFor(() => expect(nodeEl(first)).not.toBeNull(), { timeout: 8000 })
+    expect(nodeEl(first)!.querySelector('.gx-card')).toHaveClass('gx-match')
+    expect(report.childPages).toBe(0)
+  }, 20000)
+
+  it('says what a "+N more" hides of a search, shows those matches on request, and finds in what it stands for', async () => {
+    await mount(undefined, { search: true })
+    const path = ['d:0', 'd:0/s:0', 'd:0/s:0/a:0', 'd:0/s:0/a:0/c:0', 'd:0/s:0/a:0/c:0/n:0']
+    for (const [i, id] of path.entries()) {
+      await act(async () => { fireEvent.click(chevronOf(id)) })
+      const next = path[i + 1]
+      if (next) await waitFor(() => expect(nodeEl(next)).not.toBeNull(), { timeout: 8000 })
+    }
+    const zone = path.at(-1)!
+    await waitFor(() => expect(nodeEl(`more:${zone}`)).not.toBeNull(), { timeout: 8000 })
+    // A table behind the zone's "+N more" (its window takes the first 12 by name): the last by name.
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+    const target = [...childrenOf(zone, shape)].sort((a, b) => collator.compare(nameOf(a), nameOf(b))).at(-1)!
+    expect(nodeEl(target)).toBeNull()
+    const box = screen.getByRole('combobox', { name: 'Search this view' })
+    await act(async () => {
+      box.focus()
+      fireEvent.change(box, { target: { value: nameOf(target) } })
+    })
+    const chip = await waitFor(() => {
+      const el = nodeEl(`more:${zone}`)!.querySelector<HTMLButtonElement>('.gx-more__matches')
+      expect(el).not.toBeNull()
+      return el!
+    }, { timeout: 8000 })
+    expect(nodeEl(`more:${zone}`)!.querySelector('[data-matches]')).not.toBeNull()
+    // Shown on request: the matches among its own children, kept beside the window.
+    await act(async () => { fireEvent.click(chip) })
+    await waitFor(() => expect(nodeEl(target)).not.toBeNull(), { timeout: 8000 })
+    expect(nodeEl(target)!.querySelector('.gx-card')).toHaveClass('gx-match')
+    // Find in these: the box, scoped to the container the tile stands for.
+    await act(async () => { fireEvent.click(nodeEl(`more:${zone}`)!.querySelector('.gx-more__find')!) })
+    await waitFor(() => expect(screen.getByText(/inside/i)).toBeInTheDocument())
+  }, 30000)
+
   it('names where the selection sits, and pointing at a step lights that island', async () => {
     await mount()
     await act(async () => { fireEvent.click(chevronOf('d:0')) })
@@ -279,8 +356,32 @@ describe('GraphExplorerCanvas', () => {
     const kept = items().map((el) => el.getAttribute('data-row'))
     expect(kept[0]).toBe('d:0')
     expect(kept.slice(1).every((id) => id!.startsWith('d:0/'))).toBe(true)
-    expect(within(panel).getByText(/found/)).toBeInTheDocument()
+    // How many of what is loaded match it.
+    expect(panel.querySelector('p[aria-live]')).toHaveTextContent(/\d+ loaded/)
   }, 20000)
+
+  it('finds in the whole graph from the structure: what is not loaded lists below what is, a click goes there', async () => {
+    await mount(undefined, { search: true })
+    const panel = screen.getByRole('complementary', { name: 'Structure' })
+    const target = childrenOf('d:1/s:2/a:3/c:0/n:1', shape)[7]
+    fireEvent.change(within(panel).getByRole('searchbox', { name: 'Find in what’s loaded' }), { target: { value: nameOf(target) } })
+    // One search: the board's box holds the same words.
+    expect(screen.getByRole('combobox', { name: 'Search this view' })).toHaveValue(nameOf(target))
+    const row = await waitFor(() => {
+      const el = panel.querySelector<HTMLElement>('[data-found]')
+      expect(el).not.toBeNull()
+      return el!
+    }, { timeout: 8000 })
+    const hit = row.getAttribute('data-found')!
+    expect(useCanvasStore.getState()._nodeIndex.has(hit)).toBe(false)
+    expect(within(panel).getByText(/Found elsewhere/)).toBeInTheDocument()
+    // Its name, and where it sits.
+    expect(row).toHaveTextContent('›')
+    expect(panel.querySelector('p[aria-live]')).toHaveTextContent(/in the graph/)
+    await act(async () => { fireEvent.click(row) })
+    await waitFor(() => expect(nodeEl(hit)).not.toBeNull(), { timeout: 8000 })
+    expect(report.childPages).toBe(0)
+  }, 30000)
 
   it('folds a row’s other cards into a deck in the Tree, and gives one back from its list', async () => {
     await mount()

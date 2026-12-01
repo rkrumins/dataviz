@@ -41,6 +41,9 @@ export interface BoardReveal {
   revealPath: (urn: string, ancestorPath?: readonly AncestorRef[]) => Promise<RevealOutcome>
   /** Load an entity's path ahead of a reveal not asked for yet. */
   prefetch: (urn: string, ancestorPath?: readonly AncestorRef[]) => Promise<void>
+  /** Load some of a container's children a search found (as the search sent them) with the
+   *  containment edges placing them in it — one store update — for the board to keep. */
+  loadChildrenFound: (container: string, found: readonly GraphNode[]) => Promise<void>
 }
 
 /** The containers above an entity as loaded, outermost first — when the walk ends at a root a page
@@ -167,5 +170,23 @@ export function useBoardReveal({ provider, containmentTypes, lineageTypes, goThe
     await load(urn, path, sent, false)
   }, [pathOf, load])
 
-  return { revealPath, prefetch }
+  const loadChildrenFound = useCallback(async (container: string, found: readonly GraphNode[]) => {
+    const { provider: p, containmentTypes: types } = deps.current
+    if (!p || found.length === 0) return
+    const urns = [container, ...found.map((n) => n.urn)]
+    let edges: LineageEdge[] = []
+    try {
+      edges = (await p.getEdgesBetween(urns, types.length > 0 ? [...types] : undefined)).map((e) => toCanvasEdge(e))
+    } catch (e) {
+      useCanvasStore.getState().noteEdgeFetchFailure(e instanceof Error ? e.message : undefined)
+    }
+    const store = useCanvasStore.getState()
+    const nodes = found.filter((n) => !store._nodeIndex.has(n.urn)).map((n) => {
+      const node = toCanvasNode(n)
+      return { ...node, data: { ...node.data, viaReveal: true } }
+    })
+    if (nodes.length > 0 || edges.length > 0) store.addGraph(nodes, edges)
+  }, [])
+
+  return { revealPath, prefetch, loadChildrenFound }
 }

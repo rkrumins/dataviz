@@ -33,6 +33,7 @@ import { LineLayer, type LineLayerProps } from './lines/LineLayer'
 import { StructureLayer, type StructureLayerProps } from './lines/StructureLayer'
 import { easeOut, glideSet, invZoomStep, LOD_MAP, lodBand, MORPH_MS, reducedMotion, tweenFrame, TWEEN_MS, type LodBand, type Rect } from './motion'
 import { probe } from '@/lib/probes'
+import { useSearchStore } from '@/store/searchStore'
 import { useBoardTokens } from './boardContext'
 import { useBoardFocus } from './state/boardFocus'
 import { NODE_TYPE, type BoardNode } from './toFlow'
@@ -193,6 +194,24 @@ function Spotlight({ target }: { target: React.RefObject<HTMLDivElement | null> 
   return null
 }
 
+/** A search standing: `data-gx-search` on the board steps back every card that neither matches nor
+ *  holds a match (board.css) — written outside React, so no card re-renders for it. */
+function SearchSpotlight({ target }: { target: React.RefObject<HTMLDivElement | null> }) {
+  useLayoutEffect(() => {
+    let on: boolean | null = null
+    const apply = () => {
+      const next = useSearchStore.getState().matchUrnSet.size > 0
+      if (next === on) return
+      on = next
+      if (next) target.current?.setAttribute('data-gx-search', 'on')
+      else target.current?.removeAttribute('data-gx-search')
+    }
+    apply()
+    return useSearchStore.subscribe(apply)
+  }, [target])
+  return null
+}
+
 /** What the pointer is over: a line, a row, a tile, a card or a frame's header — or nothing; and,
  *  on no card, the open container whose body it is in. */
 function pointedAt(el: Element): { entity: string | null; line: string | null; within: string | null } {
@@ -307,6 +326,7 @@ export function GraphBoard({
       >
         <LevelOfDetail target={boardRef} />
         <Spotlight target={boardRef} />
+        <SearchSpotlight target={boardRef} />
         {structure && <StructureLayer nodes={shown} {...structure} />}
         {lines && <LineLayer nodes={shown} {...lines} />}
         {showGrid && <Background variant={BackgroundVariant.Dots} gap={22} size={1} className="opacity-40" />}

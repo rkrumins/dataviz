@@ -6,7 +6,7 @@
  */
 import { memo } from 'react'
 import type { NodeProps } from '@xyflow/react'
-import { ArrowRight, Focus, Plus } from 'lucide-react'
+import { ArrowRight, Focus, Plus, Search } from 'lucide-react'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { useViewEntityType } from '@/hooks/useViewSchema'
 import { resolveEntityName } from '@/lib/entityDisplayName'
@@ -18,6 +18,7 @@ import { usePersonaMode } from '@/store/persona'
 import { formatCount } from '../lines/geometry'
 import { useBoardActions } from '../boardContext'
 import { lightClass, useEntityLight } from '../state/boardFocus'
+import { useHiddenMatches } from '../state/boardMatches'
 import { sameBoardNode, type BoardNode, type StubNodeData } from '../toFlow'
 import { PortRails } from './PortRails'
 
@@ -40,6 +41,8 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
   const light = useEntityLight(id)
   const more = data.kind === 'more' ? data : null
   const noun = useMoreNoun(more?.ownerId ?? null, more?.hidden ?? 2)
+  // Matches of the search standing behind it.
+  const matches = useHiddenMatches(id)
   if (!more) return null
   const top = more.ownerId == null
   const count = more.hidden == null ? null : more.hidden.toLocaleString()
@@ -48,25 +51,52 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
   const of = capped && more.hidden != null ? `Showing ${more.shown!.toLocaleString()} of ${(more.shown! + more.hidden).toLocaleString()}` : null
   const Icon = capped ? Focus : Plus
   return (
-    <button
-      type="button"
-      className={cn('gx-more nodrag nopan relative h-full w-full rounded-[14px] border flex items-center gap-3 px-3 text-left', lightClass(light))}
-      data-tile-id={id}
-      data-capped={capped || undefined}
-      onClick={(e) => { e.stopPropagation(); if (capped) actions.focusInside(more.ownerId!); else actions.showMore(more.ownerId) }}
-      aria-label={capped ? `${of ?? 'Showing as many as fit'} — focus inside to see them all` : top ? 'Load more top-level entities' : `Show more (${count ?? 'more'} not shown)`}
-    >
-      <span className="gx-more__icon w-8 h-8 rounded-[10px] flex items-center justify-center flex-shrink-0 bg-accent-lineage/10 text-accent-lineage">
-        <Icon className="w-4 h-4" />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="gx-tile-label block truncate text-[13px] font-semibold text-ink">
-          {capped ? (of ?? 'As many as fit') : count == null ? `More ${top ? '' : noun}`.trim() : `+${count} more ${top ? '' : noun}`.trim()}
+    <div className="relative h-full w-full">
+      <button
+        type="button"
+        className={cn('gx-more nodrag nopan relative h-full w-full rounded-[14px] border flex items-center gap-3 px-3 text-left', !top && 'pr-11', matches > 0 && 'gx-more--matches', lightClass(light))}
+        data-tile-id={id}
+        data-capped={capped || undefined}
+        data-matches={matches || undefined}
+        onClick={(e) => { e.stopPropagation(); if (capped) actions.focusInside(more.ownerId!); else actions.showMore(more.ownerId) }}
+        aria-label={capped ? `${of ?? 'Showing as many as fit'} — focus inside to see them all` : top ? 'Load more top-level entities' : `Show more (${count ?? 'more'} not shown)`}
+      >
+        <span className="gx-more__icon w-8 h-8 rounded-[10px] flex items-center justify-center flex-shrink-0 bg-accent-lineage/10 text-accent-lineage">
+          <Icon className="w-4 h-4" />
         </span>
-        <span className="gx-detail block truncate text-[11px] text-ink-muted">{capped ? 'Focus inside to see them all' : top ? 'Load more' : 'Show more'}</span>
-      </span>
+        <span className="min-w-0 flex-1">
+          <span className="gx-tile-label block truncate text-[13px] font-semibold text-ink">
+            {capped ? (of ?? 'As many as fit') : count == null ? `More ${top ? '' : noun}`.trim() : `+${count} more ${top ? '' : noun}`.trim()}
+          </span>
+          <span className="gx-detail block truncate text-[11px] text-ink-muted">{capped ? 'Focus inside to see them all' : top ? 'Load more' : 'Show more'}</span>
+        </span>
+      </button>
+      {/* The search's matches it stands for: shown beside the window on request. */}
+      {matches > 0 && !top && (
+        <button
+          type="button"
+          className="gx-match-corner gx-more__matches nodrag nopan inline-flex items-center gap-1 h-5 px-2 rounded-full text-[10.5px] font-semibold whitespace-nowrap bg-amber-500 text-white shadow-[0_4px_10px_-4px_rgb(245_158_11/0.8)] hover:bg-amber-600"
+          aria-label={`Show the ${matches.toLocaleString()} ${matches === 1 ? 'match' : 'matches'} in here`}
+          title="Show them beside what is shown"
+          onClick={(e) => { e.stopPropagation(); actions.showMatches(more.ownerId!) }}
+        >
+          ✦ {matches.toLocaleString()} {matches === 1 ? 'match' : 'matches'} · show
+        </button>
+      )}
+      {/* Search what it stands for: the search box, scoped to its container. */}
+      {!top && (
+        <button
+          type="button"
+          className="gx-more__find nodrag nopan absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+          aria-label={`Find in these ${count ?? ''} ${noun}`.replace(/\s+/g, ' ')}
+          title="Find in these"
+          onClick={(e) => { e.stopPropagation(); actions.searchInside(more.ownerId!) }}
+        >
+          <Search className="w-3.5 h-3.5" />
+        </button>
+      )}
       <PortRails end={id} />
-    </button>
+    </div>
   )
 }, sameBoardNode)
 

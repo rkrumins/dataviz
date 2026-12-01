@@ -172,6 +172,17 @@ Every new capability ships behind its own switch, off by default.
     the step beside its window rather than widening to it, so going to the 50,000th child draws
     one card, not fifty thousand. Warming a search hit up loads its path without moving anything on
     the board, and the shared reveal of the other canvases no longer loops on a containment cycle.
+  - **Search the whole graph from the board:** the toolbar's box is the Context View's — its top
+    matches with each hit's path, `/` to type, ⌘⇧F for every result grouped by the type of the
+    top-level entity it sits in, then by that entity — over the whole data source and as deep as
+    the board drills (a Graph view's search now reaches 64 levels, not the view's display depth).
+    Matches are outlined and what holds none steps back; a closed container says how many it holds
+    ("✦ 622"), an open one in its header; a "+N more" or a Tree deck says how many matches it hides
+    and, asked, shows the container's own beside its window. **Search inside** any container from
+    its header, its card's tools or its "+N more" ("Find in these"). Going to a hit draws its path
+    alone, in about a fifth of a second however deep. The structure panel's find box is the same
+    search: what is loaded filters the tree, and what the graph holds beyond it lists below
+    ("Found elsewhere in the graph", each with its path), a click away on the board.
 - **Playground** (`playgroundEnabled`): your own workspace at its first stage — one shared sandbox
   anyone who can sign in may join, on its own sandbox provider, with a per-person graph quota.
   - **Three ways to start:** a sample (a retail pipeline, a customer 360, an ML feature pipeline),

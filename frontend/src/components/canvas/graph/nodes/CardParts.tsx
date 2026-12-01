@@ -14,6 +14,7 @@ import { generateColorFromType, generateIconFallback } from '@/lib/type-visuals'
 import { cn } from '@/lib/utils'
 import { useCanvasStore } from '@/store/canvas'
 import { usePersonaMode } from '@/store/persona'
+import { useIsMatch } from '@/store/searchStore'
 import { useBoardActions, useBoardTokens } from '../boardContext'
 import { formatCount } from '../lines/geometry'
 import { rowSlot } from '../model/lines'
@@ -107,6 +108,7 @@ const FAMILY: Record<DataTypeFamily, { icon: LucideIcon; tone: string; says: str
 export function ColumnRow({ id, index, color, card }: { id: string; index: number; color: string; card: string }) {
   const node = useCanvasStore((s) => nodeIndexOf(s.nodes).get(id))
   const selected = useCanvasStore((s) => s.selectedNodeIds.includes(id))
+  const match = useIsMatch(id)
   const persona = usePersonaMode()
   const light = useEntityLight(id)
   const t = useBoardTokens()
@@ -123,6 +125,7 @@ export function ColumnRow({ id, index, color, card }: { id: string; index: numbe
         'gx-row relative flex items-center gap-2 pl-3 pr-2.5 text-[12px] text-ink/90 border-t border-black/[0.045] dark:border-white/[0.05]',
         selected && 'bg-accent-lineage/10 text-ink',
         lightClass(light),
+        match && 'gx-match',
       )}
       style={{ height: t.rowH }}
       data-row-id={id}

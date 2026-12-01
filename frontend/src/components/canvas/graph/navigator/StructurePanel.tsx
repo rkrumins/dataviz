@@ -7,15 +7,19 @@
  *  - pointing at a row shows it on the board, and where the reader is on the board lights here;
  *  - a bar marks what is in view on the board; what lies behind a "+N more", or outside where the
  *    board is focused, says so;
- *  - a search keeps what matches and the containers above it.
+ *  - a search keeps what matches and the containers above it — and, sharing the board's search
+ *    box, lists below it what the whole graph holds that is not loaded ("Found elsewhere", with each
+ *    one's path): a click goes there on the board, however deep.
  * One virtualised list and a WAI-ARIA tree: one tab stop; ↑ ↓ Home End move, → opens (or steps
  * in), ← closes (or steps out), ⇧→ opens the next level inside, Enter selects and goes there,
  * Space adds to the selection.
  */
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ChevronRight, EyeOff, ListTree, Loader2, PanelLeftClose, RotateCw, Search, X } from 'lucide-react'
+import { ChevronRight, EyeOff, Globe2, ListTree, Loader2, PanelLeftClose, RotateCw, Search, X } from 'lucide-react'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
+import { useViewEntityType } from '@/hooks/useViewSchema'
+import { generateColorFromType, generateIconFallback } from '@/lib/type-visuals'
 import { ResizeHandle } from '@/components/canvas/search/panel/ResizeHandle'
 import { useHostRect } from '@/components/canvas/search/studio/useHostRect'
 import { resolveEntityName } from '@/lib/entityDisplayName'
@@ -28,6 +32,29 @@ import { useStep } from '../chrome/useStep'
 import { pathClass, useBoardFocus, usePathLight } from '../state/boardFocus'
 import { useInView } from '../state/boardView'
 import { navigatorRows, SEARCH_MAX, type EntityRow, type MoreRow, type NavigatorInput } from './navigatorRows'
+import type { AncestorRef } from '@/types/search'
+import { formatPath } from '@/components/canvas/context-view/header/search/dropdownModel'
+
+/** A server hit the board has not loaded: its name, type and path (outermost first). */
+export interface FoundHit { urn: string; name: string; entityType: string; path: readonly AncestorRef[] }
+
+/** The board's search, shared with the find box: its words, and what it found the board has not
+ *  loaded. */
+export interface NavigatorSearch {
+  query: string
+  onQuery: (text: string) => void
+  /** Hits not loaded, in the server's order. */
+  found: readonly FoundHit[]
+  /** How many the whole graph holds (null: not known yet). */
+  total: number | null
+  running: boolean
+  /** Go to a hit on the board; warm its path up ahead of a click. */
+  onGo: (hit: FoundHit) => void
+  onWarm: (hit: FoundHit) => void
+}
+
+/** The list's rows past what is loaded: the "Found elsewhere" heading and its hits. */
+type FoundRow = { kind: 'found-head'; id: string } | { kind: 'found'; id: string; hit: FoundHit }
 
 /** Its width: the narrowest and widest it may be, and the least the board keeps beside it. */
 export const NAVIGATOR_MIN = 240
@@ -35,6 +62,7 @@ export const NAVIGATOR_MAX = 480
 const BOARD_MIN = 840
 const ROW_H = 32
 const INDENT = 14
+const NO_FOUND: readonly FoundHit[] = []
 
 export interface StructurePanelProps {
   width: number
@@ -50,17 +78,22 @@ export interface StructurePanelProps {
   onLoadMore: (id: string) => void
   /** Open the next level inside a container (⇧→). */
   onOpenLevel: (id: string) => void
+  /** The board's search (absent: the find box looks only at what is loaded). */
+  search?: NavigatorSearch
 }
 
 export const StructurePanel = memo(function StructurePanel({
-  width, onWidth, onClose, input, loading, failed, selectedIds, onLoadMore, onOpenLevel,
+  width, onWidth, onClose, input, loading, failed, selectedIds, onLoadMore, onOpenLevel, search,
 }: StructurePanelProps) {
   const persona = usePersonaMode()
   const actions = useBoardActions()
   const focus = useBoardFocus()
   // Closed under the pointer: the row it was on is no longer shown on the board.
   useEffect(() => () => focus.show(null), [focus])
-  const [query, setQuery] = useState('')
+  const [ownQuery, setOwnQuery] = useState('')
+  // Sharing the board's search, the box is its box: one query, on the board and here.
+  const query = search ? search.query : ownQuery
+  const setQuery = useCallback((text: string) => { if (search) search.onQuery(text); else setOwnQuery(text) }, [search])
   // The board answers first: the list follows a beat behind what it shows.
   const deferredInput = useDeferredValue(input)
   const deferredQuery = useDeferredValue(query)
@@ -69,6 +102,13 @@ export const StructurePanel = memo(function StructurePanel({
     [deferredInput.nodeIndex, persona])
   const nav = useMemo(() => navigatorRows({ ...deferredInput, nameOf, query: deferredQuery }), [deferredInput, nameOf, deferredQuery])
   const rows = nav.rows
+  // Past what is loaded: what the whole graph holds that matches.
+  const found = search && deferredQuery.trim() ? search.found : NO_FOUND
+  const listRows = useMemo<Array<EntityRow | MoreRow | FoundRow>>(() => (found.length === 0 ? rows : [
+    ...rows,
+    { kind: 'found-head', id: '__found__' },
+    ...found.map((hit): FoundRow => ({ kind: 'found', id: `found:${hit.urn}`, hit })),
+  ]), [rows, found])
   const entityIds = useMemo(() => rows.flatMap((r) => (r.kind === 'entity' ? [r.id] : [])), [rows])
   const rowAt = useMemo(() => new Map(rows.map((r, i) => [r.id, i])), [rows])
   const selected = useMemo(() => new Set(selectedIds), [selectedIds])
@@ -84,10 +124,10 @@ export const StructurePanel = memo(function StructurePanel({
 
   // ── The list ──
   const scrollRef = useRef<HTMLDivElement>(null)
-  const getItemKey = useCallback((index: number) => rows[index]?.id ?? index, [rows])
+  const getItemKey = useCallback((index: number) => listRows[index]?.id ?? index, [listRows])
   // eslint-disable-next-line react-hooks/incompatible-library -- the virtualizer's functions are read at render, by design
   const virtualizer = useVirtualizer({
-    count: rows.length,
+    count: listRows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_H,
     overscan: 10,
@@ -201,7 +241,9 @@ export const StructurePanel = memo(function StructurePanel({
         {deferredQuery.trim() && (
           <p className="mt-1.5 px-0.5 text-[11px] text-ink-muted" aria-live="polite">
             {nav.matches === 0 ? 'Nothing loaded matches'
-              : `${nav.matches.toLocaleString()} found${nav.matches > SEARCH_MAX ? ` · the first ${SEARCH_MAX} shown` : ''}`}
+              : `${nav.matches.toLocaleString()} loaded${nav.matches > SEARCH_MAX ? ` · the first ${SEARCH_MAX} shown` : ''}`}
+            {search && (search.running ? ' · searching the graph…'
+              : search.total != null ? ` · ${search.total.toLocaleString()} in the graph` : '')}
           </p>
         )}
       </div>
@@ -225,11 +267,17 @@ export const StructurePanel = memo(function StructurePanel({
       >
         <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((item) => {
-            const row = rows[item.index]
+            const row = listRows[item.index]
             if (!row) return null
             return (
               <div key={item.key} className="absolute left-0 top-0 w-full" style={{ height: ROW_H, transform: `translateY(${item.start}px)` }}>
-                {row.kind === 'entity' ? (
+                {row.kind === 'found-head' ? (
+                  <div role="none" className="h-full mx-3 flex items-end pb-1.5 gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-muted border-t border-black/[0.06] dark:border-white/[0.07]">
+                    <Globe2 className="w-3 h-3" aria-hidden /> Found elsewhere in the graph
+                  </div>
+                ) : row.kind === 'found' ? (
+                  <NavFoundRow hit={row.hit} query={deferredQuery} onGo={search!.onGo} onWarm={search!.onWarm} />
+                ) : row.kind === 'entity' ? (
                   <NavEntityRow
                     row={row}
                     selected={selected.has(row.id)}
@@ -246,7 +294,7 @@ export const StructurePanel = memo(function StructurePanel({
             )
           })}
         </div>
-        {rows.length === 0 && !deferredQuery.trim() && (
+        {listRows.length === 0 && !deferredQuery.trim() && (
           <p className="px-4 py-6 text-[12px] text-ink-muted">Nothing loaded yet.</p>
         )}
       </div>
@@ -372,6 +420,36 @@ const NavEntityRow = memo(function NavEntityRow({ row, selected, focused, loadin
     </div>
   )
 })
+
+/** A hit the board has not loaded: its name, and where it sits; a click goes there. */
+function NavFoundRow({ hit, query, onGo, onWarm }: { hit: FoundHit; query: string; onGo: (hit: FoundHit) => void; onWarm: (hit: FoundHit) => void }) {
+  // Not loaded: its look is its type's, as the server named it.
+  const type = useViewEntityType(hit.entityType)
+  const icon = type?.visual?.icon ?? generateIconFallback(hit.entityType)
+  const color = type?.visual?.color ?? generateColorFromType(hit.entityType)
+  // Its top-level entity and the two levels nearest it: what tells one hit from the next.
+  const { crumbs, full: where } = formatPath([...hit.path])
+  const shortWhere = crumbs.map((c) => ('ellipsis' in c ? '…' : c.ancestor.displayName || c.ancestor.urn)).join(' › ')
+  return (
+    <div
+      role="none"
+      data-found={hit.urn}
+      title={where ? `${hit.name} — in ${where}` : hit.name}
+      className="gx-nav-found relative h-full mx-1.5 px-2 rounded-lg flex items-center gap-1.5 cursor-pointer select-none hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+      onPointerEnter={() => onWarm(hit)}
+      onClick={() => onGo(hit)}
+    >
+      <span
+        className="w-[18px] h-[18px] flex-shrink-0 rounded-[5px] flex items-center justify-center"
+        style={{ background: `linear-gradient(140deg, ${color}36 0%, ${color}12 100%)`, boxShadow: `inset 0 0 0 1px ${color}26` }}
+      >
+        <DynamicIcon name={icon} className="w-3 h-3" style={{ color }} />
+      </span>
+      <span className="flex-shrink min-w-[40%] truncate text-[12.5px] font-medium text-ink"><Marked name={hit.name} query={query} /></span>
+      {shortWhere && <span className="flex-1 min-w-0 truncate text-[11px] text-ink-muted" dir="rtl"><bdi>{shortWhere}</bdi></span>}
+    </div>
+  )
+}
 
 function NavMoreRow({ row, loading, failed, onLoadMore }: { row: MoreRow; loading: boolean; failed: boolean; onLoadMore: (id: string) => void }) {
   return (

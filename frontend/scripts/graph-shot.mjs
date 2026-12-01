@@ -42,8 +42,12 @@
  *             lines of what hangs below it
  *   where:flow  `where` in Flow: its path chip names it lit; pointing at a container on a chip lights
  *             that container's cards in every column
- *   reveal    go to the 40th table of a container of 1,200 (as the drawer's Locate does): the board
- *             opens the way, widens the window to hold it, and centres on it
+ *   search    type a table's name in the toolbar's box: closed containers holding matches say how
+ *             many, the rest steps back; the box's top match goes there, however deep (its path
+ *             alone); the results open beside the board (⌘⇧F)
+ *   reveal    go to the 40th table of a container of 1,200 no page has loaded (as the drawer's
+ *             Locate does): the board opens the way, draws its path alone (the table kept beside
+ *             the window) and centres on it
  *   morph     with motion on: switching Islands → Tree → Flow → Islands glides the cards there (most
  *             of them under way at 60 and 150 ms), the selected card holding still on screen
  *   overview  every domain open a level, zoomed out past 20%: the board read by its blocks — one per
@@ -69,7 +73,7 @@ const OUT = '.harness'
 const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
   : ['top', 'deep', 'islands-deep', 'islands-deep:dark', 'zoom', 'huge', 'tree', 'tree:dark', 'deep:dark', 'business', 'lines', 'system',
     'columns', 'columns:dark', 'flow', 'flow:dark', 'flow-columns', 'dive', 'dive:tree', 'dive:dark', 'links', 'hover', 'focus',
-    'focus:dark', 'arrange', 'restore', 'where', 'where:tree', 'where:flow', 'where:dark', 'reveal',
+    'focus:dark', 'arrange', 'restore', 'where', 'where:tree', 'where:flow', 'where:dark', 'reveal', 'search', 'search:dark',
     'navigator', 'navigator:dark', 'navigator:business', 'morph', 'overview', 'overview:tree', 'overview:flow', 'overview:dark']
 /** The board's Edge density per fixture (Display › Lines); the rest keep its default, Adaptive. */
 const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto', flow: 'auto', 'flow-columns': 'auto', hover: 'stubs' }
@@ -669,15 +673,48 @@ try {
       await page.waitForFunction((t) => !!document.querySelector(`.react-flow__node[data-id="${t}"]`), target, { timeout: 15_000 })
         .catch(() => fail(spec, `going to ${target} never drew it`))
       await page.waitForTimeout(900)
+      // No page brought it: its path alone is drawn — the 40th kept beside the window, not the 39
+      // before it (and a "+N more" for the rest).
       const shown = await page.evaluate((c) => window.__rf.getNodes().filter((n) => n.parentId === c && n.type === 'gxEntity').length, huge)
-      if (shown !== 60) fail(spec, `the window shows ${shown} tables, not the 60 that first hold the 40th`)
-      else ok(`the window widened to hold it: ${shown} of 1,200 tables`)
+      const tile = await page.evaluate((c) => !!window.__rf.getInternalNode(`more:${c}`), huge)
+      if (shown !== 1 || !tile) fail(spec, `the container draws ${shown} tables${tile ? '' : ' and no "+N more"'}, not the one gone to beside its "+N more"`)
+      else ok('its path alone: the one table, kept beside the window, and a "+N more" for the rest')
       const box = await page.locator(`.react-flow__node[data-id="${target}"]`).boundingBox()
       const board = await page.locator('[data-testid="graph-board"]').boundingBox()
       const off = box && board ? Math.hypot(box.x + box.width / 2 - (board.x + board.width / 2), box.y + box.height / 2 - (board.y + board.height / 2)) : Infinity
       if (off > 40) fail(spec, `it is ${Math.round(off)}px from the board's centre`)
       else ok(`it is drawn and centred (${Math.round(off)}px off)`)
       checkGeometry(spec, await geometry(page))
+    }
+
+    if (name === 'search') {
+      await settled(page)
+      const box = page.getByRole('combobox', { name: 'Search this view' })
+      await box.click()
+      await box.fill('fx_rates_1')
+      // The answer: what holds matches says how many; what holds none steps back.
+      await page.waitForFunction(() => document.querySelector('[data-testid="graph-board"]')?.getAttribute('data-gx-search') === 'on', null, { timeout: 15_000 })
+        .then(() => ok('the search marks the board'), () => fail(spec, 'the search never marked the board'))
+      await page.waitForTimeout(400)
+      const badges = await page.locator('.react-flow__node .gx-match-badge').count()
+      if (badges === 0) fail(spec, 'no container says how many matches it holds')
+      else ok(`${badges} containers say how many matches they hold`)
+      await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-marked.png` })
+      // The box's top match: gone to, however deep — its path alone, the hit marked.
+      const before = await page.evaluate(() => window.__rf.getNodes().length)
+      await page.getByRole('option').first().click()
+      await page.waitForFunction(() => !!document.querySelector('.react-flow__node .gx-card.gx-match'), null, { timeout: 15_000 })
+        .then(() => ok('its top match is drawn, marked'), () => fail(spec, 'going to the top match drew no matching card'))
+      await page.waitForTimeout(900)
+      const after = await page.evaluate(() => window.__rf.getNodes().length)
+      if (after - before > 40) fail(spec, `going to it drew ${after - before} cards, not its path`)
+      else ok(`going to it drew its path: ${after - before} cards`)
+      checkGeometry(spec, await geometry(page))
+      await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-hit.png` })
+      // The results beside the board (the keys from the board, not the box).
+      await page.evaluate(() => (document.activeElement instanceof HTMLElement) && document.activeElement.blur())
+      await page.keyboard.press('Control+Shift+F')
+      await page.waitForTimeout(700)
     }
 
     if (name === 'top') {
@@ -989,7 +1026,7 @@ try {
       await page.waitForTimeout(400)
     }
 
-    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'navigator', 'morph', 'overview'].includes(name)) {
+    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'search', 'navigator', 'morph', 'overview'].includes(name)) {
       // Tree: the whole board; Islands: the opened domain (Flow frames itself: it draws no domain).
       await page.evaluate((tree) => window.__rf.fitView(tree ? { padding: 0.04 } : { nodes: [{ id: 'd:0' }], padding: 0.04 }), name === 'tree')
       await page.waitForTimeout(400)

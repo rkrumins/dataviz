@@ -17,6 +17,9 @@
  *   scale-reveal     go to entities no page has loaded: 20 and 30 levels down, child #50,000, an
  *                    orphan past the top level's first page, a member of a containment cycle — each
  *                    drawn with its path alone, timed to the pulse
+ *   scale-search     search the whole estate from the toolbar's box (timed to the board's marks); then
+ *                    search inside a chain's first folder for an entity 20–30 levels down and go to it
+ *                    from the box's list (timed to the card)
  *   scale-deep30     open a chain thirty levels down, one level at a time
  *   scale-fanout     Open level twice over a domain of 300 (hundreds of hundreds)
  *   scale-churn      300 seeded random actions; the gate at every settle, glides sampled
@@ -36,7 +39,7 @@ const args = process.argv.slice(2)
 const DEV = args.includes('--dev')
 const BUILD = !args.includes('--no-build')
 const NAMES = args.filter((a) => !a.startsWith('--'))
-const ALL = ['scale-first', 'scale-wide', 'scale-wide-100k', 'scale-reveal', 'scale-deep30', 'scale-fanout', 'scale-churn']
+const ALL = ['scale-first', 'scale-wide', 'scale-wide-100k', 'scale-reveal', 'scale-search', 'scale-deep30', 'scale-fanout', 'scale-churn']
 const FIXTURES = NAMES.length ? NAMES : ALL
 const PORT = DEV ? 5199 : 5299
 const OUT = '.harness'
@@ -309,6 +312,58 @@ try {
         // A reveal draws a path, not what lies beside it.
         if (row.nodes > 600) fail(fixture, `${label}: ${row.nodes} cards drawn for one reveal`)
       }
+    }
+
+    if (fixture === 'scale-search') {
+      const box = page.getByRole('combobox', { name: 'Search this view' })
+      // The whole estate: the first answer, as the board marks it.
+      const word = await page.evaluate(() => window.__harness.estate.nameOf('r:7/f:3').split(/[\s_-]/)[0])
+      const asked = Date.now()
+      await box.click()
+      await box.fill(word)
+      const marked = await page.waitForFunction(() => document.querySelector('[data-testid="graph-board"]')?.getAttribute('data-gx-search') === 'on', null, { timeout: 30_000 })
+        .then(() => Date.now() - asked, () => null)
+      if (marked == null) fail(fixture, `searching "${word}" never marked the board`)
+      else ok(`"${word}": the board marked in ${marked} ms (300 ms of it the box's pause)`)
+      ;(results[fixture] ??= []).push({ label: `search "${word}"`, marked })
+      // Inside a chain's first folder: an entity 25 levels down, gone to from the box's list.
+      const chain = await page.evaluate(findChain)
+      // The deepest entity of the chain no other one's name holds (the box matches inside names).
+      const deep = await page.evaluate((chain) => {
+        const e = window.__harness.estate
+        const all = []
+        const walk = (u) => { all.push([u, u.split('/').length - 1, e.nameOf(u).toLowerCase()]); for (const k of e.childrenOf(u)) walk(k) }
+        walk(chain)
+        const alone = all.filter(([, d, n]) => d >= 20 && all.filter(([, , m]) => m.includes(n)).length === 1)
+        alone.sort((a, b) => b[1] - a[1])
+        return alone[0]?.[0] ?? null
+      }, chain)
+      if (!deep) fail(fixture, 'no entity 20 levels down with a name of its own')
+      await step(page, fixture, 'go to the chain', async () => {
+        await page.evaluate((u) => window.__harness.reveal(u), chain)
+        await page.waitForFunction((u) => !!window.__rf.getInternalNode(u), chain, { timeout: 15_000 })
+      })
+      const card = page.locator(`.react-flow__node[data-id="${chain}"]`)
+      // The box's list put away (one Esc), then its tools, which show while the pointer rests on it:
+      // pressed where they are, the pointer still.
+      await box.press('Escape')
+      await page.waitForTimeout(200)
+      await card.hover()
+      await page.locator(`.react-flow__node[data-id="${chain}"] button[aria-label^="Search inside"]`).evaluate((b) => b.click())
+      const deepName = await page.evaluate((u) => window.__harness.estate.nameOf(u), deep)
+      await box.fill(deepName)
+      // The new answer's row (the box keeps the last answer's rows until the next one lands).
+      const option = page.getByRole('option', { name: new RegExp(deepName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }).first()
+      await option.waitFor({ timeout: 30_000 })
+      const row = await step(page, fixture, `go to a match ${deep?.split('/').length - 1} levels down`, async () => {
+        const t0 = Date.now()
+        await option.click()
+        const drawnMs = await page.waitForFunction((u) => !!(document.querySelector(`.react-flow__node[data-id="${CSS.escape(u)}"]`) || document.querySelector(`[data-row-id="${CSS.escape(u)}"]`)), deep, { timeout: 15_000 })
+          .then(() => Date.now() - t0, () => null)
+        if (drawnMs == null) fail(fixture, `${deep} never drawn`)
+        else ok(`a match ${deep.split('/').length - 1} levels down, found inside the chain, drawn in ${drawnMs} ms`)
+      })
+      if (row.nodes > 600) fail(fixture, `${row.nodes} cards drawn for one hit`)
     }
 
     if (fixture === 'scale-deep30') {

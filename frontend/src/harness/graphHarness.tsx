@@ -38,6 +38,8 @@ import { revealNodeOnCanvas } from '../store/canvasReveal'
 import { useSchemaStore } from '../store/schema'
 import { appLinks, DEFAULT_SHAPE, defaultEstate, ESTATE_PEOPLE, LINK_TYPES, modelProvider, type EstateShape, type HarnessReport } from './graphFixtures'
 import { scaleEstate } from './graphScaleFixtures'
+import { estateSearch } from './graphSearch'
+import { RemoteGraphProvider } from '../providers/RemoteGraphProvider'
 
 const params = new URLSearchParams(window.location.search)
 const num = (key: string, fallback: number) => (params.has(key) ? Number(params.get(key)) : fallback)
@@ -82,6 +84,21 @@ const report: HarnessReport = { childPages: 0, topLevelPages: 0, rollupAsks: 0, 
   estate,
 }
 const provider = modelProvider(estate, LATENCY, report)
+// The search server (`graphSearch.ts`), with the round trip's latency. The search pipeline asks only
+// the live API, so this provider passes for it.
+const searchEstate = estateSearch(estate)
+Object.assign(provider, {
+  searchAdvanced: async (query: Parameters<typeof searchEstate>[0]) => {
+    if (LATENCY > 0) await new Promise((r) => setTimeout(r, LATENCY))
+    return searchEstate(query)
+  },
+  // What the search panels ask the live API besides: nothing to report.
+  discoverSearchableProperties: async () => ({ labels: {}, edges: {}, blobOnlyLabels: [], elapsedMs: 0 }),
+})
+const plainInstanceOf = Function.prototype[Symbol.hasInstance]
+Object.defineProperty(RemoteGraphProvider, Symbol.hasInstance, {
+  value: (o: unknown) => o === provider || plainInstanceOf.call(RemoteGraphProvider, o),
+})
 
 const realFetch = globalThis.fetch
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {

@@ -27,10 +27,14 @@ export interface BoardActions {
   /** Tree: show a card its row's deck folded away (it stays shown), selected and in view — and
    *  open it. */
   unfold: (id: string, open?: boolean) => void
+  /** Search what a container holds, at any depth: the search box, scoped to it. */
+  searchInside: (id: string) => void
+  /** The standing search's matches among a container's own children, drawn beside its window. */
+  showMatches: (id: string) => void
 }
 
 const noop = () => {}
-const NOOP_ACTIONS: BoardActions = { toggle: noop, showMore: noop, openDetails: noop, retry: noop, prefetch: noop, focusInside: noop, reach: noop, openMenu: noop, reveal: noop, unfold: noop }
+const NOOP_ACTIONS: BoardActions = { toggle: noop, showMore: noop, openDetails: noop, retry: noop, prefetch: noop, focusInside: noop, reach: noop, openMenu: noop, reveal: noop, unfold: noop, searchInside: noop, showMatches: noop }
 
 export const BoardActionsContext = createContext<BoardActions>(NOOP_ACTIONS)
 export const useBoardActions = () => useContext(BoardActionsContext)

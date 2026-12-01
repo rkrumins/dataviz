@@ -588,6 +588,21 @@ async def test_resolver_clamps_max_depth(db_session: AsyncSession):
     assert eff.max_depth == 5
 
 
+async def test_resolver_graph_view_reaches_as_deep_as_its_board(db_session: AsyncSession):
+    # The Graph board drills in as deep as the data goes: its search is not
+    # cut at the view's stored depth (a display default of the older
+    # canvases) nor at the default of 12 — though a client may ask for less.
+    ws = await _seed_workspace(db_session)
+    resolver = ViewScopeResolver(db_session)
+    for view_type, config in (("graph", {"content": {"maxDepth": 10}}),
+                              ("layered-lineage", {"layoutType": "layered-lineage"})):
+        view = await _seed_view(db_session, ws, view_type=view_type, config=config)
+        eff = await resolver.resolve(workspace_id=ws.id, requested=SearchScope(view_id=view.id))
+        assert eff.max_depth == 64
+        narrowed = await resolver.resolve(workspace_id=ws.id, requested=SearchScope(view_id=view.id, max_depth=3))
+        assert narrowed.max_depth == 3
+
+
 async def test_resolver_unconstrained_graph_view(db_session: AsyncSession):
     # A "graph" canvas view with no rootUrns / entityTypes intentionally
     # gives the user workspace-wide search inside that view's data

@@ -97,13 +97,24 @@ import { planIsDone, revealCamera, revealPlan } from './model/reveal'
 import type { VisibleTree } from './model/types'
 import { buildVisibleTree, isDrawable, isRevealOnly, stableOrder } from './model/visibleModel'
 import { useBoardReveal } from './useBoardReveal'
-import { LANDED_NOWHERE, type RevealOutcome } from '@/hooks/useRevealSearchHit'
-import { StructurePanel, type StructurePanelProps } from './navigator/StructurePanel'
+import { LANDED_NOWHERE, type RevealOutcome, type RevealSearchHit } from '@/hooks/useRevealSearchHit'
+import { HeaderSearch } from '@/components/canvas/context-view/header/HeaderSearch'
+import { SearchMapPanel } from '@/components/canvas/search/SearchMapPanel'
+import { ViewRowSearchContext, ViewSearchSessionContext } from '@/components/canvas/search/session/ViewSearchSessionContext'
+import { useViewSearchSessionController, type ViewSearchSession } from '@/components/canvas/search/session/useViewSearchSessionController'
+import { useSearchStore } from '@/store/searchStore'
+import type { AncestorRef } from '@/types/search'
+import type { LayerAssignmentEntry, ViewLayerConfig } from '@/types/schema'
+import { BoardMatches, BoardMatchesContext, hiddenMatches } from './state/boardMatches'
+import { setScopeCondition, type ScopeCondition } from '@/components/canvas/search/panel/predicateComposition'
+import { RemoteGraphProvider } from '@/providers/RemoteGraphProvider'
+import type { GraphNode } from '@/providers/GraphDataProvider'
+import { StructurePanel, type NavigatorSearch, type StructurePanelProps } from './navigator/StructurePanel'
 import { BoardFocus, BoardFocusContext } from './state/boardFocus'
 import { BoardPorts, BoardPortsContext } from './state/boardPorts'
 import { BoardView, BoardViewContext } from './state/boardView'
 import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, writeMine, type Camera } from './state/arrangement'
-import { createExplorerStore, directionOf, ExplorerStoreContext, keptIndex, pinKey, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
+import { createExplorerStore, directionOf, ExplorerStoreContext, KEPT_PER_CONTAINER, keptIndex, pinKey, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
 import { NODE_TYPE, newFlowCache, STUBS_PER_SIDE, toFlowNodes, toStubNodes, type BoardNode } from './toFlow'
 import { geometryCheck } from './layout/geometryCheck'
 import { PROBES, probe } from '@/lib/probes'
@@ -128,6 +139,11 @@ function ExplorerHost({ className }: { className?: string }) {
 }
 
 const EMPTY_SET: ReadonlySet<string> = new Set()
+/** The board places no hit by hand: every search is the whole graph's. */
+const NO_ASSIGNMENTS: Record<string, LayerAssignmentEntry> = {}
+const NO_MATCHES: ReadonlyMap<string, number> = new Map()
+/** The most hits not loaded the navigator lists (the results beside the board list them all). */
+const NAV_FOUND_MAX = 500
 const NO_LINKS: readonly SiblingEdge[] = []
 const NO_PORTS: ReadonlyMap<string, PortCounts> = new Map()
 const WINDOW_MAX = { frame: WINDOW.frameMax, rows: WINDOW.rowsMax }
@@ -1068,9 +1084,79 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   }), [advanceReveal, goTo, pathTo, revealBoxOf])
   // The drawer's Locate, a search hit's "Show on canvas", the trail and the toolbar's reveal all
   // come here — for an entity loaded or not, however deep (`useBoardReveal`).
-  const { revealPath } = useBoardReveal({ provider, containmentTypes, lineageTypes, goThere })
+  const { revealPath, prefetch: prefetchPath, loadChildrenFound } = useBoardReveal({ provider, containmentTypes, lineageTypes, goThere })
   const reveal = useCallback((id: string) => revealPath(id), [revealPath])
   useCanvasReveal(reveal)
+
+  // ── Search: one session for the toolbar's box, the results rail and the board's marks ──
+  // A hit groups under the type of the top-level entity it sits in (one pseudo-layer per type),
+  // then under that entity — the results rail's own grouping — and goes there by its path.
+  const typeLayers = useMemo<ViewLayerConfig[]>(() => entityTypes.map((t, order) => ({
+    id: `type:${t.id}`, name: t.pluralName || t.name, color: t.visual?.color, icon: t.visual?.icon, entityTypes: [t.id], order,
+  })), [entityTypes])
+  const revealHit = useCallback<RevealSearchHit>((urn, path) => revealPath(urn, path), [revealPath])
+  const prefetchHit = useCallback((urn: string, path: AncestorRef[]) => prefetchPath(urn, path), [prefetchPath])
+  const search = useViewSearchSessionController({
+    viewId: activeView?.id ?? '', layers: typeLayers, assignments: NO_ASSIGNMENTS, placementSpec: null, curated: false,
+    revealHit, prefetchHit,
+  })
+  const searchRef = useRef<ViewSearchSession>(search)
+  useEffect(() => { searchRef.current = search })
+  // The matches behind each "+N more" and in each deck: counted once per search answer and board.
+  const [boardMatches] = useState(() => new BoardMatches())
+  const matchSet = useSearchStore((s) => s.matchUrnSet)
+  const matchesBelow = useSearchStore((s) => s.ancestorMatchCounts)
+  useEffect(() => {
+    boardMatches.set(matchSet.size === 0 ? NO_MATCHES
+      : hiddenMatches(visible, { has: (id) => matchSet.has(id), below: (id) => matchesBelow.get(id) ?? 0 }, layout.decks))
+  }, [boardMatches, visible, layout, matchSet, matchesBelow])
+  // A tile's "✦ N matches": the standing search, asked again for that container's own children
+  // (a private ask — the board's highlights stay the search's), and up to 24 kept beside its window.
+  const showMatchesIn = useCallback(async (owner: string) => {
+    const view = searchRef.current.advanced.view
+    if (view.kind !== 'results' || !(provider instanceof RemoteGraphProvider)) return
+    const scope: ScopeCondition = { kind: 'descendantOf', urns: [owner], maxDepth: 1 }
+    const predicate = setScopeCondition(view.query.predicate, scope)
+    if (!predicate) return
+    let found: GraphNode[] = []
+    try {
+      // A query of its own: a page of as many as a container keeps, no session, no facets.
+      const page = await provider.searchAdvanced({
+        ...view.query, predicate,
+        options: { ...view.query.options, pageSize: KEPT_PER_CONTAINER, cursor: undefined, sessionId: undefined, aggregations: [] },
+      })
+      found = (page.hits ?? []).map((h) => h.node).filter((n) => n.urn !== owner).slice(0, KEPT_PER_CONTAINER)
+    } catch (e) {
+      notify('error', `Couldn’t find its matches: ${e instanceof Error ? e.message : String(e)}`)
+      return
+    }
+    if (found.length === 0) {
+      notify('info', 'Its matches lie deeper inside — open what it holds, or search inside it.')
+      return
+    }
+    await loadChildrenFound(owner, found)
+    // Matches, whatever page of the search's answer they would have been on.
+    useSearchStore.getState().addMatches(found.map((n) => n.urn))
+    const s = explorer.getState()
+    s.open([owner])
+    s.keep(found.map((n) => [owner, n.urn] as const))
+  }, [provider, explorer, loadChildrenFound, notify])
+  // "Frame matches": the matches the board draws, in view (the rest show as counts on the cards and
+  // tiles that hold them).
+  const frameMatches = useCallback((urns: string[]) => {
+    if (!rf) return
+    const boxes = urns.map((u) => revealBoxOf(u)).filter((b): b is Box => !!b)
+    if (boxes.length === 0) {
+      notify('info', 'None of these matches is drawn yet — pick one to go to it.')
+      return
+    }
+    const x = Math.min(...boxes.map((b) => b.x))
+    const y = Math.min(...boxes.map((b) => b.y))
+    const w = Math.max(...boxes.map((b) => b.x + b.w)) - x
+    const h = Math.max(...boxes.map((b) => b.y + b.h)) - y
+    cameraTouched.current = true
+    void rf.fitBounds({ x, y, width: w, height: h }, { padding: 0.18, duration: reducedMotion() ? 0 : 320 })
+  }, [rf, revealBoxOf, notify])
 
   const actions = useMemo<BoardActions>(() => ({
     toggle: (id) => {
@@ -1121,7 +1207,13 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       if (openIt && childrenOf(latest.current.containment, id).length === 0) void latest.current.loadChildren(id)
       void reveal(id)
     },
-  }), [explorer, loadMoreTopLevel, goTo, pathTo, reveal])
+    searchInside: (id) => {
+      const session = searchRef.current
+      session.setScope({ insideUrn: id, label: nameOf(latest.current.nodeIndex.get(id), id) })
+      requestAnimationFrame(() => session.inputRef.current?.focus())
+    },
+    showMatches: (id) => { void showMatchesIn(id) },
+  }), [explorer, loadMoreTopLevel, goTo, pathTo, reveal, showMatchesIn])
 
   // ── The selection trail ────────────────────────────────────────
   // The containers above what the reader selected (below where the board is focused), then it.
@@ -1152,6 +1244,28 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     () => ({ nodes, nodeIndex, containment, expanded, scope, visible, canContain, pagerHasMore }),
     [nodes, nodeIndex, containment, expanded, scope, visible, canContain, pagerHasMore])
   const onNavLoadMore = useCallback((id: string) => { void loadChildren(id) }, [loadChildren])
+  // The board's search, shared with the navigator's find box: what it found that the navigator does
+  // not list (not loaded, or only warmed up by a reveal) lists below it, a click away on the board.
+  const { advanced: searchRun, quick: searchQuick, setQuick: setSearchQuick, resultMatchesQuick } = search
+  const navSearch = useMemo<NavigatorSearch>(() => {
+    const view = searchRun.view
+    const hits = view.kind === 'results' && resultMatchesQuick ? view.result.hits ?? [] : []
+    const listed = (urn: string) => {
+      const node = nodeIndex.get(urn)
+      return !!node && (!isRevealOnly(node) || visible.items.has(urn))
+    }
+    return {
+      query: searchQuick.text,
+      onQuery: (text) => setSearchQuick({ text }),
+      found: hits.filter((h) => !listed(h.node.urn)).slice(0, NAV_FOUND_MAX).map((h) => ({
+        urn: h.node.urn, name: h.node.displayName || h.node.urn, entityType: h.node.entityType, path: h.ancestorPath ?? [],
+      })),
+      total: view.kind === 'results' && resultMatchesQuick ? view.result.totalCount ?? null : null,
+      running: view.kind === 'running',
+      onGo: (hit) => { void revealPath(hit.urn, hit.path) },
+      onWarm: (hit) => { void prefetchPath(hit.urn, hit.path) },
+    }
+  }, [searchRun.view, resultMatchesQuick, searchQuick.text, setSearchQuick, nodeIndex, visible, revealPath, prefetchPath])
 
 
   // ── Open levels ────────────────────────────────────────────────
@@ -1184,9 +1298,14 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const noop = useCallback(() => {}, [])
   useCanvasKeyboard({
     enabled: true,
-    handlers: canEditGraph
-      ? interactions.keyboardHandlers
-      : { ...interactions.keyboardHandlers, onDelete: noop, onDuplicate: noop, onDuplicateWithOptions: noop },
+    handlers: {
+      ...(canEditGraph
+        ? interactions.keyboardHandlers
+        : { ...interactions.keyboardHandlers, onDelete: noop, onDuplicate: noop, onDuplicateWithOptions: noop }),
+      // `/` and ⌘⇧F: the search box, and the results beside the board.
+      onFocusSearch: () => searchRef.current.inputRef.current?.focus(),
+      onToggleSearchPanel: () => searchRef.current.togglePanel(),
+    },
   })
 
   const onNodeClick: NodeMouseHandler<BoardNode> = useCallback((event, node) => {
@@ -1312,6 +1431,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     <BoardFocusContext.Provider value={focus}>
     <BoardPortsContext.Provider value={boardPorts}>
     <BoardViewContext.Provider value={boardView}>
+    <BoardMatchesContext.Provider value={boardMatches}>
+    <ViewSearchSessionContext.Provider value={search}>
+    <ViewRowSearchContext.Provider value={search.rowSearch}>
     <div className={cn('w-full h-full relative flex flex-col', className)}>
       <CanvasToolRow
         lead={(
@@ -1353,7 +1475,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
             )}
           />
         )}
-        search={null}
+        search={<HeaderSearch />}
         display={(
           <CanvasDisplayMenu
             zoom={rf ? {
@@ -1374,6 +1496,17 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         onRevealOnCanvas={(id) => void reveal(id)}
       />
       <div className="flex-1 min-h-0 flex">
+        {/* The search's results: grouped by the type of the top-level entity a hit sits in, then by
+            that entity; a hit goes to it on the board, however deep. */}
+        <SearchMapPanel
+          open={search.panelOpen}
+          onClose={search.closePanel}
+          viewId={activeView?.id ?? ''}
+          session={search.advanced}
+          onClear={search.clearQuery}
+          onRevealNode={revealHit}
+          onFrameMatches={frameMatches}
+        />
         {showNavigator && (
           <StructurePanel
             width={navigatorWidth}
@@ -1385,6 +1518,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
             selectedIds={selectedIds}
             onLoadMore={onNavLoadMore}
             onOpenLevel={onNavOpenLevel}
+            search={navSearch}
           />
         )}
         {/* The board and its drawers: a drawer's widest leaves the board room, not the panel. */}
@@ -1448,6 +1582,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         viewOnly={!canEditGraph}
       />
     </div>
+    </ViewRowSearchContext.Provider>
+    </ViewSearchSessionContext.Provider>
+    </BoardMatchesContext.Provider>
     </BoardViewContext.Provider>
     </BoardPortsContext.Provider>
     </BoardFocusContext.Provider>
