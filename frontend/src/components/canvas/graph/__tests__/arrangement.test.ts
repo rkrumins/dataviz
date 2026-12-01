@@ -21,6 +21,11 @@ describe('reading an arrangement back', () => {
     expect(sanitizeArrangement(A)).toEqual(A)
   })
 
+  it('keeps Flow, without a direction or cards placed by hand of its own', () => {
+    const got = sanitizeArrangement({ ...A, arrangement: 'flow', directions: { flow: 'LR' }, pins: { flow: { 'a>b': { x: 0, y: 0 } } } })
+    expect(got).toMatchObject({ arrangement: 'flow', directions: {}, pins: {} })
+  })
+
   it('is none for what is not one', () => {
     for (const raw of [null, 'x', 42, [], { v: 2 }, { arrangement: 'nested' }]) expect(sanitizeArrangement(raw)).toBeNull()
   })

@@ -242,6 +242,7 @@
 /* Mid — where a deep board sits: a card says its name, at a size that reads (about 11px on
    screen, `--gx-inv-zoom`), and the rest steps back. */
 .gx-board[data-lod='mid'] .gx-detail,
+.gx-board[data-lod='mid'] .gx-path,
 .gx-board[data-lod='mid'] .gx-actions,
 .gx-board[data-lod='mid'] .gx-tab-tool,
 .gx-board[data-lod='mid'] .gx-meta,
@@ -280,6 +281,7 @@
 
 /* Far: coloured blocks and titles that read like map labels. */
 .gx-board[data-lod='far'] .gx-detail,
+.gx-board[data-lod='far'] .gx-path,
 .gx-board[data-lod='far'] .gx-actions,
 .gx-board[data-lod='far'] .gx-facts,
 .gx-board[data-lod='far'] .gx-meta,

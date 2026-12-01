@@ -13,6 +13,10 @@
  *   islands-deep  `deep` with one application per system: the system holding only the opened
  *             application merges into its island (one tab names both), and at most two levels are
  *             ever tinted — the rest are sections
+ *   flow      Flow: a domain and a system opened, their cards laid out by lineage — every line
+ *             reads left to right, each container's cards stay together in a column, and each card
+ *             names where it sits
+ *   flow-columns  `columns` in Flow: column-to-column lines between two tables, left to right
  *   tree      `deep`, in the Tree arrangement: one structure line per open card, each centred over
  *             what hangs from it, every card in its depth's lane
  *   business  `deep` in the Business view
@@ -42,9 +46,9 @@ const PORT = 5199
 const OUT = '.harness'
 const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
   : ['top', 'deep', 'islands-deep', 'islands-deep:dark', 'zoom', 'huge', 'tree', 'tree:dark', 'deep:dark', 'business', 'lines', 'system',
-    'columns', 'columns:dark', 'hover', 'focus', 'focus:dark', 'arrange', 'restore']
+    'columns', 'columns:dark', 'flow', 'flow:dark', 'flow-columns', 'hover', 'focus', 'focus:dark', 'arrange', 'restore']
 /** Edge density per fixture (Display › Edge density); the rest keep the default, On hover. */
-const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto' }
+const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto', flow: 'auto', 'flow-columns': 'auto' }
 
 /** Budgets: the slowest single layout (ms) and the longest main-thread task (ms) while stepping. */
 const BUDGET = { layoutMs: 20, longTaskMs: 200 }
@@ -232,7 +236,51 @@ try {
     await page.goto(`http://localhost:${PORT}/graph-harness.html?${query}`)
     await page.waitForSelector('.react-flow__node', { timeout: 30_000 })
     await page.waitForTimeout(600)
+    if (name.startsWith('flow')) {
+      await page.getByRole('radio', { name: 'Flow' }).click()
+      await page.waitForTimeout(500)
+    }
     await watchLongTasks(page)
+
+    if (name === 'flow') {
+      for (const id of ['d:0', 'd:0/s:0']) {
+        await settled(page)
+        await centreOn(page, id)
+        await press(page, page.locator(`.react-flow__node[data-id="${id}"] .gx-chevron`).first())
+        await page.waitForTimeout(450)
+      }
+      await settled(page)
+      await page.waitForTimeout(500)
+      const nodes = await geometry(page)
+      const at = new Map(nodes.map((n) => [n.id, n]))
+      const ids = (await lineIds(page)).filter((id) => !id.includes('stub:'))
+      const ends = (id) => id.split('>').map((end) => end.split('#')[0])
+      const backwards = ids.filter((id) => { const [s, t] = ends(id); return s !== t && at.get(s) && at.get(t) && at.get(s).x >= at.get(t).x })
+      if (ids.length === 0) fail(spec, 'no lineage drawn in Flow')
+      else if (backwards.length) fail(spec, `${backwards.length} of ${ids.length} lines read right to left: ${backwards.slice(0, 3).join(', ')}`)
+      else ok(`all ${ids.length} lines read left to right`)
+      const { groups } = await page.evaluate(() => window.__gxFlow)
+      const groupOf = new Map(groups)
+      const columns = new Map()
+      for (const n of [...nodes].sort((a, b) => a.y - b.y)) if (groupOf.has(n.id)) columns.set(n.x, [...(columns.get(n.x) ?? []), n.id])
+      const split = []
+      for (const column of columns.values()) {
+        const seen = new Set()
+        column.forEach((id, i) => {
+          const g = groupOf.get(id)
+          if (i > 0 && g !== groupOf.get(column[i - 1]) && seen.has(g)) split.push(id)
+          seen.add(g)
+        })
+      }
+      if (split.length) fail(spec, `a container's cards split up in a column: ${split.slice(0, 3).join(', ')}`)
+      else ok(`each container's cards stay together in each of ${columns.size} columns`)
+      const paths = await page.locator('.gx-path').count()
+      if (paths === 0) fail(spec, 'no card names where it sits')
+      else ok(`${paths} cards name where they sit`)
+      checkGeometry(spec, nodes, { nested: false })
+      await page.evaluate(() => window.__rf.fitView({ padding: 0.06 }))
+      await page.waitForTimeout(400)
+    }
 
     if (name === 'top') {
       // Framed again once its lineage lands and re-sorts it.
@@ -370,7 +418,7 @@ try {
       await page.waitForTimeout(300)
     }
 
-    if (name === 'columns') {
+    if (name === 'columns' || name === 'flow-columns') {
       // Two tables a flow joins: the first flow table shown in both containers' windows.
       const pick = await page.evaluate(() => {
         const H = window.__harness
@@ -537,8 +585,8 @@ try {
       await page.waitForTimeout(400)
     }
 
-    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'hover', 'focus', 'arrange', 'restore'].includes(name)) {
-      // Tree: the whole board; Nested: the opened domain.
+    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'hover', 'focus', 'arrange', 'restore'].includes(name)) {
+      // Tree: the whole board; Islands: the opened domain (Flow frames itself: it draws no domain).
       await page.evaluate((tree) => window.__rf.fitView(tree ? { padding: 0.04 } : { nodes: [{ id: 'd:0' }], padding: 0.04 }), name === 'tree')
       await page.waitForTimeout(400)
     }

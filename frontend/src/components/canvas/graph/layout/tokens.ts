@@ -44,16 +44,18 @@ const BY_DENSITY: Record<CanvasDensity, Omit<BoardTokens, 'gapFlow' | 'gapCompon
   spacious: { cardW: 280, cardH: 88, cardPad: 12, titleLines: 2, facts: true, islandTab: 40, islandPad: 14, sectionTitle: 32, sectionPad: 4, rowH: 32, rowsFooter: 32, moreH: 64, gapCross: 16 },
 }
 
-/** The lines of a card's text column, each a fixed height (px): the name (per line), the
- *  technical identifier, the type line, the facts line — and the gap between two lines. */
-export const CARD_LINE = { title: 18, id: 12, meta: 14, facts: 18, gap: 2 } as const
+/** The lines of a card's text column, each a fixed height (px): Flow's path chip, the name (per
+ *  line), the technical identifier, the type line, the facts line — and the gap between two. */
+export const CARD_LINE = { path: 16, title: 18, id: 12, meta: 14, facts: 18, gap: 2 } as const
 
 /** The technical persona's identifier line under a name (with its gap). */
 export const ID_LINE_H = CARD_LINE.id + CARD_LINE.gap
+/** Flow's path chip above a name (with its gap). */
+export const PATH_LINE_H = CARD_LINE.path + CARD_LINE.gap
 
-export function boardTokens(density: CanvasDensity | undefined, opts: { idLine?: boolean } = {}): BoardTokens {
+export function boardTokens(density: CanvasDensity | undefined, opts: { idLine?: boolean; pathLine?: boolean } = {}): BoardTokens {
   const base = BY_DENSITY[density ?? 'comfortable'] ?? BY_DENSITY.comfortable
-  const extra = opts.idLine ? ID_LINE_H : 0
+  const extra = (opts.idLine ? ID_LINE_H : 0) + (opts.pathLine ? PATH_LINE_H : 0)
   return {
     ...base,
     cardH: base.cardH + extra,

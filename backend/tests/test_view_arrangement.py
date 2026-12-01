@@ -60,6 +60,14 @@ async def test_it_round_trips(test_client, on):
     assert read["config"]["layout"]["graphArrangement"] == ARRANGEMENT
 
 
+async def test_it_keeps_the_flow_arrangement(test_client, on):
+    view = await graph_view(test_client)
+    flow = {**ARRANGEMENT, "arrangement": "flow"}
+    resp = await put(test_client, view["id"], flow)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["config"]["layout"]["graphArrangement"]["arrangement"] == "flow"
+
+
 async def test_null_clears_it(test_client, on):
     view = await graph_view(test_client)
     assert (await put(test_client, view["id"], ARRANGEMENT)).status_code == 200
@@ -118,6 +126,9 @@ async def test_an_unknown_view_is_not_found(test_client, on):
 @pytest.mark.parametrize("change", [
     {"arrangement": "grid"},
     {"directions": {"nested": "RL"}},
+    # Flow lays itself out: it keeps no direction and no cards placed by hand.
+    {"directions": {"flow": "LR"}},
+    {"pins": {"flow": {"a>b": {"x": 0, "y": 0}}}},
     {"viewport": {"x": 0, "y": 0, "zoom": 9}},
     {"windows": {"d:0": 0}},
     {"expanded": [f"d:{i}" for i in range(5001)]},

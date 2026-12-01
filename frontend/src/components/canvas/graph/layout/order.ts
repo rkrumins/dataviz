@@ -126,8 +126,8 @@ function layerComponent(
   for (const m of members) preds.set(m, [])
   for (const [s, ts] of dag) for (const t of ts) preds.get(t)!.push(s)
   const pos = new Map<string, number>()
-  const index = () => layers.forEach((layer) => layer.forEach((id, i) => pos.set(id, i)))
-  index()
+  const index = (layer: readonly string[]) => layer.forEach((id, i) => pos.set(id, i))
+  layers.forEach(index)
   const sortBy = (layer: string[], neighbours: (id: string) => string[]) => {
     const bary = new Map<string, number>()
     for (const id of layer) {
@@ -138,9 +138,10 @@ function layerComponent(
   }
   for (let sweep = 0; sweep < SWEEPS; sweep++) {
     if (sweep % 2 === 0) {
-      for (let l = 1; l < layers.length; l++) { sortBy(layers[l], (id) => preds.get(id)!); index() }
+      // Sorting a layer moves only its own cards: only it needs indexing again.
+      for (let l = 1; l < layers.length; l++) { sortBy(layers[l], (id) => preds.get(id)!); index(layers[l]) }
     } else {
-      for (let l = layers.length - 2; l >= 0; l--) { sortBy(layers[l], (id) => dag.get(id)!); index() }
+      for (let l = layers.length - 2; l >= 0; l--) { sortBy(layers[l], (id) => dag.get(id)!); index(layers[l]) }
     }
   }
   return layers.filter((layer) => layer.length > 0)

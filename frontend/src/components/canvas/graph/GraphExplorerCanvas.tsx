@@ -78,16 +78,18 @@ import { GraphBoard } from './GraphBoard'
 import type { LineLayerProps, LineLook } from './lines/LineLayer'
 import type { StructureLayerProps } from './lines/StructureLayer'
 import { reducedMotion, TWEEN_MS } from './motion'
-import { layoutBoard, newLayoutCache, type Box } from './layout/board'
+import { layoutBoard, newLayoutCache, type BoardLayout, type Box } from './layout/board'
+import { flowEdges, flowItems, FlowMemory, layoutFlow } from './layout/flow'
 import type { SiblingEdge } from './layout/order'
 import { OrderMemory } from './layout/orderMemory'
 import { boardTokens, frameChrome } from './layout/tokens'
 import { boundaryStubs, lineFrontier, portCounts, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from './model/lines'
+import type { VisibleTree } from './model/types'
 import { buildVisibleTree, isDrawable } from './model/visibleModel'
 import { BoardFocus, BoardFocusContext } from './state/boardFocus'
 import { BoardPorts, BoardPortsContext } from './state/boardPorts'
 import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, writeMine, type Camera } from './state/arrangement'
-import { createExplorerStore, ExplorerStoreContext, pinKey, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
+import { createExplorerStore, directionOf, ExplorerStoreContext, pinKey, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
 import { NODE_TYPE, newFlowCache, toFlowNodes, toStubNodes, type BoardNode } from './toFlow'
 
 export function GraphExplorerCanvas({ className }: { className?: string }) {
@@ -111,6 +113,20 @@ function ExplorerHost({ className }: { className?: string }) {
 
 const EMPTY_SET: ReadonlySet<string> = new Set()
 const NO_LINKS: readonly SiblingEdge[] = []
+/** The order memory's key for Flow's one layering of the whole board. */
+const FLOW_KEY = '__flow__'
+
+/** Where an entity is on the board — in Flow, an open container (drawn as what it holds) is where
+ *  the first card drawn out of it is. */
+function boxOf(layout: BoardLayout, tree: VisibleTree, id: string): Box | undefined {
+  const own = layout.absolute.get(id)
+  if (own) return own
+  for (const kid of tree.children.get(id) ?? []) {
+    const box = boxOf(layout, tree, kid)
+    if (box) return box
+  }
+  return undefined
+}
 const NO_IDS: readonly string[] = []
 /** Entities outside a scope its lineage is asked about, at most. */
 const MAX_BOUNDARY = 200
@@ -130,7 +146,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const { notify } = useAppNotifications()
   const explorer = useExplorerApi()
   const arrangement = useExplorer((s) => s.arrangement)
-  const direction = useExplorer((s) => s.directions[s.arrangement])
+  const direction = useExplorer(directionOf)
   const expanded = useExplorer((s) => s.expanded)
   const windows = useExplorer((s) => s.windows)
   const scope = useExplorer((s) => s.scope)
@@ -238,15 +254,31 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const showIds = usePreferencesStore((s) => s.showCanvasEntityIds) ?? true
   const showMinimap = usePreferencesStore((s) => s.showMinimap)
   const showGrid = usePreferencesStore((s) => s.showGrid)
-  const tokens = useMemo(() => boardTokens(density, { idLine: persona === 'technical' && showIds }), [density, persona, showIds])
+  const tokens = useMemo(
+    () => boardTokens(density, { idLine: persona === 'technical' && showIds, pathLine: arrangement === 'flow' }),
+    [density, persona, showIds, arrangement])
+
+  // Flow: every card in one lineage layering, held in place while its lineage lands.
+  const [flowMemory] = useState(() => new FlowMemory())
+  const flowLinks = useMemo(() => {
+    if (arrangement !== 'flow') return NO_LINKS
+    const { items } = flowItems(visible)
+    return orderMemory.edgesFor(FLOW_KEY, items, flowEdges(projection.lines, new Set(items)), lineageSettled)
+  }, [arrangement, visible, projection, orderMemory, lineageSettled])
 
   const [layoutCache] = useState(newLayoutCache)
-  const layout = useMemo(
-    () => layoutBoard(arrangement, {
-      tree: visible, tokens, direction, siblingEdges, pins, scopeRootId,
-      cache: arrangement === 'nested' ? layoutCache : undefined,
-    }),
-    [arrangement, visible, tokens, direction, siblingEdges, pins, scopeRootId, layoutCache])
+  const layout = useMemo<BoardLayout & { groups?: ReadonlyMap<string, string | null> }>(
+    () => arrangement === 'flow'
+      ? layoutFlow({ tree: visible, tokens, edges: flowLinks, memory: flowMemory, settled: lineageSettled })
+      : layoutBoard(arrangement, {
+        tree: visible, tokens, direction, siblingEdges, pins, scopeRootId,
+        cache: arrangement === 'nested' ? layoutCache : undefined,
+      }),
+    [arrangement, visible, tokens, direction, siblingEdges, pins, scopeRootId, layoutCache, flowLinks, flowMemory, lineageSettled])
+  // For the harness: each Flow card's run (the container it is drawn out of).
+  useEffect(() => {
+    if (import.meta.env.DEV) (window as unknown as { __gxFlow?: unknown }).__gxFlow = layout.groups && { groups: [...layout.groups] }
+  }, [layout])
   // For the harness (scripts/graph-shot.mjs): how long the last layout took, and whether the
   // board's lineage has landed (a container's children re-sort once when it does).
   useEffect(() => {
@@ -371,20 +403,20 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // ── The camera ─────────────────────────────────────────────────
   const [rf, setRf] = useState<ReactFlowInstance<BoardNode, Edge> | null>(null)
   // Opening or closing a card keeps it still on screen: the camera follows it by however far the
-  // layout moved it, in the same glide.
+  // layout moved it, in the same glide (in Flow, an open container is where its first card is).
   const anchor = useRef<{ id: string; before: Box } | null>(null)
   useLayoutEffect(() => {
     const a = anchor.current
     if (!a || !rf) return
     anchor.current = null
-    const after = layout.absolute.get(a.id)
+    const after = boxOf(layout, visible, a.id)
     if (!after) return
     const dx = after.x - a.before.x
     const dy = after.y - a.before.y
     if (dx === 0 && dy === 0) return
     const vp = rf.getViewport()
     void rf.setViewport({ x: vp.x - dx * vp.zoom, y: vp.y - dy * vp.zoom, zoom: vp.zoom }, { duration: reducedMotion() ? 0 : TWEEN_MS })
-  }, [layout, rf])
+  }, [layout, visible, rf])
   // The first board of a view is framed once — and once more when its lineage first lands and
   // re-sorts it, unless the reader has moved the camera by then. After that the camera moves only
   // when asked.
@@ -621,7 +653,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const actions = useMemo<BoardActions>(() => ({
     toggle: (id) => {
       const L = latest.current
-      const before = L.layout.absolute.get(id)
+      const before = boxOf(L.layout, L.visible, id)
       if (before) anchor.current = { id, before }
       const open = explorer.getState().toggle(id)
       if (open) {
@@ -814,7 +846,11 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
           <BoardLead
             path={<BoardPath scope={scope} onGo={(depth) => goTo(scope.slice(0, depth))} />}
             arrangement={arrangement}
-            onArrangement={(a) => explorer.getState().setArrangement(a)}
+            onArrangement={(a) => {
+              // Flow lays out afresh each time it is chosen.
+              if (a === 'flow' && arrangement !== 'flow') { flowMemory.forget(); orderMemory.forget([FLOW_KEY]) }
+              explorer.getState().setArrangement(a)
+            }}
             onOpenLevel={() => expandBelow.expand(rootEntities, false)}
             onCloseAll={() => {
               expandBelow.cancel()

@@ -64,7 +64,7 @@ export function sanitizeArrangement(raw: unknown): GraphArrangement | null {
     : undefined
   return {
     v: 1,
-    arrangement: raw.arrangement === 'tree' ? 'tree' : 'nested',
+    arrangement: raw.arrangement === 'tree' || raw.arrangement === 'flow' ? raw.arrangement : 'nested',
     directions,
     expanded: ids(raw.expanded, MAX_IDS),
     scope: ids(raw.scope, MAX_SCOPE),

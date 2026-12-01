@@ -301,7 +301,8 @@ export interface ViewLayoutConfig {
  */
 export interface GraphArrangement {
   v: 1;
-  arrangement: 'nested' | 'tree';
+  /** Islands (`nested`), Tree or Flow; directions and pins belong to the first two. */
+  arrangement: 'nested' | 'tree' | 'flow';
   directions?: Partial<Record<'nested' | 'tree', 'LR' | 'TB'>>;
   expanded: string[];
   scope: string[];

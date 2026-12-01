@@ -6,8 +6,11 @@
  * whose children are not all shown, and skeleton cards while a container's first page loads.
  */
 
-/** How containment is drawn: children inside their parent's frame, or below it on connector lines. */
-export type Arrangement = 'nested' | 'tree'
+/** How containment is drawn: children inside their parent (Islands), below it on lines (Tree) — or
+ *  not at all: every card in one lineage layering, its containers named on it (Flow). */
+export type Arrangement = 'nested' | 'tree' | 'flow'
+/** The arrangements that keep a reading direction, and cards placed by hand (Flow has neither). */
+export type Containment = Exclude<Arrangement, 'flow'>
 
 /** Which way the board reads: left to right, or top to bottom. */
 export type FlowDirection = 'LR' | 'TB'

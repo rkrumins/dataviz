@@ -20,6 +20,8 @@ export interface EntityNodeData extends Record<string, unknown> {
   entity: VisibleEntity
   arrangement: Arrangement
   direction: FlowDirection
+  /** Flow: the open containers it is drawn out of, outermost first (its path chip). */
+  path?: readonly string[]
 }
 export interface MoreNodeData extends Record<string, unknown> {
   kind: 'more'
@@ -83,19 +85,27 @@ export function toFlowNodes(
   const out: BoardNode[] = []
   const seen = new Set<string>()
 
+  const pathOf = (id: string): string[] | undefined => {
+    const path: string[] = []
+    for (let p = tree.items.get(id)?.parentId ?? null; p != null; p = tree.items.get(p)?.parentId ?? null) path.unshift(p)
+    return path.length > 0 ? path : undefined
+  }
   const visit = (id: string) => {
     const item = tree.items.get(id)
+    if (!item || item.kind === 'row') return
     const box = (nested ? layout.boxes : layout.absolute).get(id)
-    if (!item || !box || item.kind === 'row') return
+    // Flow draws no container: what an open one draws stands in its place.
+    if (!box) { for (const kid of tree.children.get(id) ?? []) visit(kid); return }
     const parentId = nested && item.parentId ? item.parentId : undefined
     const isFrame = nested && item.kind === 'entity' && item.display === 'frame'
-    const dataKey = `${itemKey(item)}|${arrangement}|${direction}`
+    const path = arrangement === 'flow' && item.kind === 'entity' ? pathOf(id) : undefined
+    const dataKey = `${itemKey(item)}|${arrangement}|${direction}|${path?.join(',') ?? ''}`
     const key = `${dataKey}|${boxKey(box)}|${parentId ?? ''}`
     let entry = cache.nodes.get(id)
     if (!entry || entry.key !== key) {
       const data: BoardNodeData = entry && entry.dataKey === dataKey ? entry.value.data
         : item.kind === 'entity'
-          ? { kind: 'entity', entity: item, arrangement, direction }
+          ? { kind: 'entity', entity: item, arrangement, direction, ...(path ? { path } : {}) }
           : item.kind === 'more'
             ? { kind: 'more', ownerId: item.ownerId, hidden: item.hidden, depth: item.depth }
             : { kind: 'skeleton', index: item.index }
@@ -123,6 +133,7 @@ export function toFlowNodes(
     }
     out.push(entry.value)
     seen.add(id)
+    if (arrangement === 'flow') return
     for (const kid of tree.children.get(id) ?? []) visit(kid)
   }
   for (const id of tree.roots) visit(id)

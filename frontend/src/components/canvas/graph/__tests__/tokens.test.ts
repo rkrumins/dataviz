@@ -4,9 +4,11 @@ import { boardTokens, CARD_LINE } from '../layout/tokens'
 
 const DENSITIES: CanvasDensity[] = ['minimal', 'compact', 'comfortable', 'spacious']
 
-/** A card's words, stacked: its name (a line or two), its identifier, its type line, its facts. */
-function wordsHeight({ titleLines, id, facts }: { titleLines: number; id: boolean; facts: boolean }) {
+/** A card's words, stacked: its path (Flow), its name (a line or two), its identifier, its type
+ *  line, its facts. */
+function wordsHeight({ titleLines, id, facts, path }: { titleLines: number; id: boolean; facts: boolean; path: boolean }) {
   const lines = [
+    ...(path ? [CARD_LINE.path] : []),
     ...Array.from({ length: titleLines }, () => CARD_LINE.title),
     ...(id ? [CARD_LINE.id] : []),
     CARD_LINE.meta,
@@ -19,11 +21,13 @@ function wordsHeight({ titleLines, id, facts }: { titleLines: number; id: boolea
 describe('card tokens', () => {
   it.each(DENSITIES)('a %s card holds every line it can draw, with its air above and below', (density) => {
     for (const id of [false, true]) {
-      const t = boardTokens(density, { idLine: id })
-      for (const facts of t.facts ? [false, true] : [false]) {
-        // The name takes one line when the facts line is drawn.
-        const titleLines = facts ? 1 : t.titleLines
-        expect(wordsHeight({ titleLines, id, facts }) + 2 * t.cardPad, `${density}, id ${id}, facts ${facts}`).toBeLessThanOrEqual(t.cardH)
+      for (const path of [false, true]) {
+        const t = boardTokens(density, { idLine: id, pathLine: path })
+        for (const facts of t.facts ? [false, true] : [false]) {
+          // The name takes one line when the facts line is drawn.
+          const titleLines = facts ? 1 : t.titleLines
+          expect(wordsHeight({ titleLines, id, facts, path }) + 2 * t.cardPad, `${density}, id ${id}, path ${path}, facts ${facts}`).toBeLessThanOrEqual(t.cardH)
+        }
       }
     }
   })

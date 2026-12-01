@@ -31,6 +31,14 @@ Every new capability ships behind its own switch, off by default.
     open entity is a section — a title over a hairline rule — so no more than two tinted levels are
     ever on screen. An open entity holding only one open entity is one island with it, its tab
     naming both ("Payments Hub › payments-hub-events"); a click on a name opens that level's menu.
+  - **Flow:** the board laid out by its lineage alone, as a lineage tool would — no container is
+    drawn; what an open entity holds stands in its place, every card in one layering from sources
+    on the left to consumers on the right, each container's cards kept together in a column, and
+    the cards no lineage links in a grid below. Each card names where it sits
+    ("Finance › Payments Hub"), and a click on a name opens that level's menu, to close it or focus
+    inside it. While lineage is still landing nothing jumps: what you open appears where it was,
+    and the board settles once, in one glide. **Islands | Flow | Tree** sit on one switch, and a
+    view's default can be any of them.
   - **A Tree that reads as a map:** every depth has its own lane, named at the board's left
     ("1 Domains", "2 Systems", …) and banded every other one; an open entity stands in its parent's
     row with what it holds hanging below it, centred over it, and its closed siblings stack in

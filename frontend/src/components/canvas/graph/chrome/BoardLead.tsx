@@ -1,11 +1,11 @@
 /**
  * The left of the board's toolbar: where the board is (the whole graph, or the containers focused
- * inside), how containment is drawn (Islands or Tree), the level controls — open the next level
+ * inside), how the board is laid out (Islands, Flow or Tree), the level controls — open the next level
  * of everything shown, or close it all — and the Arrange menu. On the toolbar's own type scale,
  * so it reads as one row with the tools on its right.
  */
 import type { ReactNode } from 'react'
-import { ChevronsDown, ChevronsUp, Group, Network } from 'lucide-react'
+import { ChevronsDown, ChevronsUp, Group, Network, Workflow } from 'lucide-react'
 import { HoverTip } from '@/components/ui/HoverTip'
 import { Segmented } from '@/components/ui/Segmented'
 import { cn } from '@/lib/utils'
@@ -13,6 +13,7 @@ import type { Arrangement } from '../model/types'
 
 const ARRANGEMENTS = [
   { value: 'nested' as const, label: 'Islands', icon: Group },
+  { value: 'flow' as const, label: 'Flow', icon: Workflow },
   { value: 'tree' as const, label: 'Tree', icon: Network },
 ]
 
@@ -34,8 +35,8 @@ export function BoardLead({ path, arrangement, onArrangement, onOpenLevel, onClo
   return (
     <>
       {path}
-      <HoverTip label="How containment is drawn" detail="Islands draws what an entity holds inside it; Tree hangs it below on lines. What is open stays open.">
-        <Segmented label="How containment is drawn" options={ARRANGEMENTS} value={arrangement} onChange={onArrangement} size="lg" />
+      <HoverTip label="How the board is laid out" detail="Islands draws what an entity holds inside it; Flow lays every card out by its lineage, sources first, each naming where it sits; Tree hangs what an entity holds below it, level by level. What is open stays open.">
+        <Segmented label="How the board is laid out" options={ARRANGEMENTS} value={arrangement} onChange={onArrangement} size="lg" />
       </HoverTip>
       <span className="w-px h-6 bg-black/10 dark:bg-white/10" aria-hidden />
       <HoverTip label="Open the next level" detail="Everything shown that holds others opens one level deeper.">

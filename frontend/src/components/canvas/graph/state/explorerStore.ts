@@ -10,7 +10,7 @@
 import { createContext, useContext } from 'react'
 import { createStore, useStore, type StoreApi } from 'zustand'
 import type { GraphArrangement } from '@/types/schema'
-import type { Arrangement, FlowDirection } from '../model/types'
+import type { Arrangement, Containment, FlowDirection } from '../model/types'
 
 /** A card moved by hand: where it sits, relative to what holds it. */
 export interface Point { x: number; y: number }
@@ -25,15 +25,16 @@ export const WINDOW = { frame: 12, rows: 12, frameStep: 24, rowsStep: 25, frameM
 
 export interface ExplorerState {
   arrangement: Arrangement
-  /** Reading direction per arrangement: Nested reads left to right, Tree top to bottom. */
-  directions: Record<Arrangement, FlowDirection>
+  /** Reading direction per arrangement: Islands reads left to right, Tree top to bottom (Flow
+   *  always left to right). */
+  directions: Record<Containment, FlowDirection>
   expanded: ReadonlySet<string>
   /** Per container, how many of its children are shown (absent = the default window). */
   windows: Readonly<Record<string, number>>
   /** Drilled-in path, outermost first (empty = the whole board). */
   scope: readonly string[]
-  /** Cards moved by hand, per arrangement. */
-  pins: Readonly<Record<Arrangement, Pins>>
+  /** Cards moved by hand, per arrangement (Flow lays itself out: none). */
+  pins: Readonly<Record<Containment, Pins>>
 
   setArrangement: (a: Arrangement) => void
   setDirection: (d: FlowDirection) => void
@@ -57,8 +58,12 @@ export interface ExplorerState {
 
 export type ExplorerStore = StoreApi<ExplorerState>
 
-const DIRECTIONS: Record<Arrangement, FlowDirection> = { nested: 'LR', tree: 'TB' }
-const NO_PINS: Readonly<Record<Arrangement, Pins>> = { nested: {}, tree: {} }
+const DIRECTIONS: Record<Containment, FlowDirection> = { nested: 'LR', tree: 'TB' }
+const NO_PINS: Readonly<Record<Containment, Pins>> = { nested: {}, tree: {} }
+
+/** The reading direction an arrangement lays out in. */
+export const directionOf = (s: Pick<ExplorerState, 'arrangement' | 'directions'>): FlowDirection =>
+  s.arrangement === 'flow' ? 'LR' : s.directions[s.arrangement]
 
 /** The explorer state a saved arrangement stands for. */
 export function stateOf(a: GraphArrangement): Pick<ExplorerState, 'arrangement' | 'directions' | 'expanded' | 'windows' | 'scope' | 'pins'> {
@@ -83,7 +88,7 @@ export function createExplorerStore(init?: GraphArrangement | null): ExplorerSto
     pins: start?.pins ?? NO_PINS,
 
     setArrangement: (arrangement) => set({ arrangement }),
-    setDirection: (d) => set((s) => ({ directions: { ...s.directions, [s.arrangement]: d } })),
+    setDirection: (d) => set((s) => (s.arrangement === 'flow' ? s : { directions: { ...s.directions, [s.arrangement]: d } })),
     toggle: (id) => {
       const next = new Set(get().expanded)
       const open = !next.has(id)
@@ -118,6 +123,7 @@ export function createExplorerStore(init?: GraphArrangement | null): ExplorerSto
     },
     setScope: (scope) => set({ scope: [...scope] }),
     pin: (key, at) => set((s) => {
+      if (s.arrangement === 'flow') return s
       // Kept last: the card moved most recently wins a clash with an older one.
       const rest = { ...s.pins[s.arrangement] }
       delete rest[key]
@@ -125,6 +131,7 @@ export function createExplorerStore(init?: GraphArrangement | null): ExplorerSto
     }),
     unpin: (keys) => {
       const s = get()
+      if (s.arrangement === 'flow') return
       const cur = s.pins[s.arrangement]
       if (!keys.some((k) => k in cur)) return
       const next = { ...cur }

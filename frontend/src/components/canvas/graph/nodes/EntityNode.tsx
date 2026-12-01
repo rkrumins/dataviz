@@ -149,12 +149,49 @@ function Meta({ look, count, noun }: { look: Look; count?: number | null; noun?:
 
 const ID_STYLE: CSSProperties = { direction: 'rtl', textAlign: 'left' }
 
-/** A card's words, each line a fixed height (`CARD_LINE`: name 18 a line, identifier 12, type
- *  line 14, facts 18, 2 apart), centred in the card: its name, its identifier (Technical view),
- *  its type line, and its facts. */
-function CardText({ look, facts, lines }: { look: Look; facts: CardFacts | null; lines: 1 | 2 }) {
+/** One container on a Flow card's path chip: a click opens its menu (close it, focus inside it…). */
+function PathStep({ id }: { id: string }) {
+  const actions = useBoardActions()
+  const node = useEntityNode(id)
+  const persona = usePersonaMode()
+  const name = resolveEntityName(node?.data, persona, id)
+  return (
+    <button
+      type="button"
+      className="gx-step nodrag nopan truncate min-w-0 max-w-[110px] hover:text-ink transition-colors"
+      data-menu-id={id}
+      title={name}
+      onClick={(e) => { e.stopPropagation(); actions.openMenu(id, e) }}
+    >
+      {name}
+    </button>
+  )
+}
+
+/** Flow: the open containers a card is drawn out of — the innermost two, the rest folded. */
+function PathChip({ path }: { path: readonly string[] }) {
+  const shown = path.slice(-2)
+  const sep = <ChevronRight className="w-2.5 h-2.5 flex-shrink-0 opacity-60" aria-hidden />
+  return (
+    <span className="gx-path flex items-center gap-0.5 min-w-0 h-4 text-[10.5px] leading-4 text-ink-muted">
+      {path.length > shown.length && <><span className="flex-shrink-0" title={`${path.length - shown.length} more above`}>…</span>{sep}</>}
+      {shown.map((id, i) => (
+        <span key={id} className="contents">
+          {i > 0 && sep}
+          <PathStep id={id} />
+        </span>
+      ))}
+    </span>
+  )
+}
+
+/** A card's words, each line a fixed height (`CARD_LINE`: Flow's path 16, name 18 a line,
+ *  identifier 12, type line 14, facts 18, 2 apart), centred in the card: where it sits (Flow), its
+ *  name, its identifier (Technical view), its type line, and its facts. */
+function CardText({ look, facts, lines, path }: { look: Look; facts: CardFacts | null; lines: 1 | 2; path?: readonly string[] }) {
   return (
     <span className="gx-text flex flex-col justify-center gap-0.5 min-w-0 flex-1">
+      {path && path.length > 0 && <PathChip path={path} />}
       <span
         className={cn('gx-name text-ink text-[13.5px] leading-[18px] font-semibold tracking-tight break-words', lines === 1 ? 'line-clamp-1' : 'line-clamp-2')}
         title={look.name}
@@ -320,7 +357,7 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
       data-entity-id={id}
     >
       <IconTile icon={look.icon} color={look.color} />
-      <CardText look={look} facts={facts} lines={facts ? 1 : t.titleLines} />
+      <CardText look={look} facts={facts} lines={facts ? 1 : t.titleLines} path={data.path} />
       <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
       <HoverTools id={id} name={look.name} deep={entity.deep} />
       <PortRails end={id} />
@@ -419,7 +456,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
     >
       <div className="gx-rows-head relative flex items-center gap-2.5 px-2.5" style={{ height: t.cardH }}>
         <IconTile icon={look.icon} color={look.color} />
-        <CardText look={look} facts={facts} lines={facts ? 1 : t.titleLines} />
+        <CardText look={look} facts={facts} lines={facts ? 1 : t.titleLines} path={data.path} />
         <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
         <HoverTools id={id} name={look.name} deep={entity.deep} />
         <PortRails end={id} />

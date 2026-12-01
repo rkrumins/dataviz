@@ -1323,7 +1323,8 @@ class GraphArrangement(BaseModel):
     ``config.layout.graphArrangement`` (``PUT /views/{id}/arrangement``); each reader's own is
     kept in their browser, in this same shape."""
     v: Literal[1] = 1
-    arrangement: Literal["nested", "tree"] = "nested"
+    # Islands ("nested"), Tree or Flow; directions and pins belong to the first two.
+    arrangement: Literal["nested", "tree", "flow"] = "nested"
     directions: Dict[Literal["nested", "tree"], Literal["LR", "TB"]] = Field(default_factory=dict)
     expanded: List[str] = Field(default_factory=list, max_length=ARRANGEMENT_MAX_IDS)
     scope: List[str] = Field(default_factory=list, max_length=64)
