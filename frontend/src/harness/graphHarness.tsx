@@ -70,6 +70,8 @@ const report: HarnessReport = { childPages: 0, topLevelPages: 0, rollupAsks: 0, 
   appLinks: (app: string) => appLinks(app, shape),
   /** Go to an entity on the board, as the drawer's Locate does. */
   reveal: (urn: string) => revealNodeOnCanvas(urn),
+  /** How much the canvas holds: loaded entities and relationships (the scale probe reads them). */
+  held: () => ({ nodes: useCanvasStore.getState().nodes.length, edges: useCanvasStore.getState().edges.length }),
   /** Entities in the estate (a number: they are generated, never held). */
   total: (() => {
     const s = shape

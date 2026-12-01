@@ -160,12 +160,19 @@ export function nodeOf(urn: string, shape: EstateShape): GraphNode {
   } as unknown as GraphNode
 }
 
-/** A container's children, in the server's order (by name, then id). */
+const childLists = new WeakMap<EstateShape, Map<string, string[]>>()
+/** A container's children, in the server's order (by name, then id) — sorted once per container. */
 export function childrenOf(urn: string, shape: EstateShape): string[] {
+  let lists = childLists.get(shape)
+  if (!lists) childLists.set(shape, (lists = new Map()))
+  const known = lists.get(urn)
+  if (known) return known
   const n = childCountOf(urn, shape)
   const prefix = PREFIX[LEVELS[urn.split('/').length]]
   const ids = Array.from({ length: n }, (_, i) => `${urn}/${prefix}:${i}`)
-  return ids.sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true }) || (a < b ? -1 : 1))
+  const sorted = ids.sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true }) || (a < b ? -1 : 1))
+  lists.set(urn, sorted)
+  return sorted
 }
 
 export function topLevel(shape: EstateShape): string[] {
@@ -188,21 +195,32 @@ const TIERS = 4
 
 const appUrn = (d: number, s: number, a: number) => `d:${d}/s:${s}/a:${a}`
 
+/** Lineage runs between the first systems of each domain and their first applications (all of
+ *  them in the default estate) — so an estate of hundreds of systems of hundreds of applications
+ *  each costs no more to answer a roll-up for than the default one. */
+const LINKED = { systems: 8, applications: 6 }
+const linked = (shape: EstateShape) => ({
+  systems: Math.min(shape.systems, LINKED.systems),
+  applications: Math.min(shape.applications, LINKED.applications),
+})
+
 /** The applications an application feeds. */
 export function appLinks(app: string, shape: EstateShape): string[] {
   const [d, s, a] = parse(app)
+  const span = linked(shape)
+  if (s >= span.systems || a >= span.applications) return []
   const h = hash(app)
   const out = new Set<string>()
   const tier = d % TIERS
   if (tier < TIERS - 1) {
     const peers = Math.ceil((shape.domains - tier - 1) / TIERS)
     const td = tier + 1 + TIERS * ((h >>> 4) % Math.max(1, peers))
-    if (td < shape.domains) out.add(appUrn(td, (h >>> 8) % shape.systems, (h >>> 12) % shape.applications))
+    if (td < shape.domains) out.add(appUrn(td, (h >>> 8) % span.systems, (h >>> 12) % span.applications))
   }
   // One system in three hands on to the next through its first application; one application in
   // three to the next in its system.
-  if (a === 0 && hash(`d:${d}/s:${s}`) % 3 === 0 && s + 1 < shape.systems) out.add(appUrn(d, s + 1, (h >>> 16) % shape.applications))
-  if ((h >>> 5) % 3 === 0 && a + 1 < shape.applications) out.add(appUrn(d, s, a + 1))
+  if (a === 0 && hash(`d:${d}/s:${s}`) % 3 === 0 && s + 1 < span.systems) out.add(appUrn(d, s + 1, (h >>> 16) % span.applications))
+  if ((h >>> 5) % 3 === 0 && a + 1 < span.applications) out.add(appUrn(d, s, a + 1))
   return [...out]
 }
 
@@ -212,9 +230,10 @@ function appSources(app: string, shape: EstateShape): string[] {
   let index = reverseLinks.get(shape)
   if (!index) {
     index = new Map()
+    const span = linked(shape)
     for (let d = 0; d < shape.domains; d++) {
-      for (let s = 0; s < shape.systems; s++) {
-        for (let a = 0; a < shape.applications; a++) {
+      for (let s = 0; s < span.systems; s++) {
+        for (let a = 0; a < span.applications; a++) {
           const src = appUrn(d, s, a)
           for (const t of appLinks(src, shape)) index.set(t, [...(index.get(t) ?? []), src])
         }
@@ -229,10 +248,12 @@ function appSources(app: string, shape: EstateShape): string[] {
 function appsOf(urn: string, shape: EstateShape): string[] {
   const path = urn.split('/')
   if (path.length >= 3) return [path.slice(0, 3).join('/')]
+  // Only the applications that carry lineage (`LINKED`).
+  const span = linked(shape)
   const out: string[] = []
-  const systems = path.length === 2 ? [Number(path[1].split(':')[1])] : Array.from({ length: shape.systems }, (_, i) => i)
+  const systems = path.length === 2 ? [Number(path[1].split(':')[1])].filter((s) => s < span.systems) : Array.from({ length: span.systems }, (_, i) => i)
   const d = parse(urn)[0]
-  for (const s of systems) for (let a = 0; a < shape.applications; a++) out.push(appUrn(d, s, a))
+  for (const s of systems) for (let a = 0; a < span.applications; a++) out.push(appUrn(d, s, a))
   return out
 }
 
