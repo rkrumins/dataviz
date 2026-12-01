@@ -20,7 +20,7 @@ import pytest
 from backend.app.providers.falkordb_provider import (
     AggRunMeta, FalkorDBProvider, _encode_keyset_cursor, _ident_match,
 )
-from backend.common.models.graph import ChildrenBatchParent, EdgeQuery, NodeQuery
+from backend.common.models.graph import ChildrenBatchParent, EdgeQuery, GraphEdge, GraphNode, NodeQuery
 
 pytestmark = pytest.mark.integration
 
@@ -338,3 +338,34 @@ async def test_a_level_drill_works_on_a_source_keyed_by_urn():
             await p._graph.delete()
         except Exception as exc:  # pragma: no cover - cleanup best effort
             print(f"WARNING: leaked test graph {p._graph_name!r} ({exc})")
+
+
+# ── Writes: land on an entity held by its mapped identity, never beside it ──
+
+async def _one(p, cypher):
+    return (await p._query(cypher)).result_set[0][0]
+
+
+async def test_an_edge_drawn_between_unstamped_entities_lands_on_them(mapped):
+    nodes = await _one(mapped, "MATCH (n) RETURN count(n)")
+    assert await mapped.create_edge(
+        GraphEdge(id="e-new", sourceUrn="c3", targetUrn="c2", edgeType="FLOWS_TO"))
+    assert await _one(mapped, "MATCH ({id:'c3'})-[r:FLOWS_TO]->({id:'c2'}) RETURN count(r)") == 1
+    assert await _one(mapped, "MATCH (n) RETURN count(n)") == nodes
+
+
+async def test_a_new_entity_is_placed_under_an_unstamped_container(mapped):
+    assert await mapped.create_node(
+        GraphNode(urn="c9", entityType="Column", displayName="e_new"),
+        GraphEdge(id="h9", sourceUrn="t2", targetUrn="c9", edgeType="CONTAINS"))
+    assert await _one(mapped, "MATCH ({id:'t2'})-[r:CONTAINS]->({urn:'c9'}) RETURN count(r)") == 1
+    assert await _one(mapped, "MATCH (n:Table) RETURN count(n)") == 2
+
+
+async def test_saving_an_entity_held_by_its_mapped_identity_updates_it(mapped):
+    await mapped.save_custom_graph(
+        [GraphNode(urn="t2", entityType="Table", displayName="orders_v2")],
+        [GraphEdge(id="e-t2c1", sourceUrn="t2", targetUrn="c1", edgeType="CONTAINS")])
+    assert await _one(mapped, "MATCH (n:Table) RETURN count(n)") == 2          # no duplicate
+    assert await _one(mapped, "MATCH (n:Table {id:'t2'}) RETURN n.displayName") == "orders_v2"
+    assert await _one(mapped, "MATCH ({id:'t2'})-[r:CONTAINS]->({id:'c1'}) RETURN count(r)") == 1

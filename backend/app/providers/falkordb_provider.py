@@ -2264,6 +2264,45 @@ def _identity_str(value: Any) -> Optional[str]:
     return value if isinstance(value, str) else str(value)
 
 
+def _conformance_stamp(ident: str, name_prop: str, stamp_urn: bool, stamp_name: bool) -> Tuple[str, str]:
+    """``(SET, WHERE)`` of the conformance stamp (``stamp_identity_urns``) on ``n``.
+
+    Two cases per property:
+      FILL     — the canonical value is missing, so take it from the source property;
+      RE-POINT — we filled it before from a DIFFERENT property (the marker says so),
+                 so the mapping changed under us and the old value is stale.
+    A node with no marker and a value present is native data: excluded by both.
+
+    The two properties are stamped in ONE pass (the full stamp scans; two passes would
+    double the cost on a multi-million-node graph), which means the WHERE matches a node
+    that qualifies for EITHER. Each SET is therefore guarded by its OWN condition — an
+    unguarded pair would let a node that only needed a displayName fill also have its
+    native urn overwritten."""
+    sets, wheres = [], []
+    if stamp_urn:
+        urn_cond = (
+            f"((n.`urn` IS NULL OR (n.`urnSource` IS NOT NULL AND n.`urnSource` <> $ident)) "
+            f"AND n.`{ident}` IS NOT NULL)"
+        )
+        sets.append(
+            f"n.`urn` = CASE WHEN {urn_cond} THEN n.`{ident}` ELSE n.`urn` END, "
+            f"n.`urnSource` = CASE WHEN {urn_cond} THEN $ident ELSE n.`urnSource` END"
+        )
+        wheres.append(urn_cond)
+    if stamp_name:
+        name_cond = (
+            f"((n.`displayName` IS NULL OR (n.`nameSource` IS NOT NULL "
+            f"AND n.`nameSource` <> $nameProp)) AND n.`{name_prop}` IS NOT NULL)"
+        )
+        sets.append(
+            f"n.`displayName` = CASE WHEN {name_cond} THEN n.`{name_prop}` "
+            f"ELSE n.`displayName` END, "
+            f"n.`nameSource` = CASE WHEN {name_cond} THEN $nameProp ELSE n.`nameSource` END"
+        )
+        wheres.append(name_cond)
+    return ", ".join(sets), " OR ".join(wheres)
+
+
 #: The identity property ONE trace request runs under, tagged with the
 #: provider it belongs to. The provider instance is shared across requests and
 #: ``set_node_identity`` re-points it for each, so a walk that read the
@@ -5536,41 +5575,7 @@ class FalkorDBProvider(GraphDataProvider):
         if max_id < 0:
             return 0
 
-        # Two cases per property:
-        #   FILL     — the canonical value is missing, so take it from the source property;
-        #   RE-POINT — we filled it before from a DIFFERENT property (the marker says so),
-        #              so the mapping changed under us and the old value is stale.
-        # A node with no marker and a value present is native data: excluded by both.
-        #
-        # The two properties are stamped in ONE pass (these are full scans; two passes would
-        # double the cost on a multi-million-node graph), which means the WHERE matches a node
-        # that qualifies for EITHER. Each SET is therefore guarded by its OWN condition — an
-        # unguarded pair would let a node that only needed a displayName fill also have its
-        # native urn overwritten.
-        sets, wheres = [], []
-        if stamp_urn:
-            urn_cond = (
-                f"((n.`urn` IS NULL OR (n.`urnSource` IS NOT NULL AND n.`urnSource` <> $ident)) "
-                f"AND n.`{ident}` IS NOT NULL)"
-            )
-            sets.append(
-                f"n.`urn` = CASE WHEN {urn_cond} THEN n.`{ident}` ELSE n.`urn` END, "
-                f"n.`urnSource` = CASE WHEN {urn_cond} THEN $ident ELSE n.`urnSource` END"
-            )
-            wheres.append(urn_cond)
-        if stamp_name:
-            name_cond = (
-                f"((n.`displayName` IS NULL OR (n.`nameSource` IS NOT NULL "
-                f"AND n.`nameSource` <> $nameProp)) AND n.`{name_prop}` IS NOT NULL)"
-            )
-            sets.append(
-                f"n.`displayName` = CASE WHEN {name_cond} THEN n.`{name_prop}` "
-                f"ELSE n.`displayName` END, "
-                f"n.`nameSource` = CASE WHEN {name_cond} THEN $nameProp ELSE n.`nameSource` END"
-            )
-            wheres.append(name_cond)
-        set_clause = ", ".join(sets)
-        where_clause = " OR ".join(wheres)
+        set_clause, where_clause = _conformance_stamp(ident, name_prop, stamp_urn, stamp_name)
 
         width = 50_000
         stamped = 0
@@ -5619,6 +5624,48 @@ class FalkorDBProvider(GraphDataProvider):
                 self._graph_name, stamped, ident if stamp_urn else "—",
                 name_prop if stamp_name else "—",
             )
+        return stamped
+
+    async def stamp_identity_for(self, urns: Iterable[str], *, source_writable: bool = False) -> int:
+        """The conformance stamp (:meth:`stamp_identity_urns`) for just these nodes, named by
+        their identity: run before a write keyed on ``urn`` addresses them.
+
+        A node the full stamp has not reached (added since its last run, or written by another
+        tool) carries only its mapped property. A write that MERGEd it by ``urn`` created a
+        duplicate beside it, and one that MATCHed it by ``urn`` silently did nothing. Stamped
+        first, both land on it. One label-qualified seek on the mapped property per label;
+        identities no node carries are skipped, not scanned for. Sends nothing for a source
+        keyed by ``urn``, or behind a dedicated projection unless the caller writes the source
+        itself (``source_writable``). Best-effort: a failure is logged and the write proceeds.
+        Returns properties stamped."""
+        ident = str(self._identity_property()).replace("`", "")
+        if not _identity_mapped(ident):
+            return 0
+        if getattr(self, "_projection_mode", None) == "dedicated" and not source_writable:
+            return 0
+        wanted = list(dict.fromkeys(u for u in urns if u))
+        if not wanted:
+            return 0
+        name_prop = str(getattr(self, "_name_property", None) or "name").replace("`", "")
+        stamp_name = bool(name_prop) and name_prop != "displayName"
+        set_clause, where_clause = _conformance_stamp(ident, name_prop, True, stamp_name)
+        stamped = 0
+        try:
+            for label, bucket in await self._label_buckets(wanted):
+                if not label:
+                    continue        # under no label: no node carries these identities
+                r = await self._query(
+                    f"MATCH (n:{label}) WHERE n.`{ident}` IN $ids AND ({where_clause}) "
+                    f"SET {set_clause}",
+                    params={"ids": bucket, "ident": ident, "nameProp": name_prop},
+                    op="identity.stamp_for",
+                )
+                stamped += int(getattr(r, "properties_set", 0) or 0)
+        except Exception as exc:
+            if _is_load_shed(exc):
+                raise
+            logger.warning("FalkorDB %s: scoped identity stamp failed (the write proceeds): %s",
+                           self._graph_name, exc)
         return stamped
 
     async def ensure_indices(
@@ -16377,6 +16424,13 @@ class FalkorDBProvider(GraphDataProvider):
         except ValueError:
             batch_size = 2000
 
+        # Under a mapped identity, a node held by its mapped property alone is
+        # stamped first, so the urn-keyed MERGE / MATCH below land on it.
+        await self.stamp_identity_for(
+            [n.urn for n in nodes] + [u for e in edges for u in (e.source_urn, e.target_urn)],
+            source_writable=True,
+        )
+
         # Observed-casing maps: everything this call CREATES is written in
         # the graph's existing casing (or mints the canonical one) so one
         # logical type/label never fragments across case variants.
@@ -16636,6 +16690,8 @@ class FalkorDBProvider(GraphDataProvider):
                 )
                 edge_native, edge_bag = _split_edge_properties(
                     containment_edge.properties, native_keys)
+                # The parent may be held by its mapped identity alone (see stamp_identity_for).
+                await self.stamp_identity_for([containment_edge.source_urn], source_writable=True)
                 await self._query(
                     f"""
                     MATCH (a {{urn: $src}}) MATCH (b {{urn: $tgt}})
@@ -16674,6 +16730,8 @@ class FalkorDBProvider(GraphDataProvider):
             )
             native_keys = await self._edge_native_keys("create_edge", rel_type, edge.properties)
             native, bag = _split_edge_properties(edge.properties, native_keys)
+            # Either end may be held by its mapped identity alone (see stamp_identity_for).
+            await self.stamp_identity_for([edge.source_urn, edge.target_urn], source_writable=True)
             await self._query(
                 f"MATCH (a {{urn: $src}}) MATCH (b {{urn: $tgt}}) "
                 f"MERGE (a)-[r:{rel_type}]->(b) "

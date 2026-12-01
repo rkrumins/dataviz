@@ -168,6 +168,7 @@ tests/test_helm_worker_lanes.py
 tests/test_housekeeping_loops.py
 tests/test_identity_minting_guard.py
 tests/test_identity_read_guard.py
+tests/test_identity_write_stamp.py
 tests/test_idp_link_requests.py
 tests/test_import_export_idempotency.py
 tests/test_import_formats.py

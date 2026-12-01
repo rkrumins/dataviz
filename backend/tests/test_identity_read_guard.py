@@ -24,6 +24,8 @@ PROVIDER = Path(__file__).resolve().parents[1] / "app" / "providers" / "falkordb
 _ROLLUP = ("a rollup-cell read: the materialiser writes :AGGREGATED only between nodes it "
            "matched by urn (falkordb_materialize), so every cell end has one")
 _WRITE = "a write or its index: keyed on urn by design (the identity stamp writes it)"
+_STAMPED_WRITE = ("a write keyed on urn AFTER stamp_identity_for: the nodes it addresses are "
+                  "stamped first, so its urn-keyed MERGE / MATCH lands on them")
 _DEAD = "unreachable (no route or caller) — listed for removal, not conversion"
 
 ALLOWED = {
@@ -42,9 +44,9 @@ ALLOWED = {
     "_warmup_urn_label_cache_for_aggregation": _ROLLUP + " (its per-label pass goes through the identity)",
     "ensure_projections": _WRITE,
     "_ensure_label_urn_indexes": _WRITE,
-    "save_custom_graph": _WRITE,
-    "create_node": _WRITE,
-    "create_edge": _WRITE,
+    "save_custom_graph": _STAMPED_WRITE,
+    "create_node": _STAMPED_WRITE,
+    "create_edge": _STAMPED_WRITE,
     "_get_ancestor_dag_pair": _WRITE + " (feeds the rollup write hooks)",
     "on_containment_changed": _WRITE + " (cache invalidation hook)",
     "get_trace_lineage": _DEAD,
