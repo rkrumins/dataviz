@@ -104,6 +104,8 @@ import { BoardView, BoardViewContext } from './state/boardView'
 import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, writeMine, type Camera } from './state/arrangement'
 import { createExplorerStore, directionOf, ExplorerStoreContext, pinKey, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
 import { NODE_TYPE, newFlowCache, STUBS_PER_SIDE, toFlowNodes, toStubNodes, type BoardNode } from './toFlow'
+import { geometryCheck } from './layout/geometryCheck'
+import { PROBES, probe } from '@/lib/probes'
 
 export function GraphExplorerCanvas({ className }: { className?: string }) {
   const viewId = useActiveView()?.id ?? 'none'
@@ -227,12 +229,12 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     ? (scopeTotal != null ? Math.max(0, scopeTotal - scopeLoaded) || null : null)
     : feed.total != null ? Math.max(0, feed.total - topLevelCount) || null : null
   const topMore = useMemo(() => (hasTopMore ? { hidden: topHidden } : undefined), [hasTopMore, topHidden])
-  const visible = useMemo(() => buildVisibleTree({
+  const visible = useMemo(() => probe.time('board.visible', () => buildVisibleTree({
     nodes, nodeIndex, containment, expanded, windows,
     loading: loadingNodes ?? EMPTY_SET, failed: failedNodes ?? EMPTY_SET, pagerHasMore,
     scopeRootId, canContain, frameWindow: WINDOW.frame, rowsWindow: WINDOW.rows, topMore,
     windowMax: WINDOW_MAX,
-  }), [nodes, nodeIndex, containment, expanded, windows, loadingNodes, failedNodes, pagerHasMore, scopeRootId, canContain, topMore])
+  })), [nodes, nodeIndex, containment, expanded, windows, loadingNodes, failedNodes, pagerHasMore, scopeRootId, canContain, topMore])
 
   // ── Lineage ────────────────────────────────────────────────────
   const isContainment = useViewIsContainmentEdge()
@@ -282,9 +284,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     return out
   }, [aggregatedEdges, holderEdges])
   const parentOf = useCallback((id: string) => containment.parentEdgeOf.get(id)?.source, [containment])
-  const projection = useMemo(
-    () => projectLines({ tree: visible, parentOf, relationships, cells, frontier, links: linkEdges }),
-    [visible, parentOf, relationships, cells, frontier, linkEdges])
+  const projection = useMemo(() => {
+    probe.set('lines.input', relationships.length)
+    return probe.time('board.lines', () => projectLines({ tree: visible, parentOf, relationships, cells, frontier, links: linkEdges }))
+  }, [visible, parentOf, relationships, cells, frontier, linkEdges])
   // The top level arrives without relationships (its pages carry entities alone): the links between
   // its loaded entities are read once, when it holds still. Pages below bring their own.
   const topIds = useMemo(
@@ -360,25 +363,25 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     [arrangement, selectedForRows, unfolded])
   const [layoutCache] = useState(newLayoutCache)
   const layout = useMemo<BoardLayout & Partial<Pick<FlowLayout, 'groups' | 'columns' | 'grid'>>>(
-    () => arrangement === 'flow'
+    () => probe.time('board.layout', () => arrangement === 'flow'
       ? layoutFlow({ tree: visible, tokens, edges: flowLinks, memory: flowMemory, settled: lineageSettled })
       : layoutBoard(arrangement, {
         tree: visible, tokens, direction, siblingEdges, pins, scopeRootId,
         cache: arrangement === 'nested' ? layoutCache : undefined,
         featured,
-      }),
+      })),
     [arrangement, visible, tokens, direction, siblingEdges, pins, scopeRootId, layoutCache, flowLinks, flowMemory, lineageSettled, featured])
   // For the harness: each Flow card's run (the container it is drawn out of).
   useEffect(() => {
-    if (import.meta.env.DEV) (window as unknown as { __gxFlow?: unknown }).__gxFlow = layout.groups && { groups: [...layout.groups] }
+    if (PROBES) (window as unknown as { __gxFlow?: unknown }).__gxFlow = layout.groups && { groups: [...layout.groups] }
   }, [layout])
   // For the harness (scripts/graph-shot.mjs): how long the last layout took, and whether the
   // board's lineage has landed (a container's children re-sort once when it does).
   useEffect(() => {
-    if (import.meta.env.DEV) (window as unknown as { __gxLayoutMs?: number }).__gxLayoutMs = layout.elapsedMs
+    if (PROBES) (window as unknown as { __gxLayoutMs?: number }).__gxLayoutMs = layout.elapsedMs
   }, [layout])
   useEffect(() => {
-    if (import.meta.env.DEV) (window as unknown as { __gxLineageSettled?: boolean }).__gxLineageSettled = lineageSettled
+    if (PROBES) (window as unknown as { __gxLineageSettled?: boolean }).__gxLineageSettled = lineageSettled
   }, [lineageSettled])
 
   const [flowCache] = useState(newFlowCache)
@@ -386,7 +389,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     () => boundaryStubs(folding.lines).map((st) => (st.entity === FOLD ? { ...st, folded: folding.folded.get(st.side) } : st)),
     [folding])
   const flowNodes = useMemo(() => {
-    const board = toFlowNodes(visible, layout, arrangement, direction, flowCache)
+    const board = probe.time('board.toFlow', () => toFlowNodes(visible, layout, arrangement, direction, flowCache))
+    probe.set('board.nodes', board.length)
     return stubs.length === 0 ? board : [...board, ...toStubNodes(stubs, layout, tokens)]
   }, [visible, layout, arrangement, direction, flowCache, stubs, tokens])
   // An entity's type colour (the tree's branches shade from a parent's to its child's).
@@ -419,7 +423,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   }, [structure, visible, nodeIndex, entityTypes])
   // For the harness: the tree's lanes and what hangs from each open card.
   useEffect(() => {
-    if (import.meta.env.DEV) (window as unknown as { __gxTree?: unknown }).__gxTree = structure && { lanes: structure.lanes, rows: [...structure.rows], decks: [...(layout.decks?.keys() ?? [])] }
+    if (PROBES) (window as unknown as { __gxTree?: unknown }).__gxTree = structure && { lanes: structure.lanes, rows: [...structure.rows], decks: [...(layout.decks?.keys() ?? [])] }
   }, [structure, layout])
 
   // An entity's menu, opened from somewhere other than its own node (a level named in an island's
@@ -566,11 +570,59 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   useEffect(() => { focus.configure(lineMotion, renderMode !== 'click') }, [focus, lineMotion, renderMode])
   // For the harness's hover budget: the focus store, to count what a hover notifies.
   useEffect(() => {
-    if (import.meta.env.DEV) (window as unknown as { __gxFocus?: BoardFocus }).__gxFocus = focus
+    if (PROBES) (window as unknown as { __gxFocus?: BoardFocus }).__gxFocus = focus
   }, [focus])
 
   // ── The camera ─────────────────────────────────────────────────
   const [rf, setRf] = useState<ReactFlowInstance<BoardNode, Edge> | null>(null)
+  // For the scale harness (scripts/graph-scale.mjs): the no-overlap gate over what React Flow
+  // draws (and, settled, that it draws exactly where the layout put it), a sampler for glides, and
+  // a promise that the board has settled — no page in flight, no glide, lineage landed.
+  useEffect(() => {
+    if (!PROBES || !rf) return
+    const w = window as unknown as Record<string, unknown>
+    const drawn = () => {
+      const nested = explorer.getState().arrangement === 'nested'
+      return {
+        nested,
+        nodes: rf.getNodes().map((n) => {
+          const at = rf.getInternalNode(n.id)?.internals.positionAbsolute ?? n.position
+          return { id: n.id, parent: nested ? n.parentId ?? null : null, x: at.x, y: at.y, w: n.width ?? 0, h: n.height ?? 0 }
+        }),
+      }
+    }
+    const gliding = () => (window as unknown as { __gxProbe?: { get(k: string): unknown } }).__gxProbe?.get('glide.active') === true
+    const settledNow = () => w.__gxLineageSettled === true && (latest.current.loadingNodes?.size ?? 0) === 0 && !gliding()
+    w.__gxCheck = () => {
+      const { nested, nodes } = drawn()
+      return geometryCheck(nodes, { nested, expected: settledNow() ? latest.current.layout.absolute : undefined })
+    }
+    w.__gxSample = (ms: number) => new Promise((resolve) => {
+      let frames = 0
+      let worst = 0
+      const until = performance.now() + ms
+      const tick = () => {
+        const { nested, nodes } = drawn()
+        worst = Math.max(worst, geometryCheck(nodes, { nested }).count)
+        frames += 1
+        if (performance.now() < until) requestAnimationFrame(tick)
+        else resolve({ frames, worst })
+      }
+      requestAnimationFrame(tick)
+    })
+    w.__gxSettled = (timeoutMs = 20_000) => new Promise((resolve) => {
+      const until = performance.now() + timeoutMs
+      // Settled for two checks in a row: a page can land between frames.
+      let calm = 0
+      const poll = () => {
+        calm = settledNow() ? calm + 1 : 0
+        if (calm >= 2) resolve(true)
+        else if (performance.now() > until) resolve(false)
+        else setTimeout(poll, 50)
+      }
+      poll()
+    })
+  }, [rf, explorer])
   // Opening or closing a card keeps it still on screen: the camera follows it by however far the
   // layout moved it, in the same glide (in Flow, an open container is where its first card is) —
   // on the cards' own curve, in a straight line, so it never drifts against them. A switch of

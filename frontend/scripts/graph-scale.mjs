@@ -1,0 +1,364 @@
+/**
+ * The Graph board at scale: the scale estate (src/harness/scaleEstateSpec.json — ~5.3M entities,
+ * containers of 100,000 and 10,000, a type that contains itself thirty levels deep, shared folders,
+ * a cycle) on the harness's PRODUCTION build (vite.harness.config.ts), driven by real pointer
+ * events, measured, and held to the no-overlap gate at every settled step.
+ *
+ *   npm run harness:graph:scale                 every fixture
+ *   npm run harness:graph:scale -- scale-wide   some
+ *   ... -- --dev                                against the dev server instead (readable profiles)
+ *   ... -- --no-build                           reuse dist-harness/
+ *
+ * Fixtures:
+ *   scale-first      the first screen: 1,300 top-level entities, the first 200 drawn
+ *   scale-wide       a domain, then its 100,000-child folder: Show more to the cap, Focus inside,
+ *                    page the top, pan
+ *   scale-wide-100k  go to child #50,000 of the 100,000-child folder (Locate)
+ *   scale-deep30     open a chain thirty levels down, one level at a time
+ *   scale-fanout     Open level twice over a domain of 300 (hundreds of hundreds)
+ *   scale-churn      300 seeded random actions; the gate at every settle, glides sampled
+ *
+ * Per step it records click → next paint (Event Timing), the longest task, the board's probes
+ * (store merges, index rebuilds, visible tree, lines, layout, toFlow, rows primed), React Flow
+ * nodes, DOM nodes and the heap after a GC — into .harness/scale-results.json, and against
+ * scripts/graph-budgets.json (deterministic gates fail the run; timings are recorded and, once a
+ * budget says `enforce`, gated too).
+ */
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+
+const { chromium } = createRequire(import.meta.url)('playwright')
+const args = process.argv.slice(2)
+const DEV = args.includes('--dev')
+const BUILD = !args.includes('--no-build')
+const NAMES = args.filter((a) => !a.startsWith('--'))
+const ALL = ['scale-first', 'scale-wide', 'scale-wide-100k', 'scale-deep30', 'scale-fanout', 'scale-churn']
+const FIXTURES = NAMES.length ? NAMES : ALL
+const PORT = DEV ? 5199 : 5299
+const OUT = '.harness'
+const LATENCY = 40
+const BUDGETS = JSON.parse(readFileSync(new URL('./graph-budgets.json', import.meta.url), 'utf8'))
+mkdirSync(OUT, { recursive: true })
+
+// ── The server ─────────────────────────────────────────────────────
+async function serving() {
+  try { return (await fetch(`http://localhost:${PORT}/graph-harness.html`)).ok } catch { return false }
+}
+let server = null
+if (!(await serving())) {
+  if (!DEV && (BUILD || !existsSync('dist-harness/graph-harness.html'))) {
+    const built = spawnSync('npx', ['vite', 'build', '-c', 'vite.harness.config.ts'], { stdio: 'inherit' })
+    if (built.status !== 0) process.exit(built.status ?? 1)
+  }
+  const cmd = DEV ? ['vite', '--port', String(PORT), '--strictPort'] : ['vite', 'preview', '-c', 'vite.harness.config.ts']
+  server = spawn('npx', cmd, { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('the harness server did not start in 60s')), 60_000)
+    const ready = (d) => { if (/Local:|localhost:\d+/.test(String(d))) { clearTimeout(timer); resolve() } }
+    server.stdout.on('data', ready)
+    server.stderr.on('data', ready)
+  })
+}
+
+const failures = []
+const results = {}
+const fail = (fixture, message) => { failures.push(`${fixture}: ${message}`); console.error(`  ✗ ${message}`) }
+const ok = (message) => console.log(`  ✓ ${message}`)
+
+// ── Driving the board ──────────────────────────────────────────────
+/** Press, wander a pixel, release — what a hand does. */
+async function press(page, locator) {
+  const box = await locator.boundingBox()
+  if (!box) throw new Error('nothing to press')
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + 1, y + 1)
+  await page.mouse.up()
+}
+
+/** Bring something of a node into view (a wide band's pill can sit off screen), then press it. */
+async function pressIn(page, id, selector) {
+  await page.evaluate(({ id }) => {
+    const n = window.__rf.getInternalNode(id)
+    if (!n) return
+    window.__rf.setCenter(n.internals.positionAbsolute.x + 132, n.internals.positionAbsolute.y + 38, { zoom: 0.8 })
+  }, { id })
+  await page.waitForTimeout(120)
+  const loc = page.locator(`.react-flow__node[data-id="${id.replace(/"/g, '\\"')}"] ${selector}`).first()
+  let box = await loc.boundingBox()
+  if (!box) throw new Error(`no ${selector} in ${id}`)
+  const vp = page.viewportSize()
+  if (box.x < 380 || box.x > vp.width - 40 || box.y < 70 || box.y > vp.height - 40) {
+    await page.evaluate(({ dx, dy }) => {
+      const v = window.__rf.getViewport()
+      window.__rf.setViewport({ ...v, x: v.x + dx, y: v.y + dy })
+    }, { dx: vp.width * 0.6 - box.x, dy: vp.height * 0.5 - box.y })
+    await page.waitForTimeout(120)
+    box = await loc.boundingBox()
+  }
+  await press(page, loc)
+}
+
+const settled = (page, ms = 30_000) => page.evaluate((ms) => window.__gxSettled(ms), ms)
+const isDrawn = (page, id) => page.evaluate((u) => !!window.__rf.getInternalNode(u), id)
+
+/** Show more of a container (its "+N more" tile) until `id` is drawn. */
+async function showMoreUntil(page, fixture, parent, id) {
+  for (let i = 1; i <= 9 && !(await isDrawn(page, id)); i++) {
+    if (!(await isDrawn(page, `more:${parent}`))) break
+    // At its cap the tile offers Focus inside instead: stop there.
+    if (await page.locator(`.react-flow__node[data-id="more:${parent}"] button.gx-more[data-capped]`).count()) break
+    await step(page, fixture, `show more in ${parent} #${i}`, () => pressIn(page, `more:${parent}`, 'button.gx-more'))
+  }
+  if (!(await isDrawn(page, id))) throw new Error(`${id} is not drawn in ${parent}'s window`)
+}
+
+/** Load the top level a page at a time (its "+N more" tile) until `id` is drawn. */
+async function loadTopUntil(page, fixture, id) {
+  for (let i = 1; i <= 10 && !(await isDrawn(page, id)); i++) {
+    if (!(await isDrawn(page, 'more:__top__'))) break
+    await step(page, fixture, `load more at the top #${i}`, () => pressIn(page, 'more:__top__', 'button.gx-more'))
+  }
+  if (!(await isDrawn(page, id))) throw new Error(`${id} never reached the top of the board`)
+}
+
+/** One measured step: what the board did between the press and settling. */
+async function step(page, fixture, label, act) {
+  await page.evaluate(() => {
+    window.__gxProbe?.reset()
+    window.__longest = 0
+    window.__events = []
+  })
+  const started = Date.now()
+  await act()
+  const calm = await settled(page)
+  const wall = Date.now() - started
+  const m = await page.evaluate(() => ({
+    longest: Math.round(window.__longest),
+    paint: Math.round(Math.max(0, ...window.__events)),
+    probes: window.__gxProbe?.read(),
+    nodes: window.__rf.getNodes().length,
+    dom: document.getElementsByTagName('*').length,
+    held: window.__harness.held(),
+    check: window.__gxCheck(),
+  }))
+  const t = (name) => m.probes?.timings?.[name]
+  const row = {
+    label, wall, settled: calm, paint: m.paint, longest: m.longest, nodes: m.nodes, dom: m.dom,
+    held: m.held.nodes, edges: m.held.edges,
+    merge: t('store.merge') && { n: t('store.merge').n, max: +t('store.merge').max.toFixed(1), total: +t('store.merge').total.toFixed(1) },
+    visible: t('board.visible') && +t('board.visible').max.toFixed(1),
+    lines: t('board.lines') && +t('board.lines').max.toFixed(1),
+    layout: t('board.layout') && +t('board.layout').max.toFixed(1),
+    toFlow: t('board.toFlow') && +t('board.toFlow').max.toFixed(1),
+    rebuilds: (m.probes?.counts?.['index.nodes'] ?? 0) + (m.probes?.counts?.['index.containment'] ?? 0),
+    primed: m.probes?.counts?.['prime.rows'] ?? 0,
+    overlaps: m.check.count,
+  }
+  ;(results[fixture] ??= []).push(row)
+  console.log(`  · ${label.padEnd(40)} ${String(wall).padStart(6)} ms  paint ${String(row.paint).padStart(4)}  longest ${String(row.longest).padStart(4)}  nodes ${String(row.nodes).padStart(5)}  held ${String(row.held).padStart(7)}  rebuilds ${row.rebuilds}  overlaps ${row.overlaps}${calm ? '' : '  (not settled)'}`)
+  if (m.check.count > 0) fail(fixture, `${label}: ${m.check.count} geometry problems — ${JSON.stringify(m.check.problems.slice(0, 3))}`)
+  return row
+}
+
+async function heapAfterGc(page) {
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('HeapProfiler.collectGarbage')
+  const { usedSize } = await cdp.send('Runtime.getHeapUsage')
+  await cdp.detach()
+  return Math.round(usedSize / 1e6)
+}
+
+/** Frame times while the camera pans across the board (p95, ms). */
+async function panFrames(page) {
+  return page.evaluate(async () => {
+    const gaps = []
+    let last = performance.now()
+    const v0 = window.__rf.getViewport()
+    for (let i = 0; i < 90; i++) {
+      await new Promise((r) => requestAnimationFrame(r))
+      const now = performance.now()
+      gaps.push(now - last)
+      last = now
+      window.__rf.setViewport({ ...v0, x: v0.x - i * 12, y: v0.y - i * 6 })
+    }
+    window.__rf.setViewport(v0)
+    gaps.sort((a, b) => a - b)
+    return Math.round(gaps[Math.floor(gaps.length * 0.95)] * 10) / 10
+  })
+}
+
+/** A seeded random number generator, so a churn run can be replayed. */
+function rng(seed) {
+  let s = seed >>> 0 || 1
+  return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 2 ** 32 }
+}
+
+// ── Fixtures ───────────────────────────────────────────────────────
+// CI points at its own Chrome (no Playwright download); here, Playwright's.
+const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {})
+try {
+  for (const fixture of FIXTURES) {
+    console.log(fixture)
+    const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } })
+    const errors = []
+    page.on('pageerror', (e) => errors.push(String(e)))
+    await page.addInitScript(() => {
+      window.__longest = 0
+      window.__events = []
+      new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__longest = Math.max(window.__longest, e.duration) }).observe({ type: 'longtask', buffered: false })
+      // Click → next paint, for the presses the fixtures make.
+      new PerformanceObserver((l) => {
+        for (const e of l.getEntries()) if (['pointerup', 'click', 'pointerdown'].includes(e.name)) window.__events.push(e.duration)
+      }).observe({ type: 'event', durationThreshold: 16, buffered: false })
+    })
+    const started = Date.now()
+    await page.goto(`http://localhost:${PORT}/graph-harness.html?estate=scale&latency=${LATENCY}&lines=auto${fixture === 'scale-churn' ? '&motion=on' : ''}`)
+    await page.waitForSelector('.react-flow__node', { timeout: 60_000 })
+    await settled(page)
+    const first = { wall: Date.now() - started, ...(await page.evaluate(() => ({ longest: Math.round(window.__longest), nodes: window.__rf.getNodes().length }))) }
+    ;(results[fixture] ??= []).push({ label: 'first screen', ...first })
+    console.log(`  · ${'first screen'.padEnd(40)} ${String(first.wall).padStart(6)} ms  longest ${first.longest}  nodes ${first.nodes}`)
+
+    if (fixture === 'scale-first') {
+      const check = await page.evaluate(() => window.__gxCheck())
+      if (check.count > 0) fail(fixture, `first screen: ${check.count} geometry problems`)
+      else ok('first screen holds the gate')
+    }
+
+    if (fixture === 'scale-wide') {
+      await loadTopUntil(page, fixture, 'r:0')
+      await step(page, fixture, 'open r:0 (300 children)', () => pressIn(page, 'r:0', '.gx-chevron'))
+      // It sorts past the 200 a window may show: Show more to the cap, then go to it (Locate).
+      await showMoreUntil(page, fixture, 'r:0', 'r:0/f:0').catch(() => {})
+      if (!(await isDrawn(page, 'r:0/f:0'))) await step(page, fixture, 'go to r:0/f:0', () => page.evaluate(() => window.__harness.reveal('r:0/f:0')))
+      if (!(await isDrawn(page, 'r:0/f:0'))) throw new Error('r:0/f:0 could not be reached')
+      await step(page, fixture, 'open r:0/f:0 (100,000 children)', () => pressIn(page, 'r:0/f:0', '.gx-chevron'))
+      for (let i = 1; i <= 8; i++) {
+        const more = await page.evaluate(() => !!window.__rf.getInternalNode('more:r:0/f:0'))
+        if (!more) break
+        const row = await step(page, fixture, `show more #${i}`, () => pressIn(page, 'more:r:0/f:0', 'button.gx-more'))
+        if (row.nodes > BUDGETS.drawnCap) fail(fixture, `${row.nodes} cards drawn (cap ${BUDGETS.drawnCap})`)
+      }
+      await step(page, fixture, 'focus inside r:0/f:0', () => pressIn(page, 'r:0/f:0', `button[aria-label^="Focus inside"]`))
+      for (let i = 1; i <= 3; i++) {
+        const more = await page.evaluate(() => !!window.__rf.getInternalNode('more:__top__'))
+        if (!more) break
+        await step(page, fixture, `load more at the top #${i}`, () => pressIn(page, 'more:__top__', 'button.gx-more'))
+      }
+      await page.evaluate(() => window.__rf.fitView({ padding: 0.05 }))
+      await page.waitForTimeout(400)
+      const p95 = await panFrames(page)
+      ;(results[fixture] ??= []).push({ label: 'pan', p95 })
+      console.log(`  · pan frame p95 ${p95} ms`)
+    }
+
+    if (fixture === 'scale-wide-100k') {
+      await loadTopUntil(page, fixture, 'r:0')
+      const target = await page.evaluate(() => window.__harness.childrenOf('r:0/f:0')[50_000])
+      const row = await step(page, fixture, `go to ${target}`, () => page.evaluate((u) => window.__harness.reveal(u), target))
+      const there = await page.evaluate((u) => !!window.__rf.getInternalNode(u), target)
+      if (!there) console.log(`  · not drawn after the reveal (expected until PS1's revealPath): ${row.wall} ms`)
+      else ok(`child #50,000 drawn in ${row.wall} ms`)
+    }
+
+    if (fixture === 'scale-deep30') {
+      const chain = await page.evaluate(() => {
+        const e = window.__harness.estate
+        for (let r = 0; r < 300; r++) for (const f1 of e.childrenOf(`r:${r}`)) {
+          if (e.kindOf(f1) !== 'folder') continue
+          for (const f2 of e.childrenOf(f1)) {
+            if (e.kindOf(f2) !== 'folder') continue
+            for (const f3 of e.childrenOf(f2)) if (e.kindOf(f3) === 'folder') return f3
+          }
+        }
+        return null
+      })
+      if (!chain) fail(fixture, 'no chain in the estate')
+      else {
+        const path = chain.split('/')
+        const steps = path.map((_, i) => path.slice(0, i + 1).join('/'))
+        for (let u = `${chain}/f:0`, d = steps.length; d < 30; d++, u = `${u}/f:0`) steps.push(u)
+        await loadTopUntil(page, fixture, steps[0])
+        for (const [i, id] of steps.entries()) {
+          if (i > 0) await showMoreUntil(page, fixture, steps[i - 1], id).catch(() => {})
+          const there = await isDrawn(page, id)
+          if (!there) { fail(fixture, `${id} is not drawn`); break }
+          await step(page, fixture, `open depth ${id.split('/').length - 1}`, () => pressIn(page, id, '.gx-chevron'))
+        }
+      }
+    }
+
+    if (fixture === 'scale-fanout') {
+      await loadTopUntil(page, fixture, 'r:3')
+      await step(page, fixture, 'open r:3', () => pressIn(page, 'r:3', '.gx-chevron'))
+      for (let i = 1; i <= 2; i++) {
+        await step(page, fixture, `open level #${i}`, () => press(page, page.getByRole('button', { name: /Open level/ }).first()))
+      }
+    }
+
+    if (fixture === 'scale-churn') {
+      const random = rng(20261201)
+      await loadTopUntil(page, fixture, 'r:5')
+      await step(page, fixture, 'open r:5', () => pressIn(page, 'r:5', '.gx-chevron'))
+      for (let i = 1; i <= BUDGETS.churnSteps; i++) {
+        const nodes = await page.evaluate(() => window.__rf.getNodes().map((n) => ({ id: n.id, type: n.type, open: n.data?.entity?.expanded ?? false, container: n.data?.entity?.isContainer ?? false })))
+        const roll = random()
+        const containers = nodes.filter((n) => n.container)
+        const tiles = nodes.filter((n) => n.id.startsWith('more:'))
+        let label
+        let act
+        if (roll < 0.45 && containers.length) {
+          const pick = containers[Math.floor(random() * containers.length)]
+          label = `${pick.open ? 'close' : 'open'} ${pick.id}`
+          act = () => pressIn(page, pick.id, '.gx-chevron')
+        } else if (roll < 0.6 && tiles.length) {
+          const pick = tiles[Math.floor(random() * tiles.length)]
+          label = `show more ${pick.id}`
+          act = () => pressIn(page, pick.id, 'button.gx-more')
+        } else if (roll < 0.7) {
+          const radio = ['Islands', 'Tree', 'Flow'][Math.floor(random() * 3)]
+          label = `switch to ${radio}`
+          act = () => page.getByRole('radio', { name: radio }).click()
+        } else if (roll < 0.75 && await page.getByRole('button', { name: /Close all/ }).first().isEnabled()) {
+          label = 'close all'
+          act = () => page.getByRole('button', { name: /Close all/ }).first().click()
+        } else if (containers.length) {
+          const pick = containers[Math.floor(random() * containers.length)]
+          label = `open ${pick.id} (again)`
+          act = () => pressIn(page, pick.id, '.gx-chevron')
+        } else continue
+        // Every fifth step, sample the glide too.
+        if (i % 5 === 0) {
+          const sample = page.evaluate(() => window.__gxSample(400))
+          await step(page, fixture, `${i}. ${label}`, act).catch((e) => fail(fixture, `${label}: ${e.message}`))
+          const s = await sample
+          if (s.worst > 0) console.log(`    mid-glide: up to ${s.worst} overlapping pairs over ${s.frames} frames (reported, not gated until PS4)`)
+        } else {
+          await step(page, fixture, `${i}. ${label}`, act).catch((e) => fail(fixture, `${label}: ${e.message}`))
+        }
+      }
+    }
+
+    const heap = await heapAfterGc(page)
+    ;(results[fixture] ??= []).push({ label: 'heap after GC (MB)', heap })
+    console.log(`  · heap after GC ${heap} MB`)
+    if (errors.length) fail(fixture, `page errors: ${errors.slice(0, 3).join(' | ')}`)
+    await page.screenshot({ path: `${OUT}/graph-${fixture}.png` })
+    await page.close()
+  }
+} finally {
+  await browser.close()
+  if (server) process.kill(-server.pid)
+}
+
+writeFileSync(`${OUT}/scale-results.json`, `${JSON.stringify({ build: DEV ? 'dev' : 'prod', latency: LATENCY, at: new Date().toISOString(), results }, null, 1)}\n`)
+console.log(`\nResults: ${OUT}/scale-results.json`)
+if (failures.length) {
+  console.error(`\n${failures.length} failure(s):\n  ${failures.join('\n  ')}`)
+  process.exit(1)
+}
+console.log('Every scale fixture held the gate.')

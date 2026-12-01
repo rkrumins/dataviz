@@ -9,6 +9,7 @@
  * node changes, so its component re-renders only then. (The `lens/model-cache.ts` pattern: no
  * invalidation to get wrong, a different array is a different key.)
  */
+import { probe } from '@/lib/probes'
 import type { LineageEdge, LineageNode } from '@/store/canvas'
 import { isContainmentEdgeType, normalizeEdgeType } from '@/store/schema'
 
@@ -20,6 +21,7 @@ const CONTAINMENT_INDEX = new WeakMap<readonly LineageEdge[], Map<string, Contai
 export function nodeIndexOf(nodes: readonly LineageNode[]): Map<string, LineageNode> {
   let index = NODE_INDEX.get(nodes)
   if (!index) {
+    probe.count('index.nodes')
     index = new Map()
     for (const n of nodes) {
       index.set(n.id, n)
@@ -60,6 +62,7 @@ export function containmentIndexOf(edges: readonly LineageEdge[], containmentTyp
   }
   let index = byTypes.get(key)
   if (!index) {
+    probe.count('index.containment')
     index = { parentEdgeOf: new Map(), childrenOf: new Map() }
     const types = [...containmentTypes]
     for (const e of edges) {

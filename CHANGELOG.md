@@ -153,6 +153,14 @@ Every new capability ships behind its own switch, off by default.
   - A harness (`npm run harness:graph`) drives it over a generated estate of millions of entities
     with real pointer presses, and fails on overlaps, cards outside their frame, a zoom that moves
     anything, lineage that reads right to left, or a hover that touches cards it does not light.
+  - **Measured at scale:** `npm run harness:graph:scale` runs the board's production build over a
+    scale estate of about 5.3 million entities — containers of 100,000 and 10,000 children, a type
+    that contains itself thirty levels deep, folders with two parents, a containment cycle — opening,
+    showing more, focusing inside, going to entities, opening levels and 300 random steps, and holds
+    every settled step to one no-overlap gate (no two siblings overlapping, children inside their
+    frame, no card drawn twice, every card exactly where the layout put it), recording how long each
+    step took, the longest task, memory and what the board did; a `graph-scale` workflow runs it on
+    every change to the board.
 - **Playground** (`playgroundEnabled`): your own workspace at its first stage — one shared sandbox
   anyone who can sign in may join, on its own sandbox provider, with a per-person graph quota.
   - **Three ways to start:** a sample (a retail pipeline, a customer 360, an ML feature pipeline),

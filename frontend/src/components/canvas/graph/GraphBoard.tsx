@@ -32,6 +32,7 @@ import { absoluteBoxes } from './lines/geometry'
 import { LineLayer, type LineLayerProps } from './lines/LineLayer'
 import { StructureLayer, type StructureLayerProps } from './lines/StructureLayer'
 import { easeOut, glideSet, invZoomStep, LOD_MAP, lodBand, MORPH_MS, reducedMotion, tweenFrame, TWEEN_MS, type LodBand, type Rect } from './motion'
+import { probe } from '@/lib/probes'
 import { useBoardTokens } from './boardContext'
 import { useBoardFocus } from './state/boardFocus'
 import { NODE_TYPE, type BoardNode } from './toFlow'
@@ -87,6 +88,7 @@ function useTweenedNodes(targets: BoardNode[], morphKey: string | undefined): [B
     if (moved.size === 0 || reducedMotion()) {
       last.current = to
       frames.set(null)
+      probe.set('glide.active', false)
       return
     }
     const { transform: [tx, ty, zoom], width, height } = store.getState()
@@ -99,16 +101,19 @@ function useTweenedNodes(targets: BoardNode[], morphKey: string | undefined): [B
     frames.set(first)
     const start = performance.now()
     let raf = 0
+    probe.set('glide.active', true)
     const tick = (now: number) => {
       // A frame's time can fall a moment before the glide began: never ease outside 0…1.
       const p = Math.min(1, Math.max(0, (now - start) / ms))
       const next = p < 1 ? at(easeOut(p)) : null
       last.current = next ? absoluteBoxes(next) : to
       frames.set(next)
+      probe.count('glide.frames')
       if (p < 1) raf = requestAnimationFrame(tick)
+      else probe.set('glide.active', false)
     }
     raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
+    return () => { cancelAnimationFrame(raf); probe.set('glide.active', false) }
   }, [targets, frames, morphKey, store])
   const movedTo = useCallback((id: string, at: XYPosition) => {
     // Let go at `at`, in what holds it: it is there now — and so is everything it holds.

@@ -36,7 +36,8 @@ import { usePersonaStore } from '../store/persona'
 import { usePreferencesStore, type CanvasDensity, type LineageRenderMode } from '../store/preferences'
 import { revealNodeOnCanvas } from '../store/canvasReveal'
 import { useSchemaStore } from '../store/schema'
-import { appLinks, childrenOf, DEFAULT_SHAPE, ESTATE_PEOPLE, ESTATE_TYPES, estateProvider, LINK_TYPES, nameOf, nodeOf, topLevel, type EstateShape, type HarnessReport } from './graphFixtures'
+import { appLinks, DEFAULT_SHAPE, defaultEstate, ESTATE_PEOPLE, LINK_TYPES, modelProvider, type EstateShape, type HarnessReport } from './graphFixtures'
+import { scaleEstate } from './graphScaleFixtures'
 
 const params = new URLSearchParams(window.location.search)
 const num = (key: string, fallback: number) => (params.has(key) ? Number(params.get(key)) : fallback)
@@ -60,26 +61,27 @@ if (params.get('motion') !== 'on') document.documentElement.classList.add('reduc
 document.documentElement.classList.toggle('dark', dark)
 document.body.style.margin = '0'
 
-const report: HarnessReport = { childPages: 0, topLevelPages: 0, rollupAsks: 0, edgeAsks: 0, inFlight: 0, maxInFlight: 0 }
+// `estate=scale`: the scale estate (`scaleEstateSpec.json`, ~5.3M entities); else the default one,
+// shaped by the URL.
+const estate = params.get('estate') === 'scale' ? scaleEstate() : defaultEstate(shape)
+const report: HarnessReport = { childPages: 0, topLevelPages: 0, rollupAsks: 0, edgeAsks: 0, inFlight: 0, maxInFlight: 0, ...(params.has('trace') ? { trace: [] } : {}) }
 ;(window as unknown as { __harness: unknown }).__harness = {
   report,
   shape,
   /** For the shot script: a container's children in the server's order, and an application's
    *  downstream applications. */
-  childrenOf: (urn: string) => childrenOf(urn, shape),
+  childrenOf: (urn: string) => estate.childrenOf(urn),
   appLinks: (app: string) => appLinks(app, shape),
   /** Go to an entity on the board, as the drawer's Locate does. */
   reveal: (urn: string) => revealNodeOnCanvas(urn),
   /** How much the canvas holds: loaded entities and relationships (the scale probe reads them). */
   held: () => ({ nodes: useCanvasStore.getState().nodes.length, edges: useCanvasStore.getState().edges.length }),
   /** Entities in the estate (a number: they are generated, never held). */
-  total: (() => {
-    const s = shape
-    const perNested = s.tables * (1 + s.columns)
-    return s.domains * (1 + s.systems * (1 + s.applications * (1 + s.containers * (1 + s.nested * (1 + perNested)))))
-  })(),
+  total: estate.total(),
+  /** The estate itself, for the scale fixtures to find their way (a chain, a wide container). */
+  estate,
 }
-const provider = estateProvider(shape, LATENCY, report)
+const provider = modelProvider(estate, LATENCY, report)
 
 const realFetch = globalThis.fetch
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -108,7 +110,7 @@ useSchemaStore.setState({
   activeViewId: 'harness-view',
   schema: {
     id: 'harness', name: 'harness', version: '1',
-    entityTypes: ESTATE_TYPES.map((t, level) => ({
+    entityTypes: estate.types.map((t, level) => ({
       id: t.id, name: t.name, pluralName: t.plural, description: '', fields: [],
       visual: { icon: t.icon, color: t.color, shape: 'rounded', size: 'md', borderStyle: 'solid', showInMinimap: true },
       hierarchy: { level, canContain: [...t.holds], canBeContainedBy: [], defaultExpanded: false, rollUpFields: [] },
@@ -138,16 +140,17 @@ useSchemaStore.setState({
 } as never)
 
 // The first top-level page, as the shared hydration loads it.
-const firstPage = topLevel(shape).slice(0, 200)
+const top = estate.topLevel()
+const firstPage = top.slice(0, 200)
 const store = useCanvasStore.getState()
-store.setGraph(firstPage.map((id) => toCanvasNode(nodeOf(id, shape))), [] as LineageEdge[])
+store.setGraph(firstPage.map((id) => toCanvasNode(estate.nodeOf(id))), [] as LineageEdge[])
 store.setHydrationPhase('complete')
 store.setHydrationStatus('ready')
 useExplorerTopLevelFeed.getState().set({
   viewId: 'harness-view',
-  cursor: firstPage.length < shape.domains ? nameOf(firstPage[firstPage.length - 1]) : null,
-  hasMore: firstPage.length < shape.domains,
-  total: shape.domains,
+  cursor: firstPage.length < top.length ? estate.nameOf(firstPage[firstPage.length - 1]) : null,
+  hasMore: firstPage.length < top.length,
+  total: top.length,
   loading: false,
 })
 

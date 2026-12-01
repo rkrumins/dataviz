@@ -1,0 +1,62 @@
+# Holds the Graph board to its scale gates in a real browser, on the harness's production build:
+# the scale estate (~5.3M entities generated from each URN — containers of 100,000 and 10,000, a
+# type that contains itself thirty levels deep, shared folders, a cycle) driven by real pointer
+# events — `npm run harness:graph:scale` (frontend/scripts/graph-scale.mjs).
+#
+# What blocks: the no-overlap gate at every settled step (no two siblings overlapping, children
+# inside their frame, no id drawn twice, every card where the layout put it) and the page throwing.
+# Timings are recorded and uploaded (frontend/.harness/scale-results.json); they become gates once
+# calibrated (frontend/scripts/graph-budgets.json, `enforce`), because a shared runner's timing is
+# noisier than a developer's machine.
+name: graph-scale
+
+on:
+  pull_request:
+    paths:
+      - "frontend/src/components/canvas/graph/**"
+      - "frontend/src/store/canvas.ts"
+      - "frontend/src/lib/storeIndex.ts"
+      - "frontend/src/lib/probes.ts"
+      - "frontend/src/hooks/useGraphHydration.ts"
+      - "frontend/src/hooks/useAggregatedLineage.ts"
+      - "frontend/src/harness/graph*"
+      - "frontend/src/harness/scaleEstateSpec.json"
+      - "frontend/scripts/graph-scale.mjs"
+      - "frontend/scripts/graph-budgets.json"
+      - "frontend/vite.harness.config.ts"
+  workflow_dispatch:
+
+concurrency:
+  group: graph-scale-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scale:
+    name: Graph board at scale
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        working-directory: frontend
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm ci
+      - name: Run the scale fixtures
+        working-directory: frontend
+        env:
+          CHROMIUM_PATH: /usr/bin/google-chrome
+        run: npm run harness:graph:scale
+      - name: Keep the screenshots and timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: graph-scale
+          path: |
+            frontend/.harness/graph-scale-*.png
+            frontend/.harness/scale-results.json

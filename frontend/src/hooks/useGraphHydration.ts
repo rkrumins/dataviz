@@ -4,6 +4,7 @@ import { featureEnabled, useFeature } from '@/store/features'
 import { EXPLORER_TOP_LEVEL_PAGE, GRAPH_EXPLORER_FEATURE, opensGraphCanvas, useExplorerTopLevelFeed } from '@/store/graphExplorer'
 import type { ViewFeedPage } from '@/types/searchView'
 import { httpStatusOf } from '@/services/graphRequestFailure'
+import { probe } from '@/lib/probes'
 import { primeLineageFor } from '@/lib/primeLineageFor'
 import { useGraphProvider, useGraphProviderContext } from '@/providers/GraphProviderContext'
 import { useViewExecutionContext } from '@/providers/ViewExecutionContext'
@@ -803,6 +804,7 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
                     let left = chunks.length
                     await mapWithConcurrency(chunks, PRIME_CONCURRENCY, async (rows) => {
                         try {
+                            probe.count('prime.rows', rows.length)
                             const { edges, partial } = await primeLineageFor(from, rows, lineage, containment)
                             landingRef.current.flows.push({ edges, rows: new Set(rows), generation, partial })
                         } catch (e) {

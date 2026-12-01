@@ -29,6 +29,9 @@
     "harness:conversations": "node scripts/conversations-shot.mjs",
     "harness:property-manager": "node scripts/property-manager-shot.mjs",
     "harness:graph": "node scripts/graph-shot.mjs",
+    "harness:graph:build": "vite build -c vite.harness.config.ts",
+    "harness:graph:prod": "vite build -c vite.harness.config.ts && vite preview -c vite.harness.config.ts",
+    "harness:graph:scale": "node scripts/graph-scale.mjs",
     "probe:drawer": "node scripts/app-probe-drawer.mjs",
     "probe:fold": "node scripts/app-probe-fold.mjs",
     "probe:ghosts": "node scripts/app-probe-ghosts.mjs"

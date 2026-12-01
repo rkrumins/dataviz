@@ -6,6 +6,7 @@ import { opensDetailsOnSelect } from './detailsOnSelect'
 import { gatheringNodeUpdates, registerNodeUpdateWriter } from './nodeUpdateBatch'
 import { filterIncomingEdges, overlayOnReplace } from './stagedOverlay'
 import { toCanvasEdge, toCanvasNode } from '@/lib/canvasNodeMapper'
+import { probe } from '@/lib/probes'
 import type { GraphEdge, GraphNode } from '@/providers/GraphDataProvider'
 
 export interface LineageNode extends Node {
@@ -496,6 +497,12 @@ const withVersion: (
  *  that brings a node the store already holds fills in what that copy is
  *  missing (see enrichNode) exactly as addGraph does. */
 function mergeGraph(
+  state: CanvasState, newNodes: LineageNode[], newEdges: LineageEdge[],
+): Pick<CanvasState, 'nodes' | 'edges' | '_nodeIndex' | '_edgeIndex'> | null {
+  return probe.time('store.merge', () => mergeGraphNow(state, newNodes, newEdges))
+}
+
+function mergeGraphNow(
   state: CanvasState, newNodes: LineageNode[], newEdges: LineageEdge[],
 ): Pick<CanvasState, 'nodes' | 'edges' | '_nodeIndex' | '_edgeIndex'> | null {
   // Unique against the store AND within the batch: a page read from two sides

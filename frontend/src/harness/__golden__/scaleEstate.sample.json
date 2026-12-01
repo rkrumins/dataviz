@@ -1,0 +1,6297 @@
+{
+ "spec": 1,
+ "hubs": [
+  "r:0/f:1",
+  "r:1/f:1",
+  "r:2/f:0",
+  "r:3/f:1",
+  "r:4/f:0",
+  "r:5/f:0",
+  "r:6/f:0",
+  "r:7/f:0",
+  "r:8/f:0",
+  "r:9/f:1",
+  "r:10/f:0",
+  "r:11/f:0",
+  "r:12/f:0",
+  "r:13/f:0",
+  "r:14/f:0",
+  "r:15/f:0",
+  "r:16/f:0",
+  "r:17/f:0",
+  "r:18/f:0",
+  "r:19/f:1"
+ ],
+ "facts": [
+  {
+   "urn": "o:4",
+   "name": "accounts_orphan_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "o:24",
+   "name": "accounts_orphan_24",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "o:44",
+   "name": "accounts_orphan_44",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "o:64",
+   "name": "accounts_orphan_64",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "o:84",
+   "name": "accounts_orphan_84",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "o:104",
+   "name": "accounts_orphan_104",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "o:124",
+   "name": "accounts_orphan_124",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "o:144",
+   "name": "accounts_orphan_144",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "o:164",
+   "name": "accounts_orphan_164",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "o:184",
+   "name": "accounts_orphan_184",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": [
+    "r:13/f:0"
+   ]
+  },
+  {
+   "urn": "o:204",
+   "name": "accounts_orphan_204",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "o:224",
+   "name": "accounts_orphan_224",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "o:244",
+   "name": "accounts_orphan_244",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "o:264",
+   "name": "accounts_orphan_264",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "o:284",
+   "name": "accounts_orphan_284",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "o:304",
+   "name": "accounts_orphan_304",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": [
+    "r:7/f:0"
+   ]
+  },
+  {
+   "urn": "o:324",
+   "name": "accounts_orphan_324",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "o:344",
+   "name": "accounts_orphan_344",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "o:364",
+   "name": "accounts_orphan_364",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": [
+    "r:18/f:0"
+   ]
+  },
+  {
+   "urn": "o:384",
+   "name": "accounts_orphan_384",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [],
+   "flows": [
+    "r:19/f:1"
+   ]
+  },
+  {
+   "urn": "r:140",
+   "name": "Treasury 9",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:156",
+   "name": "Treasury 10",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:172",
+   "name": "Treasury 11",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:188",
+   "name": "Treasury 12",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:204",
+   "name": "Treasury 13",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:220",
+   "name": "Treasury 14",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:236",
+   "name": "Treasury 15",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:252",
+   "name": "Treasury 16",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:268",
+   "name": "Treasury 17",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:284",
+   "name": "Treasury 18",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:0",
+   "name": "Finance",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:13",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0"
+   ],
+   "flows": [
+    "r:0/f:14"
+   ]
+  },
+  {
+   "urn": "r:0/f:23",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:33",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:69",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:76",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:96",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4",
+   "name": "archive_4",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:39",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0/f:4"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:50",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0/f:4"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:75",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0/f:4"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:94",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0/f:4"
+   ],
+   "flows": [
+    "r:0/f:4/f:95"
+   ]
+  },
+  {
+   "urn": "r:0/f:4/f:41",
+   "name": "export_41",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:0/f:4"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:12",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0/f:4/f:41"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:17",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0/f:4/f:41"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:2",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0/f:4/f:41"
+   ],
+   "flows": [
+    "r:13/f:0"
+   ]
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:15",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0/f:4/f:41"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27",
+   "name": "sandbox_27",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:2",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0/f:4/f:41/f:27"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0",
+   "name": "refined_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:1",
+   "name": "subscriptions",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0/f:4/f:41/f:27"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:2",
+   "name": "invoices",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0",
+   "name": "sandbox_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:1",
+   "name": "shipments",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1",
+   "name": "Sales",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:13",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:1"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:49",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:1"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:63",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:1"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:74",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:1"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:79",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:1"
+   ],
+   "flows": [
+    "r:2/f:0"
+   ]
+  },
+  {
+   "urn": "r:1/f:86",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:1"
+   ],
+   "flows": [
+    "r:9/f:1"
+   ]
+  },
+  {
+   "urn": "r:1/f:186",
+   "name": "archive_186",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:1"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:186/f:21",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:1/f:186"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:186/f:31",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:1/f:186"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:186/f:36",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 12,
+   "parents": [
+    "r:1/f:186"
+   ],
+   "flows": [
+    "r:1/f:186/f:37"
+   ]
+  },
+  {
+   "urn": "r:1/f:186/f:41",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:1/f:186"
+   ],
+   "flows": [
+    "r:1/f:186/f:42"
+   ]
+  },
+  {
+   "urn": "r:1/f:186/f:88",
+   "name": "curated_88",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:1/f:186"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:186/f:88/f:18",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:1/f:186/f:88"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:186/f:88/f:21",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:1/f:186/f:88"
+   ],
+   "flows": [
+    "r:1/f:1"
+   ]
+  },
+  {
+   "urn": "r:1/f:186/f:88/f:12",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:1/f:186/f:88"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:186/f:88/f:9",
+   "name": "customers",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:1/f:186/f:88"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:2",
+   "name": "Marketing",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:2/f:12",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:2"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:2/f:28",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:2"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:2/f:44",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:2"
+   ],
+   "flows": [
+    "r:2/f:45"
+   ]
+  },
+  {
+   "urn": "r:2/f:49",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:2"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:2/f:113",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:2"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:2/f:133",
+   "name": "accounts_6",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:2"
+   ],
+   "flows": [
+    "r:15/f:0"
+   ]
+  },
+  {
+   "urn": "r:2/f:40",
+   "name": "archive_40",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:2"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:2/f:40/f:0",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:2/f:40"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:2/f:40/f:18",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:2/f:40"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:2/f:40/f:33",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:2/f:40"
+   ],
+   "flows": [
+    "r:5/f:0"
+   ]
+  },
+  {
+   "urn": "r:2/f:40/f:38",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:2/f:40"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:2/f:40/f:72",
+   "name": "archive_72",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:2/f:40"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:2/f:40/f:72/f:18",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:2/f:40/f:72"
+   ],
+   "flows": [
+    "r:2/f:40/f:72/f:19"
+   ]
+  },
+  {
+   "urn": "r:2/f:40/f:72/f:9",
+   "name": "customers",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:2/f:40/f:72"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:2/f:40/f:72/f:1",
+   "name": "events",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:2/f:40/f:72"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:2/f:40/f:72/f:17",
+   "name": "events",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:2/f:40/f:72"
+   ],
+   "flows": [
+    "r:7/f:0"
+   ]
+  },
+  {
+   "urn": "r:3",
+   "name": "Risk",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:3/f:15",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:3"
+   ],
+   "flows": [
+    "r:4/f:0"
+   ]
+  },
+  {
+   "urn": "r:3/f:9",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:3"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:3/f:28",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:3"
+   ],
+   "flows": [
+    "r:18/f:0"
+   ]
+  },
+  {
+   "urn": "r:3/f:54",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:3"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:3/f:70",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:3"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:3/f:118",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:3"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:3/f:4",
+   "name": "archive_4",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:3"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:3/f:4/f:17",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:3/f:4"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:3/f:4/f:2",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:3/f:4"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:3/f:4/f:54",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:3/f:4"
+   ],
+   "flows": [
+    "r:15/f:0"
+   ]
+  },
+  {
+   "urn": "r:3/f:4/f:39",
+   "name": "archive_39",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:3/f:4"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:3/f:4/f:39/f:14",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:3/f:4/f:39"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:3/f:4/f:39/f:9",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:3/f:4/f:39"
+   ],
+   "flows": [
+    "r:3/f:4/f:39/f:10"
+   ]
+  },
+  {
+   "urn": "r:3/f:4/f:39/f:29",
+   "name": "balances_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:3/f:4/f:39"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:3/f:4/f:39/f:13",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:3/f:4/f:39"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:4",
+   "name": "Operations",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:4/f:13",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:4"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:4/f:33",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:4"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:4/f:73",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:4"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:4/f:87",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:4"
+   ],
+   "flows": [
+    "r:18/f:0"
+   ]
+  },
+  {
+   "urn": "r:4/f:96",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:4"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:4/f:118",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:4"
+   ],
+   "flows": [
+    "r:4/f:119"
+   ]
+  },
+  {
+   "urn": "r:4/f:154",
+   "name": "archive_154",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:4"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:4/f:154/f:22",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:4/f:154"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:4/f:154/f:42",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:4/f:154"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:4/f:154/f:75",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:4/f:154"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:4/f:154/f:38",
+   "name": "balances_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:4/f:154"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:4/f:154/f:23",
+   "name": "curated_23",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:4/f:154"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:4/f:154/f:23/f:6",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:4/f:154/f:23"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:4/f:154/f:23/f:27",
+   "name": "balances_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:4/f:154/f:23"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:4/f:154/f:23/f:0",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:4/f:154/f:23"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:4/f:154/f:23/f:3",
+   "name": "events",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:4/f:154/f:23"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:5",
+   "name": "People",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:5/f:10",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:5"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:5/f:82",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:5"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:5/f:104",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:5"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:5/f:130",
+   "name": "accounts_6",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:5"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:5/f:150",
+   "name": "accounts_7",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:5"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:5/f:179",
+   "name": "accounts_8",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:5"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:5/f:57",
+   "name": "archive_57",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:5"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:5/f:57/f:14",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:5/f:57"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:5/f:57/f:32",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:5/f:57"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:5/f:57/f:45",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:5/f:57"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:5/f:57/f:69",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:5/f:57"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:5/f:57/f:80",
+   "name": "archive_80",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:5/f:57"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:5/f:57/f:80/f:13",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:5/f:57/f:80"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:5/f:57/f:80/f:2",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:5/f:57/f:80"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:5/f:57/f:80/f:9",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:5/f:57/f:80"
+   ],
+   "flows": [
+    "r:5/f:57/f:80/f:10"
+   ]
+  },
+  {
+   "urn": "r:5/f:57/f:80/f:19",
+   "name": "customers",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:5/f:57/f:80"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:6",
+   "name": "Product",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:6/f:3",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:6"
+   ],
+   "flows": [
+    "r:0/f:1"
+   ]
+  },
+  {
+   "urn": "r:6/f:58",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:6"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:6/f:100",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:6"
+   ],
+   "flows": [
+    "r:2/f:0"
+   ]
+  },
+  {
+   "urn": "r:6/f:118",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:6"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:6/f:120",
+   "name": "accounts_6",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:6"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:6/f:149",
+   "name": "accounts_7",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:6"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:6/f:236",
+   "name": "archive_236",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:6"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:6/f:236/f:1",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:6/f:236"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:6/f:236/f:10",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:6/f:236"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:6/f:236/f:22",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:6/f:236"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:6/f:236/f:57",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:6/f:236"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:6/f:236/f:63",
+   "name": "archive_63",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:6/f:236"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:6/f:236/f:63/f:9",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:6/f:236/f:63"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:6/f:236/f:63/f:13",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:6/f:236/f:63"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:6/f:236/f:63/f:11",
+   "name": "customers",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:6/f:236/f:63"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:6/f:236/f:63/f:7",
+   "name": "events",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:6/f:236/f:63"
+   ],
+   "flows": [
+    "r:2/f:0"
+   ]
+  },
+  {
+   "urn": "r:7",
+   "name": "Supply Chain",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:36",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:7"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:44",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:7"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:76",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:7"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:114",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:7"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:126",
+   "name": "accounts_6",
+   "kind": "table",
+   "childCount": 12,
+   "parents": [
+    "r:7"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:138",
+   "name": "accounts_6",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:7"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:43",
+   "name": "archive_43",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:7"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:43/f:18",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 12,
+   "parents": [
+    "r:7/f:43"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:43/f:52",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:7/f:43"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:43/f:57",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:7/f:43"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:43/f:67",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:7/f:43"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:43/f:43",
+   "name": "archive_43",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:7/f:43"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:43/f:43/f:0",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:7/f:43/f:43"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:43/f:43/f:4",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:7/f:43/f:43"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:43/f:43/f:2",
+   "name": "customers",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:7/f:43/f:43"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:43/f:43/f:14",
+   "name": "events",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:7/f:43/f:43"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:8",
+   "name": "Customer",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:8/f:11",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:8"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:8/f:2",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:8"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:8/f:21",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:8"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:8/f:52",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:8"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:8/f:84",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:8"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:8/f:89",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:8"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:8/f:48",
+   "name": "archive_48",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:8"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:8/f:48/f:6",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:8/f:48"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:8/f:48/f:34",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:8/f:48"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:8/f:48/f:75",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:8/f:48"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:8/f:48/f:39",
+   "name": "archive_39",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:8/f:48"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:8/f:48/f:39/f:8",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:8/f:48/f:39"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:8/f:48/f:39/f:14",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:8/f:48/f:39"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:8/f:48/f:39/f:7",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:8/f:48/f:39"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:8/f:48/f:39/f:12",
+   "name": "customers",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:8/f:48/f:39"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:9",
+   "name": "Data Platform",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:9/f:3",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:9"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:9/f:26",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:9"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:9/f:39",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:9"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:9/f:43",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:9"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:9/f:63",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:9"
+   ],
+   "flows": [
+    "r:9/f:64"
+   ]
+  },
+  {
+   "urn": "r:9/f:73",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:9"
+   ],
+   "flows": [
+    "r:5/f:0"
+   ]
+  },
+  {
+   "urn": "r:9/f:0",
+   "name": "archive_0",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:9"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:9/f:0/f:12",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:9/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:9/f:0/f:33",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:9/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:9/f:0/f:53",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:9/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:9/f:0/f:80",
+   "name": "archive_80",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:9/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:9/f:0/f:80/f:0",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:9/f:0/f:80"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:9/f:0/f:80/f:21",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:9/f:0/f:80"
+   ],
+   "flows": [
+    "r:9/f:0/f:80/f:22"
+   ]
+  },
+  {
+   "urn": "r:9/f:0/f:80/f:13",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:9/f:0/f:80"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:9/f:0/f:80/f:4",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:9/f:0/f:80"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:10",
+   "name": "Security",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:10/f:26",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:10"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:10/f:39",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:10"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:10/f:63",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:10"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:10/f:107",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:10"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:10/f:117",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:10"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:10/f:156",
+   "name": "accounts_7",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:10"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:10/f:40",
+   "name": "archive_40",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:10"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:10/f:40/f:0",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:10/f:40"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:10/f:40/f:16",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:10/f:40"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:10/f:40/f:5",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:10/f:40"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:10/f:40/f:42",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:10/f:40"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:10/f:40/f:27",
+   "name": "archive_27",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:10/f:40"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:10/f:40/f:27/f:4",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:10/f:40/f:27"
+   ],
+   "flows": [
+    "r:10/f:40/f:27/f:5"
+   ]
+  },
+  {
+   "urn": "r:10/f:40/f:27/f:28",
+   "name": "balances_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:10/f:40/f:27"
+   ],
+   "flows": [
+    "r:10/f:40/f:27/f:29"
+   ]
+  },
+  {
+   "urn": "r:10/f:40/f:27/f:6",
+   "name": "customers",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:10/f:40/f:27"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:10/f:40/f:27/f:9",
+   "name": "events",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:10/f:40/f:27"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11",
+   "name": "Legal",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:13",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:11"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:4",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:11"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:28",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:11"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:42",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:11"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:81",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:11"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:91",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:11"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:77",
+   "name": "archive_77",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:11"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:77/f:15",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:11/f:77"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:77/f:43",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 12,
+   "parents": [
+    "r:11/f:77"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:77/f:59",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:11/f:77"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:77/f:82",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:11/f:77"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:77/f:30",
+   "name": "archive_30",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:11/f:77"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:77/f:30/f:17",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:11/f:77/f:30"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:77/f:30/f:6",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:11/f:77/f:30"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:77/f:30/f:11",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:11/f:77/f:30"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:77/f:30/f:10",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:11/f:77/f:30"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:12",
+   "name": "Treasury",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:12/f:0",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:12"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:12/f:28",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:12"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:12/f:36",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:12"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:12/f:114",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:12"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:12/f:146",
+   "name": "accounts_7",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:12"
+   ],
+   "flows": [
+    "r:12/f:147"
+   ]
+  },
+  {
+   "urn": "r:12/f:155",
+   "name": "accounts_7",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:12"
+   ],
+   "flows": [
+    "r:12/f:156"
+   ]
+  },
+  {
+   "urn": "r:12/f:39",
+   "name": "archive_39",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:12"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:12/f:39/f:0",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:12/f:39"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:12/f:39/f:5",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:12/f:39"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:12/f:39/f:42",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:12/f:39"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:12/f:39/f:70",
+   "name": "archive_70",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:12/f:39"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:12/f:39/f:70/f:15",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:12/f:39/f:70"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:12/f:39/f:70/f:18",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:12/f:39/f:70"
+   ],
+   "flows": [
+    "r:5/f:0"
+   ]
+  },
+  {
+   "urn": "r:12/f:39/f:70/f:29",
+   "name": "contracts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:12/f:39/f:70"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:12/f:39/f:70/f:17",
+   "name": "customers",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:12/f:39/f:70"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:13",
+   "name": "Procurement",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:13/f:17",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:13"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:13/f:2",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:13"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:13/f:7",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:13"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:13/f:54",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:13"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:13/f:72",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:13"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:13/f:90",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:13"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:13/f:232",
+   "name": "archive_232",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:13"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:13/f:232/f:15",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:13/f:232"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:13/f:232/f:65",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:13/f:232"
+   ],
+   "flows": [
+    "r:9/f:1"
+   ]
+  },
+  {
+   "urn": "r:13/f:232/f:80",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:13/f:232"
+   ],
+   "flows": [
+    "r:13/f:232/f:81"
+   ]
+  },
+  {
+   "urn": "r:13/f:232/f:13",
+   "name": "archive_13",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:13/f:232"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:13/f:232/f:13/f:11",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:13/f:232/f:13"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:13/f:232/f:13/f:8",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:13/f:232/f:13"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:13/f:232/f:13/f:19",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:13/f:232/f:13"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:13/f:232/f:13/f:27",
+   "name": "contracts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:13/f:232/f:13"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:14",
+   "name": "Analytics",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:14/f:7",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:14"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:14/f:45",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:14"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:14/f:76",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:14"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:14/f:88",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:14"
+   ],
+   "flows": [
+    "r:18/f:0"
+   ]
+  },
+  {
+   "urn": "r:14/f:91",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:14"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:14/f:100",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:14"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:14/f:51",
+   "name": "archive_51",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:14"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:14/f:51/f:75",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:14/f:51"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:14/f:51/f:78",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:14/f:51"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:14/f:51/f:82",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:14/f:51"
+   ],
+   "flows": [
+    "r:14/f:51/f:83"
+   ]
+  },
+  {
+   "urn": "r:14/f:51/f:97",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:14/f:51"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:14/f:51/f:21",
+   "name": "archive_21",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:14/f:51"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:14/f:51/f:21/f:27",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:14/f:51/f:21"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:14/f:51/f:21/f:7",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:14/f:51/f:21"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:14/f:51/f:21/f:21",
+   "name": "balances_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:14/f:51/f:21"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:14/f:51/f:21/f:6",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:14/f:51/f:21"
+   ],
+   "flows": [
+    "r:14/f:51/f:21/f:7"
+   ]
+  },
+  {
+   "urn": "r:15",
+   "name": "Compliance",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:15/f:15",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:15"
+   ],
+   "flows": [
+    "r:15/f:16"
+   ]
+  },
+  {
+   "urn": "r:15/f:128",
+   "name": "accounts_6",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:15"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:15/f:175",
+   "name": "accounts_8",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:15"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:15/f:190",
+   "name": "accounts_9",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:15"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:15/f:195",
+   "name": "accounts_9",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:15"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:15/f:232",
+   "name": "accounts_11",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:15"
+   ],
+   "flows": [
+    "r:16/f:0"
+   ]
+  },
+  {
+   "urn": "r:15/f:39",
+   "name": "archive_39",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:15"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:15/f:39/f:39",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:15/f:39"
+   ],
+   "flows": [
+    "r:12/f:0"
+   ]
+  },
+  {
+   "urn": "r:15/f:39/f:54",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 12,
+   "parents": [
+    "r:15/f:39"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:15/f:39/f:60",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:15/f:39"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:15/f:39/f:83",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:15/f:39"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:15/f:39/f:17",
+   "name": "curated_17",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:15/f:39"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:15/f:39/f:17/f:10",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:15/f:39/f:17"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:15/f:39/f:17/f:28",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:15/f:39/f:17"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:15/f:39/f:17/f:14",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:15/f:39/f:17"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:15/f:39/f:17/f:0",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:15/f:39/f:17"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16",
+   "name": "Finance 2",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:14",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:16"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:35",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:16"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:55",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:16"
+   ],
+   "flows": [
+    "r:14/f:0"
+   ]
+  },
+  {
+   "urn": "r:16/f:68",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:16"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:81",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:16"
+   ],
+   "flows": [
+    "r:16/f:82"
+   ]
+  },
+  {
+   "urn": "r:16/f:99",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:16"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120",
+   "name": "archive_120",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:16"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120/f:22",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:16/f:120"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120/f:29",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:16/f:120"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120/f:41",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:16/f:120"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120/f:59",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:16/f:120"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120/f:83",
+   "name": "archive_83",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:16/f:120"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120/f:83/f:16",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:16/f:120/f:83"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120/f:83/f:8",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:16/f:120/f:83"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120/f:83/f:24",
+   "name": "balances_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:16/f:120/f:83"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120/f:83/f:15",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:16/f:120/f:83"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120/f:83/f:10",
+   "name": "staging_10",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:16/f:120/f:83"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120/f:83/f:10/f:0",
+   "name": "raw_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:16/f:120/f:83/f:10"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120/f:83/f:10/f:2",
+   "name": "sessions",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:16/f:120/f:83/f:10"
+   ],
+   "flows": [
+    "r:5/f:0"
+   ]
+  },
+  {
+   "urn": "r:16/f:120/f:83/f:10/f:1",
+   "name": "transactions",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:16/f:120/f:83/f:10"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120/f:83/f:10/f:0/f:1",
+   "name": "ledger_entries",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:16/f:120/f:83/f:10/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120/f:83/f:10/f:0/f:2",
+   "name": "positions",
+   "kind": "table",
+   "childCount": 12,
+   "parents": [
+    "r:16/f:120/f:83/f:10/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120/f:83/f:10/f:0/f:0",
+   "name": "staging_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:16/f:120/f:83/f:10/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:17",
+   "name": "Sales 2",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:17/f:9",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:17"
+   ],
+   "flows": [
+    "r:17/f:0"
+   ]
+  },
+  {
+   "urn": "r:17/f:20",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:17"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:17/f:49",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:17"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:17/f:103",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:17"
+   ],
+   "flows": [
+    "r:17/f:104"
+   ]
+  },
+  {
+   "urn": "r:17/f:113",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:17"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:17/f:133",
+   "name": "accounts_6",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:17"
+   ],
+   "flows": [
+    "r:5/f:0"
+   ]
+  },
+  {
+   "urn": "r:17/f:31",
+   "name": "export_31",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:17"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:17/f:31/f:30",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:17/f:31"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:17/f:31/f:45",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 12,
+   "parents": [
+    "r:17/f:31"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:17/f:31/f:63",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:17/f:31"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:17/f:31/f:94",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:17/f:31"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:17/f:31/f:64",
+   "name": "archive_64",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:17/f:31"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:17/f:31/f:64/f:24",
+   "name": "balances_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:17/f:31/f:64"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:17/f:31/f:64/f:14",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:17/f:31/f:64"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:17/f:31/f:64/f:21",
+   "name": "customers_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:17/f:31/f:64"
+   ],
+   "flows": [
+    "r:0/f:1"
+   ]
+  },
+  {
+   "urn": "r:17/f:31/f:64/f:26",
+   "name": "customers_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:17/f:31/f:64"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:18",
+   "name": "Marketing 2",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:18/f:0",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:18"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:18/f:25",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:18"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:18/f:45",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:18"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:18/f:55",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:18"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:18/f:89",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:18"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:18/f:107",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:18"
+   ],
+   "flows": [
+    "r:18/f:0"
+   ]
+  },
+  {
+   "urn": "r:18/f:32",
+   "name": "archive_32",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:18"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:18/f:32/f:6",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:18/f:32"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:18/f:32/f:63",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:18/f:32"
+   ],
+   "flows": [
+    "r:18/f:32/f:64"
+   ]
+  },
+  {
+   "urn": "r:18/f:32/f:73",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:18/f:32"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:18/f:32/f:24",
+   "name": "archive_24",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:18/f:32"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:18/f:32/f:24/f:6",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:18/f:32/f:24"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:18/f:32/f:24/f:26",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:18/f:32/f:24"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:18/f:32/f:24/f:15",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:18/f:32/f:24"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:18/f:32/f:24/f:20",
+   "name": "balances_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:18/f:32/f:24"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:19",
+   "name": "Risk 2",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:19/f:2",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:19"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:19/f:28",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:19"
+   ],
+   "flows": [
+    "r:19/f:29"
+   ]
+  },
+  {
+   "urn": "r:19/f:50",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:19"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:19/f:93",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:19"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:19/f:119",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:19"
+   ],
+   "flows": [
+    "r:2/f:0"
+   ]
+  },
+  {
+   "urn": "r:19/f:129",
+   "name": "accounts_6",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:19"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:19/f:45",
+   "name": "archive_45",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:19"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:19/f:45/f:67",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:19/f:45"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:19/f:45/f:13",
+   "name": "archive_13",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:19/f:45"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:19/f:45/f:72",
+   "name": "archive_72",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:19/f:45"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:19/f:45/f:14",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:19/f:45"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:19/f:45/f:13/f:7",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:19/f:45/f:13"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:19/f:45/f:13/f:25",
+   "name": "balances_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:19/f:45/f:13"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:19/f:45/f:13/f:28",
+   "name": "balances_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:19/f:45/f:13"
+   ],
+   "flows": [
+    "r:0/f:1"
+   ]
+  },
+  {
+   "urn": "r:19/f:45/f:13/f:1",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:19/f:45/f:13"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:20",
+   "name": "Operations 2",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:20/f:8",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:20"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:20/f:30",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:20"
+   ],
+   "flows": [
+    "r:17/f:0"
+   ]
+  },
+  {
+   "urn": "r:20/f:50",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:20"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:20/f:71",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:20"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:20/f:107",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:20"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:20/f:137",
+   "name": "accounts_6",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:20"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:20/f:67",
+   "name": "archive_67",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:20"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:20/f:67/f:8",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:20/f:67"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:20/f:67/f:44",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:20/f:67"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:20/f:67/f:51",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:20/f:67"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:20/f:67/f:61",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:20/f:67"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:20/f:67/f:3",
+   "name": "archive_3",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:20/f:67"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:20/f:67/f:3/f:1",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:20/f:67/f:3"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:20/f:67/f:3/f:27",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:20/f:67/f:3"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:20/f:67/f:3/f:11",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:20/f:67/f:3"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:20/f:67/f:3/f:5",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:20/f:67/f:3"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:21",
+   "name": "People 2",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:21/f:3",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:21"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:21/f:47",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:21"
+   ],
+   "flows": [
+    "r:21/f:48"
+   ]
+  },
+  {
+   "urn": "r:21/f:72",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:21"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:21/f:84",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:21"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:21/f:100",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:21"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:21/f:140",
+   "name": "accounts_7",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:21"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:21/f:0",
+   "name": "archive_0",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:21"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:21/f:0/f:22",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:21/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:21/f:0/f:42",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:21/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:21/f:0/f:47",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:21/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:21/f:0/f:86",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:21/f:0"
+   ],
+   "flows": [
+    "r:21/f:0/f:87"
+   ]
+  },
+  {
+   "urn": "r:21/f:0/f:18",
+   "name": "archive_18",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:21/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:21/f:0/f:18/f:9",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:21/f:0/f:18"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:21/f:0/f:18/f:11",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:21/f:0/f:18"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:21/f:0/f:18/f:15",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:21/f:0/f:18"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:21/f:0/f:18/f:7",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:21/f:0/f:18"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:22",
+   "name": "Product 2",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:22/f:6",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:22"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:22/f:78",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:22"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:22/f:100",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:22"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:22/f:154",
+   "name": "accounts_7",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:22"
+   ],
+   "flows": [
+    "r:22/f:155"
+   ]
+  },
+  {
+   "urn": "r:22/f:183",
+   "name": "accounts_9",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:22"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:22/f:264",
+   "name": "accounts_13",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:22"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:22/f:144",
+   "name": "archive_144",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:22"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:22/f:144/f:17",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:22/f:144"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:22/f:144/f:67",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:22/f:144"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:22/f:144/f:87",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:22/f:144"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:22/f:144/f:18",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:22/f:144"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:22/f:144/f:29",
+   "name": "export_29",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:22/f:144"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:22/f:144/f:29/f:21",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:22/f:144/f:29"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:22/f:144/f:29/f:0",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:22/f:144/f:29"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:22/f:144/f:29/f:13",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:22/f:144/f:29"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:22/f:144/f:29/f:5",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:22/f:144/f:29"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:23",
+   "name": "Supply Chain 2",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:23/f:15",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:23"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:23/f:5",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:23"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:23/f:65",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:23"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:23/f:75",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:23"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:23/f:82",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:23"
+   ],
+   "flows": [
+    "r:11/f:0"
+   ]
+  },
+  {
+   "urn": "r:23/f:121",
+   "name": "accounts_6",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:23"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:23/f:68",
+   "name": "archive_68",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:23"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:23/f:68/f:13",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:23/f:68"
+   ],
+   "flows": [
+    "r:23/f:68/f:14"
+   ]
+  },
+  {
+   "urn": "r:23/f:68/f:3",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:23/f:68"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:23/f:68/f:30",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:23/f:68"
+   ],
+   "flows": [
+    "r:17/f:0"
+   ]
+  },
+  {
+   "urn": "r:23/f:68/f:68",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:23/f:68"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:23/f:68/f:91",
+   "name": "archive_91",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:23/f:68"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:23/f:68/f:91/f:19",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:23/f:68/f:91"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:23/f:68/f:91/f:8",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:23/f:68/f:91"
+   ],
+   "flows": [
+    "r:18/f:0"
+   ]
+  },
+  {
+   "urn": "r:23/f:68/f:91/f:2",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:23/f:68/f:91"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:23/f:68/f:91/f:6",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:23/f:68/f:91"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:24",
+   "name": "Customer 2",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:24/f:41",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:24"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:24/f:58",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:24"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:24/f:72",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:24"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:24/f:95",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:24"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:24/f:100",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:24"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:24/f:118",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:24"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:24/f:37",
+   "name": "archive_37",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:24"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:24/f:37/f:10",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:24/f:37"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:24/f:37/f:4",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:24/f:37"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:24/f:37/f:59",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:24/f:37"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:24/f:37/f:62",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:24/f:37"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:24/f:37/f:15",
+   "name": "archive_15",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:24/f:37"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:24/f:37/f:15/f:17",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:24/f:37/f:15"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:24/f:37/f:15/f:27",
+   "name": "balances_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:24/f:37/f:15"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:24/f:37/f:15/f:11",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:24/f:37/f:15"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:24/f:37/f:15/f:21",
+   "name": "contracts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:24/f:37/f:15"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:25",
+   "name": "Data Platform 2",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:25/f:15",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:25"
+   ],
+   "flows": [
+    "r:14/f:0"
+   ]
+  },
+  {
+   "urn": "r:25/f:3",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:25"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:25/f:26",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:25"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:25/f:65",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:25"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:25/f:78",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:25"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:25/f:116",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:25"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:25/f:47",
+   "name": "archive_47",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:25"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:25/f:47/f:7",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:25/f:47"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:25/f:47/f:48",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:25/f:47"
+   ],
+   "flows": [
+    "r:8/f:0"
+   ]
+  },
+  {
+   "urn": "r:25/f:47/f:81",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:25/f:47"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:25/f:47/f:99",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:25/f:47"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:25/f:47/f:95",
+   "name": "archive_95",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:25/f:47"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:25/f:47/f:95/f:16",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:25/f:47/f:95"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:25/f:47/f:95/f:29",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:25/f:47/f:95"
+   ],
+   "flows": [
+    "r:17/f:0"
+   ]
+  },
+  {
+   "urn": "r:25/f:47/f:95/f:14",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:25/f:47/f:95"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:25/f:47/f:95/f:26",
+   "name": "contracts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:25/f:47/f:95"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:26",
+   "name": "Security 2",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:26/f:19",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:26"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:26/f:44",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:26"
+   ],
+   "flows": [
+    "r:26/f:45"
+   ]
+  },
+  {
+   "urn": "r:26/f:79",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:26"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:26/f:95",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:26"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:26/f:101",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:26"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:26/f:111",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:26"
+   ],
+   "flows": [
+    "r:16/f:0"
+   ]
+  },
+  {
+   "urn": "r:26/f:66",
+   "name": "archive_66",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:26"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:26/f:66/f:21",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:26/f:66"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:26/f:66/f:31",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:26/f:66"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:26/f:66/f:48",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:26/f:66"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:26/f:66/f:51",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:26/f:66"
+   ],
+   "flows": [
+    "r:6/f:0"
+   ]
+  },
+  {
+   "urn": "r:26/f:66/f:20",
+   "name": "curated_20",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:26/f:66"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:26/f:66/f:20/f:4",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:26/f:66/f:20"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:26/f:66/f:20/f:9",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:26/f:66/f:20"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:26/f:66/f:20/f:23",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:26/f:66/f:20"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:26/f:66/f:20/f:3",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:26/f:66/f:20"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:27",
+   "name": "Legal 2",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:27/f:14",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:27"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:27/f:27",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:27"
+   ],
+   "flows": [
+    "r:27/f:28"
+   ]
+  },
+  {
+   "urn": "r:27/f:37",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:27"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:27/f:66",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:27"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:27/f:86",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:27"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:27/f:106",
+   "name": "accounts_5",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:27"
+   ],
+   "flows": [
+    "r:27/f:107"
+   ]
+  },
+  {
+   "urn": "r:27/f:4",
+   "name": "archive_4",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:27"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:27/f:4/f:10",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:27/f:4"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:27/f:4/f:24",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 12,
+   "parents": [
+    "r:27/f:4"
+   ],
+   "flows": [
+    "r:27/f:4/f:25"
+   ]
+  },
+  {
+   "urn": "r:27/f:4/f:1",
+   "name": "archive_1",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:27/f:4"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:27/f:4/f:34",
+   "name": "archive_34",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:27/f:4"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:27/f:4/f:1/f:10",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:27/f:4/f:1"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:27/f:4/f:1/f:6",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:27/f:4/f:1"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:27/f:4/f:1/f:22",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:27/f:4/f:1"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:27/f:4/f:1/f:14",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:27/f:4/f:1"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:28",
+   "name": "Treasury 2",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:28/f:38",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:28"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:28/f:62",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:28"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:28/f:77",
+   "name": "accounts_3",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:28"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:28/f:142",
+   "name": "accounts_7",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:28"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:28/f:149",
+   "name": "accounts_7",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:28"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:28/f:162",
+   "name": "accounts_8",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:28"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:28/f:25",
+   "name": "archive_25",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:28"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:28/f:25/f:28",
+   "name": "archive_28",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:28/f:25"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:28/f:25/f:12",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:28/f:25"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:28/f:25/f:24",
+   "name": "balances_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:28/f:25"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:28/f:25/f:38",
+   "name": "balances_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:28/f:25"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:28/f:25/f:28/f:0",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:28/f:25/f:28"
+   ],
+   "flows": [
+    "r:12/f:0"
+   ]
+  },
+  {
+   "urn": "r:28/f:25/f:28/f:16",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:28/f:25/f:28"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:28/f:25/f:28/f:1",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:28/f:25/f:28"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:28/f:25/f:28/f:22",
+   "name": "balances_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:28/f:25/f:28"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:29",
+   "name": "Procurement 2",
+   "kind": "domain",
+   "childCount": 300,
+   "parents": [],
+   "flows": []
+  },
+  {
+   "urn": "r:29/f:36",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:29"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:29/f:121",
+   "name": "accounts_6",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:29"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:29/f:126",
+   "name": "accounts_6",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:29"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:29/f:167",
+   "name": "accounts_8",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:29"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:29/f:182",
+   "name": "accounts_9",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:29"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:29/f:194",
+   "name": "accounts_9",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:29"
+   ],
+   "flows": [
+    "r:15/f:0"
+   ]
+  },
+  {
+   "urn": "r:29/f:11",
+   "name": "archive_11",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:29"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:29/f:11/f:57",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:29/f:11"
+   ],
+   "flows": [
+    "r:29/f:11/f:58"
+   ]
+  },
+  {
+   "urn": "r:29/f:11/f:81",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:29/f:11"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:29/f:11/f:91",
+   "name": "accounts_4",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:29/f:11"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:29/f:11/f:39",
+   "name": "balances_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:29/f:11"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:29/f:11/f:18",
+   "name": "export_18",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:29/f:11"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:29/f:11/f:18/f:19",
+   "name": "balances",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:29/f:11/f:18"
+   ],
+   "flows": [
+    "r:29/f:11/f:18/f:20"
+   ]
+  },
+  {
+   "urn": "r:29/f:11/f:18/f:28",
+   "name": "balances_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:29/f:11/f:18"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:29/f:11/f:18/f:3",
+   "name": "contracts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:29/f:11/f:18"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:29/f:11/f:18/f:1",
+   "name": "customers",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:29/f:11/f:18"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:0",
+   "name": "shared_0",
+   "kind": "folder",
+   "childCount": 100000,
+   "parents": [
+    "r:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:0/f:8",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:0/f:32",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:0/f:37",
+   "name": "accounts_1",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0/f:0"
+   ],
+   "flows": [
+    "r:3/f:1"
+   ]
+  },
+  {
+   "urn": "r:0/f:0/f:22894",
+   "name": "accounts_1144",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:0/f:99987",
+   "name": "transactions_4999",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:0",
+   "name": "refined_0",
+   "kind": "folder",
+   "childCount": 10000,
+   "parents": [
+    "r:1"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:0/f:18",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:1/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:0/f:8",
+   "name": "accounts",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:1/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:0/f:40",
+   "name": "accounts_2",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:1/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:0/f:9317",
+   "name": "balances_465",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:1/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:0/f:9995",
+   "name": "transactions_499",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:1/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:2/f:1",
+   "name": "sandbox_1",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:2",
+    "r:2/f:1/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:2/f:1/f:0",
+   "name": "archive_0",
+   "kind": "folder",
+   "childCount": 31,
+   "parents": [
+    "r:2/f:1"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0",
+   "name": "mart_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0",
+   "name": "curated_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0",
+   "name": "archive_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "curated_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "raw_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "shared_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "mart_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "archive_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "sandbox_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "export_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "refined_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "refined_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "archive_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "sandbox_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "archive_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "archive_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "shared_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "export_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "staging_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "refined_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "refined_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "refined_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "landing_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "refined_0",
+   "kind": "folder",
+   "childCount": 3,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0",
+   "name": "products",
+   "kind": "table",
+   "childCount": 0,
+   "parents": [
+    "r:0/f:4/f:41/f:27/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0/f:0"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:32/f:129/f:59",
+   "name": "shared_59",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:32/f:129",
+    "r:32/f:130"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:32/f:129",
+   "name": "export_129",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:32"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:32/f:130",
+   "name": "mart_130",
+   "kind": "folder",
+   "childCount": 101,
+   "parents": [
+    "r:32"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:45/f:239/f:53",
+   "name": "export_53",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:45/f:239",
+    "r:45/f:240"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:45/f:239",
+   "name": "export_239",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:45"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:45/f:240",
+   "name": "staging_240",
+   "kind": "folder",
+   "childCount": 101,
+   "parents": [
+    "r:45"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:63/f:139/f:70",
+   "name": "curated_70",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:63/f:139",
+    "r:63/f:140"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:63/f:139",
+   "name": "raw_139",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:63"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:63/f:140",
+   "name": "archive_140",
+   "kind": "folder",
+   "childCount": 101,
+   "parents": [
+    "r:63"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:100/f:244/f:24",
+   "name": "shared_24",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:100/f:244",
+    "r:100/f:245"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:100/f:244",
+   "name": "refined_244",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:100"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:100/f:245",
+   "name": "sandbox_245",
+   "kind": "folder",
+   "childCount": 101,
+   "parents": [
+    "r:100"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:109/f:119/f:64",
+   "name": "shared_64",
+   "kind": "folder",
+   "childCount": 30,
+   "parents": [
+    "r:109/f:119",
+    "r:109/f:120"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:109/f:119",
+   "name": "archive_119",
+   "kind": "folder",
+   "childCount": 100,
+   "parents": [
+    "r:109"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:109/f:120",
+   "name": "export_120",
+   "kind": "folder",
+   "childCount": 101,
+   "parents": [
+    "r:109"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:186/f:36/c:0",
+   "name": "id",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:1/f:186/f:36"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:186/f:36/c:1",
+   "name": "created_at",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:1/f:186/f:36"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:1/f:186/f:36/c:2",
+   "name": "updated_at",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:1/f:186/f:36"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:126/c:0",
+   "name": "id",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:7/f:126"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:126/c:1",
+   "name": "created_at",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:7/f:126"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:126/c:2",
+   "name": "updated_at",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:7/f:126"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:43/f:18/c:0",
+   "name": "id",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:7/f:43/f:18"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:43/f:18/c:1",
+   "name": "created_at",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:7/f:43/f:18"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:7/f:43/f:18/c:2",
+   "name": "updated_at",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:7/f:43/f:18"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:77/f:43/c:0",
+   "name": "id",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:11/f:77/f:43"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:77/f:43/c:1",
+   "name": "created_at",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:11/f:77/f:43"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:11/f:77/f:43/c:2",
+   "name": "updated_at",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:11/f:77/f:43"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:15/f:39/f:54/c:0",
+   "name": "id",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:15/f:39/f:54"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:15/f:39/f:54/c:1",
+   "name": "created_at",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:15/f:39/f:54"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:15/f:39/f:54/c:2",
+   "name": "updated_at",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:15/f:39/f:54"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120/f:83/f:10/f:0/f:2/c:0",
+   "name": "id",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:16/f:120/f:83/f:10/f:0/f:2"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120/f:83/f:10/f:0/f:2/c:1",
+   "name": "created_at",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:16/f:120/f:83/f:10/f:0/f:2"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:16/f:120/f:83/f:10/f:0/f:2/c:2",
+   "name": "updated_at",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:16/f:120/f:83/f:10/f:0/f:2"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:17/f:31/f:45/c:0",
+   "name": "id",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:17/f:31/f:45"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:17/f:31/f:45/c:1",
+   "name": "created_at",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:17/f:31/f:45"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:17/f:31/f:45/c:2",
+   "name": "updated_at",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:17/f:31/f:45"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:27/f:4/f:24/c:0",
+   "name": "id",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:27/f:4/f:24"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:27/f:4/f:24/c:1",
+   "name": "created_at",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:27/f:4/f:24"
+   ],
+   "flows": []
+  },
+  {
+   "urn": "r:27/f:4/f:24/c:2",
+   "name": "updated_at",
+   "kind": "column",
+   "childCount": 0,
+   "parents": [
+    "r:27/f:4/f:24"
+   ],
+   "flows": []
+  }
+ ]
+}
