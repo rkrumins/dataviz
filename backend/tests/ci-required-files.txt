@@ -319,6 +319,7 @@ tests/test_search_edge_properties.py
 tests/test_search_edges.py
 tests/test_search_engine.py
 tests/test_search_export.py
+tests/test_search_identity.py
 tests/test_search_paths.py
 tests/test_search_refs.py
 tests/test_search_relations.py

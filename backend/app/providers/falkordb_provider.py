@@ -2325,6 +2325,14 @@ def _snapshots_identity(fn):
     return wrapper
 
 
+def _pinned_identity() -> str:
+    """The identity property the running request pinned (``_snapshots_identity``):
+    what the search modules, which hold no provider of their own, key nodes on.
+    ``urn`` outside a pinned request — a source keyed by ``urn`` reads as ever."""
+    snap = _identity_snapshot.get()
+    return snap[1] if snap else DEFAULT_IDENTITY_PROPERTY
+
+
 #: A relationship's envelope, never one of its properties: its id, its confidence, the
 #: platform's JSON bag of properties (``r.properties``) and the projector's fingerprint.
 _EDGE_ENVELOPE_KEYS = frozenset({"id", "confidence", "properties", "gvHash"})
@@ -7064,6 +7072,7 @@ class FalkorDBProvider(GraphDataProvider):
         return await self.get_nodes(q)
 
     @_search_reads
+    @_snapshots_identity
     async def deep_search(self, query, *, deadline_ms=None):
         """Advanced server-side search. See ``backend/common/models/search.py``.
 
@@ -7085,6 +7094,7 @@ class FalkorDBProvider(GraphDataProvider):
     supports_member_scope = True
 
     @_search_reads
+    @_snapshots_identity
     async def deep_search_session(self, query, *, context):
         """The uncapped engine: run this request's share of a search
         session and return its page. See ``falkordb_search/engine.py``."""
@@ -7093,6 +7103,7 @@ class FalkorDBProvider(GraphDataProvider):
         return await execute_session_search(self, query, context=context)
 
     @_search_reads
+    @_snapshots_identity
     async def deep_search_count(self, query, *, context, advance=True):
         """A rule's exact total, in as many requests as the scan takes.
         See ``falkordb_search/engine.py``."""
@@ -7101,6 +7112,7 @@ class FalkorDBProvider(GraphDataProvider):
         return await execute_count_session(self, query, context=context, advance=advance)
 
     @_search_reads
+    @_snapshots_identity
     async def deep_search_membership(self, scope, items, urns, *, context):
         """Which of ``urns`` match which rule, inside ``scope``. See
         ``falkordb_search/membership.py``."""
@@ -7119,6 +7131,7 @@ class FalkorDBProvider(GraphDataProvider):
                                          members=context.members)
 
     @_search_reads
+    @_snapshots_identity
     async def deep_search_edge_membership(self, scope, items, edges, *, context):
         """Which of ``edges`` (the relationships on screen) match which Connections rule,
         inside ``scope``. See ``falkordb_search/membership.py``."""
@@ -7135,6 +7148,7 @@ class FalkorDBProvider(GraphDataProvider):
         return await evaluate_edge_membership(self, scope, items, edges, run=run, timeout_s=5.0)
 
     @_search_reads
+    @_snapshots_identity
     async def deep_search_catalog(self, scope, *, context, wait_ms, session_id=None,
                                   refresh=False, values_for=None, subject="entities"):
         """Every property in ``scope`` — of its entities, or ``subject``
@@ -7148,6 +7162,7 @@ class FalkorDBProvider(GraphDataProvider):
                                              values_for=values_for, subject=subject)
 
     @_search_reads
+    @_snapshots_identity
     async def deep_search_export(self, query, *, context, fmt, columns, wait_ms,
                                  session_id=None, with_path=False):
         """Every match of ``query``, written to a file, in as many requests
@@ -7158,12 +7173,14 @@ class FalkorDBProvider(GraphDataProvider):
                                             columns=columns, wait_ms=wait_ms,
                                             session_id=session_id, with_path=with_path)
 
+    @_snapshots_identity
     async def deep_search_export_open(self, session_id, *, context):
         """A complete export of ``context``'s scope, to stream — or None."""
         from .falkordb_search.export import open_export
         return await open_export(self, session_id, scope_hash=context.scope_hash)
 
     @_search_reads
+    @_snapshots_identity
     async def deep_search_ancestor_counts(self, session_id, urns, *, context):
         """How many of a search's matches each container holds, from the
         session's tally. See ``falkordb_search/engine.py``."""
@@ -7172,6 +7189,7 @@ class FalkorDBProvider(GraphDataProvider):
         return await read_ancestor_counts(self, session_id, urns, scope_hash=context.scope_hash)
 
     @_search_reads
+    @_snapshots_identity
     async def deep_search_resolve_refs(self, scope, refs, *, context, confined=False,
                                        with_paths=False):
         """Which entities each name reference names, in ``scope``. See
@@ -7190,6 +7208,7 @@ class FalkorDBProvider(GraphDataProvider):
                                   confined=confined, with_paths=with_paths,
                                   members=context.members)
 
+    @_snapshots_identity
     async def deep_search_explain(self, query):
         """Compile-only path. Mirrors ``deep_search`` (lazy import to
         avoid the circular load order)."""

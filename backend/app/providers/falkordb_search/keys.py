@@ -115,7 +115,12 @@ def _less(x: Any, y: Any) -> bool:
         return type(x).__name__ < type(y).__name__
 
 
-_URN = SortKey("n.urn")
+def identity_key(var: str = "n") -> SortKey:
+    """The tie-break every order ends on: the entity's identity — its ``urn``,
+    or under a mapped identity the urn else the mapped property, so an entity
+    the identity stamp has not reached still sorts, pages and resumes."""
+    from backend.app.providers.falkordb_provider import _ident_of, _pinned_identity
+    return SortKey(_ident_of(_pinned_identity(), var))
 
 
 def name_text(name_key: Optional[str], var: str = "n") -> str:
@@ -139,6 +144,7 @@ def build_sort_spec(
     match scores alike and the name decides, as before).
     """
     from backend.app.providers.falkordb_deep_search import _safe_property_name
+    _URN = identity_key()
     options = query.options
     descending = options.sort_dir == "desc"
     if options.sort_property:
