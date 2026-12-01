@@ -8,16 +8,16 @@
 import { memo } from 'react'
 import { ViewportPortal } from '@xyflow/react'
 import { ArrowRightFromLine, ArrowRightToLine, CircleDashed, Workflow } from 'lucide-react'
-import type { FlowColumnBox } from '../layout/flow'
+import { flowColumnTitle, type FlowColumnBox } from '../layout/flow'
 
 /** How far above its column a header sits. */
 const ABOVE = 56
 
 function label(i: number, n: number): { says: string; icon: typeof Workflow; tone: string } {
-  if (n === 1) return { says: 'Lineage', icon: Workflow, tone: 'var(--nx-accent-lineage-rgb)' }
-  if (i === 0) return { says: 'Sources', icon: ArrowRightFromLine, tone: 'var(--nx-lineage-in-rgb)' }
-  if (i === n - 1) return { says: 'Consumers', icon: ArrowRightToLine, tone: 'var(--nx-lineage-out-rgb)' }
-  return { says: `Stage ${i + 1}`, icon: Workflow, tone: 'var(--nx-accent-lineage-rgb)' }
+  const says = flowColumnTitle(i, n)
+  if (n > 1 && i === 0) return { says, icon: ArrowRightFromLine, tone: 'var(--nx-lineage-in-rgb)' }
+  if (n > 1 && i === n - 1) return { says, icon: ArrowRightToLine, tone: 'var(--nx-lineage-out-rgb)' }
+  return { says, icon: Workflow, tone: 'var(--nx-accent-lineage-rgb)' }
 }
 
 export const FlowHeaders = memo(function FlowHeaders({ columns, grid }: {
@@ -53,7 +53,7 @@ export const FlowHeaders = memo(function FlowHeaders({ columns, grid }: {
           <span className="w-6 h-6 rounded-lg flex items-center justify-center flex-shrink-0 bg-black/[0.05] dark:bg-white/[0.08] text-ink-muted">
             <CircleDashed className="w-3.5 h-3.5" />
           </span>
-          <span className="gx-flow-head__label truncate text-[12.5px] font-semibold text-ink">No lineage on the board</span>
+          <span className="gx-flow-head__label truncate text-[12.5px] font-semibold text-ink">{flowColumnTitle(-1, columns.length)}</span>
           <span className="gx-flow-head__count ml-auto text-[11px] tabular-nums text-ink-muted">{grid.count.toLocaleString()}</span>
         </div>
       )}

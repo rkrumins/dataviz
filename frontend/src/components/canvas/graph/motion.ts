@@ -19,9 +19,11 @@ export const reducedMotion = () =>
 
 export type LodBand = 'near' | 'mid' | 'far'
 
-/** At and above NEAR a card says everything; at and below FAR the board reads like a map. */
+/** At and above NEAR a card says everything; at and below FAR the board reads like a map; at and
+ *  below MAP it is read by its overview's blocks (chrome/OverviewLayer.tsx). */
 export const LOD_NEAR = 0.7
 export const LOD_FAR = 0.35
+export const LOD_MAP = 0.2
 const HYSTERESIS = 0.03
 
 /** The band a zoom shows, with a little hysteresis so a zoom resting on a boundary doesn't flicker. */

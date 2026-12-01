@@ -31,7 +31,7 @@ import { DeckTile } from './nodes/DeckTile'
 import { absoluteBoxes } from './lines/geometry'
 import { LineLayer, type LineLayerProps } from './lines/LineLayer'
 import { StructureLayer, type StructureLayerProps } from './lines/StructureLayer'
-import { easeOut, glideSet, invZoomStep, lodBand, MORPH_MS, reducedMotion, tweenFrame, TWEEN_MS, type LodBand, type Rect } from './motion'
+import { easeOut, glideSet, invZoomStep, LOD_MAP, lodBand, MORPH_MS, reducedMotion, tweenFrame, TWEEN_MS, type LodBand, type Rect } from './motion'
 import { useBoardTokens } from './boardContext'
 import { useBoardFocus } from './state/boardFocus'
 import { NODE_TYPE, type BoardNode } from './toFlow'
@@ -138,6 +138,7 @@ function LevelOfDetail({ target }: { target: React.RefObject<HTMLDivElement | nu
   const store = useStoreApi()
   useLayoutEffect(() => {
     let band: LodBand | null = null
+    let map: boolean | null = null
     let lastZoom = -1
     let lastStep = -1
     const apply = () => {
@@ -155,6 +156,12 @@ function LevelOfDetail({ target }: { target: React.RefObject<HTMLDivElement | nu
       if (next !== band) {
         band = next
         el.setAttribute('data-lod', next)
+      }
+      // Further out still, the board is read by its overview's blocks: the board's own words step back.
+      const nextMap = zoom <= LOD_MAP
+      if (nextMap !== map) {
+        map = nextMap
+        el.toggleAttribute('data-map', nextMap)
       }
     }
     apply()

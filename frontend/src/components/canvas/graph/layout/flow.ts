@@ -88,6 +88,16 @@ export interface FlowOptions {
   settled: boolean
 }
 
+/** What a Flow column is called: where the lineage starts, each stage after it, where it ends —
+ *  `index` -1: the grid of the cards no lineage links. */
+export function flowColumnTitle(index: number, columns: number): string {
+  if (index < 0) return 'No lineage on the board'
+  if (columns === 1) return 'Lineage'
+  if (index === 0) return 'Sources'
+  if (index === columns - 1) return 'Consumers'
+  return `Stage ${index + 1}`
+}
+
 /** A column of Flow (or its grid of the unlinked): where it stands and how many cards it holds. */
 export interface FlowColumnBox { x: number; w: number; count: number }
 

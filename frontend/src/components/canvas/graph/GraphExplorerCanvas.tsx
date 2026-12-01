@@ -75,6 +75,7 @@ import { BoardMap } from './chrome/BoardMap'
 import { BoardPath } from './chrome/BoardPath'
 import { BoardTrail } from './chrome/BoardTrail'
 import { FlowHeaders } from './chrome/FlowHeaders'
+import { OverviewLayer } from './chrome/OverviewLayer'
 import { LaneLabels, type NamedLane } from './chrome/LaneLabels'
 import { ZoomPill } from './chrome/ZoomPill'
 import { GraphBoard } from './GraphBoard'
@@ -83,7 +84,7 @@ import type { LineLayerProps, LineLook } from './lines/LineLayer'
 import type { StructureLayerProps } from './lines/StructureLayer'
 import { easeOut, MORPH_MS, reducedMotion, TWEEN_MS } from './motion'
 import { layoutBoard, newLayoutCache, type BoardLayout, type Box } from './layout/board'
-import { flowEdges, flowItems, FlowMemory, layoutFlow, type FlowLayout } from './layout/flow'
+import { flowColumnTitle, flowEdges, flowItems, FlowMemory, layoutFlow, type FlowLayout } from './layout/flow'
 import type { SiblingEdge } from './layout/order'
 import { OrderMemory } from './layout/orderMemory'
 import { boardTokens, frameChrome } from './layout/tokens'
@@ -92,6 +93,7 @@ import {
   type BoardLine, type PortCounts,
 } from './model/lines'
 import { crossings } from './model/figures'
+import { overviewBlocks, type OverviewBlock } from './model/overview'
 import { planIsDone, revealCamera, revealPlan } from './model/reveal'
 import type { VisibleTree } from './model/types'
 import { buildVisibleTree, isDrawable, stableOrder } from './model/visibleModel'
@@ -486,6 +488,16 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     }
     return rows
   }, [projection, typeLooks])
+  // The board from far away: a block per entity at the top of the board (Islands), per level (Tree),
+  // per column (Flow), counting the lines drawn.
+  const overview = useMemo(() => overviewBlocks({
+    arrangement, tree: visible, layout, lines: onBoard,
+    laneTitle: (depth) => namedLanes.find((l) => l.depth === depth)?.label ?? `Level ${depth + 1}`,
+    columnTitle: flowColumnTitle,
+  }), [arrangement, visible, layout, onBoard, namedLanes])
+  const overviewColor = useCallback(
+    (b: OverviewBlock) => (b.entity ? typeColorOf(b.entity) : 'rgb(var(--nx-accent-lineage-rgb))'),
+    [typeColorOf])
   // A click on a line opens what it stands for, resolved now: a line's id does not outlive the next
   // open or close.
   const onLineClick = useCallback((line: BoardLine) => {
@@ -1324,6 +1336,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
             {namedLanes.length > 0 && <LaneLabels lanes={namedLanes} />}
             {trail.length > 0 && <BoardTrail steps={trail} onGo={goToStep} />}
             {arrangement === 'flow' && layout.columns && <FlowHeaders columns={layout.columns} grid={layout.grid} />}
+            <OverviewLayer blocks={overview} colorOf={overviewColor} />
             <ZoomPill>
               <BoardLegend
                 rows={legendRows}

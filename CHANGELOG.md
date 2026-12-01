@@ -130,6 +130,11 @@ Every new capability ships behind its own switch, off by default.
     a pill says how many it holds ("25 ›") and opens it. A table's columns show what kind of value
     each holds, its type as the source names it (`decimal(15,2)`) and a mark on personal data.
     Hover tools sit on a card's top edge; ports are small knobs where its lines meet it.
+  - **A map when zoomed right out:** past a fifth of full size, the board is read by a few blocks —
+    each domain (Islands), each level (Tree), each column of Flow — tinted over what they stand for,
+    their labels placed as a map's are (the biggest first, never one over another), saying how many
+    entities each holds; pointed at, what flows within it, in and out. A click flies into a block,
+    near enough to read.
   - **Readable when zoomed out:** where a deep board sits, names keep about 11px on screen and the
     rest steps back. A zoom pill (− 85% + · fit), a legend of what the lines and ports mean, and a
     foldable map that flies to the card you click sit at the board's corners; the switch reads

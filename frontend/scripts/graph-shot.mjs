@@ -46,6 +46,9 @@
  *             opens the way, widens the window to hold it, and centres on it
  *   morph     with motion on: switching Islands → Tree → Flow → Islands glides the cards there (most
  *             of them under way at 60 and 150 ms), the selected card holding still on screen
+ *   overview  every domain open a level, zoomed out past 20%: the board read by its blocks — one per
+ *             domain (Islands), per level (`:tree`), per column (`:flow`), each saying what it holds,
+ *             their labels never over each other — and a click flies into one
  *   navigator the structure beside the board: its chevrons open the board level after level, a click
  *             (and Home, ↓, Enter) selects and goes there, pointing at a row lights it on the board,
  *             its in-view bars follow a pan, and a search keeps what matches and what holds it
@@ -67,7 +70,7 @@ const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
   : ['top', 'deep', 'islands-deep', 'islands-deep:dark', 'zoom', 'huge', 'tree', 'tree:dark', 'deep:dark', 'business', 'lines', 'system',
     'columns', 'columns:dark', 'flow', 'flow:dark', 'flow-columns', 'dive', 'dive:tree', 'dive:dark', 'links', 'hover', 'focus',
     'focus:dark', 'arrange', 'restore', 'where', 'where:tree', 'where:flow', 'where:dark', 'reveal',
-    'navigator', 'navigator:dark', 'navigator:business', 'morph']
+    'navigator', 'navigator:dark', 'navigator:business', 'morph', 'overview', 'overview:tree', 'overview:flow', 'overview:dark']
 /** The board's Edge density per fixture (Display › Lines); the rest keep its default, Adaptive. */
 const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto', flow: 'auto', 'flow-columns': 'auto', hover: 'stubs' }
 
@@ -616,6 +619,48 @@ try {
       }
     }
 
+    if (name === 'overview') {
+      const tree = flags.includes('tree')
+      const flow = flags.includes('flow')
+      if (flow) { await page.getByRole('radio', { name: 'Flow' }).click(); await page.waitForTimeout(500) }
+      if (tree) { await page.getByRole('radio', { name: 'Tree' }).click(); await page.waitForTimeout(500) }
+      // A board worth a map: every domain open a level.
+      await settled(page)
+      await page.getByRole('button', { name: /Open level/ }).click()
+      await page.waitForFunction(() => window.__rf.getNodes().length > 60, null, { timeout: 15_000 })
+      await settled(page)
+      await page.evaluate(() => window.__rf.fitView({ padding: 0.05 }))
+      await page.evaluate(() => window.__rf.zoomTo(Math.min(0.15, window.__rf.getZoom())))
+      await page.mouse.move(5, 995)
+      await page.waitForTimeout(500)
+      const map = await page.locator('.gx-board').getAttribute('data-map')
+      const blocks = await page.$$eval('[data-map-block]', (els) => els.map((e) => ({ id: e.getAttribute('data-map-block'), text: e.innerText.replace(/\s+/g, ' ').trim() })))
+      const expected = tree
+        ? (await page.evaluate(() => window.__gxTree.lanes.length))
+        : flow
+          ? await page.locator('.gx-flow-head').count()
+          : await page.evaluate(() => window.__rf.getNodes().filter((n) => !n.parentId && n.type === 'gxEntity').length)
+      const labels = await page.$$eval('.gx-map-block__label', (els) => els.map((e) => e.getBoundingClientRect()).map((r) => ({ x: r.x, y: r.y, w: r.width, h: r.height })))
+      const clash = labels.some((a, i) => labels.some((b, j) => j > i && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h))
+      const said = await page.$$eval('[data-map-block]', (els) => els.map((e) => e.getAttribute('aria-label')))
+      if (map == null) fail(spec, 'zoomed out past 20% the board is not read as a map')
+      if (blocks.length !== expected) fail(spec, `${blocks.length} overview blocks, expected ${expected}`)
+      else if (!said.every((t) => /drawn/.test(t ?? ''))) fail(spec, `a block says nothing of what it holds: ${said.join(' | ')}`)
+      else if (labels.length === 0 || clash) fail(spec, `${labels.length} labels on the map${clash ? ', two of them over each other' : ''}`)
+      else ok(`${blocks.length} blocks to read the board by, ${labels.length} labelled, none over another — ${blocks.filter((b) => b.text).slice(0, 3).map((b) => `“${b.text}”`).join(', ')}`)
+      await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-map.png` })
+      if (blocks.length > 0) {
+        // A click flies into a labelled block, near enough to read.
+        const target = blocks.find((b) => b.text) ?? blocks[0]
+        await page.locator(`[data-map-block="${CSS_ESCAPE(target.id)}"]`).click()
+        await page.waitForTimeout(800)
+        const zoom = await page.evaluate(() => window.__rf.getZoom())
+        const still = await page.locator('.gx-board').getAttribute('data-map')
+        if (zoom < 0.39 || still != null) fail(spec, `a click on “${target.text}” left the board at ${Math.round(zoom * 100)}%`)
+        else ok(`a click flies into “${target.text.split(' ')[0]}”, at ${Math.round(zoom * 100)}%`)
+      }
+    }
+
     if (name === 'reveal') {
       await settled(page)
       const huge = await hugeContainer(page)
@@ -688,12 +733,14 @@ try {
       for (const z of [1, 0.6, 0.3, 0.15, 0.1, 0.25, 0.5, 1, 1.5, 2, 1, 0.4, 0.1]) {
         await page.evaluate((z) => window.__rf.zoomTo(z), z)
         await page.waitForTimeout(120)
-        bands.add(await page.locator('.gx-board').getAttribute('data-lod'))
+        const board = page.locator('.gx-board')
+        bands.add(await board.getAttribute('data-lod'))
+        if ((await board.getAttribute('data-map')) != null) bands.add('map')
       }
       const after = JSON.stringify(await geometry(page))
       if (before !== after) fail(spec, 'zooming moved, opened or closed something')
       else ok('a zoom sweep 0.1 → 2 → 0.1 moved nothing and opened nothing')
-      if (bands.size < 3) fail(spec, `zoom crossed only ${[...bands].join(', ')} — expected near, mid and far`)
+      if (bands.size < 4) fail(spec, `zoom crossed only ${[...bands].join(', ')} — expected near, mid, far and the map`)
       else ok(`level of detail followed the zoom: ${[...bands].join(' · ')}`)
       await page.evaluate(() => window.__rf.fitView({ padding: 0.05 }))
       await page.waitForTimeout(300)
@@ -931,7 +978,7 @@ try {
       await page.waitForTimeout(400)
     }
 
-    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'navigator', 'morph'].includes(name)) {
+    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'navigator', 'morph', 'overview'].includes(name)) {
       // Tree: the whole board; Islands: the opened domain (Flow frames itself: it draws no domain).
       await page.evaluate((tree) => window.__rf.fitView(tree ? { padding: 0.04 } : { nodes: [{ id: 'd:0' }], padding: 0.04 }), name === 'tree')
       await page.waitForTimeout(400)

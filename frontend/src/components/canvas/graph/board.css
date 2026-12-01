@@ -273,6 +273,93 @@
   display: none;
 }
 
+/* ── The board from far away ───────────────────────────────────── */
+
+/* Zoomed out past the map's line, the board is read by a few blocks (chrome/OverviewLayer.tsx):
+   each a tinted region over what it stands for, its label a chip that keeps about 13px on screen —
+   sized from the inverse zoom, written outside React. */
+.gx-board .gx-map-block {
+  position: absolute;
+  left: 0;
+  top: 0;
+  padding: 0;
+  text-align: left;
+  cursor: zoom-in;
+  /* React Flow's viewport takes no pointer: the map's blocks do. */
+  pointer-events: auto;
+  border-radius: calc(18px * var(--gx-inv-zoom, 1));
+  border: calc(2px * var(--gx-inv-zoom, 1)) solid color-mix(in srgb, var(--gx-type) 55%, transparent);
+  background: color-mix(in srgb, var(--gx-type) 9%, transparent);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.gx-board .gx-map-block:hover {
+  background: color-mix(in srgb, var(--gx-type) 17%, transparent);
+  border-color: var(--gx-type);
+}
+.gx-board .gx-map-block__label {
+  position: absolute;
+  left: calc(8px * var(--gx-inv-zoom, 1));
+  top: calc(8px * var(--gx-inv-zoom, 1));
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0.15em;
+  max-width: 14em;
+  padding: 0.32em 0.65em;
+  border-radius: 0.75em;
+  font-size: calc(12px * var(--gx-inv-zoom, 1));
+  background: color-mix(in srgb, var(--nx-bg-elevated) 94%, transparent);
+  box-shadow: 0 0.4em 1.2em -0.5em rgb(15 23 42 / 0.4), inset 0 0 0 0.08em color-mix(in srgb, var(--gx-type) 35%, transparent);
+}
+.gx-board .gx-map-block__title {
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+  min-width: 0;
+  font-weight: 700;
+  color: var(--nx-text-primary);
+}
+.gx-board .gx-map-block__glyph {
+  width: 1.45em;
+  height: 1.45em;
+  border-radius: 0.45em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.gx-board .gx-map-block__name {
+  min-width: 0;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gx-board .gx-map-block__count {
+  flex-shrink: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--nx-text-muted);
+}
+/* What it holds and what crosses its edge: when pointed at. */
+.gx-board .gx-map-block__figures {
+  display: none;
+  font-size: 0.85em;
+  color: var(--nx-text-secondary);
+  white-space: nowrap;
+}
+.gx-board .gx-map-block:hover .gx-map-block__figures {
+  display: block;
+}
+.gx-board .gx-map-block:hover .gx-map-block__label {
+  z-index: 1;
+}
+/* While the map reads, the board's own words step back. */
+.gx-board[data-map] .gx-far-title,
+.gx-board[data-map] .gx-card .gx-name,
+.gx-board[data-map] .gx-flow-head {
+  opacity: 0.2;
+}
+
 /* ── The tree's structure ─────────────────────────────────────── */
 
 /* One SVG in the viewport (lines/StructureLayer.tsx): under the lineage lines and the cards. */

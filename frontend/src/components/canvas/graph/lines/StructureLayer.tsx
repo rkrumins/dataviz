@@ -6,7 +6,7 @@
  * gliding ones too. Where the reader is lights its route down from the top, and the branches of
  * what hangs below it.
  */
-import { memo, useId, useMemo } from 'react'
+import { memo, useDeferredValue, useId, useMemo } from 'react'
 import { ViewportPortal } from '@xyflow/react'
 import type { TreeChild, TreeLane } from '../layout/board'
 import { useLitPath } from '../state/boardFocus'
@@ -27,7 +27,10 @@ export interface StructureLayerProps {
   colorOf: (id: string) => string
 }
 
-export const StructureLayer = memo(function StructureLayer({ nodes, rows, lanes, levelGap, foldedTo, colorOf }: StructureLayerProps & { nodes: readonly BoardNode[] }) {
+export const StructureLayer = memo(function StructureLayer({ nodes, rows: latest, lanes, levelGap, foldedTo, colorOf }: StructureLayerProps & { nodes: readonly BoardNode[] }) {
+  // A new shape of the tree draws its branches in a pass of its own, after the cards: opening a
+  // level answers first. (Branches already drawn follow their gliding boxes in the same frame.)
+  const rows = useDeferredValue(latest)
   const boxes = useMemo(() => absoluteBoxes(nodes), [nodes])
   const branches = useMemo(() => treeBranches(rows, (id) => boxes.get(id)), [rows, boxes])
   const path = useLitPath()
