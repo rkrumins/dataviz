@@ -153,6 +153,23 @@ Every new capability ships behind its own switch, off by default.
 
 ### Fixed
 
+- **Trace and the focus lens work on a source whose node identity is mapped** (to `id` or any
+  other property, set on the data source, provider, workspace or platform). Entities the
+  aggregation's identity stamp had not reached yet — no `urn` — were shown on the canvas but were
+  invisible to the trace: an edge into one failed the whole page with a 500 (`GraphEdge targetUrn:
+  Input should be a valid string`), and an unstamped focus or partner could not be loaded. Every
+  query a trace makes now reads identity as the canvas does (`urn`, else the mapped property), as
+  an index seek, and a source that uses `urn` runs exactly the queries it did. An entity with no
+  identity at all is left out, once per trace, with a server warning naming it, never a 500. The
+  mapped property's index is now created on the first index sweep, and the coarse first paint
+  reads the roll-ups where they live in a dedicated projection.
+- **One entity the data source cannot answer no longer stops, or falsely fails, the rest of a
+  trace.** The walk sends the entries it still owes up to 500 at a time; one that failed stopped
+  that whole direction, and Try again re-sent the same batch. A failed batch now narrows to the
+  entity that fails it and the rest load. "Part of the lineage could not be loaded" counts the
+  steps that failed, not the ones still to load, the trace dock no longer says it while a trace is
+  simply still loading, and whether a trace lost something no longer depends on which of its two
+  first requests arrived last.
 - **The property catalog never loses rows past one reply from the graph store**, which cuts a
   reply at 10,000 rows without saying so. Keys come back as one row, values kept as raw text are
   read in pages, statements about keys ask about 500 at a time, and the tag-set cutoff fits inside a
