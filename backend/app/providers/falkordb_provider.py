@@ -9486,7 +9486,10 @@ class FalkorDBProvider(GraphDataProvider):
                 try:
                     lr = await asyncio.wait_for(
                         self._proj.ro_query(
-                            f"MATCH (n:{safe}) RETURN n.urn LIMIT {remaining}",
+                            # Under a mapped identity, the unstamped nodes too:
+                            # a lookup that misses this cache is a whole-graph scan.
+                            f"MATCH (n:{safe}) RETURN {_ident_of(self._identity_property(), 'n')} "
+                            f"LIMIT {remaining}",
                             {},
                         ),
                         timeout=per_label_timeout,
@@ -9506,10 +9509,11 @@ class FalkorDBProvider(GraphDataProvider):
             count = 0
             for row in rows:
                 urn = row[0]
-                if not urn:
-                    continue
                 if isinstance(urn, (bytes, bytearray)):
                     urn = urn.decode("utf-8")
+                urn = _identity_str(urn)
+                if not urn:
+                    continue
                 pipe.hset(label_key, urn, safe)
                 count += 1
             try:

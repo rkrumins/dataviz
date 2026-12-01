@@ -556,3 +556,57 @@ def test_each_lane_runs_under_its_own_requests_identity(grain):
     body = {"urn": "u1", **({"grain": grain} if grain else {})}
     _run(ContextEngine.trace_closure(eng, TraceClosureRequest.model_validate(body)))
     assert provider.seen == [("coarse" if grain else "fine", "id")]
+
+
+# ── The urn→label warmup: an unstamped node is cached too ───────────────────
+
+class _Pipe:
+    def __init__(self, sink):
+        self.sink = sink
+
+    def hset(self, key, field, value):
+        self.sink[field] = value
+
+    def expire(self, *a):
+        pass
+
+    async def execute(self):
+        return []
+
+
+class _Redis:
+    def __init__(self):
+        self.cached = {}
+
+    def pipeline(self, transaction=False):
+        return _Pipe(self.cached)
+
+    async def expire(self, *a):
+        return True
+
+
+@pytest.mark.parametrize("ident, read", [(None, "RETURN n.urn LIMIT"), ("id", "RETURN coalesce(n.`urn`, n.`id`) LIMIT")])
+def test_the_label_warmup_reads_the_identity_a_lookup_will_ask_for(ident, read):
+    """A focus the warmup did not cache is looked up with an UNLABELED scan
+    of the whole graph. Under a mapped identity the warmup read `urn` alone,
+    so every unstamped focus paid that scan on its first trace."""
+    p = FalkorDBProvider(host="x", graph_name="g")
+    p._redis = _Redis()
+    if ident:
+        p.set_node_identity(ident, None)
+    seen = []
+
+    class _Proj:
+        async def ro_query(self, cypher, params=None):
+            seen.append(cypher)
+            if "db.labels()" in cypher:
+                return _Result([["Col"]])
+            if cypher.startswith("MATCH (n:Col)"):
+                return _Result([["c1"], ["x9"], [None]])     # stamped, unstamped (mapped), identity-less
+            return _Result([])
+
+    p._graph = _Proj()           # in_source: the projection IS the graph
+    _run(p._warmup_urn_label_cache_for_aggregation())
+    fill = [q for q in seen if q.startswith("MATCH (n:Col)")]
+    assert fill and read in fill[0]
+    assert p._redis.cached == {"c1": "Col", "x9": "Col"}
