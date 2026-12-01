@@ -137,6 +137,7 @@ _CALLS = {
     "nodes.layer": lambda p: p.get_nodes_by_layer("L1"),
     "nodes.layer_cursor": lambda p: p.get_nodes_by_layer("L1", cursor=_encode_keyset_cursor("n0", "u0", "asc")),
     "nodes.descendants": lambda p: p.get_descendants("u1", entity_types=["Col"]),
+    "nodes.descendants_labeled": _labeled(lambda p: p.get_descendants("u1", entity_types=["Col"])),
     # The container lines once aggregated (boundary cells, stamp v2): raw
     # lineage completes the cells, by pair (leaf and container sources),
     # source or target.
@@ -426,6 +427,12 @@ _GOLDEN_CONFORMING.update({'edge.update': ['RW MATCH ()-[r]->() WHERE r.id = $ei
                      'MATCH (s)-[r:FLOWS]->(y:Col) WHERE y.urn IN $ys AND s.urn <> y.urn RETURN '
                      's.urn AS sUrn, y.urn AS tUrn, count(r) AS weight, collect(DISTINCT type(r)) '
                      'AS types LIMIT 1000000']})
+
+# New with the label-qualified anchors (no historical form: the anchors were always
+# bare, and so scanned every node). With no cached label they stay bare, as above.
+_GOLDEN_CONFORMING.update({'nodes.descendants_labeled': ['MATCH (root:Tbl)-[:HAS*1..5]->(desc) WHERE root.urn = $urn AND '
+                               'labels(desc)[0] IN $entityTypes RETURN DISTINCT desc SKIP $skip '
+                               'LIMIT $lim']})
 
 @pytest.mark.parametrize("name", list(_CALLS))
 def test_a_conforming_source_runs_the_historical_cypher_byte_for_byte(name):

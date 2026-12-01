@@ -6540,6 +6540,12 @@ class FalkorDBProvider(GraphDataProvider):
         except Exception:
             pass  # best-effort
 
+    async def _label_clause(self, urn: str) -> str:
+        """``":Label"`` for a single-node anchor whose label the urn->label cache
+        holds — an index seek — else ``""``: the bare anchor, which scans."""
+        label = await self._get_cached_label(urn)
+        return f":{_sanitize_label(label)}" if label else ""
+
     async def _get_cached_label(self, urn: str) -> Optional[str]:
         """Look up the label for a URN from Redis cache.
 
@@ -12112,6 +12118,7 @@ class FalkorDBProvider(GraphDataProvider):
             if len(nodes_by_urn) > 1:
                 containment_edges_list = await self._fetch_containment_edges(
                     list(nodes_by_urn.keys()), ctypes, chains=chains,
+                    labels={u: str(n.entity_type) for u, n in nodes_by_urn.items() if n.entity_type},
                 )
 
         # Mega-node detection: any anchor whose AGGREGATED contribution
@@ -12996,6 +13003,7 @@ class FalkorDBProvider(GraphDataProvider):
             if len(nodes_by_urn) > 1:
                 containment_edges_list = await self._fetch_containment_edges(
                     list(nodes_by_urn.keys()), ctypes,
+                    labels={u: str(n.entity_type) for u, n in nodes_by_urn.items() if n.entity_type},
                 )
 
         # Focus node for response — use the source anchor of the drill
@@ -14454,8 +14462,8 @@ class FalkorDBProvider(GraphDataProvider):
         if drill_anchor is not None:
             partner = target_urn if drill_anchor == source_urn else source_urn
             depth = max(len(getattr(self, "_entity_type_levels", {}) or {}), 10)
-            a_pat, a_pred = _ident_node(ident, "a", "", "drill")
-            b_pat, b_pred = _ident_node(ident, "b", "", "partner")
+            a_pat, a_pred = _ident_node(ident, "a", await self._label_clause(drill_anchor), "drill")
+            b_pat, b_pred = _ident_node(ident, "b", await self._label_clause(partner), "partner")
             a_and = f"{a_pred} AND " if a_pred else ""
             b_where = f" WHERE {b_pred}" if b_pred else ""
             # Variable-length containment walks name their types in the pattern:
@@ -14504,8 +14512,8 @@ class FalkorDBProvider(GraphDataProvider):
             partner_side = list(dict.fromkeys(partner_side)) or [partner]
             return (drilled, partner_side) if drill_anchor == source_urn else (partner_side, drilled)
 
-        a_pat, a_pred = _ident_node(ident, "a", "", "source")
-        b_pat, b_pred = _ident_node(ident, "b", "", "target")
+        a_pat, a_pred = _ident_node(ident, "a", await self._label_clause(source_urn), "source")
+        b_pat, b_pred = _ident_node(ident, "b", await self._label_clause(target_urn), "target")
         a_and = f"{a_pred} AND " if a_pred else ""
         b_and = f"{b_pred} AND " if b_pred else ""
         cypher = (
@@ -14589,8 +14597,8 @@ class FalkorDBProvider(GraphDataProvider):
             return [source_urn], [target_urn]
 
         ident = self._identity_property()
-        a_pat, a_pred = _ident_node(ident, "a", "", "source")
-        b_pat, b_pred = _ident_node(ident, "b", "", "target")
+        a_pat, a_pred = _ident_node(ident, "a", await self._label_clause(source_urn), "source")
+        b_pat, b_pred = _ident_node(ident, "b", await self._label_clause(target_urn), "target")
         a_and = f"{a_pred} AND " if a_pred else ""
         b_and = f"{b_pred} AND " if b_pred else ""
         a_of, b_of, child_of = (_ident_of(ident, v) for v in ("a", "b", "child"))
@@ -14705,8 +14713,8 @@ class FalkorDBProvider(GraphDataProvider):
         types = self._types_at_level(target_level)
         max_depth = max(len(getattr(self, "_entity_type_levels", {}) or {}), 10)
         ident = self._identity_property()
-        a_pat, a_pred = _ident_node(ident, "a", "", "drill")
-        b_pat, b_pred = _ident_node(ident, "b", "", "partner")
+        a_pat, a_pred = _ident_node(ident, "a", await self._label_clause(drilled_urn), "drill")
+        b_pat, b_pred = _ident_node(ident, "b", await self._label_clause(partner_urn), "partner")
         a_and = f"{a_pred} AND " if a_pred else ""
         a_where = f" WHERE {a_pred}" if a_pred else ""
         b_where = f" WHERE {b_pred}" if b_pred else ""
@@ -16020,8 +16028,12 @@ class FalkorDBProvider(GraphDataProvider):
             conditions.append("labels(desc)[0] IN $entityTypes")
 
         where = " AND ".join(conditions)
+        # Label-qualified through the urn->label cache: an index seek, where
+        # the bare ``(root)`` scanned every node.
+        root_label = await self._get_cached_label(urn)
+        root = f"(root:{_sanitize_label(root_label)})" if root_label else "(root)"
         cypher = (
-            f"MATCH (root)-[:{containment_cypher}*1..{depth}]->(desc) "
+            f"MATCH {root}-[:{containment_cypher}*1..{depth}]->(desc) "
             f"WHERE {where} "
             f"RETURN DISTINCT desc "
             f"SKIP $skip LIMIT $lim"

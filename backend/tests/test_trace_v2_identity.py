@@ -36,6 +36,14 @@ _CALLS = {
         "s1", "t1", 1, ["HAS"], 10, drill_anchor="s1"),
     "level_and_subtree_untyped": lambda p: p._collect_level_and_subtree(
         "s1", "t1", 7, [], 10, drilled_is_source=False),
+    # With the urn->label cache warm, every single-node anchor seeks its label.
+    "children_pair_labeled": _labeled(lambda p: p._collect_children_pair("s1", "t1", ["HAS"], 10)),
+    "children_pair_drill_labeled": _labeled(
+        lambda p: p._collect_children_pair("s1", "t1", ["HAS"], 10, drill_anchor="t1")),
+    "descendants_pair_labeled": _labeled(
+        lambda p: p._collect_descendants_pair_at_level("s1", "t1", 1, ["HAS"], 10)),
+    "level_and_subtree_labeled": _labeled(lambda p: p._collect_level_and_subtree(
+        "s1", "t1", 1, ["HAS"], 10, drilled_is_source=True)),
 }
 
 # Captured from these reads BEFORE the identity work; no difference intended.
@@ -156,6 +164,38 @@ _GOLDEN_CONFORMING.update({'root_anchor': ['MATCH (focus {urn: $urn}) OPTIONAL M
                          '(focus)<-[c:HAS*1..10]-(anc) WITH focus, anc, length(c) AS depth ORDER '
                          'BY depth DESC LIMIT 1 RETURN COALESCE(anc.urn, focus.urn) AS urn,        '
                          'COALESCE(anc.level, focus.level, -1) AS level']})
+
+# New with the label-qualified anchors (no historical form: the anchors were always
+# bare, and so scanned every node). With no cached label they stay bare, as above.
+_GOLDEN_CONFORMING.update({'children_pair_drill_labeled': ['MATCH (a:Tbl {urn: $drill})-[c]->(child) WHERE type(c) IN '
+                                 "$ctypes WITH DISTINCT child.urn AS urn LIMIT $limit RETURN 'd' "
+                                 'AS side, collect(urn) AS urns UNION MATCH (b:Tbl {urn: '
+                                 "$partner}) RETURN 'p' AS side, [b.urn] AS urns UNION MATCH "
+                                 '(b:Tbl {urn: $partner})-[c:HAS*1..10]->(sub) WITH DISTINCT '
+                                 "sub.urn AS urn LIMIT $limit RETURN 'p' AS side, collect(urn) AS "
+                                 'urns'],
+ 'children_pair_labeled': ['MATCH (a:Tbl {urn: $source})-[c]->(child) WHERE type(c) IN $ctypes '
+                           "WITH DISTINCT child.urn AS urn LIMIT $limit RETURN 's' AS side, "
+                           'collect(urn) AS urns UNION MATCH (b:Tbl {urn: $target})-[c]->(child) '
+                           'WHERE type(c) IN $ctypes WITH DISTINCT child.urn AS urn LIMIT $limit '
+                           "RETURN 't' AS side, collect(urn) AS urns"],
+ 'descendants_pair_labeled': ['MATCH (a:Tbl {urn: $source}) WHERE labels(a)[0] IN $types RETURN '
+                              "'s' AS side, [a.urn] AS urns UNION MATCH (a:Tbl {urn: "
+                              '$source})-[c:HAS*1..10]->(child) WHERE labels(child)[0] IN $types '
+                              "WITH DISTINCT child.urn AS urn LIMIT $limit RETURN 's' AS side, "
+                              'collect(urn) AS urns UNION MATCH (b:Tbl {urn: $target}) WHERE '
+                              "labels(b)[0] IN $types RETURN 't' AS side, [b.urn] AS urns UNION "
+                              'MATCH (b:Tbl {urn: $target})-[c:HAS*1..10]->(child) WHERE '
+                              'labels(child)[0] IN $types WITH DISTINCT child.urn AS urn LIMIT '
+                              "$limit RETURN 't' AS side, collect(urn) AS urns"],
+ 'level_and_subtree_labeled': ['MATCH (a:Tbl {urn: $drill}) WHERE labels(a)[0] IN $types RETURN '
+                               "'d' AS side, [a.urn] AS urns UNION MATCH (a:Tbl {urn: "
+                               '$drill})-[c:HAS*1..10]->(child) WHERE labels(child)[0] IN $types '
+                               "WITH DISTINCT child.urn AS urn LIMIT $limit RETURN 'd' AS side, "
+                               'collect(urn) AS urns UNION MATCH (b:Tbl {urn: $partner}) RETURN '
+                               "'p' AS side, [b.urn] AS urns UNION MATCH (b:Tbl {urn: "
+                               '$partner})-[c:HAS*1..10]->(sub) WITH DISTINCT sub.urn AS urn LIMIT '
+                               "$limit RETURN 'p' AS side, collect(urn) AS urns"]})
 
 @pytest.mark.parametrize("name", list(_CALLS))
 def test_a_conforming_source_runs_the_historical_cypher_byte_for_byte(name):
