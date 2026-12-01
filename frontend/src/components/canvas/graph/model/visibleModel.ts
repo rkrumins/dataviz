@@ -1,0 +1,180 @@
+/**
+ * What the board shows, from what is loaded and what the reader opened. Pure.
+ *
+ * The top of the board holds every loaded entity nothing loaded contains (or, drilled in, the
+ * scope's children). An open container shows a window of its children — the first N in a stable
+ * order — and a "+N more" tile for the rest. Its children are drawn inside it (a frame), unless
+ * they are all leaves: then it is one card listing them as rows (a table and its columns).
+ * Opening a container before its first page lands shows skeleton cards, so the board answers the
+ * click at once.
+ */
+import type { ContainmentIndex } from '@/lib/storeIndex'
+import type { LineageNode } from '@/store/canvas'
+import {
+  moreTileId, skeletonId,
+  type EntityDisplay, type VisibleEntity, type VisibleItem, type VisibleTree,
+} from './types'
+
+export interface VisibleModelInput {
+  /** Every loaded node, in store order. */
+  nodes: readonly LineageNode[]
+  /** id → node (`nodeIndexOf`). */
+  nodeIndex: ReadonlyMap<string, LineageNode>
+  /** The loaded containment tree (`containmentIndexOf`). */
+  containment: ContainmentIndex
+  expanded: ReadonlySet<string>
+  /** Per container, how many of its children to show; absent = the default window. */
+  windows: Readonly<Record<string, number>>
+  /** Containers with a page in flight. */
+  loading: ReadonlySet<string>
+  /** Containers whose last page failed. */
+  failed: ReadonlySet<string>
+  /** Per container, whether the server has more pages (the store's child pagers). */
+  pagerHasMore: (id: string) => boolean | undefined
+  /** Drilled into this container: its children are the top of the board. */
+  scopeRootId: string | null
+  /** The types an entity type may hold (the ontology's `canContain`). */
+  canContain: (typeId: string) => readonly string[]
+  /** Children shown before a "+N more" tile: in a frame, and as rows. */
+  frameWindow: number
+  rowsWindow: number
+  /** Skeleton cards while a frame's first page loads, at most. */
+  skeletonMax?: number
+  /** Top-level entities the board has not loaded yet (the feed has more): a tile at the top of the
+   *  board stands for them. Null count = unknown. Absent = none. */
+  topMore?: { hidden: number | null }
+}
+
+/** Natural order ("table_2" before "table_10"), case-insensitive. */
+const COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+
+function labelOf(node: LineageNode | undefined, id: string): string {
+  return ((node?.data?.label as string | undefined) ?? id) || id
+}
+
+/** Children in a stable order: by name, then id — never the order pages or a draft overlay landed
+ *  them in, so a reload or a save never reshuffles a container. */
+export function stableOrder(ids: readonly string[], nodeIndex: ReadonlyMap<string, LineageNode>): string[] {
+  return [...ids].sort((a, b) => {
+    const byName = COLLATOR.compare(labelOf(nodeIndex.get(a), a), labelOf(nodeIndex.get(b), b))
+    return byName !== 0 ? byName : a < b ? -1 : a > b ? 1 : 0
+  })
+}
+
+const isDrawable = (id: string, node: LineageNode | undefined) =>
+  !!node && !id.startsWith('logical:') && node.data?.type !== 'ghost'
+
+export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
+  const {
+    nodes, nodeIndex, containment, expanded, windows, loading, failed, pagerHasMore,
+    scopeRootId, canContain, frameWindow, rowsWindow, skeletonMax = 6, topMore,
+  } = input
+  const items = new Map<string, VisibleItem>()
+  const children = new Map<string, string[]>()
+
+  const kidsOf = (id: string): string[] =>
+    (containment.childrenOf.get(id) ?? []).filter((k) => isDrawable(k, nodeIndex.get(k)))
+
+  const childCountOf = (node: LineageNode): number | null => {
+    const c = node.data?.childCount
+    return typeof c === 'number' && Number.isFinite(c) ? c : null
+  }
+  const typeHolds = (node: LineageNode) => canContain(String(node.data?.type ?? '')).length > 0
+  /** A leaf: the server says nothing is inside, or (count unknown) its type holds nothing. */
+  const isLeaf = (id: string): boolean => {
+    const node = nodeIndex.get(id)
+    if (!node) return true
+    if (kidsOf(id).length > 0) return false
+    const count = childCountOf(node)
+    return count == null ? !typeHolds(node) : count === 0
+  }
+  /** An open container lists its children as rows when they are all leaves — known from the
+   *  loaded ones, or before any land, from its type: every type it holds holds nothing. */
+  const opensAsRows = (node: LineageNode, kids: readonly string[]): boolean => {
+    if (kids.length > 0) return kids.every(isLeaf)
+    const holds = canContain(String(node.data?.type ?? ''))
+    return holds.length > 0 && holds.every((t) => canContain(t).length === 0)
+  }
+
+  const visiting = new Set<string>()
+
+  const place = (id: string, parentId: string | null, depth: number): void => {
+    const node = nodeIndex.get(id)
+    if (!node || visiting.has(id)) return
+    visiting.add(id)
+    const kids = stableOrder(kidsOf(id), nodeIndex)
+    const count = childCountOf(node)
+    const isContainer = kids.length > 0 || (count == null ? typeHolds(node) : count > 0)
+    const open = isContainer && expanded.has(id)
+    const isLoading = loading.has(id)
+    const isFailed = failed.has(id)
+    const display: EntityDisplay = !open ? 'card' : opensAsRows(node, kids) ? 'rows' : 'frame'
+    const window = Math.max(0, windows[id] ?? (display === 'rows' ? rowsWindow : frameWindow))
+    const shown = open ? kids.slice(0, window) : []
+    const total = count != null ? Math.max(count, kids.length) : null
+    const moreOnServer = pagerHasMore(id) ?? (total != null ? total > kids.length : false)
+    const hidden = !open ? 0
+      : total != null ? total - shown.length
+      : kids.length - shown.length > 0 ? kids.length - shown.length
+      : moreOnServer ? null : 0
+    const entity: VisibleEntity = {
+      kind: 'entity', id, parentId, depth, display, expanded: open, isContainer,
+      childCount: count, loadedChildren: kids.length,
+      rows: display === 'rows' ? shown : [],
+      hiddenChildren: hidden, loading: isLoading, failed: isFailed,
+      empty: open && kids.length === 0 && !isLoading && !isFailed && (count === 0 || pagerHasMore(id) === false),
+    }
+    items.set(id, entity)
+
+    if (open && display === 'rows') {
+      shown.forEach((rowId, index) => {
+        items.set(rowId, { kind: 'row', id: rowId, parentId: id, depth: depth + 1, index })
+      })
+    } else if (open) {
+      const drawn: string[] = []
+      for (const kid of shown) {
+        place(kid, id, depth + 1)
+        if (items.has(kid)) drawn.push(kid)
+      }
+      if (kids.length === 0 && (isLoading || (!isFailed && pagerHasMore(id) === undefined && (count ?? 1) > 0))) {
+        const n = Math.max(1, Math.min(skeletonMax, window, count ?? 3))
+        for (let i = 0; i < n; i++) {
+          const sid = skeletonId(id, i)
+          items.set(sid, { kind: 'skeleton', id: sid, parentId: id, depth: depth + 1, index: i })
+          drawn.push(sid)
+        }
+      }
+      if (hidden == null || hidden > 0) {
+        const mid = moreTileId(id)
+        items.set(mid, { kind: 'more', id: mid, parentId: id, ownerId: id, depth: depth + 1, hidden })
+        drawn.push(mid)
+      }
+      children.set(id, drawn)
+    }
+    visiting.delete(id)
+  }
+
+  let rootIds: string[]
+  if (scopeRootId && nodeIndex.has(scopeRootId)) {
+    rootIds = stableOrder(kidsOf(scopeRootId), nodeIndex)
+  } else {
+    const top: string[] = []
+    for (const n of nodes) {
+      if (!isDrawable(n.id, n)) continue
+      const parentEdge = containment.parentEdgeOf.get(n.id)
+      if (!parentEdge || !nodeIndex.has(parentEdge.source)) top.push(n.id)
+    }
+    rootIds = stableOrder(top, nodeIndex)
+  }
+  const roots: string[] = []
+  for (const id of rootIds) {
+    place(id, null, 0)
+    if (items.has(id)) roots.push(id)
+  }
+  if (topMore && !scopeRootId && (topMore.hidden == null || topMore.hidden > 0)) {
+    const mid = moreTileId(null)
+    items.set(mid, { kind: 'more', id: mid, parentId: null, ownerId: null, depth: 0, hidden: topMore.hidden })
+    roots.push(mid)
+  }
+  return { roots, items, children }
+}

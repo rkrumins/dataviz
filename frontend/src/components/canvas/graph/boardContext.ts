@@ -1,0 +1,28 @@
+/**
+ * What the board's cards can ask the canvas to do, and the geometry they draw to. Both are given
+ * by context with stable identities, so no card re-renders because the canvas did.
+ */
+import { createContext, useContext } from 'react'
+import { boardTokens, type BoardTokens } from './layout/tokens'
+
+export interface BoardActions {
+  /** Open or close a container. */
+  toggle: (id: string) => void
+  /** Show more of a container's children (null: the top of the board). */
+  showMore: (ownerId: string | null) => void
+  /** Open an entity's details. */
+  openDetails: (id: string) => void
+  /** Ask again for a page that failed. */
+  retry: (id: string) => void
+  /** The pointer rests on a closed container's chevron: fetch its first page ahead of the click. */
+  prefetch: (id: string) => void
+}
+
+const noop = () => {}
+const NOOP_ACTIONS: BoardActions = { toggle: noop, showMore: noop, openDetails: noop, retry: noop, prefetch: noop }
+
+export const BoardActionsContext = createContext<BoardActions>(NOOP_ACTIONS)
+export const useBoardActions = () => useContext(BoardActionsContext)
+
+export const BoardTokensContext = createContext<BoardTokens>(boardTokens('comfortable'))
+export const useBoardTokens = () => useContext(BoardTokensContext)

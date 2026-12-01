@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import { CREATED_ROOTS_LOADED, useCanvasStore, type ChildPageLanding, type ChildPageState, type LineageEdge, type LineageNode, type TypeFeedState } from '@/store/canvas'
-import { featureEnabled } from '@/store/features'
+import { featureEnabled, useFeature } from '@/store/features'
+import { EXPLORER_TOP_LEVEL_PAGE, GRAPH_EXPLORER_FEATURE, opensGraphCanvas, useExplorerTopLevelFeed } from '@/store/graphExplorer'
 import type { ViewFeedPage } from '@/types/searchView'
 import { httpStatusOf } from '@/services/graphRequestFailure'
 import { primeLineageFor } from '@/lib/primeLineageFor'
@@ -671,6 +672,9 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
     // update swaps in its new members (useRefreshOnOpen bumps the nonce).
     const subsetKey = activeView?.search ? `|subset:${JSON.stringify(activeView.search)}#${subsetNonce}`
         : activeView?.membership ? `|members#${subsetNonce}` : ''
+    // The new Graph canvas (preview) starts from the top level alone; read reactively, so switching
+    // it re-runs the load for an open view.
+    const graphExplorerOn = useFeature(GRAPH_EXPLORER_FEATURE)
     const lastSubsetNonceRef = useRef(0)
     // The view a subset feed's next page is asked for, read when the page is
     // fetched (after commit), so it is set in an effect, not during render.
@@ -873,7 +877,8 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
         // scope changes the provider, which changes providerVersion.
         // A subset view also re-reads its layers when its search changes or someone asks
         // for answers on the current data (subsetRefreshNonce).
-        const initKey = `${providerVersion}:${activeView?.id ?? 'default'}:${layoutType}${subsetKey}`
+        const isExplorerView = graphExplorerOn && opensGraphCanvas(layoutType)
+        const initKey = `${providerVersion}:${activeView?.id ?? 'default'}:${layoutType}${subsetKey}${isExplorerView ? '|explorer' : ''}`
 
         if (initializedKeyRef.current === initKey) return
         initializedKeyRef.current = initKey
@@ -1374,6 +1379,27 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
                         markPartial(worstHydrationFailure(batchErrors), batchErrors)
                         return
                     }
+                } else if (isExplorerView) {
+                    // ── The new Graph canvas (preview) ──────────────────
+                    // The top level alone — every entity nothing contains, of any
+                    // type, with its child count — and nothing beneath it: the canvas
+                    // opens containers as the reader asks, and pages on from here.
+                    setHydrationPhase('roots')
+                    const page = containmentEdgeTypes.length > 0
+                        ? await provider.getTopLevelNodes({ limit: EXPLORER_TOP_LEVEL_PAGE, includeChildCount: true })
+                        // No containment declared: nothing contains anything, so every entity
+                        // is top level (the structural read refuses an ontology without it).
+                        : await provider.getNodesPage({ entityTypes: schemaEntityTypes.map(et => et.id), limit: EXPLORER_TOP_LEVEL_PAGE })
+                            .then(p => ({ nodes: p.nodes, hasMore: p.hasMore, nextCursor: null, totalCount: p.totalCount ?? null }))
+                    if (controller.signal.aborted) return
+                    writeGraph(page.nodes.map(n => toCanvasNode(n)), [])
+                    useExplorerTopLevelFeed.getState().set({
+                        viewId: activeView?.id ?? null,
+                        cursor: page.nextCursor ?? null,
+                        hasMore: page.hasMore && page.nextCursor != null,
+                        total: page.totalCount ?? null,
+                        loading: false,
+                    })
                 } else {
                     // ── Hierarchy / Graph view ──────────────────────────
                     // Mirrors old App.tsx behavior: load roots, then first-level
@@ -1571,7 +1597,7 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
             }
         }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [enableHydration, provider, providerVersion, activeView?.id, activeView?.layout.type, rootTypesKey, schemaTypesKey, isSchemaReady, committedDeltaKey, retryEpoch, subsetKey, atRevision])
+    }, [enableHydration, provider, providerVersion, activeView?.id, activeView?.layout.type, rootTypesKey, schemaTypesKey, isSchemaReady, committedDeltaKey, retryEpoch, subsetKey, atRevision, graphExplorerOn])
 
     // Explicit, user-triggered retry (the overlay's "Retry" button, or when a
     // background tab is brought back to the foreground). Re-arms a fresh round

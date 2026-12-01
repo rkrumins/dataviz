@@ -1,0 +1,85 @@
+/**
+ * The new Graph canvas's model of what is on the board.
+ *
+ * The board is a tree of drawn items: entities (a card, an open frame holding its children, or a
+ * card listing its leaf children as rows), the rows themselves, a "+N more" tile per container
+ * whose children are not all shown, and skeleton cards while a container's first page loads.
+ */
+
+/** How containment is drawn: children inside their parent's frame, or below it on connector lines. */
+export type Arrangement = 'nested' | 'tree'
+
+/** Which way the board reads: left to right, or top to bottom. */
+export type FlowDirection = 'LR' | 'TB'
+
+/** How an entity is drawn. */
+export type EntityDisplay = 'card' | 'frame' | 'rows'
+
+interface ItemBase {
+  id: string
+  /** The drawn container this item sits in; null at the top of the board. */
+  parentId: string | null
+  /** Containers between it and the top of the board. */
+  depth: number
+}
+
+export interface VisibleEntity extends ItemBase {
+  kind: 'entity'
+  display: EntityDisplay
+  expanded: boolean
+  /** It holds others — by the server's count, by its type, or by children already loaded. */
+  isContainer: boolean
+  /** The server's count of its children; null when unknown. */
+  childCount: number | null
+  /** Its children loaded so far. */
+  loadedChildren: number
+  /** A rows card's rows (leaf children), in order. */
+  rows: readonly string[]
+  /** Children not drawn (loaded past the window, or not loaded yet). Null when unknown but more
+   *  exist. */
+  hiddenChildren: number | null
+  /** Its first page (or a next one) is loading. */
+  loading: boolean
+  /** Its last page failed to load. */
+  failed: boolean
+  /** Open, loaded, and nothing inside. */
+  empty: boolean
+}
+
+export interface VisibleRow extends ItemBase {
+  kind: 'row'
+  /** The rows card it is listed in. */
+  parentId: string
+  index: number
+}
+
+export interface VisibleMore extends ItemBase {
+  kind: 'more'
+  parentId: string | null
+  /** The container whose children it stands for (null: the top of the board). */
+  ownerId: string | null
+  /** How many it stands for; null when unknown but more exist. */
+  hidden: number | null
+}
+
+export interface VisibleSkeleton extends ItemBase {
+  kind: 'skeleton'
+  parentId: string
+  index: number
+}
+
+export type VisibleItem = VisibleEntity | VisibleRow | VisibleMore | VisibleSkeleton
+
+export interface VisibleTree {
+  /** Items at the top of the board, in base order. */
+  roots: readonly string[]
+  items: ReadonlyMap<string, VisibleItem>
+  /** Drawn container (frame, or a tree arrangement's open card) → its drawn children in base
+   *  order: entities, then skeletons, then its more tile. Rows are not listed here. */
+  children: ReadonlyMap<string, readonly string[]>
+}
+
+/** Id of a container's "+N more" tile; `null` owner = the top of the board. */
+export const moreTileId = (ownerId: string | null) => `more:${ownerId ?? '__top__'}`
+/** Id of a loading container's i-th skeleton card. */
+export const skeletonId = (ownerId: string, i: number) => `skeleton:${ownerId}:${i}`

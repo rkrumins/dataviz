@@ -1,0 +1,91 @@
+/**
+ * What the board shows: the top level first, an open container's window of children with a
+ * "+N more" tile for the rest, leaf children as rows, skeletons while a first page loads.
+ */
+import { describe, expect, it } from 'vitest'
+
+import { moreTileId, skeletonId, type VisibleEntity } from '../model/types'
+import { contains, estate, node, tree } from './fixtures'
+
+const entity = (t: ReturnType<typeof tree>, id: string) => t.items.get(id) as VisibleEntity
+
+describe('the board’s visible tree', () => {
+  it('starts from the entities nothing loaded contains, in natural name order', () => {
+    const est = { nodes: [node('b', 'domain', 'Domain 10', 2), node('a', 'domain', 'Domain 2', 2), node('x', 'system', 'Sys', 1)], edges: [contains('a', 'x')] }
+    const t = tree(est)
+    expect(t.roots).toEqual(['a', 'b'])            // "Domain 2" before "Domain 10"; x is inside a
+    expect(entity(t, 'a')).toMatchObject({ display: 'card', expanded: false, isContainer: true, childCount: 2 })
+  })
+
+  it('shows an open container’s first window of children, then a tile for the rest', () => {
+    const est = estate(1, 20)
+    const t = tree(est, { expanded: new Set(['d0']), windows: {} })
+    const kids = t.children.get('d0')!
+    expect(kids).toHaveLength(13)                  // 12 systems + the more tile
+    expect(kids[12]).toBe(moreTileId('d0'))
+    expect(t.items.get(moreTileId('d0'))).toMatchObject({ kind: 'more', hidden: 8, ownerId: 'd0' })
+    expect(entity(t, 'd0')).toMatchObject({ display: 'frame', hiddenChildren: 8 })
+  })
+
+  it('shows more of a container when its window grows', () => {
+    const est = estate(1, 20)
+    const t = tree(est, { expanded: new Set(['d0']), windows: { d0: 36 } })
+    expect(t.children.get('d0')).toHaveLength(20)
+    expect(t.items.has(moreTileId('d0'))).toBe(false)
+  })
+
+  it('lists a container’s leaf children as rows inside its card', () => {
+    const est = estate(1, 3)
+    const table = 'd0.s0.a0.t0'
+    const t = tree(est, { expanded: new Set(['d0', 'd0.s0', 'd0.s0.a0', table]) })
+    expect(entity(t, table)).toMatchObject({ display: 'rows', rows: [`${table}.c0`, `${table}.c1`, `${table}.c2`] })
+    expect(t.items.get(`${table}.c1`)).toMatchObject({ kind: 'row', parentId: table, index: 1 })
+    expect(t.children.has(table)).toBe(false)
+  })
+
+  it('knows a table opens as rows before its columns land — from the ontology', () => {
+    const est = { nodes: [node('t', 'table', 'orders', 40)], edges: [] }
+    const t = tree(est, { expanded: new Set(['t']), loading: new Set(['t']), pagerHasMore: () => undefined })
+    expect(entity(t, 't')).toMatchObject({ display: 'rows', loading: true, rows: [] })
+  })
+
+  it('answers an open container at once with skeletons until its first page lands', () => {
+    const est = { nodes: [node('d', 'domain', 'Finance', 9)], edges: [] }
+    const t = tree(est, { expanded: new Set(['d']), loading: new Set(['d']), pagerHasMore: () => undefined })
+    expect(t.children.get('d')!.slice(0, 2)).toEqual([skeletonId('d', 0), skeletonId('d', 1)])
+    expect(t.children.get('d')!.filter((id) => id.startsWith('skeleton:'))).toHaveLength(6)
+  })
+
+  it('says an open container holds nothing once the server says so', () => {
+    const est = { nodes: [node('d', 'domain', 'Empty', null)], edges: [] }
+    const t = tree(est, { expanded: new Set(['d']), pagerHasMore: () => false })
+    expect(entity(t, 'd')).toMatchObject({ display: 'frame', empty: true, hiddenChildren: 0 })
+    expect(t.children.get('d')).toEqual([])
+  })
+
+  it('offers a chevron for an unknown count when the type holds others, and none for a leaf', () => {
+    const est = { nodes: [node('s', 'system', 'Ledger', null), node('c', 'column', 'id', null)], edges: [] }
+    const t = tree(est)
+    expect(entity(t, 's').isContainer).toBe(true)
+    expect(entity(t, 'c').isContainer).toBe(false)
+  })
+
+  it('puts a drilled-into container’s children at the top of the board', () => {
+    const est = estate(2, 3)
+    const t = tree(est, { scopeRootId: 'd1' })
+    expect(t.roots).toEqual(['d1.s0', 'd1.s1', 'd1.s2'])
+  })
+
+  it('survives a containment cycle', () => {
+    const est = { nodes: [node('a', 'container', 'A', 1), node('b', 'container', 'B', 1)], edges: [contains('a', 'b'), contains('b', 'a')] }
+    const t = tree(est, { expanded: new Set(['a', 'b']), scopeRootId: 'a' })
+    expect(t.roots).toEqual(['b'])
+  })
+
+  it('adds a tile at the top of the board for top-level entities not loaded yet', () => {
+    const est = estate(2, 1)
+    const t = tree(est, { topMore: { hidden: 140 } })
+    expect(t.roots.at(-1)).toBe(moreTileId(null))
+    expect(t.items.get(moreTileId(null))).toMatchObject({ hidden: 140, ownerId: null })
+  })
+})

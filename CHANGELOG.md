@@ -20,6 +20,20 @@ Every new capability ships behind its own switch, off by default.
 
 ### Added
 
+- **The new Graph canvas** (`graphExplorerEnabled`, preview): Graph views open on the top-level
+  entities alone, and each opens in place.
+  - **Containment you can see:** an open entity's children are drawn inside it, level after level
+    (domain, system, application, container, table); a table lists its columns as rows. **Tree**
+    hangs the same open entities below their parent on lines instead — one switch, nothing closes.
+  - **Calm:** opening one entity moves only what comes after it, gliding; zooming changes only how
+    much each card says (far out, the board reads like a map of titles) and never opens, closes or
+    moves anything.
+  - **At scale:** a container shows its first 12 children and a "+N more" tile; its first page
+    loads as it opens (or while the pointer rests on its chevron); **Open level** opens the next
+    level of everything shown, pausing every 2,000 entities.
+  - A harness (`npm run harness:graph`) drives it over a generated estate of millions of entities
+    with real pointer presses, and fails on overlaps, cards outside their frame, or a zoom that moves
+    anything.
 - **Playground** (`playgroundEnabled`): your own workspace at its first stage — one shared sandbox
   anyone who can sign in may join, on its own sandbox provider, with a per-person graph quota.
   - **Three ways to start:** a sample (a retail pipeline, a customer 360, an ML feature pipeline),

@@ -1075,6 +1075,20 @@ FEATURE_WIRING: dict[str, FeatureWiring] = {
         ),
         depends_on=("versioningEnabled",),
     ),
+    "graphExplorerEnabled": FeatureWiring(
+        key="graphExplorerEnabled",
+        posture="capability",
+        # Preview, and client-side only: it decides which canvas a Graph view
+        # opens on, so there is no request for a server to refuse.
+        stage="experimental",
+        server_gates=(),
+        ui_surfaces=(
+            "The rebuilt Graph canvas for Graph views: top level first, entities opened in place",
+        ),
+        still_allowed=(
+            "Every Graph view, on the current Graph canvas",
+        ),
+    ),
 }
 
 
