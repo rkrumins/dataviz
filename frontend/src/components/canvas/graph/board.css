@@ -75,43 +75,95 @@
   right: -3px;
 }
 
-/* ── Islands and sections ─────────────────────────────────────── */
+/* ── Islands: regions, panels and sections ─────────────────────── */
 
-/* An open container at the first two levels: a soft region in its type's colour — no box, no
-   header bar — the second level raised a little off the first. */
+/* Islands reads as an outline: each open container is headed like a summary card, what it holds
+   closed sits below its header, and what is open in it below that, as wide as it. The first level
+   is a region tinted in its type's colour; the second a raised panel on it; from the third down, a
+   section — a rail in its type's colour down its left side and the faintest wash, so deep levels
+   read like an outline's indents, never as boxes in boxes. */
 .gx-board .gx-island {
-  border-radius: 20px;
-  border: 1px solid color-mix(in srgb, var(--gx-type) 20%, transparent);
-  background: color-mix(in srgb, var(--gx-type) 6%, var(--nx-bg-canvas));
+  border-radius: 22px;
+  border: 1px solid color-mix(in srgb, var(--gx-type) 24%, transparent);
+  background: color-mix(in srgb, var(--gx-type) 7%, var(--nx-bg-canvas));
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 28px 56px -36px color-mix(in srgb, var(--gx-type) 55%, rgb(15 23 42 / 0.45));
 }
 .gx-board .gx-island[data-island-level='2'] {
-  border-color: color-mix(in srgb, var(--gx-type) 16%, transparent);
-  background: color-mix(in srgb, var(--gx-type) 4%, var(--nx-bg-elevated));
-  box-shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 6px 18px -12px rgb(15 23 42 / 0.12);
+  border-radius: 18px;
+  border-color: rgb(15 23 42 / 0.08);
+  background: color-mix(in srgb, var(--gx-type) 2.5%, var(--nx-bg-elevated));
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.05), 0 16px 34px -22px rgb(15 23 42 / 0.3);
 }
 .dark .gx-board .gx-island {
-  border-color: color-mix(in srgb, var(--gx-type) 24%, transparent);
-  background: color-mix(in srgb, var(--gx-type) 10%, var(--nx-bg-canvas));
+  border-color: color-mix(in srgb, var(--gx-type) 30%, transparent);
+  background: color-mix(in srgb, var(--gx-type) 11%, var(--nx-bg-canvas));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 28px 56px -32px rgb(0 0 0 / 0.85);
 }
 .dark .gx-board .gx-island[data-island-level='2'] {
-  background: color-mix(in srgb, var(--gx-type) 7%, var(--nx-bg-elevated));
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 20px -12px rgb(0 0 0 / 0.6);
+  border-color: rgb(255 255 255 / 0.08);
+  background: color-mix(in srgb, var(--gx-type) 6%, var(--nx-bg-elevated));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 18px 36px -22px rgb(0 0 0 / 0.8);
 }
-/* Its name, on a tab: an elevated pill at its top left. */
-.gx-board .gx-tab {
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--gx-type) 24%, transparent), 0 2px 6px -2px rgb(15 23 42 / 0.14);
+/* Its header: a wash of its type's colour from the left over a hairline, a bar of the colour down
+   its left edge (as a card's), its name larger. */
+.gx-board .gx-island__head {
+  border-radius: 21px 21px 0 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--gx-type) 16%, transparent);
+  background-image: linear-gradient(100deg, color-mix(in srgb, var(--gx-type) 16%, transparent), color-mix(in srgb, var(--gx-type) 4%, transparent) 55%, transparent 85%);
 }
-.dark .gx-board .gx-tab {
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--gx-type) 30%, transparent), 0 2px 8px -2px rgb(0 0 0 / 0.5);
+.gx-board .gx-island[data-island-level='2'] > .gx-island__head {
+  border-radius: 17px 17px 0 0;
+  border-bottom-color: color-mix(in srgb, var(--gx-type) 13%, transparent);
+  background-image: linear-gradient(100deg, color-mix(in srgb, var(--gx-type) 12%, transparent), transparent 65%);
 }
-/* From the third level down: a section — a title row over a hairline rule, no fill, no border. */
+.gx-board .gx-island__head::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 12px;
+  bottom: 12px;
+  width: 4px;
+  border-radius: 0 4px 4px 0;
+  background: color-mix(in srgb, var(--gx-type) 78%, transparent);
+  transition: background-color 160ms ease;
+}
+.gx-board .gx-island[data-island-level='2'] > .gx-island__head::before {
+  width: 3px;
+}
+.gx-board .gx-island__title {
+  font-size: 16px;
+  line-height: 20px;
+}
+.gx-board .gx-island[data-island-level='2'] .gx-island__title {
+  font-size: 14.5px;
+  line-height: 19px;
+}
+/* An open container's name in a deep shade of its type's colour, as the Context View names its
+   layers. */
+.gx-board :is(.gx-island__title, .gx-section__title) .gx-names > .gx-name {
+  color: color-mix(in srgb, var(--gx-type) 52%, var(--nx-text-primary));
+}
+/* A section: the rail, the faintest wash, its header row washed a little more. Its tools show when
+   its header is pointed at (an island's always do). */
 .gx-board .gx-section {
-  border-radius: 12px;
+  border-radius: 14px;
+  border-left: 3px solid color-mix(in srgb, var(--gx-type) 58%, transparent);
+  background: color-mix(in srgb, var(--gx-type) 4%, transparent);
 }
-.gx-board .gx-section > .gx-frame__header {
-  border-bottom: 1px solid color-mix(in srgb, var(--gx-type) 30%, transparent);
-  border-radius: 10px 10px 0 0;
-  background-image: linear-gradient(90deg, color-mix(in srgb, var(--gx-type) 11%, transparent), transparent 65%);
+.dark .gx-board .gx-section {
+  background: color-mix(in srgb, var(--gx-type) 7%, transparent);
+}
+.gx-board .gx-section__head {
+  border-radius: 0 13px 0 0;
+  background-image: linear-gradient(90deg, color-mix(in srgb, var(--gx-type) 12%, transparent), transparent 70%);
+}
+.gx-board .gx-section__head .gx-head-tools {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.gx-board .gx-section__head:hover .gx-head-tools,
+.gx-board .gx-section__head:focus-within .gx-head-tools {
+  opacity: 1;
 }
 
 /* A card or frame the reader picked: a ring and a wash in the accent, never in the type's colour. */
@@ -136,12 +188,11 @@
    or a tab's merged level its name — so the containers around a card read at a glance, at every
    zoom. Few things light at once: these ease in and out. */
 .gx-board .gx-island,
-.gx-board .gx-tab,
-.gx-board .gx-section > .gx-frame__header {
+.gx-board .gx-section {
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 .gx-board .gx-island.gx-on-path {
-  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.32);
+  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.38);
 }
 /* Here (pointed at, or a step of the chrome under the pointer): the island answers whole, with a
    ring in the accent. */
@@ -149,18 +200,18 @@
   border-color: rgb(var(--nx-accent-lineage-rgb) / 0.6);
   box-shadow: 0 0 0 2px rgb(var(--nx-accent-lineage-rgb) / 0.3);
 }
-.gx-board .gx-island.gx-on-path > .gx-frame__header .gx-tab {
-  box-shadow: 0 0 0 1.5px rgb(var(--nx-accent-lineage-rgb) / 0.5), 0 4px 12px -4px rgb(var(--nx-accent-lineage-rgb) / 0.35);
+/* Its header's bar and name, and a section's rail, take the accent. */
+.gx-board .gx-island:is(.gx-on-path, .gx-here) > .gx-island__head::before {
+  background: rgb(var(--nx-accent-lineage-rgb));
 }
-.gx-board .gx-island.gx-here > .gx-frame__header .gx-tab {
-  box-shadow: 0 0 0 2px rgb(var(--nx-accent-lineage-rgb) / 0.8), 0 6px 16px -6px rgb(var(--nx-accent-lineage-rgb) / 0.5);
+.gx-board :is(.gx-island, .gx-section):is(.gx-on-path, .gx-here) > .gx-frame__header .gx-names > .gx-name {
+  color: rgb(var(--nx-accent-lineage-rgb));
 }
-.gx-board .gx-section.gx-on-path > .gx-frame__header,
-.gx-board .gx-section.gx-here > .gx-frame__header {
-  border-bottom-color: rgb(var(--nx-accent-lineage-rgb) / 0.6);
+.gx-board .gx-section:is(.gx-on-path, .gx-here) {
+  border-left-color: rgb(var(--nx-accent-lineage-rgb) / 0.85);
 }
-.gx-board .gx-section.gx-here > .gx-frame__header {
-  box-shadow: inset 0 -1px 0 rgb(var(--nx-accent-lineage-rgb) / 0.6);
+.gx-board .gx-section.gx-here {
+  box-shadow: 0 0 0 2px rgb(var(--nx-accent-lineage-rgb) / 0.25);
 }
 .gx-board .gx-card.gx-on-path {
   border-color: rgb(var(--nx-accent-lineage-rgb) / 0.55);
@@ -185,12 +236,12 @@
 }
 /* Zoomed out, the rings keep their width on screen, so the islands around where the reader is
    still read — like a map's highlighted region. */
-.gx-board[data-lod='mid'] .gx-island.gx-on-path,
-.gx-board[data-lod='far'] .gx-island.gx-on-path {
+.gx-board[data-lod='mid'] :is(.gx-island, .gx-section).gx-on-path,
+.gx-board[data-lod='far'] :is(.gx-island, .gx-section).gx-on-path {
   box-shadow: 0 0 0 calc(1.25px * var(--gx-inv-zoom, 1)) rgb(var(--nx-accent-lineage-rgb) / 0.4);
 }
-.gx-board[data-lod='mid'] .gx-island.gx-here,
-.gx-board[data-lod='far'] .gx-island.gx-here {
+.gx-board[data-lod='mid'] :is(.gx-island, .gx-section).gx-here,
+.gx-board[data-lod='far'] :is(.gx-island, .gx-section).gx-here {
   box-shadow: 0 0 0 calc(2.5px * var(--gx-inv-zoom, 1)) rgb(var(--nx-accent-lineage-rgb) / 0.5);
 }
 
@@ -249,6 +300,31 @@
     0 1px 2px rgb(0 0 0 / 0.4),
     5px 5px 0 -1px var(--nx-bg-elevated), 5px 5px 0 0 rgb(255 255 255 / 0.08),
     10px 10px 0 -1px var(--nx-bg-elevated), 10px 10px 0 0 rgb(255 255 255 / 0.05);
+}
+/* A container's "+N more": the same small stack — what it does not draw, one click from showing. */
+.gx-board .gx-more {
+  background-color: var(--nx-bg-elevated);
+  border-color: rgb(15 23 42 / 0.1);
+  box-shadow:
+    0 1px 2px rgb(15 23 42 / 0.05),
+    4px 4px 0 -1px var(--nx-bg-elevated), 4px 4px 0 0 rgb(15 23 42 / 0.09),
+    8px 8px 0 -1px var(--nx-bg-elevated), 8px 8px 0 0 rgb(15 23 42 / 0.06);
+  transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+}
+.gx-board .gx-more:hover {
+  transform: translateY(-1px);
+  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.35);
+  box-shadow:
+    0 8px 20px -10px rgb(15 23 42 / 0.3),
+    4px 4px 0 -1px var(--nx-bg-elevated), 4px 4px 0 0 rgb(var(--nx-accent-lineage-rgb) / 0.18),
+    8px 8px 0 -1px var(--nx-bg-elevated), 8px 8px 0 0 rgb(var(--nx-accent-lineage-rgb) / 0.1);
+}
+.dark .gx-board .gx-more {
+  border-color: rgb(255 255 255 / 0.1);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.4),
+    4px 4px 0 -1px var(--nx-bg-elevated), 4px 4px 0 0 rgb(255 255 255 / 0.08),
+    8px 8px 0 -1px var(--nx-bg-elevated), 8px 8px 0 0 rgb(255 255 255 / 0.05);
 }
 
 /* ── Flow's column headers ─────────────────────────────────────── */
@@ -554,6 +630,14 @@
   font-size: calc(13px * min(2.4, max(1, var(--gx-inv-zoom, 1) * 0.85)));
   line-height: 1.1;
 }
+.gx-board[data-lod='mid'] .gx-island[data-island-level='1'] > .gx-frame__header :is(.gx-name, .gx-step) {
+  font-size: calc(16px * min(2.2, max(1, var(--gx-inv-zoom, 1) * 0.8)));
+}
+/* An open container's flows keep reading at mid zoom, as a summary card's do. */
+.gx-board[data-lod='mid'] .gx-head-figures .gx-figure {
+  font-size: calc(11.5px * min(2, max(1, var(--gx-inv-zoom, 1) * 0.8)));
+}
+
 .gx-board[data-lod='mid'] .gx-tile-label {
   font-size: calc(12px * min(2.2, max(1, var(--gx-inv-zoom, 1) * 0.9)));
   line-height: 1.1;

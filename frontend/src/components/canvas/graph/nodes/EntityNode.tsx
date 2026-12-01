@@ -4,8 +4,9 @@
  *    Technical view, its type and the system it lives in, its facts (tags, owner — only what it
  *    carries), and a pill saying how many it holds that opens it in place.
  *  - FRAME: open, holding its children (drawn as nodes inside it): an island at the first two
- *    levels (a soft region named by a tab), a section below them (a title row over a rule), and
- *    nothing at all when it holds only one open container (its island's tab names it).
+ *    levels (a tinted region, then a raised panel, each headed like a summary card), a section
+ *    below them (a rail down its side and a header row), and nothing at all when it holds only one
+ *    open container (its island's header names it).
  *  - ROWS: open, its children all leaves — listed as rows inside the card (a table's columns, each
  *    with its data type).
  *  - SUMMARY (Tree): open, what it holds hanging below it — a larger card: its words on a wash of
@@ -17,9 +18,9 @@
  * read per card from the stores with a primitive selector, so a click re-renders the card it
  * touched and no other.
  */
-import { memo, useMemo, useRef, type CSSProperties, type ReactNode } from 'react'
+import { memo, useMemo, type CSSProperties, type ReactNode } from 'react'
 import type { NodeProps } from '@xyflow/react'
-import { ArrowDownLeft, ArrowUpRight, ChevronRight, Ellipsis, Focus, Info, Layers, Loader2, Plus, RotateCw } from 'lucide-react'
+import { ArrowDownLeft, ArrowUpRight, ChevronRight, Ellipsis, Focus, Info, Layers, Plus, RotateCw } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { useCanvasIdentityProperty } from '@/components/dataSource/NodeIdentity'
@@ -90,39 +91,10 @@ function useFacts(node: LineageNode | undefined, room: boolean): CardFacts | nul
   return useMemo(() => (room ? cardFacts(data) : null), [room, data])
 }
 
-/** A frame header's open/close button (a card's is its pill). `nodrag`: React Flow would
- *  otherwise take a press that wanders a pixel for a node drag, and the click would never arrive. */
-function Chevron({ id, name, entity }: { id: string; name: string; entity: VisibleEntity }) {
-  const actions = useBoardActions()
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  if (!entity.isContainer) return <span className="w-6 flex-shrink-0" aria-hidden />
-  // Loading what an OPEN card holds shows; a prefetch behind a closed one does not — and the icon
-  // takes no pointer, so a swap mid-press can never steal the click from the button.
-  const busy = entity.expanded && entity.loading && entity.loadedChildren === 0
-  return (
-    <button
-      type="button"
-      className="gx-chevron nodrag nopan flex-shrink-0 w-6 h-6 rounded-md flex items-center justify-center text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
-      aria-label={entity.expanded ? `Close ${name}` : `Open ${name}`}
-      aria-expanded={entity.expanded}
-      onClick={(e) => { e.stopPropagation(); actions.toggle(id) }}
-      onDoubleClick={(e) => e.stopPropagation()}
-      onPointerEnter={() => {
-        if (entity.expanded || entity.loadedChildren > 0) return
-        timer.current = setTimeout(() => actions.prefetch(id), 200)
-      }}
-      onPointerLeave={() => { if (timer.current) clearTimeout(timer.current) }}
-    >
-      {busy
-        ? <Loader2 className="w-3.5 h-3.5 animate-spin pointer-events-none" />
-        : <ChevronRight className={cn('w-4 h-4 pointer-events-none transition-transform duration-200', entity.expanded && 'rotate-90')} />}
-    </button>
-  )
-}
-
 const TILE = {
   xs: { box: 'w-5 h-5 rounded-md', glyph: 'w-3 h-3' },
   sm: { box: 'w-6 h-6 rounded-lg', glyph: 'w-3.5 h-3.5' },
+  md: { box: 'w-8 h-8 rounded-[10px]', glyph: 'w-4 h-4' },
   lg: { box: 'w-9 h-9 rounded-[11px]', glyph: 'w-[18px] h-[18px]' },
 } as const
 
@@ -402,9 +374,70 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
   )
 }
 
-/** An open container at the first or second level: an island — a soft region in its type's
- *  colour, no box or header bar — named by a tab at its top left: its glyph, the levels merged
- *  into it and its name, its type and how much shows, a chevron that closes it, and its menu. */
+/** An open container's tools in its header: focus inside it, its details. */
+function HeadTools({ id, name, deep }: { id: string; name: string; deep: boolean }) {
+  const actions = useBoardActions()
+  return (
+    <span className="gx-head-tools gx-tab-tool flex items-center gap-0.5 flex-shrink-0">
+      {deep && (
+        <button
+          type="button"
+          className={TOOL}
+          aria-label={`Focus inside ${name}`}
+          title="Focus inside"
+          onClick={(e) => { e.stopPropagation(); actions.focusInside(id) }}
+        >
+          <Focus className="w-3.5 h-3.5" />
+        </button>
+      )}
+      <button
+        type="button"
+        className={TOOL}
+        aria-label={`Details of ${name}`}
+        title="Details"
+        onClick={(e) => { e.stopPropagation(); actions.openDetails(id) }}
+      >
+        <Info className="w-3.5 h-3.5" />
+      </button>
+    </span>
+  )
+}
+
+/** One of an open container's flows, as a pill in its direction's colour (sized in `em`, so it
+ *  grows with its words at mid zoom). */
+function Stat({ icon: Icon, value, label, tone }: { icon: typeof Layers; value: string; label: string; tone: 'in' | 'out' }) {
+  return (
+    <span
+      className="gx-figure gx-stat inline-flex items-center gap-[0.3em] h-[2em] px-[0.7em] rounded-full whitespace-nowrap text-[11.5px] text-ink-secondary"
+      style={{ background: `rgb(var(--nx-lineage-${tone}-rgb) / 0.1)`, boxShadow: `inset 0 0 0 1px rgb(var(--nx-lineage-${tone}-rgb) / 0.18)` }}
+      title={`${value} ${tone === 'in' ? 'flows in to what it holds' : 'flows out of it'}`}
+    >
+      <Icon className="w-[1.15em] h-[1.15em] flex-shrink-0" style={{ color: `rgb(var(--nx-lineage-${tone}-rgb))` }} aria-hidden />
+      <span className="font-semibold tabular-nums text-ink">{value}</span>
+      <span>{label}</span>
+    </span>
+  )
+}
+
+/** The flows crossing an open container's edge: into what it holds, and out of it. */
+function HeadFigures({ id }: { id: string }) {
+  const crossing = usePorts(`crossing:${id}`)
+  const into = crossing?.in ?? 0
+  const out = crossing?.out ?? 0
+  if (into === 0 && out === 0) return null
+  return (
+    <span className="gx-head-figures flex items-center gap-1.5 flex-shrink-0">
+      {into > 0 && <Stat icon={ArrowDownLeft} value={formatCount(into)} label="in" tone="in" />}
+      {out > 0 && <Stat icon={ArrowUpRight} value={formatCount(out)} label="out" tone="out" />}
+    </span>
+  )
+}
+
+/** An open container at the first or second level: an island — a region tinted in its type's
+ *  colour at the first level, a raised panel at the second — headed like a summary card: its glyph,
+ *  the levels merged into it and its name, its type and how much of what it holds shows, the flows
+ *  crossing its edge, its owner and tags, its tools, and the pill that closes it. What it holds
+ *  reads below: its closed children, then what is open in it. */
 function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; selected: boolean }) {
   const node = useEntityNode(id)
   const look = useEntityLook(id, node)
@@ -414,6 +447,10 @@ function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; 
   const chrome = frameChrome(entity, t)
   const holding = useHolding(entity, look)
   const where = usePathLight(id)
+  const facts = useFacts(node, t.facts)
+  const noun = useChildNoun(look.childNoun, entity.childCount ?? entity.loadedChildren)
+  // Room for two lines (its name over what it is) at the roomier densities; else one.
+  const twoLines = chrome.header >= 52
   return (
     <div
       className={cn('gx-frame gx-island relative h-full w-full', selected && 'gx-selected', pulsing && 'lineage-pulse', pathClass(where))}
@@ -421,14 +458,17 @@ function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; 
       data-entity-id={id}
       data-island-level={entity.level}
     >
-      <div className="gx-frame__header relative flex items-center" style={{ height: chrome.header, paddingInline: chrome.pad }}>
-        <div className="gx-tab flex items-center gap-1.5 min-w-0 max-w-full min-h-7 py-0.5 pl-1 pr-0.5 rounded-full bg-canvas-elevated">
-          <IconTile icon={look.icon} color={look.color} size="xs" />
-          <span className="text-[13px] leading-[18px] min-w-0 flex"><Names entity={entity} look={look} /></span>
-          <span className="gx-meta flex-shrink-0 text-[11px] text-ink-muted whitespace-nowrap">{holding}</span>
-          <Chevron id={id} name={look.name} entity={entity} />
-          <MenuButton id={id} name={look.name} />
+      <div className="gx-frame__header gx-island__head relative flex items-center gap-3" style={{ height: chrome.header, paddingInline: chrome.pad }}>
+        <IconTile icon={look.icon} color={look.color} size={twoLines ? (entity.level === 1 ? 'lg' : 'md') : 'sm'} />
+        <div className={cn('gx-tab min-w-0 flex-1 flex', twoLines ? 'flex-col justify-center gap-0.5' : 'items-center gap-2')}>
+          <span className="gx-island__title min-w-0 flex"><Names entity={entity} look={look} /></span>
+          <span className="gx-meta truncate text-[11.5px] leading-[15px] text-ink-muted">{holding}</span>
         </div>
+        <HeadFigures id={id} />
+        {facts && entity.level === 1 && <span className="gx-head-facts flex-shrink min-w-0 max-w-[260px] flex"><FactsLine facts={facts} /></span>}
+        <HeadTools id={id} name={look.name} deep={entity.deep} />
+        <MenuButton id={id} name={look.name} />
+        <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
         <PortRails end={id} />
       </div>
       <span className="gx-far-title" aria-hidden>{look.name}</span>
@@ -437,8 +477,10 @@ function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; 
   )
 }
 
-/** An open container from the third level down: a section — no fill and no border, a title row
- *  over a hairline rule, what it holds beneath — so at most two tinted levels are ever on screen. */
+/** An open container from the third level down: a section — a rail in its type's colour down its
+ *  left side and the faintest wash of it, headed by one row (its glyph, its name, its type and how
+ *  much shows, its flows, the pill that closes it): what it holds sits beside the rail, so the
+ *  containers around a card read like an outline's indents, never as boxes in boxes. */
 function SectionView({ id, data, selected }: { id: string; data: EntityNodeData; selected: boolean }) {
   const node = useEntityNode(id)
   const look = useEntityLook(id, node)
@@ -448,6 +490,7 @@ function SectionView({ id, data, selected }: { id: string; data: EntityNodeData;
   const chrome = frameChrome(entity, t)
   const holding = useHolding(entity, look)
   const where = usePathLight(id)
+  const noun = useChildNoun(look.childNoun, entity.childCount ?? entity.loadedChildren)
   return (
     <div
       className={cn('gx-frame gx-section relative h-full w-full', selected && 'gx-selected', pulsing && 'lineage-pulse', pathClass(where))}
@@ -455,13 +498,16 @@ function SectionView({ id, data, selected }: { id: string; data: EntityNodeData;
       data-entity-id={id}
       data-section-level={entity.level}
     >
-      <div className="gx-frame__header relative flex items-center gap-1.5 pl-0.5 pr-0.5" style={{ height: chrome.header }}>
-        <Chevron id={id} name={look.name} entity={entity} />
-        <IconTile icon={look.icon} color={look.color} size="xs" />
-        <span className="text-[12.5px] leading-[18px] min-w-0 flex"><Names entity={entity} look={look} /></span>
-        <span className="gx-meta flex-shrink-0 text-[11px] text-ink-muted whitespace-nowrap">{holding}</span>
-        <span className="flex-1" />
+      <div className="gx-frame__header gx-section__head relative flex items-center gap-2" style={{ height: chrome.header, paddingInline: chrome.pad }}>
+        <IconTile icon={look.icon} color={look.color} size="sm" />
+        <div className="gx-tab min-w-0 flex-1 flex items-center gap-2">
+          <span className="gx-section__title min-w-0 flex text-[13.5px] leading-[18px]"><Names entity={entity} look={look} /></span>
+          <span className="gx-meta flex-shrink-0 text-[11px] text-ink-muted whitespace-nowrap">{holding}</span>
+        </div>
+        <HeadFigures id={id} />
+        <HeadTools id={id} name={look.name} deep={entity.deep} />
         <MenuButton id={id} name={look.name} />
+        <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
         <PortRails end={id} />
       </div>
       <span className="gx-far-title" aria-hidden>{look.name}</span>

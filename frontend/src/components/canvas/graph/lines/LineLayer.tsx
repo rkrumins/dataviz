@@ -167,8 +167,9 @@ const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route,
     : rest.color
   const hush = quiet && !lit
   const width = hush ? 1 : lineStrokeWidth(baseWidth(line.weight), lit ? 'highlighted' : 'idle', weight)
-  const opacity = lit ? 0.95 : hush ? 0.2 : line.partial ? 0.35 : link ? 0.55 : line.rollup ? 0.5 : 0.65
-  const dash = link ? rest.dash : lineDash({ isGhost: line.rollup, dashArray: rest.dash }, lit || sparse)
+  const opacity = lit ? 0.95 : hush ? 0.18 : line.partial ? 0.35 : link ? 0.55 : line.rollup ? 0.5 : 0.65
+  // Hushed, a lineage line is a plain hairline: a dash's texture would still draw the eye.
+  const dash = link ? rest.dash : hush ? 'none' : lineDash({ isGhost: line.rollup, dashArray: rest.dash }, lit || sparse)
   const badge = link ? `${rest.label ?? line.types[0]}${line.weight > 1 ? ` · ${formatCount(line.weight)}` : ''}` : formatCount(line.weight)
   return (
     <g className={cn('gx-line', lit && 'gx-lit')} data-line-id={line.id} data-line-kind={line.kind} data-line-type={link ? line.types[0] : undefined} data-route={route}>

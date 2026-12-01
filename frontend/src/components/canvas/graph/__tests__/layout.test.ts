@@ -8,6 +8,7 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import { deckId, layoutNested, layoutTree, newLayoutCache, type Box, type BoardLayout } from '../layout/board'
+import { SHELF_LANES } from '../layout/arrange'
 import { orderChildren } from '../layout/order'
 import { boardTokens, frameChrome } from '../layout/tokens'
 import type { VisibleEntity, VisibleTree } from '../model/types'
@@ -97,21 +98,73 @@ describe('nested layout', () => {
     expect(changed).toEqual(['__top__', 'd1', 'd1.s0', 'd1.s0.a1'].sort())
   })
 
-  it('leaves everything before an opened card in its container exactly where it was', () => {
+  it('opens a card below what is closed beside it, as wide as its island: only the cards after it in its lane move', () => {
     const est = estate(1, 9)
-    const vt1 = tree(est, { expanded: new Set(['d0']) })
-    const a = layoutNested({ tree: vt1, tokens: t, direction: 'LR' })
-    const vt2 = tree(est, { expanded: new Set(['d0', 'd0.s4']) })
-    const b = layoutNested({ tree: vt2, tokens: t, direction: 'LR' })
-    // Lanes fill round-robin: s4 sits in some lane; the lanes before it, and what sits above it in
-    // its own lane, keep their places.
-    const kids = vt1.children.get('d0')!.filter((k) => k.startsWith('d0.'))
+    const a = layoutNested({ tree: tree(est, { expanded: new Set(['d0']) }), tokens: t, direction: 'LR' })
+    const vt = tree(est, { expanded: new Set(['d0', 'd0.s4']) })
+    const b = layoutNested({ tree: vt, tokens: t, direction: 'LR' })
+    const was = a.boxes.get('d0.s4')!
     const opened = b.boxes.get('d0.s4')!
-    for (const k of kids) {
-      const p = a.boxes.get(k)!
+    const closed = Array.from({ length: 9 }, (_, i) => `d0.s${i}`).filter((k) => k !== 'd0.s4')
+    for (const k of closed) {
       const q = b.boxes.get(k)!
-      if (p.x < opened.x || (p.x === opened.x && p.y < opened.y)) expect(q).toEqual(p)
+      expect(opened.y).toBeGreaterThanOrEqual(q.y + q.h)
     }
+    const { pad } = frameChrome(vt.items.get('d0') as VisibleEntity, t)
+    expect(opened.x).toBe(pad)
+    expect(opened.x + opened.w).toBeCloseTo(b.boxes.get('d0')!.w - pad)
+    // What comes before it keeps its place; each card after it moves up a place, into the one
+    // before it: no gap is left.
+    const all = Array.from({ length: 9 }, (_, i) => `d0.s${i}`)
+    for (const k of closed) {
+      const i = all.indexOf(k)
+      expect(b.boxes.get(k)).toEqual(a.boxes.get(i < 4 ? k : all[i - 1]))
+    }
+    expect(was).not.toEqual(opened)
+  })
+
+  it('packs what is closed in shelves, at most six across', () => {
+    const vt = tree(estate(1, 9), { expanded: new Set(['d0']) })
+    const layout = layoutNested({ tree: vt, tokens: t, direction: 'LR' })
+    const xs = new Set(vt.children.get('d0')!.map((k) => layout.boxes.get(k)!.x))
+    expect(xs.size).toBe(SHELF_LANES)
+  })
+
+  it('stretches what is open to the width of what holds it, all the way down', () => {
+    const vt = tree(estate(2, 5), { expanded: new Set(['d0', 'd0.s1', 'd0.s1.a2']) })
+    const layout = layoutNested({ tree: vt, tokens: t, direction: 'LR' })
+    for (const [outer, inner] of [['d0', 'd0.s1'], ['d0.s1', 'd0.s1.a2']]) {
+      const { pad } = frameChrome(vt.items.get(outer) as VisibleEntity, t)
+      const o = layout.absolute.get(outer)!
+      const i = layout.absolute.get(inner)!
+      expect(i.x).toBeCloseTo(o.x + pad)
+      expect(i.x + i.w).toBeCloseTo(o.x + o.w - pad)
+    }
+  })
+
+  it('sets a table listing its columns below the closed cards beside it, at its own width', () => {
+    const vt = tree(estate(1, 5), { expanded: new Set(['d0', 'd0.s0', 'd0.s0.a0', 'd0.s0.a0.t1', 'd0.s0.a0.t3']) })
+    const layout = layoutNested({ tree: vt, tokens: t, direction: 'LR' })
+    const kids = vt.children.get('d0.s0.a0')!
+    const open = ['d0.s0.a0.t1', 'd0.s0.a0.t3'].map((id) => layout.boxes.get(id)!)
+    for (const k of kids.filter((id) => !['d0.s0.a0.t1', 'd0.s0.a0.t3'].includes(id))) {
+      const b = layout.boxes.get(k)!
+      for (const table of open) expect(table.y).toBeGreaterThanOrEqual(b.y + b.h)
+    }
+    for (const table of open) expect(table.w).toBe(t.cardW)
+    // Side by side, top-aligned.
+    expect(open[0].y).toBe(open[1].y)
+    expect(open[1].x).toBeGreaterThan(open[0].x)
+  })
+
+  it('sets many small open containers side by side, in columns', () => {
+    const est = estate(1, 8)
+    const open = new Set(['d0', ...Array.from({ length: 8 }, (_, i) => `d0.s${i}`)])
+    const layout = layoutNested({ tree: tree(est, { expanded: open, frameWindow: 2, windows: { d0: 8 } }), tokens: t, direction: 'LR' })
+    const xs = new Set(Array.from({ length: 8 }, (_, i) => layout.boxes.get(`d0.s${i}`)!.x))
+    expect(xs.size).toBeGreaterThan(1)
+    const island = layout.boxes.get('d0')!
+    expect(island.w / island.h).toBeGreaterThan(0.8)
   })
 
   it('lays out 1,500 cards quickly', () => {

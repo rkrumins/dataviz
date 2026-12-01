@@ -33,12 +33,19 @@ Every new capability ships behind its own switch, off by default.
     kind, show it alone, or show them all again, and it is kept for you per view. Lines now show at
     rest: the board has its own **Display › Edge density** (On hover, On click, Adaptive, All
     edges), Adaptive by default — the Context View keeps its own.
-  - **Islands, not boxes in boxes:** an open domain or system is a soft region in its type's
-    colour, named by a tab at its top left ("Finance · Domain · 8 systems", a chevron to close it, ⋯
-    for its menu); the second level sits a little raised off the first. From the third level down an
-    open entity is a section — a title over a hairline rule — so no more than two tinted levels are
-    ever on screen. An open entity holding only one open entity is one island with it, its tab
-    naming both ("Payments Hub › payments-hub-events"); a click on a name opens that level's menu.
+  - **Islands, an outline you read top down:** each open entity is headed like a summary card —
+    its glyph, its name in a deep shade of its type's colour, "Domain · 8 systems", the flows
+    crossing its edge as pills ("240 in", "1.2k out"), its owner and tags, Focus inside, Details,
+    its menu and the pill that closes it. Below the header sits what it holds closed, on shelves up
+    to six across (linked ones in their lineage's order, sources first), and below that what is open
+    in it: tables listing their columns side by side, and each open entity as a band as wide as what
+    holds it — so opening one never leaves holes around it, and a six-level dive reads as one tidy
+    page. An open domain is a region tinted in its type's colour, an open system a raised panel on
+    it; from the third level down an open entity is a section — a rail in its type's colour down its
+    left side and the faintest wash — so deep levels read like an outline's indents, never as boxes
+    in boxes. An open entity holding only one open entity is one island with it, its header naming
+    both ("Payments Hub › payments-hub-events"); a click on a name opens that level's menu. What a
+    container does not draw is a small stack of cards ("+28 more tables · Show more").
   - **Flow:** the board laid out by its lineage alone, as a lineage tool would — no container is
     drawn; what an open entity holds stands in its place, every card in one layering from sources
     on the left to consumers on the right, each container's cards kept together in a column, and
@@ -73,10 +80,10 @@ Every new capability ships behind its own switch, off by default.
     an entity's lineage, every card it does not reach steps back (the containers around where you
     are stay lit). At rest, a line between siblings — in one island, along one row — reads as
     usual, and a line that crosses the board stays quiet until you point at or select one of its
-    ends, so the board's structure is what reads first. A section's title sits on a soft band of
-    its type's colour.
+    ends, so the board's structure is what reads first — as a plain hairline, not a dashed one.
   - **Where you are, and getting there:** pointing at a card lights the containers around it —
-    each island's tab rings, a section's rule turns the accent, the Tree lights its route down from
+    each island rings and its header's bar and name turn the accent, as does a section's rail; the
+    Tree lights its route down from
     the top and the lines below it, and in Flow the names on its path light — and pointing anywhere
     inside an island lights that island. What you select keeps its place lit, and a trail at the
     top of the board names where it sits ("Finance › Payments Hub › payments-hub-events ›
@@ -96,7 +103,8 @@ Every new capability ships behind its own switch, off by default.
     and what holds it. It works from the keys alone (↑ ↓ Home End, → ← to open, close or step,
     ⇧→ for the next level, Enter to go there, Space to add to the selection), can be resized, and
     hides from the toolbar's first button.
-  - **Calm:** opening one entity moves only what comes after it, gliding; zooming changes only how
+  - **Calm:** opening one entity moves only what it must, gliding (in Islands, it opens below the
+    closed cards beside it, and those after it move up a place); zooming changes only how
     much each card says (far out, the board reads like a map of titles) and never opens, closes or
     moves anything. Switching between Islands, Flow and Tree morphs the board rather than redrawing
     it: every card glides straight to its new place — into an island or out of one — while the card

@@ -725,6 +725,17 @@ try {
       const heaviest = await page.$$eval('.react-flow__node .gx-card:not(.gx-rows)', (cards) => Math.max(0, ...cards.map((c) => c.querySelectorAll('*').length)))
       if (heaviest > 45) fail(spec, `a card holds ${heaviest} elements (budget 45)`)
       else ok(`the heaviest card holds ${heaviest} elements`)
+      if (name !== 'tree' && name !== 'zoom') {
+        // Close up: the domain's header, what it holds closed, and what is open below it.
+        await page.evaluate(() => {
+          const p = window.__rf.getInternalNode('d:0').internals.positionAbsolute
+          window.__rf.setViewport({ x: -p.x * 0.75 + 40, y: -p.y * 0.75 + 40, zoom: 0.75 })
+        })
+        // Off the board and off the structure panel's rows (pointing at one lights it).
+        await page.mouse.move(600, 6)
+        await page.waitForTimeout(300)
+        await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-near.png` })
+      }
     }
 
     if (name === 'zoom') {

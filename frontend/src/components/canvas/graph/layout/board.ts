@@ -2,9 +2,11 @@
  * Laying out the board. Pure, synchronous and deterministic: the same visible tree, sizes and
  * links give the same positions, and nothing is measured from the DOM.
  *
- * NESTED: bottom-up. A closed entity is a card; an open one is a frame sized to hold its children,
- * which are placed inside it (positions relative to the frame, as React Flow's sub-flows want);
- * an open one whose children are all leaves is a card listing them as rows.
+ * NESTED (Islands): bottom-up. A closed entity is a card; an open one is a frame sized to hold its
+ * children, which are placed inside it (positions relative to the frame, as React Flow's sub-flows
+ * want); an open one whose children are all leaves is a card listing them as rows. Each container
+ * reads as an outline: its closed children in their lineage's order, and below them what is open
+ * in it, each a band as wide as the container — then, top down, each band as wide as what holds it.
  *
  * TREE: an org chart, top down, in lanes. What an open entity holds hangs in one row beneath it,
  * centred under it, in its lineage's order, sources first: every open child (a summary card, with
@@ -25,7 +27,7 @@
  */
 import type { FlowDirection, VisibleEntity, VisibleTree } from '../model/types'
 import { pinKey, type Pins } from '../state/explorerStore'
-import { arrange, type Arranged, type Point, type Size } from './arrange'
+import { arrangeOutline, type Arranged, type Outlined, type Point, type Size } from './arrange'
 import { orderChildren, type ChildOrder, type SiblingEdge } from './order'
 import { frameChrome, tokensKey, type BoardTokens } from './tokens'
 
@@ -100,7 +102,7 @@ export const deckId = (parent: string | null) => `deck:${parent ?? '__top__'}`
 const NO_EDGES: readonly SiblingEdge[] = []
 const NO_FEATURED: ReadonlySet<string> = new Set()
 
-interface CacheEntry { key: string; positions: Map<string, Point>; width: number; height: number }
+interface CacheEntry extends Outlined { key: string }
 export type LayoutCache = Map<string, CacheEntry>
 export const newLayoutCache = (): LayoutCache => new Map()
 
@@ -170,7 +172,7 @@ function cached(
   cache: LayoutCache | undefined,
   containerId: string,
   key: string,
-  compute: () => { positions: Map<string, Point>; width: number; height: number },
+  compute: () => Outlined,
 ) {
   const hit = cache?.get(containerId)
   if (hit && hit.key === key) return hit
@@ -202,10 +204,18 @@ export function layoutNested(opts: LayoutOptions): BoardLayout {
     return size
   }
 
+  // What is open in a container sits below what is closed in it: a table listing its columns at
+  // its own width, an open container (a band) as wide as the container.
+  const opened = (id: string) => {
+    const item = tree.items.get(id)
+    if (item?.kind !== 'entity') return null
+    return item.display === 'frame' ? 'band' as const : item.display === 'rows' ? 'rows' as const : null
+  }
+
   /** Arrange a container's children; returns their positions (relative to its content origin). */
   const arrangeChildren = (containerId: string | null, kids: readonly string[]) => {
     const edges = siblingEdges?.(containerId, kids) ?? NO_EDGES
-    const kidSizes = kids.map((k) => { const s = sizeOf(k); return `${k}:${s.w}x${s.h}` }).join('|')
+    const kidSizes = kids.map((k) => { const s = sizeOf(k); return `${k}:${s.w}x${s.h}${opened(k)?.[0] ?? ''}` }).join('|')
     const holder = containerId ?? scopeRootId ?? null
     // What a pass-through holds is its island: moved by hand, the island moves the whole chain.
     const container = containerId ? tree.items.get(containerId) : undefined
@@ -215,10 +225,18 @@ export function layoutNested(opts: LayoutOptions): BoardLayout {
     const key = `${direction}|${tk}|${kidSizes}|${edgeKey(edges)}|${moved}`
     return cached(cache, containerId ?? '__top__', key, () => {
       const order: ChildOrder = orderChildren(kids, edges)
-      return applyPins(arrange(order, sizeOf, direction, gaps, card), kids, pinOf, sizeOf, t.gapCross,
-        (k) => pinRank.get(pinKey(holder, k)) ?? -1)
+      const outline = arrangeOutline(order, sizeOf, direction, gaps, card, opened)
+      // Moved by hand: each child keeps its own width — nothing stretches over a card put there.
+      if (!kids.some((k) => pinOf(k))) return outline
+      return {
+        ...applyPins(outline, kids, pinOf, sizeOf, t.gapCross, (k) => pinRank.get(pinKey(holder, k)) ?? -1),
+        stretch: new Map(),
+        edge: [],
+      }
     })
   }
+  /** Per container, the bands reaching its right edge (they grow as it does). */
+  const edgeOf = new Map<string, readonly string[]>()
 
   const frameSize = (id: string): Size => {
     const kids = tree.children.get(id) ?? []
@@ -231,8 +249,9 @@ export function layoutNested(opts: LayoutOptions): BoardLayout {
     for (const k of kids) {
       const p = arranged.positions.get(k)!
       const s = sizeOf(k)
-      boxes.set(k, { x: pad + p.x, y: header + pad + p.y, w: s.w, h: s.h })
+      boxes.set(k, { x: pad + p.x, y: header + pad + p.y, w: arranged.stretch.get(k) ?? s.w, h: s.h })
     }
+    edgeOf.set(id, arranged.edge)
     return {
       w: Math.max(t.cardW + 2 * pad, arranged.width + 2 * pad),
       h: header + arranged.height + 2 * pad,
@@ -243,8 +262,18 @@ export function layoutNested(opts: LayoutOptions): BoardLayout {
   for (const id of tree.roots) {
     const p = top.positions.get(id)!
     const s = sizeOf(id)
-    boxes.set(id, { x: p.x, y: p.y, w: s.w, h: s.h })
+    boxes.set(id, { x: p.x, y: p.y, w: top.stretch.get(id) ?? s.w, h: s.h })
   }
+  // Top down: a band made wider than it needs widens the bands reaching its own right edge.
+  const widen = (id: string) => {
+    const grew = boxes.get(id)!.w - sizeOf(id).w
+    for (const k of grew > 0 ? edgeOf.get(id) ?? [] : []) {
+      const b = boxes.get(k)!
+      boxes.set(k, { ...b, w: b.w + grew })
+    }
+    for (const k of tree.children.get(id) ?? []) if (opened(k) === 'band') widen(k)
+  }
+  for (const id of tree.roots) if (opened(id) === 'band') widen(id)
 
   // Board coordinates: each box plus the boxes that hold it.
   const absolute = new Map<string, Box>()

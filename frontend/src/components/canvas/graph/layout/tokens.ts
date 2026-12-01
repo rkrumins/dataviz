@@ -16,10 +16,11 @@ export interface BoardTokens {
   titleLines: 1 | 2
   /** Whether a card has room for its facts line (tags, owner). */
   facts: boolean
-  /** An island's band for its label tab, and the space between its edge and what it holds. */
+  /** An island's header (open containers at the first two levels: its glyph, name, what it holds
+   *  and its flows), and the space between its edge and what it holds. */
   islandTab: number
   islandPad: number
-  /** A section's title row (open containers from the third level down), and its inset. */
+  /** A section's header row (open containers from the third level down), and its inset. */
   sectionTitle: number
   sectionPad: number
   /** One row of a rows card, and its footer ("+N more"). */
@@ -42,10 +43,10 @@ export interface BoardTokens {
 }
 
 const BY_DENSITY: Record<CanvasDensity, Omit<BoardTokens, 'gapFlow' | 'gapComponent' | 'levelGap' | 'heroW' | 'heroH'>> = {
-  minimal: { cardW: 232, cardH: 44, cardPad: 5, titleLines: 1, facts: false, islandTab: 30, islandPad: 8, sectionTitle: 26, sectionPad: 2, rowH: 22, rowsFooter: 26, moreH: 40, gapCross: 10 },
-  compact: { cardW: 248, cardH: 60, cardPad: 8, titleLines: 1, facts: false, islandTab: 32, islandPad: 10, sectionTitle: 28, sectionPad: 3, rowH: 24, rowsFooter: 28, moreH: 48, gapCross: 12 },
-  comfortable: { cardW: 264, cardH: 76, cardPad: 10, titleLines: 2, facts: true, islandTab: 36, islandPad: 12, sectionTitle: 30, sectionPad: 4, rowH: 28, rowsFooter: 30, moreH: 56, gapCross: 14 },
-  spacious: { cardW: 280, cardH: 88, cardPad: 12, titleLines: 2, facts: true, islandTab: 40, islandPad: 14, sectionTitle: 32, sectionPad: 4, rowH: 32, rowsFooter: 32, moreH: 64, gapCross: 16 },
+  minimal: { cardW: 232, cardH: 44, cardPad: 5, titleLines: 1, facts: false, islandTab: 40, islandPad: 10, sectionTitle: 32, sectionPad: 8, rowH: 22, rowsFooter: 26, moreH: 40, gapCross: 10 },
+  compact: { cardW: 248, cardH: 60, cardPad: 8, titleLines: 1, facts: false, islandTab: 46, islandPad: 12, sectionTitle: 36, sectionPad: 9, rowH: 24, rowsFooter: 28, moreH: 48, gapCross: 12 },
+  comfortable: { cardW: 264, cardH: 76, cardPad: 10, titleLines: 2, facts: true, islandTab: 58, islandPad: 16, sectionTitle: 40, sectionPad: 10, rowH: 28, rowsFooter: 30, moreH: 56, gapCross: 14 },
+  spacious: { cardW: 280, cardH: 88, cardPad: 12, titleLines: 2, facts: true, islandTab: 64, islandPad: 18, sectionTitle: 44, sectionPad: 12, rowH: 32, rowsFooter: 32, moreH: 64, gapCross: 16 },
 }
 
 /** The lines of a card's text column, each a fixed height (px): Flow's path chip, the name (per
@@ -80,8 +81,9 @@ export const tokensKey = (t: BoardTokens) =>
   `${t.cardW}x${t.cardH}|${t.heroW}x${t.heroH}|${t.islandTab}|${t.islandPad}|${t.sectionTitle}|${t.sectionPad}|${t.rowH}|${t.rowsFooter}|${t.moreH}|${t.gapFlow}|${t.gapCross}|${t.gapComponent}|${t.levelGap}`
 
 /** An open container's chrome: the band above what it holds (`header`), the inset around it
- *  (`pad`), and the height of its label (where its own lines meet it). An island has a tab, a
- *  section (third level and down) a title row, and a pass-through none: its island's tab names it. */
+ *  (`pad`), and the height of its label (where its own lines meet it, at its middle). An island has
+ *  a header, a section (third level and down) a header row, and a pass-through none: its island's
+ *  header names it. */
 export interface FrameChrome { header: number; pad: number; label: number }
 
 export function frameChrome(entity: Pick<VisibleEntity, 'passThrough' | 'level'>, t: BoardTokens): FrameChrome {

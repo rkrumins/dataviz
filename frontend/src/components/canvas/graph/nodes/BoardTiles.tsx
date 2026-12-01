@@ -21,30 +21,50 @@ import { lightClass, useEntityLight } from '../state/boardFocus'
 import { sameBoardNode, type BoardNode, type StubNodeData } from '../toFlow'
 import { PortRails } from './PortRails'
 
+/** What a container's "+N more" stands for, as a noun: the one type it holds, plural ("tables") —
+ *  else "items". */
+function useMoreNoun(ownerId: string | null, count: number): string {
+  const owner = useCanvasStore((s) => (ownerId ? nodeIndexOf(s.nodes).get(ownerId) : undefined))
+  const ownerType = useViewEntityType(String(owner?.data?.type ?? ''))
+  const holds = ownerType?.hierarchy?.canContain ?? []
+  const childType = holds.length === 1 ? holds[0] : ''
+  const type = useViewEntityType(childType)
+  if (!childType) return count === 1 ? 'item' : 'items'
+  return (count === 1 ? type?.name ?? childType : type?.pluralName ?? `${type?.name ?? childType}s`).toLowerCase()
+}
+
+/** The children a container does not draw: a small stack of cards — how many, of what, and how to
+ *  see them (show more; at a window's cap, focus inside; at the top of the board, load more). */
 export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode>) {
   const actions = useBoardActions()
   const light = useEntityLight(id)
-  if (data.kind !== 'more') return null
-  const top = data.ownerId == null
-  const count = data.hidden == null ? null : data.hidden.toLocaleString()
+  const more = data.kind === 'more' ? data : null
+  const noun = useMoreNoun(more?.ownerId ?? null, more?.hidden ?? 2)
+  if (!more) return null
+  const top = more.ownerId == null
+  const count = more.hidden == null ? null : more.hidden.toLocaleString()
   // A window at its cap: Show more would add none — focused inside, the container shows them all.
-  const capped = data.shown != null && data.ownerId != null
-  const of = capped && data.hidden != null ? `Showing ${data.shown!.toLocaleString()} of ${(data.shown! + data.hidden).toLocaleString()}` : null
+  const capped = more.shown != null && more.ownerId != null
+  const of = capped && more.hidden != null ? `Showing ${more.shown!.toLocaleString()} of ${(more.shown! + more.hidden).toLocaleString()}` : null
+  const Icon = capped ? Focus : Plus
   return (
     <button
       type="button"
-      className={cn(
-        'gx-more nodrag nopan relative h-full w-full rounded-xl border border-dashed border-black/[0.16] dark:border-white/[0.18] bg-canvas-elevated/60 hover:bg-accent-lineage/[0.06] hover:border-accent-lineage/40 flex items-center justify-center gap-2 text-[12px] text-ink-secondary transition-colors',
-        lightClass(light),
-      )}
+      className={cn('gx-more nodrag nopan relative h-full w-full rounded-[14px] border flex items-center gap-3 px-3 text-left', lightClass(light))}
       data-tile-id={id}
       data-capped={capped || undefined}
-      onClick={(e) => { e.stopPropagation(); if (capped) actions.focusInside(data.ownerId!); else actions.showMore(data.ownerId) }}
+      onClick={(e) => { e.stopPropagation(); if (capped) actions.focusInside(more.ownerId!); else actions.showMore(more.ownerId) }}
       aria-label={capped ? `${of ?? 'Showing as many as fit'} — focus inside to see them all` : top ? 'Load more top-level entities' : `Show more (${count ?? 'more'} not shown)`}
     >
-      {capped ? <Focus className="w-3.5 h-3.5 text-accent-lineage" /> : <Plus className="w-3.5 h-3.5 text-accent-lineage" />}
-      <span className="gx-tile-label font-medium text-ink">{capped ? (of ?? 'As many as fit') : count == null ? 'More' : `+${count} more`}</span>
-      <span className="gx-detail text-ink-muted">· {capped ? 'Focus inside' : top ? 'Load more' : 'Show more'}</span>
+      <span className="gx-more__icon w-8 h-8 rounded-[10px] flex items-center justify-center flex-shrink-0 bg-accent-lineage/10 text-accent-lineage">
+        <Icon className="w-4 h-4" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="gx-tile-label block truncate text-[13px] font-semibold text-ink">
+          {capped ? (of ?? 'As many as fit') : count == null ? `More ${top ? '' : noun}`.trim() : `+${count} more ${top ? '' : noun}`.trim()}
+        </span>
+        <span className="gx-detail block truncate text-[11px] text-ink-muted">{capped ? 'Focus inside to see them all' : top ? 'Load more' : 'Show more'}</span>
+      </span>
       <PortRails end={id} />
     </button>
   )

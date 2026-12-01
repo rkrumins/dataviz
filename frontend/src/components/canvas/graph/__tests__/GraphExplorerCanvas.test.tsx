@@ -164,8 +164,11 @@ describe('GraphExplorerCanvas', () => {
     // Finance feeds Sales, Sales feeds Marketing (the estate's tiers).
     await waitFor(() => expect(document.querySelectorAll('.gx-lines .gx-line')).toHaveLength(2), { timeout: 5000 })
     expect(report.rollupAsks).toBeGreaterThan(0)
-    await waitFor(() => expect(xOf('d:0')).toBeLessThan(xOf('d:1')), { timeout: 5000 })
-    expect(xOf('d:1')).toBeLessThan(xOf('d:2'))
+    // Once its lineage lands, the top level reads in its direction (by name before that).
+    await waitFor(() => {
+      expect(xOf('d:0')).toBeLessThan(xOf('d:1'))
+      expect(xOf('d:1')).toBeLessThan(xOf('d:2'))
+    }, { timeout: 5000 })
     expect(nodeEl('d:1')!.querySelectorAll('.nx-lineage-port')).toHaveLength(2)   // in and out
     const hit = document.querySelector<SVGPathElement>('.gx-line[data-line-id="d:0>d:1"] .gx-line__hit')!
     await act(async () => { fireEvent.click(hit) })
