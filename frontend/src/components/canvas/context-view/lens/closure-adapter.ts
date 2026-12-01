@@ -278,7 +278,12 @@ export function mergeClosures(
     // followed by the driver, per op — see useLensWalk).
     const seedCursor = authoritative && ctx.rootUrn === model.focusUrn ? incoming.seedCursor : model.seedCursor
     const owed = isOwed(seedCursor, frontierUp, frontierDown)
-    const failed = isFailure(incoming.truncationReason)
+    // Whether the walk LOST something is the walk's own pages' to say. A
+    // non-authoritative (coarse) page neither raises a failure the fine page
+    // did not have nor clears one it did — the flag used to be whichever leg
+    // landed last, so the same entity read failed on one run and not the next.
+    const reasonOf = authoritative ? incoming.truncationReason : model.truncationReason
+    const failed = isFailure(reasonOf)
 
     return {
         focusUrn: model.focusUrn,
@@ -292,7 +297,7 @@ export function mergeClosures(
         frontierUp,
         frontierDown,
         truncated: owed || failed,
-        truncationReason: failed ? incoming.truncationReason : (owed ? (incoming.truncationReason ?? model.truncationReason ?? 'max_nodes') : null),
+        truncationReason: failed ? reasonOf : (owed ? (reasonOf ?? model.truncationReason ?? 'max_nodes') : null),
         seedTruncated: seedCursor !== null,
         seedCursor,
     }

@@ -511,8 +511,10 @@ describe('PropertyBrowser — the draft\'s bulk changes', () => {
 
     it('says when it lost track of one, and offers to check again — or to dismiss it', async () => {
         const user = userEvent.setup()
-        usePropertyJobsStore.getState().track(tracked('j4', { lost: { at: '2026-11-21T00:00:00Z', message: 'Failed to fetch' } }))
-        usePropertyJobsStore.getState().track(tracked('j5', { lost: { at: '2026-11-21T00:00:00Z', message: 'the server no longer has it', gone: true } }))
+        // Lost a minute ago: the store forgets one lost for longer than KEEP_LOST_MS (a week).
+        const at = new Date(Date.now() - 60_000).toISOString()
+        usePropertyJobsStore.getState().track(tracked('j4', { lost: { at, message: 'Failed to fetch' } }))
+        usePropertyJobsStore.getState().track(tracked('j5', { lost: { at, message: 'the server no longer has it', gone: true } }))
         renderBrowser()
         const panel = within(screen.getByRole('region', { name: 'Changes on this draft' }))
         expect(panel.getByText(/Lost track of this change: Failed to fetch/)).toBeInTheDocument()

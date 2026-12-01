@@ -3596,10 +3596,11 @@ export function ContextViewCanvas({
       // Partiality is DERIVED from the model (what is still owed), never a
       // budget park — there is no budget. The dock's truncation notice
       // therefore only speaks for a walk that genuinely lost something
-      // (a failed step) or is parked at the memory checkpoint.
-      truncated: traceModel.truncated
-        || canvasTrace.progress?.phase === 'checkpoint'
-        || canvasTrace.progress?.phase === 'error',
+      // (a failed step) or is parked at the memory checkpoint. NOT the
+      // model's own `truncated`: that is true whenever anything is still
+      // owed, so the strip said "a step failed at the data source" all
+      // through every normal walk.
+      truncated: tracePhase === 'checkpoint' || tracePhase === 'error',
       truncationReason: canvasTrace.progress?.phase === 'checkpoint'
         ? 'checkpoint'
         : (canvasTrace.progress?.phase === 'error' ? (canvasTrace.progress.error ?? 'timeout') : (traceModel.truncationReason ?? undefined)),
@@ -3665,7 +3666,7 @@ export function ContextViewCanvas({
         else if (phase === 'error') canvasTrace.retryWalk()
       },
     }
-  }, [traceActive, traceModel, tracedNodeId, trace, canvasTrace, traceParticipants, traceShowUpstream, traceShowDownstream, traceDepthUp, traceDepthDown, dockHistoryEntries, traceHistory, traceHistoryGo, recordTraceView])
+  }, [traceActive, traceModel, tracedNodeId, trace, canvasTrace, tracePhase, traceParticipants, traceShowUpstream, traceShowDownstream, traceDepthUp, traceDepthDown, dockHistoryEntries, traceHistory, traceHistoryGo, recordTraceView])
 
   // Auto-collapse the dock when trace exits so a stale open state doesn't
   // immediately reappear next time the user starts a trace.
