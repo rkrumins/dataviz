@@ -28,7 +28,6 @@ from backend.common.models.graph import (
     GraphEdge,
     GraphNode,
     GraphSchemaStats,
-    LineageResult,
     NodeQuery,
     OntologyMetadata,
     TopLevelNodesResult,
@@ -75,16 +74,8 @@ class _RecordingStubProvider(GraphDataProvider):
     async def get_edges(self, query): return []
     async def get_children(self, parent_urn, **kw): return []
     async def get_parent(self, child_urn): return None
-    async def get_upstream(self, urn, depth, **kw):
-        return LineageResult(nodes=[], edges=[], totalCount=0, hasMore=False)
-    async def get_downstream(self, urn, depth, **kw):
-        return LineageResult(nodes=[], edges=[], totalCount=0, hasMore=False)
-    async def get_full_lineage(self, urn, upstream_depth, downstream_depth, **kw):
-        return LineageResult(nodes=[], edges=[], totalCount=0, hasMore=False)
     async def get_aggregated_edges_between(self, source_urns, target_urns, granularity, containment_edges, lineage_edges):
         return AggregatedEdgeResult(aggregatedEdges=[], totalSourceEdges=0)
-    async def get_trace_lineage(self, urn, direction, depth, containment_edges, lineage_edges):
-        return LineageResult(nodes=[], edges=[], totalCount=0, hasMore=False)
     async def get_stats(self): return {"nodeCount": 0, "edgeCount": 0}
     async def get_schema_stats(self):
         return GraphSchemaStats(totalNodes=0, totalEdges=0)

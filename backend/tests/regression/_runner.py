@@ -74,18 +74,6 @@ async def run_all(provider: GraphDataProvider, *, snapshot_label: str) -> None:
     )
     assert_snapshot(provider=snapshot_label, name="get_children_with_edges_root", actual=cwe)
 
-    # --- Lineage --------------------------------------------------------
-    lineage_full = await provider.get_full_lineage(
-        "urn:test:dataset:d1", upstream_depth=3, downstream_depth=3,
-    )
-    assert_snapshot(provider=snapshot_label, name="get_full_lineage_d1", actual=lineage_full)
-
-    upstream = await provider.get_upstream("urn:test:dataset:d2", depth=3)
-    assert_snapshot(provider=snapshot_label, name="get_upstream_d2", actual=upstream)
-
-    downstream = await provider.get_downstream("urn:test:dataset:d1", depth=3)
-    assert_snapshot(provider=snapshot_label, name="get_downstream_d1", actual=downstream)
-
     # --- Trace v2 -------------------------------------------------------
     # The lineage edges only exist between datasets (level=2), so a
     # level=2 trace should return them; a level=1 trace exercises the

@@ -189,7 +189,11 @@ Every new capability ships behind its own switch, off by default.
 - **Writing to an entity held by its mapped identity lands on it, never beside it.** A
   relationship drawn to an entity the identity stamp had not reached, or a saved graph naming
   one, created a second copy of it, or silently drew nothing while reporting success. The
-  entities a write addresses are stamped first, and the write then lands on them.
+  entities a write addresses are stamped first, and the write then lands on them. Copies made
+  before this fix are merged into their originals by
+  `backend/scripts/merge_identity_duplicates.py --data-source-id <ds>`: a dry run lists them,
+  and `--apply` moves each copy's relationships onto its original and removes the copy (an
+  identity two entities hold is left alone).
 - **The classic trace's drill-down to a level, and its level-0 anchor, work on the graph store.**
   Both read their containment walk in a form FalkorDB 4.18 rejects as soon as the walk finds
   something: drilling a pair to a level answered with nothing ("descendants failed") on every
@@ -242,6 +246,16 @@ Every new capability ships behind its own switch, off by default.
   character) travels in `properties_json`.
 - **Bring into history** copies every property the way the enable does; a value history can't
   hold is refused as such (422), not reported as an unavailable graph.
+
+### Removed
+
+- **`POST /api/v1/{ws_id}/graph/trace`**, which has answered `410 Gone` since its deprecation
+  window closed on 25 May 2026. It now answers `404`; trace with `POST …/graph/trace/closure`
+  or `POST …/graph/trace/v2`.
+- **The legacy lineage reads behind it** — `get_upstream`, `get_downstream`, `get_full_lineage`
+  and `get_trace_lineage` on every graph provider, `ContextEngine.get_lineage` — and the
+  frontend's `getUpstream`, `getDownstream`, `getFullLineage` and `useLineage`, which only ever
+  called that route. Also the unused GraphQL sketch in `backend/app/graphql`.
 
 ### Upgrading
 

@@ -166,6 +166,7 @@ tests/test_graph_watch_told_migration.py
 tests/test_heal_native_leftovers.py
 tests/test_helm_worker_lanes.py
 tests/test_housekeeping_loops.py
+tests/test_identity_duplicates.py
 tests/test_identity_minting_guard.py
 tests/test_identity_read_guard.py
 tests/test_identity_write_stamp.py

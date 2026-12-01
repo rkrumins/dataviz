@@ -264,7 +264,7 @@ export function useGraphProviderContext(): GraphProviderContextValueExtended {
 // ============================================
 
 import { useCallback } from 'react'
-import type { GraphNode, URN, LineageResult } from './GraphDataProvider'
+import type { GraphNode, URN } from './GraphDataProvider'
 
 /**
  * Hook for fetching a single node
@@ -340,60 +340,6 @@ export function useChildren(parentUrn: URN | null | undefined) {
     }, [refetch])
 
     return { children, loading, error, refetch }
-}
-
-/**
- * Hook for lineage traversal
- */
-export function useLineage(
-    urn: URN | null | undefined,
-    options: {
-        upstreamDepth?: number
-        downstreamDepth?: number
-        includeColumnLineage?: boolean
-        enabled?: boolean
-    } = {}
-) {
-    const {
-        upstreamDepth = 3,
-        downstreamDepth = 3,
-        includeColumnLineage = true,
-        enabled = true,
-    } = options
-
-    const provider = useGraphProvider()
-    const [result, setResult] = useState<LineageResult | null>(null)
-    const [loading, setLoading] = useState(false)
-    const [error, setError] = useState<Error | null>(null)
-
-    const refetch = useCallback(async () => {
-        if (!urn || !enabled) {
-            setResult(null)
-            return
-        }
-
-        setLoading(true)
-        try {
-            const lineage = await provider.getFullLineage(
-                urn,
-                upstreamDepth,
-                downstreamDepth,
-                includeColumnLineage
-            )
-            setResult(lineage)
-            setError(null)
-        } catch (err) {
-            setError(err instanceof Error ? err : new Error('Failed to fetch lineage'))
-        } finally {
-            setLoading(false)
-        }
-    }, [urn, upstreamDepth, downstreamDepth, includeColumnLineage, enabled, provider])
-
-    useEffect(() => {
-        refetch()
-    }, [refetch])
-
-    return { lineage: result, loading, error, refetch }
 }
 
 /**

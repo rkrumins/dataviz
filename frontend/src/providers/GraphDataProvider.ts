@@ -698,29 +698,6 @@ export interface LensClosureExtras {
     grain?: 'fine' | 'coarse' | null
 }
 
-/**
- * Options for trace/lineage operations
- */
-export interface TraceOptions {
-    /** Include column-level lineage (default: true) */
-    includeColumnLineage?: boolean
-
-    /** Exclude containment edges for pure data lineage (default: true) */
-    excludeContainmentEdges?: boolean
-
-    /** Include inherited lineage from children (default: true) */
-    includeInheritedLineage?: boolean
-
-    /** Target entity type ID to aggregate to (e.g. "dataset", "term"). null = no aggregation. */
-    granularity?: string | null
-
-    /** Aggregate edges at granularity level (default: true) */
-    aggregateEdges?: boolean
-
-    /** Optional whitelist of lineage edge types to trace (default: all ontology lineage types) */
-    lineageEdgeTypes?: string[]
-}
-
 export interface ContainmentResult {
     /** Parent node (null if querying root) */
     parent: GraphNode | null
@@ -1063,44 +1040,6 @@ export interface GraphDataProvider {
     // ==========================================
     // Lineage Traversal
     // ==========================================
-
-    /**
-     * Get upstream lineage (data sources flowing INTO this entity)
-     * @param urn - Starting entity URN
-     * @param depth - How many hops upstream
-     * @param options - Additional trace options
-     */
-    getUpstream(
-        urn: URN,
-        depth: number,
-        options?: TraceOptions
-    ): Promise<LineageResult>
-
-    /**
-     * Get downstream lineage (entities this data flows TO)
-     * @param urn - Starting entity URN
-     * @param depth - How many hops downstream
-     * @param options - Additional trace options
-     */
-    getDownstream(
-        urn: URN,
-        depth: number,
-        options?: TraceOptions
-    ): Promise<LineageResult>
-
-    /**
-     * Get both upstream and downstream lineage
-     * @param urn - Starting entity URN
-     * @param upstreamDepth - How many hops upstream
-     * @param downstreamDepth - How many hops downstream
-     * @param options - Additional trace options
-     */
-    getFullLineage(
-        urn: URN,
-        upstreamDepth: number,
-        downstreamDepth: number,
-        options?: TraceOptions
-    ): Promise<LineageResult>
 
     /**
      * Trace v2 — Cypher-native, ontology-aware. Returns nodes already at

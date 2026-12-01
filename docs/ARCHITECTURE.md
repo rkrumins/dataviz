@@ -154,8 +154,6 @@ The trace endpoints live in `backend/app/api/v1/endpoints/graph.py`, under `/api
 | `POST .../trace/expand-batch` | Opening a traced container with many rolled-up edges | The same, for many edges in one request |
 | `POST .../trace/closure` | The Context View's trace and the Lineage Lens | One page of a focus-centred walk over raw lineage, with a frontier and cursors to continue; a `coarse` first page paints rollups in milliseconds |
 
-The original `POST .../trace` is retired and answers `410 Gone`.
-
 Every trace is bounded on the server: a node budget (`TRACE_MAX_NODES`, default 2,000) and a time budget (`TRACE_TIMEOUT_SECS`, default 120 seconds). A trace that hits either still answers `200`, marked `truncated` with a reason, so the app can show what it has. Trace endpoints answer only while the **Lineage trace** feature switch is on.
 
 The trace controls users see are the dock's **Upstream depth** and **Downstream depth** sliders; how fine the picture is follows which containers are open, and the Lineage Lens's **Density** control.
