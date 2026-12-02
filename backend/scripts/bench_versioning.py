@@ -35,6 +35,7 @@ FALKORDB_PORT; OBJECT_STORE_BACKEND picks the store, ``database`` by default)::
   python -m backend.scripts.bench_versioning run property --check
   python -m backend.scripts.bench_versioning run publish --field-rules fail --check
   python -m backend.scripts.bench_versioning run publish --field-rules hold --check
+  python -m backend.scripts.bench_versioning run roundtrip --cycles 3 --check
   python -m backend.scripts.bench_versioning gen-package --nodes 100000 --edges 100000 \\
       --offset 100000 --out /tmp/p100k_b.zip
   python -m backend.scripts.bench_versioning run import --package /tmp/p100k_b.zip --target published --check
@@ -50,6 +51,13 @@ Each run records what it made (the inspected upload, the import's draft, the pub
 state file (``--state``) for the next run to pick up, and appends its result there; ``report``
 writes every result as one Markdown table. Run each job in its own process: peak RSS is per process.
 ``--check`` exits non-zero when a target is missed (the targets are the plan's, for 100k+100k).
+
+``run roundtrip`` is the full-update round trip a person or a script makes on a published graph:
+each cycle exports main as NDJSON, changes one property of every node and edge in the file
+(``bench_rev``), imports it back into a new draft by ``entity_id``, publishes it and projects the
+published window into FalkorDB on top of the graph as the cycle before left it. Every stage is
+measured on its own, and the last cycle is held to within 20% of the first: a stage that costs what
+the graph's history holds, rather than what the rows it changes cost, grows from cycle to cycle.
 
 After the published graph: ``run property`` opens a new draft of it and gives every node a
 property there by a bulk property job (``--op set`` writes ``bench_owner``; ``--op rename`` moves
@@ -152,6 +160,18 @@ TARGETS: Dict[str, List[Tuple[str, str, Any, str]]] = {
              ("window_statements_max", "<=", 100, "≤100 SQL statements a window"),
              ("changed_all", "==", True, "every node the job changed put back"),
              ("restored_ok", "==", True, "a sample holds what it held before the job")],
+    # The full-update round trip at 100k + 100k: export main, change one property of every node and
+    # edge in the file, import it back by entity_id, publish, project. Its stages must cost what the
+    # rows they change cost, not what the graph's history holds: the last cycle within 20% of the
+    # first.
+    "roundtrip": [("import_s", "<=", 90, "import of 200k updates ≤90 s"),
+                  ("publish_s", "<=", 30, "publish of 200k updates ≤30 s"),
+                  ("lock_hold_s", "<=", 30, "publish lock held ≤30 s"),
+                  ("project_s", "<=", 45, "projection of 200k updates ≤45 s"),
+                  ("cycle_growth", "<", 0.2, "last cycle within 20% of the first"),
+                  ("rss_peak_mb", "<=", 600, "RSS ≤600 MB"),
+                  ("falkor_eq_pg", "==", True, "FalkorDB == Postgres every cycle"),
+                  ("values_ok", "==", True, "every entity holds the cycle's value in FalkorDB")],
     "draft-search": [("requests", "<=", 60, "answered within 60 requests"),
                      ("answered_ok", "==", True, "exact, or main's with the cutoff note past it"),
                      ("rss_peak_mb", "<=", 512, "RSS ≤512 MB")],
@@ -1364,6 +1384,245 @@ async def run_project(*, graph_id: str, keep: bool = False, full: bool = False,
                               "falkorGraph": name if keep else None})
 
 
+# ── The round trip: export → change every entity → import → publish → project ──────────────────
+
+#: The property each cycle of ``run roundtrip`` sets on every node and edge row of the file.
+ROUNDTRIP_PROP = "bench_rev"
+
+
+def rewrite_lines(lines: Sequence[bytes], value: str) -> Tuple[List[bytes], Dict[str, int]]:
+    """``lines`` of an NDJSON export with every node and edge row's ``prop.<ROUNDTRIP_PROP>`` set
+    to ``value`` (pure CPU, run in a thread): a file that updates one property of every entity, as
+    an export edited offline and imported back is. Every other column — ``entity_id``,
+    ``baseVersion``, the urn, the ends — is kept, so each row names the entity it was exported
+    from. Returns the lines and how many rows of each kind changed."""
+    out: List[bytes] = []
+    counts = {"node": 0, "edge": 0}
+    for line in lines:
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        kind = rec.get("kind")
+        if kind in counts:
+            rec[f"prop.{ROUNDTRIP_PROP}"] = value
+            counts[kind] += 1
+        out.append(json.dumps(rec, separators=(",", ":"), ensure_ascii=False).encode())
+    return out, counts
+
+
+async def write_update(store, src: str, dst: str, value: str) -> Dict[str, int]:
+    """Stream the export at ``src`` into ``dst`` with every row updated (:func:`rewrite_lines`),
+    a few thousand lines at a time, the rewriting off the event loop."""
+    counts = {"node": 0, "edge": 0}
+
+    async def chunks():
+        buf = b""
+        async for chunk in store.open_stream(src):
+            buf += chunk
+            *whole, buf = buf.split(b"\n")
+            if whole:
+                lines, n = await asyncio.to_thread(rewrite_lines, whole, value)
+                for k, v in n.items():
+                    counts[k] += v
+                if lines:
+                    yield b"\n".join(lines) + b"\n"
+        if buf.strip():
+            lines, n = await asyncio.to_thread(rewrite_lines, [buf], value)
+            for k, v in n.items():
+                counts[k] += v
+            yield b"\n".join(lines) + b"\n"
+
+    await store.put_stream(dst, chunks())
+    return counts
+
+
+def _publish_hook(svc, containment: Sequence[str], rules=None):
+    """The publish a publish job runs, as the API's ``_publish_from_job`` runs it (the containment
+    types given here; a refusal answered as the hook answers it)."""
+    from backend.app.services.versioning.errors import FieldViolation
+
+    async def publish(job: Dict[str, Any]) -> Dict[str, Any]:
+        if job.get("mergedCommitId"):
+            return {"commitId": job["mergedCommitId"]}
+        try:
+            return {"commitId": await svc.publish(
+                graph_id=job["graphId"], branch_id=job["branchId"], actor=job["actor"],
+                message=job["message"], containment_edge_types=list(containment), queued=True,
+                ontology_rules=rules)}
+        except FieldViolation as exc:              # as the API's _domain_errors answers it
+            return {"error": {"status": exc.status_code, "detail": exc.detail}}
+    return publish
+
+
+async def _project_to_head(projector, graph_id: str) -> Tuple[Dict[str, Any], int]:
+    """The projector's passes until the graph is projected to its head, as the lane runs them: a
+    pass that stops at ``PROJECTION_PASS_MAX_SECS`` is followed by the next."""
+    out, passes = await projector.project_graph(graph_id), 1
+    while out.get("partial"):
+        out, passes = await projector.project_graph(graph_id), passes + 1
+    return out, passes
+
+
+async def _values_landed(client, value: str) -> Tuple[int, int]:
+    """How many nodes and relationships of the key hold ``ROUNDTRIP_PROP`` = ``value``."""
+    nodes = await client.ro_query(f"MATCH (n) WHERE n.{ROUNDTRIP_PROP} = $v RETURN count(n)",
+                                  params={"v": value})
+    rels = await client.ro_query(f"MATCH ()-[r]->() WHERE r.{ROUNDTRIP_PROP} = $v RETURN count(r)",
+                                 params={"v": value})
+    return int(nodes.result_set[0][0]), int(rels.result_set[0][0])
+
+
+async def run_roundtrip(*, graph_id: str, store: CountingStore, cycles: int = 3,
+                        containment: Sequence[str] = (CONTAINS,), falkor_graph: Optional[str] = None,
+                        keep: bool = False, factory=None) -> Dict[str, Any]:
+    """The full-update round trip, ``cycles`` times on the published graph: each cycle exports main
+    as NDJSON (an export job), changes one property of every node and edge in the file
+    (:func:`write_update`), imports it into a new draft by ``entity_id`` (an import job), publishes
+    the draft (a publish job) and projects the published window into FalkorDB on top of the graph
+    as the previous cycle left it. Each stage is measured on its own; the run reports every cycle
+    and how much the last grew over the first — a stage whose cost grows with the graph's history,
+    not with the rows it changes, shows there.
+
+    The FalkorDB key: ``falkor_graph`` (a kept projection of this graph, ``run project --full
+    --keep``), else a new ``gvt_bench_*`` key seeded from Postgres first (measured as ``seed``).
+    It is deleted after unless ``keep``."""
+    from backend.app.services.versioning import db, job_lease, models
+    from backend.app.services.versioning.import_export.runner import TransferRunner
+    from backend.app.services.versioning.models import GraphORM, ProjectionStateORM
+    from backend.app.services.versioning.projection import FalkorProjector
+    from backend.app.services.versioning.service import GraphVersioningService
+
+    await models.create_schema_and_partitions()
+    factory = factory or falkor_factory()
+    svc = GraphVersioningService()
+    ie = _service(store, svc, publish_hook=_publish_hook(svc, containment))
+    meta = await svc.get_graph(graph_id)
+    ds = meta["data_source_id"]
+    projector = FalkorProjector(factory, on_rollups_stale=_noop)
+    name = falkor_graph or _new_id("gvt_bench_rt")
+    seeded: Optional[Dict[str, Any]] = None
+    if falkor_graph is None:
+        async with db.graphver_session() as s, s.begin():
+            head = (await s.get(GraphORM, graph_id)).main_head_commit_seq
+            ps = await s.get(ProjectionStateORM, graph_id)
+            if ps is None:
+                ps = ProjectionStateORM(graph_id=graph_id)
+                s.add(ps)
+            ps.falkor_graph_name, ps.falkor_provider, ps.owns_falkor_graph = name, None, True
+            ps.projected_commit_seq, ps.target_commit_seq = 0, head
+            ps.status, ps.last_error, ps.failed_attempts, ps.next_retry_at = "idle", None, 0, None
+        async with probing() as probes:
+            out, passes = await _project_to_head(projector, graph_id)
+        seeded = {**_metrics(probes.summary()), "passes": passes, "projected": out.get("projected")}
+    client = await _client(factory, name)
+    rows: List[Dict[str, Any]] = []
+    status, error = "completed", None
+    try:
+        for cycle in range(1, cycles + 1):
+            value = f"r{cycle}-{uuid.uuid4().hex[:6]}"
+            row: Dict[str, Any] = {"cycle": cycle}
+            # 1. Export main (NDJSON), as the Export dialog's job writes it.
+            head = (await svc.get_graph(graph_id))["main_head_commit_seq"]
+            created = await ie.create_export_job(workspace_id=WORKSPACE, data_source_id=ds, graph_id=graph_id,
+                                                 actor=ACTOR, export_format="ndjson", as_of_seq=head)
+            await ie.start_export(created["job_id"])
+            async with probing(store) as probes:
+                await run_claimed(TransferRunner(lambda: ie), created["job_id"], job_lease.TRANSFER_TYPES,
+                                  job_lease.TRANSFER_READY)
+            exported = await ie.get_job(created["job_id"])
+            if exported["status"] != "completed":
+                raise RuntimeError(f"cycle {cycle}: the export {exported['status']}: {exported.get('errorMessage')}")
+            row["export"] = _metrics(probes.summary())
+            # 2. Every node and edge row gets the cycle's value: the file a person sends back.
+            t = time.monotonic()
+            key = f"{WORKSPACE}/{ds}/{graph_id}/roundtrip/{_new_id('rt')}/update.ndjson"
+            row["rows"] = await write_update(store, exported["resultUri"], key, value)
+            row["rewrite_s"] = round(time.monotonic() - t, 2)
+            # 3. Import it into a new draft, matched by entity_id.
+            draft = await svc.open_draft(graph_id=graph_id, owner=ACTOR, name=f"Round trip {cycle}")
+            job = await ie.create_import_job(
+                workspace_id=WORKSPACE, data_source_id=ds, graph_id=graph_id, actor=ACTOR,
+                import_format="ndjson", source_uri=key, branch_id=draft, reconcile_mode="upsert",
+                identifier="entity_id", name=f"Round trip {cycle}")
+            await ie.start_import(job["job_id"])
+            async with probing(store) as probes:
+                await run_claimed(TransferRunner(lambda: ie), job["job_id"], job_lease.TRANSFER_TYPES,
+                                  job_lease.TRANSFER_READY)
+            imported = await ie.get_job(job["job_id"])
+            row["import"] = {**_metrics(probes.summary()), "windows": probes.summary()["windows"],
+                             "slowest": probes.summary()["slowestStatements"][:3]}
+            row["tallies"] = {k: v for k, v in (imported.get("summary") or {}).items() if isinstance(v, int)}
+            if imported["status"] != "completed":
+                raise RuntimeError(f"cycle {cycle}: the import {imported['status']}: {imported.get('errorMessage')}")
+            # 4. Publish the draft by a publish job.
+            published = await ie.create_publish_job(workspace_id=WORKSPACE, data_source_id=ds, graph_id=graph_id,
+                                                    branch_id=draft, actor=ACTOR, message=f"round trip {cycle}")
+            await ie.start_publish(published["job_id"])
+            async with probing(store) as probes:
+                await run_claimed(TransferRunner(lambda: ie), published["job_id"], job_lease.TRANSFER_TYPES,
+                                  job_lease.TRANSFER_READY)
+            pub = await ie.get_job(published["job_id"])
+            row["publish"] = {**_metrics(probes.summary()), "slowest": probes.summary()["slowestStatements"][:3]}
+            if pub["status"] != "completed":
+                raise RuntimeError(f"cycle {cycle}: the publish {pub['status']}: {pub.get('errorMessage')}")
+            # 5. Project the published window onto the key as the last cycle left it.
+            async with probing() as probes:
+                out, passes = await _project_to_head(projector, graph_id)
+            row["project"] = {**_metrics(probes.summary()), "passes": passes,
+                              "falkorTop": probes.summary()["falkor"]["top"][:4]}
+            head = (await svc.get_graph(graph_id))["main_head_commit_seq"]
+            if out.get("projected") != head or out.get("verify_error"):
+                raise RuntimeError(f"cycle {cycle}: the projection stopped at {out.get('projected')} "
+                                   f"of {head}: {out.get('verify_error')}")
+            pg, fc = await _counts(graph_id, client, owned=True)
+            landed = await _values_landed(client, value)
+            row["falkor_eq_pg"] = pg == fc
+            row["values_ok"] = landed == (row["rows"]["node"], row["rows"]["edge"])
+            row["landed"] = list(landed)
+            rows.append(row)
+            print(f"cycle {cycle}: export {row['export']['total_s']} s, import {row['import']['total_s']} s, "
+                  f"publish {row['publish']['total_s']} s (lock {row['publish'].get('lock_hold_s')} s), "
+                  f"project {row['project']['total_s']} s; FalkorDB == Postgres {row['falkor_eq_pg']}, "
+                  f"values {row['values_ok']}", flush=True)
+    except Exception as exc:                          # the cycles so far are the result
+        status, error = "failed", f"{type(exc).__name__}: {exc}"
+    finally:
+        if not keep:
+            with contextlib.suppress(Exception):
+                await client.delete()
+    first, last = (rows[0], rows[-1]) if rows else ({}, {})
+
+    def secs(row, stage):
+        return (row.get(stage) or {}).get("total_s")
+
+    def growth(stage):
+        a, b = secs(first, stage), secs(last, stage)
+        return round(b / a - 1, 3) if len(rows) > 1 and a and b is not None else None
+
+    growths = {stage: growth(stage) for stage in ("import", "publish", "project")}
+    known = [g for g in growths.values() if g is not None]
+    metrics = {
+        "total_s": round(sum(secs(r, st) or 0 for r in rows for st in ("export", "import", "publish", "project")), 2),
+        "cycles": len(rows),
+        "import_s": secs(last, "import"), "publish_s": secs(last, "publish"),
+        "project_s": secs(last, "project"), "export_s": secs(last, "export"),
+        "first_import_s": secs(first, "import"), "first_publish_s": secs(first, "publish"),
+        "first_project_s": secs(first, "project"),
+        "lock_hold_s": max(((r.get("publish") or {}).get("lock_hold_s") or 0) for r in rows) if rows else None,
+        "rss_peak_mb": max((r[st]["rss_peak_mb"] for r in rows for st in ("import", "publish", "project")),
+                           default=None),
+        "import_window_max_s": max(((r.get("import") or {}).get("window_max_s") or 0) for r in rows) if rows else None,
+        "cycle_growth": max(known) if known else None,
+        **{f"{stage}_growth": g for stage, g in growths.items()},
+        "falkor_eq_pg": all(r["falkor_eq_pg"] for r in rows) if rows else None,
+        "values_ok": all(r["values_ok"] for r in rows) if rows else None,
+    }
+    probes_doc = {"cycles": rows, "seed": seeded}
+    return {"run": "roundtrip", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "status": status,
+            "error": error, "graphId": graph_id, "falkorGraph": name if keep else None,
+            "metrics": metrics, "probes": probes_doc, "checks": evaluate("roundtrip", metrics)}
+
+
 #: The rules ``run draft-search`` counts: one every node the job changed now matches (the key it
 #: wrote), one a level type and one a value the job leaves alone — or, renamed away, takes from
 #: every node that held it.
@@ -2101,6 +2360,9 @@ def markdown(results: List[Dict[str, Any]]) -> str:
         if r.get("modes"):
             lines += ["", _modes_table(r)]
     for r in results:
+        if r["run"] == "roundtrip":
+            lines += ["", _roundtrip_table(r)]
+            continue
         p, m = r["probes"], r["metrics"]
         lines += ["", f"### {r.get('label') or r['run']} — {r.get('status')} in {_fmt(m['total_s'])} s"]
         if r.get("error"):
@@ -2137,6 +2399,41 @@ def markdown(results: List[Dict[str, Any]]) -> str:
         shown = {k: v for k, v in m.items() if k not in ("total_s",)}
         lines.append("- metrics: " + ", ".join(f"{k} {_fmt(v)}" for k, v in shown.items()))
     return "\n".join(lines) + "\n"
+
+
+def _roundtrip_table(r: Dict[str, Any]) -> str:
+    """A round trip as one table: per cycle, each stage's time, the publish lock, the import's
+    windows, and whether FalkorDB holds what Postgres does."""
+    m = r["metrics"]
+    lines = [f"### {r.get('label') or 'roundtrip'} — {r.get('status')}, {m.get('cycles')} cycle(s)"
+             + (f" — error: {r['error']}" if r.get("error") else ""),
+             "", "| cycle | rows (nodes / edges) | export s | import s | windows p50 / max s | publish s "
+             "| lock s | project s (passes) | FalkorDB == Postgres | values |",
+             "|---|---|---|---|---|---|---|---|---|---|"]
+    for row in r["probes"]["cycles"]:
+        win = [w for w in (row["import"].get("windows") or {}).values()]
+        p50 = max((w["p50"] for w in win), default=0)
+        mx = max((w["max"] for w in win), default=0)
+        lines.append(
+            f"| {row['cycle']} | {_fmt(row['rows']['node'])} / {_fmt(row['rows']['edge'])} "
+            f"| {_fmt(row['export']['total_s'])} | {_fmt(row['import']['total_s'])} | {p50} / {mx} "
+            f"| {_fmt(row['publish']['total_s'])} | {_fmt(row['publish'].get('lock_hold_s'))} "
+            f"| {_fmt(row['project']['total_s'])} ({row['project']['passes']}) "
+            f"| {'✅' if row['falkor_eq_pg'] else '❌'} | {'✅' if row['values_ok'] else '❌'} |")
+    seed = r["probes"].get("seed")
+    if seed:
+        lines.append(f"\nSeeded the FalkorDB key first in {_fmt(seed['total_s'])} s ({seed['passes']} passes).")
+    growth = ", ".join(f"{k.split('_')[0]} {v:+.0%}" for k, v in m.items()
+                       if k.endswith("_growth") and k != "cycle_growth" and v is not None)
+    if growth:
+        lines.append(f"\nLast cycle against the first: {growth}.")
+    for row in r["probes"]["cycles"][-1:]:
+        for stage in ("import", "publish"):
+            slow = [q for q in row[stage].get("slowest") or [] if q["secs"] >= 0.5]
+            if slow:
+                lines.append(f"\nSlowest SQL of the last cycle's {stage}: " + "; ".join(
+                    f"{q['secs']} s `{q['sql'][:100]}`" for q in slow))
+    return "\n".join(lines)
 
 
 def _modes_table(r: Dict[str, Any]) -> str:
@@ -2286,6 +2583,18 @@ async def _run(args) -> int:
             result = await run_draft_search(graph_id=made["graphId"], branch_id=made["branchId"],
                                             falkor_graph=projected["falkorGraph"], changed=made["changed"],
                                             op=made["op"])
+        elif args.kind == "roundtrip":
+            graph_id = args.graph_id or (state.get("published") or {}).get("graphId")
+            if not graph_id:
+                raise SystemExit("run roundtrip needs a published graph: run publish first, or pass --graph-id")
+            projected = state.get("projected") or {}
+            kept = args.falkor_graph or (projected.get("falkorGraph")
+                                         if projected.get("graphId") == graph_id else None)
+            result = await run_roundtrip(graph_id=graph_id, store=store, cycles=args.cycles,
+                                         containment=args.containment_types.split(","),
+                                         falkor_graph=kept, keep=args.keep)
+            if kept is None and result.get("falkorGraph"):
+                state["projected"] = {"graphId": graph_id, "falkorGraph": result["falkorGraph"]}
         elif args.kind == "export":
             graph_id = args.graph_id or (state.get("published") or {}).get("graphId")
             if not graph_id:
@@ -2469,7 +2778,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.add_argument("--json", help="also write the result(s) as JSON here")
         parser.add_argument("--md", help="also write the Markdown here (run: appended)")
     run.add_argument("kind", choices=("export", "inspect", "import", "project", "publish", "seed", "bootstrap",
-                                     "readmodes", "property", "undo", "draft-search"))
+                                     "readmodes", "property", "undo", "draft-search", "roundtrip"))
     run.add_argument("--package", help="a package to upload (and inspect) first")
     run.add_argument("--upload", help="an inspected upload's record key (default: the state's)")
     run.add_argument("--target", default="empty",
@@ -2500,6 +2809,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     run.add_argument("--edges", type=int, default=100_000, help="readmodes: the published graph's edges")
     run.add_argument("--timeout", type=float, default=3600.0,
                      help="readmodes: seconds a change may take to land before the run fails")
+    run.add_argument("--cycles", type=int, default=3,
+                     help="roundtrip: export → change every entity → import → publish → project, this many times")
+    run.add_argument("--falkor-graph",
+                     help="roundtrip: a FalkorDB key holding the published graph (default: the state's kept "
+                          "projection of it, else a new key seeded first)")
     run.add_argument("--label", help="the result's name in reports")
     run.add_argument("--check", action="store_true", help="exit 1 when a target is missed")
 
