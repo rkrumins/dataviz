@@ -6,9 +6,12 @@ catalogue off that list — rollup and ``_AggMeta`` names included, which never 
 node — so a user property called ``weight``, ``id`` or ``confidence`` outlived its deletion; and
 when the catalogue could not be resolved it removed nothing at all.
 """
+import copy
+
 import pytest
 
 from backend.app.providers.falkordb_provider import _RESERVED_NODE_KEYS
+from backend.app.services.versioning import projection
 from backend.app.services.versioning.projection import FalkorProjector, _projector_owned_property_names
 
 
@@ -123,3 +126,87 @@ async def test_with_the_names_before_only_an_edge_that_may_lose_one_is_read():
                                                 before={"e1": {"w", "id"}, "e2": {"w", "old"}})
     assert [c["gone"] for c in chunk] == [{}, {"old": None}]
     assert client.queries == [[{"src": "b", "tgt": "c"}]]
+
+
+class _Reporting:
+    """A key whose reads of what an entity holds time out for ``unreadable`` (urns, and
+    ``(src, tgt)`` pairs), and whose writes that report (``AS residue``) answer with what ``left``
+    says each still holds once written, as FalkorDB would. Every edge merge lands."""
+
+    def __init__(self, left, unreadable=()):
+        self.left, self.unreadable = left, set(unreadable)
+        self.calls = []
+
+    async def query(self, cypher, params=None, **_):
+        self.calls.append((cypher, copy.deepcopy(params)))     # as sent: a client renders them
+        params = params or {}
+        if "RETURN u, keys(n)" in cypher or "RETURN it.src, it.tgt, keys(r)" in cypher:
+            asked = params.get("urns") or [(r["src"], r["tgt"]) for r in params["batch"]]
+            if self.unreadable & set(asked):
+                raise TimeoutError("Query timed out")
+            return type("R", (), {"result_set": []})()
+        batch = params.get("batch") or []
+        rows = []
+        if "AS residue" in cypher and "MERGE (n:" in cypher:
+            rows = [[i["urn"], self.left[i["urn"]]] for i in batch if i["urn"] in self.left]
+        elif "AS residue" in cypher:
+            rows = [[len(batch), [[i["eid"], self.left[i["eid"]]] for i in batch
+                                  if i["eid"] in self.left]]]
+        elif "count(DISTINCT item.eid)" in cypher:
+            rows = [[len(batch)]]
+        return type("R", (), {"result_set": rows})()
+
+    def merges(self, pattern):
+        return [(c, [(i.get("urn") or i["eid"], i["gone"]) for i in p["batch"]])
+                for c, p in self.calls if pattern in c and "MERGE" in c]
+
+
+_NODES = [(e, f"urn:{e}", {"urn": f"urn:{e}", "entityType": "Table", "properties": {"x": 1}})
+          for e in ("A", "B")]
+_EDGES = [(e, s, t, {"edgeType": "FLOWS", "properties": {"w": 1}}, "Table", "Table")
+          for e, s, t in (("E", "urn:A", "urn:B"), ("F", "urn:B", "urn:A"))]
+_UNREADABLE = {"urn:A", ("urn:A", "urn:B")}
+
+
+def _projector():
+    return FalkorProjector(graph_client_factory=lambda name, provider_id=None: None, batch_size=10)
+
+
+@pytest.fixture
+def _no_waits(monkeypatch):
+    async def no_wait(_s):
+        return None
+
+    monkeypatch.setattr(projection, "_sleep", no_wait)
+    monkeypatch.setattr(projection.config, "PROJECTION_FLOOR_RETRIES", 0)
+
+
+@pytest.mark.asyncio
+async def test_what_a_failed_read_left_its_write_finds_and_removes(_no_waits):
+    """On a key the platform owns, a node or relationship whose read timed out at its floor keeps
+    what it lost, so its write also reports what it holds that it shouldn't, and it is written
+    again with that removed. The others are written as ever, reporting nothing, and the second
+    write counts nothing again."""
+    client = _Reporting({"urn:A": ["lost"], "urn:B": ["unseen"], "E": ["old", "older"],
+                         "F": ["unseen"]}, _UNREADABLE)
+    assert await _projector()._apply(client, _NODES, _EDGES, [], []) == 0
+    assert client.merges("MERGE (n:Table") == [
+        (projection._node_merge_cypher("Table"), [("urn:B", {})]),
+        (projection._node_merge_cypher("Table", report=True), [("urn:A", {})]),
+        (projection._node_merge_cypher("Table"), [("urn:A", {"lost": None})])]
+    plain = projection._edge_merge_cypher("FLOWS", "Table", "Table")
+    assert client.merges(":FLOWS") == [
+        (plain, [("F", {})]),
+        (projection._edge_merge_cypher("FLOWS", "Table", "Table", report=True), [("E", {})]),
+        (plain, [("E", {"old": None, "older": None})])]
+
+
+@pytest.mark.asyncio
+async def test_on_a_customers_key_a_failed_read_reports_nothing(_no_waits):
+    """A customer's key strips only what history held (``prior``): what else its graph holds is
+    theirs, so a write whose read failed reports nothing, and nothing is written twice."""
+    client = _Reporting({"urn:A": ["theirs"], "E": ["theirs"]}, _UNREADABLE)
+    names = {"A": {"x"}, "B": {"x"}, "E": {"w"}, "F": {"w"}}
+    await _projector()._apply(client, _NODES, _EDGES, [], [], owned=False, prior=names)
+    assert not [c for c, _p in client.calls if "AS residue" in c]
+    assert [len(client.merges("MERGE (n:Table")), len(client.merges(":FLOWS"))] == [1, 1]

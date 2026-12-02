@@ -809,7 +809,18 @@ def _edge_fingerprint(rel_type: str, chash: str) -> int:
 
 
 # --- Cypher (mirrors falkordb_provider.save_custom_graph; reader-compatible) --- #
-def _node_merge_cypher(label: str) -> str:
+def _cypher_names(names) -> str:
+    """Platform property names (plain identifiers) as a Cypher list literal. A statement that
+    holds them takes no list parameter but its rows: the one a quarantine holds it by."""
+    return "[" + ", ".join(f"'{n}'" for n in sorted(names)) + "]"
+
+
+def _node_merge_cypher(label: str, *, report: bool = False) -> str:
+    """``report``: also return, for each node that once written still holds a property the item
+    doesn't write natively and the platform doesn't own — other than its identity source
+    (``urnSource``/``nameSource``), which :meth:`FalkorProjector._mark_removed_properties` keeps
+    too — its urn and those properties' names: what the write should have removed, and would
+    have, had it read them first."""
     return (
         f"UNWIND $batch AS item MERGE (n:{label} {{urn: item.urn}}) "
         f"SET n += item.gone "
@@ -822,14 +833,22 @@ def _node_merge_cypher(label: str) -> str:
         f"n.searchableText = item.searchableText, n.gvHash = item.gvHash, "
         f"n += item.nativeProps "
         f"REMOVE n.properties"
+        + (f" WITH item, n, [k IN keys(n) WHERE NOT k IN "
+           f"{_cypher_names(_projector_owned_property_names())} "
+           f"AND NOT k IN keys(item.nativeProps) AND k <> coalesce(n.urnSource, '') "
+           f"AND k <> coalesce(n.nameSource, '')] AS residue "
+           f"WHERE size(residue) > 0 RETURN item.urn, residue" if report else "")
     )
 
 
 def _edge_merge_cypher(rel_type: str, src_label: str, tgt_label: str, *,
-                       keep_id: bool = False) -> str:
+                       keep_id: bool = False, report: bool = False) -> str:
     """``keep_id``: a customer's graph keeps the id its relationship already has. An edge whose id
     was also a node's is ``edge:<id>`` in history (``bootstrap_worker._rekey``) and still ``<id>``
-    there, and nothing may rename it under whatever else keys on it."""
+    there, and nothing may rename it under whatever else keys on it. ``report``: also return, as
+    a second column, ``[eid, names]`` for each item whose relationship once written still holds a
+    property the item doesn't write natively and that isn't the envelope, as
+    :func:`_node_merge_cypher` does for nodes."""
     rid = "coalesce(r.id, item.eid)" if keep_id else "item.eid"
     # An edge's properties as a node's are: those the budget admits natively (``item.nativeProps``,
     # where every search operator reaches them), the rest in the bag; ``item.gone`` (nulls) removes
@@ -844,7 +863,11 @@ def _edge_merge_cypher(rel_type: str, src_label: str, tgt_label: str, *,
         f"SET r.id = {rid}, r.confidence = item.conf, r.properties = item.props, "
         f"r.gvHash = item.gvHash "
         f"SET r += item.nativeProps "
-        f"RETURN count(DISTINCT item.eid)"
+        + (f"WITH item, r, [k IN keys(r) WHERE NOT k IN {_cypher_names(_EDGE_ENVELOPE_KEYS)} "
+           f"AND NOT k IN keys(item.nativeProps)] AS residue "
+           f"RETURN count(DISTINCT item.eid), "
+           f"collect(CASE WHEN size(residue) > 0 THEN [item.eid, residue] END)" if report
+           else "RETURN count(DISTINCT item.eid)")
     )
 
 
@@ -5774,8 +5797,10 @@ class FalkorProjector:
         (a customer's key): each node's property names before this pass, the only ones it may
         strip (:meth:`_mark_removed_properties`). ``before`` (a window's pass, on any key): the
         property names each upserted entity may hold (:meth:`_before_window`), so only one that
-        may lose one is read from FalkorDB first. Returns how many edges did not land: an endpoint that isn't
-        there matches nothing."""
+        may lose one is read from FalkorDB first. On a key the platform owns, an entity whose read
+        failed is written by a statement that also reports what it still holds that it shouldn't,
+        and written again with that removed. Returns how many edges did not land: an endpoint that
+        isn't there matches nothing."""
         await self._ensure_urn_indexes(client, provider_id, [
             *(p.get("entityType") or "Entity" for _e, _u, p in node_upserts),
             *(lbl for *_rest, slb, tlb in edge_upserts for lbl in (slb, tlb)),
@@ -5819,6 +5844,30 @@ class FalkorProjector:
         for up in node_upserts:
             by_label.setdefault(spelled_label(up[2].get("entityType")), []).append(up)
         keep = _projector_owned_property_names()
+        # An entity whose read failed (``_mark_removed_*``) keeps what it lost. On a key the
+        # platform owns it is written by a statement that also reports what it still holds that it
+        # shouldn't, then written again with that removed. Every other write goes as it is:
+        # reporting on each would cost every landing a walk of every written entity's keys (a
+        # seventh of the 100k round trip's landing, measured).
+        left: Dict[str, dict] = {}
+
+        def leftover(key: str, item: dict, names) -> None:
+            item["gone"] = {**(item["gone"] if key in left else {}), **dict.fromkeys(names)}
+            left[key] = item
+
+        def node_leftovers(part, res) -> None:
+            by_urn = {item["urn"]: item for item in part}
+            for urn, names in (getattr(res, "result_set", None) or []):
+                if urn in by_urn:
+                    leftover(urn, by_urn[urn], names)
+
+        def split(chunk: list, missed: Set[str], key: str) -> Tuple[list, list]:
+            # (what to write as ever, what its read missed) — the latter on a key the platform owns
+            if not missed or prior is not None:
+                return chunk, []
+            return ([i for i in chunk if i[key] not in missed],
+                    [i for i in chunk if i[key] in missed])
+
         for label, ups in by_label.items():
             for batch in _batches(ups, self._batch):
                 chunk = []
@@ -5832,13 +5881,21 @@ class FalkorProjector:
                         label, stored.get(i) or content_hash(p),
                         (level_map or {}).get(p.get("entityType")))
                     chunk.append(item)
+                missed: Set[str] = set()
                 if known_empty:
                     for item in chunk:
                         item["gone"] = {}
                 else:
-                    await self._mark_removed_properties(client, label, chunk, keep, prior, before)
+                    missed = await self._mark_removed_properties(client, label, chunk, keep,
+                                                                 prior, before)
+                chunk, unread = split(chunk, missed, "urn")
+                left.clear()
                 await self._laddered(client, "node_merge", _node_merge_cypher(label), chunk,
                                      progress=progress)
+                await self._laddered(client, "node_merge", _node_merge_cypher(label, report=True),
+                                     unread, progress=progress, on_result=node_leftovers)
+                await self._laddered(client, "node_merge", _node_merge_cypher(label),
+                                     list(left.values()))
 
         by_rel: Dict[Tuple[str, str, str], list] = {}
         for up in edge_upserts:
@@ -5852,6 +5909,10 @@ class FalkorProjector:
             landed = getattr(res, "result_set", None) or []
             if landed and landed[0]:
                 dropped += len(part) - int(landed[0][0] or 0)
+                by_eid = {item["eid"]: item for item in part}
+                for eid, names in (landed[0][1] if len(landed[0]) > 1 else None) or ():
+                    if eid in by_eid:
+                        leftover(eid, by_eid[eid], names)
 
         for (rel, sl, tl), ups in by_rel.items():
             cypher = _edge_merge_cypher(rel, sl, tl, keep_id=not owned)
@@ -5863,12 +5924,20 @@ class FalkorProjector:
                     item["gvHash"] = _edge_fingerprint(rel, stored.get(i) or content_hash(p))
                     item["rel"] = rel                    # for its quarantine key; the cypher has it
                     chunk.append(item)
+                missed = set()
                 if not known_empty:
-                    await self._mark_removed_edge_properties(client, rel, sl, tl, chunk, prior,
-                                                             before)
+                    missed = await self._mark_removed_edge_properties(client, rel, sl, tl, chunk,
+                                                                      prior, before)
                 chunk = await self._hold_waiting_edges(client, cypher, chunk, sl, tl)
+                chunk, unread = split(chunk, missed, "eid")
+                left.clear()
                 await self._laddered(client, "edge_merge", cypher, chunk,
                                      on_result=count_landed, progress=progress)
+                await self._laddered(client, "edge_merge",
+                                     _edge_merge_cypher(rel, sl, tl, keep_id=not owned,
+                                                        report=True),
+                                     unread, on_result=count_landed, progress=progress)
+                await self._laddered(client, "edge_merge", cypher, list(left.values()))
 
         await self._run_edge_deletes(client, edge_deletes, progress=progress)
 
@@ -5988,7 +6057,7 @@ class FalkorProjector:
 
     async def _mark_removed_properties(self, client, label: str, chunk: list, keep,
                                        prior: Optional[Dict[str, Set[str]]] = None,
-                                       before: Optional[Dict[str, Set[str]]] = None) -> None:
+                                       before: Optional[Dict[str, Set[str]]] = None) -> Set[str]:
         """Give each item a ``gone`` map of the user properties its node still carries but
         the committed payload no longer has — ``n += nativeProps`` only ever adds, so a
         property removed from an entity used to stay on its node (in Properties, matching
@@ -6004,24 +6073,31 @@ class FalkorProjector:
         With ``before`` (a window's pass: the names each node may hold, :meth:`_before_window`),
         only a node that may lose one is read: one whose every such name is the platform's or is
         written again natively holds nothing this write leaves behind — every update of a value
-        that keeps its keys, an import's whole round trip."""
+        that keeps its keys, an import's whole round trip.
+
+        Returns the urns of the nodes it could not read: their ``gone`` is empty, so they keep
+        what they lost, unless their write finds it (:meth:`_apply`, on a key the platform owns)."""
         for item in chunk:
             item["gone"] = {}
         if before is not None:
             chunk = [item for item in chunk if set(before.get(item["entityId"]) or ())
                      - keep - set(item["nativeProps"] or {})]
             if not chunk:
-                return
+                return set()
         held: Dict[str, Set[str]] = {}
+        missed: Set[str] = set()
 
         def collect(_part, res) -> None:
             for u, ks, *identity in (getattr(res, "result_set", None) or []):
                 held[str(u)] = set(ks or []) - {k for k in identity if isinstance(k, str) and k}
 
         async def unread(urn, exc) -> bool:
-            # The read only finds properties to remove: a node it cannot read keeps them this pass.
-            logger.warning("projection: could not read the properties of %s (%s); any it lost "
-                           "stay on it until it is written again", urn, exc)
+            # The read only finds properties to remove: a node it cannot read keeps them, unless
+            # its write finds them (a key the platform owns).
+            logger.warning("projection: could not read the properties of %s (%s); %s", urn, exc,
+                           "its write looks for any it lost" if prior is None
+                           else "any it lost stay on it until it is written again")
+            missed.add(str(urn))
             return True
 
         await self._laddered(client, "node_keys",
@@ -6035,33 +6111,39 @@ class FalkorProjector:
             if prior is not None:
                 stale &= prior.get(item["entityId"], set())
             item["gone"] = {k: None for k in stale}
+        return missed
 
     async def _mark_removed_edge_properties(self, client, rel: str, sl: str, tl: str, chunk: list,
                                             prior: Optional[Dict[str, Set[str]]] = None,
-                                            before: Optional[Dict[str, Set[str]]] = None) -> None:
+                                            before: Optional[Dict[str, Set[str]]] = None
+                                            ) -> Set[str]:
         """Give each edge item a ``gone`` map of the native properties its relationship holds but
         the committed payload doesn't hold natively — as :meth:`_mark_removed_properties` does for
         a node: ``r += nativeProps`` only adds, so a property removed from an edge (or one its
         value moved into the bag) would otherwise stay on the relationship, and in its Properties
         and search. The envelope is never removed. With ``prior`` (a customer's key), only a
         property the edge's payload had before is removed: what something else wrote stays. With
-        ``before``, only an edge that may lose one is read, as for a node."""
+        ``before``, only an edge that may lose one is read, as for a node. Returns the ids of the
+        edges it could not read, as a node's read returns its urns."""
         for item in chunk:
             item["gone"] = {}
         if before is not None:
             chunk = [item for item in chunk if set(before.get(item["eid"]) or ())
                      - _EDGE_ENVELOPE_KEYS - set(item["nativeProps"] or {})]
             if not chunk:
-                return
+                return set()
         held: Dict[Tuple[str, str], Set[str]] = {}
+        missed: Set[Tuple[str, str]] = set()
 
         def collect(_part, res) -> None:
             for src, tgt, ks in (getattr(res, "result_set", None) or []):
                 held.setdefault((str(src), str(tgt)), set()).update(ks or [])
 
-        async def unread(_item, exc) -> bool:
+        async def unread(row, exc) -> bool:
             logger.warning("projection: could not read the properties of a %s relationship (%s); "
-                           "any it lost stay on it until it is written again", rel, exc)
+                           "%s", rel, exc, "its write looks for any it lost" if prior is None
+                           else "any it lost stay on it until it is written again")
+            missed.add((str(row["src"]), str(row["tgt"])))
             return True
 
         await self._laddered(client, "edge_keys",
@@ -6076,6 +6158,7 @@ class FalkorProjector:
             if prior is not None:
                 stale &= prior.get(item["eid"], set())
             item["gone"] = {k: None for k in stale}
+        return {item["eid"] for item in chunk if (str(item["src"]), str(item["tgt"])) in missed}
 
     async def _run_edge_deletes(self, client, edge_deletes, progress=None) -> None:
         """Typed + endpoint-anchored deletes, each ``{eid, src, tgt, rel, slb, tlb}``: both ends

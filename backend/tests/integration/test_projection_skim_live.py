@@ -185,3 +185,47 @@ def test_while_statements_are_quarantined_every_update_reads_first(monkeypatch):
         async with db.graphver_session() as s:                # it landed, and left the table
             assert (await s.get(ProjectionStateORM, gid)).quarantine_next_at is None
     _run(case, monkeypatch)
+
+
+def test_what_history_never_held_goes_with_the_next_read_of_its_node(monkeypatch):
+    """A node can hold what its names don't say: an older projector's leftovers. A write that
+    reads nothing first (its names say it loses none) leaves them; the next write that reads the
+    node, one that drops a property, removes them with it. Its identity source stays. A rebuild
+    from history never holds them."""
+    async def case(svc, gid, graph, project, reads):
+        await graph.query("MATCH (n {urn: 'urn:N2'}) "
+                          "SET n.legacy = 1, n.urnSource = 'extId', n.extId = 'X-2'")
+        await svc.apply_ops(graph_id=gid, actor="a", message="a value", ops=[_u("N2", rev=1)])
+        await project()
+        assert reads == [] and (await _props(graph, "urn:N2"))["legacy"] == 1
+        await svc.apply_ops(graph_id=gid, actor="a", message="drop", ops=[
+            _u("N2", owner=PROP_DELETE)])
+        await project()
+        p = await _props(graph, "urn:N2")
+        assert reads == ["node_keys"]
+        assert "legacy" not in p and "owner" not in p and (p["rev"], p["extId"]) == (1, "X-2")
+    _run(case, monkeypatch, nested=False)
+
+
+def test_what_a_failed_read_left_goes_with_the_write_that_follows(monkeypatch):
+    """The read of what a node or relationship holds fails at its floor: on a key the platform
+    owns, the write that follows still removes the property it lost — it reports it."""
+    async def case(svc, gid, graph, project, reads):
+        laddered = FalkorProjector._laddered
+
+        async def unreadable(self, client, kind, *args, **kwargs):
+            if kind not in ("node_keys", "edge_keys"):
+                return await laddered(self, client, kind, *args, **kwargs)
+            reads.append(kind)
+            for row in args[1]:                       # each row times out, alone, every time
+                assert await kwargs["at_floor"](row, TimeoutError("Query timed out"))
+
+        monkeypatch.setattr(FalkorProjector, "_laddered", unreadable)
+        await svc.apply_ops(graph_id=gid, actor="a", message="drop", ops=[
+            _u("N3", owner=PROP_DELETE), _u("E4", kind="edge", w=PROP_DELETE)])
+        await project()
+        assert sorted(reads) == ["edge_keys", "node_keys"]
+        assert "owner" not in await _props(graph, "urn:N3")
+        assert "w" not in await _rel_props(graph, "E4")
+        assert (await _props(graph, "urn:N4"))["owner"] == "team"
+    _run(case, monkeypatch)

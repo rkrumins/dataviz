@@ -73,7 +73,24 @@ through the projector automatically.
   While statements are quarantined every update reads first, since a held statement may have
   written anything. So a round trip that changes values and keeps every key (export, edit, import,
   publish) is written without a read of FalkorDB before it; one that drops a property reads only
-  the entities that lost one. `test_projection_skim_live.py` holds this against a live FalkorDB.
+  the entities that lost one. On the 100k full-update round trip the projection took 32.6 s and
+  35.7 s with this, 44.8 s with every update read first (FalkorDB 5.2 s in 78 statements against
+  14.3 s in 132).
+
+  A read that times out at its floor is skipped. On a key the platform owns, the entity it missed
+  is then written by a statement that also returns what the entity holds once written that the
+  platform doesn't own, the item doesn't write natively, and (for a node) isn't its identity source
+  (`_node_merge_cypher` / `_edge_merge_cypher` with `report`). It is written again with those
+  removed, so a failed read leaves nothing behind. Other writes don't check. Walking every written
+  entity's keys took the 100k round trip's landing from 33.7 s to 38.2 s.
+
+  So a leftover from before this release (an older projector's, or one a failed read left) stays
+  through updates that keep its entity's names. It goes at the entity's next read, when it drops a
+  property. It also goes with a rebuild seeded into a new key
+  ([Rebuilds and moves too](/guide/versioned-graph-settings#builds-forrebuilds) on). A rebuild in
+  place rewrites only what its fingerprints say changed. On a customer's key, anything beyond the
+  window-start names is theirs and stays (§7). `test_projection_skim_live.py` holds this against a
+  live FalkorDB.
 - **A page's payloads are read once, and leave Postgres only to be written.** The native key counts
   the admission checks (`_admit_native_keys`) are counted in SQL (`_native_key_counts_sql`), and
   `gvHash` is the version's stored `content_hash` (what the reconcile's fingerprints compare), not
