@@ -15,6 +15,7 @@ import { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertTriangle, Check, Globe, Lock, Plus, Search, Share2, Users, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import { AvatarStack } from '@/components/ui/AvatarStack'
 import { UserAvatar } from '@/components/ui/UserAvatar'
 import { Segmented } from '@/components/ui/Segmented'
@@ -115,21 +116,22 @@ function AddPeople({ subject, exclude, onAdd, disabled }: {
                     className="text-ink-muted hover:text-ink"><X className="w-3.5 h-3.5" aria-hidden /></button>
             </div>
             {list.length > 0 && (
-                <ul id={listId} role="listbox" aria-label="People who can see it"
-                    className="absolute left-0 right-0 top-full mt-1 z-20 rounded-xl border border-glass-border/70 bg-canvas-elevated shadow-glass-lg py-1">
-                    {list.map((p, i) => (
-                        <li key={p.id} id={`${listId}-${i}`} role="option" aria-selected={i === at}
-                            onMouseDown={(e) => { e.preventDefault(); pick(p) }} onMouseEnter={() => setActive(i)}
-                            className={cn('mx-1 flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5', i === at && 'bg-accent-lineage/10')}>
-                            <UserAvatar userId={p.id} name={p.name} avatarId={p.avatarId} hasImage={p.hasImage} className="w-6 h-6 text-[9px] font-bold" />
-                            <span className="min-w-0 flex-1">
-                                <span className="block truncate text-[12.5px] font-medium text-ink">{p.name}</span>
-                                {p.email && <span className="block truncate text-[10.5px] text-ink-muted">{p.email}</span>}
-                            </span>
-                            {p.hint && <span className="shrink-0 rounded-full bg-black/[0.05] dark:bg-white/[0.07] px-1.5 py-px text-[9.5px] font-semibold text-ink-secondary">{p.hint}</span>}
-                        </li>
-                    ))}
-                </ul>
+                <AnchoredPanel matchWidth="exact" className="rounded-xl border border-glass-border/70 bg-canvas-elevated shadow-glass-lg">
+                    <ul id={listId} role="listbox" aria-label="People who can see it" className="py-1">
+                        {list.map((p, i) => (
+                            <li key={p.id} id={`${listId}-${i}`} role="option" aria-selected={i === at}
+                                onMouseDown={(e) => { e.preventDefault(); pick(p) }} onMouseEnter={() => setActive(i)}
+                                className={cn('mx-1 flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5', i === at && 'bg-accent-lineage/10')}>
+                                <UserAvatar userId={p.id} name={p.name} avatarId={p.avatarId} hasImage={p.hasImage} className="w-6 h-6 text-[9px] font-bold" />
+                                <span className="min-w-0 flex-1">
+                                    <span className="block truncate text-[12.5px] font-medium text-ink">{p.name}</span>
+                                    {p.email && <span className="block truncate text-[10.5px] text-ink-muted">{p.email}</span>}
+                                </span>
+                                {p.hint && <span className="shrink-0 rounded-full bg-black/[0.05] dark:bg-white/[0.07] px-1.5 py-px text-[9.5px] font-semibold text-ink-secondary">{p.hint}</span>}
+                            </li>
+                        ))}
+                    </ul>
+                </AnchoredPanel>
             )}
         </div>
     )

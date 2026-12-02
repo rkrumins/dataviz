@@ -12,6 +12,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { AlertCircle, Loader2, RotateCcw, Send } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { UserAvatar } from '@/components/ui/UserAvatar'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { useAuthStore } from '@/store/auth'
 import { matchMentionCandidates, mentionAt, mentionsIn, type MentionCandidate } from './mentions'
@@ -226,29 +227,30 @@ export function CommentComposer({
           </div>
         </div>
         {open && (
-          <ul id={listId} role="listbox" aria-label="People to mention"
-            className={cn('absolute left-0 z-20 w-72 max-w-full rounded-xl border border-glass-border bg-canvas-elevated shadow-glass-lg py-1',
-              suggestionsPlacement === 'above' ? 'bottom-full mb-1' : 'top-full mt-1')}>
-            {suggestions.length === 0 ? (
-              <li className="flex items-center gap-2 px-3 py-2 text-[12px] text-ink-muted"><Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden />Finding people…</li>
-            ) : suggestions.map((p, i) => (
-              <li key={p.id} id={`${listId}-${i}`} role="option" aria-selected={i === activeIndex}
-                onMouseDown={(e) => { e.preventDefault(); pick(p) }}
-                onMouseEnter={() => setActive(i)}
-                className={cn('flex items-center gap-2 px-2.5 py-1.5 mx-1 rounded-lg cursor-pointer', i === activeIndex && 'bg-accent-lineage/10')}>
-                <UserAvatar userId={p.id} name={p.name} avatarId={p.avatarId} hasImage={p.hasImage} className="w-6 h-6 text-[10px] shrink-0" />
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[12.5px] font-medium text-ink truncate">{p.name}</span>
-                  {p.email && p.email !== p.name && <span className="block text-[10.5px] text-ink-muted truncate">{p.email}</span>}
-                </span>
-                {p.hint && (
-                  <span className="shrink-0 rounded-full bg-black/[0.05] dark:bg-white/[0.07] px-1.5 py-px text-[9.5px] font-semibold text-ink-secondary">
-                    {p.hint}
+          <AnchoredPanel side={suggestionsPlacement === 'above' ? 'top' : 'bottom'}
+            className="w-72 max-w-full rounded-xl border border-glass-border bg-canvas-elevated shadow-glass-lg">
+            <ul id={listId} role="listbox" aria-label="People to mention" className="py-1">
+              {suggestions.length === 0 ? (
+                <li className="flex items-center gap-2 px-3 py-2 text-[12px] text-ink-muted"><Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden />Finding people…</li>
+              ) : suggestions.map((p, i) => (
+                <li key={p.id} id={`${listId}-${i}`} role="option" aria-selected={i === activeIndex}
+                  onMouseDown={(e) => { e.preventDefault(); pick(p) }}
+                  onMouseEnter={() => setActive(i)}
+                  className={cn('flex items-center gap-2 px-2.5 py-1.5 mx-1 rounded-lg cursor-pointer', i === activeIndex && 'bg-accent-lineage/10')}>
+                  <UserAvatar userId={p.id} name={p.name} avatarId={p.avatarId} hasImage={p.hasImage} className="w-6 h-6 text-[10px] shrink-0" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[12.5px] font-medium text-ink truncate">{p.name}</span>
+                    {p.email && p.email !== p.name && <span className="block text-[10.5px] text-ink-muted truncate">{p.email}</span>}
                   </span>
-                )}
-              </li>
-            ))}
-          </ul>
+                  {p.hint && (
+                    <span className="shrink-0 rounded-full bg-black/[0.05] dark:bg-white/[0.07] px-1.5 py-px text-[9.5px] font-semibold text-ink-secondary">
+                      {p.hint}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </AnchoredPanel>
         )}
       </div>
       {editError && <p className="text-[11px] text-rose-600 dark:text-rose-300">{editError}</p>}

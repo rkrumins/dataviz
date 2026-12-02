@@ -22,6 +22,7 @@ import {
   Grid3x3, LayoutList, Network, CircleDot, Check, Trash2, Lock,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import { HoverTip } from '@/components/ui/HoverTip'
 import type { WorkspaceResponse } from '@/services/workspaceService'
 import type { OntologyDefinitionResponse } from '@/services/ontologyDefinitionService'
@@ -1272,8 +1273,8 @@ function DataSourceRow({
                 <MoreHorizontal className="w-3.5 h-3.5" />
               </button>
               {menuOpen && (
-                <div
-                  className="absolute top-full left-0 mt-1 w-48 rounded-xl border border-glass-border bg-canvas-elevated shadow-xl z-20 overflow-hidden ws-bar-in"
+                <AnchoredPanel
+                  className="w-48 rounded-xl border border-glass-border bg-canvas-elevated shadow-xl overflow-hidden ws-bar-in"
                   onClick={e => e.stopPropagation()}
                 >
                   <MenuItem
@@ -1298,7 +1299,7 @@ function DataSourceRow({
                     onClick={() => { setMenuOpen(false); onUnassign(entry.workspaceId, entry.dataSourceId) }}
                     danger
                   />
-                </div>
+                </AnchoredPanel>
               )}
             </div>
           </>
@@ -1387,7 +1388,7 @@ function AssignPopover({
         <Link2 className="w-3 h-3" /> Assign
       </button>
       {open && (
-        <div className="absolute right-0 top-full mt-1 z-30 w-64 rounded-xl border border-glass-border bg-canvas-elevated shadow-lg overflow-hidden">
+        <AnchoredPanel align="end" className="w-64 rounded-xl border border-glass-border bg-canvas-elevated shadow-lg overflow-hidden">
           {ontologies.length > 5 && (
             <div className="p-2 border-b border-glass-border/60">
               <input
@@ -1421,7 +1422,7 @@ function AssignPopover({
               </button>
             ))}
           </div>
-        </div>
+        </AnchoredPanel>
       )}
     </div>
   )
