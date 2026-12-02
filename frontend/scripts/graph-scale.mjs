@@ -82,12 +82,19 @@ if (!(await serving())) {
   }
   const cmd = DEV ? ['vite', '--port', String(PORT), '--strictPort'] : ['vite', 'preview', '-c', 'vite.harness.config.ts']
   server = spawn('npx', cmd, { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('the harness server did not start in 60s')), 60_000)
-    const ready = (d) => { if (/Local:|localhost:\d+/.test(String(d))) { clearTimeout(timer); resolve() } }
-    server.stdout.on('data', ready)
-    server.stderr.on('data', ready)
-  })
+  // Ready when the page answers — not by reading its banner, which CI prints in colour.
+  let said = ''
+  const hear = (d) => { said = (said + d).slice(-4000) }
+  server.stdout.on('data', hear)
+  server.stderr.on('data', hear)
+  const deadline = Date.now() + 60_000
+  while (!(await serving())) {
+    if (server.exitCode !== null || Date.now() > deadline) {
+      console.error(said)
+      throw new Error(server.exitCode !== null ? `the harness server exited with ${server.exitCode}` : 'the harness server did not start in 60s')
+    }
+    await new Promise((r) => setTimeout(r, 250))
+  }
 }
 
 const failures = []
