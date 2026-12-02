@@ -134,9 +134,10 @@ async def test_a_resumed_parse_stages_only_the_rows_past_its_cursor(monkeypatch)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
-    staged = [[row["row_index"] for row in entry[2]] for entry in log if entry[0] == "sql"]
-    assert staged == [[3, 4, 5], [6]], "rows below the cursor are never staged again"
-    assert [entry[0] for entry in log] == ["sql", "checkpoint", "sql", "checkpoint", "checkpoint"], \
+    staged = [list(entry[2]["idx"]) for entry in log if entry[0] == "sql"]
+    assert staged == [[3, 4], [5], [6]], \
+        "rows below the cursor are never staged again; ``_PARSE_BATCH`` rows a statement"
+    assert [entry[0] for entry in log] == ["sql", "sql", "checkpoint", "sql", "checkpoint", "checkpoint"], \
         "each batch commits with its checkpoint"
     assert _checkpoints(log) == [
         {"expect_cursor": "parse:3", "last_cursor": "parse:6", "total": 6, "current_phase": "parse"},
@@ -173,7 +174,11 @@ def _windowed(worker, rows_by_start):
 
     async def lookups(_snap, _rows):
         return {}
+
+    async def no_token(_branch_id, _snap):          # no snapshot: nothing read for the write to take
+        return None
     worker._window, worker._node_lookups, worker._edge_lookups = window, lookups, lookups
+    worker._draft_token = no_token
     worker._identity_read = True            # the job's identity state: nothing created, no keys
 
 
@@ -232,7 +237,8 @@ async def test_run_import_resolves_the_mapping_for_its_worker(monkeypatch):
         return mapping
 
     class _Worker:
-        def __init__(self, svc, store, scope=None, ontology=None, facts=True, node_identity=None):
+        def __init__(self, svc, store, scope=None, ontology=None, facts=True, node_identity=None,
+                     auto_publish=False):
             seen["node_identity"] = node_identity
 
         async def run(self, _job_id):

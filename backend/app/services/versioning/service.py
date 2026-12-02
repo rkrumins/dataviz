@@ -536,6 +536,21 @@ class ApplyResult:
     names: Dict[str, str] = field(default_factory=dict)
 
 
+class KnownState(NamedTuple):
+    """What a writer of a draft read of it for a batch, for :meth:`GraphVersioningService.apply_ops`
+    to take instead of reading the same rows again (an import window's lookups). ``token``: the
+    draft's ``(head_commit_id, base_commit_seq)`` as it was BEFORE those reads. ``values``: each
+    live entity's payload, as JSON text (parsed afresh by every attempt, so none shares a value).
+    ``skeletons``: entities as :meth:`GraphVersioningService._current_skeletons` gives them.
+
+    Taken on a batch's first attempt only, and only while the draft, under its lock, still has
+    that head and base: every write to a draft's heads is a commit that moves its head, and main
+    at the draft's base never changes, so nothing has changed what was read."""
+    token: Tuple[Optional[str], int]
+    values: Mapping[str, str]
+    skeletons: Mapping[str, Optional[dict]]
+
+
 class OntologyViolation(RuntimeError):
     """Raised when ops/commit entities violate a graph's ontology under ``strict``
     enforcement. ``.violations`` is a JSON-able ``[{entity_id, kind, reason}]``."""
@@ -12753,6 +12768,7 @@ class GraphVersioningService:
         node_identity: Optional[ResolvedNodeIdentity] = None,
         from_client: bool = False,
         exact_types: bool = False,
+        known: Optional[KnownState] = None,
     ) -> Optional[str]:
         """Apply create/update/delete ops as ONE audited commit (default on ``main``) —
         the 'versioned write' primitive behind provider write-through, so an ordinary
@@ -12796,12 +12812,15 @@ class GraphVersioningService:
         ``exact_types``: each property an update sends is written as sent, kind and all, where a
         save keeps a stored value sent back in a lossier form (``property_patch``) — a bulk
         property job's writes, which the server computed and whose kind is the one asked for.
+
+        ``known``: what the caller read of the draft for these ops (:class:`KnownState`), taken
+        instead of reading it again while the draft has not moved since.
         """
         result = await self.apply_ops_detailed(
             graph_id=graph_id, ops=ops, actor=actor, message=message, branch_id=branch_id,
             containment_edge_types=containment_edge_types, ontology_rules=ontology_rules,
             on_commit=on_commit, allow_main=allow_main, node_identity=node_identity,
-            from_client=from_client, exact_types=exact_types)
+            from_client=from_client, exact_types=exact_types, known=known)
         return result.commit_id
 
     async def apply_ops_detailed(
@@ -12816,6 +12835,7 @@ class GraphVersioningService:
         node_identity: Optional[ResolvedNodeIdentity] = None,
         from_client: bool = False,
         exact_types: bool = False,
+        known: Optional[KnownState] = None,
     ) -> ApplyResult:
         """:meth:`apply_ops`, answering with every addressed entity's value after the batch.
 
@@ -12827,15 +12847,18 @@ class GraphVersioningService:
         (:meth:`resolve_edges`), once the branch has been found writable by ``actor`` and a
         retry answered; an id that names only an item is refused (:class:`NotAnEdge`)."""
         assert not (idempotency_key and on_commit), "a replay would skip on_commit"
-        return await self._retry_seq(
-            f"apply_ops on {graph_id}/{branch_id or 'main'}",
-            lambda: self._apply_ops_once(
+        first = [known]                         # the first attempt's: a retry reads afresh
+
+        def attempt():
+            taken, first[0] = first[0], None
+            return self._apply_ops_once(
                 graph_id=graph_id, ops=ops, actor=actor, message=message,
                 branch_id=branch_id, containment_edge_types=containment_edge_types,
                 ontology_rules=ontology_rules, on_commit=on_commit, allow_main=allow_main,
                 idempotency_key=idempotency_key, aim_edges=aim_edges,
-                node_identity=node_identity, from_client=from_client, exact_types=exact_types),
-        )
+                node_identity=node_identity, from_client=from_client, exact_types=exact_types,
+                known=taken)
+        return await self._retry_seq(f"apply_ops on {graph_id}/{branch_id or 'main'}", attempt)
 
     async def _apply_ops_once(
         self, *, graph_id: str, ops: Sequence[Mapping], actor: str,
@@ -12849,6 +12872,7 @@ class GraphVersioningService:
         node_identity: Optional[ResolvedNodeIdentity] = None,
         from_client: bool = False,
         exact_types: bool = False,
+        known: Optional[KnownState] = None,
     ) -> ApplyResult:
         async with self._session() as s:
             await self._assert_not_bootstrapping(s, graph_id)
@@ -12909,6 +12933,9 @@ class GraphVersioningService:
             if bid != main_id:
                 self._require_open(branch)
                 await self._require_edit(s, branch, actor, ())
+            if known is not None and (bid == main_id or known.token != (
+                    branch.head_commit_id, branch.base_commit_seq or 0)):
+                known = None                    # the draft moved since it was read: read it again
             if aim_edges:
                 ops = await self._aimed(s, graph_id, bid, ops)
             names = {}
@@ -12936,7 +12963,7 @@ class GraphVersioningService:
             base_versions: Dict[str, str] = fold.base_versions   # entity_id → client's OCC token
 
             # Prior values of just the affected entities (bounded; base+overlay for a draft).
-            cur_vals = await self._current_values(s, graph_id, bid, list(new_vals))
+            cur_vals = await self._known_values(s, graph_id, bid, list(new_vals), known)
             if from_client:
                 # A create that holds a live entity's id would replace it whole (the fold reads a
                 # create as a full replace) or turn an edge into a node. A deleted one's is a
@@ -13032,7 +13059,11 @@ class GraphVersioningService:
             if unknown:
                 # Liveness, urn and type are all the endpoints are read for — never their payloads
                 # (an import edge window's endpoints are ~100k nodes).
-                cur_vals.update(await self._current_skeletons(s, graph_id, bid, unknown))
+                held = known.skeletons if known is not None else {}
+                cur_vals.update({e: None if held[e] is None else dict(held[e])
+                                 for e in unknown if e in held})
+                cur_vals.update(await self._current_skeletons(
+                    s, graph_id, bid, [e for e in unknown if e not in held]))
 
             def _live(eid) -> bool:
                 return (new_vals[eid] if eid in new_vals else cur_vals.get(eid)) is not None
@@ -13801,6 +13832,14 @@ class GraphVersioningService:
         overlay_seq = (1 << 62) if as_of_seq is None else as_of_seq
         out = await self._values_at(s, graph_id, branch_id, ids, overlay_seq)
         out.update(await self._values_at(s, graph_id, main_id, [i for i in ids if i not in out], base_seq))
+        return out
+
+    async def _known_values(self, s, graph_id: str, branch_id: str, ids,
+                            known: Optional[KnownState]) -> Dict[str, Optional[dict]]:
+        """:meth:`_current_values` of ``ids``, taking each ``known`` holds as it was read."""
+        held = known.values if known is not None else {}
+        out = {e: json.loads(held[e]) for e in ids if e in held}
+        out.update(await self._current_values(s, graph_id, branch_id, [e for e in ids if e not in out]))
         return out
 
     async def _current_skeletons(

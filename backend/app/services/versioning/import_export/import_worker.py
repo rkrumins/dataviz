@@ -61,7 +61,7 @@ from .. import config, db
 from ..ids import new_entity_id, uuid_urn
 from ..job_lease import QUEUED, Lease, Superseded
 from ..models import BranchORM, EdgeVersionORM, ImportMentionORM, ImportRowORM, JobORM, NodeVersionORM
-from ..service import OntologyViolation
+from ..service import KnownState, OntologyViolation, _skeleton_of
 from . import identifier as identifiers
 from . import keys as matching
 from .formats import AT, get_adapter
@@ -1150,6 +1150,7 @@ class ImportWorker:
         if not self._identity_read:                # once a run, before its first window
             await self._identity_state(job_id, snap, graph_id, branch_id)
             self._identity_read = True
+        token = await self._draft_token(branch_id, snap)          # before the lookups read the draft
         lookups = await (self._node_lookups if kind == "node" else self._edge_lookups)(snap, rows)
         lookups.update(created_from=self._created_from, keys=self._keys,
                        earlier=await self._earlier(job_id, kind, rows[0]["_row_index"], lookups))
@@ -1173,7 +1174,8 @@ class ImportWorker:
                 processed=processed, summary=summary, current_phase=f"{kind}s",
                 progress=min(99, processed * 100 // pos.total) if pos.total else 0)
 
-        await self._apply_window(graph_id, branch_id, actor, ops, resolutions, on_commit)
+        known = None if token is None else KnownState(token, lookups["texts"], lookups.get("skeletons") or {})
+        await self._apply_window(graph_id, branch_id, actor, ops, resolutions, on_commit, known)
         if kind == "node":
             self._remember_created(rows, ops, resolutions)
             self._remember_refused(rows, resolutions)
@@ -1548,7 +1550,8 @@ class ImportWorker:
                 etype = self._canon.get(str(row.get("entityType") or "").lower(), row.get("entityType"))
                 self._keys.add(etype, row.get("properties"), eid, urn_of.get(eid))
 
-    async def _apply_window(self, graph_id, branch_id, actor, ops, resolutions, on_commit) -> None:
+    async def _apply_window(self, graph_id, branch_id, actor, ops, resolutions, on_commit,
+                            known: Optional[KnownState] = None) -> None:
         """Apply a window's ``ops`` with its ``on_commit`` (which commits alone when there are none).
 
         A row the write gate refuses (:class:`OntologyViolation` — a type a strict ontology does
@@ -1567,7 +1570,7 @@ class ImportWorker:
                 # A row's _op=delete takes what the node contains, as a delete on the canvas does.
                 await self._svc.apply_ops(graph_id=graph_id, ops=ops, actor=actor,
                                           branch_id=branch_id, message="import", on_commit=on_commit,
-                                          node_identity=self._node_identity,
+                                          node_identity=self._node_identity, known=known,
                                           containment_edge_types=(self._ontology or {}).get(
                                               "containment") or None)
                 return
@@ -1596,6 +1599,16 @@ class ImportWorker:
                            ImportRowORM.resolved_op != "invalid")
                     .group_by(ImportRowORM.matched_entity_id))).all())
         return out
+
+    async def _draft_token(self, branch_id: str, snap) -> Optional[Tuple[Optional[str], int]]:
+        """The draft's head, and the base ``snap`` reads main at, as they are before a window's
+        lookups: its write takes what they read while the draft still has both (:class:`KnownState`).
+        None for a snapshot of main."""
+        if not snap.is_draft:
+            return None
+        async with db.graphver_session() as s:
+            head = await s.scalar(select(BranchORM.head_commit_id).where(BranchORM.id == branch_id))
+        return head, snap.base_seq or 0
 
     async def _window(self, job_id: str, kind: str, after: int) -> List[Dict[str, Any]]:
         """The next ``IMPORT_COMMIT_WINDOW`` staged rows of ``kind`` after ``after``, in file order:
@@ -1650,9 +1663,9 @@ class ImportWorker:
         taken, restore = await self._svc.identities_taken(
             graph_id=self._graph_id, branch_id=self._branch_id,
             names=(wanted - set(urn_to_eid)) | own_ids)
-        current, hash_of = await _heads(snap, "node", named)
+        current, hash_of, texts = await _heads(snap, "node", named)
         return {"urn_to_eid": urn_to_eid, "qname_to_eid": qname_to_eid, "node_eids": named,
-                "current": current, "hash_of": hash_of,
+                "current": current, "hash_of": hash_of, "texts": texts,
                 "bases": await _bases(snap, "node", rows, hash_of), "taken": taken, "restore": restore}
 
     async def _prop_node_lookups(self, snap, rows) -> Dict[str, Any]:
@@ -1676,10 +1689,11 @@ class ImportWorker:
         derived = {key_pointer_id(self._id_scope, self._prop, v)
                    for v in values - set(hits) - set(dupes) - set(restore)}
         taken = set(await snap.lookup_live("node", derived)) if derived else set()
-        current, hash_of = await _heads(snap, "node", named)
+        current, hash_of, texts = await _heads(snap, "node", named)
         lookups = {"urn_to_eid": hits, "dupes": dupes, "restore": restore, "taken": taken,
                    "urn_held": {u: e for u, e in held.items() if u in urns}, "urn_hits": urn_hits,
                    "qname_to_eid": {}, "node_eids": named, "current": current, "hash_of": hash_of,
+                   "texts": texts,
                    "bases": await _bases(snap, "node", rows, hash_of)}
         if self._urn_fallback:
             by_its_urn = {n for r in rows
@@ -1722,12 +1736,13 @@ class ImportWorker:
         edge_to_eid = await snap.edges_by_pairs(
             (a, b) for r in rows for a in cands(r, "source") for b in cands(r, "target"))
         own = {r["entity_id"] for r in rows if r.get("entity_id")}
-        current, hash_of = await _heads(snap, "edge", set(edge_to_eid.values()) | own)
+        current, hash_of, texts = await _heads(snap, "edge", set(edge_to_eid.values()) | own)
         return {"urn_to_eid": {**src_hits, **tgt_hits}, "dupes": {**src_dupes, **tgt_dupes},
                 "urn_hits": {**src_urns, **tgt_urns},
                 "qname_to_eid": {}, "node_eids": set(src_ids) | set(tgt_ids),
                 "edge_to_eid": edge_to_eid, "edge_eids": own & set(hash_of), "current": current,
-                "hash_of": hash_of, "bases": await _bases(snap, "edge", rows, hash_of)}
+                "hash_of": hash_of, "texts": texts, "skeletons": _end_skeletons(src_ids, tgt_ids),
+                "bases": await _bases(snap, "edge", rows, hash_of)}
 
     async def _edge_lookups(self, snap, rows) -> Dict[str, Any]:
         """What ``resolve_rows`` needs for these edge rows: the live nodes their endpoints name (by
@@ -1780,10 +1795,11 @@ class ImportWorker:
         # And the edges rows name by their own id, as an export writes them: such a row updates
         # that edge, and one whose ends differ from it is refused rather than made a second edge.
         own = {r["entity_id"] for r in rows if r.get("entity_id")}
-        current, hash_of = await _heads(snap, "edge", set(edge_to_eid.values()) | own)
+        current, hash_of, texts = await _heads(snap, "edge", set(edge_to_eid.values()) | own)
         return {"urn_to_eid": {**src_urns, **tgt_urns}, "qname_to_eid": {**src_qnames, **tgt_qnames},
                 "node_eids": set(src_ids) | set(tgt_ids), "edge_to_eid": edge_to_eid,
                 "edge_eids": own & set(hash_of), "current": current, "hash_of": hash_of,
+                "texts": texts, "skeletons": _end_skeletons(src_ids, tgt_ids),
                 "bases": await _bases(snap, "edge", rows, hash_of)}
 
     async def _derive_facts(self, job_id: str, graph_id: str, branch_id: str) -> None:
@@ -2044,11 +2060,20 @@ def _normalize_page(page: List[Dict[str, Any]], native: bool = False) -> Tuple[L
     return out, skipped
 
 
-async def _heads(snap, kind: str, eids) -> Tuple[Dict[str, dict], Dict[str, str]]:
-    """The current payload of each live entity among ``eids``, and its content hash."""
+async def _heads(snap, kind: str, eids) -> Tuple[Dict[str, dict], Dict[str, str], Dict[str, str]]:
+    """The current payload of each live entity among ``eids``, its content hash, and the payload
+    as the JSON text read (what the window's write takes instead of reading it again)."""
     live = await snap.lookup_live(kind, set(eids), payload=True)
-    return ({eid: json.loads(w.payload) for eid, w in live.items() if w.payload is not None},
-            {eid: w.content_hash for eid, w in live.items() if w.payload is not None})
+    texts = {eid: w.payload for eid, w in live.items() if w.payload is not None}
+    return ({eid: json.loads(t) for eid, t in texts.items()},
+            {eid: live[eid].content_hash for eid in texts}, texts)
+
+
+def _end_skeletons(*found: Dict[str, Any]) -> Dict[str, Optional[dict]]:
+    """The live nodes a window read as its edges' ends (``{id: Winner}`` maps), as the write's
+    integrity check reads its ends (``service._skeleton_of``)."""
+    return {eid: _skeleton_of("node", "update", w.content_hash, w.urn, w.entity_type, None, None)
+            for ids in found for eid, w in ids.items()}
 
 
 async def _bases(snap, kind: str, rows, hash_of: Dict[str, str]) -> Dict[tuple, dict]:

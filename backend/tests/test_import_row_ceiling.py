@@ -103,7 +103,7 @@ async def _file(rows: int):
 
 
 def _staged(log):
-    return [[row["row_index"] for row in entry[2]] for entry in log if entry[0] == "sql"]
+    return [list(entry[2]["idx"]) for entry in log if entry[0] == "sql"]
 
 
 def _checkpoints(log):

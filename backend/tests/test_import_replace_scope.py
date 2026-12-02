@@ -35,7 +35,8 @@ def job(monkeypatch):
     workers = []
 
     class _Worker:
-        def __init__(self, _svc, _store, scope=None, ontology=None, facts=True, node_identity=None):
+        def __init__(self, _svc, _store, scope=None, ontology=None, facts=True, node_identity=None,
+                     auto_publish=False):
             self.scope = scope
             self.created_node_facts = []
             workers.append(self)
