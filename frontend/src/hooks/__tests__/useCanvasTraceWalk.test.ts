@@ -242,6 +242,15 @@ describe('useCanvasTraceWalk', () => {
     expect(payload).toMatchObject({ upstream: 1, downstream: 0, surface: 'context-view' })
   })
 
+  it('says which canvas traced: the Graph board names itself', async () => {
+    const { provider } = providerByUrn({ F: estate })
+    const { result } = renderHook(() => useCanvasTraceWalk(provider, { surface: 'graph-board' }))
+
+    act(() => result.current.start('F'))
+    await waitFor(() => expect(recordEvent).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(recordEvent).mock.calls[0][1]).toMatchObject({ surface: 'graph-board' })
+  })
+
   it('a trace that finds no lineage is its own event type', async () => {
     // Not a flag on the payload: "how often does someone ask for lineage and
     // get nothing?" stays a GROUP BY on event_type rather than a payload scan.

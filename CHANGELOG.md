@@ -231,6 +231,15 @@ Every new capability ships behind its own switch, off by default.
     three seconds after you went to an entity, the camera kept going back to it as the board
     settled, so a Fit, a zoom or a drag in that time was undone. Now the camera follows it only
     until you do something.
+  - **Tracing on the board, the groundwork** (the board's Trace button still says "not yet"):
+    the pieces the board draws a trace with, each tested on its own — the trace's frame (one lane,
+    each chain under its highest walked ancestor; a card's count and its "+N more" only ever about
+    its children on the lineage; the 200 top-level entities nearest the focus, the rest behind a
+    "+N more"; past 4,000 cards the deepest open containers close first, never one that holds a
+    traced entity), each card's column by the Lens's hop rule (upstream left of the focus,
+    downstream right), and the trace's lines drawn between the cards and rows their ends land on.
+    The graph harness traces too: its stand-in server answers the trace walk as the server does,
+    page by page. A trace's telemetry now says which canvas traced (`surface`).
 - **Playground** (`playgroundEnabled`): your own workspace at its first stage — one shared sandbox
   anyone who can sign in may join, on its own sandbox provider, with a per-person graph quota.
   - **Three ways to start:** a sample (a retail pipeline, a customer 360, an ML feature pipeline),

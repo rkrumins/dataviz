@@ -27,6 +27,7 @@
  * between the board and one of them lands on a chip at the board's edge (`stubTileId`): flows in
  * from it on the left, flows out to it on the right.
  */
+import type { TraceWire } from '@/hooks/lib/traceWireLedger'
 import type { AggregatedEdgeInfo } from '@/providers/GraphDataProvider'
 import type { LineageEdge } from '@/store/canvas'
 import { normalizeEdgeType } from '@/store/schema'
@@ -127,7 +128,24 @@ interface Acc {
   rollupMember: boolean
 }
 
-export function projectLines({ tree, parentOf, relationships, cells, frontier, links = [], previous }: LineInput): LineProjection {
+/** Where entities land on one drawn board — for any source of lines (the loaded relationships and
+ *  roll-ups here, a trace's wires). */
+export interface EndPlacer {
+  /** The end at a node's slot: one object per key, so flows gather by identity. */
+  endAt: (node: string, slot: string) => LineEnd
+  keyOf: (end: LineEnd) => string
+  /** An open container's end for what it does not draw. */
+  moreEnd: (entity: VisibleEntity) => LineEnd
+  /** Where an entity lands: itself when drawn, else the nearest drawn container above it; null off
+   *  the board. */
+  placeOf: (id: string) => LineEnd | null
+  /** The entity an end stands for. */
+  entityOf: (end: LineEnd) => string
+  /** An end that stands for children the board does not show. */
+  isMore: (end: LineEnd) => boolean
+}
+
+export function endPlacer(tree: VisibleTree, parentOf: (id: string) => string | undefined): EndPlacer {
   const items = tree.items
 
   // Each end is one object, known by its key: flows gather by identity, and no string is built per
@@ -161,20 +179,6 @@ export function projectLines({ tree, parentOf, relationships, cells, frontier, l
       : item.kind === 'entity' ? (item.expanded ? moreEnd(item) : endAt(id, ''))
       : null
 
-  const ancestry = new Map<string, readonly string[]>()
-  const ancestors = (id: string): readonly string[] => {
-    const known = ancestry.get(id)
-    if (known) return known
-    const out: string[] = []
-    const seen = new Set([id])
-    for (let p = parentOf(id); p !== undefined && !seen.has(p); p = parentOf(p)) {
-      seen.add(p)
-      out.push(p)
-    }
-    ancestry.set(id, out)
-    return out
-  }
-
   // An entity lands on itself when drawn (its card, header or row), else on the nearest drawn
   // container above it — and so does every entity on the way up, which is remembered with it.
   const placed = new Map<string, LineEnd | null>()
@@ -202,6 +206,37 @@ export function projectLines({ tree, parentOf, relationships, cells, frontier, l
     return end
   }
 
+  const entityOf = (end: LineEnd): string => {
+    if (isStub(end)) return end.node.slice(end.node.indexOf(':', 5) + 1)
+    if (end.slot.startsWith('row:')) return end.slot.slice(4)
+    const item = items.get(end.node)
+    return item?.kind === 'more' && item.ownerId != null ? item.ownerId : end.node
+  }
+  const isMore = (end: LineEnd) => end.slot === 'more' || items.get(end.node)?.kind === 'more'
+
+  return { endAt, keyOf, moreEnd, placeOf, entityOf, isMore }
+}
+
+const isStub = (end: LineEnd) => end.node.startsWith('stub:')
+
+export function projectLines({ tree, parentOf, relationships, cells, frontier, links = [], previous }: LineInput): LineProjection {
+  const items = tree.items
+  const { endAt, keyOf, moreEnd, placeOf, entityOf, isMore } = endPlacer(tree, parentOf)
+
+  const ancestry = new Map<string, readonly string[]>()
+  const ancestors = (id: string): readonly string[] => {
+    const known = ancestry.get(id)
+    if (known) return known
+    const out: string[] = []
+    const seen = new Set([id])
+    for (let p = parentOf(id); p !== undefined && !seen.has(p); p = parentOf(p)) {
+      seen.add(p)
+      out.push(p)
+    }
+    ancestry.set(id, out)
+    return out
+  }
+
   const boundary = new Set(frontier.boundary ?? [])
   // The boundary entity standing for one outside the scope: it, or the one above it.
   const owners = new Map<string, string | null>()
@@ -224,14 +259,6 @@ export function projectLines({ tree, parentOf, relationships, cells, frontier, l
     if (boundary.size === 0) return null
     const owner = ownerOf(id)
     return owner === null ? null : endAt(stubTileId(side, owner), '')
-  }
-  const isStub = (end: LineEnd) => end.node.startsWith('stub:')
-
-  const entityOf = (end: LineEnd): string => {
-    if (isStub(end)) return end.node.slice(end.node.indexOf(':', 5) + 1)
-    if (end.slot.startsWith('row:')) return end.slot.slice(4)
-    const item = items.get(end.node)
-    return item?.kind === 'more' && item.ownerId != null ? item.ownerId : end.node
   }
 
   const acc = new Map<LineEnd, Map<LineEnd, Acc>>()
@@ -322,12 +349,6 @@ export function projectLines({ tree, parentOf, relationships, cells, frontier, l
     for (const type of c.edgeTypes.length > 0 ? c.edgeTypes : ['AGGREGATED']) addType(a, type, weight)
   }
 
-  const isMore = (end: LineEnd) => end.slot === 'more' || items.get(end.node)?.kind === 'more'
-  /** The line as it was, when it comes out the same. */
-  const kept = (was: ReadonlyMap<string, BoardLine> | undefined, line: BoardLine) => {
-    const old = was?.get(line.id)
-    return old && sameLine(old, line) ? old : line
-  }
   const linesBefore = previous && new Map(previous.lines.map((l) => [l.id, l]))
   const lines: BoardLine[] = []
   for (const from of acc.values()) {
@@ -394,6 +415,71 @@ export class LineMemory {
   }
 }
 
+export interface TraceLineInput {
+  wires: readonly TraceWire[]
+  placer: EndPlacer
+  /** Where an end with nothing drawn above it lands: the top's "+N more", when the trace's top
+   *  window leaves its root out. Absent: counted at the other end, never drawn. */
+  fallback?: LineEnd
+  /** The last projection: what comes out the same keeps its objects. */
+  previous?: LineProjection
+}
+
+/** A trace's wires (`hooks/lib/traceWireLedger.ts`) on the board: each lands where its ends are
+ *  drawn (`endPlacer`), one line per pair of drawn ends — a wire into a card the trace's window
+ *  leaves out lands on its "+N more". The wires carry the trace's own roll-up accounting (inner
+ *  first), so the board, the trace's dock and its export count the same flows: this maps them and
+ *  projects nothing. A line is a roll-up when it carries a summary (a roll-up or residual wire),
+ *  as the Context View dashes one. */
+export function traceLines({ wires, placer, fallback, previous }: TraceLineInput): LineProjection {
+  const { keyOf, placeOf, entityOf, isMore } = placer
+  const acc = new Map<string, { source: LineEnd; target: LineEnd; weight: number; types: Map<string, number>; rollup: boolean }>()
+  const outside = new Map<string, { in: number; out: number }>()
+  for (const w of wires) {
+    const s = placeOf(w.source) ?? fallback ?? null
+    const t = placeOf(w.target) ?? fallback ?? null
+    if (!s && !t) continue
+    if (!s || !t) {
+      const key = keyOf((s ?? t)!)
+      const o = outside.get(key) ?? { in: 0, out: 0 }
+      o[s ? 'out' : 'in'] += w.edgeCount
+      outside.set(key, o)
+      continue
+    }
+    if (s === t) continue
+    const id = `${keyOf(s)}>${keyOf(t)}`
+    let a = acc.get(id)
+    if (!a) acc.set(id, (a = { source: s, target: t, weight: 0, types: new Map(), rollup: false }))
+    a.weight += w.edgeCount
+    for (const type of w.types) a.types.set(type, (a.types.get(type) ?? 0) + w.edgeCount)
+    if (w.kind !== 'raw') a.rollup = true
+  }
+  const before = previous && new Map(previous.lines.map((l) => [l.id, l]))
+  const lines = [...acc].map(([id, a]) => kept(before, {
+    id,
+    source: a.source,
+    target: a.target,
+    sourceEntity: entityOf(a.source),
+    targetEntity: entityOf(a.target),
+    weight: a.weight,
+    types: [...a.types.entries()].sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1)).map(([type]) => type),
+    members: NO_MEMBERS,
+    rollup: a.rollup,
+    partial: isMore(a.source) || isMore(a.target),
+    kind: 'lineage' as const,
+  })).sort(byId)
+  if (previous && sameList(lines, previous.lines) && previous.links.length === 0 && sameOutside(outside, previous.outside)) return previous
+  return { lines, links: NO_LINES, outside }
+}
+
+const NO_MEMBERS: LineageEdge[] = []
+const NO_LINES: BoardLine[] = []
+
+/** The line as it was, when it comes out the same. */
+const kept = (was: ReadonlyMap<string, BoardLine> | undefined, line: BoardLine) => {
+  const old = was?.get(line.id)
+  return old && sameLine(old, line) ? old : line
+}
 const sameList = <T,>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((x, i) => x === b[i])
 const sameEnd = (a: LineEnd, b: LineEnd) => a.node === b.node && a.slot === b.slot
 const sameLine = (a: BoardLine, b: BoardLine) =>

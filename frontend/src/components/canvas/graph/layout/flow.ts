@@ -86,6 +86,11 @@ export interface FlowOptions {
   memory: FlowMemory
   /** The board's lineage has landed. */
   settled: boolean
+  /** A trace's columns: each card's signed hop (upstream negative, the focus 0, downstream
+   *  positive). Given, the cards stand in their hops' columns, nearest upstream on the left — no
+   *  layering and no grid, and the memory is neither read nor written: a trace never moves the
+   *  places the board keeps for itself. */
+  columnOf?: (id: string) => number
 }
 
 /** What a Flow column is called: where the lineage starts, each stage after it, where it ends —
@@ -98,8 +103,14 @@ export function flowColumnTitle(index: number, columns: number): string {
   return `Stage ${index + 1}`
 }
 
-/** A column of Flow (or its grid of the unlinked): where it stands and how many cards it holds. */
-export interface FlowColumnBox { x: number; w: number; count: number }
+/** What a trace's hop column is called: the focus, or how far upstream or downstream it is. */
+export function traceColumnTitle(hop: number): string {
+  return hop === 0 ? 'Focus' : hop < 0 ? `${-hop} up` : `${hop} down`
+}
+
+/** A column of Flow (or its grid of the unlinked): where it stands and how many cards it holds — in
+ *  a trace, at which hop. */
+export interface FlowColumnBox { x: number; w: number; count: number; hop?: number }
 
 export interface FlowLayout extends BoardLayout {
   /** Each card's run (`FlowItems.groupOf`). */
@@ -110,7 +121,7 @@ export interface FlowLayout extends BoardLayout {
   grid?: FlowColumnBox & { y: number }
 }
 
-export function layoutFlow({ tree, tokens: t, edges, memory, settled }: FlowOptions): FlowLayout {
+export function layoutFlow({ tree, tokens: t, edges, memory, settled, columnOf }: FlowOptions): FlowLayout {
   const started = performance.now()
   const { items, groupOf } = flowItems(tree)
   const sizeOf = (id: string): Size => {
@@ -125,9 +136,9 @@ export function layoutFlow({ tree, tokens: t, edges, memory, settled }: FlowOpti
     return path
   }
 
-  const { columns, grid } = !settled && memory.size > 0
-    ? held(items, groupOf, pathOf, memory)
-    : layered(items, groupOf, edges, tree)
+  const hops = columnOf ? byHop(items, groupOf, columnOf, tree) : null
+  const { columns, grid } = hops
+    ?? (!settled && memory.size > 0 ? held(items, groupOf, pathOf, memory) : layered(items, groupOf, edges, tree))
 
   const boxes = new Map<string, Box>()
   const places = new Map<string, Place>()
@@ -135,7 +146,7 @@ export function layoutFlow({ tree, tokens: t, edges, memory, settled }: FlowOpti
   let x = 0
   let blockH = 0
   columns.forEach((column, c) => {
-    columnBoxes.push({ x, w: t.cardW, count: column.length })
+    columnBoxes.push({ x, w: t.cardW, count: column.length, ...(hops ? { hop: hops.hops[c] } : {}) })
     let y = 0
     column.forEach((id, i) => {
       if (i > 0) y += groupOf.get(id) === groupOf.get(column[i - 1]) ? RUN_GAP : GROUP_GAP
@@ -168,7 +179,7 @@ export function layoutFlow({ tree, tokens: t, edges, memory, settled }: FlowOpti
     gridH = Math.max(gridH, y)
   })
 
-  if (settled) memory.remember(places)
+  if (settled && !hops) memory.remember(places)
   const unlinked = grid.reduce((sum, column) => sum + column.length, 0)
   return {
     boxes,
@@ -193,6 +204,20 @@ function layered(items: readonly string[], groupOf: ReadonlyMap<string, string |
     columns: columns.map((column) => runsTogether(column, groupOf, tree)),
     grid: gridOf(order.isolated, columns.length),
   }
+}
+
+/** A trace's hop columns, left to right: each column's cards in board order, each container's
+ *  cards together. */
+function byHop(items: readonly string[], groupOf: ReadonlyMap<string, string | null>, columnOf: (id: string) => number, tree: VisibleTree) {
+  const buckets = new Map<number, string[]>()
+  for (const id of items) {
+    const hop = columnOf(id)
+    const bucket = buckets.get(hop)
+    if (bucket) bucket.push(id)
+    else buckets.set(hop, [id])
+  }
+  const hops = [...buckets.keys()].sort((a, b) => a - b)
+  return { columns: hops.map((hop) => runsTogether(buckets.get(hop)!, groupOf, tree)), grid: [] as string[][], hops }
 }
 
 /** A column with each container's cards together: runs in the order of their cards' mean place,

@@ -11,7 +11,8 @@
  * Lineage is defined between applications and carried column to column (see `appLinks`), so the
  * roll-up between any two entities is counted, never enumerated.
  */
-import type { GraphDataProvider, GraphEdge, GraphNode } from '../providers/GraphDataProvider'
+import type { GraphDataProvider, GraphEdge, GraphNode, TraceClosureRequest } from '../providers/GraphDataProvider'
+import { estateClosure } from './graphTrace'
 
 export interface EstateShape {
   domains: number
@@ -311,6 +312,21 @@ export function rollups(sources: readonly string[], targets: readonly string[], 
   return [...out.values()]
 }
 
+/** The columns at or under an entity that lineage runs through: in each application it spans that
+ *  feeds or is fed, the flow-bearing columns of the tables it spans (`flowSpan`). */
+function flowLeaves(urn: string, shape: EstateShape): string[] {
+  const out: string[] = []
+  const all = (n: number) => Array.from({ length: n }, (_, i) => i)
+  for (const app of appsOf(urn, shape)) {
+    const span = flowSpan(urn, app)
+    if (!span || (appLinks(app, shape).length === 0 && appSources(app, shape).length === 0)) continue
+    for (const t of span.t !== undefined ? [span.t] : all(FLOW_TABLES)) {
+      for (const m of span.m !== undefined ? [span.m] : all(FLOW_COLUMNS)) out.push(`${app}/c:0/n:0/t:${t}/col:${m}`)
+    }
+  }
+  return out
+}
+
 /** The column flows into and out of a table's columns, as a page of them carries them. */
 function columnFlows(columns: readonly string[], shape: EstateShape): GraphEdge[] {
   const edges: GraphEdge[] = []
@@ -413,6 +429,9 @@ export interface EstateModel {
   nodeOf(urn: string): GraphNode
   /** The lineage and links a page of these children carries (of these edge types, when given). */
   pageEdges(kids: readonly string[], edgeTypes?: readonly string[]): GraphEdge[]
+  /** What tracing an entity walks from: the entities at or under it its lineage runs through
+   *  (absent: the estate is not traced — the walk says so). */
+  flowLeaves?(urn: string): string[]
   /** The links (relationships other than lineage) touching an entity. */
   linksOf(urn: string): GraphEdge[]
   /** The lineage between every source and every target, rolled up. */
@@ -440,6 +459,7 @@ export function defaultEstate(shape: EstateShape): EstateModel {
       return [...columnFlows(kids, shape), ...links]
     },
     linksOf: (urn) => linksOf(urn, shape),
+    flowLeaves: (urn) => flowLeaves(urn, shape),
     rollups: (sources, targets) => rollups(sources, targets, shape),
     total: () => {
       const s = shape
@@ -661,6 +681,11 @@ export function modelProvider(model: EstateModel, latencyMs: number, report: Har
       }
     }),
     getNodeDegrees: () => track('getNodeDegrees', {}, () => ({})),
+    ...(model.flowLeaves ? {
+      traceClosure: (req: TraceClosureRequest) => track('traceClosure', {
+        urn: req.urn, seeds: req.seedUrns?.length ?? 0, direction: req.direction, grain: req.grain, maxNodes: req.maxNodes,
+      }, () => estateClosure(model, req, [FLOW_TYPE])),
+    } : {}),
   } as unknown as GraphDataProvider
 }
 

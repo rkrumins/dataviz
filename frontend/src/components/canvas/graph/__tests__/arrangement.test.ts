@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import type { GraphArrangement } from '@/types/schema'
 import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, writeMine } from '../state/arrangement'
-import { KEPT_MAX, KEPT_PER_CONTAINER, createExplorerStore, keptIndex } from '../state/explorerStore'
+import { KEPT_MAX, KEPT_PER_CONTAINER, WINDOW, createExplorerStore, keptIndex, nextWindow } from '../state/explorerStore'
 import { TOP } from '../model/types'
 
 const A: GraphArrangement = {
@@ -71,6 +71,17 @@ describe('the board as an arrangement', () => {
 })
 
 describe('widening a window', () => {
+  it('Show more grows a window by a step from where it stands (the default when unset), never past the cap', () => {
+    expect(nextWindow(undefined, 'frame', 300)).toBe(WINDOW.frame + WINDOW.frameStep)
+    expect(nextWindow(undefined, 'rows', 300)).toBe(WINDOW.rows + WINDOW.rowsStep)
+    expect(nextWindow(190, 'frame', 300)).toBe(WINDOW.frameMax)
+    expect(nextWindow(90, 'rows', 300)).toBe(WINDOW.rowsMax)
+    // The store's Show more is this, written to the store.
+    const store = createExplorerStore()
+    expect(store.getState().showMore('c', 'rows', 40)).toBe(nextWindow(undefined, 'rows', 40))
+    expect(store.getState().windows.c).toBe(nextWindow(undefined, 'rows', 40))
+  })
+
   it('shows at least as many as asked, never fewer than it did, and says nothing when nothing grows', () => {
     const store = createExplorerStore()
     store.getState().showMore('c', 'frame', 300)

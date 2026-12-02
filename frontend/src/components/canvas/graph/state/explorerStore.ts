@@ -23,6 +23,16 @@ export const pinKey = (containerId: string | null, id: string) => `${containerId
 /** Children shown in a frame, and as rows, before a "+N more"; what each "Show more" adds; caps. */
 export const WINDOW = { frame: 12, rows: 12, frameStep: 24, rowsStep: 25, frameMax: 200, rowsMax: 100 } as const
 
+/** A container's window after Show more, from its window (absent: the default) and how many of its
+ *  children are loaded: never past the cap — and, once everything is loaded, never past what there
+ *  is. */
+export function nextWindow(base: number | undefined, display: 'frame' | 'rows', loaded: number): number {
+  const from = base ?? (display === 'rows' ? WINDOW.rows : WINDOW.frame)
+  const step = display === 'rows' ? WINDOW.rowsStep : WINDOW.frameStep
+  const max = display === 'rows' ? WINDOW.rowsMax : WINDOW.frameMax
+  return Math.min(max, from + step, Math.max(from, loaded) + step)
+}
+
 /** A child drawn beside its container's window: `[container, child]` (`TOP`: the top of the board). */
 export type Kept = readonly [string, string]
 /** The most children kept beside one container's window, and in all (the oldest go first). */
@@ -139,11 +149,7 @@ export function createExplorerStore(init?: GraphArrangement | null): ExplorerSto
     setExpanded: (next) => { if (next !== get().expanded) set({ expanded: new Set(next) }) },
     showMore: (id, display, loaded) => {
       const s = get()
-      const base = s.windows[id] ?? (display === 'rows' ? WINDOW.rows : WINDOW.frame)
-      const step = display === 'rows' ? WINDOW.rowsStep : WINDOW.frameStep
-      const max = display === 'rows' ? WINDOW.rowsMax : WINDOW.frameMax
-      // Never past the cap — and, once everything is loaded, never past what there is.
-      const next = Math.min(max, base + step, Math.max(base, loaded) + step)
+      const next = nextWindow(s.windows[id], display, loaded)
       set({ windows: { ...s.windows, [id]: next } })
       return next
     },

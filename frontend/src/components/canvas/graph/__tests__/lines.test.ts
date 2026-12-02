@@ -10,7 +10,7 @@ import { containmentIndexOf } from '@/lib/storeIndex'
 import type { AggregatedEdgeInfo } from '@/providers/GraphDataProvider'
 import type { LineageEdge } from '@/store/canvas'
 import { OrderMemory } from '../layout/orderMemory'
-import { boundaryStubs, fanSlots, foldIntoDecks, foldStubs, lineFrontier, LineMemory, linkTypesOf, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from '../model/lines'
+import { boundaryStubs, endPlacer, fanSlots, foldIntoDecks, foldStubs, lineFrontier, LineMemory, linkTypesOf, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from '../model/lines'
 import { moreTileId, type VisibleTree } from '../model/types'
 import { estate, node, tree, type Estate } from './fixtures'
 
@@ -53,6 +53,28 @@ describe('the lineage frontier', () => {
     const est = estate(1, 3)
     est.nodes = est.nodes.map((n) => (n.id === 'd0' ? node('d0', 'domain', 'd0', 40) : n))
     expect(board(est, ['d0']).frontier.holders).toEqual(['d0'])
+  })
+})
+
+describe('where an entity lands on the board', () => {
+  it('lands on itself when drawn, else on what is drawn above it, and nowhere off the board', () => {
+    const est = estate(2, 14)
+    const table = 'd0.s0.a0.t0'
+    const t = tree(est, { expanded: new Set(['d0', 'd0.s0', 'd0.s0.a0', table]) })
+    const containment = containmentIndexOf(est.edges, ['CONTAINS'])
+    const placer = endPlacer(t, (id) => containment.parentEdgeOf.get(id)?.source)
+    const at = (id: string) => { const end = placer.placeOf(id); return end && placer.keyOf(end) }
+    expect(at('d1')).toBe('d1')                                   // a closed card
+    expect(at('d1.s3.a2')).toBe('d1')                             // inside it
+    expect(at('d0.s13')).toBe(moreTileId('d0'))                   // past its container's window
+    expect(at(`${table}.c3`)).toBe(`${table}#row:${table}.c3`)    // a row
+    expect(at(`${table}.c13`)).toBe(`${table}#more`)              // past the rows' window
+    expect(at('elsewhere')).toBeNull()
+    // One object per end, standing for the entity drawn there.
+    expect(placer.placeOf('d1.s3')).toBe(placer.placeOf('d1'))
+    expect(placer.entityOf(placer.placeOf('d0.s13')!)).toBe('d0')
+    expect(placer.isMore(placer.placeOf('d0.s13')!)).toBe(true)
+    expect(placer.isMore(placer.placeOf('d1')!)).toBe(false)
   })
 })
 

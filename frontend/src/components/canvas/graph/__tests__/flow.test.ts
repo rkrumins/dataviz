@@ -1,6 +1,6 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { flowItems, FlowMemory, layoutFlow, type FlowLayout } from '../layout/flow'
+import { flowItems, FlowMemory, layoutFlow, traceColumnTitle, type FlowLayout } from '../layout/flow'
 import type { SiblingEdge } from '../layout/order'
 import { boardTokens } from '../layout/tokens'
 import { moreTileId, type VisibleTree } from '../model/types'
@@ -154,5 +154,32 @@ describe('Flow at scale', () => {
     const started = performance.now()
     flow(vt, edges)
     expect(performance.now() - started).toBeLessThan(250) // the harness holds it to 20 ms
+  })
+})
+
+describe('a trace’s hop columns', () => {
+  const hopsOf = (hops: Record<string, number>) => (id: string) => hops[id] ?? 0
+
+  it('stands each card in its hop’s column, left to right, and keeps no place of the board’s', () => {
+    const vt = tree(estate(1, 3), { expanded: new Set(['d0']) })
+    const memory = new FlowMemory()
+    const layout = layoutFlow({ tree: vt, tokens: t, edges: [], memory, settled: true, columnOf: hopsOf({ 'd0.s0': 1, 'd0.s1': -1, 'd0.s2': 0 }) })
+    expect(columnsOf(layout)).toEqual([['d0.s1'], ['d0.s2'], ['d0.s0']])
+    expect(layout.columns.map((c) => c.hop)).toEqual([-1, 0, 1])
+    expect(layout.grid).toBeUndefined()
+    expect(memory.size).toBe(0)
+  })
+
+  it('keeps each container’s cards together in a column', () => {
+    const vt = tree(estate(2, 3), { expanded: new Set(['d0', 'd1']) })
+    const layout = layoutFlow({
+      tree: vt, tokens: t, edges: [], memory: new FlowMemory(), settled: true,
+      columnOf: hopsOf({ 'd0.s0': 1, 'd1.s0': 1, 'd0.s1': 1, 'd1.s1': 1 }),
+    })
+    expect(columnsOf(layout)[1]).toEqual(['d0.s0', 'd0.s1', 'd1.s0', 'd1.s1'])
+  })
+
+  it('names each column by its hop', () => {
+    expect([-2, -1, 0, 1, 3].map(traceColumnTitle)).toEqual(['2 up', '1 up', 'Focus', '1 down', '3 down'])
   })
 })
