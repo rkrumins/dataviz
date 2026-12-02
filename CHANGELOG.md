@@ -214,6 +214,13 @@ Every new capability ships behind its own switch, off by default.
     and the board's longest task 71 ms (124 ms p95, from 710).
     `graph-scale.mjs` reports the board's longest task apart from the harness's stand-in server,
     prints each long task's make-up under `--trace`, and takes `--css=` to try a rule's effect.
+  - **Open level on a wide board:** a level too wide to open at once opens a checkpoint's worth
+    at a time — about 2,000 entities, the containers nearest the view first — and asks, as All
+    levels does: Load 2,000 more, Load everything, or Stop here. It never draws past 4,000 cards:
+    there it stops and says so (focus inside a container to open more of it). On the scale
+    harness, Open level over 800 top-level entities drew 4,620 cards and loaded 27,740 entities in
+    one pass (3.5 s, one task of 840 ms); it now opens the nearest 20 in a second, and Load
+    everything stops at 3,996 cards. The Context View's Open level is unchanged.
 - **Playground** (`playgroundEnabled`): your own workspace at its first stage — one shared sandbox
   anyone who can sign in may join, on its own sandbox provider, with a per-person graph quota.
   - **Three ways to start:** a sample (a retail pipeline, a customer 360, an ML feature pipeline),

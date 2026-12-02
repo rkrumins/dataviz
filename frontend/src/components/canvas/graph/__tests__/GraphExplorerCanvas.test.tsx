@@ -267,8 +267,9 @@ describe('GraphExplorerCanvas', () => {
       box.focus()
       fireEvent.change(box, { target: { value: name } })
     })
-    // The answer: a closed domain holding matches says how many; what holds none steps back.
-    await waitFor(() => expect(useSearchStore.getState().matchUrnSet.size).toBeGreaterThan(0), { timeout: 8000 })
+    // The answer: a closed domain holding matches says how many; what holds none steps back. (The
+    // stand-in server's walk is time-sliced: beside the suite's other files it can take seconds.)
+    await waitFor(() => expect(useSearchStore.getState().matchUrnSet.size).toBeGreaterThan(0), { timeout: 15000 })
     expect(document.querySelector('[data-testid="graph-board"]')).toHaveAttribute('data-gx-search', 'on')
     await waitFor(() => expect(nodeEl('d:0')!.querySelector('.gx-card')).toHaveClass('gx-has-match'))
     expect(nodeEl('d:0')!.querySelector('.gx-match-badge')).not.toBeNull()
@@ -281,7 +282,7 @@ describe('GraphExplorerCanvas', () => {
     await waitFor(() => expect(nodeEl(first)).not.toBeNull(), { timeout: 8000 })
     expect(nodeEl(first)!.querySelector('.gx-card')).toHaveClass('gx-match')
     expect(report.childPages).toBe(0)
-  }, 20000)
+  }, 30000)
 
   it('says what a "+N more" hides of a search, shows those matches on request, and finds in what it stands for', async () => {
     await mount(undefined, { search: true })

@@ -27,7 +27,10 @@ const parentsOf = (tree: Tree) => {
 }
 
 /** A canvas in miniature: what is open, what is loaded, what is on its way. */
-function useFakeCanvas(tree: Tree, opts: { hold?: boolean; weight?: number; firstPageSize?: number; batched?: boolean } = {}) {
+function useFakeCanvas(tree: Tree, opts: {
+  hold?: boolean; weight?: number; firstPageSize?: number; batched?: boolean
+  budgetEachLevel?: boolean; order?: (ids: readonly string[]) => readonly string[]; room?: number
+} = {}) {
   const parents = parentsOf(tree)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   const [loaded, setLoaded] = useState<Record<string, string[]>>({})
@@ -67,6 +70,10 @@ function useFakeCanvas(tree: Tree, opts: { hold?: boolean; weight?: number; firs
     loadedCount: () => Object.values(loaded).flat().length * (opts.weight ?? 1),
     firstPageSize: opts.firstPageSize ? () => opts.firstPageSize! : undefined,
     labelOf: (id) => id,
+    budgetEachLevel: opts.budgetEachLevel,
+    order: opts.order,
+    // Room for `room` cards in all; an open container draws one.
+    ...(opts.room != null ? { drawRoom: () => opts.room! - expanded.size, drawCost: () => 1 } : {}),
   }
   const api = useExpandBelow(deps)
   return { api, expanded, asked, batches, cancelled }
@@ -280,6 +287,60 @@ describe('useExpandBelow', () => {
 
     act(() => lastToast().action!.onClick())
     await waitFor(() => expect(result.current.expanded.size).toBe(9))
+  })
+
+  describe('budgeted levels, an order, and a canvas that fills (the Graph board\'s)', () => {
+    // W ⊃ c0…c9, each holding 500.
+    const wide: Tree = { W: Array.from({ length: 10 }, (_, i) => `c${i}`) }
+    for (let i = 0; i < 10; i++) wide[`c${i}`] = Array.from({ length: 500 }, (_, j) => `c${i}.${j}`)
+    const openW = async (result: { current: ReturnType<typeof useFakeCanvas> }) => {
+      act(() => result.current.api.expand(['W'], false))
+      await waitFor(() => expect(result.current.api.running).toBe(false))
+    }
+
+    it('opens one wide level in batches, and asks at the checkpoint', async () => {
+      const { result } = renderHook(() => useFakeCanvas(wide, { firstPageSize: 500, budgetEachLevel: true }))
+      await openW(result)
+      act(() => result.current.api.expand(['W'], false))
+      await waitFor(() => expect(result.current.api.paused).not.toBeNull())
+      expect([...result.current.expanded].sort()).toEqual(['W', 'c0', 'c1', 'c2', 'c3'])
+      expect(lastToast().detail).toBe('6 containers still to open at level 2')
+      // More: the next batch of the same level — never the level below it.
+      act(() => lastToast().action!.onClick())
+      await waitFor(() => expect(result.current.api.paused).not.toBeNull())
+      expect(result.current.expanded.size).toBe(9)
+      act(() => lastToast().action!.onClick())
+      await waitFor(() => expect(result.current.api.running).toBe(false))
+      expect(result.current.expanded.size).toBe(11)
+      expect(lastToast().message).toMatch(/^Opened level 2 inside “W”/)
+    })
+
+    it('a level that fits before the checkpoint opens whole, as before', async () => {
+      const { result } = renderHook(() => useFakeCanvas(TREE, { budgetEachLevel: true }))
+      act(() => result.current.api.expand(['R'], false))
+      await waitFor(() => expect(result.current.api.running).toBe(false))
+      act(() => result.current.api.expand(['R'], false))
+      await waitFor(() => expect(result.current.api.running).toBe(false))
+      expect([...result.current.expanded].sort()).toEqual(['A', 'B', 'R'])
+    })
+
+    it('opens in the order the canvas asks (nearest the reader first)', async () => {
+      const { result } = renderHook(() => useFakeCanvas(wide, { firstPageSize: 500, budgetEachLevel: true, order: (ids) => [...ids].reverse() }))
+      await openW(result)
+      act(() => result.current.api.expand(['W'], false))
+      await waitFor(() => expect(result.current.api.paused).not.toBeNull())
+      expect([...result.current.expanded].sort()).toEqual(['W', 'c6', 'c7', 'c8', 'c9'])
+    })
+
+    it('stops where the canvas is full, and says how to see more', async () => {
+      const { result } = renderHook(() => useFakeCanvas(wide, { room: 4 }))
+      await openW(result)
+      act(() => result.current.api.expand(['W'], true))
+      await waitFor(() => expect(result.current.api.running).toBe(false))
+      // W already holds one of the four: three more fit.
+      expect([...result.current.expanded].sort()).toEqual(['W', 'c0', 'c1', 'c2'])
+      expect(lastToast().message).toMatch(/the board is full: focus inside a container to open more of it$/)
+    })
   })
 
   it('Cancel stops the run and the pages on their way; what is open stays', async () => {

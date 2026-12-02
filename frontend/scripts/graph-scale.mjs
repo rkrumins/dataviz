@@ -30,7 +30,7 @@
  *   scale-types      the Types tab over 4.2M tables: their count, a page of them, one found by name
  *                    and gone to on the board (timed)
  *   scale-deep30     open a chain thirty levels down, one level at a time
- *   scale-fanout     Open level twice over a domain of 300 (hundreds of hundreds)
+ *   scale-fanout     Open level over 800 top-level entities, then Load everything: to the board's cap
  *   scale-churn      300 seeded random actions; the gate at every settle, glides sampled
  *
  * Per step it records click → next paint (Event Timing), the longest task, the board's probes
@@ -579,8 +579,21 @@ try {
     if (fixture === 'scale-fanout') {
       await loadTopUntil(page, fixture, 'r:3')
       await step(page, fixture, 'open r:3', () => pressIn(page, 'r:3', '.gx-chevron'))
-      for (let i = 1; i <= 2; i++) {
-        await step(page, fixture, `open level #${i}`, () => press(page, page.getByRole('button', { name: /Open level/ }).first()))
+      // Open level opens a checkpoint's worth, nearest the view first, and asks; Load everything
+      // goes on until all of it is open or the board is full.
+      const said = (re) => page.getByText(re).first().waitFor({ timeout: 120_000 }).catch(() => {})
+      await step(page, fixture, 'open level', async () => {
+        await press(page, page.getByRole('button', { name: /Open level/ }).first())
+        await said(/Paused opening|^Opened |^Everything inside/)
+      })
+      const everything = page.getByRole('button', { name: 'Load everything' }).first()
+      if (await everything.isVisible().catch(() => false)) {
+        const row = await step(page, fixture, 'load everything', async () => {
+          await press(page, everything)
+          await said(/^Opened /)
+        })
+        if (row.nodes > BUDGETS.drawnCap) fail(fixture, `${row.nodes} cards drawn (cap ${BUDGETS.drawnCap})`)
+        else ok(`Load everything stopped at ${row.nodes.toLocaleString()} cards drawn, ${row.held.toLocaleString()} loaded`)
       }
     }
 

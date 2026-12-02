@@ -65,6 +65,7 @@ import { CanvasContextMenu, type ContextMenuAction } from '../CanvasContextMenu'
 import { CanvasDisplayMenu } from '../context-view/header/DisplayMenu'
 import { edgeDashArray } from '../context-view/edgeDash'
 import { useExpandBelow } from '../context-view/useExpandBelow'
+import { CHILDREN_PAGE_SIZE } from '@/config/pagination'
 import { BuilderEmptyState } from '../create/BuilderEmptyState'
 import { BoardActionsContext, BoardTokensContext, type BoardActions } from './boardContext'
 import { ArrangeMenu } from './chrome/ArrangeMenu'
@@ -177,6 +178,8 @@ const SAVE_MS = 800
  *  many in all (past it, they open as the reader opens them). */
 const RESTORE_BATCH = 50
 const RESTORE_MAX = 300
+/** The cards the board draws at most: Open level stops there (the rest is a Focus inside away). */
+const DRAW_MAX = 4_000
 /** Going to an entity gives the board this long to draw it before focusing inside what holds it,
  *  and the camera stays on it this long after (while what was opened settles), unless the reader
  *  moves it. */
@@ -1274,6 +1277,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
 
 
   // ── Open levels ────────────────────────────────────────────────
+  const childCountOf = (id: string) => {
+    const c = nodeIndex.get(id)?.data?.childCount
+    return typeof c === 'number' ? c : undefined
+  }
   const expandBelow = useExpandBelow({
     expanded,
     childrenOf: (id) => childrenOf(containment, id),
@@ -1288,6 +1295,30 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     loading: loadingNodes ?? EMPTY_SET,
     loadedCount: () => useCanvasStore.getState().nodes.length,
     labelOf: (id) => String(nodeIndex.get(id)?.data?.label ?? id),
+    // At scale: a wide level opens a checkpoint's worth at a time, nearest the reader first, and
+    // never past what the board can draw.
+    budgetEachLevel: true,
+    firstPageSize: (id) => Math.min(CHILDREN_PAGE_SIZE, childCountOf(id) ?? CHILDREN_PAGE_SIZE),
+    order: (ids) => {
+      const L = latest.current
+      const board = document.querySelector('[data-testid="graph-board"]')?.getBoundingClientRect()
+      if (!rf || !board) return ids
+      const { x, y, zoom } = rf.getViewport()
+      const cx = (board.width / 2 - x) / zoom
+      const cy = (board.height / 2 - y) / zoom
+      const away = (id: string) => {
+        const b = L.layout.absolute.get(id)
+        return b ? Math.hypot(b.x + b.w / 2 - cx, b.y + b.h / 2 - cy) : Infinity
+      }
+      return [...ids].sort((a, b) => away(a) - away(b))
+    },
+    drawRoom: () => {
+      let drawn = 0
+      for (const item of latest.current.visible.items.values()) if (item.kind !== 'row') drawn++
+      return DRAW_MAX - drawn
+    },
+    // An opened container draws its window of children and a "+N more".
+    drawCost: (id) => Math.min(WINDOW.frame, childCountOf(id) ?? WINDOW.frame) + 1,
   })
   const rootEntities = useMemo(() => visible.roots.filter((id) => visible.items.get(id)?.kind === 'entity'), [visible])
   const expandLevels = expandBelow.expand
