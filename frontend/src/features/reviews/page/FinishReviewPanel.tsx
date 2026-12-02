@@ -77,9 +77,9 @@ export function FinishReviewPanel({ actions, open, onOpenChange, viewed, total, 
     <Popover.Root open={open} onOpenChange={onOpenChange}>
       <Popover.Trigger asChild>{children}</Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align="end" sideOffset={6} aria-label="Finish your review"
+        <Popover.Content align="end" sideOffset={6} collisionPadding={8} aria-label="Finish your review"
           onKeyDown={(e) => { if (e.key === 'Enter' && hasPrimaryModifier(e)) { e.preventDefault(); submit() } }}
-          className="z-50 w-[24rem] max-w-[calc(100vw-2rem)] rounded-xl border border-glass-border bg-canvas-elevated shadow-lg p-4 animate-in fade-in zoom-in-95">
+          className="z-50 w-[24rem] max-w-[calc(100vw-2rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-xl border border-glass-border bg-canvas-elevated shadow-lg p-4 animate-in fade-in zoom-in-95">
           <p className="text-[13px] font-semibold text-ink">Finish your review</p>
           <p className="text-[12px] text-ink-muted mt-0.5 tabular-nums">{tally}</p>
 

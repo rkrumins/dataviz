@@ -111,7 +111,7 @@ export function SearchViewChip({ view, canEdit, onEditSearch, onRefresh }: Searc
           sideOffset={8}
           align="start"
           collisionPadding={12}
-          className="z-50 w-[380px] max-w-[calc(100vw-24px)] max-h-[min(600px,calc(100vh-96px))] overflow-y-auto custom-scrollbar rounded-2xl border border-glass-border bg-canvas-elevated shadow-2xl shadow-black/20"
+          className="z-50 w-[380px] max-w-[calc(100vw-24px)] max-h-[min(600px,var(--radix-popover-content-available-height))] overflow-y-auto custom-scrollbar rounded-2xl border border-glass-border bg-canvas-elevated shadow-2xl shadow-black/20"
         >
           <SearchViewPanel view={view} status={status} canEdit={canEdit}
             onEditSearch={onEditSearch} onRefresh={onRefresh} />
@@ -391,13 +391,13 @@ export function SubsetsChip({ view }: { view: View }) {
           sideOffset={8}
           align="start"
           collisionPadding={12}
-          className="z-50 w-[320px] max-w-[calc(100vw-24px)] rounded-2xl border border-glass-border bg-canvas-elevated shadow-2xl shadow-black/20 p-4 text-[12.5px]"
+          className="z-50 w-[320px] max-w-[calc(100vw-24px)] flex flex-col max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-2xl border border-glass-border bg-canvas-elevated shadow-2xl shadow-black/20 p-4 text-[12.5px]"
         >
           <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted/80">Subset views made from this view</p>
           <p className="mt-1 text-[12px] text-ink-muted leading-snug">
             They show part of what is here — a search’s matches, or what a trace or narrowing reaches — in this view’s layers. Changing its layers changes theirs; deleting it leaves them waiting.
           </p>
-          <ul className="mt-2.5 max-h-56 overflow-y-auto custom-scrollbar divide-y divide-glass-border/50 rounded-lg border border-glass-border/70">
+          <ul className="mt-2.5 max-h-56 min-h-0 flex-1 overflow-y-auto custom-scrollbar divide-y divide-glass-border/50 rounded-lg border border-glass-border/70">
             {data.items.map((item) => (
               <li key={item.viewId}>
                 <Link to={`/views/${item.viewId}`} className="flex items-center justify-between gap-2 px-3 py-2 hover:bg-accent-lineage/[0.06]">

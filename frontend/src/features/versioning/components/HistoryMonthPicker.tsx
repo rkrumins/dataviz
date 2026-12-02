@@ -96,7 +96,8 @@ export function HistoryMonthPicker({
         <Popover.Content
           align="end"
           sideOffset={6}
-          className="z-[9999] w-[21rem] max-w-[94vw] p-3 bg-canvas border border-glass-border rounded-2xl shadow-xl animate-in fade-in zoom-in-95 duration-100"
+          collisionPadding={8}
+          className="z-[9999] w-[21rem] max-w-[94vw] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-3 bg-canvas border border-glass-border rounded-2xl shadow-xl animate-in fade-in zoom-in-95 duration-100"
         >
           <div className="flex items-center justify-between mb-2">
             <button

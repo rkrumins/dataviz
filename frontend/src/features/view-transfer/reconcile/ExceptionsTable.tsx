@@ -281,8 +281,8 @@ function ExceptionRow({ row, decision, layerName, selected, searchScope, onToggl
               })}
             </div>
             <PopoverPrimitive.Portal>
-              <PopoverPrimitive.Content side="bottom" align="end" sideOffset={6}
-                className="z-[9999] w-96 rounded-xl border border-glass-border bg-canvas-elevated shadow-xl shadow-black/30 p-3">
+              <PopoverPrimitive.Content side="bottom" align="end" sideOffset={6} collisionPadding={8}
+                className="z-[9999] w-96 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-xl border border-glass-border bg-canvas-elevated shadow-xl shadow-black/30 p-3">
                 <EntitySearchPicker scope={searchScope} exported={row.exported}
                   current={decision.kind === 'remap' ? decision.urn : undefined}
                   onPick={(urn) => { onDecide({ kind: 'remap', urn }); setRemapping(false) }}

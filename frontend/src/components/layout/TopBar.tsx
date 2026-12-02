@@ -269,8 +269,9 @@ export function TopBar({ onOpenCommandPalette }: TopBarProps) {
 
             <DropdownMenu.Portal>
               <DropdownMenu.Content
-                className="min-w-[240px] bg-canvas-elevated border border-glass-border rounded-xl shadow-xl p-2 z-50 animate-in fade-in zoom-in-95 data-[side=bottom]:slide-in-from-top-2"
+                className="min-w-[240px] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto bg-canvas-elevated border border-glass-border rounded-xl shadow-xl p-2 z-50 animate-in fade-in zoom-in-95 data-[side=bottom]:slide-in-from-top-2"
                 sideOffset={8}
+                collisionPadding={8}
                 align="end"
               >
                 {/* Profile header */}
