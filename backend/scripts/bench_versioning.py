@@ -6,8 +6,10 @@ runner (``TransferRunner`` / ``BootstrapRunner``) — against Postgres (graphver
 DB that holds the default ``database`` object store) and a live FalkorDB, and measures what the
 plan's targets (§9) are written in:
 
-  statements    every SQL statement the process sent (``before_cursor_execute``), by verb
+  statements    every SQL statement the process sent (``before_cursor_execute``), by verb, and
+                their seconds summed over the connections
   FalkorDB      queries and seconds, per statement template
+  pauses        the seconds the projector paused between its writes, giving reads their turn
   peak RSS      sampled while the job runs, and the process high-water mark (getrusage)
   loop lag      a task ticking every 20 ms: p50/p99/max, and the worst per phase. The job runs on
                 the same loop, so this is how long its work holds a worker's loop — or, in the dev
@@ -282,6 +284,8 @@ class Probes:
         self._store_at = self._store_end = store.counters() if store is not None else None
         self._patches: List[Tuple[Any, str, Any]] = []
         self.slowest: List[Tuple[float, str, str]] = []
+        self.sql_secs = 0.0                 # every statement's time, summed over the connections
+        self.paused = 0.0                   # the projector's pauses between writes (``_pace``)
         # One bound method each: what ``event.remove`` matches.
         self._sql, self._sql_done = self._on_sql, self._after_sql
 
@@ -305,6 +309,7 @@ class Probes:
     def _after_sql(self, conn, _cursor, statement, *_args) -> None:
         """Keep the slowest statements (their opening words, the phase they ran in)."""
         secs = time.monotonic() - conn.info.pop("bench_sql_at", time.monotonic())
+        self.sql_secs += secs
         if len(self.slowest) < 5 or secs > self.slowest[-1][0]:
             self.slowest.append((secs, self.phase, " ".join(statement.split())[:160]))
             self.slowest.sort(key=lambda row: -row[0])
@@ -320,6 +325,7 @@ class Probes:
         from sqlalchemy import event
         from sqlalchemy.engine import Engine
 
+        from backend.app.services.versioning import projection
         from backend.app.services.versioning.bootstrap_worker import BootstrapRunner
         from backend.app.services.versioning.import_export.import_worker import ImportWorker
         from backend.app.services.versioning.import_export.property_job import PropertyJobWorker
@@ -340,6 +346,12 @@ class Probes:
                     entry[0] += 1
                     entry[1] += time.monotonic() - t
             return _query
+
+        def paced(original):
+            async def _sleep(secs, *args, **kwargs):
+                probes.paused += secs
+                return await original(secs, *args, **kwargs)
+            return _sleep
 
         def checkpoint(original):
             # Every job names its phase in its fenced checkpoints (import: parse/nodes/edges,
@@ -433,6 +445,7 @@ class Probes:
             return staticmethod(_lock_graph)
 
         self._patch(AsyncGraph, "_query", falkor)
+        self._patch(projection, "_sleep", paced)
         self._patch(Lease, "checkpoint", checkpoint)
         self._patch(ImportWorker, "_next_window", import_window)
         self._patch(ImportWorker, "_window", import_kind)
@@ -497,6 +510,8 @@ class Probes:
             "statements": {"total": sum(self.statements.values()), **self.statements},
             "slowestStatements": [{"secs": round(t, 2), "phase": phase, "sql": sql}
                                   for t, phase, sql in self.slowest],
+            "sqlSecs": round(self.sql_secs, 2),
+            "pausedSecs": round(self.paused, 2),
             "falkor": {"queries": int(sum(v[0] for v in self.falkor.values())),
                        "secs": round(sum(v[1] for v in self.falkor.values()), 2),
                        "top": [{"template": q, "n": int(n), "secs": round(s, 2)} for q, (n, s) in top]},
@@ -550,6 +565,9 @@ def _metrics(summary: Dict[str, Any]) -> Dict[str, Any]:
         "loop_max_ms": summary["loopLagMs"]["max"],
         "statements": summary["statements"]["total"],
         "falkor_queries": summary["falkor"]["queries"],
+        "sql_s": summary["sqlSecs"],
+        "falkor_s": summary["falkor"]["secs"],
+        "paused_s": summary["pausedSecs"],
         "store_put_mb": round(store.get("putBytes", 0) / 2 ** 20, 1),
         "store_read_mb": round(store.get("readBytes", 0) / 2 ** 20, 1),
         "store_open_streams": store.get("openStreams", 0),
