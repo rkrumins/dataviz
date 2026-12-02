@@ -180,6 +180,10 @@ const RESTORE_BATCH = 50
 const RESTORE_MAX = 300
 /** The cards the board draws at most: Open level stops there (the rest is a Focus inside away). */
 const DRAW_MAX = 4_000
+/** How deep its searches reach below the view's roots: the board drills in as deep as the data
+ *  goes, past the view's stored depth (a display default of the older canvases), which the server
+ *  holds to when a canvas does not ask. */
+const SEARCH_MAX_DEPTH = 64
 /** Going to an entity gives the board this long to draw it before focusing inside what holds it,
  *  and the camera stays on it this long after (while what was opened settles), unless the reader
  *  moves it. */
@@ -1104,6 +1108,13 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   })), [entityTypes])
   const revealHit = useCallback<RevealSearchHit>((urn, path) => revealPath(urn, path), [revealPath])
   const prefetchHit = useCallback((urn: string, path: AncestorRef[]) => prefetchPath(urn, path), [prefetchPath])
+  // Every search made while the board is on screen (the session's, its panel's counts and
+  // compiled query) reaches as deep as the board drills — set before any of them runs.
+  useLayoutEffect(() => {
+    const { setScopeMaxDepth } = useSearchStore.getState()
+    setScopeMaxDepth(SEARCH_MAX_DEPTH)
+    return () => setScopeMaxDepth(null)
+  }, [])
   const search = useViewSearchSessionController({
     viewId: activeView?.id ?? '', layers: typeLayers, assignments: NO_ASSIGNMENTS, placementSpec: null, curated: false,
     revealHit, prefetchHit,

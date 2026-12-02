@@ -146,7 +146,7 @@ async function openChain(page, fixture) {
     await page.waitForTimeout(450)
   }
 }
-const CSS_ESCAPE = (s) => s.replace(/"/g, '\\"')
+const CSS_ESCAPE = (s) => s.replace(/[\\"]/g, '\\$&')
 
 /** The board's geometry, read from React Flow's own internals. */
 async function geometry(page) {

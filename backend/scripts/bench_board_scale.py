@@ -174,7 +174,7 @@ class LocalServer:
                 client.save()
             client.shutdown(nosave=True)
         except redis.ConnectionError:
-            pass
+            pass  # already down: a shutdown closes the connection it was sent on
         try:
             self.proc.wait(timeout=120)
         except subprocess.TimeoutExpired:

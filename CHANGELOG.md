@@ -175,7 +175,8 @@ Every new capability ships behind its own switch, off by default.
   - **Search the whole graph from the board:** the toolbar's box is the Context View's — its top
     matches with each hit's path, `/` to type, ⌘⇧F for every result grouped by the type of the
     top-level entity it sits in, then by that entity — over the whole data source and as deep as
-    the board drills (a Graph view's search now reaches 64 levels, not the view's display depth).
+    the board drills (its searches ask for 64 levels, not the view's display depth; the current
+    Graph canvas asks nothing and searches exactly as before).
     Matches are outlined and what holds none steps back; a closed container says how many it holds
     ("✦ 622"), an open one in its header; a "+N more" or a Tree deck says how many matches it hides
     and, asked, shows the container's own beside its window. **Search inside** any container from

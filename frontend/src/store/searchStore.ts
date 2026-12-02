@@ -244,6 +244,14 @@ interface SearchStoreState {
     scopeMode: 'visible' | 'view' | 'data_source'
 
     /**
+     * How deep below the view's roots a search reaches, set by the canvas
+     * on screen when it drills deeper than the view's stored depth (the
+     * Graph board asks for 64). ``null``: the server holds to the view's
+     * own depth.
+     */
+    scopeMaxDepth: number | null
+
+    /**
      * Row-selection state for the multi-select "Group selected as
      * AND / OR" affordance in the visual builder.
      *
@@ -466,6 +474,9 @@ interface SearchStoreActions {
     /** Persist the scope mode chosen by the user in the panel header.
      *  Applies to every subsequent run until changed. */
     setScopeMode: (mode: 'visible' | 'view' | 'data_source') => void
+    /** The canvas on screen sets how deep its searches reach (``null``
+     *  when it goes). */
+    setScopeMaxDepth: (depth: number | null) => void
     /** Toggle a row at ``index`` inside ``parentPath`` selected /
      *  unselected. Selecting in a different parent clears the prior
      *  selection (single-parent scope). */
@@ -710,6 +721,7 @@ export const useSearchStore = create<SearchStoreState & SearchStoreActions>((set
     // (narrow to currently-rendered nodes) and 'data_source' (escape
     // the view boundary) remain available via the picker.
     scopeMode: 'view',
+    scopeMaxDepth: null,
     selectionParent: null,
     selectedIndices: [],
     orderedMatchUrns: EMPTY_ORDERED_URNS,
@@ -1005,6 +1017,10 @@ export const useSearchStore = create<SearchStoreState & SearchStoreActions>((set
 
     setScopeMode: (mode) => {
         set({ scopeMode: mode })
+    },
+
+    setScopeMaxDepth: (depth) => {
+        set({ scopeMaxDepth: depth })
     },
 
     toggleRowSelection: (parentPath, index) => {

@@ -526,6 +526,26 @@ describe('useAdvancedSearch — what the stamped scope carries', () => {
         expect('rootUrns' in scope).toBe(false)
     })
 
+    it('asks for no depth unless the canvas on screen does — then for that one', async () => {
+        searchAdvanced.mockResolvedValue(page({ hits: [] }))
+        const { result } = renderHook(() => useAdvancedSearch('view-1'))
+        await act(async () => {
+            await result.current.runPredicate(PREDICATE, SEARCH_OPTIONS)
+        })
+        expect('maxDepth' in scopeOf(0)).toBe(false)
+
+        // The Graph board drills deeper than a view's stored depth, and asks while it is mounted.
+        useSearchStore.getState().setScopeMaxDepth(64)
+        try {
+            await act(async () => {
+                await result.current.runPredicate(PREDICATE, SEARCH_OPTIONS)
+            })
+            expect(scopeOf(1).maxDepth).toBe(64)
+        } finally {
+            useSearchStore.getState().setScopeMaxDepth(null)
+        }
+    })
+
     it('sends the canvas URNs in visible mode', async () => {
         useCanvasStore.setState({ nodes: [canvasNode('A'), canvasNode('B')], edges: [] })
         useSearchStore.getState().setScopeMode('visible')

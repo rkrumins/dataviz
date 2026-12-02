@@ -376,10 +376,10 @@ def _compute_scope_hash(
 _HARD_MAX_DEPTH = 20
 
 # A Graph board drills in a level at a time as deep as the data goes, so its
-# search (and searching inside one of its containers) reaches as deep: the
-# view's stored depth is a display default of the older canvases, and the
-# default below would hide whatever lies past it. A client may still ask for
-# less.
+# search (and searching inside one of its containers) asks to reach as deep:
+# the view's stored depth is a display default of the older canvases. Only a
+# depth a client asks for reaches past it, up to this; a Graph view whose
+# client asks nothing keeps the view's depth, exactly as before.
 _GRAPH_MAX_DEPTH = 64
 _GRAPH_CANVASES = ("graph", "layered-lineage")
 
@@ -475,12 +475,10 @@ class ViewScopeResolver:
         # means "no constraint from the view".
         allowed_entity_types: FrozenSet[str] = ref_ent_types | cnt_ent_types
 
-        # Depth: view config > request hint, then hard cap — a Graph view's
-        # reaches as deep as its board drills (above).
-        if canvas_kind in _GRAPH_CANVASES:
-            # Only a depth the client asked for narrows it (the model's default is the older canvases').
-            asked = requested.max_depth if "max_depth" in requested.model_fields_set else None
-            effective_max_depth = max(1, min(asked or _GRAPH_MAX_DEPTH, _GRAPH_MAX_DEPTH))
+        # Depth: view config > request hint, then hard cap — except that a
+        # Graph view reaches as deep as its board asks (above).
+        if canvas_kind in _GRAPH_CANVASES and "max_depth" in requested.model_fields_set:
+            effective_max_depth = max(1, min(requested.max_depth or _GRAPH_MAX_DEPTH, _GRAPH_MAX_DEPTH))
         else:
             view_max_depth = cnt_max_depth if cnt_max_depth > 0 else _DEFAULT_MAX_DEPTH
             requested_max_depth = requested.max_depth or _DEFAULT_MAX_DEPTH

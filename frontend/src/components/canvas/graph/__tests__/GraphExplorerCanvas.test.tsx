@@ -18,6 +18,7 @@ import { childrenOf, DEFAULT_SHAPE, defaultEstate, ESTATE_TYPES, estateProvider,
 import { estateSearch } from '@/harness/graphSearch'
 import { RemoteGraphProvider } from '@/providers/RemoteGraphProvider'
 import { useSearchStore } from '@/store/searchStore'
+import { currentScope } from '@/components/canvas/search/searchRequest'
 import { ProviderOverride } from '@/providers/GraphProviderContext'
 import { toCanvasNode } from '@/lib/canvasNodeMapper'
 import { useCanvasStore, type LineageEdge } from '@/store/canvas'
@@ -34,17 +35,20 @@ import type { GraphArrangement } from '@/types/schema'
 const shape = { ...DEFAULT_SHAPE, domains: 3 }
 let report: HarnessReport
 let restoreFetch = () => {}
-// The search pipeline asks only the live API: the provider a search test mounts passes for it. Its
-// walk covers this whole estate (the harness's default stops sooner).
+// The search pipeline asks only the live API: the provider a search test mounts passes for it. A
+// search walks the estate breadth first, at most this many entities: enough for what a test looks
+// for, and no more — its walk is most of what a search test costs (200,000 took over 15 s on CI).
 let searching: unknown = null
-const SEARCH_BUDGET = 200_000
+const SEARCH_BUDGET = 20_000
+/** An estate as deep as `shape` that a search walks whole (16,671 entities): for a hit behind a "+N more". */
+const SEARCH_SHAPE = { ...DEFAULT_SHAPE, domains: 1, systems: 2, applications: 2, containers: 2, nested: 2, hugeTables: DEFAULT_SHAPE.tables }
 const plainInstanceOf = Function.prototype[Symbol.hasInstance]
 Object.defineProperty(RemoteGraphProvider, Symbol.hasInstance, {
   value: (o: unknown) => (searching !== null && o === searching) || plainInstanceOf.call(RemoteGraphProvider, o),
   configurable: true,
 })
 
-function seed(viewDefault?: GraphArrangement) {
+function seed(viewDefault?: GraphArrangement, estate = shape) {
   usePersonaStore.setState({ mode: 'technical' })
   useFeaturesStore.setState({ values: { ...DEFAULT_FEATURES, graphExplorerEnabled: true } } as never)
   useBranchStore.setState({ workspaceId: null, dataSourceId: null, viewId: null, currentBranchId: null } as never)
@@ -71,7 +75,7 @@ function seed(viewDefault?: GraphArrangement) {
   const store = useCanvasStore.getState()
   store.forceCloseDrawer()
   store.clearSelection()
-  store.setGraph(topLevel(shape).map((id) => toCanvasNode(nodeOf(id, shape))), [] as LineageEdge[])
+  store.setGraph(topLevel(estate).map((id) => toCanvasNode(nodeOf(id, estate))), [] as LineageEdge[])
   store.setHydrationPhase('complete')
   useExplorerTopLevelFeed.getState().reset('v1')
 }
@@ -87,15 +91,15 @@ function stubFetch() {
   restoreFetch = () => { globalThis.fetch = original }
 }
 
-async function mount(viewDefault?: GraphArrangement, { search = false } = {}) {
+async function mount(viewDefault?: GraphArrangement, { search = false, estate = shape } = {}) {
   installJsdomLayout()
   stubFetch()
-  seed(viewDefault)
+  seed(viewDefault, estate)
   report = { childPages: 0, topLevelPages: 0, rollupAsks: 0, edgeAsks: 0, inFlight: 0, maxInFlight: 0 }
-  const provider = estateProvider(shape, 0, report)
+  const provider = estateProvider(estate, 0, report)
   searching = null
   if (search) {
-    Object.assign(provider, { searchAdvanced: estateSearch(defaultEstate(shape), SEARCH_BUDGET) })
+    Object.assign(provider, { searchAdvanced: estateSearch(defaultEstate(estate), SEARCH_BUDGET) })
     searching = provider
   }
   render(
@@ -261,15 +265,16 @@ describe('GraphExplorerCanvas', () => {
 
   it('searches the whole graph from the toolbar: marks what matches, counts what a closed card holds, goes to a hit however deep', async () => {
     await mount(undefined, { search: true })
+    // Every search made while the board is on screen reaches as deep as it drills (none after).
+    expect(currentScope('v1').maxDepth).toBe(64)
     const name = nameOf(childrenOf('d:0/s:0/a:0/c:0/n:0', shape)[30])
     const box = screen.getByRole('combobox', { name: 'Search this view' })
     await act(async () => {
       box.focus()
       fireEvent.change(box, { target: { value: name } })
     })
-    // The answer: a closed domain holding matches says how many; what holds none steps back. (The
-    // stand-in server's walk is time-sliced: beside the suite's other files it can take seconds.)
-    await waitFor(() => expect(useSearchStore.getState().matchUrnSet.size).toBeGreaterThan(0), { timeout: 15000 })
+    // The answer: a closed domain holding matches says how many; what holds none steps back.
+    await waitFor(() => expect(useSearchStore.getState().matchUrnSet.size).toBeGreaterThan(0), { timeout: 8000 })
     expect(document.querySelector('[data-testid="graph-board"]')).toHaveAttribute('data-gx-search', 'on')
     await waitFor(() => expect(nodeEl('d:0')!.querySelector('.gx-card')).toHaveClass('gx-has-match'))
     expect(nodeEl('d:0')!.querySelector('.gx-match-badge')).not.toBeNull()
@@ -282,10 +287,12 @@ describe('GraphExplorerCanvas', () => {
     await waitFor(() => expect(nodeEl(first)).not.toBeNull(), { timeout: 8000 })
     expect(nodeEl(first)!.querySelector('.gx-card')).toHaveClass('gx-match')
     expect(report.childPages).toBe(0)
-  }, 30000)
+    cleanup()
+    expect('maxDepth' in currentScope('v1')).toBe(false)
+  }, 20000)
 
   it('says what a "+N more" hides of a search, shows those matches on request, and finds in what it stands for', async () => {
-    await mount(undefined, { search: true })
+    await mount(undefined, { search: true, estate: SEARCH_SHAPE })
     const path = ['d:0', 'd:0/s:0', 'd:0/s:0/a:0', 'd:0/s:0/a:0/c:0', 'd:0/s:0/a:0/c:0/n:0']
     for (const [i, id] of path.entries()) {
       await act(async () => { fireEvent.click(chevronOf(id)) })
@@ -296,7 +303,7 @@ describe('GraphExplorerCanvas', () => {
     await waitFor(() => expect(nodeEl(`more:${zone}`)).not.toBeNull(), { timeout: 8000 })
     // A table behind the zone's "+N more" (its window takes the first 12 by name): the last by name.
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
-    const target = [...childrenOf(zone, shape)].sort((a, b) => collator.compare(nameOf(a), nameOf(b))).at(-1)!
+    const target = [...childrenOf(zone, SEARCH_SHAPE)].sort((a, b) => collator.compare(nameOf(a), nameOf(b))).at(-1)!
     expect(nodeEl(target)).toBeNull()
     const box = screen.getByRole('combobox', { name: 'Search this view' })
     await act(async () => {

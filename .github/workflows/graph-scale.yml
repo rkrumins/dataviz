@@ -30,6 +30,9 @@ concurrency:
   group: graph-scale-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   scale:
     name: Graph board at scale
@@ -46,7 +49,11 @@ jobs:
         working-directory: frontend
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
-        run: npm ci
+        # The fixtures drive the runner's own Chrome (CHROMIUM_PATH) through Playwright's library
+        # alone — not one of the app's dependencies, so added here, without a browser download.
+        run: |
+          npm ci
+          npm install --no-save --no-audit --no-fund playwright-core@1.63.0
       - name: Run the scale fixtures
         working-directory: frontend
         env:

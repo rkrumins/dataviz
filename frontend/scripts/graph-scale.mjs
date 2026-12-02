@@ -43,7 +43,9 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 
-const { chromium } = createRequire(import.meta.url)('playwright')
+// Playwright where the machine has it; in CI its library alone (`playwright-core`, the workflow).
+const requireHere = createRequire(import.meta.url)
+const { chromium } = (() => { try { return requireHere('playwright') } catch { return requireHere('playwright-core') } })()
 const args = process.argv.slice(2)
 const DEV = args.includes('--dev')
 const BUILD = !args.includes('--no-build')
@@ -114,8 +116,8 @@ async function pressIn(page, id, selector) {
     window.__rf.setCenter(n.internals.positionAbsolute.x + 132, n.internals.positionAbsolute.y + 38, { zoom: 0.8 })
   }, { id })
   await page.waitForTimeout(120)
-  const loc = page.locator(`.react-flow__node[data-id="${id.replace(/"/g, '\\"')}"] ${selector}`).first()
-  let box = await loc.boundingBox()
+  const loc = page.locator(`.react-flow__node[data-id="${id.replace(/[\\"]/g, '\\$&')}"] ${selector}`).first()
+  const box = await loc.boundingBox()
   if (!box) throw new Error(`no ${selector} in ${id}`)
   const vp = page.viewportSize()
   if (box.x < 380 || box.x > vp.width - 40 || box.y < 70 || box.y > vp.height - 40) {
@@ -124,7 +126,6 @@ async function pressIn(page, id, selector) {
       window.__rf.setViewport({ ...v, x: v.x + dx, y: v.y + dy })
     }, { dx: vp.width * 0.6 - box.x, dy: vp.height * 0.5 - box.y })
     await page.waitForTimeout(120)
-    box = await loc.boundingBox()
   }
   await press(page, loc)
 }
