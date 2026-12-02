@@ -1758,15 +1758,25 @@ class ImportWorker:
         """:meth:`_edge_lookups` by ``entity_id`` or ``urn``."""
         ends = {}
         ident = self._identity_prop
+        by_ids = {end: await snap.lookup_live("node", {r[f"{end}_entity_id"] for r in rows
+                                                        if r.get(f"{end}_entity_id")})
+                  for end in ("source", "target")}
+        found = set(by_ids["source"]) | set(by_ids["target"])
+
+        def unnamed(r, end) -> bool:
+            # An end its entity_id names (a live node, or one this job made) is that node, whatever
+            # else it carries (resolve's _named): only the others are sought by urn or name, so a
+            # file exported and sent back costs one lookup an end.
+            fid = r.get(f"{end}_entity_id")
+            return not (fid and (fid in found or fid in self._created_from))
+
         for end in ("source", "target"):
-            by_id = await snap.lookup_live("node", {r[f"{end}_entity_id"] for r in rows
-                                                    if r.get(f"{end}_entity_id")})
             by_qname = await snap.nodes_by_qname(r.get(f"{end}QualifiedName") for r in rows
-                                                 if not r.get(f"{end}Urn"))
+                                                 if not r.get(f"{end}Urn") and unnamed(r, end))
             # An end pointed at by its urn, or by the identifier property's value.
-            by_urn = await self._pointer_hits(snap, {n for r in rows for n in pointers(
+            by_urn = await self._pointer_hits(snap, {n for r in rows if unnamed(r, end) for n in pointers(
                 r.get(f"{end}Urn"), (r.get(f"{end}Keys") or {}).get(ident) if ident else None)})
-            ends[end] = (by_id, by_qname, by_urn)
+            ends[end] = (by_ids[end], by_qname, by_urn)
         (src_ids, src_qnames, src_urns), (tgt_ids, tgt_qnames, tgt_urns) = (ends["source"], ends["target"])
         # Only the pairs the rows name: each row's every candidate end (by any key it carries, as
         # resolve's _resolve_endpoint may find it), crossed with its other end's — one probe a pair,
