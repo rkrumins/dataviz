@@ -120,7 +120,12 @@ stopped 4 times…"), so it can't take a fifth worker down with it.
   old owner still writing cannot interleave with it; the finish points `result_uri` at the file of
   the attempt that finished (`export_worker.py`).
 - **Publish** is safe to run again: a draft an earlier attempt already merged is not published
-  twice, and only what follows a publish runs again (`run_publish`).
+  twice, and only what follows a publish runs again (`run_publish`). A publish turned away because
+  the graph is busy (a refusal its hook marks `retryable`, such as **503 `lock_busy`** while
+  another publish, revert or repair holds main) is asked again, after 1 s doubling to
+  `GRAPHVER_BOOTSTRAP_RETRY_MAX_DELAY_SECS` (30), for up to `GRAPHVER_BOOTSTRAP_RETRY_BUDGET_SECS`
+  (600) and with its lease checked between tries (`_publish_once`), rather than failing and handing
+  the draft back: several imports into one graph publish one after another.
 - An import staged by a worker from before leases (rows in `import_rows` but no cursor) fails with
   "The job stopped before it finished… Start it again." instead: nothing records how far it got.
 
@@ -216,6 +221,19 @@ live edges between its endpoints, and those entities' current payloads. The wind
 already applied, so it sees them too. Nothing loads the whole graph or the whole file, so memory
 stays flat: 200,000 rows into a draft of a 200,000-node graph peak at about 490 MB, where the
 whole-state importer (~4.4 KB per entity) reached 1.4 GB.
+
+**Each lookup costs what its window names, not what the graph's history holds.** The draft's state,
+and main's at the draft's base, are read from their branch's `entity_heads` by primary key, then the
+version rows by id; only an entity changed after the seq a layer is pinned at is probed in the log,
+one backward index probe each (`VersionLayer.lookup`). Nodes are found by urn and `qualifiedName`,
+and an edge row by the exact pair of ends it names (`edges_by_pairs`, one probe per pair), through
+the heads' identity indexes ([02 · Data model](02-data-model.md), `entity_heads`). These lookups
+used to read every version ever written of each id, urn or source, on every branch, and every
+round trip (export, edit every row, import, publish) adds two versions of each entity it changes,
+so each import of a graph took longer than the one before. A layer pinned behind its branch's head
+(main moved on since the draft's base) corrects what the heads say by what the branch changed since
+(`Snapshot._correction`); past `GRAPHVER_HEADS_CORRECTION_MAX` (50,000) changed entities, and on a
+graph whose heads are not yet backfilled, its keys are sought in the log as before.
 
 Each window goes through `resolve_rows` (`resolve.py`) — a **pure, deterministic** function (the id
 minter is injected) that returns `(ops, resolutions)`:
@@ -868,6 +886,12 @@ separate **Nodes** and **Edges** sheets (kind comes from the *sheet*, not a colu
 can't shift into `_op`, `:34-40`), greyed **locked identity** columns (`_LOCKED`, `:17, 116-117`),
 an `_op` dropdown data-validation (`:124-128`), and an **Instructions** sheet (`:139-161`). Adding a
 property is typing under a new `prop.<name>` header — nothing shifts.
+
+An import reads a workbook's bytes whole (a zip is read from its end; capped at
+`IMPORT_WHOLE_FILE_MAX_BYTES`), then its rows 2,000 at a time, each page read in a worker thread
+(`XlsxAdapter.parse_pages`): the sheet is never held as records, and the job's event loop (its lease
+renewals, the other jobs on the worker) never waits on openpyxl. openpyxl's cost per cell remains:
+200,000 rows parse in about 27 s, where NDJSON takes about 3 s and CSV about 5 s.
 
 ---
 

@@ -61,6 +61,24 @@ through the projector automatically.
   `:965`, fork-aware) — so every endpoint lookup is a per-label URN **index seek** instead of the
   pre-2026-07 unlabeled full-node-scan-per-row; then sets `id`, `confidence`, and a JSON-stringified
   `properties`.
+- **An update reads what the entity holds only when it may lose something.** `n += item.nativeProps`
+  only adds, so a property a version no longer has is nulled from a read of the node's (or
+  relationship's) keys (`_mark_removed_properties`, `_mark_removed_edge_properties`). That read is
+  made only for an entity some of whose names the key may hold are not written again natively
+  (`before`, from `_before_window`, read in SQL without a payload leaving Postgres):
+  - on a key the platform owns, every native name it had at the window's start and every one in a
+    version of the window, which a pass that stopped part-way may have written;
+  - on a customer's key, the names it had at the window's start, the only ones a pass removes (§7).
+
+  While statements are quarantined every update reads first, since a held statement may have
+  written anything. So a round trip that changes values and keeps every key (export, edit, import,
+  publish) is written without a read of FalkorDB before it; one that drops a property reads only
+  the entities that lost one. `test_projection_skim_live.py` holds this against a live FalkorDB.
+- **A page's payloads are read once, and leave Postgres only to be written.** The native key counts
+  the admission checks (`_admit_native_keys`) are counted in SQL (`_native_key_counts_sql`), and
+  `gvHash` is the version's stored `content_hash` (what the reconcile's fingerprints compare), not
+  one recomputed from the payload. A paged window holds a Postgres session while it reads a page,
+  never while the page's statements run in FalkorDB.
 - **Deletes** are label-anchored too, and none scans the graph:
   - `_delete_nodes_cypher`: label + urn, `DETACH DELETE`.
   - `_delete_edges_cypher`: typed + endpoint-anchored, with `r.id` matched inside the `(a)->(b)`

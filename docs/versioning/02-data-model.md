@@ -141,6 +141,12 @@ erDiagram
         text head_version_id
         text content_hash
         bool is_tombstone
+        text urn "node identity"
+        text qualified_name "node identity"
+        text entity_type "node identity"
+        text source_entity_id "edge identity"
+        text target_entity_id "edge identity"
+        text edge_type "edge identity"
     }
     working_changes {
         text graph_id PK "part key"
@@ -282,6 +288,29 @@ mutable table in the version path, and it is what lets the version tables stay s
 > `main` — the substrate behind the "draft = main ⊕ sparse delta" overlay in
 > [04 · Projection & Cache](04-projection-and-cache.md).
 
+**Identity columns (migration `20261205_1000_gv_heads_identity`).** Each head also carries what its
+version says the entity *is*: a node's `urn`, `qualified_name` and `entity_type`; an edge's
+`source_entity_id`, `target_entity_id` and `edge_type` (`models.HEADS_IDENTITY_COLUMNS`; NULL on a
+tombstone and on the other kind). Four partial indexes over `(graph_id, branch_id, …)` —
+`ix_heads_urn`, `ix_heads_qname`, `ix_heads_ends` (source, target) and `ix_heads_target`, each
+`WHERE … IS NOT NULL AND NOT is_tombstone` — answer "which live entity does this urn / qualified
+name / pair of ends name on this branch now" in one probe, where the log answered it by reading every
+version ever written with that key, on every branch. That cost grew with every import that updated a
+graph (each adds a version per entity on its draft and another on `main` when published).
+
+- **Writers** set the columns in the statement that moves the pointer (`_write_deltas`, the narrow
+  squash's copies, the bootstrap and bulk seeds) and vouch for them (`SET LOCAL
+  graphver.heads_vouched = on`). A writer that does not — an older release during a rolling deploy —
+  has them filled from the version row by the trigger `trg_heads_identity`.
+- **Readiness.** A graph's heads are read for identity once `graphs.heads_identity_at` is set: at
+  birth for a graph made since, or once the worker's backfill (`heads_identity.maintain`, on the
+  projection lane) has passed over every head of an older one. The indexes are built online, per
+  partition `CONCURRENTLY`. Until both are ready, and with `GRAPHVER_HEADS_INDEX_READS=0`, every read
+  searches the log as before.
+- **A state behind the head.** A layer pinned at an earlier seq (a draft whose `main` moved on) reads
+  the heads and corrects them by what the branch changed since that seq; past
+  `GRAPHVER_HEADS_CORRECTION_MAX` (50,000) changed entities it reads the log.
+
 ### `merkle_nodes` — persisted copy-on-write Merkle tree
 `models.py:496-517`. A hierarchical, content-addressed trie per commit; **only changed buckets are
 materialized**, and unchanged subtrees are inherited from earlier commits via the as-of index
@@ -312,9 +341,12 @@ graph LR
 
 ```
 
-Reading "current state on `main`" = join `entity_heads` → the referenced version rows (skipping
-tombstones). Reading "state as of seq K" = `DISTINCT ON (entity_id)` over `ix_nv_entity_hist` filtered
-to `commit_seq ≤ K` — no head table needed for time travel (the reconstruction is detailed in
+Reading "current state on `main`" = `entity_heads` by primary key, then the referenced version rows
+by id (two statements, never one join: the planner's stale estimate on a freshly filled partition
+turns the join into a scan per head). Reading "state as of seq K" (`_newest_rows`) serves each entity
+from its head when the head version's `commit_seq ≤ K`, and probes the log only for an entity
+changed after K: one backward `LIMIT 1` probe of `ix_nv_entity_hist` per id (`_latest_versions`), so
+neither read grows with the entity's history (the reconstruction is detailed in
 [03](03-branching-commits-merge.md)).
 
 ---
