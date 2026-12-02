@@ -1474,10 +1474,23 @@ def _publish_hook(svc, containment: Sequence[str], rules=None):
 
 async def _project_to_head(projector, graph_id: str) -> Tuple[Dict[str, Any], int]:
     """The projector's passes until the graph is projected to its head, as the lane runs them: a
-    pass that stops at ``PROJECTION_PASS_MAX_SECS`` is followed by the next."""
+    pass that stops at ``PROJECTION_PASS_MAX_SECS`` is followed by the next, and a window built
+    beside the serving key (more than ``buildAboveRows`` rows, on a graph that switches when ready)
+    is taken a step a pass — copy, catch-up, switch — and then the pass after its switch. A step
+    that asks to wait (``retryAt``) is waited for. ``out["builtBeside"]`` says a build ran."""
+    from datetime import datetime, timezone
+
     out, passes = await projector.project_graph(graph_id), 1
-    while out.get("partial"):
+    built = bool(out.get("build"))
+    while out.get("partial") or out.get("build") or out.get("switched"):
+        if out.get("retryAt"):
+            wait = (datetime.fromisoformat(out["retryAt"]) - datetime.now(timezone.utc)).total_seconds()
+            await asyncio.sleep(min(30.0, max(0.5, wait)))
+        elif out.get("skipped"):
+            await asyncio.sleep(0.5)
         out, passes = await projector.project_graph(graph_id), passes + 1
+        built = built or bool(out.get("build"))
+    out["builtBeside"] = built
     return out, passes
 
 
