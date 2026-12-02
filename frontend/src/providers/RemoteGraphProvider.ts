@@ -27,9 +27,7 @@ import type {
     NodeDegree,
     EdgeQuery,
     EdgesBeneath,
-    LineageResult,
     ContainmentResult,
-    TraceOptions,
     TraceV2Request,
     TraceV2Result,
     TraceClosureRequest,
@@ -1120,69 +1118,6 @@ export class RemoteGraphProvider implements GraphDataProvider {
     // ==========================================
     // Lineage Traversal
     // ==========================================
-
-    async getUpstream(
-        urn: URN,
-        depth: number,
-        options?: TraceOptions
-    ): Promise<LineageResult> {
-        return this.fetch<LineageResult>('/trace', {
-            method: 'POST',
-            body: JSON.stringify({
-                urn,
-                direction: 'upstream',
-                upstreamDepth: depth,
-                downstreamDepth: 0,
-                granularity: options?.granularity ?? 'table',
-                aggregateEdges: options?.aggregateEdges ?? true,
-                excludeContainmentEdges: options?.excludeContainmentEdges ?? true,
-                includeInheritedLineage: options?.includeInheritedLineage ?? true,
-            })
-        })
-    }
-
-    async getDownstream(
-        urn: URN,
-        depth: number,
-        options?: TraceOptions
-    ): Promise<LineageResult> {
-        return this.fetch<LineageResult>('/trace', {
-            method: 'POST',
-            body: JSON.stringify({
-                urn,
-                direction: 'downstream',
-                upstreamDepth: 0,
-                downstreamDepth: depth,
-                granularity: options?.granularity ?? 'table',
-                aggregateEdges: options?.aggregateEdges ?? true,
-                excludeContainmentEdges: options?.excludeContainmentEdges ?? true,
-                includeInheritedLineage: options?.includeInheritedLineage ?? true,
-            })
-        })
-    }
-
-    async getFullLineage(
-        urn: URN,
-        upstreamDepth: number,
-        downstreamDepth: number,
-        options?: TraceOptions
-    ): Promise<LineageResult> {
-        return this.fetch<LineageResult>('/trace', {
-            method: 'POST',
-            body: JSON.stringify({
-                urn,
-                direction: 'both',
-                upstreamDepth,
-                downstreamDepth,
-                granularity: options?.granularity ?? 'table',
-                aggregateEdges: options?.aggregateEdges ?? true,
-                excludeContainmentEdges: options?.excludeContainmentEdges ?? true,
-                includeInheritedLineage: options?.includeInheritedLineage ?? true,
-                // Ontology-driven: pass lineage edge type filter to backend
-                ...(options?.lineageEdgeTypes?.length ? { lineageEdgeTypes: options.lineageEdgeTypes } : {}),
-            })
-        })
-    }
 
     /**
      * Trace v2 — POST /trace/v2. Server-side level filter via n.level index;

@@ -322,28 +322,6 @@ async def test_write_methods_route_through_substrate(method_name, call):
 
 
 # ────────────────────────────────────────────────────────────────────
-# P1.5 — TaskGroup cancels siblings cleanly on partial failure
-# ────────────────────────────────────────────────────────────────────
-
-
-async def test_get_full_lineage_taskgroup_cancels_sibling_on_failure():
-    """When one direction raises, the surviving sibling is awaited /
-    cancelled inside the TaskGroup before the exception propagates.
-    Combined with the seam's abandon-on-cancel for reads, no worker
-    thread holds a session past the failure point."""
-    p = _make_provider()
-    _stub_snapshot_with_sleep(p, sleep_secs=2.0)
-    _shrink_budget(p, query=0.1)
-
-    # _directional_lineage is the unit the TaskGroup creates. Both
-    # branches will TimeoutError; TaskGroup raises ExceptionGroup
-    # containing both. (Plain gather would have raised the first and
-    # left the second pending in the loop.)
-    with pytest.raises((BaseExceptionGroup, asyncio.TimeoutError)):  # noqa: F821
-        await p.get_full_lineage("urn:x", upstream_depth=1, downstream_depth=1)
-
-
-# ────────────────────────────────────────────────────────────────────
 # P1.6 — Substrate-bypass grep gate
 # ────────────────────────────────────────────────────────────────────
 

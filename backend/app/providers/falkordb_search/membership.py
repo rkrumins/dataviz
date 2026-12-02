@@ -40,6 +40,9 @@ from backend.app.providers.falkordb_deep_search import (
     _sanitize_label,
     _searchable_labels,
 )
+from backend.app.providers.falkordb_provider import (
+    _ident_match, _ident_of, _identity_mapped, _identity_str, _pinned_identity,
+)
 from backend.app.providers.falkordb_search.edges import _ends, _far_scope, edge_context, edge_match
 from backend.app.providers.falkordb_search.plan import Unit, _ids_of, _labels_in_scope, _quote, _rel
 from backend.app.providers.falkordb_search.session import store_for
@@ -100,7 +103,8 @@ async def evaluate_membership(
 
     # Each list its own variable: FalkorDB binds a name reused across pattern
     # comprehensions, and the second ``_ma`` list comes back empty.
-    anc = (", ".join(f"[(n)<-[:{_rel(containment)}*0..{d}]-(_ma{i}) | _ma{i}.urn]"
+    ident = _pinned_identity()
+    anc = (", ".join(f"[(n)<-[:{_rel(containment)}*0..{d}]-(_ma{i}) | {_ident_of(ident, f'_ma{i}')}]"
                      for i, d in enumerate(depths))
            if depths else "[]")
     width = max(1, len(depths))
@@ -116,19 +120,21 @@ async def evaluate_membership(
                 f"{operand(f'ANY(_mz IN [0] WHERE {answered(columns[i][1], raw_leaves, lists)})')} "
                 f"AS m{i}" for i in chunk)
             res = await run(
-                f"MATCH (n:`{_sanitize_label(label)}`) WHERE n.urn IN $_urns "
-                f"RETURN n.urn, labels(n), {anc if n == 0 else blank}, {flags}",
+                f"MATCH (n:`{_sanitize_label(label)}`) WHERE {_ident_match(ident, 'n', '_urns')} "
+                f"RETURN {_ident_of(ident, 'n')}, labels(n), {anc if n == 0 else blank}, {flags}",
                 {**params, **lists, "_urns": label_urns},
             )
             for row in res.result_set or []:
-                urn, node_labels, values = row[0], row[1], row[2 + width:]
+                # Identities as the client holds them: text.
+                urn, node_labels, values = _identity_str(row[0]), row[1], row[2 + width:]
                 seen = rows.get(urn)
                 if seen is None:
                     seen = rows[urn] = ({str(x).lower() for x in node_labels or []}, {},
                                         [False] * len(columns))
                 # A node read under two labels: the same answer, its ancestors once more.
                 for i, d in enumerate(depths):
-                    seen[1].setdefault(d, set()).update(a for a in row[2 + i] or [] if a)
+                    seen[1].setdefault(d, set()).update(
+                        a for a in map(_identity_str, row[2 + i] or []) if a)
                 for i, value in zip(chunk, values):
                     seen[2][i] = bool(value)
 
@@ -160,7 +166,8 @@ async def _raw_answers(run, label: str, urns: List[str], leaves: Sequence[RawLea
     if not leaves:
         return {}
     cond, params = probe_condition(leaves)
-    res = await run(f"MATCH (n:`{_sanitize_label(label)}`) WHERE n.urn IN $_urns AND {cond} "
+    res = await run(f"MATCH (n:`{_sanitize_label(label)}`) "
+                    f"WHERE {_ident_match(_pinned_identity(), 'n', '_urns')} AND {cond} "
                     "RETURN ID(n), n.propertiesRaw", {**params, "_urns": urns})
     return evaluate_rows(res.result_set or [], leaves)
 
@@ -248,15 +255,16 @@ async def _labels_of(run, labels: Sequence[str], urns: List[str]) -> Dict[str, L
     """Which label each URN is under, through the per-label urn index."""
     if not labels:
         return {}
+    ident = _pinned_identity()
     union = " UNION ALL ".join(
-        f"MATCH (n:`{_sanitize_label(lbl)}`) WHERE n.urn IN $_urns "
-        f"RETURN '{_quote(lbl)}' AS label, n.urn AS urn"
+        f"MATCH (n:`{_sanitize_label(lbl)}`) WHERE {_ident_match(ident, 'n', '_urns')} "
+        f"RETURN '{_quote(lbl)}' AS label, {_ident_of(ident, 'n')} AS urn"
         for lbl in labels
     )
     res = await run(union, {"_urns": urns})
     out: Dict[str, List[str]] = {}
     for label, urn in res.result_set or []:
-        out.setdefault(str(label), []).append(urn)
+        out.setdefault(str(label), []).append(_identity_str(urn))
     return out
 
 
@@ -334,7 +342,12 @@ async def evaluate_edge_membership(
                 continue
             unit = Unit("ids", roots=roots, reverse=reverse)
             _, src, tgt = _ends(unit, ectx)
-            key = f"coalesce(toString(e.id), {src}.urn + '|' + type(e) + '|' + {tgt}.urn)"
+            # The id an edge with none of its own is read under: its ends' identities.
+            ident = _pinned_identity()
+            s_of, t_of = _ident_of(ident, src), _ident_of(ident, tgt)
+            if _identity_mapped(ident):
+                s_of, t_of = f"toString({s_of})", f"toString({t_of})"
+            key = f"coalesce(toString(e.id), {s_of} + '|' + type(e) + '|' + {t_of})"
             seek = " AND ".join(w for w in (grouped(ectx.edge_where) if ectx.edge_where else "",
                                             f"{key} IN $_eids") if w)
             cypher, params, _, _ = edge_match(unit, dataclasses.replace(ectx, edge_where=seek),
@@ -350,12 +363,15 @@ async def _node_ids(run, labels: Sequence[str], urns: Sequence[str]) -> Dict[str
     """Each of ``urns`` under one of ``labels``, by its node ID, through the labels' urn index."""
     if not labels or not urns:
         return {}
+    ident = _pinned_identity()
     union = " UNION ALL ".join(
-        f"MATCH (r:`{_sanitize_label(lbl)}`) WHERE r.urn IN $_urns RETURN r.urn AS urn, ID(r) AS id"
+        f"MATCH (r:`{_sanitize_label(lbl)}`) WHERE {_ident_match(ident, 'r', '_urns')} "
+        f"RETURN {_ident_of(ident, 'r')} AS urn, ID(r) AS id"
         for lbl in labels
     )
     res = await run(union, {"_urns": list(urns)})
-    return {str(r[0]): int(r[1]) for r in res.result_set or [] if r and r[1] is not None}
+    return {_identity_str(r[0]): int(r[1]) for r in res.result_set or []
+            if r and r[0] is not None and r[1] is not None}
 
 
 def _result(matches, errors, started) -> Dict[str, Any]:

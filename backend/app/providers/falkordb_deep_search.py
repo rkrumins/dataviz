@@ -66,7 +66,12 @@ from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from backend.app.providers.falkordb_provider import (
     _RESERVED_NODE_KEYS,
+    _ident_cmp,
+    _ident_match,
+    _ident_of,
+    _identity_str,
     _is_query_timeout_error,
+    _pinned_identity,
     platform_property_names,
 )
 from backend.app.providers.falkordb_placement import layer_test
@@ -675,7 +680,7 @@ class _Compiler:
             return "false"
         pn = self._next()
         self.params[pn] = urns
-        return f"{self._var}.urn IN ${pn}"
+        return _ident_match(_pinned_identity(), self._var, pn)
 
     def _resolve_degree_edge_types(self, predicate) -> List[str]:
         """Resolve the edge-type list for a degree / withinHops predicate.
@@ -1221,8 +1226,9 @@ class _Compiler:
         k, v = self._name(), self._var
         rel = "|".join(_sanitize_label(t) for t in sorted(self._containment_edge_types))
         bound = self._bind(urns)
-        return (f"({v}.urn IN {bound} OR ANY(_xb{k} IN [({v})<-[:{rel}*1..{int(depth)}]"
-                f"-(_xr{k}) WHERE _xr{k}.urn IN {bound} | true] WHERE _xb{k}))")
+        ident = _pinned_identity()
+        return (f"({_ident_cmp(ident, v, 'IN', bound)} OR ANY(_xb{k} IN [({v})<-[:{rel}*1..{int(depth)}]"
+                f"-(_xr{k}) WHERE {_ident_cmp(ident, f'_xr{k}', 'IN', bound)} | true] WHERE _xb{k}))")
 
     # ---- Edge-predicate compilation (inside PathPredicate / WithinHops) ----
 
@@ -1766,7 +1772,7 @@ def _maybe_add_visible_urns_clause(
     if scope_mode != "visible" or not visible_urns:
         return where_fragment, False
     base_params["_visibleUrns"] = list(visible_urns)
-    clause = "n.urn IN $_visibleUrns"
+    clause = _ident_match(_pinned_identity(), "n", "_visibleUrns")
     if where_fragment and where_fragment != "true":
         return f"{grouped(clause)} AND {grouped(where_fragment)}", True
     return clause, True
@@ -1807,7 +1813,7 @@ def _build_scope_continuation(
     # the very roots that define the view.
     fragment = (
         f"MATCH (root)-[:{rel}*0..{int(max_depth)}]->(n) "
-        f"WHERE root.urn IN $_rootUrns "
+        f"WHERE {_ident_match(_pinned_identity(), 'root', '_rootUrns')} "
         f"WITH DISTINCT n"
     )
     return fragment, {"_rootUrns": list(effective_root_urns)}
@@ -1866,7 +1872,7 @@ def _build_scope_continuation_chain(
         params[param_name] = list(urns)
         fragments.append(
             f"MATCH ({root_var})-[:{rel}*0..{depth}]->(n) "
-            f"WHERE {root_var}.urn IN ${param_name} "
+            f"WHERE {_ident_match(_pinned_identity(), root_var, param_name)} "
             f"WITH DISTINCT n"
         )
     return " ".join(fragments), params
@@ -1941,7 +1947,7 @@ def _build_scope_pre_filter(
     rel = "|".join(_sanitize_label(t) for t in ctypes)
     fragment = (
         f"MATCH (root)-[:{rel}*0..{int(max_depth)}]->(n) "
-        f"WHERE root.urn IN $_rootUrns "
+        f"WHERE {_ident_match(_pinned_identity(), 'root', '_rootUrns')} "
         f"WITH DISTINCT n"
     )
     return fragment, {"_rootUrns": list(effective_root_urns)}
@@ -2025,6 +2031,7 @@ def within_hops_parts(
     step. A group ``up`` of one (X's parent, its ancestors) is checked down
     from the anchor instead; one chain can't go both ways, so such an
     entry tests each group on the anchor in a projection."""
+    ident = _pinned_identity()
     parts: List[str] = []
     params: Dict[str, Any] = {}
     pid = next_param_id
@@ -2042,12 +2049,12 @@ def within_hops_parts(
                 pid += 1
                 params[p] = list(g["urns"])
                 lo, hi = int(g["lo"]), int(g["hi"])
-                one = [f"anchor.urn IN ${p}"] if lo == 0 else []
+                one = [_ident_match(ident, "anchor", p)] if lo == 0 else []
                 if hi > 0:
                     k = f"{idx}_{j}"
                     chain = (f"(anchor)-[:{crel}*{max(1, lo)}..{hi}]->(_whX{k})" if g.get("up")
                              else f"(anchor)<-[:{crel}*{max(1, lo)}..{hi}]-(_whX{k})")
-                    one.append(f"ANY(_whB{k} IN [{chain} WHERE _whX{k}.urn IN ${p} | true] "
+                    one.append(f"ANY(_whB{k} IN [{chain} WHERE {_ident_match(ident, f'_whX{k}', p)} | true] "
                                f"WHERE _whB{k})")
                 tests.append(" OR ".join(one))
             where = (" WHERE " + " AND ".join(conds)) if conds else ""
@@ -2064,7 +2071,7 @@ def within_hops_parts(
                 p = f"_whUrns{pid}"
                 pid += 1
                 params[p] = list(g["urns"])
-                alts.append(f"(_whG{idx}.urn IN ${p} AND length(_whC{idx}) >= {int(g['lo'])} "
+                alts.append(f"({_ident_match(ident, f'_whG{idx}', p)} AND length(_whC{idx}) >= {int(g['lo'])} "
                             f"AND length(_whC{idx}) <= {int(g['hi'])})")
             parts.append(
                 f"MATCH {pattern} MATCH _whC{idx} = (anchor)<-[:{crel}*0..{top}]-(_whG{idx}) "
@@ -2076,7 +2083,7 @@ def within_hops_parts(
         pid += 1
         params[urns_param] = list(entry["urns"])
         parts.append(
-            f"MATCH {pattern} WHERE " + " AND ".join([f"anchor.urn IN ${urns_param}"] + conds)
+            f"MATCH {pattern} WHERE " + " AND ".join([_ident_match(ident, "anchor", urns_param)] + conds)
             + " WITH DISTINCT n"
         )
     return parts, params, pid
@@ -3098,17 +3105,18 @@ def _build_path_cypher(hoisted: Dict[str, Any], *, anchor: str, scope_head: str 
         parts.append(tail_clauses(second, carry="p, s, t", alias="_xz"))
     # Each path: list of {urn, displayName, entityType} for nodes;
     # list of {sourceUrn, targetUrn, edgeType, properties} for edges.
+    ident = _pinned_identity()
     parts.append(
         "WITH p LIMIT $_pathMaxPaths "
         "WITH p, nodes(p) AS ns, relationships(p) AS rs "
         "RETURN [n IN ns | { "
-        "  urn: n.urn, "
+        f"  urn: {_ident_of(ident, 'n')}, "
         "  displayName: n.displayName, "
         "  entityType: labels(n)[0] "
         "}] AS nodes, "
         "[rel IN rs | { "
-        "  sourceUrn: startNode(rel).urn, "
-        "  targetUrn: endNode(rel).urn, "
+        f"  sourceUrn: {_ident_of(ident, 'startNode(rel)')}, "
+        f"  targetUrn: {_ident_of(ident, 'endNode(rel)')}, "
         "  edgeType: type(rel), "
         "  properties: properties(rel) "
         "}] AS edges, "
@@ -3171,7 +3179,7 @@ async def _run_path_query(
         hop_count = int(row[2]) if row[2] is not None else 0
         node_refs = [
             AncestorRef(
-                urn=str(n.get("urn", "")),
+                urn=_identity_str(n.get("urn")) or "",
                 display_name=str(n.get("displayName", "")),
                 entity_type=str(n.get("entityType", "")),
             )
@@ -3179,8 +3187,8 @@ async def _run_path_query(
         ]
         edge_refs = [
             EdgeRef(
-                source_urn=str(e.get("sourceUrn", "")),
-                target_urn=str(e.get("targetUrn", "")),
+                source_urn=_identity_str(e.get("sourceUrn")) or "",
+                target_urn=_identity_str(e.get("targetUrn")) or "",
                 edge_type=str(e.get("edgeType", "")),
                 properties=_edge_properties(e.get("properties")),
             )
@@ -3214,8 +3222,9 @@ async def _path_scope_head(run, labels, scope, rel: str, params: Dict[str, Any])
                 if params["_pathScope"] else "")
     if mode == "view" and scope.entity_types:
         params["_pathScope"] = [t.lower() for t in scope.entity_types]
-        return "MATCH (s) WHERE s.urn IS NOT NULL AND toLower(labels(s)[0]) IN $_pathScope"
-    return "MATCH (s) WHERE s.urn IS NOT NULL"
+        return (f"MATCH (s) WHERE {_ident_of(_pinned_identity(), 's')} IS NOT NULL "
+                "AND toLower(labels(s)[0]) IN $_pathScope")
+    return f"MATCH (s) WHERE {_ident_of(_pinned_identity(), 's')} IS NOT NULL"
 
 
 def _candidate_prefixes(
@@ -3789,7 +3798,7 @@ async def _run_aggregation_ancestor_type(
         f"WITH anc, count(DISTINCT n) AS mc, "
         f"collect(DISTINCT n)[..{k}] AS samples "
         f"ORDER BY mc DESC LIMIT {int(spec.max_buckets)} "
-        f"RETURN anc.urn AS urn, anc.displayName AS name, "
+        f"RETURN {_ident_of(_pinned_identity(), 'anc')} AS urn, anc.displayName AS name, "
         f"labels(anc)[0] AS etype, mc, samples"
     )
     params = dict(cand_params)
@@ -3914,7 +3923,7 @@ async def _run_aggregation_parent(
         "WITH parent, count(DISTINCT n) AS mc, "
         f"collect(DISTINCT n)[..{k}] AS samples "
         f"ORDER BY mc DESC LIMIT {int(spec.max_buckets)} "
-        "RETURN parent.urn AS urn, parent.displayName AS name, "
+        f"RETURN {_ident_of(_pinned_identity(), 'parent')} AS urn, parent.displayName AS name, "
         "labels(parent)[0] AS etype, mc, samples"
     )
     result = await provider._ro_query(
@@ -3965,7 +3974,7 @@ async def _run_aggregation_ancestor_level(
             "WITH anc, count(DISTINCT n) AS mc, "
             f"collect(DISTINCT n)[..{k}] AS samples "
             f"ORDER BY mc DESC LIMIT {int(spec.max_buckets)} "
-            "RETURN anc.urn AS urn, anc.displayName AS name, "
+            f"RETURN {_ident_of(_pinned_identity(), 'anc')} AS urn, anc.displayName AS name, "
             "labels(anc)[0] AS etype, mc, samples"
         )
     else:
@@ -3978,7 +3987,7 @@ async def _run_aggregation_ancestor_level(
             "WITH anc, count(DISTINCT n) AS mc, "
             f"collect(DISTINCT n)[..{k}] AS samples "
             f"ORDER BY mc DESC LIMIT {int(spec.max_buckets)} "
-            "RETURN anc.urn AS urn, anc.displayName AS name, "
+            f"RETURN {_ident_of(_pinned_identity(), 'anc')} AS urn, anc.displayName AS name, "
             "labels(anc)[0] AS etype, mc, samples"
         )
     result = await provider._ro_query(
@@ -4042,7 +4051,7 @@ async def _run_aggregation_ancestor(
         "WITH anc, labels(n)[0] AS et, count(DISTINCT n) AS c "
         "WITH anc, sum(c) AS mc, collect([et, c]) AS breakdown "
         f"ORDER BY mc DESC LIMIT {int(spec.max_buckets)} "
-        "RETURN anc.urn AS urn, anc.displayName AS name, "
+        f"RETURN {_ident_of(_pinned_identity(), 'anc')} AS urn, anc.displayName AS name, "
         "labels(anc)[0] AS etype, mc, breakdown"
     )
     result = await provider._ro_query(
@@ -4054,7 +4063,7 @@ async def _run_aggregation_ancestor(
             row[0], row[1], row[2], row[3], row[4],
         )
         buckets.append(SearchAggregateBucket(
-            ancestor_urn=urn or "",
+            ancestor_urn=_identity_str(urn) or "",
             ancestor_display_name=name or "",
             ancestor_entity_type=etype or "",
             ancestor_depth_from_scope_root=0,  # v1: not computed
@@ -4088,7 +4097,7 @@ def _rows_to_buckets(provider, rows) -> List[SearchAggregateBucket]:
             if node:
                 sample_hits.append(SearchHit(node=node))
         buckets.append(SearchAggregateBucket(
-            ancestor_urn=urn or "",
+            ancestor_urn=_identity_str(urn) or "",
             ancestor_display_name=name or "",
             ancestor_entity_type=etype or "",
             ancestor_depth_from_scope_root=0,  # v1: not computed
@@ -4497,7 +4506,7 @@ def _hit_projection(provider, query: SearchQuery) -> _HitProjection:
 
     for core in _PROJECTION_CORE:
         add(core)
-    identity_key = getattr(provider, "_node_identity_property", None)
+    identity_key = _pinned_identity()      # the request's (``_snapshots_identity``)
     name_key = getattr(provider, "_name_property", None)
     add(identity_key)
     add(name_key)
@@ -4560,13 +4569,9 @@ def _rows_to_candidates(
 
     candidates: List[_CandidateRow] = []
     for row in rows:
-        # ``identity_key`` mirrors ``_node_from_props``, but it cannot
-        # actually fire here: the page is hydrated by ``get_nodes_batch``,
-        # which matches on ``n.urn``, so a graph whose nodes carry only an
-        # alternative identity property would rank rows it could never
-        # fetch. An id-keyed source is not a supported configuration for
-        # deep search; the fallback is kept only so this reader and node
-        # hydration cannot disagree about what identity means.
+        # ``identity_key`` mirrors ``_node_from_props``: under a mapped
+        # identity an entity the identity stamp has not reached is read by
+        # its mapped property, as ``get_nodes_batch`` hydrates it.
         urn = cell(row, "urn") or cell(row, identity_key)
         if not urn:
             continue

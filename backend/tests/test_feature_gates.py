@@ -76,7 +76,7 @@ def _reached_the_route(resp) -> bool:
 
 # ── traceEnabled ─────────────────────────────────────────────────────────────
 
-TRACE_ROUTES = ("/trace", "/trace/v2", "/trace/expand", "/trace/expand-batch")
+TRACE_ROUTES = ("/trace/v2", "/trace/expand", "/trace/expand-batch")
 
 
 @pytest.mark.parametrize("route", TRACE_ROUTES)

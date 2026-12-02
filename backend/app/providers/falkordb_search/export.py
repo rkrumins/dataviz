@@ -51,7 +51,8 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple
 
 from backend.app.providers.falkordb_deep_search import _edge_properties, _safe_property_name
 from backend.app.providers.falkordb_search.edges import EdgeContext, _plan, edge_context, edge_match
-from backend.app.providers.falkordb_search.keys import SortKey, SortSpec
+from backend.app.providers.falkordb_provider import _ident_of, _identity_str, _pinned_identity
+from backend.app.providers.falkordb_search.keys import SortSpec, identity_key
 from backend.app.providers.falkordb_search.plan import (
     REPLY_ROWS_MAX,
     Context,
@@ -94,7 +95,7 @@ _ENCODE_BATCH = 5_000
 _EDGE_PAGE = 10_000
 
 _BASE_EXPR = {
-    "urn": "n.urn",
+    "urn": None,            # the entity's identity: read per request (``_projection``)
     "displayName": "n.displayName",
     "entityType": "labels(n)[0]",
     "qualifiedName": "n.qualifiedName",
@@ -108,7 +109,9 @@ _BASE_EXPR = {
 # ---------------------------------------------------------------------------
 
 def _projection(columns: Sequence[str]) -> str:
-    return ", ".join(_BASE_EXPR.get(c) or f"n.{_safe_property_name(c)}" for c in columns)
+    ident = _ident_of(_pinned_identity(), "n")
+    return ", ".join(ident if c == "urn" else (_BASE_EXPR.get(c) or f"n.{_safe_property_name(c)}")
+                     for c in columns)
 
 
 def _record(row: Sequence[Any], columns: Sequence[str]) -> Dict[str, Any]:
@@ -125,6 +128,8 @@ def _record(row: Sequence[Any], columns: Sequence[str]) -> Dict[str, Any]:
                 raw = _parse_raw(raw_text)
             if col in raw:
                 record[col] = raw[col]
+    if "urn" in record:
+        record["urn"] = _identity_str(record["urn"])     # as the client holds it: text
     if "tags" in record and isinstance(record["tags"], str):
         try:
             record["tags"] = json.loads(record["tags"])
@@ -339,13 +344,15 @@ async def _edge_rows(unit: Unit, ectx: EdgeContext, clamps, containment: Sequenc
     match, params, src, tgt = edge_match(unit, ectx, clamps)
     rel = _rel(containment)
 
+    ident = _pinned_identity()
+
     def end(v: str, k: str) -> str:
         # A head over a comprehension, never OPTIONAL MATCH, which would
         # widen a row per parent; each comprehension its own name (S0 §15).
         parent = (f"head([({v})<-[:{rel}]-(_xp{k}) | "
-                  f"[_xp{k}.urn, {display_name_expr(ectx.name_key, f'_xp{k}')}]])"
+                  f"[{_ident_of(ident, f'_xp{k}')}, {display_name_expr(ectx.name_key, f'_xp{k}')}]])"
                   if rel else "null")
-        return f"{v}.urn, {display_name_expr(ectx.name_key, v)}, labels({v})[0], {parent}"
+        return f"{_ident_of(ident, v)}, {display_name_expr(ectx.name_key, v)}, labels({v})[0], {parent}"
 
     after_n, after_e = -1, -1
     while True:
@@ -367,6 +374,9 @@ def _edge_record(row: Sequence[Any], columns: Sequence[str]) -> Dict[str, Any]:
     properties (``_edge_properties``: a user's from its JSON, beside the
     platform's own)."""
     eid, edge_type, native, su, sn, sl, sp, tu, tn, tl, tp = row
+    su, tu = _identity_str(su), _identity_str(tu)          # as the client holds them: text
+    sp = [_identity_str(sp[0]), sp[1]] if sp else sp
+    tp = [_identity_str(tp[0]), tp[1]] if tp else tp
     props = _edge_properties(native)
     record: Dict[str, Any] = {
         "edgeKey": str(eid),
@@ -500,7 +510,7 @@ async def execute_export_session(provider, query: SearchQuery, *, context: Searc
         hops, hop_params, hop_parts = within_hops(compiler)
         ctx = Context(
             where=where, params={**compiler.params, **hop_params},
-            sort=SortSpec((SortKey("n.urn"),)), containment=_containment(provider),
+            sort=SortSpec((identity_key(),)), containment=_containment(provider),
             max_depth=int(query.scope.max_depth or 12),
             visible=(list(query.scope.visible_urns or [])
                      if query.scope.scope_mode == "visible" else None),

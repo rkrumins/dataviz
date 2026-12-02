@@ -12,7 +12,7 @@ from typing import List, Optional
 
 from backend.common.interfaces.provider import GraphDataProvider
 from backend.common.models.graph import (
-    GraphNode, GraphEdge, LineageResult, ContainmentResult,
+    GraphNode, GraphEdge, ContainmentResult,
     OntologyMetadata, GraphSchemaStats, GraphSchema,
     NodeQuery, EdgeQuery, AggregatedEdgeRequest, AggregatedEdgeResult,
     CreateNodeRequest, CreateNodeResult,
@@ -149,12 +149,6 @@ class DataHubGraphQLProvider(GraphDataProvider):
         search_query=None, offset: int = 0, limit: int = 100,
         sort_property=None, cursor=None, sort_direction: str = "asc",
     ) -> List[GraphNode]:
-        raise NotImplementedError(_NOT_IMPLEMENTED)
-
-    async def get_upstream(self, urn: str, depth: int = 3, **kwargs) -> LineageResult:
-        raise NotImplementedError(_NOT_IMPLEMENTED)
-
-    async def get_downstream(self, urn: str, depth: int = 3, **kwargs) -> LineageResult:
         raise NotImplementedError(_NOT_IMPLEMENTED)
 
     async def get_edges(self, query: EdgeQuery) -> List[GraphEdge]:

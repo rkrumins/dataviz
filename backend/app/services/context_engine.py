@@ -3,9 +3,9 @@ import hashlib
 import json as _json
 import logging
 import time
-from typing import Iterable, List, Dict, Any, Set, Optional, Tuple, TYPE_CHECKING
+from typing import Iterable, List, Dict, Any, Optional, Tuple, TYPE_CHECKING
 from ..models.graph import (
-    GraphNode, GraphEdge, LineageResult, NodeQuery, EdgeQuery, GraphSchemaStats, OntologyMetadata,
+    GraphNode, GraphEdge, NodeQuery, EdgeQuery, GraphSchemaStats, OntologyMetadata,
     GraphSchema, EntityTypeDefinition, RelationshipTypeDefinition, EntityVisualSchema, EntityHierarchySchema, EntityBehaviorSchema,
     RelationshipVisualSchema, FieldSchema, AggregatedEdgeRequest, AggregatedEdgeResult, AggregatedEdgeInfo,
     CreateNodeRequest, CreateNodeResult, ChildrenWithEdgesResult, NodePage, TopLevelNodesResult,
@@ -844,6 +844,18 @@ class ContextEngine:
                     # queries (childCount, hierarchy) use the correct edge set.
                     # Always push — even an empty list is meaningful (= no containment).
                     self._inject_resolved(resolved)
+                    # Per-source node identity: which physical property plays
+                    # the role of `urn`, and where the human name lives.
+                    # Resolved from the data source's whole scope chain and
+                    # injected before the first read, so a mapping declared on
+                    # the provider or workspace applies immediately rather than
+                    # waiting for an aggregation run to stamp the graph. BEFORE
+                    # the index sweep below: the sweep indexes the mapped
+                    # property per label, which is what keeps every identity
+                    # anchor an index seek — injected after it, the first
+                    # sweep of a generation never created that index.
+                    self._node_identity = await self._resolve_node_identity()
+                    self._inject_identity(self._node_identity)
                     # Ensure indices exist for all ontology-defined entity types.
                     # Runs only on this full-resolution path (once per
                     # generation per pod) — a shared-cache hit skips the DDL.
@@ -861,14 +873,6 @@ class ContextEngine:
                             resolved, introspected_entity_ids, introspected_rel_ids)
                     except Exception as exc:
                         logger.warning("source vocabulary alignment failed (non-fatal): %s", exc)
-                    # Per-source node identity: which physical property plays
-                    # the role of `urn`, and where the human name lives.
-                    # Resolved from the data source's whole scope chain and
-                    # injected before the first read, so a mapping declared on
-                    # the provider or workspace applies immediately rather than
-                    # waiting for an aggregation run to stamp the graph.
-                    self._node_identity = await self._resolve_node_identity()
-                    self._inject_identity(self._node_identity)
                     if gen_before is not None:
                         from . import resolved_ontology_cache as ont_cache
                         ont_cache.store(
@@ -1274,422 +1278,6 @@ class ContextEngine:
             "neighbors": neighbor_nodes
         }
 
-    async def get_lineage(
-        self, 
-        urn: str, 
-        upstream_depth: int, 
-        downstream_depth: int,
-        granularity: Optional[str] = None,
-        aggregate_edges: bool = True,
-        exclude_containment_edges: bool = True,
-        include_inherited_lineage: bool = True,
-        lineage_edge_types: Optional[List[str]] = None
-    ) -> LineageResult:
-        """
-        Get lineage and optionally aggregate it to a coarser granularity.
-
-        All edge classification (containment vs lineage) is derived from
-        the ontology metadata — no hardcoded edge type references.
-
-        Args:
-            urn: Starting entity URN
-            upstream_depth: How many hops upstream to traverse
-            downstream_depth: How many hops downstream to traverse
-            granularity: Entity type ID to project to (e.g. "dataset", "term").
-                        Nodes finer than this type (higher hierarchy.level) are collapsed
-                        upward to their nearest ancestor at this level.
-                        None = no aggregation, return all levels as-is.
-            aggregate_edges: Whether to aggregate lineage edges at the granularity level
-            exclude_containment_edges: Filter out containment edges (for pure data lineage)
-            include_inherited_lineage: Aggregate lineage from children to parent
-            lineage_edge_types: Optional whitelist of lineage edge types to include.
-                               When set, only edges of these types are treated as lineage.
-                               When None, all ontology-classified lineage types are used.
-        """
-        # Load ontology metadata once — merges DB overrides + introspection
-        ontology = await self.get_ontology_metadata()
-        containment_types = {t.upper() for t in ontology.containment_edge_types} if ontology.containment_edge_types else set()
-        all_lineage_types = {t.upper() for t in ontology.lineage_edge_types} if ontology.lineage_edge_types else set()
-        
-        # Apply optional lineage type filter (user can select subset via TraceOptions)
-        if lineage_edge_types:
-            active_lineage_types = {t.upper() for t in lineage_edge_types} & all_lineage_types
-        else:
-            active_lineage_types = all_lineage_types
-        
-        # Always fetch column lineage at the base to ensure we have data to roll up
-        include_cols = True 
-        
-        # Use new Targeted Trace method
-        # Convert sets to lists for the provider
-        containment_list = list(containment_types)
-        lineage_list = list(active_lineage_types)
-        
-        
-        # If specific direction requested, we might need to filter the result?
-        # get_trace_lineage takes 'direction'.
-        trace_direction = "both"
-        if upstream_depth > 0 and downstream_depth == 0:
-            trace_direction = "upstream"
-        elif downstream_depth > 0 and upstream_depth == 0:
-            trace_direction = "downstream"
-            
-        # Re-call with correct direction if needed, or just let it return everything?
-        # The provider's get_trace_lineage takes 'direction' but I didn't pass it above.
-        # Let's correct the call.
-        
-        result = await self.provider.get_trace_lineage(
-            urn,
-            trace_direction,
-            max(upstream_depth, downstream_depth),
-            containment_list,
-            lineage_list
-        )
-        
-        # Build containment map BEFORE filtering - needed for column->table aggregation
-        containment_map = self._build_containment_map(result.nodes, result.edges, containment_types)
-        
-        # Filter containment edges if requested (for pure data lineage view)
-        # Filter containment edges if requested (for pure data lineage view)
-        # We DO NOT filter containment edges here because they are needed for structural context (nesting nodes).
-        # "exclude_containment_edges" implies broad traversal behavior, not visual suppression.
-        # if exclude_containment_edges:
-        #    result = self._filter_containment_edges(result, containment_types)
-        
-        # Handle inherited lineage - if entity has no direct lineage, try parent
-        if include_inherited_lineage:
-            result = await self._apply_inherited_lineage(
-                urn, result, upstream_depth, downstream_depth,
-                containment_types, active_lineage_types
-            )
-        
-        if not aggregate_edges and granularity is None:
-            return result
-
-        # When projecting, ensure ancestor nodes at the target level are in the set
-        # so aggregated edges have nodes to connect to
-        if granularity is not None:
-            node_map = {n.urn: n for n in result.nodes}
-            ancestor_urns_to_add = set()
-            for node in result.nodes:
-                anc = self._find_ancestor_at_granularity(
-                    node.urn, granularity, result.nodes, containment_map
-                )
-                if anc and anc not in node_map:
-                    ancestor_urns_to_add.add(anc)
-            if ancestor_urns_to_add:
-                extra_nodes = await self.provider.get_nodes(NodeQuery(urns=list(ancestor_urns_to_add)))
-                for n in extra_nodes:
-                    if n.urn not in node_map:
-                        result.nodes.append(n)
-                        node_map[n.urn] = n
-            
-        # Perform Server-Side Projection (pass containment_map for column aggregation)
-        projected_result = self._project_graph(
-            result, granularity, aggregate_edges, containment_map, containment_types
-        )
-        return projected_result
-    
-    def _filter_containment_edges(
-        self, result: LineageResult, containment_types: Set[str]
-    ) -> LineageResult:
-        """Remove containment edges from result, keeping only data lineage edges."""
-        filtered_edges = [
-            e for e in result.edges
-            if self._normalize_edge_type(e.edge_type) not in containment_types
-        ]
-        
-        return LineageResult(
-            nodes=result.nodes,
-            edges=filtered_edges,
-            upstreamUrns=result.upstream_urns,
-            downstreamUrns=result.downstream_urns,
-            totalCount=result.total_count,
-            hasMore=result.has_more,
-            aggregatedEdges=result.aggregated_edges
-        )
-    
-    @staticmethod
-    def _normalize_edge_type(edge_type) -> str:
-        """Normalize edge type to uppercase string for comparison."""
-        return str(edge_type).upper()
-
-    def _entity_level(self, entity_type: str) -> int:
-        """
-        Return the hierarchy.level of an entity type from the resolved ontology.
-        Level 0 = coarsest (root); higher = finer grained.
-        Returns a very high value for unknown types so they are treated as leaves.
-        """
-        if self._resolved_ontology_cache:
-            ent_def = self._resolved_ontology_cache.entity_type_definitions.get(entity_type)
-            if ent_def is not None:
-                return ent_def.hierarchy.level
-        return 9999  # unknown type → treat as finest leaf
-
-    def _target_level(self, target_granularity: Optional[str]) -> int:
-        """Return the hierarchy.level of the target granularity entity type. None → -1 (accept all)."""
-        if target_granularity is None:
-            return -1
-        return self._entity_level(target_granularity)
-
-    async def _apply_inherited_lineage(
-        self, 
-        urn: str, 
-        result: LineageResult, 
-        upstream_depth: int, 
-        downstream_depth: int, 
-        containment_types: Set[str],
-        lineage_types: Set[str]
-    ) -> LineageResult:
-        """
-        If the target entity has no direct lineage edges, inherit from parent.
-        This handles cases like clicking on a column that has no lineage but its table does.
-        
-        Edge classification is derived from ontology — no hardcoded type references.
-        """
-        # Check if result has any lineage edges using ontology-derived types
-        has_direct_lineage = any(
-            self._normalize_edge_type(e.edge_type) in lineage_types
-            for e in result.edges
-        )
-        
-        if has_direct_lineage:
-            # Check if we should merge with parent anyway? 
-            # Usually strict inheritance means "use parent if child has none".
-            # But if we want comprehensive "context", maybe we always add parent?
-            # For now, stick to standard inheritance pattern.
-            return result
-        
-        # Try to get parent's lineage
-        parent = await self.provider.get_parent(urn)
-        if not parent:
-            return result  # No parent, nothing to inherit
-        
-        # Fetch parent's lineage
-        parent_result = await self.provider.get_full_lineage(
-            parent.urn, upstream_depth, downstream_depth, include_column_lineage=True
-        )
-        
-        # Filter containment edges from parent result too
-        # parent_result = self._filter_containment_edges(parent_result, containment_types)
-        
-        # Merge: Add original node to parent's result, mark as inherited
-        merged_nodes = list(parent_result.nodes)
-        original_node = next((n for n in result.nodes if n.urn == urn), None)
-        if original_node and original_node not in merged_nodes:
-            # We want to insert it, but ensure we don't duplicate
-            merged_nodes.append(original_node)
-        
-        # Update upstream/downstream to include parent
-        merged_upstream = parent_result.upstream_urns.copy()
-        merged_downstream = parent_result.downstream_urns.copy()
-        
-        # Mark the inheritance in aggregated edges metadata
-        aggregated = parent_result.aggregated_edges or {}
-        aggregated['_inheritedFrom'] = parent.urn
-        
-        return LineageResult(
-            nodes=merged_nodes,
-            edges=parent_result.edges,
-            upstreamUrns=merged_upstream,
-            downstreamUrns=merged_downstream,
-            totalCount=len(merged_nodes),
-            hasMore=parent_result.has_more,
-            aggregatedEdges=aggregated
-        )
-
-    def _project_graph(
-        self,
-        result: LineageResult,
-        target_granularity: Optional[str],
-        aggregate_edges: bool,
-        containment_map: Optional[Dict[str, str]] = None,
-        containment_types: Optional[Set[str]] = None
-    ) -> LineageResult:
-        nodes = result.nodes
-        edges = result.edges
-
-        if containment_types is None:
-            containment_types = set()
-
-        # Use provided containment map or build from edges
-        if containment_map is None:
-            containment_map = self._build_containment_map(nodes, edges, containment_types)
-
-        # target_level: nodes at or coarser (level <=) are visible; finer nodes collapse upward.
-        # Level 0 = coarsest (root). None target = show everything.
-        tlevel = self._target_level(target_granularity)
-
-        visible_nodes = []
-        visible_node_ids = set()
-
-        for node in nodes:
-            entity_key = str(node.entity_type)
-            node_level = self._entity_level(entity_key)
-            # Include if at or coarser than target (lower or equal level number)
-            if tlevel < 0 or node_level <= tlevel:
-                visible_nodes.append(node)
-                visible_node_ids.add(node.urn)
-                
-        # Filter edges (keep only those connecting visible nodes, for now)
-        # BUT we need to aggregate first!
-        
-        aggregated_edges_map = {}
-        visible_edges = []
-        
-        if aggregate_edges:
-            aggregated_list = self._aggregate_lineage_edges(
-                edges, nodes, containment_map, target_granularity, containment_types
-            )
-            for agg in aggregated_list:
-                # Only include if both source/target are visible
-                if agg["sourceUrn"] in visible_node_ids and agg["targetUrn"] in visible_node_ids:
-                    agg_id = agg["id"]
-                    aggregated_edges_map[agg_id] = agg
-                    
-                    # Create a synthetic edge for the graph
-                    visible_edges.append(GraphEdge(
-                        id=agg_id,
-                        sourceUrn=agg["sourceUrn"],
-                        targetUrn=agg["targetUrn"],
-                        edgeType="AGGREGATED",
-                        confidence=agg["confidence"],
-                        properties={
-                            "isAggregated": True,
-                            "sourceEdgeCount": len(agg["sourceEdges"])
-                        }
-                    ))
-        
-        # Add original edges that are visible at this level
-        for edge in edges:
-            if edge.source_urn in visible_node_ids and edge.target_urn in visible_node_ids:
-                # If it's a containment edge, keep it if it fits
-                edge_type_normalized = self._normalize_edge_type(edge.edge_type)
-                if edge_type_normalized in containment_types:
-                     visible_edges.append(edge)
-                else:
-                    visible_edges.append(edge)
-
-        # Update upstream/downstream URNs to reflect visible nodes?
-        # Actually LineageResult.upstream_urns usually refers to the root entities found.
-        # We might need to map them to ancestors if they were columns.
-        new_upstream = set()
-        for urn in result.upstream_urns:
-            ancestor = self._find_ancestor_at_granularity(urn, target_granularity, nodes, containment_map)
-            if ancestor: new_upstream.add(ancestor)
-            
-        new_downstream = set()
-        for urn in result.downstream_urns:
-            ancestor = self._find_ancestor_at_granularity(urn, target_granularity, nodes, containment_map)
-            if ancestor: new_downstream.add(ancestor)
-
-        return LineageResult(
-            nodes=visible_nodes,
-            edges=visible_edges,
-            upstreamUrns=new_upstream,
-            downstreamUrns=new_downstream,
-            totalCount=len(visible_nodes),
-            hasMore=False,
-            aggregatedEdges=aggregated_edges_map
-        )
-
-    def _build_containment_map(
-        self, nodes: List[GraphNode], edges: List[GraphEdge],
-        containment_types: Set[str]
-    ) -> Dict[str, str]:
-        """Build child -> parent mapping using ontology-classified containment types."""
-        containment = {}
-        for edge in edges:
-            edge_type_normalized = self._normalize_edge_type(edge.edge_type)
-            if edge_type_normalized in containment_types or edge.properties.get("relationship") == "contains":
-                containment[edge.target_urn] = edge.source_urn
-        return containment
-
-    def _find_ancestor_at_granularity(
-        self,
-        urn: str,
-        target_granularity: Optional[str],
-        nodes: List[GraphNode],
-        containment_map: Dict[str, str]
-    ) -> Optional[str]:
-        """
-        Walk up the containment chain from `urn` until reaching a node whose
-        hierarchy.level <= the target type's level (i.e. at or coarser than target).
-        Returns the URN of that ancestor, or None if not found.
-        target_granularity=None means no projection — always return the node itself.
-        """
-        if target_granularity is None:
-            return urn
-
-        node_map = {n.urn: n for n in nodes}
-        tlevel = self._target_level(target_granularity)
-
-        current_urn = urn
-        visited: Set[str] = set()
-
-        while current_urn and current_urn not in visited:
-            visited.add(current_urn)
-            node = node_map.get(current_urn)
-            if node:
-                node_level = self._entity_level(str(node.entity_type))
-            else:
-                # Ancestor not in our node set — treat as coarser (level 0) so we stop here
-                node_level = 0
-
-            if node_level <= tlevel:
-                return current_urn
-
-            current_urn = containment_map.get(current_urn)
-
-        return None
-
-    def _aggregate_lineage_edges(
-        self,
-        edges: List[GraphEdge],
-        nodes: List[GraphNode],
-        containment_map: Dict[str, str],
-        target_granularity: Optional[str],
-        containment_types: Optional[Set[str]] = None
-    ) -> List[Dict[str, Any]]:
-        
-        if containment_types is None:
-            containment_types = set()
-        
-        aggregated_map = {} # key -> data
-        
-        for edge in edges:
-            # Skip containment edges — ontology-driven
-            edge_type_normalized = self._normalize_edge_type(edge.edge_type)
-            if edge_type_normalized in containment_types:
-                continue
-                
-            source_ancestor = self._find_ancestor_at_granularity(
-                edge.source_urn, target_granularity, nodes, containment_map
-            )
-            target_ancestor = self._find_ancestor_at_granularity(
-                edge.target_urn, target_granularity, nodes, containment_map
-            )
-            
-            if source_ancestor and target_ancestor and source_ancestor != target_ancestor:
-                key = f"{source_ancestor}->{target_ancestor}"
-                
-                if key not in aggregated_map:
-                    aggregated_map[key] = {
-                        "id": f"agg-{key}",
-                        "sourceUrn": source_ancestor,
-                        "targetUrn": target_ancestor,
-                        "sourceEdges": [],
-                        "confidence": 0.0,
-                        "granularity": target_granularity
-                    }
-                
-                aggregated_map[key]["sourceEdges"].append(edge.id)
-                # Simple confidence logic
-                count = len(aggregated_map[key]["sourceEdges"])
-                aggregated_map[key]["confidence"] = min(1.0, count / 5.0) # Arbitrary scaling
-
-        return list(aggregated_map.values())
-
     # ------------------------------------------------------------------ #
     # Trace v2 — thin pass-through to the provider primitives             #
     #                                                                     #
@@ -1711,6 +1299,7 @@ class ContextEngine:
         containment_types = list(resolved.containment_edge_types or [])
 
         async with self._trace_semaphore():
+            self._inject_identity(getattr(self, "_node_identity", None))   # see trace_closure
             return await self.provider.trace_at_level(
                 urn=req.urn,
                 level=level,
@@ -1775,6 +1364,11 @@ class ContextEngine:
             coarse_fn = getattr(self.provider, "trace_closure_coarse", None)
             if coarse_fn is not None:
                 async with self._trace_semaphore():
+                    # The provider instance is shared: another data source's
+                    # request may have re-pointed its identity while this one
+                    # queued. Re-assert ours with no await in between — the
+                    # provider pins it for the whole walk on entry.
+                    self._inject_identity(getattr(self, "_node_identity", None))
                     result = await coarse_fn(
                         urn=req.urn,
                         direction=req.direction,
@@ -1791,6 +1385,7 @@ class ContextEngine:
             raise NotImplementedError("provider does not support trace_closure")
 
         async with self._trace_semaphore():
+            self._inject_identity(getattr(self, "_node_identity", None))   # see the coarse lane above
             result = await fn(
                 urn=req.urn,
                 upstream_depth=req.upstream_depth if req.direction in ("upstream", "both") else 0,
@@ -1959,6 +1554,7 @@ class ContextEngine:
         use_raw = (level is not None and finest_level is not None and level >= finest_level)
 
         async with self._trace_semaphore():
+            self._inject_identity(getattr(self, "_node_identity", None))   # see trace_closure
             return await self.provider.expand_aggregated(
                 source_urn=req.source_urn,
                 target_urn=req.target_urn,

@@ -167,7 +167,7 @@ SURFACE: dict[tuple[str, str], Rule] = {
         "search_nodes", "search_advanced", "search_counts", "search_catalog",
         "search_explain", "search_membership", "search_ancestor_counts",
         "search_export", "search_resolve",
-        "get_lineage_trace_deprecated", "trace_v2", "trace_closure",
+        "trace_v2", "trace_closure",
         "trace_expand", "trace_expand_batch",
         reads_only=True,
     ),

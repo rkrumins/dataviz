@@ -32,6 +32,9 @@ from backend.app.providers.falkordb_deep_search import (
     _sanitize_label,
     _searchable_labels,
 )
+from backend.app.providers.falkordb_provider import (
+    _ident_match, _ident_of, _identity_str, _pinned_identity,
+)
 from backend.app.providers.falkordb_search.plan import _containment, _ids_of, _rel
 from backend.common.models.search import NODE_REF_ANY_DEPTH, NODE_REF_MATCHES_MAX
 
@@ -204,8 +207,10 @@ class _Resolver:
             return ids
         if self._members is not None:
             rows = await self._run("UNWIND $_ids AS _i MATCH (_n) WHERE ID(_n) = _i "
-                                   "RETURN ID(_n), _n.urn", {"_ids": ids})
-            urns = {int(r[0]): r[1] for r in rows.result_set or [] if r and r[1] is not None}
+                                   f"RETURN ID(_n), {_ident_of(_pinned_identity(), '_n')}",
+                                   {"_ids": ids})
+            urns = {int(r[0]): _identity_str(r[1]) for r in rows.result_set or []
+                    if r and r[1] is not None}
             held = await self._members.holds(list(urns.values()))
             under = await self._under_roots(ids) if scope.root_urns else []
             return sorted(set(under) | {i for i, u in urns.items() if u in held})
@@ -236,8 +241,9 @@ class _Resolver:
             return []
         res = await self._run(
             "UNWIND $_ids AS _i MATCH (_n) WHERE ID(_n) = _i "
-            "RETURN _n.urn, _n.displayName, labels(_n)[0]", {"_ids": ids})
-        return list(res.result_set or [])
+            f"RETURN {_ident_of(_pinned_identity(), '_n')}, _n.displayName, labels(_n)[0]",
+            {"_ids": ids})
+        return [[_identity_str(r[0]), *r[1:]] for r in res.result_set or []]
 
     async def _ids(self, cypher: str, params: Dict[str, Any]) -> List[int]:
         res = await self._run(cypher, params)
@@ -250,9 +256,10 @@ class _Resolver:
         if not urns:
             return {}
         self._labels = self._labels or await _searchable_labels(self._provider, timeout_s=5.0)
+        ident = _pinned_identity()
         union = " UNION ALL ".join(
-            f"MATCH (_n:`{_sanitize_label(lbl)}`) WHERE _n.urn IN $_urns "
-            "RETURN _n.urn AS urn, _n.displayName AS name, labels(_n)[0] AS type"
+            f"MATCH (_n:`{_sanitize_label(lbl)}`) WHERE {_ident_match(ident, '_n', '_urns')} "
+            f"RETURN {_ident_of(ident, '_n')} AS urn, _n.displayName AS name, labels(_n)[0] AS type"
             for lbl in self._labels or ())
         out: Dict[str, Dict[str, Any]] = {}
         if union:

@@ -41,7 +41,9 @@ from backend.app.providers.falkordb_deep_search import (
     _RESERVED_NODE_KEYS,
     _build_compiler_for_provider,
 )
-from backend.app.providers.falkordb_search.keys import SortKey, SortSpec
+from backend.app.providers.falkordb_provider import _pinned_identity
+from backend.app.providers.falkordb_search.keys import SortSpec, identity_key
+from backend.common.providers.identity import DEFAULT_IDENTITY_PROPERTY
 from backend.app.providers.falkordb_search.plan import (
     REPLY_ROWS_MAX,
     Context,
@@ -612,6 +614,9 @@ async def execute_catalog_session(provider, scope: SearchScope, *, context: Sear
     # Each subject its own sessions: an entity catalog's are named as they always were.
     name = (f"catalog:relationships:{context.scope_hash}" if relationships
             else f"catalog:{context.scope_hash}")
+    ident = _pinned_identity()
+    if ident != DEFAULT_IDENTITY_PROPERTY:
+        name += f":id={ident}"      # a mapped identity's catalog is never one from before it
 
     # The latest complete catalog of this scope: this data's, or — within
     # the reuse window — a recent one, marked as of when it was read.
@@ -662,7 +667,7 @@ async def execute_catalog_session(provider, scope: SearchScope, *, context: Sear
         work = rc.RelationshipCatalogWork(session, provider, scope, run, state)
     else:
         ctx = Context(
-            where="true", params={}, sort=SortSpec((SortKey("n.urn"),)),
+            where="true", params={}, sort=SortSpec((identity_key(),)),
             containment=_containment(provider), max_depth=int(scope.max_depth or 12),
             visible=(list(scope.visible_urns or []) if scope.scope_mode == "visible" else None),
         )

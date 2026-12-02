@@ -185,6 +185,12 @@ class VersionedWriteProvider:
             node = await self._inner.get_node(urn)
         except Exception:                                # pragma: no cover - provider read hiccup
             return None
+        if node is not None:
+            # Read through a mapped identity, the node may hold only that property: stamp its
+            # urn so the projector's urn-keyed MERGE lands on it rather than beside it.
+            stamp = getattr(self._inner, "stamp_identity_for", None)
+            if stamp is not None:
+                await stamp([urn])
         return None if node is None else {
             "op": "create", "entity_kind": "node", "entity_id": urn, "payload": _node_payload(node)}
 

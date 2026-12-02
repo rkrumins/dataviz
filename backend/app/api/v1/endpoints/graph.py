@@ -1416,62 +1416,13 @@ async def _resolve_data_source_id(
 # Graph endpoints                                                     #
 # ------------------------------------------------------------------ #
 
-# V1 trace sunset date — 2 weeks from the cutover. Update if the
-# deprecation window changes. RFC 8594 Sunset header format.
-_V1_TRACE_SUNSET = "Mon, 25 May 2026 00:00:00 GMT"
-
-
-@router.post("/trace", response_model=None, response_model_by_alias=False, deprecated=True, dependencies=[Depends(require_trace)])
-async def get_lineage_trace_deprecated(request: Request):
-    """**REMOVED — V1 trace is no longer served.**
-
-    The legacy ``/api/v1/{ws}/graph/trace`` endpoint backed by
-    ``engine.get_lineage()`` was the slow path that timed out on 100k+
-    node graphs. Skeleton-first replacement lives at
-    ``POST /api/v2/{ws}/graph/trace`` and serves the top-level Domain
-    skeleton in <100 ms.
-
-    Clients during the 2-week deprecation window receive HTTP 410 with
-    a ``Sunset`` header and a migration pointer. After the window the
-    route is removed entirely.
-    """
-    client_host = request.client.host if request.client else "?"
-    logger.warning(
-        "v1_trace_deprecated called from %s — clients must migrate to "
-        "POST /api/v2/{ws}/graph/trace",
-        client_host,
-    )
-    return JSONResponse(
-        status_code=410,
-        headers={
-            "Sunset": _V1_TRACE_SUNSET,
-            "Deprecation": "true",
-            "Link": '</api/v2/{ws_id}/graph/trace>; rel="successor-version"',
-        },
-        content={
-            "error": {
-                "code": "v1_trace_deprecated",
-                "message": (
-                    "POST /api/v1/{ws}/graph/trace has been removed. "
-                    "Use POST /api/v2/{ws}/graph/trace — the skeleton-first "
-                    "trace returns the top-level Domain skeleton by default "
-                    "and supports lazy drill-down via /trace/expand."
-                ),
-                "details": {
-                    "successor": "POST /api/v2/{ws_id}/graph/trace",
-                    "sunset": _V1_TRACE_SUNSET,
-                },
-            },
-        },
-    )
-
 
 # ----------------------------------------------------------------------------- #
 # Trace v2 — Cypher-native, ontology-aware lineage                             #
 #                                                                               #
-# Companion to the legacy /trace endpoint above. Pushes all traversal +        #
-# aggregation work into Cypher (per-hop set-based BFS), returns nodes already  #
-# at the requested hierarchy level, supports drill-down via /trace/expand.     #
+# Pushes all traversal + aggregation work into Cypher (per-hop set-based BFS), #
+# returns nodes already at the requested hierarchy level, supports drill-down  #
+# via /trace/expand.                                                            #
 # Cost is proportional to result size, not graph size — safe for million-node  #
 # graphs. See plan: /Users/.../plans/i-want-you-to-fluttering-badger.md         #
 # ----------------------------------------------------------------------------- #

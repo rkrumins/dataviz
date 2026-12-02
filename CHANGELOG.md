@@ -342,6 +342,62 @@ Every new capability ships behind its own switch, off by default.
 - **Links drawn or moved between Graph canvas cards are kept.** They went straight onto the canvas
   and were never saved; they are now staged for Review & Save, and only offered where the canvas
   takes edits.
+- **Trace and the focus lens work on a source whose node identity is mapped** (to `id` or any
+  other property, set on the data source, provider, workspace or platform). Entities the
+  aggregation's identity stamp had not reached yet — no `urn` — were shown on the canvas but were
+  invisible to the trace: an edge into one failed the whole page with a 500 (`GraphEdge targetUrn:
+  Input should be a valid string`), and an unstamped focus or partner could not be loaded. Every
+  query a trace makes now reads identity as the canvas does (`urn`, else the mapped property), as
+  an index seek, and a source that uses `urn` runs exactly the queries it did. An entity with no
+  identity at all is left out, once per trace, with a server warning naming it, never a 500. The
+  mapped property's index is now created on the first index sweep, and the coarse first paint
+  reads the roll-ups where they live in a dedicated projection.
+- **The canvas reads a source whose node identity is mapped the same way.** Expanding a container
+  with its sibling lineage — which the Context View does for every container — and reading the
+  relationships from, to or around an entity failed with a 500 when one end had not been stamped
+  yet, an unstamped container listed no children, and lineage into an unstamped entity was
+  missing. Container pages (single and batched), relationship reads, the relationship drawer, the
+  classic trace's expansion, the container lines drawn before a source's first aggregation run and
+  an export of its relationships now read identity as above, and a source that uses `urn` runs
+  exactly the queries it did.
+- **The rest of the app reads a source whose node identity is mapped the same way, too.** The
+  Graph and Hierarchy canvases' trace (finding its anchor, inheriting a container's lineage) and
+  its drill-down; showing a search hit or jumping to an entity (its ancestors, its parent);
+  browsing top-level entities, a layer's entities or an entity's descendants, where a page could
+  stop at an unstamped entity; the container lines drawn once a source is aggregated; checking
+  which entities a view's export or import holds, which reported an unstamped one as absent; and
+  editing a relationship, whose reply said the edit failed when it had not. A source that uses
+  `urn` runs exactly the queries it did, and a test now fails if a new graph read keys on `urn`
+  directly.
+- **Search finds every entity of a source whose node identity is mapped.** An entity the
+  identity stamp had not reached was in no search answer: no hit, count, catalog figure or
+  export row; a display rule never highlighted it; a name, a "within" or "inside" condition
+  could not name it; a Connections search left out its relationships. Every search reads the
+  mapped identity now, a page resumes on it, and a search kept from before a mapping changed is
+  not reused under it. A source that uses `urn` runs exactly the searches it did.
+- **Writing to an entity held by its mapped identity lands on it, never beside it.** A
+  relationship drawn to an entity the identity stamp had not reached, or a saved graph naming
+  one, created a second copy of it, or silently drew nothing while reporting success. The
+  entities a write addresses are stamped first, and the write then lands on them. Copies made
+  before this fix are merged into their originals by
+  `backend/scripts/merge_identity_duplicates.py --data-source-id <ds>`: a dry run lists them,
+  and `--apply` moves each copy's relationships onto its original and removes the copy (an
+  identity two entities hold is left alone).
+- **The classic trace's drill-down to a level, and its level-0 anchor, work on the graph store.**
+  Both read their containment walk in a form FalkorDB 4.18 rejects as soon as the walk finds
+  something: drilling a pair to a level answered with nothing ("descendants failed") on every
+  source, and a level-0 trace always fell back from its root anchor.
+- **The classic trace and its drill-down find their starting entities by type.** They looked
+  them up without one, which reads every entity in the graph: on 200,000 entities a drill to a
+  level took 47 ms (129 ms on a mapped identity) and now takes 2 ms; a column's trace took
+  48 ms (83 ms) and now takes 16 ms (19 ms).
+- **One entity the data source cannot answer no longer stops, or falsely fails, the rest of a
+  trace.** The walk sends the entries it still owes up to 500 at a time; one that failed stopped
+  that whole direction, and Try again re-sent the same batch. A failed batch now narrows to the
+  entity that fails it and the rest load. "Part of the lineage could not be loaded" counts the
+  steps that failed, not the ones still to load, the trace dock no longer says it while a trace is
+  simply still loading, and whether a trace lost something no longer depends on which of its two
+  first requests arrived last.
 - **The property catalog never loses rows past one reply from the graph store**, which cuts a
   reply at 10,000 rows without saying so. Keys come back as one row, values kept as raw text are
   read in pages, statements about keys ask about 500 at a time, and the tag-set cutoff fits inside a
@@ -379,6 +435,16 @@ Every new capability ships behind its own switch, off by default.
   character) travels in `properties_json`.
 - **Bring into history** copies every property the way the enable does; a value history can't
   hold is refused as such (422), not reported as an unavailable graph.
+
+### Removed
+
+- **`POST /api/v1/{ws_id}/graph/trace`**, which has answered `410 Gone` since its deprecation
+  window closed on 25 May 2026. It now answers `404`; trace with `POST …/graph/trace/closure`
+  or `POST …/graph/trace/v2`.
+- **The legacy lineage reads behind it** — `get_upstream`, `get_downstream`, `get_full_lineage`
+  and `get_trace_lineage` on every graph provider, `ContextEngine.get_lineage` — and the
+  frontend's `getUpstream`, `getDownstream`, `getFullLineage` and `useLineage`, which only ever
+  called that route. Also the unused GraphQL sketch in `backend/app/graphql`.
 
 ### Upgrading
 
