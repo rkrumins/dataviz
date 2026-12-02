@@ -402,7 +402,13 @@ try {
       await step(page, fixture, 'open r:0 (300 children)', () => pressIn(page, 'r:0', '.gx-chevron'))
       // It sorts past the 200 a window may show: Show more to the cap, then go to it (Locate).
       await showMoreUntil(page, fixture, 'r:0', 'r:0/f:0').catch(() => {})
-      if (!(await isDrawn(page, 'r:0/f:0'))) await step(page, fixture, 'go to r:0/f:0', () => page.evaluate(() => window.__harness.reveal('r:0/f:0')))
+      // A reveal answers at once and draws when its path has loaded: wait for the card.
+      if (!(await isDrawn(page, 'r:0/f:0'))) {
+        await step(page, fixture, 'go to r:0/f:0', async () => {
+          await page.evaluate(() => window.__harness.reveal('r:0/f:0'))
+          await page.waitForFunction(() => !!window.__rf.getInternalNode('r:0/f:0'), null, { timeout: 15_000 }).catch(() => {})
+        })
+      }
       if (!(await isDrawn(page, 'r:0/f:0'))) throw new Error('r:0/f:0 could not be reached')
       await step(page, fixture, 'open r:0/f:0 (100,000 children)', () => pressIn(page, 'r:0/f:0', '.gx-chevron'))
       for (let i = 1; i <= 8; i++) {
