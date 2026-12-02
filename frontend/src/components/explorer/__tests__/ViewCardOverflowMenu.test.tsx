@@ -13,9 +13,9 @@
  *
  * Also: Versions, Export and Update from file are a preview behind one admin switch.
  *
- * And the menu is not the card's: it sat inside an `overflow-hidden` card, so a
- * menu taller than the card was cut off there, and its last options could not
- * be scrolled to.
+ * And the menu opens over the card, not in it: it sat inside an `overflow-hidden`
+ * card, so a menu taller than the card was cut off there, and its last options
+ * could not be scrolled to.
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -41,7 +41,6 @@ import { updateViewVisibility } from '@/services/viewApiService'
 import { DEFAULT_FEATURES, useFeaturesStore } from '@/store/features'
 import { ViewEditorContext } from '@/components/layout/viewEditorContext'
 import { ViewCardOverflowMenu } from '../ViewCardOverflowMenu'
-import { placeMenu } from '../placeMenu'
 import { useDiscussionsDrawer } from '@/features/discussions/drawerStore'
 
 const mockSetVisibility = vi.mocked(updateViewVisibility)
@@ -242,9 +241,9 @@ describe('a menu taller than its card', () => {
         fireEvent.click(screen.getByRole('button'))
     }
 
-    it('opens outside the card, so the card cannot cut it off', () => {
+    it('opens as an anchored panel, which the card cannot cut off', () => {
         openInCard()
-        expect(screen.getByTestId('card').contains(screen.getByText('Delete'))).toBe(false)
+        expect(screen.getByText('Delete').closest('.anchored-panel')).not.toBeNull()
     })
 
     it('stays open when pressed inside, and closes when pressed elsewhere', () => {
@@ -253,29 +252,5 @@ describe('a menu taller than its card', () => {
         expect(screen.getByText('Delete')).toBeTruthy()
         fireEvent.mouseDown(document.body)
         expect(screen.queryByText('Delete')).toBeNull()
-    })
-})
-
-describe('placing the menu', () => {
-    const view = { width: 1440, height: 800 }
-
-    it('opens below the button, right edges aligned', () => {
-        expect(placeMenu({ top: 100, bottom: 130, right: 600 }, { width: 208, height: 300 }, view))
-            .toEqual({ top: 134, left: 392, maxHeight: 658 })
-    })
-
-    it('opens above when below has less room than it needs and above has more', () => {
-        expect(placeMenu({ top: 600, bottom: 630, right: 600 }, { width: 208, height: 300 }, view))
-            .toEqual({ top: 296, left: 392, maxHeight: 588 })
-    })
-
-    it('is held to the room the window leaves, and scrolls inside it', () => {
-        expect(placeMenu({ top: 300, bottom: 330, right: 600 }, { width: 208, height: 900 }, view))
-            .toEqual({ top: 334, left: 392, maxHeight: 458 })
-    })
-
-    it('keeps clear of the window\'s edges', () => {
-        expect(placeMenu({ top: 100, bottom: 130, right: 120 }, { width: 288, height: 100 }, view).left).toBe(8)
-        expect(placeMenu({ top: 100, bottom: 130, right: 1440 }, { width: 288, height: 100 }, view).left).toBe(1144)
     })
 })

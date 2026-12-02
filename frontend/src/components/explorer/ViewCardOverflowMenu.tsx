@@ -3,15 +3,12 @@
  * lifecycle actions: Delete, Change Visibility, Share — and, for a Context
  * View, keeping its layers as a layout template.
  *
- * PORTALED AND FIXED, placed against the "..." button: below it, or above when
- * below has less room, its height bound to the room the window leaves. It used
- * to sit inside the card, and the card is `overflow-hidden` — so a menu taller
+ * The menu is an AnchoredPanel: the card is `overflow-hidden`, and a menu taller
  * than the card (any card once Versions, Export and the rest are on, and every
- * card in the visibility panel) was cut off at the card's edge, and an
- * `overflow-hidden` box cannot be scrolled: the last options were unreachable.
+ * card in the visibility panel) was cut off at the card's edge with its last
+ * options out of reach.
  */
-import { useState, useRef, useEffect, useLayoutEffect, useCallback, useContext } from 'react'
-import { createPortal } from 'react-dom'
+import { useState, useRef, useEffect, useCallback, useContext } from 'react'
 import {
   MoreHorizontal, Pencil, Trash2, Share2, Eye, History, Settings2, Loader2, FileDown, FileUp, Milestone, LayoutTemplate,
   MessageCircleQuestion,
@@ -32,7 +29,7 @@ import { ViewEditorContext } from '@/components/layout/viewEditorContext'
 import { SaveAsTemplateDialog } from '@/components/templates/SaveAsTemplateDialog'
 import { useLayoutTemplatesEnabled } from '@/hooks/useLayoutTemplates'
 import type { ViewLayerConfig } from '@/types/schema'
-import { placeMenu } from './placeMenu'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import { useFeature } from '@/store/features'
 import { useDiscussionsDrawer } from '@/features/discussions/drawerStore'
 
@@ -87,49 +84,19 @@ export function ViewCardOverflowMenu({
   const viewEditor = useContext(ViewEditorContext)
   const importEnabled = portability.canImport && viewEditor !== null
   const menuRef = useRef<HTMLDivElement>(null)
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  const panelRef = useRef<HTMLDivElement>(null)
-  const [at, setAt] = useState<ReturnType<typeof placeMenu> | null>(null)
 
-  // Close on click outside — the menu itself is portaled, so it is outside `menuRef`.
+  // Close on click outside
   useEffect(() => {
     if (!isOpen) return
     const handleClick = (e: MouseEvent) => {
-      const target = e.target as Node
-      if (menuRef.current?.contains(target) || panelRef.current?.contains(target)) return
-      setIsOpen(false)
-      setVisibilitySubmenu(false)
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setIsOpen(false)
+        setVisibilitySubmenu(false)
+      }
     }
     document.addEventListener('mousedown', handleClick)
     return () => document.removeEventListener('mousedown', handleClick)
   }, [isOpen])
-
-  // Placed before paint, again when the panel changes size (the visibility panel is
-  // wider and taller), and whenever anything scrolls or the window resizes: the page
-  // keeps scrolling with the menu open, and the menu stays with its card. Capture,
-  // because that scroll may be in any ancestor.
-  useLayoutEffect(() => {
-    if (!isOpen) return
-    const place = () => {
-      const trigger = triggerRef.current
-      const panel = panelRef.current
-      if (!trigger || !panel) return
-      const size = {
-        width: panel.offsetWidth,
-        // Its whole content, not the height a previous placement capped it to.
-        height: panel.scrollHeight + panel.offsetHeight - panel.clientHeight,
-      }
-      const next = placeMenu(trigger.getBoundingClientRect(), size, { width: window.innerWidth, height: window.innerHeight })
-      setAt(prev => (prev && prev.top === next.top && prev.left === next.left && prev.maxHeight === next.maxHeight ? prev : next))
-    }
-    place()
-    window.addEventListener('scroll', place, true)
-    window.addEventListener('resize', place)
-    return () => {
-      window.removeEventListener('scroll', place, true)
-      window.removeEventListener('resize', place)
-    }
-  }, [isOpen, visibilitySubmenu])
 
   const handleVisibilityChange = useCallback(async (newVisibility: typeof visibility) => {
     if (newVisibility === visibility) { setIsOpen(false); setVisibilitySubmenu(false); return }
@@ -204,7 +171,6 @@ export function ViewCardOverflowMenu({
         />
       )}
       <button
-        ref={triggerRef}
         onClick={e => { e.preventDefault(); e.stopPropagation(); setIsOpen(!isOpen) }}
         aria-haspopup="menu"
         aria-expanded={isOpen}
@@ -213,13 +179,11 @@ export function ViewCardOverflowMenu({
         <MoreHorizontal className="w-4 h-4 text-ink-muted" />
       </button>
 
-      {isOpen && createPortal(
-        <div
-          ref={panelRef}
-          // Hidden for the one layout pass before it is placed.
-          style={{ position: 'fixed', top: at?.top ?? 0, left: at?.left ?? 0, maxHeight: at?.maxHeight, visibility: at ? undefined : 'hidden' }}
+      {isOpen && (
+        <AnchoredPanel
+          align="end"
           className={cn(
-            'py-1 z-50 overflow-y-auto overscroll-contain custom-scrollbar',
+            'py-1 custom-scrollbar',
             visibilitySubmenu ? 'w-72' : 'w-52',
             'bg-white dark:bg-slate-900 rounded-2xl shadow-lg',
             'border border-glass-border',
@@ -432,8 +396,7 @@ export function ViewCardOverflowMenu({
               </button>
             </>
           )}
-        </div>,
-        document.body,
+        </AnchoredPanel>
       )}
     </div>
   )
