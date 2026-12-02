@@ -10,6 +10,7 @@ import { Check, KeyRound, Loader2, Users } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { useIdpGroupPreview, useIdpGroupSuggestions } from '@/hooks/useWorkspaceGroups'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 export function IdpGroupInput({ value, onChange, label = 'Identity-provider group', autoFocus = false }: {
     value: string
@@ -48,21 +49,22 @@ export function IdpGroupInput({ value, onChange, label = 'Identity-provider grou
                     className="w-full rounded-lg border border-black/[0.08] dark:border-white/[0.10] bg-canvas py-2 pl-8 pr-3 text-sm text-ink outline-none focus:border-indigo-500"
                 />
                 {showList && (
-                    <ul id={listId} role="listbox" aria-label="Suggested groups"
-                        className="absolute left-0 right-0 top-full z-20 mt-1 max-h-56 overflow-y-auto rounded-xl border border-glass-border bg-canvas-elevated p-1 shadow-xl">
-                        {suggestions.map((s, i) => (
-                            <li key={s.idpGroup} id={`${listId}-${i}`} role="option" aria-selected={i === active}
-                                onMouseDown={e => { e.preventDefault(); pick(s.idpGroup) }}
-                                onMouseEnter={() => setActive(i)}
-                                className={cn('flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-sm text-ink',
-                                    i === active && 'bg-violet-500/[0.08]')}>
-                                <span className="truncate">{s.idpGroup}</span>
-                                {s.seenCount != null && (
-                                    <span className="shrink-0 text-[11px] text-ink-muted">{s.seenCount} {s.seenCount === 1 ? 'person' : 'people'}</span>
-                                )}
-                            </li>
-                        ))}
-                    </ul>
+                    <AnchoredPanel matchWidth="exact" className="max-h-56 rounded-xl border border-glass-border bg-canvas-elevated p-1 shadow-xl">
+                        <ul id={listId} role="listbox" aria-label="Suggested groups">
+                            {suggestions.map((s, i) => (
+                                <li key={s.idpGroup} id={`${listId}-${i}`} role="option" aria-selected={i === active}
+                                    onMouseDown={e => { e.preventDefault(); pick(s.idpGroup) }}
+                                    onMouseEnter={() => setActive(i)}
+                                    className={cn('flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-sm text-ink',
+                                        i === active && 'bg-violet-500/[0.08]')}>
+                                    <span className="truncate">{s.idpGroup}</span>
+                                    {s.seenCount != null && (
+                                        <span className="shrink-0 text-[11px] text-ink-muted">{s.seenCount} {s.seenCount === 1 ? 'person' : 'people'}</span>
+                                    )}
+                                </li>
+                            ))}
+                        </ul>
+                    </AnchoredPanel>
                 )}
             </div>
             <WhoWouldGetAccess idpGroup={q} />

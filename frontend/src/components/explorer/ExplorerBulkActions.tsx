@@ -12,6 +12,7 @@ import {
   type ViewVisibility,
 } from '@/lib/viewVisibility'
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 interface ExplorerBulkActionsProps {
   selectedCount: number
@@ -134,44 +135,40 @@ export function ExplorerBulkActions({
                     <ChevronDown className={cn('w-3 h-3 transition-transform duration-150', showVisMenu && 'rotate-180')} />
                   </button>
 
-                  <AnimatePresence>
-                    {showVisMenu && (
-                      <motion.div
-                        initial={{ opacity: 0, y: 8 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: 8 }}
-                        transition={{ duration: 0.15 }}
-                        className="absolute bottom-full mb-2 left-0 w-56 rounded-xl border border-glass-border bg-white dark:bg-slate-900 shadow-xl overflow-hidden"
-                      >
-                        <div className="px-3 py-2 border-b border-glass-border/50">
-                          <span className="text-[10px] uppercase tracking-wider font-bold text-ink-muted">
-                            Set visibility for {selectedCount} view{selectedCount !== 1 ? 's' : ''}
-                          </span>
-                        </div>
-                        {options.map(opt => {
-                          const Icon = opt.icon
-                          return (
-                            <button
-                              key={opt.value}
-                              onClick={() => {
-                                onChangeVisibility(opt.value)
-                                setShowVisMenu(false)
-                              }}
-                              className="w-full flex items-center gap-3 px-3 py-2.5 text-left hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
-                            >
-                              <div className="w-7 h-7 rounded-lg bg-accent-lineage/10 flex items-center justify-center shrink-0">
-                                <Icon className="w-3.5 h-3.5 text-accent-lineage" />
-                              </div>
-                              <div className="min-w-0">
-                                <div className="text-sm font-medium text-ink">{opt.label}</div>
-                                <div className="text-[11px] text-ink-muted">{opt.description}</div>
-                              </div>
-                            </button>
-                          )
-                        })}
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
+                  {showVisMenu && (
+                    <AnchoredPanel
+                      side="top"
+                      offset={8}
+                      className="w-56 rounded-xl border border-glass-border bg-white dark:bg-slate-900 shadow-xl overflow-hidden animate-in fade-in slide-in-from-bottom-2 duration-150"
+                    >
+                      <div className="px-3 py-2 border-b border-glass-border/50">
+                        <span className="text-[10px] uppercase tracking-wider font-bold text-ink-muted">
+                          Set visibility for {selectedCount} view{selectedCount !== 1 ? 's' : ''}
+                        </span>
+                      </div>
+                      {options.map(opt => {
+                        const Icon = opt.icon
+                        return (
+                          <button
+                            key={opt.value}
+                            onClick={() => {
+                              onChangeVisibility(opt.value)
+                              setShowVisMenu(false)
+                            }}
+                            className="w-full flex items-center gap-3 px-3 py-2.5 text-left hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                          >
+                            <div className="w-7 h-7 rounded-lg bg-accent-lineage/10 flex items-center justify-center shrink-0">
+                              <Icon className="w-3.5 h-3.5 text-accent-lineage" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-sm font-medium text-ink">{opt.label}</div>
+                              <div className="text-[11px] text-ink-muted">{opt.description}</div>
+                            </div>
+                          </button>
+                        )
+                      })}
+                    </AnchoredPanel>
+                  )}
                 </div>
 
                 {onExport && (

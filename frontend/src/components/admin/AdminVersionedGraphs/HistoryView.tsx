@@ -44,6 +44,7 @@ import {
 } from '@/services/settingsService'
 import { SOURCE_LABEL } from './meta'
 import { SettingsReview } from './SettingsReview'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 const say = (s: Setting | undefined, v: SettingValue | null) => (v === null ? 'Not set (inherits)' : s ? formatValue(s, v) : String(v))
 
@@ -254,23 +255,25 @@ function PersonFilter({ value, seen, onChange }: {
                     </button>
                 )}
             </div>
-            <ul id={`${id}-people`} role="listbox" aria-label="People" hidden={!showList}
-                className={cn('absolute left-0 top-full z-40 mt-1.5 max-h-72 w-72 overflow-y-auto rounded-2xl border border-glass-border/60 bg-canvas-elevated p-1.5',
+            <AnchoredPanel hidden={!showList} offset={6}
+                className={cn('max-h-72 w-72 rounded-2xl border border-glass-border/60 bg-canvas-elevated p-1.5',
                     'shadow-[0_1px_2px_rgba(15,23,42,0.08),0_18px_48px_-18px_rgba(15,23,42,0.45)] dark:shadow-[0_18px_48px_-18px_rgba(0,0,0,0.9)]')}>
-                {options.map((o, i) => (
-                    <li key={o.id} id={`${id}-person-${i}`} role="option" aria-selected={i === active}
-                        onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setActive(i)} onClick={() => pick(o)}
-                        className={cn('cursor-pointer rounded-xl px-3 py-1.5', i === active && 'bg-black/[0.05] dark:bg-white/[0.07]')}>
-                        <span className="block truncate text-[13px] font-medium text-ink">{o.label}</span>
-                        {o.detail && <span className="block truncate text-[11px] text-ink-secondary">{o.detail}</span>}
-                    </li>
-                ))}
-                {options.length === 0 && (
-                    <li role="presentation" className="px-3 py-2.5 text-xs text-ink-secondary">
-                        {searching ? 'Searching…' : term ? `Nobody found for “${term}”.` : 'Type a name or an email to find someone.'}
-                    </li>
-                )}
-            </ul>
+                <ul id={`${id}-people`} role="listbox" aria-label="People">
+                    {options.map((o, i) => (
+                        <li key={o.id} id={`${id}-person-${i}`} role="option" aria-selected={i === active}
+                            onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setActive(i)} onClick={() => pick(o)}
+                            className={cn('cursor-pointer rounded-xl px-3 py-1.5', i === active && 'bg-black/[0.05] dark:bg-white/[0.07]')}>
+                            <span className="block truncate text-[13px] font-medium text-ink">{o.label}</span>
+                            {o.detail && <span className="block truncate text-[11px] text-ink-secondary">{o.detail}</span>}
+                        </li>
+                    ))}
+                    {options.length === 0 && (
+                        <li role="presentation" className="px-3 py-2.5 text-xs text-ink-secondary">
+                            {searching ? 'Searching…' : term ? `Nobody found for “${term}”.` : 'Type a name or an email to find someone.'}
+                        </li>
+                    )}
+                </ul>
+            </AnchoredPanel>
         </div>
     )
 }
