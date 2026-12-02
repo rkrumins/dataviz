@@ -129,6 +129,10 @@ export function toFlowNodes(
         position: { x: box.x, y: box.y },
         width: box.w,
         height: box.h,
+        // Its size is the layout's, never measured: told, React Flow keeps what it knew of the node
+        // when the node changes (else a changed node is drawn off screen until measured again, and
+        // a glide re-creates every moving one each frame).
+        measured: { width: box.w, height: box.h },
         ...(parentId ? { parentId } : {}),
         zIndex: isFrame ? item.depth : Z.card,
         // A card rises above its neighbours while pointed at, so its hover tools (on its top edge)
@@ -165,7 +169,7 @@ export function toFlowNodes(
         key,
         dataKey,
         value: {
-          id: deck.id, type: NODE_TYPE.deck, position: { x: box.x, y: box.y }, width: box.w, height: box.h,
+          id: deck.id, type: NODE_TYPE.deck, position: { x: box.x, y: box.y }, width: box.w, height: box.h, measured: { width: box.w, height: box.h },
           zIndex: Z.card, className: 'gx-n-card', draggable: false, connectable: false, selectable: false, data,
         },
       }
@@ -195,7 +199,7 @@ export function toStubNodes(stubs: readonly BoundaryStub[], layout: BoardLayout,
     let y = Math.max(0, (layout.height - total) / 2)
     for (const s of list) {
       out.push({
-        id: s.id, type: NODE_TYPE.stub, position: { x, y }, width: w, height: h,
+        id: s.id, type: NODE_TYPE.stub, position: { x, y }, width: w, height: h, measured: { width: w, height: h },
         zIndex: Z.card, draggable: false, connectable: false, selectable: false,
         data: { kind: 'stub', side, entity: s.entity, weight: s.weight, ...(s.folded ? { folded: s.folded } : {}) },
       })

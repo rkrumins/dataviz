@@ -85,6 +85,6 @@ export function tweenFrame(
     const box = boxAt(n.id)
     if (!box) return n
     const parent = n.parentId ? boxAt(n.parentId) : undefined
-    return { ...n, position: { x: box.x - (parent?.x ?? 0), y: box.y - (parent?.y ?? 0) }, width: box.w, height: box.h }
+    return { ...n, position: { x: box.x - (parent?.x ?? 0), y: box.y - (parent?.y ?? 0) }, width: box.w, height: box.h, measured: { width: box.w, height: box.h } }
   })
 }

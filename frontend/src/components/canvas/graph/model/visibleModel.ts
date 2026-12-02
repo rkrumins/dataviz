@@ -72,6 +72,15 @@ export function stableOrder(ids: readonly string[], nodeIndex: ReadonlyMap<strin
 
 const NO_CHAIN: readonly string[] = []
 
+/** An open container's children in order, kept per list of loaded children (the containment
+ *  index's, the same array until what it holds changes) while what is loaded and what it keeps are
+ *  the same — opening, closing, Show more or a glide re-sort nothing (a container of 100,000 used
+ *  to be sorted whole on every change of the board). */
+const SORTED = new WeakMap<readonly string[], { nodeIndex: ReadonlyMap<string, LineageNode>; kept: ReadonlySet<string> | undefined; sorted: string[] }>()
+/** The top of the board in order, per loaded graph (its nodes array, its containment, what is kept
+ *  at the top). */
+const TOP_ORDER = new WeakMap<readonly LineageNode[], { containment: ContainmentIndex; kept: ReadonlySet<string> | undefined; order: string[] }>()
+
 /** An open container drawing what it holds inside it (not a rows card). */
 const isOpenFrame = (item: VisibleItem | undefined): item is VisibleEntity =>
   item?.kind === 'entity' && item.display === 'frame' && item.expanded
@@ -97,6 +106,16 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
       const node = nodeIndex.get(k)
       return isDrawable(k, node) && (!isRevealOnly(node) || !!keptHere?.has(k))
     })
+  }
+  const sortedKids = (id: string, loaded: string[]): string[] => {
+    const raw = containment.childrenOf.get(id)
+    if (!raw) return stableOrder(loaded, nodeIndex)
+    const keptHere = kept?.get(id)
+    const hit = SORTED.get(raw)
+    if (hit && hit.nodeIndex === nodeIndex && hit.kept === keptHere) return hit.sorted
+    const sorted = stableOrder(loaded, nodeIndex)
+    SORTED.set(raw, { nodeIndex, kept: keptHere, sorted })
+    return sorted
   }
 
   const childCountOf = (node: LineageNode): number | null => {
@@ -126,10 +145,12 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     const node = nodeIndex.get(id)
     if (!node || visiting.has(id)) return
     visiting.add(id)
-    const kids = stableOrder(kidsOf(id), nodeIndex)
+    const loadedKids = kidsOf(id)
     const count = childCountOf(node)
-    const isContainer = kids.length > 0 || (count == null ? typeHolds(node) : count > 0)
+    const isContainer = loadedKids.length > 0 || (count == null ? typeHolds(node) : count > 0)
     const open = isContainer && expanded.has(id)
+    // In order only where it shows them: a closed card needs how many, not which first.
+    const kids = open ? sortedKids(id, loadedKids) : loadedKids
     const isLoading = loading.has(id)
     const isFailed = failed.has(id)
     // Told by what pages brought: one child a reveal keeps says too little (a folder of a hundred
@@ -208,16 +229,23 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
 
   let rootIds: string[]
   if (scopeRootId && nodeIndex.has(scopeRootId)) {
-    rootIds = stableOrder(kidsOf(scopeRootId), nodeIndex)
+    rootIds = sortedKids(scopeRootId, kidsOf(scopeRootId))
   } else {
-    const top: string[] = []
     const keptTop = kept?.get(TOP)
-    for (const n of nodes) {
-      if (!isDrawable(n.id, n) || (isRevealOnly(n) && !keptTop?.has(n.id))) continue
-      const parentEdge = containment.parentEdgeOf.get(n.id)
-      if (!parentEdge || !nodeIndex.has(parentEdge.source)) top.push(n.id)
+    // The same loaded graph, the same top: found and sorted once (it was sorted whole on every
+    // change of the board, a thousand roots and more at every open and close).
+    const hit = TOP_ORDER.get(nodes)
+    if (hit && hit.containment === containment && hit.kept === keptTop) rootIds = hit.order
+    else {
+      const top: string[] = []
+      for (const n of nodes) {
+        if (!isDrawable(n.id, n) || (isRevealOnly(n) && !keptTop?.has(n.id))) continue
+        const parentEdge = containment.parentEdgeOf.get(n.id)
+        if (!parentEdge || !nodeIndex.has(parentEdge.source)) top.push(n.id)
+      }
+      rootIds = stableOrder(top, nodeIndex)
+      TOP_ORDER.set(nodes, { containment, kept: keptTop, order: rootIds })
     }
-    rootIds = stableOrder(top, nodeIndex)
   }
   const roots: string[] = []
   for (const id of rootIds) {

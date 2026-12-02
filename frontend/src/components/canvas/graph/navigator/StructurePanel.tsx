@@ -140,11 +140,17 @@ export const StructurePanel = memo(function StructurePanel({
     getItemKey,
   })
 
-  // A selection made anywhere (the board, the trail, a search) is brought into view here.
+  // A selection made anywhere (the board, the trail, a search) is brought into view here — once,
+  // when its row is first listed (not again on every change of the board: the list scrolled
+  // itself to it each time, and measured all its rows to do it).
   const lastSelected = selectedIds.at(-1)
+  const shownSelection = useRef<string | null>(null)
   useEffect(() => {
-    const index = lastSelected ? rowAt.get(lastSelected) : undefined
-    if (index !== undefined) virtualizer.scrollToIndex(index, { align: 'auto' })
+    if (!lastSelected || shownSelection.current === lastSelected) return
+    const index = rowAt.get(lastSelected)
+    if (index === undefined) return
+    shownSelection.current = lastSelected
+    virtualizer.scrollToIndex(index, { align: 'auto' })
   }, [lastSelected, rowAt, virtualizer])
 
   // ── Keys: the WAI-ARIA tree ──

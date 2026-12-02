@@ -187,6 +187,14 @@ Every new capability ships behind its own switch, off by default.
     how many the graph holds; a type opens to its entities a page at a time from the server, with a
     find box over them, and a click goes there on the board. On the 5.3-million-entity harness:
     4.2 million tables counted, a page of them in 0.2 s, one found by name in under a second.
+  - **Lighter with a thousand cards drawn:** cards off screen stay undrawn through every open,
+    close and glide (the board gives each its size, so nothing is measured to find out), a
+    container's children are sorted only while it is open and once per page, and the structure
+    panel scrolls to a selection once rather than on every change. Over the scale harness's
+    200-step churn (about 1,000 cards drawn, 11,000 loaded) the longest task per step fell from
+    305 to 109 ms (p50; 604 to 332 ms p95) and a step settles a third sooner. `graph-scale.mjs`
+    takes `--steps`, `--unminified`, `--profile=a-b` and `--trace=a-b` to show where a run's time
+    goes.
 - **Playground** (`playgroundEnabled`): your own workspace at its first stage — one shared sandbox
   anyone who can sign in may join, on its own sandbox provider, with a per-person graph quota.
   - **Three ways to start:** a sample (a retail pipeline, a customer 360, an ML feature pipeline),

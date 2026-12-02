@@ -8,6 +8,12 @@
  *   npm run harness:graph:scale -- scale-wide   some
  *   ... -- --dev                                against the dev server instead (readable profiles)
  *   ... -- --no-build                           reuse dist-harness/
+ *   ... -- --unminified                         build without minifying (readable profiles)
+ *   ... -- --steps=200                          scale-churn: this many steps
+ *   ... -- --profile=200-220                    scale-churn: a CPU profile over those steps, its
+ *                                               time by file and by function
+ *   ... -- --trace=200-205                      scale-churn: a performance trace over those steps,
+ *                                               the browser's time by kind (style, layout, paint…)
  *
  * Fixtures:
  *   scale-first      the first screen: 1,300 top-level entities, the first 200 drawn
@@ -40,6 +46,16 @@ const { chromium } = createRequire(import.meta.url)('playwright')
 const args = process.argv.slice(2)
 const DEV = args.includes('--dev')
 const BUILD = !args.includes('--no-build')
+const UNMINIFIED = args.includes('--unminified')
+const STEPS = Number(args.find((a) => a.startsWith('--steps='))?.slice(8) ?? 0) || null
+const TRACE = (() => {
+  const m = /^--trace=(\d+)-(\d+)$/.exec(args.find((a) => a.startsWith('--trace=')) ?? '')
+  return m ? { from: Number(m[1]), to: Number(m[2]) } : null
+})()
+const PROFILE = (() => {
+  const m = /^--profile=(\d+)-(\d+)$/.exec(args.find((a) => a.startsWith('--profile=')) ?? '')
+  return m ? { from: Number(m[1]), to: Number(m[2]) } : null
+})()
 const NAMES = args.filter((a) => !a.startsWith('--'))
 const ALL = ['scale-first', 'scale-wide', 'scale-wide-100k', 'scale-reveal', 'scale-search', 'scale-types', 'scale-deep30', 'scale-fanout', 'scale-churn']
 const FIXTURES = NAMES.length ? NAMES : ALL
@@ -56,7 +72,7 @@ async function serving() {
 let server = null
 if (!(await serving())) {
   if (!DEV && (BUILD || !existsSync('dist-harness/graph-harness.html'))) {
-    const built = spawnSync('npx', ['vite', 'build', '-c', 'vite.harness.config.ts'], { stdio: 'inherit' })
+    const built = spawnSync('npx', ['vite', 'build', '-c', 'vite.harness.config.ts', ...(UNMINIFIED ? ['--minify', 'false'] : [])], { stdio: 'inherit' })
     if (built.status !== 0) process.exit(built.status ?? 1)
   }
   const cmd = DEV ? ['vite', '--port', String(PORT), '--strictPort'] : ['vite', 'preview', '-c', 'vite.harness.config.ts']
@@ -210,6 +226,90 @@ function findChain() {
     }
   }
   return null
+}
+
+/** A CPU profile over some steps: where the main thread's time went, by file and by function. */
+const profiler = {
+  cdp: null,
+  async start(page) {
+    this.cdp = await page.context().newCDPSession(page)
+    await this.cdp.send('Profiler.enable')
+    await this.cdp.send('Profiler.setSamplingInterval', { interval: 250 })
+    await this.cdp.send('Profiler.start')
+  },
+  async stop(label) {
+    const { profile } = await this.cdp.send('Profiler.stop')
+    await this.cdp.detach()
+    const byId = new Map(profile.nodes.map((n) => [n.id, n]))
+    const fn = new Map()
+    const file = new Map()
+    let busy = 0
+    for (let i = 0; i < profile.samples.length; i++) {
+      const n = byId.get(profile.samples[i])
+      const ms = (profile.timeDeltas[i] ?? 0) / 1000
+      const name = n.callFrame.functionName || '(anon)'
+      if (name === '(idle)') continue
+      busy += ms
+      const f = (n.callFrame.url || '').split('/').pop()?.split('?')[0] || name
+      file.set(f, (file.get(f) ?? 0) + ms)
+      const key = `${name} ${f}:${n.callFrame.lineNumber + 1}`
+      fn.set(key, (fn.get(key) ?? 0) + ms)
+    }
+    // Inclusive: each sample counts once for every function on its stack (the board's own code).
+    const parent = new Map()
+    for (const n of profile.nodes) for (const c of n.children ?? []) parent.set(c, n.id)
+    const incl = new Map()
+    for (let i = 0; i < profile.samples.length; i++) {
+      const ms = (profile.timeDeltas[i] ?? 0) / 1000
+      const seen = new Set()
+      for (let id = profile.samples[i]; id != null; id = parent.get(id)) {
+        const n = byId.get(id)
+        const f = (n.callFrame.url || '').split('/').pop()?.split('?')[0] || ''
+        if (!f.startsWith('graph-') || !n.callFrame.functionName) continue
+        const key = `${n.callFrame.functionName} :${n.callFrame.lineNumber + 1}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        incl.set(key, (incl.get(key) ?? 0) + ms)
+      }
+    }
+    const top = (m, k) => [...m].sort((a, b) => b[1] - a[1]).slice(0, k).map(([key, ms]) => `      ${ms.toFixed(0).padStart(6)} ms  ${key}`).join('\n')
+    console.log(`  profile, ${label}: ${busy.toFixed(0)} ms busy\n    by file:\n${top(file, 8)}\n    by function:\n${top(fn, 30)}\n    the board's code, inclusive:\n${top(incl, 40)}`)
+  },
+}
+
+/** A performance trace over some steps: the main thread's time by the browser's kind of work. */
+const tracer = {
+  cdp: null,
+  events: [],
+  async start(page) {
+    this.cdp = await page.context().newCDPSession(page)
+    this.events = []
+    this.cdp.on('Tracing.dataCollected', (e) => { this.events.push(...e.value) })
+    await this.cdp.send('Tracing.start', { categories: 'devtools.timeline,disabled-by-default-devtools.timeline', transferMode: 'ReportEvents' })
+  },
+  async stop(label) {
+    const done = new Promise((r) => this.cdp.once('Tracing.tracingComplete', r))
+    await this.cdp.send('Tracing.end')
+    await done
+    await this.cdp.detach()
+    // The renderer's main thread: the thread the most RunTask time ran on.
+    const busy = new Map()
+    for (const e of this.events) if (e.name === 'RunTask' && e.dur) busy.set(`${e.pid}:${e.tid}`, (busy.get(`${e.pid}:${e.tid}`) ?? 0) + e.dur)
+    const main = [...busy].sort((a, b) => b[1] - a[1])[0]?.[0]
+    const byName = new Map()
+    const add = (name, us) => byName.set(name, (byName.get(name) ?? 0) + us / 1000)
+    const open = []
+    for (const e of this.events.filter((x) => `${x.pid}:${x.tid}` === main).sort((a, b) => a.ts - b.ts)) {
+      if (e.ph === 'X' && e.dur) add(e.name, e.dur)
+      else if (e.ph === 'B') open.push(e)
+      else if (e.ph === 'E') {
+        const b = open.pop()
+        if (b) add(b.name, e.ts - b.ts)
+      }
+    }
+    const rows = [...byName].sort((a, b) => b[1] - a[1]).slice(0, 18).map(([k, ms]) => `      ${ms.toFixed(0).padStart(6)} ms  ${k}`).join('\n')
+    console.log(`  trace, ${label} (main thread, inclusive):\n${rows}`)
+  },
 }
 
 /** A seeded random number generator, so a churn run can be replayed. */
@@ -435,7 +535,7 @@ try {
       const random = rng(20261201)
       await loadTopUntil(page, fixture, 'r:5')
       await step(page, fixture, 'open r:5', () => pressIn(page, 'r:5', '.gx-chevron'))
-      for (let i = 1; i <= BUDGETS.churnSteps; i++) {
+      for (let i = 1; i <= (STEPS ?? BUDGETS.churnSteps); i++) {
         const nodes = await page.evaluate(() => window.__rf.getNodes().map((n) => ({ id: n.id, type: n.type, open: n.data?.entity?.expanded ?? false, container: n.data?.entity?.isContainer ?? false })))
         const roll = random()
         const containers = nodes.filter((n) => n.container)
@@ -462,6 +562,8 @@ try {
           label = `open ${pick.id} (again)`
           act = () => pressIn(page, pick.id, '.gx-chevron')
         } else continue
+        if (PROFILE && i === PROFILE.from) await profiler.start(page)
+        if (TRACE && i === TRACE.from) await tracer.start(page)
         // Every fifth step, sample the glide too.
         if (i % 5 === 0) {
           const sample = page.evaluate(() => window.__gxSample(400))
@@ -471,6 +573,8 @@ try {
         } else {
           await step(page, fixture, `${i}. ${label}`, act).catch((e) => fail(fixture, `${label}: ${e.message}`))
         }
+        if (PROFILE && i === PROFILE.to) await profiler.stop(`steps ${PROFILE.from}–${PROFILE.to}`)
+        if (TRACE && i === TRACE.to) await tracer.stop(`steps ${TRACE.from}–${TRACE.to}`)
       }
     }
 

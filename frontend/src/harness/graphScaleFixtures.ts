@@ -42,7 +42,17 @@ export type ScaleKind = 'domain' | 'folder' | 'table' | 'column'
 const FLOW = 'FLOWS_TO'
 const COLLATOR = new Intl.Collator(undefined, { numeric: true })
 
-const segments = (urn: string) => urn.split('/')
+// Asked of the same URNs over and over as the board pages and projects (the harness serves in the
+// board's own thread: its time is the board's), so each split is kept, a bounded number of them.
+const SPLIT = new Map<string, string[]>()
+const segments = (urn: string): string[] => {
+  let parts = SPLIT.get(urn)
+  if (!parts) {
+    if (SPLIT.size > 200_000) SPLIT.clear()
+    SPLIT.set(urn, (parts = urn.split('/')))
+  }
+  return parts
+}
 const indexOf = (seg: string) => Number(seg.slice(seg.indexOf(':') + 1))
 const parentPath = (urn: string): string | null => {
   const i = urn.lastIndexOf('/')
@@ -189,7 +199,16 @@ export function scaleEstate(spec: ScaleSpec = SCALE_SPEC): EstateModel & {
     return hubList
   }
   /** The tables a table flows into. */
+  const flows = new Map<string, string[]>()
   function flowsFrom(urn: string): string[] {
+    const known = flows.get(urn)
+    if (known) return known
+    if (flows.size > 200_000) flows.clear()
+    const out = flowsOf(urn)
+    flows.set(urn, out)
+    return out
+  }
+  function flowsOf(urn: string): string[] {
     if (kindOf(urn) !== 'table') return []
     const out: string[] = []
     const hs = hubs()

@@ -5,6 +5,7 @@ node_modules
 dist
 dist-ssr
 dist-harness
+dist-harness-prof
 *.local
 
 # Editor
