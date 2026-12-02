@@ -16,6 +16,7 @@ import {
 } from 'react'
 
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 
 export const fieldClass = cn(
@@ -248,9 +249,9 @@ export function KeyCombobox({
             </button>
 
             {open && (
-                <div
+                <AnchoredPanel
+                    matchWidth="exact"
                     className={cn(
-                        "absolute left-0 right-0 top-full mt-1 z-20",
                         "rounded-lg border border-glass-border",
                         "bg-canvas-elevated/95 backdrop-blur-md shadow-xl shadow-black/30",
                         "max-h-60 overflow-y-auto py-1",
@@ -293,7 +294,7 @@ export function KeyCombobox({
                             )
                         })
                     )}
-                </div>
+                </AnchoredPanel>
             )}
         </div>
     )
