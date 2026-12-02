@@ -3,15 +3,15 @@
  * container's "+N more" tile — one line per pair of drawn ends; a holder's roll-ups keep only the
  * flows into its children not loaded yet; the budget draws what each Edge density mode says.
  */
+import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import { containmentIndexOf } from '@/lib/storeIndex'
 import type { AggregatedEdgeInfo } from '@/providers/GraphDataProvider'
 import type { LineageEdge } from '@/store/canvas'
 import { OrderMemory } from '../layout/orderMemory'
-import { boundaryStubs, fanSlots, foldIntoDecks, foldStubs, lineFrontier, linkTypesOf, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from '../model/lines'
-import { moreTileId } from '../model/types'
-import { isDrawable } from '../model/visibleModel'
+import { boundaryStubs, fanSlots, foldIntoDecks, foldStubs, lineFrontier, LineMemory, linkTypesOf, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from '../model/lines'
+import { moreTileId, type VisibleTree } from '../model/types'
 import { estate, node, tree, type Estate } from './fixtures'
 
 const cell = (s: string, t: string, n: number, types = ['TRANSFORMS']): AggregatedEdgeInfo =>
@@ -22,8 +22,7 @@ const flow = (s: string, t: string, type = 'TRANSFORMS'): LineageEdge =>
 function board(est: Estate, expanded: string[], cells: AggregatedEdgeInfo[] = [], flows: LineageEdge[] = [], windows: Record<string, number> = {}) {
   const t = tree(est, { expanded: new Set(expanded), windows })
   const containment = containmentIndexOf(est.edges, ['CONTAINS'])
-  const byId = new Map(est.nodes.map((n) => [n.id, n]))
-  const frontier = lineFrontier(t, (id) => (containment.childrenOf.get(id) ?? []).filter((k) => isDrawable(k, byId.get(k))))
+  const frontier = lineFrontier(t)
   const projection = projectLines({
     tree: t,
     parentOf: (id) => containment.parentEdgeOf.get(id)?.source,
@@ -36,14 +35,18 @@ function board(est: Estate, expanded: string[], cells: AggregatedEdgeInfo[] = []
 }
 
 describe('the lineage frontier', () => {
-  it('is the closed cards, the rows, and the loaded children an open window leaves out', () => {
+  it('is the closed cards and the rows drawn — never the children a window leaves out', () => {
     const est = estate(2, 14)
     const b = board(est, ['d0'])
     expect(b.frontier.rows).toContain('d1')
     expect(b.frontier.rows).toContain('d0.s0')
-    expect(b.frontier.rows).toContain('d0.s13')          // loaded, past the window of 12
+    expect(b.frontier.rows).not.toContain('d0.s13')      // loaded, past the window of 12
     expect(b.frontier.rows).not.toContain('d0')           // open: its children stand for it
-    expect(b.frontier.holders).toEqual([])                 // every child loaded
+    expect(b.frontier.holders).toEqual(['d0'])             // its "+2 more" stands for the rest
+  })
+
+  it('holds nothing for an open container that draws all it holds', () => {
+    expect(board(estate(1, 3), ['d0']).frontier.holders).toEqual([])
   })
 
   it('names the open containers with children not loaded yet as holders', () => {
@@ -88,26 +91,38 @@ describe('lines on the board', () => {
   })
 
   it('lands what an open window leaves out on its "+N more" tile', () => {
-    const b = board(estate(2, 14), ['d0'], [cell('d0.s13', 'd1', 5), cell('d0.s0', 'd1', 2)])
+    // d0 → d1: 7 flows; 2 of them from the drawn s0, the rest from s12 and s13 past the window.
+    const b = board(estate(2, 14), ['d0'], [cell('d0', 'd1', 7), cell('d0.s0', 'd1', 2)])
     expect(b.line(`${moreTileId('d0')}>d1`)).toMatchObject({ weight: 5, partial: true, sourceEntity: 'd0' })
     expect(b.line('d0.s0>d1')).toMatchObject({ weight: 2, partial: false })
+  })
+
+  it('lands a loaded relationship of a child past the window on its "+N more" tile', () => {
+    const b = board(estate(2, 14), ['d0'], [], [flow('d0.s13.a0', 'd1')])
+    expect(b.line(`${moreTileId('d0')}>d1`)).toMatchObject({ weight: 1, rollup: false, sourceEntity: 'd0' })
+  })
+
+  it('draws the flows between what two windows leave out, tile to tile', () => {
+    const b = board(estate(2, 14), ['d0', 'd1'], [cell('d0', 'd1', 9), cell('d0.s0', 'd1', 4)])
+    expect(b.line(`${moreTileId('d0')}>${moreTileId('d1')}`)!.weight).toBe(5)
+    expect(b.line(`d0.s0>${moreTileId('d1')}`)!.weight).toBe(4)
   })
 
   it('lands a rows card’s rows past its window on its footer', () => {
     const est = estate(2, 14)
     const table = 'd0.s0.a0.t0'
-    const b = board(est, ['d0', 'd0.s0', 'd0.s0.a0', table], [cell(`${table}.c13`, 'd1', 3)])
+    const b = board(est, ['d0', 'd0.s0', 'd0.s0.a0', table], [cell(table, 'd1', 3)])
     expect(b.line(`${table}#more>d1`)).toMatchObject({ weight: 3, partial: true, sourceEntity: table })
   })
 
   it('keeps of a holder’s roll-ups only the flows into its children not loaded yet', () => {
     const est = estate(2, 14)
     est.nodes = est.nodes.map((n) => (n.id === 'd0' ? node('d0', 'domain', 'd0', 30) : n))
-    // d0 → d1: 100 flows in all; 10 from the shown s0, 5 from the loaded-but-hidden s13, and the
-    // rest from the 16 systems not loaded.
+    // d0 → d1: 100 flows in all; 10 from the shown s0, the rest from the two loaded past the
+    // window (s13's cell, left over from before, counts for nothing) and the 16 not loaded.
     const b = board(est, ['d0'], [cell('d0', 'd1', 100), cell('d0.s0', 'd1', 10), cell('d0.s13', 'd1', 5)])
     expect(b.line('d0.s0>d1')!.weight).toBe(10)
-    expect(b.line(`${moreTileId('d0')}>d1`)!.weight).toBe(90)   // 5 hidden + 85 not loaded
+    expect(b.line(`${moreTileId('d0')}>d1`)!.weight).toBe(90)
   })
 
   it('draws no line between a holder and an entity inside it', () => {
@@ -134,6 +149,92 @@ describe('lines on the board', () => {
     const one = board(est, [], cells).projection.lines
     const two = board(est, [], [...cells].reverse()).projection.lines
     expect(two).toEqual(one)
+  })
+})
+
+describe('placing every loaded relationship', () => {
+  const est = estate(3, 4)
+  const ids = est.nodes.map((n) => n.id)
+  const containers = est.nodes.filter((n) => (n.data.childCount ?? 0) > 0).map((n) => n.id)
+  const containment = containmentIndexOf(est.edges, ['CONTAINS'])
+  const parentOf = (id: string) => containment.parentEdgeOf.get(id)?.source
+  /** The reference: each end walked up on its own, nothing remembered. */
+  const walk = (t: VisibleTree, id: string): string | null => {
+    const own = t.items.get(id)
+    if (own) return own.kind === 'row' ? `${own.parentId}#row:${id}` : own.kind === 'entity' ? id : null
+    const seen = new Set([id])
+    let p = parentOf(id)
+    while (p !== undefined && !seen.has(p)) {
+      seen.add(p)
+      const above = t.items.get(p)
+      if (above?.kind === 'row') return `${above.parentId}#row:${p}`
+      if (above && above.kind !== 'entity') return null
+      if (above && !above.expanded) return p
+      if (above?.display === 'rows') return above.hiddenChildren == null || above.hiddenChildren > 0 ? `${p}#more` : p
+      if (above) return t.items.has(moreTileId(p)) ? moreTileId(p) : p
+      p = parentOf(p)
+    }
+    return null
+  }
+
+  it('lands each where a walk of its own would, whatever is open and however wide', () => {
+    fc.assert(fc.property(
+      // Each container picked opens with every container above it, so deep levels draw.
+      fc.subarray(containers, { maxLength: 12 }).map((picked) => picked.flatMap((id) => {
+        const chain = [id]
+        for (let p = parentOf(id); p !== undefined; p = parentOf(p)) chain.push(p)
+        return chain
+      })),
+      fc.array(fc.tuple(fc.constantFrom(...ids), fc.constantFrom(...ids)), { maxLength: 80 }),
+      fc.integer({ min: 1, max: 5 }),
+      (open, pairs, window) => {
+        const t = tree(est, { expanded: new Set(open), frameWindow: window, rowsWindow: window })
+        const flows = pairs.map(([a, b], i) => ({ ...flow(a, b), id: `f${i}` }) as LineageEdge)
+        const p = projectLines({ tree: t, parentOf, relationships: flows, cells: [], frontier: lineFrontier(t) })
+        const want = new Map<string, number>()
+        for (const [a, b] of pairs) {
+          const s = walk(t, a)
+          const e = walk(t, b)
+          if (s && e && s !== e) want.set(`${s}>${e}`, (want.get(`${s}>${e}`) ?? 0) + 1)
+        }
+        expect(new Map(p.lines.map((l) => [l.id, l.weight]))).toEqual(want)
+      }), { numRuns: 150 })
+  })
+})
+
+describe('a projection remembered from one change to the next', () => {
+  const est = estate(3, 3)
+  const containment = containmentIndexOf(est.edges, ['CONTAINS'])
+  const parentOf = (id: string) => containment.parentEdgeOf.get(id)?.source
+  const project = (memory: LineMemory, expanded: string[], cells: AggregatedEdgeInfo[]) => {
+    const t = tree(est, { expanded: new Set(expanded) })
+    return memory.project({ tree: t, parentOf, relationships: [], cells, frontier: lineFrontier(t) })
+  }
+
+  it('is the same projection when nothing it draws changed', () => {
+    const memory = new LineMemory()
+    const cells = [cell('d0', 'd1', 4), cell('d1', 'd2', 6)]
+    const one = project(memory, [], cells)
+    expect(project(memory, [], [...cells])).toBe(one)
+  })
+
+  it('keeps the lines that came out the same, and only those', () => {
+    const memory = new LineMemory()
+    const one = project(memory, [], [cell('d0', 'd1', 4), cell('d1', 'd2', 6)])
+    const two = project(memory, [], [cell('d0', 'd1', 4), cell('d1', 'd2', 7)])
+    expect(two).not.toBe(one)
+    expect(two.lines.find((l) => l.id === 'd0>d1')).toBe(one.lines.find((l) => l.id === 'd0>d1'))
+    expect(two.lines.find((l) => l.id === 'd1>d2')).not.toBe(one.lines.find((l) => l.id === 'd1>d2'))
+    expect(two.lines.find((l) => l.id === 'd1>d2')!.weight).toBe(7)
+  })
+
+  it('equals a projection made afresh', () => {
+    const memory = new LineMemory()
+    project(memory, [], [cell('d0', 'd1', 4)])
+    const t = tree(est, { expanded: new Set(['d0']) })
+    const cells = [cell('d0.s0', 'd1', 3), cell('d0.s2', 'd2', 1)]
+    const fresh = projectLines({ tree: t, parentOf, relationships: [], cells, frontier: lineFrontier(t) })
+    expect(project(memory, ['d0'], cells)).toEqual(fresh)
   })
 })
 
@@ -172,7 +273,14 @@ describe('lineage between siblings', () => {
   })
 
   it('orders nothing by a line to a "+N more" tile', () => {
-    const b = board(estate(1, 14), ['d0'], [cell('d0.s13', 'd0.s0', 2)])
+    const b = board(estate(1, 14), ['d0'], [], [flow('d0.s13', 'd0.s0')])
+    expect(b.projection.lines).toHaveLength(1)
+    expect(siblingLinks(b.projection.lines, b.t).size).toBe(0)
+  })
+
+  it('orders nothing by a line between an entity and one inside it', () => {
+    const b = board(estate(1, 3), ['d0', 'd0.s0'], [], [flow('d0.s0', 'd0.s0.a1')])
+    expect(b.line('d0.s0>d0.s0.a1')).toBeDefined()
     expect(siblingLinks(b.projection.lines, b.t).size).toBe(0)
   })
 })
@@ -194,8 +302,7 @@ describe('lineage leaving a scope', () => {
   function scoped(est: Estate, scope: string, boundary: string[], cells: AggregatedEdgeInfo[], flows: LineageEdge[] = []) {
     const t = tree(est, { scopeRootId: scope })
     const containment = containmentIndexOf(est.edges, ['CONTAINS'])
-    const byId = new Map(est.nodes.map((n) => [n.id, n]))
-    const frontier = lineFrontier(t, (id) => (containment.childrenOf.get(id) ?? []).filter((k) => isDrawable(k, byId.get(k))))
+    const frontier = lineFrontier(t)
     return projectLines({
       tree: t, parentOf: (id) => containment.parentEdgeOf.get(id)?.source,
       relationships: flows, cells, frontier: { ...frontier, boundary },
@@ -225,13 +332,12 @@ describe('links — the view’s other relationships', () => {
   const project = (expanded: string[], links: LineageEdge[], flows: LineageEdge[] = []) => {
     const t = tree(est, { expanded: new Set(expanded) })
     const containment = containmentIndexOf(est.edges, ['CONTAINS'])
-    const byId = new Map(est.nodes.map((n) => [n.id, n]))
     return projectLines({
       tree: t,
       parentOf: (id) => containment.parentEdgeOf.get(id)?.source,
       relationships: flows,
       cells: [],
-      frontier: lineFrontier(t, (id) => (containment.childrenOf.get(id) ?? []).filter((k) => isDrawable(k, byId.get(k)))),
+      frontier: lineFrontier(t),
       links,
     })
   }

@@ -195,6 +195,14 @@ Every new capability ships behind its own switch, off by default.
     305 to 109 ms (p50; 604 to 332 ms p95) and a step settles a third sooner. `graph-scale.mjs`
     takes `--steps`, `--unminified`, `--profile=a-b` and `--trace=a-b` to show where a run's time
     goes.
+  - **Lines that cost what is drawn, and hovers that cost no more than they show:** a container's
+    "+N more" stands for everything it does not draw — one holder the board asks about, not each
+    child behind it — so what the board asks and lays lines over grows with what is drawn, never
+    with what is loaded (two "+N more" still meet); lines that come out the same are kept, so
+    nothing redraws them. Lines dim and light at once rather than fading: a fade was an event per
+    line, so with a thousand cards drawn every hover sent thousands. Cards gliding under a still
+    pointer no longer light up as they pass. Over the scale churn's steps 100–200, click to next
+    paint fell from 504 to 232 ms (p50; 1,232 to 464 ms p95).
 - **Playground** (`playgroundEnabled`): your own workspace at its first stage — one shared sandbox
   anyone who can sign in may join, on its own sandbox provider, with a per-person graph quota.
   - **Three ways to start:** a sample (a retail pipeline, a customer 360, an ML feature pipeline),

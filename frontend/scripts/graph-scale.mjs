@@ -168,6 +168,9 @@ async function step(page, fixture, label, act) {
     dom: document.getElementsByTagName('*').length,
     held: window.__harness.held(),
     check: window.__gxCheck(),
+    // What the last projection read: the loaded relationships and the roll-up cells.
+    rels: window.__gxProbe?.get('lines.input'),
+    cells: window.__gxProbe?.get('lines.cells'),
   }))
   const t = (name) => m.probes?.timings?.[name]
   const row = {
@@ -178,12 +181,14 @@ async function step(page, fixture, label, act) {
     lines: t('board.lines') && +t('board.lines').max.toFixed(1),
     layout: t('board.layout') && +t('board.layout').max.toFixed(1),
     toFlow: t('board.toFlow') && +t('board.toFlow').max.toFixed(1),
+    rels: m.rels,
+    cells: m.cells,
     rebuilds: (m.probes?.counts?.['index.nodes'] ?? 0) + (m.probes?.counts?.['index.containment'] ?? 0),
     primed: m.probes?.counts?.['prime.rows'] ?? 0,
     overlaps: m.check.count,
   }
   ;(results[fixture] ??= []).push(row)
-  console.log(`  · ${label.padEnd(40)} ${String(wall).padStart(6)} ms  paint ${String(row.paint).padStart(4)}  longest ${String(row.longest).padStart(4)}  nodes ${String(row.nodes).padStart(5)}  held ${String(row.held).padStart(7)}  rebuilds ${row.rebuilds}  overlaps ${row.overlaps}${calm ? '' : '  (not settled)'}`)
+  console.log(`  · ${label.padEnd(40)} ${String(wall).padStart(6)} ms  paint ${String(row.paint).padStart(4)}  longest ${String(row.longest).padStart(4)}  nodes ${String(row.nodes).padStart(5)}  held ${String(row.held).padStart(7)}  cells ${String(row.cells ?? 0).padStart(6)}  rebuilds ${row.rebuilds}  overlaps ${row.overlaps}${calm ? '' : '  (not settled)'}`)
   if (m.check.count > 0) fail(fixture, `${label}: ${m.check.count} geometry problems — ${JSON.stringify(m.check.problems.slice(0, 3))}`)
   return row
 }

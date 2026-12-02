@@ -5,11 +5,13 @@
  * Flows come from two places, as on the Context View:
  *  - RELATIONSHIPS loaded with the entities (the store's lineage edges): one flow each.
  *  - ROLL-UPS: for each pair of FRONTIER entities — those that stand for everything under them on
- *    the board: a closed card, a row, a loaded child an open container's window leaves out — how
- *    many flows run between their subtrees (the pair ledger, `useAggregatedLineage`). And the
- *    frontier's roll-ups with each HOLDER — an open container with children not loaded yet
- *    (`useHolderRollups`) — of which a line keeps only what the entities loaded under the holder
- *    do not carry: the flows into its children not loaded yet.
+ *    the board: a closed card, a row — how many flows run between their subtrees (the pair
+ *    ledger, `useAggregatedLineage`). And their roll-ups with each HOLDER — an open container that
+ *    draws less than it holds: children its window leaves out, or not loaded yet
+ *    (`useHolderRollups`) — and the holders' with one another, of which a line keeps only what the
+ *    entities drawn under the holder do not carry: the flows into the children it does not draw,
+ *    on its "+N more". So what the frontier asks about grows with what is drawn, never with what
+ *    is loaded.
  *
  * An end lands on what is drawn for it: itself (a card, an open container's header, a row), else
  * the nearest drawn container above it — a closed card stands for everything inside it; an open
@@ -29,7 +31,7 @@ import type { AggregatedEdgeInfo } from '@/providers/GraphDataProvider'
 import type { LineageEdge } from '@/store/canvas'
 import { normalizeEdgeType } from '@/store/schema'
 import type { SiblingEdge } from '../layout/order'
-import { TOP, moreTileId, stubTileId, type VisibleEntity, type VisibleTree } from './types'
+import { TOP, moreTileId, stubTileId, type VisibleEntity, type VisibleItem, type VisibleTree } from './types'
 
 /** Where a line meets the board. */
 export interface LineEnd {
@@ -65,7 +67,7 @@ export interface BoardLine {
 export interface LineFrontier {
   /** Entities that stand for everything under them, in board order. */
   rows: string[]
-  /** Open containers with children not loaded yet. */
+  /** Open containers that draw less than they hold. */
   holders: string[]
   /** Focused inside a container: what lies outside the scope (see above). */
   boundary?: readonly string[]
@@ -82,6 +84,9 @@ export interface LineInput {
   frontier: LineFrontier
   /** The view's other relationships loaded with the entities (links): drawn per type. */
   links?: readonly LineageEdge[]
+  /** The board's last projection: a line that comes out the same is that line, and a projection
+   *  that comes out the same is that projection — so nothing drawn from them draws again. */
+  previous?: LineProjection
 }
 
 export interface LineProjection {
@@ -96,18 +101,18 @@ export interface LineProjection {
 export const endKey = (end: LineEnd) => (end.slot ? `${end.node}#${end.slot}` : end.node)
 export const rowSlot = (rowId: string) => `row:${rowId}`
 
-/** What an end of the board stands for, on the frontier: closed cards, rows, and the loaded
- *  children each open container's window leaves out — and the open containers holding more than
- *  is loaded. `kidsOf`: an entity's loaded, drawable children. */
-export function lineFrontier(tree: VisibleTree, kidsOf: (id: string) => readonly string[]): LineFrontier {
+/** What an end of the board stands for, on the frontier: closed cards and rows — and the open
+ *  containers that draw less than they hold (children past the window, or not loaded yet), whose
+ *  "+N more" stands for the rest. */
+export function lineFrontier(tree: VisibleTree): LineFrontier {
   const rows: string[] = []
   const holders: string[] = []
   for (const item of tree.items.values()) {
-    if (item.kind === 'row') { rows.push(item.id); continue }
-    if (item.kind !== 'entity') continue
-    if (!item.expanded) { rows.push(item.id); continue }
-    for (const kid of kidsOf(item.id)) if (!tree.items.has(kid)) rows.push(kid)
-    if (item.childCount != null ? item.childCount > item.loadedChildren : item.hiddenChildren == null) holders.push(item.id)
+    if (item.kind === 'row') rows.push(item.id)
+    else if (item.kind === 'entity') {
+      if (!item.expanded) rows.push(item.id)
+      else if (item.hiddenChildren !== 0) holders.push(item.id)
+    }
   }
   return { rows, holders }
 }
@@ -122,80 +127,126 @@ interface Acc {
   rollupMember: boolean
 }
 
-export function projectLines({ tree, parentOf, relationships, cells, frontier, links = [] }: LineInput): LineProjection {
+export function projectLines({ tree, parentOf, relationships, cells, frontier, links = [], previous }: LineInput): LineProjection {
   const items = tree.items
 
-  /** An open container's end for what its window leaves out. */
+  // Each end is one object, known by its key: flows gather by identity, and no string is built per
+  // relationship — at a hundred thousand loaded, they are most of the work.
+  const interned = new Map<string, LineEnd>()
+  const keys = new Map<LineEnd, string>()
+  const endAt = (node: string, slot: string): LineEnd => {
+    const key = slot ? `${node}#${slot}` : node
+    let end = interned.get(key)
+    if (!end) {
+      end = { node, slot }
+      interned.set(key, end)
+      keys.set(end, key)
+    }
+    return end
+  }
+  const keyOf = (end: LineEnd) => keys.get(end)!
+
+  /** An open container's end for what it does not draw. */
   const moreEnd = (entity: VisibleEntity): LineEnd => {
     if (entity.display === 'rows') {
       const footer = entity.hiddenChildren == null || entity.hiddenChildren > 0
-      return { node: entity.id, slot: footer ? 'more' : '' }
+      return endAt(entity.id, footer ? 'more' : '')
     }
     const tile = moreTileId(entity.id)
-    return items.has(tile) ? { node: tile, slot: '' } : { node: entity.id, slot: '' }
+    return items.has(tile) ? endAt(tile, '') : endAt(entity.id, '')
   }
+  /** What a drawn item stands for to what lies under it. */
+  const endFor = (id: string, item: VisibleItem): LineEnd | null =>
+    item.kind === 'row' ? endAt(item.parentId, rowSlot(id))
+      : item.kind === 'entity' ? (item.expanded ? moreEnd(item) : endAt(id, ''))
+      : null
 
-  const ancestors = (id: string): string[] => {
+  const ancestry = new Map<string, readonly string[]>()
+  const ancestors = (id: string): readonly string[] => {
+    const known = ancestry.get(id)
+    if (known) return known
     const out: string[] = []
     const seen = new Set([id])
     for (let p = parentOf(id); p !== undefined && !seen.has(p); p = parentOf(p)) {
       seen.add(p)
       out.push(p)
     }
+    ancestry.set(id, out)
     return out
   }
 
+  // An entity lands on itself when drawn (its card, header or row), else on the nearest drawn
+  // container above it — and so does every entity on the way up, which is remembered with it.
   const placed = new Map<string, LineEnd | null>()
   const placeOf = (id: string): LineEnd | null => {
     const known = placed.get(id)
     if (known !== undefined) return known
-    let end: LineEnd | null = null
     const own = items.get(id)
-    if (own?.kind === 'row') end = { node: own.parentId, slot: rowSlot(id) }
-    else if (own?.kind === 'entity') end = { node: id, slot: '' }
-    else if (!own) {
-      for (const p of ancestors(id)) {
-        const above = items.get(p)
-        if (!above) continue
-        if (above.kind === 'row') end = { node: above.parentId, slot: rowSlot(p) }
-        else if (above.kind === 'entity') end = above.expanded ? moreEnd(above) : { node: p, slot: '' }
-        break
-      }
+    if (own) {
+      const end = own.kind === 'row' ? endAt(own.parentId, rowSlot(id)) : own.kind === 'entity' ? endAt(id, '') : null
+      placed.set(id, end)
+      return end
     }
-    placed.set(id, end)
+    const path = [id]
+    const seen = new Set(path)
+    let end: LineEnd | null = null
+    for (let p = parentOf(id); p !== undefined && !seen.has(p); p = parentOf(p)) {
+      const above = items.get(p)
+      if (above) { end = endFor(p, above); break }
+      const hit = placed.get(p)
+      if (hit !== undefined) { end = hit; break }
+      seen.add(p)
+      path.push(p)
+    }
+    for (const q of path) placed.set(q, end)
     return end
   }
 
   const boundary = new Set(frontier.boundary ?? [])
-  /** The chip standing for an entity outside the scope — it, or the boundary entity above it. */
-  const stubOf = (id: string, side: 'in' | 'out'): LineEnd | null => {
-    const out = [id, ...ancestors(id)].find((u) => boundary.has(u))
-    return out === undefined ? null : { node: stubTileId(side, out), slot: '' }
+  // The boundary entity standing for one outside the scope: it, or the one above it.
+  const owners = new Map<string, string | null>()
+  const ownerOf = (id: string): string | null => {
+    const path: string[] = []
+    const seen = new Set<string>()
+    let owner: string | null = null
+    for (let u: string | undefined = id; u !== undefined && !seen.has(u); u = parentOf(u)) {
+      if (boundary.has(u)) { owner = u; break }
+      const hit = owners.get(u)
+      if (hit !== undefined) { owner = hit; break }
+      seen.add(u)
+      path.push(u)
+    }
+    for (const q of path) owners.set(q, owner)
+    return owner
   }
+  /** The chip standing for an entity outside the scope. */
+  const stubOf = (id: string, side: 'in' | 'out'): LineEnd | null => {
+    if (boundary.size === 0) return null
+    const owner = ownerOf(id)
+    return owner === null ? null : endAt(stubTileId(side, owner), '')
+  }
+  const isStub = (end: LineEnd) => end.node.startsWith('stub:')
 
   const entityOf = (end: LineEnd): string => {
-    if (end.node.startsWith('stub:')) return end.node.slice(end.node.indexOf(':', 5) + 1)
+    if (isStub(end)) return end.node.slice(end.node.indexOf(':', 5) + 1)
     if (end.slot.startsWith('row:')) return end.slot.slice(4)
     const item = items.get(end.node)
     return item?.kind === 'more' && item.ownerId != null ? item.ownerId : end.node
   }
 
-  const acc = new Map<string, Acc>()
-  const add = (s: LineEnd, t: LineEnd, weight: number, types: readonly string[], kind: 'raw' | 'rolled', member?: LineageEdge) => {
-    const id = `${endKey(s)}>${endKey(t)}`
-    let a = acc.get(id)
-    if (!a) {
-      a = { source: s, target: t, raw: 0, rolled: 0, types: new Map(), members: [], rollupMember: false }
-      acc.set(id, a)
-    }
-    a[kind] += weight
-    for (const type of types) a.types.set(type, (a.types.get(type) ?? 0) + weight)
-    if (member) a.members.push(member)
+  const acc = new Map<LineEnd, Map<LineEnd, Acc>>()
+  const accOf = (s: LineEnd, t: LineEnd): Acc => {
+    let from = acc.get(s)
+    if (!from) acc.set(s, (from = new Map()))
+    let a = from.get(t)
+    if (!a) from.set(t, (a = { source: s, target: t, raw: 0, rolled: 0, types: new Map(), members: [], rollupMember: false }))
+    return a
   }
+  const addType = (a: Acc, type: string, weight: number) => a.types.set(type, (a.types.get(type) ?? 0) + weight)
 
   const outside = new Map<string, { in: number; out: number }>()
   const bumpOutside = (end: LineEnd, dir: 'in' | 'out', weight: number) => {
-    const key = endKey(end)
+    const key = keyOf(end)
     const o = outside.get(key) ?? { in: 0, out: 0 }
     o[dir] += weight
     outside.set(key, o)
@@ -209,11 +260,13 @@ export function projectLines({ tree, parentOf, relationships, cells, frontier, l
     const s = placeOf(edge.source) ?? stubOf(edge.source, 'in')
     const t = placeOf(edge.target) ?? stubOf(edge.target, 'out')
     if (!s && !t) continue
-    if (s?.node.startsWith('stub:') && t?.node.startsWith('stub:')) continue
     if (!s || !t) { bumpOutside((s ?? t)!, s ? 'out' : 'in', weight); continue }
-    if (endKey(s) === endKey(t)) continue
-    add(s, t, weight, [type], 'raw', edge)
-    if (isRollup) acc.get(`${endKey(s)}>${endKey(t)}`)!.rollupMember = true
+    if (s === t || (isStub(s) && isStub(t))) continue
+    const a = accOf(s, t)
+    a.raw += weight
+    addType(a, type, weight)
+    a.members.push(edge)
+    if (isRollup) a.rollupMember = true
   }
 
   // The roll-ups: only those naming the board's frontier and holders as it is now — a pair left
@@ -233,13 +286,17 @@ export function projectLines({ tree, parentOf, relationships, cells, frontier, l
     live.push(c)
   }
   // A roll-up counts every flow between two subtrees, so one naming a holder counts the flows of
-  // the ends loaded under it too, which carry them on lines of their own. Each keeps only its own,
+  // the ends drawn under it too, which carry them on lines of their own. Each keeps only its own,
   // by inclusion–exclusion over the nearest ends under its ends:
   //   w'(A, B) = w(A, B) − Σ w(a, B) − Σ w(A, b) + Σ w(a, b)
-  // what is left of a holder's being the flows into its children not loaded yet.
+  // what is left of a holder's being the flows into the children it does not draw.
   const ends = new Set<string>()
   for (const c of live) { ends.add(c.sourceUrn); ends.add(c.targetUrn) }
-  const nearestHolder = (urn: string) => ancestors(urn).find((p) => holders.has(p) && ends.has(p))
+  const nearest = new Map<string, string | undefined>()
+  const nearestHolder = (urn: string) => {
+    if (!nearest.has(urn)) nearest.set(urn, ancestors(urn).find((p) => holders.has(p) && ends.has(p)))
+    return nearest.get(urn)
+  }
   const pairKey = (s: string, t: string) => `${s}\u0000${t}`
   const shared = new Map<string, number>()
   const share = (s: string, t: string, w: number) => shared.set(pairKey(s, t), (shared.get(pairKey(s, t)) ?? 0) + w)
@@ -259,26 +316,36 @@ export function projectLines({ tree, parentOf, relationships, cells, frontier, l
     if (weight <= 0) continue
     const s = boundary.has(c.sourceUrn) ? stubOf(c.sourceUrn, 'in') : cellEnd(c.sourceUrn)
     const t = boundary.has(c.targetUrn) ? stubOf(c.targetUrn, 'out') : cellEnd(c.targetUrn)
-    if (!s || !t || endKey(s) === endKey(t)) continue
-    add(s, t, weight, c.edgeTypes.length > 0 ? c.edgeTypes : ['AGGREGATED'], 'rolled')
+    if (!s || !t || s === t) continue
+    const a = accOf(s, t)
+    a.rolled += weight
+    for (const type of c.edgeTypes.length > 0 ? c.edgeTypes : ['AGGREGATED']) addType(a, type, weight)
   }
 
   const isMore = (end: LineEnd) => end.slot === 'more' || items.get(end.node)?.kind === 'more'
+  /** The line as it was, when it comes out the same. */
+  const kept = (was: ReadonlyMap<string, BoardLine> | undefined, line: BoardLine) => {
+    const old = was?.get(line.id)
+    return old && sameLine(old, line) ? old : line
+  }
+  const linesBefore = previous && new Map(previous.lines.map((l) => [l.id, l]))
   const lines: BoardLine[] = []
-  for (const [id, a] of acc) {
-    lines.push({
-      id,
-      source: a.source,
-      target: a.target,
-      sourceEntity: entityOf(a.source),
-      targetEntity: entityOf(a.target),
-      weight: Math.max(a.raw, a.rolled),
-      types: [...a.types.entries()].sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1)).map(([type]) => type),
-      members: a.members,
-      rollup: a.rolled > a.raw || a.rollupMember,
-      partial: isMore(a.source) || isMore(a.target),
-      kind: 'lineage',
-    })
+  for (const from of acc.values()) {
+    for (const a of from.values()) {
+      lines.push(kept(linesBefore, {
+        id: `${keyOf(a.source)}>${keyOf(a.target)}`,
+        source: a.source,
+        target: a.target,
+        sourceEntity: entityOf(a.source),
+        targetEntity: entityOf(a.target),
+        weight: Math.max(a.raw, a.rolled),
+        types: [...a.types.entries()].sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1)).map(([type]) => type),
+        members: a.members,
+        rollup: a.rolled > a.raw || a.rollupMember,
+        partial: isMore(a.source) || isMore(a.target),
+        kind: 'lineage',
+      }))
+    }
   }
   lines.sort(byId)
 
@@ -290,13 +357,14 @@ export function projectLines({ tree, parentOf, relationships, cells, frontier, l
     const type = normalizeEdgeType(edge)
     const s = placeOf(edge.source)
     const t = placeOf(edge.target)
-    if (!s || !t || endKey(s) === endKey(t)) continue
-    const id = `${endKey(s)}>${endKey(t)}>${type}`
+    if (!s || !t || s === t) continue
+    const id = `${keyOf(s)}>${keyOf(t)}>${type}`
     const a = linkAcc.get(id)
     if (a) a.members.push(edge)
     else linkAcc.set(id, { source: s, target: t, type, members: [edge] })
   }
-  const linkLines: BoardLine[] = [...linkAcc].map(([id, a]) => ({
+  const linksBefore = previous && new Map(previous.links.map((l) => [l.id, l]))
+  const linkLines: BoardLine[] = [...linkAcc].map(([id, a]) => kept(linksBefore, {
     id,
     source: a.source,
     target: a.target,
@@ -309,7 +377,37 @@ export function projectLines({ tree, parentOf, relationships, cells, frontier, l
     partial: isMore(a.source) || isMore(a.target),
     kind: 'link' as const,
   })).sort(byId)
+  if (previous && sameList(lines, previous.lines) && sameList(linkLines, previous.links) && sameOutside(outside, previous.outside)) {
+    return previous
+  }
   return { lines, links: linkLines, outside }
+}
+
+/** The board's projection, remembered from one change to the next: what comes out the same keeps
+ *  its objects (`previous`). */
+export class LineMemory {
+  private last: LineProjection | undefined
+
+  project(input: Omit<LineInput, 'previous'>): LineProjection {
+    this.last = projectLines({ ...input, previous: this.last })
+    return this.last
+  }
+}
+
+const sameList = <T,>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((x, i) => x === b[i])
+const sameEnd = (a: LineEnd, b: LineEnd) => a.node === b.node && a.slot === b.slot
+const sameLine = (a: BoardLine, b: BoardLine) =>
+  a.id === b.id && a.weight === b.weight && a.rollup === b.rollup && a.partial === b.partial && a.kind === b.kind
+  && a.sourceEntity === b.sourceEntity && a.targetEntity === b.targetEntity
+  && sameEnd(a.source, b.source) && sameEnd(a.target, b.target)
+  && sameList(a.types, b.types) && sameList(a.members, b.members)
+const sameOutside = (a: LineProjection['outside'], b: LineProjection['outside']) => {
+  if (a.size !== b.size) return false
+  for (const [key, o] of a) {
+    const p = b.get(key)
+    if (!p || p.in !== o.in || p.out !== o.out) return false
+  }
+  return true
 }
 
 const byId = (x: BoardLine, y: BoardLine) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0)
@@ -508,25 +606,26 @@ export { TOP }
  * children, sources first. Lines to "+N more" tiles order nothing.
  */
 export function siblingLinks(lines: readonly BoardLine[], tree: VisibleTree): Map<string, SiblingEdge[]> {
-  const pathOf = (node: string): string[] => {
-    const path: string[] = []
-    for (let id: string | null = node; id != null && path.length < 64; id = tree.items.get(id)?.parentId ?? null) path.push(id)
-    return path
-  }
+  const items = tree.items
+  const up = (id: string) => items.get(id)?.parentId ?? null
   const byContainer = new Map<string, Map<string, SiblingEdge>>()
   for (const line of lines) {
-    const a = pathOf(line.source.node)
-    const b = pathOf(line.target.node)
-    const inA = new Map(a.map((id, i) => [id, i]))
-    let j = 0
-    while (j < b.length && !inA.has(b[j])) j++
-    // The children of the common container on each side (the top's, when they share none).
-    const i = j < b.length ? inA.get(b[j])! : a.length
-    if (i === 0 || j === 0) continue
-    const s = a[i - 1]
-    const t = b[j - 1]
-    if (tree.items.get(s)?.kind !== 'entity' || tree.items.get(t)?.kind !== 'entity') continue
-    const container = j < b.length ? b[j] : TOP
+    let s = line.source.node
+    let t = line.target.node
+    const from = items.get(s)
+    const to = items.get(t)
+    if (!from || !to || s === t) continue
+    // Up to the children of the container holding both ends (the top's, when they share none), by
+    // depth, without a path per line; an end holding the other orders nothing.
+    let ds = from.depth
+    let dt = to.depth
+    let holds = false
+    while (ds > dt && !holds) { s = up(s)!; ds--; holds = s === t }
+    while (dt > ds && !holds) { t = up(t)!; dt--; holds = t === s }
+    if (holds) continue
+    while (up(s) !== up(t)) { s = up(s)!; t = up(t)! }
+    if (items.get(s)?.kind !== 'entity' || items.get(t)?.kind !== 'entity') continue
+    const container = up(s) ?? TOP
     let edges = byContainer.get(container)
     if (!edges) byContainer.set(container, (edges = new Map()))
     const key = `${s}>${t}`

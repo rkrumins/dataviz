@@ -18,7 +18,7 @@
  *   and is handed back on release (`onNodeDrop`) to be kept where it was put; the boxes it moved
  *   glide from where they were — it, from where it was dropped.
  */
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import {
   Background, BackgroundVariant, ReactFlow, useStoreApi,
   type Edge, type NodeChange, type NodeMouseHandler, type NodeTypes, type ReactFlowInstance, type XYPosition,
@@ -67,7 +67,7 @@ class TweenFrames {
 /** The nodes to draw: the targets, with boxes that moved gliding there from where they were drawn
  *  (in board coordinates) — longer when `morphKey` changed (the board switched arrangement) — and a
  *  way to say a box is somewhere else now (dropped by hand), so its glide starts there. */
-function useTweenedNodes(targets: BoardNode[], morphKey: string | undefined): [BoardNode[], (id: string, at: XYPosition) => void] {
+function useTweenedNodes(targets: BoardNode[], morphKey: string | undefined): [BoardNode[], (id: string, at: XYPosition) => void, TweenFrames] {
   const store = useStoreApi()
   const [frames] = useState(() => new TweenFrames())
   const frame = useSyncExternalStore(frames.subscribe, frames.get, frames.get)
@@ -134,7 +134,7 @@ function useTweenedNodes(targets: BoardNode[], morphKey: string | undefined): [B
     }
     shift(id)
   }, [])
-  return [frame ?? targets, movedTo]
+  return [frame ?? targets, movedTo, frames]
 }
 
 /** Writes the zoom band and the inverse zoom onto the board element — outside React. The inverse
@@ -262,7 +262,7 @@ export function GraphBoard({
   showGrid = true, cull = true, morphKey, children,
 }: GraphBoardProps) {
   const boardRef = useRef<HTMLDivElement>(null)
-  const [tweened, movedTo] = useTweenedNodes(nodes, morphKey)
+  const [tweened, movedTo, glide] = useTweenedNodes(nodes, morphKey)
   // The card being dragged, where the pointer has it.
   const [drag, setDrag] = useState<{ id: string; at: XYPosition } | null>(null)
   const dragRef = useRef(drag)
@@ -285,6 +285,15 @@ export function GraphBoard({
     onNodeDrop?.(d.id, d.at)
   }, [movedTo, onNodeDrop])
   const focus = useBoardFocus()
+  // Cards gliding under a still pointer light nothing as they pass: what it is over once they stop
+  // is what it points at (each pass would light, and restyle, the board a frame at a time).
+  const passing = useRef<ReturnType<typeof pointedAt> | null>(null)
+  useEffect(() => glide.subscribe(() => {
+    const p = passing.current
+    if (glide.get() !== null || !p) return
+    passing.current = null
+    focus.point(p.entity, p.line, p.within)
+  }), [glide, focus])
   const t = useBoardTokens()
   return (
     <div
@@ -292,8 +301,12 @@ export function GraphBoard({
       className="gx-board relative w-full h-full"
       style={{ '--gx-title-lines': t.titleLines } as CSSProperties}
       data-testid="graph-board"
-      onPointerOver={(e) => { const p = pointedAt(e.target as Element); focus.point(p.entity, p.line, p.within) }}
-      onPointerLeave={() => focus.point(null)}
+      onPointerOver={(e) => {
+        const p = pointedAt(e.target as Element)
+        if (glide.get() !== null) passing.current = p
+        else focus.point(p.entity, p.line, p.within)
+      }}
+      onPointerLeave={() => { passing.current = null; focus.point(null) }}
     >
       <ReactFlow<BoardNode, Edge>
         nodes={shown}

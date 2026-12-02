@@ -204,7 +204,6 @@
 .gx-board[data-gx-search='on'] .gx-frame:not(.gx-match, .gx-has-match, .gx-selected) > .gx-frame__header,
 .gx-board[data-gx-search='on'] .gx-more:not(.gx-more--matches) {
   opacity: 0.42;
-  transition: opacity 160ms ease;
 }
 .gx-board[data-gx-search='on'] .gx-has-match .gx-row:not(.gx-match) {
   opacity: 0.55;
@@ -212,7 +211,6 @@
 /* The lines step back with the cards (a line lit by the pointer still answers). */
 .gx-board[data-gx-search='on'] .gx-lines .gx-line:not(.gx-lit) {
   opacity: 0.32;
-  transition: opacity 160ms ease;
 }
 
 /* ── Where the reader is ───────────────────────────────────────── */
@@ -585,9 +583,6 @@
   overflow: visible;
   pointer-events: none;
 }
-.gx-board .gx-line {
-  transition: opacity 120ms ease;
-}
 .gx-board .gx-line__hit {
   pointer-events: stroke;
   cursor: pointer;
@@ -603,7 +598,8 @@
 }
 
 /* Pointing at an entity or a line lights its lineage; the other lines step back. Lines only:
-   dimming every card would restyle the whole board on each hover. */
+   dimming every card would restyle the whole board on each hover. At once, never faded: a
+   transition is an event per line — at a thousand lines drawn, every hover sent thousands. */
 .gx-board .gx-lines[data-gx-focus] .gx-line:not(.gx-lit) {
   opacity: 0.08;
 }

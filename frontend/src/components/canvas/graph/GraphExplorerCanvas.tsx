@@ -88,7 +88,7 @@ import type { SiblingEdge } from './layout/order'
 import { OrderMemory } from './layout/orderMemory'
 import { boardTokens, frameChrome } from './layout/tokens'
 import {
-  boundaryStubs, fanSlots, FOLD, foldIntoDecks, foldStubs, LINEAGE_KEY, lineFrontier, linkTypesOf, portCounts, presentLines, projectLines, siblingLinks, TOP,
+  boundaryStubs, fanSlots, FOLD, foldIntoDecks, foldStubs, LINEAGE_KEY, lineFrontier, LineMemory, linkTypesOf, portCounts, presentLines, siblingLinks, TOP,
   type BoardLine, type PortCounts,
 } from './model/lines'
 import { crossings } from './model/figures'
@@ -294,10 +294,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     add(nodes.filter((n) => !containment.parentEdgeOf.has(n.id)).map((n) => n.id))
     return [...new Set(out)].slice(0, MAX_BOUNDARY)
   }, [scope, nodes, containment, nodeIndex])
-  const frontier = useMemo(() => ({
-    ...lineFrontier(visible, (id) => childrenOf(containment, id).filter((k) => isDrawable(k, nodeIndex.get(k)))),
-    boundary,
-  }), [visible, containment, nodeIndex, boundary])
+  const frontier = useMemo(() => ({ ...lineFrontier(visible), boundary }), [visible, boundary])
   const { aggregatedEdges, fetchAggregated } = useAggregatedLineage({ granularity: null })
   const { holderEdges, fetchHolders } = useHolderRollups(null)
   const lineageVersion = useAggregatedEdgesCacheVersion(provider?.scopeKey)
@@ -312,10 +309,14 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     return out
   }, [aggregatedEdges, holderEdges])
   const parentOf = useCallback((id: string) => containment.parentEdgeOf.get(id)?.source, [containment])
+  // Remembered between changes: lines that come out the same keep their objects, and a projection
+  // that comes out the same is the last one — nothing drawn from it draws again.
+  const [lineMemory] = useState(() => new LineMemory())
   const projection = useMemo(() => {
     probe.set('lines.input', relationships.length)
-    return probe.time('board.lines', () => projectLines({ tree: visible, parentOf, relationships, cells, frontier, links: linkEdges }))
-  }, [visible, parentOf, relationships, cells, frontier, linkEdges])
+    probe.set('lines.cells', cells.length)
+    return probe.time('board.lines', () => lineMemory.project({ tree: visible, parentOf, relationships, cells, frontier, links: linkEdges }))
+  }, [lineMemory, visible, parentOf, relationships, cells, frontier, linkEdges])
   // The top level arrives without relationships (its pages carry entities alone): the links between
   // its loaded entities are read once, when it holds still. Pages below bring their own.
   const topIds = useMemo(
@@ -465,13 +466,17 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   })
 
   // Ask about the board's lineage once it holds still: the roll-ups among its frontier (the pair
-  // ledger asks only what changed) and with its holders.
+  // ledger asks only what changed), and of the frontier and the holders with the holders (so two
+  // "+N more" tiles meet) and with what lies outside the scope.
   useEffect(() => {
     const { frontier: f } = latest.current
     if (f.rows.length === 0) return
     const timer = setTimeout(() => {
       asking.current = askKey
-      void Promise.allSettled([fetchAggregated(f.rows, f.rows), fetchHolders(f.rows, [...f.holders, ...(f.boundary ?? [])])])
+      void Promise.allSettled([
+        fetchAggregated(f.rows, f.rows),
+        fetchHolders([...f.rows, ...f.holders], [...f.holders, ...(f.boundary ?? [])]),
+      ])
         .then(() => { if (asking.current === askKey) setAnswered(askKey) })
     }, LINEAGE_SETTLE_MS)
     return () => clearTimeout(timer)
