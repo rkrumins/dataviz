@@ -44,6 +44,7 @@ import {
 import { cn } from '@/lib/utils'
 import { HighlightedText } from '@/components/ui/HighlightedText'
 import { HoverTip } from '@/components/ui/HoverTip'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import { SuggestionListbox, suggestionOptionId } from '@/components/ui/SuggestionListbox'
 import { fieldTone, STATE_DOT } from '@/features/versioning/model/changeTone'
 import { FieldCountChips } from '@/features/versioning/components/ChangeSummary'
@@ -1212,11 +1213,11 @@ function FieldTypeChip({
         {showLabel && meta.label}
       </button>
       {open && onChange && (
-        <div className="absolute left-0 top-7 z-50 min-w-[200px] rounded-lg border border-glass-border bg-canvas-elevated shadow-lg p-1">
+        <AnchoredPanel offset={8} className="min-w-[200px] rounded-lg border border-glass-border bg-canvas-elevated shadow-lg p-1">
           {COMMON_TYPES.map(renderOption)}
           <div className="my-1 px-2 text-2xs uppercase tracking-wider text-ink-muted/70">Advanced</div>
           {ADVANCED_TYPES.map(renderOption)}
-        </div>
+        </AnchoredPanel>
       )}
     </div>
   )
@@ -2192,8 +2193,8 @@ function ViewMenu({ flat, onFlat, text }: {
         </button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content align="end" sideOffset={4}
-          className="z-[9999] w-52 p-1 bg-canvas-elevated border border-glass-border rounded-xl shadow-xl">
+        <DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8}
+          className="z-[9999] w-52 p-1 bg-canvas-elevated border border-glass-border rounded-xl shadow-xl max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto">
           <DropdownMenu.Label className={heading}>Layout</DropdownMenu.Label>
           <DropdownMenu.RadioGroup value={flat ? 'flat' : 'sections'} onValueChange={(v) => onFlat(v === 'flat')}>
             <DropdownMenu.RadioItem value="sections" className={item}>

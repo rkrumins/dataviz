@@ -11,6 +11,7 @@
 import { useId, useMemo, useState } from 'react'
 import { X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from './AnchoredPanel'
 import { foldTag as fold } from '@/lib/tags'
 
 const SHOWN = 8
@@ -132,20 +133,22 @@ export function TagInput({ id, value, onChange, suggestions = [], max = 20, maxL
                     className="min-w-[110px] flex-1 bg-transparent text-sm text-ink placeholder:text-ink-muted/60 focus:outline-none"
                 />
             </div>
-            <ul id={listId} role="listbox" aria-label={`Suggested ${label.toLowerCase()}`} hidden={!open}
-                className="absolute inset-x-0 top-full z-20 mt-1 max-h-56 overflow-y-auto rounded-xl border border-black/[0.08] bg-canvas-elevated p-1 shadow-lg dark:border-white/[0.10]">
-                {open && options.map((s, i) => (
-                    <li key={s} id={`${listId}-${i}`} role="option" aria-selected={i === active}
-                        // Keep the focus in the box, so picking one is not also a blur.
-                        onMouseDown={e => e.preventDefault()}
-                        onClick={() => add(s)}
-                        onMouseEnter={() => setActive(i)}
-                        className={cn('cursor-pointer rounded-lg px-2.5 py-1.5 text-sm text-ink',
-                            i === active ? 'bg-accent-lineage/10 text-accent-lineage' : 'hover:bg-black/[0.03] dark:hover:bg-white/[0.04]')}>
-                        {s}
-                    </li>
-                ))}
-            </ul>
+            <AnchoredPanel hidden={!open} matchWidth="exact"
+                className="max-h-56 rounded-xl border border-black/[0.08] bg-canvas-elevated p-1 shadow-lg dark:border-white/[0.10]">
+                <ul id={listId} role="listbox" aria-label={`Suggested ${label.toLowerCase()}`}>
+                    {open && options.map((s, i) => (
+                        <li key={s} id={`${listId}-${i}`} role="option" aria-selected={i === active}
+                            // Keep the focus in the box, so picking one is not also a blur.
+                            onMouseDown={e => e.preventDefault()}
+                            onClick={() => add(s)}
+                            onMouseEnter={() => setActive(i)}
+                            className={cn('cursor-pointer rounded-lg px-2.5 py-1.5 text-sm text-ink',
+                                i === active ? 'bg-accent-lineage/10 text-accent-lineage' : 'hover:bg-black/[0.03] dark:hover:bg-white/[0.04]')}>
+                            {s}
+                        </li>
+                    ))}
+                </ul>
+            </AnchoredPanel>
             <p className="mt-1 flex justify-between gap-2 text-[10px] text-ink-muted">
                 <span>Press Enter or comma to add a tag.</span>
                 <span className="tabular-nums">{value.length}/{max}</span>

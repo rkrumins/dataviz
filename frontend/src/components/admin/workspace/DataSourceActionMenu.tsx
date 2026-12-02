@@ -20,6 +20,7 @@
 import { useState, useRef, useEffect } from 'react'
 import { MoreHorizontal, Pencil, Shield, ArchiveX, Trash2, ArrowRightLeft } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 interface DataSourceActionMenuProps {
     /** Offboard → Recently deleted; the subtitle names the window. Default 30. */
@@ -84,15 +85,16 @@ export function DataSourceActionMenu({
             </button>
 
             {isOpen && (
-                <div
+                <AnchoredPanel
                     role="menu"
+                    align={align === 'right' ? 'end' : 'start'}
+                    offset={6}
                     onClick={e => { e.preventDefault(); e.stopPropagation() }}
                     className={cn(
-                        'absolute top-full mt-1.5 w-64 py-1.5 z-50',
+                        'w-64 py-1.5',
                         'bg-white dark:bg-slate-900 rounded-2xl shadow-xl',
                         'border border-glass-border',
                         'animate-in fade-in slide-in-from-top-1 duration-150',
-                        align === 'right' ? 'right-0' : 'left-0',
                     )}
                 >
                     {onEdit && (
@@ -169,7 +171,7 @@ export function DataSourceActionMenu({
                             </span>
                         </button>
                     )}
-                </div>
+                </AnchoredPanel>
             )}
         </div>
     )

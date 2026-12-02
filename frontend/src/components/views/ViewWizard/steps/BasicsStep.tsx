@@ -36,6 +36,7 @@ import { slugifyGraphName } from '../blankModel'
 import { useGraphNameCheck } from './useGraphNameCheck'
 import { buildNameSuggestions } from '../nameSuggestions'
 import type { WizardFormData, ScopeContext } from '../ViewWizard'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 // ============================================
 // Types
@@ -298,10 +299,10 @@ export function BasicsStep({ formData, updateFormData, mode, scopeContext, onCha
 
                     {/* Suggestions Dropdown */}
                     {showSuggestions && (
-                        <motion.div
-                            initial={{ opacity: 0, y: -10 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            className="absolute z-10 w-full mt-2 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-xl overflow-hidden"
+                        <AnchoredPanel
+                            matchWidth="exact"
+                            offset={8}
+                            className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-xl overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200"
                         >
                             <div className="px-4 py-2 text-xs font-medium text-slate-500 uppercase tracking-wide border-b border-slate-100 dark:border-slate-700">
                                 Suggestions
@@ -320,7 +321,7 @@ export function BasicsStep({ formData, updateFormData, mode, scopeContext, onCha
                                     {suggestion}
                                 </button>
                             ))}
-                        </motion.div>
+                        </AnchoredPanel>
                     )}
                 </div>
                 <p className="text-xs text-slate-400">

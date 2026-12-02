@@ -149,8 +149,8 @@ export function OntologyDetailHeader({
                 </Popover.Trigger>
                 <Popover.Portal>
                   <Popover.Content
-                    className="w-[280px] bg-canvas-elevated border border-glass-border rounded-xl shadow-2xl overflow-hidden z-50 animate-in fade-in zoom-in-95"
-                    sideOffset={6} align="start"
+                    className="w-[280px] flex flex-col max-h-[var(--radix-popover-content-available-height)] bg-canvas-elevated border border-glass-border rounded-xl shadow-2xl overflow-hidden z-50 animate-in fade-in zoom-in-95"
+                    sideOffset={6} collisionPadding={8} align="start"
                   >
                     <div className="px-3 py-2 border-b border-glass-border/50">
                       <div className="flex items-center gap-2">
@@ -159,7 +159,7 @@ export function OntologyDetailHeader({
                         <span className="text-[10px] text-ink-muted ml-auto">{versions.length} version{versions.length !== 1 ? 's' : ''}</span>
                       </div>
                     </div>
-                    <div className="max-h-[300px] overflow-y-auto p-1.5">
+                    <div className="max-h-[300px] min-h-0 flex-1 overflow-y-auto p-1.5">
                       {versions.map(v => {
                         const isCurrent = v.id === ontology.id
                         return (
@@ -312,8 +312,9 @@ export function OntologyDetailHeader({
             </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
               <DropdownMenu.Content
-                className="min-w-[180px] bg-canvas-elevated border border-glass-border rounded-xl shadow-xl p-1.5 z-50 animate-in fade-in zoom-in-95 data-[side=bottom]:slide-in-from-top-2"
+                className="min-w-[180px] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto bg-canvas-elevated border border-glass-border rounded-xl shadow-xl p-1.5 z-50 animate-in fade-in zoom-in-95 data-[side=bottom]:slide-in-from-top-2"
                 sideOffset={6}
+                collisionPadding={8}
                 align="end"
               >
                 {access.canEdit && !ontology.isSystem && (

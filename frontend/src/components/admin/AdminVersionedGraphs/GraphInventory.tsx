@@ -441,8 +441,8 @@ export function GraphInventory({ filter, onFilter, onOpenSettings, providers }: 
                         </button>
                     </DropdownMenu.Trigger>
                     <DropdownMenu.Portal>
-                        <DropdownMenu.Content align="end" sideOffset={4}
-                            className="z-[70] w-64 rounded-xl border border-glass-border/60 bg-canvas-elevated p-1 shadow-[0_18px_48px_-18px_rgba(15,23,42,0.45)] dark:shadow-[0_18px_48px_-18px_rgba(0,0,0,0.9)]">
+                        <DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8}
+                            className="z-[70] w-64 max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto rounded-xl border border-glass-border/60 bg-canvas-elevated p-1 shadow-[0_18px_48px_-18px_rgba(15,23,42,0.45)] dark:shadow-[0_18px_48px_-18px_rgba(0,0,0,0.9)]">
                             <MenuItem icon={Hammer} label="Rebuild…" hint="Write its copy again from the database" onSelect={() => setRebuilding(row)} />
                             <MenuItem icon={ShieldCheck} label="Check sync" hint="Compare the copy with the database" onSelect={() => void act(row, 'check')} />
                             {canLoad(row) && <MenuItem icon={HardDriveDownload} label="Load now" onSelect={() => void act(row, 'load')} />}
@@ -727,8 +727,8 @@ function ReseedMenu({ providers }: { providers: GraphProvider[] }) {
                     <Button size="sm" variant="secondary" leftIcon={RotateCw} className="border-glass-border/80">Reseed a provider…</Button>
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Portal>
-                    <DropdownMenu.Content align="end" sideOffset={4}
-                        className="z-[70] w-72 rounded-xl border border-glass-border/60 bg-canvas-elevated p-1 shadow-[0_18px_48px_-18px_rgba(15,23,42,0.45)] dark:shadow-[0_18px_48px_-18px_rgba(0,0,0,0.9)]">
+                    <DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8}
+                        className="z-[70] w-72 max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto rounded-xl border border-glass-border/60 bg-canvas-elevated p-1 shadow-[0_18px_48px_-18px_rgba(15,23,42,0.45)] dark:shadow-[0_18px_48px_-18px_rgba(0,0,0,0.9)]">
                         <DropdownMenu.Label className="px-3 pb-1 pt-2 text-[11px] text-ink-secondary">
                             Use after a graph store was restored or rebuilt: its graphs are written again from the database.
                         </DropdownMenu.Label>

@@ -26,6 +26,7 @@ import { formatCount } from '../../lib/ontology-parsers'
 import { DeclaredVsPhysical } from '../DeclaredVsPhysical'
 import { VocabAlignmentWarning } from '@/components/admin/workspace/VocabAlignmentWarning'
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 type Mode = 'weighted' | 'by-type'
 
@@ -378,8 +379,8 @@ function SortMenu({ value, onChange }: { value: AdoptionSort; onChange: (s: Adop
         <Icons.ChevronDown className={cn('w-3.5 h-3.5 text-ink-muted transition-transform', open && 'rotate-180')} />
       </button>
       {open && (
-        <div role="listbox"
-          className="absolute right-0 mt-1.5 w-64 rounded-xl border border-glass-border bg-canvas-elevated shadow-xl shadow-black/10 dark:shadow-black/40 z-20 p-1 animate-in fade-in slide-in-from-top-1 duration-150">
+        <AnchoredPanel role="listbox" align="end" offset={6}
+          className="w-64 rounded-xl border border-glass-border bg-canvas-elevated shadow-xl shadow-black/10 dark:shadow-black/40 p-1 animate-in fade-in slide-in-from-top-1 duration-150">
           {SORT_OPTIONS.map(o => {
             const active = o.key === value
             return (
@@ -398,7 +399,7 @@ function SortMenu({ value, onChange }: { value: AdoptionSort; onChange: (s: Adop
               </button>
             )
           })}
-        </div>
+        </AnchoredPanel>
       )}
     </div>
   )

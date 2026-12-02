@@ -98,7 +98,8 @@ export function ViewControl<V extends string>({ caption, meaning, value, options
         <Popover.Content
           align={align}
           sideOffset={6}
-          className="z-[9999] w-[19rem] rounded-xl border border-black/10 dark:border-white/10 bg-canvas-elevated shadow-xl shadow-black/10 p-1.5 animate-in fade-in zoom-in-95 data-[side=bottom]:slide-in-from-top-1"
+          collisionPadding={8}
+          className="z-[9999] w-[19rem] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-xl border border-black/10 dark:border-white/10 bg-canvas-elevated shadow-xl shadow-black/10 p-1.5 animate-in fade-in zoom-in-95 data-[side=bottom]:slide-in-from-top-1"
           onOpenAutoFocus={(e) => {
             // Land on the current option, not the first.
             e.preventDefault()

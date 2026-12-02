@@ -11,6 +11,7 @@
 
 import { useState, useCallback, useMemo } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import {
     GripVertical,
     ChevronDown,
@@ -74,11 +75,9 @@ interface ColorPickerProps {
 
 function ColorPicker({ value, onChange, onClose }: ColorPickerProps) {
     return (
-        <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.95 }}
-            className="absolute top-full left-0 mt-2 p-2 bg-white dark:bg-slate-800 rounded-xl shadow-xl border border-slate-200 dark:border-slate-700 z-50"
+        <AnchoredPanel
+            offset={8}
+            className="p-2 bg-white dark:bg-slate-800 rounded-xl shadow-xl border border-slate-200 dark:border-slate-700 animate-in fade-in zoom-in-95 duration-150"
         >
             <div className="grid grid-cols-5 gap-1">
                 {LAYER_COLORS.map(color => (
@@ -100,7 +99,7 @@ function ColorPicker({ value, onChange, onClose }: ColorPickerProps) {
                     </button>
                 ))}
             </div>
-        </motion.div>
+        </AnchoredPanel>
     )
 }
 

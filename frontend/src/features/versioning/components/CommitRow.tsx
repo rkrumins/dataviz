@@ -226,7 +226,8 @@ export function CommitRow({
                   <DropdownMenu.Content
                     align="end"
                     sideOffset={4}
-                    className="z-[9999] w-64 p-1 bg-canvas border border-glass-border rounded-xl shadow-xl animate-in fade-in slide-in-from-top-1 duration-100"
+                    collisionPadding={8}
+                    className="z-[9999] w-64 max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto p-1 bg-canvas border border-glass-border rounded-xl shadow-xl animate-in fade-in slide-in-from-top-1 duration-100"
                   >
                     {revision && (
                       <RevisionMenuItems

@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from 'react'
 import { CalendarRange, Check, X } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import type { AnalyticsRangeSelection } from '@/services/analyticsService'
 import { RangeCalendar, addMonths, monthBounds, monthOf } from './RangeCalendar'
 
@@ -248,11 +249,13 @@ function CustomRangePopover({
     }
 
     return (
-        <div
+        <AnchoredPanel
             ref={ref}
             role="dialog"
             aria-label="Custom date range"
-            className="absolute right-0 top-full z-50 mt-2 w-[20.5rem] sm:w-[34rem] rounded-2xl border border-glass-border bg-canvas-elevated p-4 shadow-xl animate-in fade-in slide-in-from-top-1 duration-150"
+            align="end"
+            offset={8}
+            className="w-[20.5rem] sm:w-[34rem] rounded-2xl border border-glass-border bg-canvas-elevated p-4 shadow-xl animate-in fade-in slide-in-from-top-1 duration-150"
         >
             <div className="flex items-center justify-between mb-3">
                 <h3 className="text-xs font-bold text-ink">Custom range</h3>
@@ -324,6 +327,6 @@ function CustomRangePopover({
             >
                 <Check className="w-3.5 h-3.5" /> Apply range
             </button>
-        </div>
+        </AnchoredPanel>
     )
 }

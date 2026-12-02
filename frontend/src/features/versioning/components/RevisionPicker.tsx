@@ -74,9 +74,10 @@ export function RevisionPicker({
         <Popover.Content
           align="start"
           sideOffset={6}
-          className="z-[9999] w-[22rem] max-w-[92vw] bg-canvas border border-glass-border rounded-2xl shadow-xl overflow-hidden animate-in fade-in zoom-in-95 duration-100"
+          collisionPadding={8}
+          className="z-[9999] w-[22rem] max-w-[92vw] flex flex-col max-h-[var(--radix-popover-content-available-height)] bg-canvas border border-glass-border rounded-2xl shadow-xl overflow-hidden animate-in fade-in zoom-in-95 duration-100"
         >
-          <div className="max-h-[22rem] overflow-y-auto custom-scrollbar p-1" role="listbox" aria-label={`${label} revision`}>
+          <div className="max-h-[22rem] min-h-0 flex-1 overflow-y-auto custom-scrollbar p-1" role="listbox" aria-label={`${label} revision`}>
             {allowNow && (
               <PickRow selected={isNow} onSelect={() => { onChange(null); setOpen(false) }}>
                 <span className="flex items-center gap-1.5 font-semibold text-ink">

@@ -114,7 +114,7 @@ export function Token({ open, onOpenChange, editor, title, width = 'md', ...pill
                     onKeyDown={(e) => { if (e.key !== 'Escape') e.stopPropagation() }}
                     className={cn(
                         WIDTH[width],
-                        'z-50 rounded-xl border border-glass-border bg-canvas-elevated p-3',
+                        'z-50 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-xl border border-glass-border bg-canvas-elevated p-3',
                         'shadow-2xl shadow-black/25 flex flex-col gap-2.5',
                         'data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95',
                     )}

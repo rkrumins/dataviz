@@ -17,6 +17,7 @@ import { timeAgo } from '@/lib/timeAgo'
 import type { LayoutTemplate } from '@/services/layoutTemplateService'
 import { TemplatePreview } from './TemplatePreview'
 import { AUDIENCE, audienceOf, categoryLabel, menuActions, type TemplateAction } from './templateAudience'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 const ACTION_META: Record<Exclude<TemplateAction, 'use'>, { label: string; icon: LucideIcon; danger?: boolean }> = {
     edit: { label: 'Edit', icon: Pencil },
@@ -84,9 +85,10 @@ function ActionsMenu({ template, onAction, canSetDefault }: {
                 <MoreHorizontal className="w-4 h-4" />
             </button>
             {open && (
-                <div
+                <AnchoredPanel
                     role="menu"
-                    className="absolute right-0 top-full mt-1 z-30 w-52 py-1 rounded-2xl border border-glass-border bg-white dark:bg-slate-900 shadow-lg"
+                    align="end"
+                    className="w-52 py-1 rounded-2xl border border-glass-border bg-white dark:bg-slate-900 shadow-lg"
                 >
                     {menuActions(template, { canSetDefault }).map(action => {
                         const { label, icon: Icon, danger } = ACTION_META[action]
@@ -108,7 +110,7 @@ function ActionsMenu({ template, onAction, canSetDefault }: {
                             </button>
                         )
                     })}
-                </div>
+                </AnchoredPanel>
             )}
         </div>
     )

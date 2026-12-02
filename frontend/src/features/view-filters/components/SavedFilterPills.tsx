@@ -17,6 +17,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Bookmark, BookmarkPlus, ChevronLeft, ChevronRight, Link2, MoreHorizontal, Pencil, RefreshCw, Trash2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { keyboardScopeProps } from '@/lib/keyboardScope'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import { useAppNotifications } from '@/components/ui/notifications'
 import type { SavedViewFilter } from '@/services/savedViewFiltersService'
 import { activeDimensions, suggestFilterName, type FilterLookups } from '../dimensions'
@@ -239,12 +240,13 @@ function Overflow({ open, onOpenChange, count, children }: {
         +{count}
       </button>
       {open && (
-        <div
+        <AnchoredPanel
           {...keyboardScopeProps('view-filters')}
-          className="absolute left-0 top-full z-50 mt-1.5 w-64 rounded-xl border border-glass-border bg-canvas p-1 shadow-xl"
+          offset={6}
+          className="w-64 rounded-xl border border-glass-border bg-canvas p-1 shadow-xl"
         >
           {children}
-        </div>
+        </AnchoredPanel>
       )}
     </div>
   )
@@ -280,16 +282,15 @@ function PillMenu({ leftward, filter, index, count, canUpdate, onClose, onRename
     </button>
   )
   return (
-    <div
+    <AnchoredPanel
       ref={ref}
       role="menu"
       aria-label={filter.name}
       {...keyboardScopeProps('view-filters')}
+      align={leftward ? 'end' : 'start'}
+      offset={6}
       style={{ width: MENU_W }}
-      className={cn(
-        'absolute top-full z-50 mt-1.5 rounded-xl border border-glass-border bg-canvas p-1 shadow-xl',
-        leftward ? 'right-0' : 'left-0',
-      )}
+      className="rounded-xl border border-glass-border bg-canvas p-1 shadow-xl"
     >
       {item('Rename…', Pencil, onRename)}
       {canUpdate && item('Save the current filters here', RefreshCw, onUpdate)}
@@ -298,7 +299,7 @@ function PillMenu({ leftward, filter, index, count, canUpdate, onClose, onRename
       {index < count - 1 && item('Move right', ChevronRight, () => onMove(1))}
       <div className="my-1 border-t border-black/[0.06] dark:border-white/[0.08]" />
       {item('Delete', Trash2, onDelete, true)}
-    </div>
+    </AnchoredPanel>
   )
 }
 
@@ -321,50 +322,53 @@ function NamePopover({ leftward, title, initial, summary, submitLabel, pending, 
   useDismiss(true, ref, onCancel)
   const trimmed = name.trim()
   return (
-    <form
-      ref={ref}
-      role="dialog"
-      aria-label={title}
-      {...keyboardScopeProps('view-filters')}
-      onSubmit={e => { e.preventDefault(); if (trimmed && !pending) onSubmit(trimmed) }}
+    <AnchoredPanel
+      align={leftward ? 'end' : 'start'}
+      offset={6}
       style={{ width: POPOVER_W }}
-      className={cn(
-        'absolute top-full z-50 mt-1.5 max-w-[calc(100vw-2rem)] rounded-xl border border-glass-border bg-canvas p-3 shadow-xl',
-        leftward ? 'right-0' : 'left-0',
-      )}
+      className="max-w-[calc(100vw-2rem)] rounded-xl border border-glass-border bg-canvas shadow-xl"
     >
-      <label htmlFor={inputId} className="text-[10px] font-bold uppercase tracking-wider text-ink-muted">{title}</label>
-      <input
-        id={inputId}
-        autoFocus
-        value={name}
-        maxLength={80}
-        onChange={e => setName(e.target.value)}
-        // Selected, to type over in one go, but from the end so the start of a
-        // long name is what shows.
-        onFocus={e => e.currentTarget.setSelectionRange(0, e.currentTarget.value.length, 'backward')}
-        aria-invalid={Boolean(error)}
-        aria-describedby={error ? errorId : undefined}
-        className="mt-1.5 w-full rounded-lg border border-glass-border bg-black/[0.03] dark:bg-white/[0.04] px-2.5 py-1.5 text-sm text-ink outline-none focus:ring-2 focus:ring-accent-lineage/40"
-      />
-      {error && <p id={errorId} role="alert" className="mt-1.5 text-[11px] text-red-600 dark:text-red-400">{error}</p>}
-      {summary && summary.length > 0 && (
-        <ul className="mt-2 space-y-0.5 text-[11px] text-ink-muted">
-          {summary.map(line => <li key={line} className="truncate">{line}</li>)}
-        </ul>
-      )}
-      <div className="mt-3 flex justify-end gap-2">
-        <button type="button" onClick={onCancel} className="rounded-lg px-3 py-1.5 text-xs font-medium text-ink-muted hover:text-ink transition-colors">
-          Cancel
-        </button>
-        <button
-          type="submit"
-          disabled={!trimmed || pending}
-          className="rounded-lg bg-accent-lineage px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40 transition-opacity"
-        >
-          {submitLabel}
-        </button>
-      </div>
-    </form>
+      <form
+        ref={ref}
+        role="dialog"
+        aria-label={title}
+        {...keyboardScopeProps('view-filters')}
+        onSubmit={e => { e.preventDefault(); if (trimmed && !pending) onSubmit(trimmed) }}
+        className="p-3"
+      >
+        <label htmlFor={inputId} className="text-[10px] font-bold uppercase tracking-wider text-ink-muted">{title}</label>
+        <input
+          id={inputId}
+          autoFocus
+          value={name}
+          maxLength={80}
+          onChange={e => setName(e.target.value)}
+          // Selected, to type over in one go, but from the end so the start of a
+          // long name is what shows.
+          onFocus={e => e.currentTarget.setSelectionRange(0, e.currentTarget.value.length, 'backward')}
+          aria-invalid={Boolean(error)}
+          aria-describedby={error ? errorId : undefined}
+          className="mt-1.5 w-full rounded-lg border border-glass-border bg-black/[0.03] dark:bg-white/[0.04] px-2.5 py-1.5 text-sm text-ink outline-none focus:ring-2 focus:ring-accent-lineage/40"
+        />
+        {error && <p id={errorId} role="alert" className="mt-1.5 text-[11px] text-red-600 dark:text-red-400">{error}</p>}
+        {summary && summary.length > 0 && (
+          <ul className="mt-2 space-y-0.5 text-[11px] text-ink-muted">
+            {summary.map(line => <li key={line} className="truncate">{line}</li>)}
+          </ul>
+        )}
+        <div className="mt-3 flex justify-end gap-2">
+          <button type="button" onClick={onCancel} className="rounded-lg px-3 py-1.5 text-xs font-medium text-ink-muted hover:text-ink transition-colors">
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={!trimmed || pending}
+            className="rounded-lg bg-accent-lineage px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40 transition-opacity"
+          >
+            {submitLabel}
+          </button>
+        </div>
+      </form>
+    </AnchoredPanel>
   )
 }

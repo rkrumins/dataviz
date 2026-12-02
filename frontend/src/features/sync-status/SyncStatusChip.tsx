@@ -398,7 +398,7 @@ export function SyncStatusChip({ workspaceId, dataSourceId, viewId, className }:
           sideOffset={8}
           align="start"
           collisionPadding={12}
-          className="z-50 w-[360px] max-w-[calc(100vw-24px)] rounded-2xl border border-glass-border bg-canvas-elevated shadow-xl"
+          className="z-50 w-[360px] max-w-[calc(100vw-24px)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-2xl border border-glass-border bg-canvas-elevated shadow-xl"
         >
           <style>{'@keyframes nx-sync-flow { from { background-position: 0 0 } to { background-position: 0 6px } }'}</style>
           <div className="flex items-start gap-3 px-4 pt-4 pb-3 border-b border-glass-border">

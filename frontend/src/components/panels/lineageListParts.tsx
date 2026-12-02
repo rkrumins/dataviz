@@ -6,6 +6,7 @@
 import { useEffect, useState } from 'react'
 import * as LucideIcons from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 export type SortMode = 'default' | 'name-asc' | 'name-desc'
 
@@ -60,8 +61,9 @@ export function SortMenu({
         )}
       </button>
       {open && (
-        <div
-          className="absolute right-0 top-full mt-1 z-20 min-w-[140px] rounded-lg border border-white/10 bg-canvas-elevated/98 backdrop-blur-2xl shadow-lg overflow-hidden"
+        <AnchoredPanel
+          align="end"
+          className="min-w-[140px] rounded-lg border border-white/10 bg-canvas-elevated/98 backdrop-blur-2xl shadow-lg overflow-hidden"
           onMouseDown={(e) => e.stopPropagation()}
         >
           {(Object.keys(labels) as SortMode[]).map((mode) => (
@@ -87,7 +89,7 @@ export function SortMenu({
               {labels[mode]}
             </button>
           ))}
-        </div>
+        </AnchoredPanel>
       )}
     </div>
   )

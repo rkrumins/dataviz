@@ -140,8 +140,9 @@ export function LayerSortMenu({
 
       <DropdownMenu.Portal>
         <DropdownMenu.Content
-          className="min-w-[210px] bg-canvas-elevated/95 backdrop-blur-xl border border-glass-border rounded-lg shadow-xl p-1 z-50 animate-in fade-in zoom-in-95 data-[side=bottom]:slide-in-from-top-2"
+          className="min-w-[210px] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto bg-canvas-elevated/95 backdrop-blur-xl border border-glass-border rounded-lg shadow-xl p-1 z-50 animate-in fade-in zoom-in-95 data-[side=bottom]:slide-in-from-top-2"
           sideOffset={5}
+          collisionPadding={8}
           align="end"
           onClick={(e) => e.stopPropagation()}
         >

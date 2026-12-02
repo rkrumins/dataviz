@@ -1077,7 +1077,7 @@ function RowMenu({ name, actions }: { name: string; actions: (MenuAction | false
                     align="end"
                     sideOffset={4}
                     collisionPadding={8}
-                    className="w-56 bg-canvas-elevated border border-black/[0.10] dark:border-white/[0.08] rounded-xl shadow-2xl shadow-black/20 dark:shadow-black/40 p-1.5 z-50 animate-in fade-in zoom-in-95"
+                    className="w-56 max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto bg-canvas-elevated border border-black/[0.10] dark:border-white/[0.08] rounded-xl shadow-2xl shadow-black/20 dark:shadow-black/40 p-1.5 z-50 animate-in fade-in zoom-in-95"
                 >
                     <DropdownMenu.Label className="px-2.5 pt-1 pb-1.5 font-mono text-[11px] text-ink-muted break-all">{name}</DropdownMenu.Label>
                     {offered.filter((a) => !a.danger).map(item)}

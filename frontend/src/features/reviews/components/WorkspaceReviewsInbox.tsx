@@ -18,6 +18,7 @@ import { AlertTriangle, Archive, CheckCheck, ChevronDown, Hourglass, Inbox, Rota
 import { cn } from '@/lib/utils'
 import { useWorkspacesStore } from '@/store/workspaces'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import { Button } from '@/components/ui/Button'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { Segmented } from '@/components/ui/Segmented'
@@ -93,7 +94,7 @@ function FilterSelect({
         <ChevronDown className={cn('w-3.5 h-3.5 transition-transform', open && 'rotate-180')} />
       </button>
       {open && (
-        <div className="absolute z-20 mt-1.5 min-w-[200px] max-w-xs max-h-72 overflow-y-auto rounded-xl border border-glass-border bg-canvas-elevated shadow-xl shadow-black/10 py-1">
+        <AnchoredPanel offset={6} className="min-w-[200px] max-w-xs max-h-72 overflow-y-auto rounded-xl border border-glass-border bg-canvas-elevated shadow-xl shadow-black/10 py-1">
           <button
             onClick={() => { onChange(null); setOpen(false) }}
             className={cn('w-full text-left px-3 py-2 text-[13px] hover:bg-accent-lineage/[0.06] transition-colors', !value ? 'text-accent-lineage font-medium' : 'text-ink')}
@@ -105,7 +106,7 @@ function FilterSelect({
               className={cn('w-full text-left px-3 py-2 text-[13px] truncate hover:bg-accent-lineage/[0.06] transition-colors', value === o.id ? 'text-accent-lineage font-medium' : 'text-ink')}
             >{o.label}</button>
           ))}
-        </div>
+        </AnchoredPanel>
       )}
     </div>
   )

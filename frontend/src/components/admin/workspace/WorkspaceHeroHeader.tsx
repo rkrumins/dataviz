@@ -272,7 +272,8 @@ export function WorkspaceHeroHeader({
                                         <DropdownMenu.Content
                                             align="end"
                                             sideOffset={6}
-                                            className="z-[9999] w-52 p-1 bg-canvas border border-glass-border rounded-xl shadow-xl animate-in fade-in slide-in-from-top-1 duration-100"
+                                            collisionPadding={8}
+                                            className="z-[9999] w-52 max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto p-1 bg-canvas border border-glass-border rounded-xl shadow-xl animate-in fade-in slide-in-from-top-1 duration-100"
                                         >
                                             {moreLinks.map(({ label, to, icon: Icon }) => (
                                                 <DropdownMenu.Item

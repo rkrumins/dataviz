@@ -2,6 +2,11 @@
  * ViewCardOverflowMenu — "..." overflow menu on view cards with
  * lifecycle actions: Delete, Change Visibility, Share — and, for a Context
  * View, keeping its layers as a layout template.
+ *
+ * The menu is an AnchoredPanel: the card is `overflow-hidden`, and a menu taller
+ * than the card (any card once Versions, Export and the rest are on, and every
+ * card in the visibility panel) was cut off at the card's edge with its last
+ * options out of reach.
  */
 import { useState, useRef, useEffect, useCallback, useContext } from 'react'
 import {
@@ -24,6 +29,7 @@ import { ViewEditorContext } from '@/components/layout/viewEditorContext'
 import { SaveAsTemplateDialog } from '@/components/templates/SaveAsTemplateDialog'
 import { useLayoutTemplatesEnabled } from '@/hooks/useLayoutTemplates'
 import type { ViewLayerConfig } from '@/types/schema'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import { useFeature } from '@/store/features'
 import { useDiscussionsDrawer } from '@/features/discussions/drawerStore'
 
@@ -166,15 +172,18 @@ export function ViewCardOverflowMenu({
       )}
       <button
         onClick={e => { e.preventDefault(); e.stopPropagation(); setIsOpen(!isOpen) }}
+        aria-haspopup="menu"
+        aria-expanded={isOpen}
         className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 transition-colors duration-150"
       >
         <MoreHorizontal className="w-4 h-4 text-ink-muted" />
       </button>
 
       {isOpen && (
-        <div
+        <AnchoredPanel
+          align="end"
           className={cn(
-            'absolute right-0 top-full mt-1 py-1 z-50',
+            'py-1 custom-scrollbar',
             visibilitySubmenu ? 'w-72' : 'w-52',
             'bg-white dark:bg-slate-900 rounded-2xl shadow-lg',
             'border border-glass-border',
@@ -387,7 +396,7 @@ export function ViewCardOverflowMenu({
               </button>
             </>
           )}
-        </div>
+        </AnchoredPanel>
       )}
     </div>
   )

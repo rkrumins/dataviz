@@ -15,6 +15,7 @@ import { CONTROL_SHELL, CONTROL_SIZE } from '@/components/ui/controlStyles'
 import type { Lens } from './lens'
 import { searchSettings, type MatchField, type SearchHit } from './search'
 import type { Category, Setting } from './types'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 const WHY_MATCHED: Partial<Record<MatchField, string>> = {
     alias: 'Also called', symptom: 'Answers', env: 'Env var', key: 'Key', question: 'Asks', summary: 'About',
@@ -115,44 +116,50 @@ export function SettingsSearch({ settings, categories = [], onSelect, placeholde
                     </button>
                 ) : shortcut && <Kbd shortcut="/" className="[@media(pointer:coarse)]:hidden" />}
             </div>
-            <ul
-                id={listId}
-                role="listbox"
-                aria-label="Settings found"
+            <AnchoredPanel
                 hidden={!showList}
+                matchWidth="exact"
+                offset={6}
                 className={cn(
-                    'absolute inset-x-0 top-full z-40 mt-1.5 max-h-96 overflow-y-auto rounded-2xl border border-glass-border/60 bg-canvas-elevated p-1.5',
+                    'max-h-96 rounded-2xl border border-glass-border/60 bg-canvas-elevated p-1.5',
                     'shadow-[0_1px_2px_rgba(15,23,42,0.08),0_18px_48px_-18px_rgba(15,23,42,0.45)] dark:shadow-[0_18px_48px_-18px_rgba(0,0,0,0.9)]',
                 )}
             >
-                {hits.length === 0 && (
-                    <li role="presentation" className="px-3 py-3 text-xs text-ink-muted">No setting matches “{query.trim()}”. Try a problem, like “slow canvases”.</li>
-                )}
-                {hits.map((hit, i) => (
-                    <li
-                        key={hit.setting.key}
-                        id={`${id}-hit-${i}`}
-                        role="option"
-                        aria-selected={i === active}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onMouseEnter={() => setActive(i)}
-                        onClick={() => choose(hit)}
-                        className={cn('cursor-pointer rounded-xl px-3 py-2', i === active ? 'bg-black/[0.05] dark:bg-white/[0.07]' : '')}
-                    >
-                        <span className="flex items-baseline justify-between gap-3">
-                            <span className="truncate text-[13px] font-semibold text-ink">{hit.setting.label}</span>
-                            {categoryLabel(hit.setting.category) && (
-                                <span className="shrink-0 text-[11px] text-ink-muted">{categoryLabel(hit.setting.category)}</span>
-                            )}
-                        </span>
-                        {WHY_MATCHED[hit.field] && (
-                            <span className="mt-0.5 block truncate text-[11.5px] text-ink-muted">
-                                {WHY_MATCHED[hit.field]}: <span className={cn('text-ink-secondary', (hit.field === 'env' || hit.field === 'key') && 'font-mono text-[11px]')}>{hit.text}</span>
+                <ul
+                    id={listId}
+                    role="listbox"
+                    aria-label="Settings found"
+                    hidden={!showList}
+                >
+                    {hits.length === 0 && (
+                        <li role="presentation" className="px-3 py-3 text-xs text-ink-muted">No setting matches “{query.trim()}”. Try a problem, like “slow canvases”.</li>
+                    )}
+                    {hits.map((hit, i) => (
+                        <li
+                            key={hit.setting.key}
+                            id={`${id}-hit-${i}`}
+                            role="option"
+                            aria-selected={i === active}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onMouseEnter={() => setActive(i)}
+                            onClick={() => choose(hit)}
+                            className={cn('cursor-pointer rounded-xl px-3 py-2', i === active ? 'bg-black/[0.05] dark:bg-white/[0.07]' : '')}
+                        >
+                            <span className="flex items-baseline justify-between gap-3">
+                                <span className="truncate text-[13px] font-semibold text-ink">{hit.setting.label}</span>
+                                {categoryLabel(hit.setting.category) && (
+                                    <span className="shrink-0 text-[11px] text-ink-muted">{categoryLabel(hit.setting.category)}</span>
+                                )}
                             </span>
-                        )}
-                    </li>
-                ))}
-            </ul>
+                            {WHY_MATCHED[hit.field] && (
+                                <span className="mt-0.5 block truncate text-[11.5px] text-ink-muted">
+                                    {WHY_MATCHED[hit.field]}: <span className={cn('text-ink-secondary', (hit.field === 'env' || hit.field === 'key') && 'font-mono text-[11px]')}>{hit.text}</span>
+                                </span>
+                            )}
+                        </li>
+                    ))}
+                </ul>
+            </AnchoredPanel>
         </div>
     )
 }
