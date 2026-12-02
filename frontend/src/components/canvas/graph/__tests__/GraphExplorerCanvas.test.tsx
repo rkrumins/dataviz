@@ -117,9 +117,11 @@ async function mount(viewDefault?: GraphArrangement, { search = false, estate = 
     </MemoryRouter>,
   )
   await waitFor(() => expect(nodeEl('d:0')).not.toBeNull())
+  return provider
 }
 
 const nodeEl = (id: string) => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)
+const cameraNow = () => document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform
 const xOf = (id: string) => Number(/translate\(([-\d.]+)px/.exec(nodeEl(id)!.style.transform)?.[1])
 const chevronOf = (id: string) => nodeEl(id)!.querySelector<HTMLButtonElement>('.gx-chevron')!
 
@@ -261,6 +263,45 @@ describe('GraphExplorerCanvas', () => {
     // Widened a Show more at a time, to the first window that holds it: 12 → 36.
     expect(document.querySelectorAll(`.react-flow__node[data-id^="${zone}/t:"]`)).toHaveLength(36)
     expect(nodeEl(`more:${zone}`)).not.toBeNull()
+  }, 20000)
+
+  // d:0's first page waits until the test lets it land — a change to the board no one asked for —
+  // while the reader goes to an entity in d:1, below it.
+  async function goWhileAPageWaits() {
+    const provider = await mount()
+    let land = () => {}
+    const pageOf = provider.getChildrenWithEdges.bind(provider)
+    provider.getChildrenWithEdges = ((urn: string, opts?: never) => urn === 'd:0'
+      ? new Promise((resolve) => { land = () => resolve(pageOf(urn, opts)) })
+      : pageOf(urn, opts)) as typeof provider.getChildrenWithEdges
+    await act(async () => { fireEvent.click(chevronOf('d:0')) })
+    const target = 'd:1/s:0'
+    await act(async () => { revealNodeOnCanvas(target) })
+    await waitFor(() => expect(nodeEl(target)).not.toBeNull(), { timeout: 8000 })
+    await act(async () => { await new Promise((r) => setTimeout(r, 600)) })   // the camera arrives
+    const landAndWait = async () => {
+      const before = nodeEl(target)!.style.transform
+      await act(async () => { land() })
+      await waitFor(() => expect(nodeEl(target)!.style.transform).not.toBe(before), { timeout: 4000 })
+      await act(async () => { await new Promise((r) => setTimeout(r, 600)) })
+    }
+    return { landAndWait }
+  }
+
+  it('keeps an entity just gone to in view when a page lands and moves it', async () => {
+    const { landAndWait } = await goWhileAPageWaits()
+    const there = cameraNow()
+    await landAndWait()
+    expect(cameraNow()).not.toBe(there)
+  }, 20000)
+
+  it('lets the camera go once the reader acts: a page landing after Fit does not pull it back', async () => {
+    const { landAndWait } = await goWhileAPageWaits()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Fit the board' }))
+    await act(async () => { await new Promise((r) => setTimeout(r, 500)) })
+    const fitted = cameraNow()
+    await landAndWait()
+    expect(cameraNow()).toBe(fitted)
   }, 20000)
 
   it('searches the whole graph from the toolbar: marks what matches, counts what a closed card holds, goes to a hit however deep', async () => {

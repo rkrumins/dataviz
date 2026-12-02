@@ -222,6 +222,15 @@ Every new capability ships behind its own switch, off by default.
     harness, Open level over 800 top-level entities drew 4,620 cards and loaded 27,740 entities in
     one pass (3.5 s, one task of 840 ms); it now opens the nearest 20 in a second, and Load
     everything stops at 3,996 cards. The Context View's Open level is unchanged.
+  - **Walked in the real app:** `node scripts/graph-live.mjs` sets up a workspace over the demo
+    graph, its aggregation and a Graph view through the API, switches the preview on and walks the
+    board in Chromium as a reader would — three levels opened, Islands, Flow and Tree, a search and
+    its hit, the Types tab, Focus inside and back, a card dragged and the page reloaded, the view's
+    default saved and cleared, Business and Technical — failing on a console error, a failed
+    request, an overlap or a step that does not land. Its first runs found one fault, fixed: for
+    three seconds after you went to an entity, the camera kept going back to it as the board
+    settled, so a Fit, a zoom or a drag in that time was undone. Now the camera follows it only
+    until you do something.
 - **Playground** (`playgroundEnabled`): your own workspace at its first stage — one shared sandbox
   anyone who can sign in may join, on its own sandbox provider, with a per-person graph quota.
   - **Three ways to start:** a sample (a retail pipeline, a customer 360, an ML feature pipeline),

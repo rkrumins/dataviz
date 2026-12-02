@@ -1481,7 +1481,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     <BoardMatchesContext.Provider value={boardMatches}>
     <ViewSearchSessionContext.Provider value={search}>
     <ViewRowSearchContext.Provider value={search.rowSearch}>
-    <div className={cn('w-full h-full relative flex flex-col', className)}>
+    {/* Whatever the reader does next is theirs: an entity just gone to stops pulling the camera
+        back to it (the zoom pill, a drag, the toolbar — not only a pan or a zoom of the board). */}
+    <div className={cn('w-full h-full relative flex flex-col', className)}
+      onPointerDownCapture={() => { following.current = null }} onKeyDownCapture={() => { following.current = null }}>
       <CanvasToolRow
         lead={(
           <BoardLead
