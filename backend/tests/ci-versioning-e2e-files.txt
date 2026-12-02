@@ -68,6 +68,8 @@ tests/integration/test_graph_rebuild_decoding_live.py
 tests/integration/test_graph_residency.py
 tests/integration/test_graph_store_placement_by_graph.py
 tests/integration/test_graph_store_versioned_overlay_live.py
+tests/integration/test_heads_identity.py
+tests/integration/test_heads_reads_match_log.py
 tests/integration/test_import_ancestry_matrix.py
 tests/integration/test_import_auto_publish_e2e.py
 tests/integration/test_import_branch_validation.py
@@ -114,6 +116,7 @@ tests/integration/test_projection_merkle_diff.py
 tests/integration/test_projection_pending_retries_wedge.py
 tests/integration/test_projection_reconcile_live.py
 tests/integration/test_projection_serves_while_updating.py
+tests/integration/test_projection_skim_live.py
 tests/integration/test_property_delete_every_path.py
 tests/integration/test_property_job_notices_e2e.py
 tests/integration/test_property_jobs_e2e.py

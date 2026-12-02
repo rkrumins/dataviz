@@ -51,10 +51,9 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
-from sqlalchemy import (BigInteger, Text, and_, bindparam, delete, exists, false, func, insert,
-                        null, or_, select, text, tuple_)
+from sqlalchemy import (BigInteger, Text, and_, bindparam, delete, exists, false, func, null, or_,
+                        select, text, tuple_)
 from sqlalchemy.dialects.postgresql import ARRAY
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from backend.app.services.view_placement import NodeFacts, suggest_placement
 
@@ -90,6 +89,23 @@ _RESOLVE_ROWS = text(
 ).bindparams(bindparam("idx", type_=ARRAY(BigInteger)),
              *(bindparam(name, type_=ARRAY(Text))
                for name in ("eids", "ops", "statuses", "reasons", "codes")))
+# Stage a batch of rows: each column one array (unnest), one statement — an executemany sent one a
+# row. ``raw`` and ``reasons`` go as JSON text; a column a row doesn't set (a parsed row's
+# resolution, a row without reasons) stays NULL.
+_STAGE_ROWS = text(
+    f"INSERT INTO {ImportRowORM.__table__.fullname} (job_id, row_index, kind, raw, matched_entity_id, "
+    "resolved_op, status, reasons, code) SELECT :job_id, v.row_index, v.kind, CAST(v.raw AS jsonb), "
+    "v.eid, v.op, v.status, CAST(v.reasons AS jsonb), v.code FROM unnest(CAST(:idx AS bigint[]), "
+    "CAST(:kinds AS text[]), CAST(:raws AS text[]), CAST(:eids AS text[]), CAST(:ops AS text[]), "
+    "CAST(:statuses AS text[]), CAST(:reasons AS text[]), CAST(:codes AS text[])) "
+    "AS v(row_index, kind, raw, eid, op, status, reasons, code)")
+# Keep the entities a batch of rows names (``mentions``) that no row of the job matched: one
+# statement a chunk, the ids as one array, never an IN list of them and a round trip back.
+_KEEP_MENTIONS = text(
+    f"INSERT INTO {ImportMentionORM.__table__.fullname} (job_id, entity_id) "
+    "SELECT :job_id, m.id FROM unnest(CAST(:ids AS text[])) AS m(id) "
+    f"WHERE NOT EXISTS (SELECT 1 FROM {ImportRowORM.__table__.fullname} AS r "
+    "WHERE r.job_id = :job_id AND r.matched_entity_id = m.id) ON CONFLICT DO NOTHING")
 # A node row's resolutions that leave it naming a node later rows may point at.
 _LANDED = ("create", "update", "unchanged")
 # What an import's summary tallies, per row by its resolution (``deleted`` also counts what a
@@ -384,6 +400,19 @@ def refused_digest(report: Optional[Dict[str, Any]], examples: int = 3,
 BY_URN = "by_urn"
 
 
+async def _stage_rows(s, job_id: str, rows: List[Dict[str, Any]]) -> None:
+    """Stage ``rows`` of the job — the parse's, or :func:`_whole_row`'s and ``_slim_row``'s shapes —
+    in ``s``, ``_PARSE_BATCH`` a statement (:data:`_STAGE_ROWS`)."""
+    for chunk in _chunks(rows, _PARSE_BATCH):
+        await s.execute(_STAGE_ROWS, {
+            "job_id": job_id, "idx": [r["row_index"] for r in chunk], "kinds": [r["kind"] for r in chunk],
+            "raws": [json.dumps(r["raw"]) for r in chunk],
+            "eids": [r.get("matched_entity_id") for r in chunk],
+            "ops": [r.get("resolved_op") for r in chunk], "statuses": [r.get("status") for r in chunk],
+            "reasons": [json.dumps(r["reasons"]) if r.get("reasons") else None for r in chunk],
+            "codes": [r.get("code") for r in chunk]})
+
+
 async def _persist_mentions(s, job_id: str, resolutions) -> None:
     """Record, in ``s`` (the window's transaction), the live entities the rows name besides what
     they matched (``mentions``: an edge's ends, what a refused row names by its keys) that no row
@@ -391,12 +420,7 @@ async def _persist_mentions(s, job_id: str, resolutions) -> None:
     matched are kept already, so a file that lists every node it links writes none."""
     named = sorted({m for r in resolutions for m in r.get("mentions") or ()})
     for chunk in _chunks(named, _PERSIST_BATCH):
-        matched = set((await s.execute(select(ImportRowORM.matched_entity_id).where(
-            ImportRowORM.job_id == job_id, ImportRowORM.matched_entity_id.in_(chunk)))).scalars())
-        rest = [m for m in chunk if m not in matched]
-        if rest:
-            await s.execute(pg_insert(ImportMentionORM.__table__).values(
-                [{"job_id": job_id, "entity_id": m} for m in rest]).on_conflict_do_nothing())
+        await s.execute(_KEEP_MENTIONS, {"job_id": job_id, "ids": chunk})
 
 
 class IdentifierMatchedNothing(Exception):
@@ -582,9 +606,12 @@ def contract_import_root_assignments(
 
 class ImportWorker:
     def __init__(self, versioning, store, scope=None, ontology=None, facts: bool = True,
-                 node_identity=None) -> None:
+                 node_identity=None, auto_publish: bool = False) -> None:
         self._svc = versioning
         self._store = store
+        # An import that publishes itself (``autoPublish``): its draft merges as soon as it is
+        # done, so nobody opens its change list — none is built ahead (``_keep_change_list``).
+        self._auto_publish = auto_publish
         self._scope = scope          # view scope for scoped replace ({assigned_urns, ...}) | None
         self._ontology = ontology    # {node_types, edge_types} for the per-row gate | None
         # The data source's node-identity mapping (ResolvedNodeIdentity | None): each window's
@@ -700,7 +727,8 @@ class ImportWorker:
                                         summary={**summary, "replaceGuard": guard} if guard else summary):
             raise Superseded(f"import job {job_id} (epoch {self._lease.epoch}) was taken over "
                              "before it could finish")
-        await self._keep_change_list(graph_id, branch_id)
+        if not self._auto_publish:
+            await self._keep_change_list(graph_id, branch_id)
         return summary
 
     async def _keep_change_list(self, graph_id: str, branch_id: str) -> None:
@@ -926,17 +954,11 @@ class ImportWorker:
         for _row, res in slim:
             summary[res["status"]] = int(summary.get(res["status"]) or 0) + 1
         processed += len(slim)
-        # Each row names only the columns it sets (an unset one stays NULL, as the parse leaves
-        # it), so they go in one INSERT per shape.
-        shapes: Dict[tuple, List[Dict[str, Any]]] = {}
-        for row in [self._slim_row(job_id, kind, row, res) for row, res in slim] + [
-                _whole_row(job_id, kind, row) for row in whole]:
-            shapes.setdefault(tuple(row), []).append(row)
+        staged = [self._slim_row(job_id, kind, row, res) for row, res in slim] + [
+            _whole_row(job_id, kind, row) for row in whole]
         self._lease.check()
         async with db.graphver_session() as s:
-            for group in shapes.values():
-                for chunk in _chunks(group, _PARSE_BATCH):
-                    await s.execute(insert(ImportRowORM.__table__), chunk)
+            await _stage_rows(s, job_id, staged)
             await _persist_mentions(s, job_id, [res for _row, res in slim])
             await self._lease.checkpoint(s, expect_cursor=self._cursor, last_cursor=cursor,
                                          processed=processed, summary=summary, **values)
@@ -1033,7 +1055,7 @@ class ImportWorker:
         self._lease.check()
         cursor = f"parse:{batch[-1]['row_index'] + 1}"
         async with db.graphver_session() as s:
-            await s.execute(insert(ImportRowORM.__table__), batch)
+            await _stage_rows(s, batch[0]["job_id"], batch)
             await self._lease.checkpoint(s, expect_cursor=self._cursor, last_cursor=cursor,
                                          total=batch[-1]["row_index"] + 1, current_phase="parse")
         self._cursor = cursor
@@ -1676,15 +1698,29 @@ class ImportWorker:
                                                     if r.get(f"{end}_entity_id")})
             hits, dupes, _restore = await self._prop_hits(snap, {
                 key_value((r.get(f"{end}Keys") or {}).get(self._prop)) for r in rows})
-            more = {self._created_from.get(r.get(f"{end}_entity_id") or "") for r in rows}
             # An end by its sourceUrn, as identifier=urn finds it: with ,urn what it is found by;
             # by the property alone what a refused row names, with the edge between, both kept.
             by_urn = await self._pointer_hits(snap, {n for r in rows for n in pointers(r.get(f"{end}Urn"))})
-            ends[end] = (by_id, hits, dupes, {e for e in more if e} | set(by_urn.values()), by_urn)
-        (src_ids, src_hits, src_dupes, src_more, src_urns), (tgt_ids, tgt_hits, tgt_dupes, tgt_more,
-                                                             tgt_urns) = (ends["source"], ends["target"])
-        edge_to_eid = await snap.edges_between(set(src_ids) | set(src_hits.values()) | src_more,
-                                               set(tgt_ids) | set(tgt_hits.values()) | tgt_more)
+            ends[end] = (by_id, hits, dupes, by_urn)
+        (src_ids, src_hits, src_dupes, src_urns), (tgt_ids, tgt_hits, tgt_dupes, tgt_urns) = (
+            ends["source"], ends["target"])
+        # Only the pairs the rows name: each row's every candidate end, crossed with its other end's.
+        maps = {"source": (src_ids, src_hits, src_urns), "target": (tgt_ids, tgt_hits, tgt_urns)}
+
+        def cands(r, end):
+            ids, hits, urns = maps[end]
+            fid = r.get(f"{end}_entity_id")
+            out = {fid} if fid and fid in ids else set()
+            if fid and fid in self._created_from:
+                out.add(self._created_from[fid])
+            value = key_value((r.get(f"{end}Keys") or {}).get(self._prop))
+            if value and value in hits:
+                out.add(hits[value])
+            out.update(urns[n] for n in pointers(r.get(f"{end}Urn")) if n in urns)
+            return out
+
+        edge_to_eid = await snap.edges_by_pairs(
+            (a, b) for r in rows for a in cands(r, "source") for b in cands(r, "target"))
         own = {r["entity_id"] for r in rows if r.get("entity_id")}
         current, hash_of = await _heads(snap, "edge", set(edge_to_eid.values()) | own)
         return {"urn_to_eid": {**src_hits, **tgt_hits}, "dupes": {**src_dupes, **tgt_dupes},
@@ -1715,17 +1751,32 @@ class ImportWorker:
             # An end pointed at by its urn, or by the identifier property's value.
             by_urn = await self._pointer_hits(snap, {n for r in rows for n in pointers(
                 r.get(f"{end}Urn"), (r.get(f"{end}Keys") or {}).get(ident) if ident else None)})
-            # Ends named by the file's id of a node this job created, or by a team key: the
-            # edges already between them are found too (a second import updates, never doubles).
-            more = {self._created_from.get(r.get(f"{end}_entity_id") or "") for r in rows}
-            if self._keys is not None:
-                more |= {self._keys.end(r.get(f"{end}Keys") or {})[0] for r in rows}
-            ends[end] = (by_id, by_qname, by_urn, {e for e in more if e})
-        (src_ids, src_qnames, src_urns, src_more), (tgt_ids, tgt_qnames, tgt_urns, tgt_more) = (
-            ends["source"], ends["target"])
-        edge_to_eid = await snap.edges_between(
-            set(src_ids) | {e for e in src_qnames.values() if e} | set(src_urns.values()) | src_more,
-            set(tgt_ids) | {e for e in tgt_qnames.values() if e} | set(tgt_urns.values()) | tgt_more)
+            ends[end] = (by_id, by_qname, by_urn)
+        (src_ids, src_qnames, src_urns), (tgt_ids, tgt_qnames, tgt_urns) = (ends["source"], ends["target"])
+        # Only the pairs the rows name: each row's every candidate end (by any key it carries, as
+        # resolve's _resolve_endpoint may find it), crossed with its other end's — one probe a pair,
+        # where the sets of every source and every target read each source's every edge.
+        maps = {"source": (src_ids, src_qnames, src_urns), "target": (tgt_ids, tgt_qnames, tgt_urns)}
+
+        def cands(r, end):
+            ids, qnames, urns = maps[end]
+            fid = r.get(f"{end}_entity_id")
+            out = {fid} if fid and fid in ids else set()
+            if fid and fid in self._created_from:
+                out.add(self._created_from[fid])
+            keyed = r.get(f"{end}Keys") or {}
+            out.update(urns[n] for n in pointers(r.get(f"{end}Urn"), keyed.get(ident) if ident else None)
+                       if n in urns)
+            if qnames.get(r.get(f"{end}QualifiedName")):
+                out.add(qnames[r[f"{end}QualifiedName"]])
+            if self._keys is not None and keyed:
+                named = {k: v for k, v in keyed.items() if k != ident}
+                out.update(e for e in (self._keys.end(keyed)[0], self._keys.end(named)[0] if named else None)
+                           if e)
+            return out
+
+        edge_to_eid = await snap.edges_by_pairs(
+            (a, b) for r in rows for a in cands(r, "source") for b in cands(r, "target"))
         # And the edges rows name by their own id, as an export writes them: such a row updates
         # that edge, and one whose ends differ from it is refused rather than made a second edge.
         own = {r["entity_id"] for r in rows if r.get("entity_id")}

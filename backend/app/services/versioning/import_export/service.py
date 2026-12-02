@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -102,6 +103,13 @@ def _behind_main(result: Dict[str, Any]) -> bool:
     """A publish job's answer: refused because its draft is behind main."""
     detail = (result.get("error") or {}).get("detail")
     return isinstance(detail, dict) and detail.get("type") == "not_up_to_date"
+
+
+def _busy(result: Dict[str, Any]) -> bool:
+    """A publish job's answer: refused for now (the graph busy, ``lock_busy``), as a later try may
+    not be."""
+    detail = (result.get("error") or {}).get("detail")
+    return isinstance(detail, dict) and detail.get("retryable") is True
 
 
 async def _note_publish_ended(s, import_job_id: str, job_id: str, result: Dict[str, Any]) -> None:
@@ -552,7 +560,7 @@ class ImportExportService:
                                    if lease is not None else self._identity_resolver(ws, ds))
         worker = ImportWorker(self._svc, self._store, scope=scope, ontology=ontology,
                               facts=bool(view_id and self._layout_writer is not None),
-                              node_identity=node_identity)
+                              node_identity=node_identity, auto_publish=bool(auto_publish))
         # Called directly (tools, tests faking ImportWorker) there is no lease to pass on: the
         # worker takes the job itself.
         try:
@@ -1255,9 +1263,9 @@ class ImportExportService:
         the transfer lane's, which keeps a large squash alive while it says nothing until it lands;
         called without one, the job is taken here (:func:`.import_worker.lease_job`). The hook's
         answer is the job's summary, and a refusal fails the job; both through the fenced finish.
-        A refusal hands the draft back (``publishing`` → ``open``) once the job has failed. An
-        import's own publish that finds main moved pulls and publishes again first
-        (:meth:`_pull_and_publish`).
+        A refusal hands the draft back (``publishing`` → ``open``) once the job has failed. A busy
+        graph is asked again first (:meth:`_publish_once`). An import's own publish that finds main
+        moved pulls and publishes again first (:meth:`_pull_and_publish`).
 
         Safe to run again. An earlier attempt may have merged the draft and died (or been taken
         over) before it finished the job: a merged draft is not published twice — the hook is told
@@ -1270,7 +1278,7 @@ class ImportExportService:
             fields = dict(row.field_scope or {})
             job = {**fields, "graphId": row.graph_id, "branchId": row.branch_id,
                    "workspaceId": row.workspace_id, "dataSourceId": row.data_source_id}
-        result = await self._publish_once(job)
+        result = await self._publish_once(job, lease)
         if job.get("importJobId") and _behind_main(result):
             result = await self._pull_and_publish(job_id, job, fields, lease, result)
         values: Dict[str, Any] = {"summary": result}
@@ -1289,7 +1297,24 @@ class ImportExportService:
             await self._svc.release_publishing(graph_id=job["graphId"], branch_id=job["branchId"])
         return result
 
-    async def _publish_once(self, job: Dict[str, Any]) -> Dict[str, Any]:
+    async def _publish_once(self, job: Dict[str, Any], lease: Lease) -> Dict[str, Any]:
+        """The hook's answer to publishing ``job``'s draft (:meth:`_ask_publish`). Refused because
+        the graph was busy — another publish's squash held main's lock through every retry
+        ``_retry_seq`` makes — it is asked again, with backoff, while ``lease`` holds the job, for
+        up to ``BOOTSTRAP_RETRY_BUDGET_SECS``: imports that publish themselves at once land one
+        after another, rather than failing and handing their drafts back."""
+        deadline, delay = time.monotonic() + config.BOOTSTRAP_RETRY_BUDGET_SECS, 1.0
+        result = await self._ask_publish(job)
+        while _busy(result) and time.monotonic() + delay <= deadline:
+            logger.info("publish job of draft %s: the graph is busy; asking again in %.0fs",
+                        job["branchId"], delay)
+            await asyncio.sleep(delay)
+            lease.check()
+            delay = min(delay * 2, config.BOOTSTRAP_RETRY_MAX_DELAY_SECS)
+            result = await self._ask_publish(job)
+        return result
+
+    async def _ask_publish(self, job: Dict[str, Any]) -> Dict[str, Any]:
         """The hook's answer to publishing ``job``'s draft. Refused because the draft merged under
         it (an earlier attempt's squash landed first), it runs only what a publish sets off."""
         merged = await self._svc.merged_commit_id(graph_id=job["graphId"], branch_id=job["branchId"])
@@ -1325,7 +1350,7 @@ class ImportExportService:
                 # else refused the pull, and says why.
                 if await self._svc.merged_commit_id(
                         graph_id=job["graphId"], branch_id=job["branchId"]) is not None:
-                    result = await self._publish_once(job)
+                    result = await self._publish_once(job, lease)
                 else:
                     result = {"error": {"status": getattr(exc, "status_code", 409), "detail": _refusal(exc)}}
                 break
@@ -1337,7 +1362,7 @@ class ImportExportService:
                 break
             await self._note_publish(job["importJobId"], {"state": "queued", "jobId": job_id, "pulls": pulls},
                                      keep=("refusedRows",))
-            result = await self._publish_once(job)
+            result = await self._publish_once(job, lease)
         return result     # how it ended is noted on the import with the job's finish (run_publish)
 
     async def run_publish_safe(self, job_id: str, lease: Lease) -> None:

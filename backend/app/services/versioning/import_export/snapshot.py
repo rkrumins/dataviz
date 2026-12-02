@@ -30,7 +30,7 @@ import itertools
 import os
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import AsyncIterator, Dict, Iterable, List, Optional, Sequence, Set, Union
+from typing import AsyncIterator, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 from sqlalchemy import Text, any_, bindparam, cast, func, select, text
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -40,7 +40,7 @@ from sqlalchemy.sql.expression import ClauseElement, Executable
 
 from .. import db
 from ..models import BranchORM, EdgeVersionORM, EntityHeadORM, GraphORM, NodeVersionORM
-from ..service import fork_base_at
+from ..service import _latest_versions, fork_base_at
 
 #: Rows per page. Big enough that per-page overhead is noise, small enough to hold comfortably.
 PAGE_SIZE = int(os.getenv("GRAPH_EXPORT_PAGE_SIZE", "2000"))
@@ -50,6 +50,19 @@ _LOOKUP_CHUNK = 5000
 #: a time, and each length is a statement of its own to prepare and plan.
 _ANY = any_(bindparam("ids", type_=ARRAY(Text)))
 _TARGETS = any_(bindparam("tids", type_=ARRAY(Text)))
+_VIDS = any_(bindparam("vids", type_=ARRAY(Text)))
+#: How many entities a layer pinned before its branch's head may have to read at its seq — those the
+#: branch changed since — for a key lookup to go through the heads' identity (:meth:`Snapshot.
+#: _correction`); past it, that layer's keys are sought in its version log, as before.
+_CORRECTION_MAX = int(os.getenv("GRAPHVER_HEADS_CORRECTION_MAX", "50000"))
+#: The heads' identity columns a key lookup may ask by.
+_KEY_COLUMNS = {"urn": "node", "qualified_name": "node", "source_entity_id": "edge",
+                "target_entity_id": "edge"}
+#: A branch's head pointers for the ids bound as ``ids``.
+_HEADS = select(EntityHeadORM.entity_id, EntityHeadORM.head_version_id, EntityHeadORM.is_tombstone,
+                EntityHeadORM.content_hash, EntityHeadORM.entity_kind).where(
+    EntityHeadORM.graph_id == bindparam("graph_id"), EntityHeadORM.branch_id == bindparam("branch_id"),
+    EntityHeadORM.entity_id == _ANY)
 #: Up to this many targets (an import window's), ``edges_between`` seeks both ends in SQL; past it
 #: (a view's every node), the sources alone, the targets checked here: so many chunks of both would
 #: multiply into too many statements.
@@ -212,14 +225,40 @@ class VersionLayer:
             yield [_winner(kind, self.graph_id, r) for r in rows]
 
     async def lookup(self, kind: str, entity_ids: Sequence[str], payload: bool = False) -> Dict[str, Winner]:
+        """The winners among ``entity_ids`` — each one's newest version at or before ``seq``, at any
+        depth of history. The branch's head pointer names its newest version of every entity it
+        ever wrote, so one with no head here has no row here, and one whose head version is at or
+        before ``seq`` is that version: a primary-key read of the heads, then of their versions by
+        id. Only an entity changed after ``seq`` (or a head without its row in this kind's table)
+        is probed in the log, one backward index probe each (:func:`_latest_versions`) — where a
+        ``DISTINCT ON`` sorted every version each entity ever had, on every branch, payloads
+        included. Two statements, never one join: on a partition a large import has just filled,
+        the planner's stale estimate loops over the versions once per head."""
         model = _model(kind)
-        stmt = self._winners(kind, payload).where(model.entity_id == _ANY)
+        columns = _columns(model, kind, payload)
+        by_vid = select(*columns, model.commit_seq).where(model.graph_id == self.graph_id, model.id == _VIDS)
+        probe_stmt = _latest_versions(model, columns[1:], self.graph_id, self.branch_id, self.seq)
+        ids = list(dict.fromkeys(entity_ids))
         out: Dict[str, Winner] = {}
-        for chunk in _chunks(list(entity_ids), _LOOKUP_CHUNK):
-            async with _session() as s:
-                rows = (await s.execute(stmt, {"ids": list(chunk)})).all()
-            for r in rows:
-                out[r[0]] = _winner(kind, self.graph_id, r)
+        if not ids:
+            return out
+        async with _session() as s:
+            for chunk in _chunks(ids, _LOOKUP_CHUNK):
+                heads = (await s.execute(_HEADS, {"graph_id": self.graph_id, "branch_id": self.branch_id,
+                                                  "ids": list(chunk)})).all()
+                if not heads:
+                    continue
+                rows = {r[1]: r for r in (await s.execute(by_vid, {"vids": [h[1] for h in heads]})).all()}
+                probe = []
+                for eid, vid, *_rest in heads:
+                    r = rows.get(vid)
+                    if r is not None and r[-1] <= self.seq:
+                        out[eid] = _winner(kind, self.graph_id, r[:-1])
+                    else:
+                        probe.append(eid)
+                if probe:
+                    for r in (await s.execute(probe_stmt, {"ids": probe})).all():
+                        out[r[0]] = _winner(kind, self.graph_id, r)
         return out
 
 
@@ -268,17 +307,56 @@ class HeadsLayer:
             limit = None if limit is None else limit - want
 
     async def lookup(self, kind: str, entity_ids: Sequence[str], payload: bool = False) -> Dict[str, Winner]:
-        stmt = self._heads(kind, payload).where(EntityHeadORM.entity_id == _ANY)
+        """The draft's heads among ``entity_ids`` of ``kind``: the heads by primary key, then their
+        version rows by id — two statements, never one join (a join planned on a partition an
+        import has just filled loops over the versions once per head). A head whose version row
+        is not in ``kind``'s table reads as it did through the join: its identity unknown."""
+        model = _model(kind)
+        by_vid = select(*_columns(model, kind, payload)).where(model.graph_id == self.graph_id,
+                                                                model.id == _VIDS)
+        ids = list(dict.fromkeys(entity_ids))
         out: Dict[str, Winner] = {}
-        for chunk in _chunks(list(entity_ids), _LOOKUP_CHUNK):
-            async with _session() as s:
-                rows = (await s.execute(stmt, {"ids": list(chunk)})).all()
-            for r in rows:
-                out[r[0]] = self._winner(kind, r)
+        if not ids:
+            return out
+        width = len(_columns(model, kind, payload)) - 4          # the identity columns and payload
+        async with _session() as s:
+            for chunk in _chunks(ids, _LOOKUP_CHUNK):
+                heads = [h for h in (await s.execute(_HEADS, {
+                    "graph_id": self.graph_id, "branch_id": self.branch_id, "ids": list(chunk)})).all()
+                    if h[4] == kind]
+                if not heads:
+                    continue
+                rows = {r[1]: r for r in (await s.execute(by_vid, {"vids": [h[1] for h in heads]})).all()}
+                for eid, vid, tomb, chash, _kind in heads:
+                    r = rows.get(vid)
+                    rest = tuple(r[4:]) if r is not None else (None,) * width
+                    out[eid] = self._winner(kind, (eid, vid, tomb, chash, *rest))
         return out
 
 
 Layer = Union[VersionLayer, HeadsLayer]
+
+
+class _Correction:
+    """What a pinned layer's branch changed after the layer's seq (:meth:`Snapshot._correction`):
+    the entity ids, each one's winner at the seq by kind, and the branch head read up to."""
+
+    __slots__ = ("head", "ids", "winners", "too_large")
+
+    def __init__(self, seq: int) -> None:
+        self.head = seq
+        self.ids: Set[str] = set()
+        self.winners: Dict[str, Dict[str, Winner]] = {"node": {}, "edge": {}}
+        self.too_large = False
+
+
+def _heads_table() -> str:
+    return EntityHeadORM.__table__.fullname
+
+
+def _commits_table() -> str:
+    from ..models import CommitORM
+    return CommitORM.__table__.fullname
 
 
 class Snapshot:
@@ -296,6 +374,10 @@ class Snapshot:
         #: A draft's base: the commit of ``main`` it reads main at (None on main).
         self.base_seq = base_seq
         self.page_size = page_size
+        #: Whether key lookups go through the heads' identity (heads_identity.usable), once asked.
+        self._keyed: Optional[bool] = None
+        #: Per pinned layer (by position): what its branch changed after its seq (:meth:`_correction`).
+        self._corrections: Dict[int, "_Correction"] = {}
 
     @property
     def is_draft(self) -> bool:
@@ -364,57 +446,225 @@ class Snapshot:
             out[w.qualified_name] = None if w.qualified_name in out else eid
         return out
 
+    # -- Key lookups: through the heads' identity, or the version log --------------------------- #
+    async def _keyed_ok(self) -> bool:
+        """Whether key lookups may go through the heads' identity (heads_identity.usable): every
+        layer's graph backfilled, the indexes valid, reads on. Asked once a snapshot."""
+        if self._keyed is None:
+            from .. import heads_identity
+            async with _session() as s:
+                self._keyed = await heads_identity.usable(s, {layer.graph_id for layer in self.layers})
+        return self._keyed
+
+    async def _correction(self, index: int, layer: "VersionLayer") -> Optional["_Correction"]:
+        """What ``layer``'s branch changed after the layer's seq, up to its head now: each such
+        entity's winner AT the seq (absent: not there then), read once and kept, then only what
+        later commits add. The heads say what an entity is at the branch's head; for one changed
+        since the seq, this says what it was at the seq. None past ``_CORRECTION_MAX`` entities:
+        the layer's keys are then sought in its log."""
+        corr = self._corrections.setdefault(index, _Correction(layer.seq))
+        if corr.too_large:
+            return None
+        async with _session() as s:
+            head = (await s.execute(text(
+                f"SELECT max(commit_seq) FROM {_commits_table()} WHERE graph_id = :g AND branch_id = :b"),
+                {"g": layer.graph_id, "b": layer.branch_id})).scalar() or 0
+            if head <= corr.head:
+                return corr
+            fresh: Dict[str, Set[str]] = {}
+            for kind in ("node", "edge"):
+                model = _model(kind)
+                ids = (await s.execute(
+                    select(model.entity_id).where(
+                        model.graph_id == layer.graph_id, model.branch_id == layer.branch_id,
+                        model.commit_seq > corr.head, model.commit_seq <= head)
+                    .distinct().limit(_CORRECTION_MAX + 1))).scalars().all()
+                fresh[kind] = set(ids) - corr.ids
+        if len(corr.ids) + sum(len(v) for v in fresh.values()) > _CORRECTION_MAX:
+            corr.too_large = True
+            return None
+        for kind, ids in fresh.items():
+            if ids:
+                corr.winners[kind].update(await layer.lookup(kind, list(ids)))
+                corr.ids |= ids
+        corr.head = head
+        return corr
+
+    async def _key_hits(self, column: str, values: Iterable[str]) -> Optional[Set[str]]:
+        """The entities that may hold one of ``values`` in ``column`` (``_KEY_COLUMNS``) in this
+        snapshot: each layer's heads that carry one now (an index probe each), and, of what a pinned
+        layer's branch changed since its seq, those that carried one then. A superset — a caller
+        reads each candidate's winner (:meth:`lookup_live`) and keeps those whose value matches.
+        None when the heads can't answer for a layer: its keys are sought in the log."""
+        vals = [v for v in dict.fromkeys(values) if v]
+        if not vals or not await self._keyed_ok():
+            return None if vals else set()
+        kind = _KEY_COLUMNS[column]
+        attr = {"urn": "urn", "qualified_name": "qualified_name", "source_entity_id": "source_id",
+                "target_entity_id": "target_id"}[column]
+        wanted = set(vals)
+        hits: Set[str] = set()
+        stmt = text(f"SELECT entity_id FROM {_heads_table()} WHERE graph_id = :g AND branch_id = :b "
+                    f"AND {column} = ANY(:vals) AND {column} IS NOT NULL AND NOT is_tombstone"
+                    ).bindparams(bindparam("vals", type_=ARRAY(Text)))
+        async with _session() as s:
+            for layer in self.layers:
+                for chunk in _chunks(vals, _LOOKUP_CHUNK):
+                    hits.update((await s.execute(stmt, {"g": layer.graph_id, "b": layer.branch_id,
+                                                        "vals": list(chunk)})).scalars())
+        # The corrections after the heads: every commit that moved a head read above is at or
+        # before the branch head they read up to, so what it changed is among them.
+        for i, layer in enumerate(self.layers):
+            if isinstance(layer, VersionLayer):
+                corr = await self._correction(i, layer)
+                if corr is None:
+                    return None
+                hits.update(eid for eid, w in corr.winners[kind].items() if getattr(w, attr) in wanted)
+        return hits
+
+    async def _log_hits(self, model, column, values: Iterable[str]) -> Set[str]:
+        """The entities any version of which on the layers' branches carried one of ``values`` in
+        ``column``: what a key lookup searched before the heads' identity, and still does when the
+        heads can't answer."""
+        vals = [v for v in dict.fromkeys(values) if v]
+        out: Set[str] = set()
+        async with _session() as s:
+            for graph_id, branches in self._branches().items():
+                stmt = select(model.entity_id).where(
+                    model.graph_id == graph_id, model.branch_id.in_(branches), column == _ANY).distinct()
+                for chunk in _chunks(vals, _LOOKUP_CHUNK):
+                    out.update(r[0] for r in (await s.execute(stmt, {"ids": list(chunk)})).all())
+        return out
+
     async def _nodes_by(self, column, attr: str, keys: Iterable[str]) -> Dict[str, Winner]:
         """The live nodes whose ``attr`` is one of ``keys``, by entity id."""
         wanted = [k for k in dict.fromkeys(keys) if k]
-        candidates: Set[str] = set()
-        for graph_id, branches in self._branches().items():
-            stmt = select(NodeVersionORM.entity_id).where(
-                NodeVersionORM.graph_id == graph_id, NodeVersionORM.branch_id.in_(branches),
-                column == _ANY).distinct()
-            for chunk in _chunks(wanted, _LOOKUP_CHUNK):
-                async with _session() as s:
-                    rows = (await s.execute(stmt, {"ids": list(chunk)})).all()
-                candidates.update(r[0] for r in rows)
+        if not wanted:
+            return {}
+        candidates = await self._key_hits(attr, wanted)
+        if candidates is None:
+            candidates = await self._log_hits(NodeVersionORM, column, wanted)
         live = await self.lookup_live("node", candidates)
         wanted_set = set(wanted)
         return {eid: w for eid, w in live.items() if getattr(w, attr) in wanted_set}
 
     async def edges_between(self, sources: Iterable[str], targets: Iterable[str]) -> Dict[tuple, str]:
         """``(source, target, edgeType) -> entity_id`` for the live edges from one of ``sources``
-        to one of ``targets``. Up to ``_BOTH_ENDS_MAX`` targets, both ends are sought in SQL
-        (``ix_ev_source``, ``ix_ev_target``), so a hub's edges to anything else are never read."""
+        to one of ``targets``. Through the heads' identity, the sources' current edges (their
+        degree, not their history); else, up to ``_BOTH_ENDS_MAX`` targets, both ends sought in
+        the log (``ix_ev_source``, ``ix_ev_target``). When the pairs are known — an import's rows
+        name them — :meth:`edges_by_pairs` reads only those."""
         sources, targets = set(sources), set(targets)
-        both = len(targets) <= _BOTH_ENDS_MAX
-        candidates: Set[str] = set()
-        for graph_id, branches in self._branches().items():
-            stmt = select(EdgeVersionORM.entity_id, EdgeVersionORM.target_entity_id).where(
-                EdgeVersionORM.graph_id == graph_id, EdgeVersionORM.branch_id.in_(branches),
-                EdgeVersionORM.source_entity_id == _ANY,
-                *([EdgeVersionORM.target_entity_id == _TARGETS] if both else [])).distinct()
-            for chunk in _chunks(list(sources), _LOOKUP_CHUNK):
-                for ends in (_chunks(list(targets), _LOOKUP_CHUNK) if both else [None]):
-                    async with _session() as s:
-                        rows = (await s.execute(stmt, {"ids": list(chunk), **(
-                            {"tids": list(ends)} if both else {})})).all()
-                    candidates.update(eid for eid, target in rows if target in targets)
+        candidates = await self._heads_edges_between(sources, targets)
+        if candidates is None:
+            candidates = await self._log_edges_between(sources, targets)
         live = await self.lookup_live("edge", candidates)
         return {(w.source_id, w.target_id, w.edge_type): eid for eid, w in live.items()
                 if w.source_id in sources and w.target_id in targets}
 
+    async def _heads_edges_between(self, sources: Set[str], targets: Set[str]) -> Optional[Set[str]]:
+        """:meth:`edges_between`'s candidates through the heads' identity: each layer's live heads
+        from one of ``sources`` — and, up to ``_BOTH_ENDS_MAX`` targets, to one of ``targets``, so a
+        hub's other edges are never read out. The target is a filter, not a second index key: on
+        Postgres 16 two arrays on two index columns are searched as every pair of their values.
+        With what a pinned layer's branch changed since its seq (:meth:`_correction`). None when
+        the heads can't answer."""
+        srcs = [v for v in sources if v]
+        if not srcs:
+            return set()
+        if not await self._keyed_ok():
+            return None
+        both = len(targets) <= _BOTH_ENDS_MAX
+        stmt = text(
+            f"SELECT entity_id FROM {_heads_table()} WHERE graph_id = :g AND branch_id = :b "
+            "AND source_entity_id = ANY(:srcs) AND source_entity_id IS NOT NULL AND NOT is_tombstone"
+            + (" AND (target_entity_id || '') = ANY(:tgts)" if both else "")
+        ).bindparams(bindparam("srcs", type_=ARRAY(Text)),
+                     *([bindparam("tgts", type_=ARRAY(Text))] if both else []))
+        tgts = sorted(targets)
+        out: Set[str] = set()
+        async with _session() as s:
+            for layer in self.layers:
+                for chunk in _chunks(sorted(srcs), _LOOKUP_CHUNK):
+                    out.update((await s.execute(stmt, {"g": layer.graph_id, "b": layer.branch_id,
+                                                       "srcs": list(chunk), **({"tgts": tgts} if both else {})
+                                                       })).scalars())
+        for i, layer in enumerate(self.layers):          # after the heads (see _key_hits)
+            if isinstance(layer, VersionLayer):
+                corr = await self._correction(i, layer)
+                if corr is None:
+                    return None
+                out.update(eid for eid, w in corr.winners["edge"].items()
+                           if w.source_id in sources and w.target_id in targets)
+        return out
+
+    async def _log_edges_between(self, sources: Set[str], targets: Set[str]) -> Set[str]:
+        both = len(targets) <= _BOTH_ENDS_MAX
+        candidates: Set[str] = set()
+        async with _session() as s:
+            for graph_id, branches in self._branches().items():
+                stmt = select(EdgeVersionORM.entity_id, EdgeVersionORM.target_entity_id).where(
+                    EdgeVersionORM.graph_id == graph_id, EdgeVersionORM.branch_id.in_(branches),
+                    EdgeVersionORM.source_entity_id == _ANY,
+                    *([EdgeVersionORM.target_entity_id == _TARGETS] if both else [])).distinct()
+                for chunk in _chunks(list(sources), _LOOKUP_CHUNK):
+                    for ends in (_chunks(list(targets), _LOOKUP_CHUNK) if both else [None]):
+                        rows = (await s.execute(stmt, {"ids": list(chunk), **(
+                            {"tids": list(ends)} if both else {})})).all()
+                        candidates.update(eid for eid, target in rows if target in targets)
+        return candidates
+
+    async def edges_by_pairs(self, pairs: Iterable[Tuple[str, str]]) -> Dict[tuple, str]:
+        """``(source, target, edgeType) -> entity_id`` for the live edges from ``source`` to
+        ``target`` of each of ``pairs``: one index probe per pair through the heads' identity —
+        whatever either end's degree or history — where :meth:`edges_between` reads every edge of
+        every source. The log's set search (:meth:`edges_between`) when the heads can't answer."""
+        pairs = {(a, b) for a, b in pairs if a and b}
+        if not pairs:
+            return {}
+
+        async def from_log() -> Dict[tuple, str]:
+            found = await self.edges_between({a for a, _b in pairs}, {b for _a, b in pairs})
+            return {k: eid for k, eid in found.items() if (k[0], k[1]) in pairs}
+
+        if not await self._keyed_ok():
+            return await from_log()
+        stmt = text(
+            f"SELECT h.entity_id FROM unnest(:srcs, :tgts) AS p(s, t) JOIN {_heads_table()} h "
+            "ON h.graph_id = :g AND h.branch_id = :b AND h.source_entity_id = p.s "
+            "AND h.target_entity_id = p.t AND h.source_entity_id IS NOT NULL AND NOT h.is_tombstone"
+        ).bindparams(bindparam("srcs", type_=ARRAY(Text)), bindparam("tgts", type_=ARRAY(Text)))
+        ordered = sorted(pairs)
+        candidates: Set[str] = set()
+        async with _session() as s:
+            for layer in self.layers:
+                for chunk in _chunks(ordered, _LOOKUP_CHUNK):
+                    candidates.update((await s.execute(stmt, {
+                        "g": layer.graph_id, "b": layer.branch_id,
+                        "srcs": [a for a, _b in chunk], "tgts": [b for _a, b in chunk]})).scalars())
+        for i, layer in enumerate(self.layers):          # after the heads (see _key_hits)
+            if isinstance(layer, VersionLayer):
+                corr = await self._correction(i, layer)
+                if corr is None:
+                    return await from_log()
+                candidates.update(eid for eid, w in corr.winners["edge"].items()
+                                  if (w.source_id, w.target_id) in pairs)
+        live = await self.lookup_live("edge", candidates)
+        return {(w.source_id, w.target_id, w.edge_type): eid for eid, w in live.items()
+                if (w.source_id, w.target_id) in pairs}
+
     async def incident_edges(self, nodes: Iterable[str]) -> Set[str]:
         """The live edges with an end among ``nodes`` (either end, any type): what deleting them
-        deletes with them. Both ends are sought in SQL (``ix_ev_source``, ``ix_ev_target``)."""
+        deletes with them. Through the heads' identity, the nodes' current edges; else both ends
+        sought in the log (``ix_ev_source``, ``ix_ev_target``)."""
         nodes = {n for n in nodes if n}
-        candidates: Set[str] = set()
-        for graph_id, branches in self._branches().items():
-            for column in (EdgeVersionORM.source_entity_id, EdgeVersionORM.target_entity_id):
-                stmt = select(EdgeVersionORM.entity_id).where(
-                    EdgeVersionORM.graph_id == graph_id, EdgeVersionORM.branch_id.in_(branches),
-                    column == _ANY).distinct()
-                for chunk in _chunks(list(nodes), _LOOKUP_CHUNK):
-                    async with _session() as s:
-                        candidates.update(r[0] for r in (await s.execute(stmt, {"ids": list(chunk)})).all())
+        by_src = await self._key_hits("source_entity_id", nodes)
+        by_tgt = await self._key_hits("target_entity_id", nodes) if by_src is not None else None
+        if by_src is None or by_tgt is None:
+            candidates = (await self._log_hits(EdgeVersionORM, EdgeVersionORM.source_entity_id, nodes)
+                          | await self._log_hits(EdgeVersionORM, EdgeVersionORM.target_entity_id, nodes))
+        else:
+            candidates = by_src | by_tgt
         live = await self.lookup_live("edge", candidates)
         return {eid for eid, w in live.items() if w.source_id in nodes or w.target_id in nodes}
 

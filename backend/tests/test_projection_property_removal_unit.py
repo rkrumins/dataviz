@@ -65,3 +65,61 @@ async def test_a_new_node_has_nothing_to_remove():
     await FalkorProjector.__new__(FalkorProjector)._mark_removed_properties(
         client, "Dataset", chunk, _projector_owned_property_names())
     assert chunk[0]["gone"] == {}
+
+
+def _bare():
+    return FalkorProjector.__new__(FalkorProjector)
+
+
+@pytest.mark.asyncio
+async def test_with_the_names_before_only_a_node_that_may_lose_one_is_read():
+    """``before``: the names each node may hold. Every one written again natively, or the
+    platform's: nothing to strip, nothing read. One that is not: read, and stripped as ever."""
+    client = _Client({"same": {"urn": "same", "owner": "o", "rev": 1},
+                      "lost": {"urn": "lost", "owner": "o", "rev": 1, "old": 2},
+                      "blob": {"urn": "blob", "owner": "o", "rev": 1}})
+    chunk = [_item("same", owner="o", rev=2), _item("lost", owner="o", rev=2),
+             _item("blob", owner="o")]
+    for item in chunk:
+        item["entityId"] = item["urn"]
+    before = {"same": {"owner", "rev", "urn"}, "lost": {"owner", "rev", "old"},
+              "blob": {"owner", "rev"}}
+    await _bare()._mark_removed_properties(client, "Dataset", chunk,
+                                           _projector_owned_property_names(), before=before)
+    assert [c["gone"] for c in chunk] == [{}, {"old": None}, {"rev": None}]
+    assert len(client.queries) == 1                       # one read, of the two that may lose one
+
+
+@pytest.mark.asyncio
+async def test_with_nothing_to_lose_in_a_chunk_nothing_is_read():
+    client = _Client({"a": {"urn": "a", "stray": 1}})
+    chunk = [{"urn": "a", "entityId": "a", "nativeProps": {"x": 1}}, {"urn": "b", "entityId": "b",
+                                                                       "nativeProps": None}]
+    await _bare()._mark_removed_properties(client, "Dataset", chunk,
+                                           _projector_owned_property_names(),
+                                           before={"a": {"x"}})
+    assert [c["gone"] for c in chunk] == [{}, {}] and client.queries == []
+
+
+class _EdgeClient:
+    def __init__(self, rels):
+        self.rels = rels
+        self.queries = []
+
+    async def query(self, cypher, params=None, **_):
+        self.queries.append(params["batch"])
+        rows = [[it["src"], it["tgt"], list(self.rels[(it["src"], it["tgt"])])]
+                for it in params["batch"] if (it["src"], it["tgt"]) in self.rels]
+        return type("R", (), {"result_set": rows})()
+
+
+@pytest.mark.asyncio
+async def test_with_the_names_before_only_an_edge_that_may_lose_one_is_read():
+    client = _EdgeClient({("a", "b"): {"id": "e1", "gvHash": 1, "w": 1},
+                          ("b", "c"): {"id": "e2", "gvHash": 1, "w": 1, "old": 2}})
+    chunk = [{"eid": "e1", "src": "a", "tgt": "b", "nativeProps": {"w": 2}},
+             {"eid": "e2", "src": "b", "tgt": "c", "nativeProps": {"w": 2}}]
+    await _bare()._mark_removed_edge_properties(client, "FLOWS_TO", "Dataset", "Dataset", chunk,
+                                                before={"e1": {"w", "id"}, "e2": {"w", "old"}})
+    assert [c["gone"] for c in chunk] == [{}, {"old": None}]
+    assert client.queries == [[{"src": "b", "tgt": "c"}]]

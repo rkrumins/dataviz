@@ -6,6 +6,9 @@ and keep those to a wanted target, so a hub's millions of edges were read again 
 that named it. Up to ``_BOTH_ENDS_MAX`` targets (any window's), both ends are now sought in SQL, and
 only the wanted edges are read; past it (a view's every node, for a replace scoped to it), the
 sources alone, as before. Both answer the same.
+
+Through the heads' identity (heads_identity.py) a source's edges are its live heads, not every
+version it ever had: the deleted edge is not read either. The log answers when the heads can't.
 """
 import contextlib
 import os
@@ -43,7 +46,9 @@ def _counting(monkeypatch) -> list:
                 result = await execute(*args, **kwargs)
                 rows = result.all()
                 read.append(len(rows))
-                return type("R", (), {"all": staticmethod(lambda: rows)})()
+                return type("R", (), {"all": staticmethod(lambda: rows),
+                                      "scalars": staticmethod(lambda: [r[0] for r in rows]),
+                                      "scalar": staticmethod(lambda: rows[0][0] if rows else None)})()
             s.execute = counted
             yield s
     monkeypatch.setattr(snapshots, "_session", session)
@@ -63,12 +68,21 @@ def test_a_hubs_other_edges_are_never_read_and_both_ways_answer_alike(monkeypatc
         want = {**{("hub", f"t{i}", "FLOWS_TO"): f"e{i}" for i in (0, 3, 5, 7)},
                 ("a", "t0", "FLOWS_TO"): "ea", ("a", "t5", "CONTAINS"): "eb"}
 
+        logged = await snapshots.open_snapshot(graph_id=gid)
+        logged._keyed = False                                    # as before the heads' identity
         read = _counting(monkeypatch)
+        assert await snap._keyed_ok()
         assert await snap.edges_between({"hub", "a"}, {"t3", "t0", "t5", "t7"}) == want
+        assert read[0] == 6, read            # those six: never hub's 56 others, nor the deleted one
+        read.clear()
+        assert await logged.edges_between({"hub", "a"}, {"t3", "t0", "t5", "t7"}) == want
         assert read[0] == 7, read            # those six and the deleted one: never hub's 56 others
 
         monkeypatch.setattr(snapshots, "_BOTH_ENDS_MAX", 1)                     # a view's every node
         read.clear()
         assert await snap.edges_between({"hub", "a"}, {"t3", "t0", "t5", "t7"}) == want
+        assert read[0] == 62, read                                    # every live edge they leave
+        read.clear()
+        assert await logged.edges_between({"hub", "a"}, {"t3", "t0", "t5", "t7"}) == want
         assert read[0] == 63, read                                              # every edge they leave
     _run(case)
