@@ -471,7 +471,7 @@ def test_a_window_counts_its_changes_as_they_land_and_publishes_as_the_last_upda
     proj, _ps, _client, _seen = _projector(monkeypatch, ps=_PS(projected=3, target=3))
     applied = []
 
-    async def compute(s, graph, main_id, from_seq, to_seq):
+    async def compute(s, graph, main_id, from_seq, to_seq, **_kw):
         return ([("n1", "u1", {}), ("n2", "u2", {}), ("n3", "u3", {})],
                 [("e1", "u1", "u2", {}, "A", "B")], [("u9", "A")], [])
 
@@ -537,8 +537,8 @@ def test_a_resumed_pass_carries_on_the_rows_start_and_rate_its_cursor_kept(monke
     async def window_rows(*a):
         return 300
 
-    async def window_pages(s, graph, main_id, from_seq, to_seq, kind, after=""):
-        yield ([("n1", "u1", {})], [], [], []), f"{kind}_v1", 50     # 50 version rows a page
+    async def window_pages(graph, main_id, from_seq, to_seq, kind, after="", names=None):
+        yield ([("n1", "u1", {})], [], [], []), {}, f"{kind}_v1", 50     # 50 version rows a page
 
     async def go():
         update = update_progress.Update("g1", "updating", 5)
