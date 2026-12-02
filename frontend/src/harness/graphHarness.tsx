@@ -66,7 +66,7 @@ document.body.style.margin = '0'
 // `estate=scale`: the scale estate (`scaleEstateSpec.json`, ~5.3M entities); else the default one,
 // shaped by the URL.
 const estate = params.get('estate') === 'scale' ? scaleEstate() : defaultEstate(shape)
-const report: HarnessReport = { childPages: 0, topLevelPages: 0, rollupAsks: 0, edgeAsks: 0, inFlight: 0, maxInFlight: 0, ...(params.has('trace') ? { trace: [] } : {}) }
+const report: HarnessReport = { childPages: 0, topLevelPages: 0, rollupAsks: 0, edgeAsks: 0, inFlight: 0, maxInFlight: 0, work: [], ...(params.has('trace') ? { trace: [] } : {}) }
 ;(window as unknown as { __harness: unknown }).__harness = {
   report,
   shape,

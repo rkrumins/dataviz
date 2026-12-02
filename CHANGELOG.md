@@ -203,6 +203,17 @@ Every new capability ships behind its own switch, off by default.
     line, so with a thousand cards drawn every hover sent thousands. Cards gliding under a still
     pointer no longer light up as they pass. Over the scale churn's steps 100–200, click to next
     paint fell from 504 to 232 ms (p50; 1,232 to 464 ms p95).
+  - **No frame lost to a line's dashes:** a dashed or dotted line — a roll-up, a link — carries
+    at most 80 dashes: a longer one keeps its pattern, its dashes wider apart (as a long line,
+    seen from far, reads anyway), and only a line short enough marches when lit. Chrome strokes,
+    measures and rasterises a dashed line dash by dash, so one long dashed line across a big board
+    could cost a second of a frame. The wide stroke a pointer finds a line by is no longer painted either (it
+    was half of what the board painted). On the scale harness, opening a container with a
+    thousand cards drawn that took 6 s (one 1.3 s frame) now takes 1 s, its longest task 78 ms;
+    over the whole 200-step churn, click to next paint is 136 ms (p50; 224 ms p95, from 1,056)
+    and the board's longest task 71 ms (124 ms p95, from 710).
+    `graph-scale.mjs` reports the board's longest task apart from the harness's stand-in server,
+    prints each long task's make-up under `--trace`, and takes `--css=` to try a rule's effect.
 - **Playground** (`playgroundEnabled`): your own workspace at its first stage — one shared sandbox
   anyone who can sign in may join, on its own sandbox provider, with a per-person graph quota.
   - **Three ways to start:** a sample (a retail pipeline, a customer 360, an ML feature pipeline),

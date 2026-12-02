@@ -9,6 +9,7 @@
  *   ... -- --dev                                against the dev server instead (readable profiles)
  *   ... -- --no-build                           reuse dist-harness/
  *   ... -- --unminified                         build without minifying (readable profiles)
+ *   ... -- --css='.gx-line__flow{display:none}' add a stylesheet (try a rule's effect on the timings)
  *   ... -- --steps=200                          scale-churn: this many steps
  *   ... -- --profile=200-220                    scale-churn: a CPU profile over those steps, its
  *                                               time by file and by function
@@ -56,6 +57,8 @@ const PROFILE = (() => {
   const m = /^--profile=(\d+)-(\d+)$/.exec(args.find((a) => a.startsWith('--profile=')) ?? '')
   return m ? { from: Number(m[1]), to: Number(m[2]) } : null
 })()
+// A stylesheet added to the page (`--css=...`): to try a rule's effect on the timings.
+const CSS = args.find((a) => a.startsWith('--css='))?.slice(6) ?? ''
 const NAMES = args.filter((a) => !a.startsWith('--'))
 const ALL = ['scale-first', 'scale-wide', 'scale-wide-100k', 'scale-reveal', 'scale-search', 'scale-types', 'scale-deep30', 'scale-fanout', 'scale-churn']
 const FIXTURES = NAMES.length ? NAMES : ALL
@@ -154,14 +157,25 @@ async function step(page, fixture, label, act) {
   await page.evaluate(() => {
     window.__gxProbe?.reset()
     window.__longest = 0
+    window.__tasks = []
     window.__events = []
+    window.__stepStart = performance.now()
   })
   const started = Date.now()
   await act()
   const calm = await settled(page)
   const wall = Date.now() - started
   const m = await page.evaluate(() => ({
-    longest: Math.round(window.__longest),
+    // The board's longest task: a task the estate worked an answer out in (the harness's stand-in
+    // for a server, on the page's thread) is the estate's, reported apart.
+    ...(() => {
+      const work = (window.__harness.report.work ?? []).filter(([, end]) => end >= window.__stepStart)
+      const estates = (start, end) => work.some(([a, b]) => a < end && b > start)
+      let board = 0
+      for (const [start, dur] of window.__tasks) if (!estates(start, start + dur)) board = Math.max(board, dur)
+      return { longest: Math.round(board), estate: Math.round(Math.max(0, ...work.map(([a, b]) => b - a))) }
+    })(),
+    longestAll: Math.round(window.__longest),
     paint: Math.round(Math.max(0, ...window.__events)),
     probes: window.__gxProbe?.read(),
     nodes: window.__rf.getNodes().length,
@@ -174,7 +188,7 @@ async function step(page, fixture, label, act) {
   }))
   const t = (name) => m.probes?.timings?.[name]
   const row = {
-    label, wall, settled: calm, paint: m.paint, longest: m.longest, nodes: m.nodes, dom: m.dom,
+    label, wall, settled: calm, paint: m.paint, longest: m.longest, longestAll: m.longestAll, estate: m.estate, nodes: m.nodes, dom: m.dom,
     held: m.held.nodes, edges: m.held.edges,
     merge: t('store.merge') && { n: t('store.merge').n, max: +t('store.merge').max.toFixed(1), total: +t('store.merge').total.toFixed(1) },
     visible: t('board.visible') && +t('board.visible').max.toFixed(1),
@@ -188,7 +202,7 @@ async function step(page, fixture, label, act) {
     overlaps: m.check.count,
   }
   ;(results[fixture] ??= []).push(row)
-  console.log(`  · ${label.padEnd(40)} ${String(wall).padStart(6)} ms  paint ${String(row.paint).padStart(4)}  longest ${String(row.longest).padStart(4)}  nodes ${String(row.nodes).padStart(5)}  held ${String(row.held).padStart(7)}  cells ${String(row.cells ?? 0).padStart(6)}  rebuilds ${row.rebuilds}  overlaps ${row.overlaps}${calm ? '' : '  (not settled)'}`)
+  console.log(`  · ${label.padEnd(40)} ${String(wall).padStart(6)} ms  paint ${String(row.paint).padStart(4)}  longest ${String(row.longest).padStart(4)}  estate ${String(row.estate).padStart(4)}  nodes ${String(row.nodes).padStart(5)}  held ${String(row.held).padStart(7)}  cells ${String(row.cells ?? 0).padStart(6)}  rebuilds ${row.rebuilds}  overlaps ${row.overlaps}${calm ? '' : '  (not settled)'}`)
   if (m.check.count > 0) fail(fixture, `${label}: ${m.check.count} geometry problems — ${JSON.stringify(m.check.problems.slice(0, 3))}`)
   return row
 }
@@ -314,6 +328,23 @@ const tracer = {
     }
     const rows = [...byName].sort((a, b) => b[1] - a[1]).slice(0, 18).map(([k, ms]) => `      ${ms.toFixed(0).padStart(6)} ms  ${k}`).join('\n')
     console.log(`  trace, ${label} (main thread, inclusive):\n${rows}`)
+    // Each task over 50 ms: what ran in it (the outermost of each kind), and the events it handled.
+    const mine = this.events.filter((x) => `${x.pid}:${x.tid}` === main && x.ph === 'X' && x.dur)
+    const tasks = mine.filter((e) => e.name === 'RunTask' && e.dur > 50_000).sort((a, b) => a.ts - b.ts)
+    const kinds = ['FunctionCall', 'TimerFire', 'FireAnimationFrame', 'UpdateLayoutTree', 'Layout', 'PrePaint', 'Paint', 'Layerize', 'Commit', 'HitTest', 'MinorGC', 'MajorGC']
+    const t0 = tasks[0]?.ts ?? 0
+    for (const t of tasks) {
+      const inner = mine.filter((e) => e !== t && e.ts >= t.ts && e.ts + e.dur <= t.ts + t.dur)
+      const parts = []
+      for (const k of kinds) {
+        const of = inner.filter((e) => e.name === k)
+        const outer = of.filter((e) => !of.some((o) => o !== e && o.ts <= e.ts && o.ts + o.dur >= e.ts + e.dur))
+        const ms = outer.reduce((sum, e) => sum + e.dur, 0) / 1000
+        if (ms >= 2) parts.push(`${k} ${ms.toFixed(0)}`)
+      }
+      const events = [...new Set(inner.filter((e) => e.name === 'EventDispatch').map((e) => e.args?.data?.type))].join(',')
+      console.log(`      +${((t.ts - t0) / 1000).toFixed(0).padStart(5)} ms: ${(t.dur / 1000).toFixed(0).padStart(4)} ms  ${parts.join(' · ')}${events ? `  [${events}]` : ''}`)
+    }
   },
 }
 
@@ -332,10 +363,21 @@ try {
     const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } })
     const errors = []
     page.on('pageerror', (e) => errors.push(String(e)))
+    if (CSS) await page.addInitScript((css) => document.addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style')
+      style.textContent = css
+      document.head.appendChild(style)
+    }), CSS)
     await page.addInitScript(() => {
       window.__longest = 0
       window.__events = []
-      new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__longest = Math.max(window.__longest, e.duration) }).observe({ type: 'longtask', buffered: false })
+      window.__tasks = []
+      new PerformanceObserver((l) => {
+        for (const e of l.getEntries()) {
+          window.__longest = Math.max(window.__longest, e.duration)
+          window.__tasks.push([e.startTime, e.duration])
+        }
+      }).observe({ type: 'longtask', buffered: false })
       // Click → next paint, for the presses the fixtures make.
       new PerformanceObserver((l) => {
         for (const e of l.getEntries()) if (['pointerup', 'click', 'pointerdown'].includes(e.name)) window.__events.push(e.duration)

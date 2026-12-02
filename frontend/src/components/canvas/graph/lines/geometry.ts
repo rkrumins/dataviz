@@ -20,6 +20,8 @@ export interface LineGeometry {
   label: Point
   /** Tree: routed through the gap between lanes rather than curved. */
   route?: 'gutter'
+  /** Roughly how long it is, in board units (never less): what its dashes cost. */
+  length: number
 }
 
 /** Every node's box in board coordinates (nodes come parents first). */
@@ -67,6 +69,7 @@ export function lineGeometry(s: Point, t: Point, sameNode: boolean): LineGeometr
       d: `M ${s.x} ${s.y} C ${x} ${s.y}, ${x} ${t.y}, ${s.x + 1} ${t.y}`,
       arrow: `M ${s.x + ARROW} ${t.y - ARROW / 2} L ${s.x} ${t.y} L ${s.x + ARROW} ${t.y + ARROW / 2} Z`,
       label: { x: s.x + gutter * 0.75, y: (s.y + t.y) / 2 },
+      length: 2 * gutter + Math.abs(t.y - s.y),
     }
   }
   const [d, labelX, labelY] = getBezierPath({
@@ -77,9 +80,25 @@ export function lineGeometry(s: Point, t: Point, sameNode: boolean): LineGeometr
     d,
     arrow: `M ${t.x - ARROW} ${t.y - ARROW / 2} L ${t.x} ${t.y} L ${t.x - ARROW} ${t.y + ARROW / 2} Z`,
     label: { x: labelX, y: labelY },
+    // The curve never runs longer than across and along.
+    length: Math.abs(t.x - s.x) + Math.abs(t.y - s.y),
   }
 }
 
+/** The dashes a line may carry. Chrome strokes, measures and rasterises a dashed line dash by
+ *  dash, so a long dotted or dashed line across a big board cost hundreds of milliseconds a frame
+ *  (more, its dashes marching): past the budget a pattern is stretched, never denser. */
+export const DASH_BUDGET = 80
+/** A dash pattern ('6 4', '2,2') stretched so a line `length` long carries at most DASH_BUDGET of
+ *  its dashes: dotted or dashed still, and wider apart — as a long line, seen from far, reads. */
+export function dashFor(dash: string, length: number): string {
+  if (dash === 'none') return dash
+  const parts = dash.split(/[\s,]+/).map(Number).filter((n) => Number.isFinite(n) && n >= 0)
+  const period = parts.reduce((sum, n) => sum + n, 0)
+  if (period <= 0) return 'none'
+  const stretch = length / period / DASH_BUDGET
+  return stretch <= 1 ? dash : parts.map((n) => Math.round(n * stretch * 10) / 10).join(' ')
+}
 /** How thick a line is for the flows it carries: one flow is a hairline, thousands a band. */
 export function baseWidth(weight: number): number {
   return 1.5 + Math.min(2.5, Math.log10(Math.max(1, weight)) * 1.1)
@@ -139,5 +158,6 @@ export function treeRoute(s: Point, t: Point, from: RouteEnd, to: RouteEnd, rout
     arrow: `M ${t.x - ARROW} ${t.y - ARROW / 2} L ${t.x} ${t.y} L ${t.x - ARROW} ${t.y + ARROW / 2} Z`,
     label: { x: (sx + tx) / 2, y: gy },
     route: 'gutter',
+    length: Math.abs(sx - s.x) + Math.abs(gy - s.y) + Math.abs(tx - sx) + Math.abs(t.y - gy) + Math.abs(t.x - tx),
   }
 }

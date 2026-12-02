@@ -343,6 +343,9 @@ export interface HarnessReport {
   edgeAsks: number
   inFlight: number
   maxInFlight: number
+  /** When kept: when each answer was worked out, `[start, end]` in `performance.now()` — so a
+   *  long task can be told for the estate's (a server's) or the board's. */
+  work?: Array<[number, number]>
 }
 
 /** The in-memory provider the canvas reads the estate through. */
@@ -516,6 +519,7 @@ async function entitiesOfType(model: EstateModel, types: readonly string[], sear
 
 /** Most provider calls a trace keeps (the newest win). */
 const TRACE_MAX = 50_000
+const WORK_MAX = 20_000
 
 /** The in-memory provider the canvas reads an estate through — with each call's latency, and a
  *  trace of every call (`report.trace`) the backend benchmark can replay. */
@@ -528,7 +532,19 @@ export function modelProvider(model: EstateModel, latencyMs: number, report: Har
       report.trace.push({ method, at: Math.round(performance.now()), args })
       if (report.trace.length > TRACE_MAX) report.trace.splice(0, report.trace.length - TRACE_MAX)
     }
-    try { await wait(); return work() } finally { report.inFlight -= 1 }
+    try {
+      await wait()
+      const started = performance.now()
+      const out = work()
+      if (report.work) {
+        report.work.push([started, performance.now()])
+        if (report.work.length > WORK_MAX) report.work.splice(0, report.work.length - WORK_MAX)
+      }
+      // A server works its answer out off the page's thread; across the round trip the answer
+      // reaches the board in a task of its own, so the estate's work never counts as the board's.
+      if (latencyMs > 0) await new Promise((r) => setTimeout(r, 0))
+      return out
+    } finally { report.inFlight -= 1 }
   }
   const page = (urn: string, opts?: { offset?: number; limit?: number; lineageEdgeTypes?: string[] }) => {
     const all = model.childrenOf(urn)

@@ -583,7 +583,11 @@
   overflow: visible;
   pointer-events: none;
 }
+/* What a pointer finds a line by: a wide stroke that is never painted. Painted (transparent), it
+   was most of what the board drew — a 12px stroke per line, rasterised on every repaint and
+   measured again whenever lines moved; `pointer-events: stroke` hits it whatever its visibility. */
 .gx-board .gx-line__hit {
+  visibility: hidden;
   pointer-events: stroke;
   cursor: pointer;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { anchorOf, roundedPath, treeRoute } from '../lines/geometry'
+import { anchorOf, DASH_BUDGET, dashFor, roundedPath, treeRoute } from '../lines/geometry'
 import { boardTokens } from '../layout/tokens'
 import type { VisibleEntity } from '../model/types'
 import type { BoardNode } from '../toFlow'
@@ -73,5 +73,26 @@ describe('Tree lines', () => {
 describe('roundedPath', () => {
   it('rounds each corner, never past half a leg', () => {
     expect(roundedPath([{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 100 }], 8)).toBe('M 0 0 L 5 0 Q 10 0 10 5 L 10 100')
+  })
+})
+
+describe('a line\'s dashes', () => {
+  const count = (dash: string, length: number) => length / dash.split(' ').map(Number).reduce((a, b) => a + b, 0)
+
+  it('keeps its pattern while the line is short enough for it', () => {
+    expect(dashFor('6 4', 300)).toBe('6 4')
+    expect(dashFor('2,2', 100)).toBe('2,2')
+    expect(dashFor('none', 10_000)).toBe('none')
+  })
+
+  it('stretches it past the budget, never adding dashes: dotted stays dotted, only wider apart', () => {
+    for (const [dash, length] of [['6 4', 5_000], ['1 5', 2_400], ['2,2', 40_000]] as const) {
+      const stretched = dashFor(dash, length)
+      expect(stretched).not.toBe('none')
+      expect(count(stretched, length)).toBeLessThanOrEqual(DASH_BUDGET + 0.5)
+      const [on, off] = stretched.split(' ').map(Number)
+      const [a, b] = dash.split(/[\s,]+/).map(Number)
+      expect(on / off).toBeCloseTo(a / b, 1)
+    }
   })
 })

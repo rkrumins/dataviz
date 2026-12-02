@@ -362,9 +362,12 @@ try {
       await page.waitForTimeout(500)
       const links = () => page.$$eval('.gx-lines .gx-line[data-line-kind="link"]', (els) => els.map((e) => ({ type: e.getAttribute('data-line-type'), dash: e.querySelector('path')?.getAttribute('stroke-dasharray') })))
       const before = await links()
+      // Dotted — a long one's dots wider apart (`dashFor`), in the link pattern's proportions.
+      const dotted = (dash) => { const [on, off] = String(dash ?? '').split(/[\s,]+/).map(Number); return on > 0 && Math.abs(off / on - 5) < 0.2 }
+      const stretched = before.filter((l) => l.dash !== '1 5').length
       if (before.length === 0) fail(spec, 'no links drawn on an opened domain')
-      else if (before.some((l) => l.dash !== '1 5')) fail(spec, 'a link is not drawn in the link style')
-      else ok(`${before.length} links, dotted in their type's colour (${[...new Set(before.map((l) => l.type))].join(', ')})`)
+      else if (!before.every((l) => dotted(l.dash))) fail(spec, 'a link is not drawn in the link style')
+      else ok(`${before.length} links, dotted in their type's colour (${[...new Set(before.map((l) => l.type))].join(', ')})${stretched ? `; ${stretched} long, their dots wider apart` : ''}`)
       if (before.length > 0) {
         const type = before[0].type
         await page.getByRole('button', { name: /^Legend/ }).click()

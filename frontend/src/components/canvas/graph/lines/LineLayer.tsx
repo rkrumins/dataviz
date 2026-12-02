@@ -20,7 +20,7 @@ import type { Box } from '../layout/board'
 import { byStrength, type BoardLine } from '../model/lines'
 import { useBoardFocus, useLineLight, usePointedEntity } from '../state/boardFocus'
 import { Z, type BoardNode } from '../toFlow'
-import { absoluteBoxes, anchorOf, baseWidth, formatCount, lineGeometry, treeRoute, type LineGeometry, type TreeRouting } from './geometry'
+import { absoluteBoxes, anchorOf, baseWidth, DASH_BUDGET, dashFor, formatCount, lineGeometry, treeRoute, type LineGeometry, type TreeRouting } from './geometry'
 
 /** How a line looks at rest: its main type's colour and its dash — and, for a link, whether it
  *  has a direction (an arrow) and its type's name (on its badge when lit). */
@@ -28,6 +28,10 @@ export interface LineLook { color: string; dash: string; arrow?: boolean; label?
 
 /** How far apart parallel lines between the same two ends are drawn (px per fan slot). */
 const FAN = 6
+
+/** Marching dashes on a moving line (`.gx-line__flow` in board.css): its keyframes march one
+ *  period, so a line too long for them does not march. */
+const FLOW_PERIOD = 12
 
 export interface LineLayerProps {
   /** Drawn at rest. */
@@ -118,7 +122,7 @@ export function LineLayer({ nodes, shown: latest, fan, look, weight, showDirecti
 }
 
 /** A line's geometry as plain values, so a line whose path did not change does not re-render. */
-const flat = (g: LineGeometry) => ({ d: g.d, arrow: g.arrow, labelX: g.label.x, labelY: g.label.y, route: g.route })
+const flat = (g: LineGeometry) => ({ d: g.d, arrow: g.arrow, labelX: g.label.x, labelY: g.label.y, route: g.route, length: g.length })
 
 interface PathProps {
   line: BoardLine
@@ -127,6 +131,8 @@ interface PathProps {
   labelX: number
   labelY: number
   route?: 'gutter'
+  /** Roughly how long it is (`LineGeometry.length`): how many dashes it would take. */
+  length: number
   look: (line: BoardLine) => LineLook
   weight: LineWeight
   showDirection: boolean
@@ -138,7 +144,7 @@ interface PathProps {
 }
 
 /** The rest of the pointed-at entity's lines: those not drawn at rest, strongest first. */
-function HoverFan({ geometry, shownIds, budget, ...common }: Omit<PathProps, 'line' | 'd' | 'arrow' | 'labelX' | 'labelY' | 'route'> & { geometry: Geometry; shownIds: ReadonlySet<string>; budget: number }) {
+function HoverFan({ geometry, shownIds, budget, ...common }: Omit<PathProps, 'line' | 'd' | 'arrow' | 'labelX' | 'labelY' | 'route' | 'length'> & { geometry: Geometry; shownIds: ReadonlySet<string>; budget: number }) {
   const focus = useBoardFocus()
   const pointed = usePointedEntity()
   if (!pointed) return null
@@ -153,13 +159,14 @@ function HoverFan({ geometry, shownIds, budget, ...common }: Omit<PathProps, 'li
   )
 }
 
-const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route, look, weight, showDirection, sparse, moveAtRest, quiet, onLineClick }: PathProps) {
+const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route, length, look, weight, showDirection, sparse, moveAtRest, quiet, onLineClick }: PathProps) {
   const light = useLineLight(line.id)
   const lit = light !== ''
   const dir = light.replace('+', '')
   const link = line.kind === 'link'
-  // A link never moves (it carries no flow) and keeps its type's colour when lit.
-  const moving = !link && (light.endsWith('+') || (!lit && !!moveAtRest))
+  // A link never moves (it carries no flow) and keeps its type's colour when lit; a line too long
+  // for its dashes does not march.
+  const moving = !link && (light.endsWith('+') || (!lit && !!moveAtRest)) && length / FLOW_PERIOD <= DASH_BUDGET
   const rest = look(line)
   const color = link ? rest.color
     : dir === 'in' ? 'rgb(var(--nx-lineage-in-rgb))'
@@ -169,7 +176,7 @@ const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route,
   const width = hush ? 1 : lineStrokeWidth(baseWidth(line.weight), lit ? 'highlighted' : 'idle', weight)
   const opacity = lit ? 0.95 : hush ? 0.18 : line.partial ? 0.35 : link ? 0.55 : line.rollup ? 0.5 : 0.65
   // Hushed, a lineage line is a plain hairline: a dash's texture would still draw the eye.
-  const dash = link ? rest.dash : hush ? 'none' : lineDash({ isGhost: line.rollup, dashArray: rest.dash }, lit || sparse)
+  const dash = dashFor(link ? rest.dash : hush ? 'none' : lineDash({ isGhost: line.rollup, dashArray: rest.dash }, lit || sparse), length)
   const badge = link ? `${rest.label ?? line.types[0]}${line.weight > 1 ? ` · ${formatCount(line.weight)}` : ''}` : formatCount(line.weight)
   return (
     <g className={cn('gx-line', lit && 'gx-lit')} data-line-id={line.id} data-line-kind={line.kind} data-line-type={link ? line.types[0] : undefined} data-route={route}>
