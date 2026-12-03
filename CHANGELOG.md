@@ -370,8 +370,9 @@ Every new capability ships behind its own switch, off by default.
   trace's lines now count the hops only for the pairs of cards they join, instead of for every pair
   of containers the walk passed through, and working out what to open first no longer builds lines
   it then throws away.
-  A trace of a whole domain (4,500 entities downstream) takes 3.3 s instead of 4.4 s, with its
-  longest pause 205 ms instead of 277 ms; what it draws is unchanged.
+  Measured on the new Graph canvas, a trace of a whole domain (4,500 entities downstream) takes
+  3.3 s instead of 4.4 s, with its longest pause 205 ms instead of 277 ms; what it draws is
+  unchanged.
 - **Turning a switch on in Admin → Features turns on what it needs** (`depends_on`) in the same save,
   and says so. The Playground needs Version control and Build lineage from scratch.
 - **Import takes the simple files too:** every workspace's Import accepts things/connections CSV
