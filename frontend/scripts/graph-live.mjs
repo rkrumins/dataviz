@@ -336,10 +336,37 @@ const headerSpot = (page, id, near) => page.evaluate(({ id, near }) => {
   return null
 }, { id, near })
 
+/** Drag the board by an empty spot of it, as a hand pans it. */
+async function panBy(page, dx, dy) {
+  const spot = await page.evaluate(() => {
+    const board = document.querySelector('[data-testid="graph-board"]').getBoundingClientRect()
+    for (let y = board.top + 60; y < board.bottom - 60; y += 24) {
+      for (let x = board.left + 60; x < board.right - 60; x += 24) {
+        const el = document.elementFromPoint(x, y)
+        if (el?.closest('.react-flow__pane') && !el.closest('.react-flow__node, .gx-lines')) return { x, y }
+      }
+    }
+    return null
+  })
+  if (!spot) throw new Error('no empty spot on the board to pan it by')
+  await page.mouse.move(spot.x, spot.y)
+  await page.mouse.down()
+  await page.mouse.move(spot.x + dx, spot.y + dy, { steps: 12 })
+  await page.mouse.up()
+  await page.waitForTimeout(300)
+}
+
 /** Zoom in with the wheel about the point between two spots, as a hand would, until a card's tools
- *  show (they step back at mid zoom) — and both spots are still well on the board. */
+ *  show (they step back at mid zoom) — and both spots are still well on the board. The point
+ *  between them is brought to the board's middle first: the wheel zooms about the pointer, so
+ *  zooming in near the board's edge would carry one of them off it. */
 async function zoomBetween(page, a, b) {
   const board = page.locator('[data-testid="graph-board"]')
+  const [p0, q0] = [await a(), await b()]
+  const middle = await board.boundingBox()
+  const dx = middle.x + middle.width / 2 - (p0.x + q0.x) / 2
+  const dy = middle.y + middle.height / 2 - (p0.y + q0.y) / 2
+  if (Math.abs(dx) > 40 || Math.abs(dy) > 40) await panBy(page, dx, dy)
   for (let i = 0; i < 16 && (await board.getAttribute('data-lod')) !== 'near'; i++) {
     const [p, q] = [await a(), await b()]
     await page.mouse.move((p.x + q.x) / 2, (p.y + q.y) / 2)
@@ -640,10 +667,13 @@ async function walk(page, { view }) {
     await input.fill(NEW_NAME)
     await input.press('Enter')
     await expectMark(page, dataset, 'modified:staged', `${draft.original} renamed with F2`)
+    await settledAndSound(page, `renamed ${draft.original}`)
 
     // A new dataset inside SILVER, from its menu's Add Child Entity (the builder, in the right rail).
-    const silver = await node(page, draft.silver).boundingBox()
-    await page.mouse.click(silver.x + 24, silver.y + 12, { button: 'right' })
+    // The menu from its title: a line may cross the island's body (lines yield only on its header).
+    const title = await node(page, draft.silver).locator('.gx-island__title, .gx-section__title').first().boundingBox()
+    if (!title) throw new Error('SILVER\'s title is not on screen')
+    await page.mouse.click(title.x + Math.min(title.width / 2, 24), title.y + title.height / 2, { button: 'right' })
     await page.getByRole('button', { name: 'Add Child Entity', exact: true }).click()
     const types = page.getByPlaceholder('Search entity types...')
     await types.waitFor({ timeout: 10_000 })
@@ -727,8 +757,8 @@ async function walk(page, { view }) {
     if (res?.status() !== 200) throw new Error(`the save answered ${res?.status() ?? 'nothing'}${res ? `: ${(await res.text()).slice(0, 240)}` : ''}`)
     await page.getByText('Saved to draft.').first().waitFor({ timeout: 10_000 })
       .then(() => ok('saved: “Saved to draft.”'), () => fail('no “Saved to draft.” notice'))
-    await panel.getByRole('button', { name: 'Close', exact: true }).click()
-    await panel.waitFor({ state: 'hidden', timeout: 5000 })
+    // Saved to the draft, the panel closes by itself.
+    await panel.waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => { throw new Error('the panel stayed open after the save') })
     await settledAndSound(page, 'after the save')
     await fit(page)
     // The new dataset has its real id now; once the draft's diff is read again, the marks say saved.
