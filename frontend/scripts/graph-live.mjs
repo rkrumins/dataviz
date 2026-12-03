@@ -88,8 +88,13 @@ async function setUp(context) {
   }
   const source = workspace.dataSources[0]
 
-  // Aggregation: the roll-up lines between closed containers come from it.
-  const ready = async () => (await call(context, 'GET', `/admin/data-sources/${source.id}/readiness`, { expect: [200, 404] })).body?.isReady === true
+  // Aggregation: the roll-up lines between closed containers come from it. Ready and not drifted: a
+  // graph loaded again after its aggregation (a FalkorDB that keeps nothing across restarts) reads
+  // ready, with its roll-ups gone.
+  const ready = async () => {
+    const body = (await call(context, 'GET', `/admin/data-sources/${source.id}/readiness`, { expect: [200, 404] })).body
+    return body?.isReady === true && !body.driftDetected
+  }
   let aggregated = await ready()
   if (!aggregated) {
     await call(context, 'POST', `/admin/data-sources/${source.id}/aggregation-jobs?triggerSource=onboarding`, {
@@ -320,13 +325,14 @@ async function walk(page, { view }) {
     // The walk is narrated until it is done.
     await page.waitForFunction(() => !document.querySelector('.nx-trace-stages'), null, { timeout: 60_000 })
       .catch(() => fail('the trace’s walk never finished'))
-    const roles = await page.evaluate(() => {
-      const count = {}
-      for (const el of document.querySelectorAll('[data-trace-role]')) count[el.getAttribute('data-trace-role')] = (count[el.getAttribute('data-trace-role')] ?? 0) + 1
-      return count
-    })
-    roles.up || roles.down || roles.both
-      ? ok(`traced ${hit}: ${Object.entries(roles).map(([role, n]) => `${n} ${role}`).join(', ')}`)
+    // Where it reached: the hop columns either side of the focus ("1 up", "2 down"…). A closed card
+    // there may hold its partner rather than be one (its part: `host`).
+    const reached = await page.evaluate(() => ({
+      columns: [...document.querySelectorAll('[data-flow-column][data-hop]')].map((e) => /^\d+ (?:up|down)/.exec(e.textContent.trim())?.[0]).filter(Boolean),
+      roles: [...document.querySelectorAll('[data-trace-role]')].reduce((count, el) => ({ ...count, [el.dataset.traceRole]: (count[el.dataset.traceRole] ?? 0) + 1 }), {}),
+    }))
+    reached.columns.length
+      ? ok(`traced ${hit}: ${reached.columns.join(', ')} (${Object.entries(reached.roles).map(([role, n]) => `${n} ${role}`).join(', ')})`)
       : fail(`the trace of ${hit} drew nothing upstream or downstream`)
     ;(await page.getByRole('region', { name: 'Trace dock' }).isVisible().catch(() => false))
       ? ok('the trace’s dock sits at the board’s foot') : fail('no trace dock')
