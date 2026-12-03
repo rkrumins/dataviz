@@ -74,8 +74,9 @@ class _Svc:
         return out
 
     async def _incident_edge_ids(self, s, gid, bid, node_ids, *, sides=("source", "target"),
-                                 edge_types=None):
-        """The containment edges out of ``node_ids`` (their children's), as the projector asks."""
+                                 edge_types=None, as_of_seq=None):
+        """The containment edges out of ``node_ids`` (their children's), as the projector asks: at
+        any ``as_of_seq`` every one, which the projector then reads at that seq."""
         return {f"ce_{c}" for c, par in self.parent.items() if par in set(node_ids)}
 
     async def _some_incident_edge_ids(self, s, gid, bid, node_ids, *, side="source",
