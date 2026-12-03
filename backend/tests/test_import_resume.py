@@ -168,6 +168,14 @@ class _Versioning:
         await on_commit(_Session(self._log))
 
 
+class _Snapshot:
+    """What a window reads through; its lookups are stubbed (``_windowed``), so nothing."""
+
+    @contextlib.contextmanager
+    def reading_once(self):
+        yield self
+
+
 def _windowed(worker, rows_by_start):
     async def window(_job_id, kind, after):
         return [dict(row) for row in rows_by_start.get((kind, after), [])]
@@ -193,7 +201,7 @@ async def test_a_window_lands_its_ops_resolutions_and_checkpoint_in_one_transact
         {"kind": "node", "urn": "urn:a", "entityType": "T", "_row_index": 0},
         {"kind": "node", "urn": "urn:b", "_row_index": 2}]})          # no type: quarantined
 
-    assert await worker._next_window("vjob_1", None, "g1", "br1", "usr_1") is True
+    assert await worker._next_window("vjob_1", _Snapshot(), "g1", "br1", "usr_1") is True
     [applied] = svc.applied
     assert (applied["graph_id"], applied["branch_id"], applied["message"]) == ("g1", "br1", "import")
     assert [entry[0] for entry in log] == ["ops", "sql", "checkpoint"], \
@@ -224,7 +232,7 @@ async def test_a_window_is_written_with_the_sources_node_identity(monkeypatch):
     _windowed(worker, {("node", -1): [{"kind": "node", "urn": "urn:a", "entityType": "T",
                                        "_row_index": 0}]})
 
-    assert await worker._next_window("vjob_1", None, "g1", "br1", "usr_1") is True
+    assert await worker._next_window("vjob_1", _Snapshot(), "g1", "br1", "usr_1") is True
     assert svc.applied[0]["node_identity"] is mapping
 
 
@@ -270,7 +278,7 @@ async def test_a_window_with_nothing_to_apply_still_commits_its_checkpoint(monke
     _windowed(worker, {("edge", 3): [{"kind": "edge", "edgeType": "E", "sourceUrn": "urn:x",
                                       "targetUrn": "urn:y", "_row_index": 9}]})
 
-    assert await worker._next_window("vjob_1", None, "g1", "br1", "usr_1") is True
+    assert await worker._next_window("vjob_1", _Snapshot(), "g1", "br1", "usr_1") is True
     assert svc.applied == [], "no ops: no commit onto the draft"
     assert [entry[0] for entry in log] == ["sql", "checkpoint"]
     assert _checkpoints(log)[0]["last_cursor"] == "edge:9"
@@ -290,11 +298,11 @@ async def test_the_windows_run_nodes_then_edges_then_stop():
         return []
     worker._window = window
     _at(worker, "node:12")
-    assert await worker._next_window("vjob_1", None, "g1", "br1", "u") is False
+    assert await worker._next_window("vjob_1", _Snapshot(), "g1", "br1", "u") is False
     assert asked == [("node", 12), ("edge", -1)], "past the last node row: the edges, from the first"
     asked.clear()
     _at(worker, "replace")
-    assert await worker._next_window("vjob_1", None, "g1", "br1", "u") is False
+    assert await worker._next_window("vjob_1", _Snapshot(), "g1", "br1", "u") is False
     assert asked == [], "every window done"
 
 
@@ -309,7 +317,7 @@ async def test_a_superseded_window_raises_rather_than_carry_on(monkeypatch):
     _windowed(worker, {("node", -1): [{"kind": "node", "urn": "urn:a", "entityType": "T",
                                        "_row_index": 0}]})
     with pytest.raises(Superseded):
-        await worker._next_window("vjob_1", None, "g1", "br1", "usr_1")
+        await worker._next_window("vjob_1", _Snapshot(), "g1", "br1", "usr_1")
     assert _checkpoints(log) == []
 
 
