@@ -258,7 +258,62 @@ its slowest statements were the existing-edge lookups (2.3 s each).
 
 The import no longer grows with history: round trips 9 to 14 on one graph each imported in
 83–96 s, with no trend from one to the next. The publish is no faster (31–34 s, against 26–29 s
-before), and its lock covers the whole squash (§10, Further work, item 1).
+before), and its lock covers the whole squash (§10, Further work, item 1). Round trip 16, once an
+import window read each entity's heads once, imported in 79 s, published in 29 s and landed in
+28 s.
+
+Later in December the harness's container was replaced by one that runs the same work about a fifth
+slower: the export, the same work every round trip, spent 16.3 s outside Postgres against 13.7 s,
+and the landing took 23% longer in Postgres for the same blocks read. On it, once each row's payload
+had a table of its own and the import's batch writes held under any plan
+([08](08-import-export.md) §3c), two more round trips on the same graph, one on each setting, took:
+
+| Step | Postgres's default WAL settings | `wal_compression=lz4`, `max_wal_size=4GB`, `checkpoint_timeout=15min` |
+|------|------:|------:|
+| Import | 86 s | 81 s |
+| Publish (its lock held throughout) | 37 s | 34 s |
+| Landing in FalkorDB | 39 s | 40 s |
+| WAL written by the import and the publish | 3,861 MB | 1,787 MB |
+| Full-page images in it | 436,054 | 156,584 |
+| Checkpoints forced by WAL volume | 8 | 0 |
+
+The first write to a page after a checkpoint puts the whole page in the WAL, and a full update
+writes into pages all over the version tables' indexes and the heads. With Postgres's defaults (a
+checkpoint every 1 GB of WAL, no compression), the import and the publish forced eight
+checkpoints. With the settings the `versioning-scale` workflow and `docker-compose.yml` now use,
+they forced none and wrote 54% less WAL; the import took 6% less time and the publish 8% less. The
+landing writes little to Postgres. Here the local disk kept up either way; the saving matters more
+on a disk with less write throughput. A deployment's settings are in
+[INFRASTRUCTURE_LAUNCH_SCALE.md](../INFRASTRUCTURE_LAUNCH_SCALE.md) §5.2.
+
+At 500,000 nodes and 500,000 relationships a round trip changes 1,000,000 entities, five times as
+many. Round trips 3 and 4 on one such graph ran on the first container, with Postgres's default WAL
+settings, before the import changes above; 5 and 6 ran on the second, with the settings above:
+
+| Step | Round trips 3 and 4 | Round trips 5 and 6 |
+|------|------:|------:|
+| Import | 471, 499 s | 461, 457 s |
+| Publish (its lock held throughout) | 217, 217 s | 228, 233 s |
+| Landing in FalkorDB | 205, 207 s | 217, 224 s |
+
+On the second container, each step of round trips 5 and 6 took 5.4 to 6.8 times as long as at
+100k, for five times the changes. Python cost the same per row at both sizes, about 0.2 ms in the
+import. Postgres cost 1.2 to 1.4 times as much per row, as more of what each statement reads falls
+outside its 128 MB of shared buffers: the import read 9.7 and 9.9 blocks a row from outside them,
+against 6.4 at 100k. In round trip 5:
+- The import's job took 428 s; the 461 s above include building the draft's change list after
+  it. Its statements took 214 s: 56 s writing versions, 53 s writing and reading the draft's heads,
+  31 s recording the rows' resolutions, 15 s staging the rows and 14 s finding relationships by
+  their ends.
+- The publish's statements took 127 s: 67 s writing `main`'s versions and heads, 46 s reading the
+  draft's and `main`'s heads and versions, and 11 s on the Merkle tree.
+- The landing's statements took 81 s in Postgres, and it waited 35 s on FalkorDB.
+
+Each 500k round trip first seeds a new FalkorDB key from `main` (§4.2). A seed keys each
+relationship by its ends' urn and label at the seed's seq, and read each end from every version it
+ever had on `main`. After the first load and four round trips, each page's ends took 24 s, and the
+seed was still running after 17 minutes. An end is now read from `main`'s heads
+([04](04-projection-and-cache.md)), and the seeds before round trips 5 and 6 took 143 s and 158 s.
 
 ### Measuring at your size
 
@@ -837,9 +892,13 @@ are set for 100k + 100k. A missed target is reported but doesn't fail the run. T
      An entity whose head is at or before the base is that head. Only one changed since is probed
      in the log, one index probe each ([02](02-data-model.md)). So a page no longer sorts every
      version its ids ever had. The 1M and 5M runs haven't been repeated since. At 500,000 + 500,000
-     on the harness's 4-CPU machine, a publish of 1,000,000 changes took 271 s for the first load
-     and 194 s and 206 s for the two full updates after it. The lock was held throughout.
-     Preparing the pages outside the lock is still to do.
+     on the harness's 4-CPU machine, a publish of 1,000,000 changes took 271 s for the first load,
+     194–217 s for the four full updates after it, and 228 s and 233 s for two more on a container
+     about a fifth slower (§2, The full-update round trip). The lock was held throughout. Of round
+     trip 5's 228 s, writing `main`'s versions and heads took 67 s. The rest (reading the draft's
+     and `main`'s heads and versions, 46 s; the Merkle tree, 11 s; the Python between the
+     statements) is what a publish that plans its pages before taking the lock would move out of
+     it. That is still to do.
 
 2. **The import: each window costs more than the last, and memory grows with the graph.**
    - *Measured.* The last tenth of the edge windows took 168% longer than the first at 5M, 167%
@@ -859,7 +918,9 @@ are set for 100k + 100k. A missed target is reported but doesn't fail the run. T
      name, and a node is found by urn or qualified name, both through the heads' identity indexes
      ([02](02-data-model.md)). Neither reads history any more: at 100k + 100k a full-update round
      trip's import costs the same every cycle (§2, The full-update round trip). A first load still grows:
-     at 500,000 + 500,000 the last tenth of its edge windows took 52% longer than the first.
+     at 500,000 + 500,000 the last tenth of its edge windows took 52% longer than the first. A full
+     update's import doesn't: in round trips 5 and 6 at that size, the last tenth of its node and
+     edge windows took less time than the first.
      Peak memory was 370 MB at 100k + 100k and 355 MB at 500k + 500k on the harness's machine, the
      same as before these changes at 100k.
 

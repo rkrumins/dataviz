@@ -9,6 +9,122 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — Round trips that cost what they change
+
+Exporting a versioned graph, changing a property on every node and relationship, and importing it
+back was slow, and slower every time. Each import window looked up the entities it named by reading
+every version of them ever written, on every branch. Each round trip added two more versions of
+every entity, and the landing in FalkorDB read every updated entity before writing it. Current
+state is now read from each branch's heads, under their own indexes, and the landing reads only
+what may have lost a property. On the harness's 4-CPU machine, at 100,000 nodes and 100,000
+relationships, a full-update round trip now takes the same time every cycle:
+
+| | Before (4th round trip) | Now (round trips 9 to 16) |
+|---|---:|---:|
+| Import | 216 s (159 s at the 2nd, growing each time) | 79–96 s |
+| Publish | 28 s | 29–34 s |
+| Landing in FalkorDB | 55 s | 28–36 s |
+
+At 500,000 nodes and 500,000 relationships a round trip changes 1,000,000 entities. On a container
+about a fifth slower than the one above, two such round trips imported in 461 s and 457 s,
+published in 228 s and 233 s, and landed in 217 s and 224 s: each step 5.4 to 6.8 times what a
+100k round trip took on that container, for five times the changes.
+
+### Changed
+
+- **An import no longer slows down as the graph's history grows.**
+  - `entity_heads` now carries what each entity is: a node's urn, qualified name and type, and a
+    relationship's ends and type. Partial indexes cover those columns. An import finds nodes by urn
+    or qualified name, and relationships by the (source, target) pairs its rows name, through those
+    indexes. Bulk property jobs do the same.
+  - A read of a branch at a point in time takes each entity from its head when the head is at or
+    before that point. Otherwise it probes the log once for that entity. This covers drafts, main at
+    a draft's base, as-of reads and Merkle reads. A lookup now costs what its window names, not what
+    the graph's history holds.
+  - A window hands what it read to its write. It no longer reads every entity again to apply its
+    operations, unless the draft moved in between.
+  - A relationship row whose ends name live nodes by `entity_id` (an exported file sent back) costs
+    one lookup per end.
+  - Version rows, staged import rows, Merkle paths and import mentions are written as one
+    statement per batch, not one per row.
+- **Landing an update in FalkorDB reads nothing first unless a property was removed.**
+  - Every updated node and relationship used to be read before it was written, to find the
+    properties it had lost. Now only those whose history says they may have lost one are read. On
+    the 100k round trip this took the landing from 45 s to 33 s.
+  - On a key the platform owns, a read that times out even at its smallest width no longer leaves
+    a removed property behind. The write of each entity it missed also returns what the entity
+    still holds that it shouldn't, and those entities are written again with it removed. Other
+    writes don't check: checking every write made the 100k landing 13% slower.
+  - Each page's payloads are read once, and the native-key counts are taken in Postgres.
+- **An import stages each row's payload once.** Each window rewrote its staged rows with their
+  resolution, and so copied each row's whole payload again, about a kilobyte, into the table and
+  the WAL. The payload now has a table of its own, `import_row_payloads`, written once, and the
+  rewrite copies a narrow row: on a 100k round trip it takes 2.5 s and writes 184 MB of WAL, against
+  13 s and 442 MB.
+- **An Excel import is read a page at a time, off the versioning worker's loop.** A large workbook
+  used to be parsed whole on the loop, stalling lease renewals and other jobs. It was also held
+  twice in memory.
+- **Imports into several drafts of one graph run side by side.** A window no longer updates the
+  graph's own row, so two drafts' imports no longer wait on each other.
+
+### Fixed
+
+- **A large import's batch writes cost what their batch holds, whatever Postgres plans.** Recording
+  a window's resolutions and swapping the draft's heads each join a batch of 5,000 to a table that
+  grows during the job.
+  - Planned with statistics taken as the job began, which say the job and its draft hold nothing,
+    each batch read every row written before it. In a 1M-row import, the heads' swap alone spent
+    22.5 s and read 2.1M blocks finding nothing.
+  - After five runs, Postgres may keep a generic plan that takes each batch for 10 rows. Under it,
+    recording the resolutions compares each batch with itself, 5,000 × 5,000 rows: 180 s of a 100k
+    import, where it now takes 2.5 s.
+  - Both writes are now upserts on the primary key, each row finding its own in the executor
+    whatever the plan. The reads probe one key per row, the check for an entity's earlier row is
+    planned for its values each time, and `import_rows` is analyzed once a job's rows are staged.
+    `test_batch_statements_bounded.py` runs each statement under the plans that trapped it and
+    bounds the rows it reads.
+- **A seed or rebuild of a large graph no longer slows down with its history.** It keys each
+  relationship by its ends as main had them at the pass's seq, and read each end from every version
+  it ever had on main. After a first load and four round trips on a 500k + 500k graph, each page's
+  ends took 24 s, and the seed was still running after 17 minutes. An end is now read from main's
+  heads, from the log only when main changed it since, and the seeds before the next two round
+  trips took 143 s and 158 s.
+- **A publish job that finds the graph busy waits its turn**, up to ten minutes with backoff,
+  instead of failing and handing its draft back. Several imports that publish themselves into one
+  graph now all land.
+
+### Upgrading
+
+- **`20261205_1000_gv_heads_identity`** adds six nullable columns to `graphver.entity_heads`,
+  `graphs.heads_identity_at`, and a trigger that fills the columns for a writer that doesn't (a
+  rolling deploy). It also sets the heads partitions' fillfactor to 70. It builds no index itself.
+  The versioning worker builds the four partial indexes online, partition by partition, and fills
+  the columns of existing graphs' heads in the background. Until a graph is done, its imports look
+  entities up as before.
+- **`GRAPHVER_HEADS_INDEX_READS=0`** turns the new lookups off.
+- **`20261206_1000_gv_import_payloads`** creates `graphver.import_row_payloads` and lets
+  `import_rows.raw` be NULL, a catalog change. An import staged before it finishes as before. A
+  worker from before this release that takes over an import staged after it fails the import at
+  its next window instead of guessing at the rows; retry it once every worker runs this release.
+- **Postgres's WAL settings matter for bulk imports.** With Postgres's defaults (no WAL
+  compression, a checkpoint every 1 GB of WAL), the import and the publish of a 100k full update
+  wrote 3.9 GB of WAL and forced eight checkpoints. With `wal_compression=lz4`, `max_wal_size=4GB`
+  and `checkpoint_timeout=15min` they wrote 1.8 GB and forced none, and took 6% and 8% less time.
+  The `docker-compose.yml` Postgres and the scale workflow's now run with those settings; a
+  deployment's values are in `docs/INFRASTRUCTURE_LAUNCH_SCALE.md` §5.2.
+
+### Known limitations
+
+- **A publish still holds the graph's lock from start to finish**: 31–34 s for a full update of
+  100,000 + 100,000, and 228–233 s for one of 500,000 + 500,000. Other publishes and merges into
+  that graph wait. Saves into drafts and reads don't.
+- **An Excel file parses about nine times slower than NDJSON**: 200,000 rows take about 27 s,
+  against about 3 s for NDJSON and 5 s for CSV.
+- **A property an older projector left on a FalkorDB node or relationship stays there** through
+  updates that keep the entity's property names, since those updates no longer read the entity
+  first. It goes when the entity next loses a property, or with a rebuild seeded into a new key
+  (Rebuilds and moves too on).
+
 ## [Unreleased] — A place to start, people to ask, and data you can trust
 
 Before this, someone without a workspace had nowhere to try anything; a workspace was asked for by

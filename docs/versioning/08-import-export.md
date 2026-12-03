@@ -381,7 +381,8 @@ are recorded on `import_rows` (`_persist_resolutions`, one upsert per 5,000 rows
 tallies `{new, updated, unchanged, deleted, invalid}`. A commit's versions and entity heads are
 written in bulk too (`_write_deltas`: an `unnest()` INSERT per 5,000 versions, and one upsert per
 5,000 heads that keeps the per-entity compare-and-swap, `_CAS_HEADS`), so an import writes about
-1,500–2,500 rows a second: six times the row-at-a-time rate.
+2,300–2,800 rows a second on the scale harness's 4-CPU machine, at 200,000 rows or 1,000,000
+([09](09-scale-limits-and-roadmap.md) §2).
 
 **Plans that hold whatever the statistics say.** A window's statements carry their batch as arrays.
 Postgres plans a prepared statement for its values only five times, then may keep a generic plan
@@ -1268,7 +1269,7 @@ tests/integration/test_s3_store_minio.py tests/test_object_store.py`.
   is read, so one request moves at the slower of the client's link and the bucket's.
 - **Nothing checks an upload's bytes beyond their count**: no checksum is taken. TLS carries them
   intact; a client resuming an upload must send the same file (the connector keys it by sha256).
-- **A 10 GB import takes hours**: about 1,500–2,500 rows a second (a 10 GB NDJSON file holds ~40M
+- **A 10 GB import takes hours**: about 2,300–2,800 rows a second (a 10 GB NDJSON file holds ~40M
   rows). It runs on the transfer lane; `get_job` reports its phase and the rows processed.
 - **A large import's staged rows take their space in Postgres** until they are swept (§3c).
 - **A 50 GB export takes hours to prepare**: one job writes about 10 MB a second as NDJSON, 3.5 as
