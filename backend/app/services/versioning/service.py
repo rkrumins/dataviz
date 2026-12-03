@@ -361,7 +361,10 @@ _UPSERT_HEADS = text(
 # Add the heads of entities that have none on the branch yet; returns the ones added.
 _ADD_HEADS = text(_INSERT_HEADS + "DO NOTHING RETURNING entity_id").bindparams(*_head_arrays())
 # Advance the heads still at their pre-image (the CAS); returns the ones advanced. A head whose
-# payload is {} reads as absent, so the pre-image of "absent" (:absent) matches it too.
+# payload is {} reads as absent, so the pre-image of "absent" (:absent) matches it too. The
+# ``= ANY(:eids)`` bound keeps the heads read to the batch's: joined to the unnest alone, a draft
+# its statistics still thought small (taken as the job began) was hashed whole every batch, so
+# each batch cost what the draft held by then and a 1M-row import ~20 s of finding nothing.
 _ADVANCE_HEADS = text(
     f"UPDATE {EntityHeadORM.__table__.fullname} AS h SET head_version_id = v.vid, "
     "content_hash = v.hash, is_tombstone = v.tomb, entity_kind = v.kind, updated_at = :now, "
@@ -369,7 +372,8 @@ _ADVANCE_HEADS = text(
     "target_entity_id = v.tgt, edge_type = v.rtype "
     "FROM unnest(:eids, :vids, :hashes, :tombs, :kinds, :urns, :qnames, :etypes, :srcs, :tgts, :rtypes, "
     ":pres) AS v(entity_id, vid, hash, tomb, kind, urn, qname, etype, src, tgt, rtype, pre) "
-    "WHERE h.graph_id = :graph_id AND h.branch_id = :branch_id AND h.entity_id = v.entity_id "
+    "WHERE h.graph_id = :graph_id AND h.branch_id = :branch_id AND h.entity_id = ANY(:eids) "
+    "AND h.entity_id = v.entity_id "
     "AND (h.content_hash = v.pre OR (v.pre = :absent AND h.content_hash = :empty)) "
     "RETURNING h.entity_id",
 ).bindparams(*_head_arrays(), bindparam("pres", type_=ARRAY(Text)))

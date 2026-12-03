@@ -80,12 +80,14 @@ _PERSIST_BATCH = 5000
 #: Keys of refused node rows a run keeps for the edges that name them (``end_refused``).
 _REFUSED_NAMES_MAX = 200_000
 # Record a batch of resolutions: each column one array parameter, so the statement never changes.
+# ``= ANY(:idx)`` bounds the rows read to the batch's, whatever the planner thinks the job holds:
+# joined to the unnest alone, a job its statistics still thought small could be hashed whole.
 _RESOLVE_ROWS = text(
     f"UPDATE {ImportRowORM.__table__.fullname} AS r SET matched_entity_id = v.eid, resolved_op = v.op, "
     "status = v.status, reasons = v.reasons::jsonb, code = v.code "
     "FROM unnest(:idx, :eids, :ops, :statuses, :reasons, :codes) "
     "AS v(row_index, eid, op, status, reasons, code) "
-    "WHERE r.job_id = :job_id AND r.row_index = v.row_index",
+    "WHERE r.job_id = :job_id AND r.row_index = ANY(:idx) AND r.row_index = v.row_index",
 ).bindparams(bindparam("idx", type_=ARRAY(BigInteger)),
              *(bindparam(name, type_=ARRAY(Text))
                for name in ("eids", "ops", "statuses", "reasons", "codes")))
@@ -100,12 +102,13 @@ _STAGE_ROWS = text(
     "CAST(:statuses AS text[]), CAST(:reasons AS text[]), CAST(:codes AS text[])) "
     "AS v(row_index, kind, raw, eid, op, status, reasons, code)")
 # Keep the entities a batch of rows names (``mentions``) that no row of the job matched: one
-# statement a chunk, the ids as one array, never an IN list of them and a round trip back.
+# statement a chunk, the ids as one array, never an IN list of them and a round trip back. OFFSET 0
+# keeps the check one index probe an id: as an anti-join, the job's rows could be hashed whole.
 _KEEP_MENTIONS = text(
     f"INSERT INTO {ImportMentionORM.__table__.fullname} (job_id, entity_id) "
     "SELECT :job_id, m.id FROM unnest(CAST(:ids AS text[])) AS m(id) "
     f"WHERE NOT EXISTS (SELECT 1 FROM {ImportRowORM.__table__.fullname} AS r "
-    "WHERE r.job_id = :job_id AND r.matched_entity_id = m.id) ON CONFLICT DO NOTHING")
+    "WHERE r.job_id = :job_id AND r.matched_entity_id = m.id OFFSET 0) ON CONFLICT DO NOTHING")
 # A node row's resolutions that leave it naming a node later rows may point at.
 _LANDED = ("create", "update", "unchanged")
 # What an import's summary tallies, per row by its resolution (``deleted`` also counts what a
@@ -416,8 +419,9 @@ async def _stage_rows(s, job_id: str, rows: List[Dict[str, Any]]) -> None:
 async def _persist_mentions(s, job_id: str, resolutions) -> None:
     """Record, in ``s`` (the window's transaction), the live entities the rows name besides what
     they matched (``mentions``: an edge's ends, what a refused row names by its keys) that no row
-    of this import matched: its replace keeps them (:meth:`ImportWorker._unmatched`). Those a row
-    matched are kept already, so a file that lists every node it links writes none."""
+    of this import matched: its replace keeps them (:meth:`ImportWorker._unmatched`), and nothing
+    else reads them, so only a replace writes them. Those a row matched are kept already, so a file
+    that lists every node it links writes none."""
     named = sorted({m for r in resolutions for m in r.get("mentions") or ()})
     for chunk in _chunks(named, _PERSIST_BATCH):
         await s.execute(_KEEP_MENTIONS, {"job_id": job_id, "ids": chunk})
@@ -959,7 +963,8 @@ class ImportWorker:
         self._lease.check()
         async with db.graphver_session() as s:
             await _stage_rows(s, job_id, staged)
-            await _persist_mentions(s, job_id, [res for _row, res in slim])
+            if self._reconcile_mode == "replace":     # only a replace reads them (_unmatched)
+                await _persist_mentions(s, job_id, [res for _row, res in slim])
             await self._lease.checkpoint(s, expect_cursor=self._cursor, last_cursor=cursor,
                                          processed=processed, summary=summary, **values)
         self._cursor = cursor
@@ -1168,7 +1173,8 @@ class ImportWorker:
             if report:
                 summary["refused"] = report
             await self._persist_resolutions(s, job_id, resolutions)
-            await _persist_mentions(s, job_id, resolutions)
+            if self._reconcile_mode == "replace":     # only a replace reads them (_unmatched)
+                await _persist_mentions(s, job_id, resolutions)
             await self._lease.checkpoint(
                 s, expect_cursor=pos.cursor, last_cursor=f"{step}:{rows[-1]['_row_index']}",
                 processed=processed, summary=summary, current_phase=f"{kind}s",

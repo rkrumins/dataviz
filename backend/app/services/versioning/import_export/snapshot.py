@@ -63,6 +63,16 @@ _HEADS = select(EntityHeadORM.entity_id, EntityHeadORM.head_version_id, EntityHe
                 EntityHeadORM.content_hash, EntityHeadORM.entity_kind).where(
     EntityHeadORM.graph_id == bindparam("graph_id"), EntityHeadORM.branch_id == bindparam("branch_id"),
     EntityHeadORM.entity_id == _ANY)
+# The live heads from each pair's source to its target (:meth:`Snapshot.edges_by_pairs`): each
+# pair's ends bound into its own probe (LATERAL; OFFSET 0 keeps the planner from flattening it back
+# into a join). As a join, a draft its statistics still thought small was hashed whole, every edge
+# it held, for each chunk of pairs.
+_PAIRS = text(
+    f"SELECT x.entity_id FROM unnest(:srcs, :tgts) AS p(s, t) CROSS JOIN LATERAL ("
+    f"SELECT h.entity_id FROM {EntityHeadORM.__table__.fullname} h WHERE h.graph_id = :g "
+    "AND h.branch_id = :b AND h.source_entity_id = p.s AND h.target_entity_id = p.t "
+    "AND h.source_entity_id IS NOT NULL AND NOT h.is_tombstone OFFSET 0) AS x"
+).bindparams(bindparam("srcs", type_=ARRAY(Text)), bindparam("tgts", type_=ARRAY(Text)))
 #: Up to this many targets (an import window's), ``edges_between`` seeks both ends in SQL; past it
 #: (a view's every node), the sources alone, the targets checked here: so many chunks of both would
 #: multiply into too many statements.
@@ -629,17 +639,12 @@ class Snapshot:
 
         if not await self._keyed_ok():
             return await from_log()
-        stmt = text(
-            f"SELECT h.entity_id FROM unnest(:srcs, :tgts) AS p(s, t) JOIN {_heads_table()} h "
-            "ON h.graph_id = :g AND h.branch_id = :b AND h.source_entity_id = p.s "
-            "AND h.target_entity_id = p.t AND h.source_entity_id IS NOT NULL AND NOT h.is_tombstone"
-        ).bindparams(bindparam("srcs", type_=ARRAY(Text)), bindparam("tgts", type_=ARRAY(Text)))
         ordered = sorted(pairs)
         candidates: Set[str] = set()
         async with _session() as s:
             for layer in self.layers:
                 for chunk in _chunks(ordered, _LOOKUP_CHUNK):
-                    candidates.update((await s.execute(stmt, {
+                    candidates.update((await s.execute(_PAIRS, {
                         "g": layer.graph_id, "b": layer.branch_id,
                         "srcs": [a for a, _b in chunk], "tgts": [b for _a, b in chunk]})).scalars())
         for i, layer in enumerate(self.layers):          # after the heads (see _key_hits)
