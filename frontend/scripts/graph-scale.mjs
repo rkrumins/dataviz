@@ -624,9 +624,10 @@ try {
         await page.waitForFunction(() => !document.querySelector('.nx-trace-stages')
           || [...document.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Continue'), null, { timeout: 120_000 })
       })
-      const reach = await page.evaluate(() => document.querySelector('[role="region"][aria-label="Trace dock"]')?.textContent?.match(/[\d,]+/g)?.slice(0, 2) ?? [])
+      // How far it reaches, as the dock says it ("N upstream nodes", "N downstream nodes").
+      const reach = await page.evaluate(() => ['upstream', 'downstream'].map((side) => document.querySelector(`[aria-label="Trace dock"] [aria-label$=" ${side} nodes"]`)?.getAttribute('aria-label') ?? `no ${side} count`))
       if (row.nodes > DRAW_MAX) fail(fixture, `the trace draws ${row.nodes} cards (cap ${DRAW_MAX})`)
-      else ok(`the trace draws ${row.nodes.toLocaleString()} cards (cap ${DRAW_MAX.toLocaleString()}); its dock reads ${reach.join(' / ')}`)
+      else ok(`the trace draws ${row.nodes.toLocaleString()} cards (cap ${DRAW_MAX.toLocaleString()}); it reaches ${reach.join(', ')}`)
       await step(page, fixture, 'leave the trace (Esc)', async () => {
         await page.keyboard.press('Escape')
         await page.waitForFunction(() => !document.querySelector('[data-trace-role]'), null, { timeout: 15_000 })

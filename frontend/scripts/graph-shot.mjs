@@ -287,6 +287,8 @@ try {
       ...(name === 'business' || flags.includes('business') ? { persona: 'business' } : {}),
       ...(density ? { density } : {}),
       ...(name === 'islands-deep' ? { applications: '1' } : {}),
+      // Three domains: their tiers feed one another (d:0 → d:1 → d:2), as in boardTrace.test.tsx.
+      ...(name === 'trace' ? { domains: '3' } : {}),
       ...(LINE_MODE[name] ? { lines: LINE_MODE[name] } : {}),
       ...(name === 'morph' ? { motion: 'on' } : {}),
     })
