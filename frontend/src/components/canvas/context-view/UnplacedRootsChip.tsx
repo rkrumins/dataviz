@@ -81,7 +81,8 @@ export function UnplacedRootsChip({
           side="top"
           align="end"
           sideOffset={6}
-          className="z-[9999] w-80 rounded-lg border border-glass-border bg-canvas-elevated shadow-xl shadow-black/40 p-3"
+          collisionPadding={8}
+          className="z-[9999] w-80 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-lg border border-glass-border bg-canvas-elevated shadow-xl shadow-black/40 p-3"
         >
           <p className="text-[12px] font-semibold text-ink">{label}</p>
           <p className="pt-1 text-[11px] text-ink-muted leading-relaxed">

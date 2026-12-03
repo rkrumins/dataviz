@@ -12,6 +12,10 @@
  * menu routes to the dialog that explains it instead of firing a 403.
  *
  * Also: Versions, Export and Update from file are a preview behind one admin switch.
+ *
+ * And the menu opens over the card, not in it: it sat inside an `overflow-hidden`
+ * card, so a menu taller than the card was cut off there, and its last options
+ * could not be scrolled to.
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -224,5 +228,29 @@ describe('asking a question follows the conversations switch', () => {
         expect(useDiscussionsDrawer.getState().target).toMatchObject({
             subject: { type: 'view', id: 'view_1', name: 'Quarterly lineage' }, compose: true,
         })
+    })
+})
+
+describe('a menu taller than its card', () => {
+    const openInCard = () => {
+        render(
+            <div data-testid="card" style={{ overflow: 'hidden', height: 120 }}>
+                <ViewCardOverflowMenu viewId="view_1" viewName="Quarterly lineage" visibility="private" onDelete={vi.fn()} onShare={vi.fn()} />
+            </div>,
+        )
+        fireEvent.click(screen.getByRole('button'))
+    }
+
+    it('opens as an anchored panel, which the card cannot cut off', () => {
+        openInCard()
+        expect(screen.getByText('Delete').closest('.anchored-panel')).not.toBeNull()
+    })
+
+    it('stays open when pressed inside, and closes when pressed elsewhere', () => {
+        openInCard()
+        fireEvent.mouseDown(screen.getByText('Share'))
+        expect(screen.getByText('Delete')).toBeTruthy()
+        fireEvent.mouseDown(document.body)
+        expect(screen.queryByText('Delete')).toBeNull()
     })
 })

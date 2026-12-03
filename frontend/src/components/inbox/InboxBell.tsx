@@ -649,8 +649,9 @@ export function InboxBell() {
 
             <Popover.Portal>
                 <Popover.Content
-                    className="w-80 bg-canvas-elevated border border-glass-border rounded-xl shadow-lg overflow-hidden z-50 animate-in fade-in zoom-in-95 data-[side=bottom]:slide-in-from-top-2"
+                    className="w-80 flex flex-col max-h-[var(--radix-popover-content-available-height)] bg-canvas-elevated border border-glass-border rounded-xl shadow-lg overflow-hidden z-50 animate-in fade-in zoom-in-95 data-[side=bottom]:slide-in-from-top-2"
                     sideOffset={8}
+                    collisionPadding={8}
                     align="end"
                 >
                     {/* Header */}
@@ -668,7 +669,7 @@ export function InboxBell() {
                     </div>
 
                     {/* Content */}
-                    <div className="max-h-[60vh] overflow-y-auto custom-scrollbar">
+                    <div className="max-h-[60vh] min-h-0 flex-1 overflow-y-auto custom-scrollbar">
                         {isLoading ? (
                             <div className="px-4 py-6 text-center">
                                 <div className="w-5 h-5 border-2 border-accent-lineage/30 border-t-accent-lineage rounded-full animate-spin mx-auto" />

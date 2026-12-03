@@ -367,14 +367,15 @@ export function CanvasStatusChips({
               side="top"
               align="start"
               sideOffset={6}
-              className="z-[9999] w-72 rounded-lg border border-glass-border/80 bg-canvas-elevated/95 backdrop-blur-md shadow-xl shadow-black/40 p-2"
+              collisionPadding={8}
+              className="z-[9999] w-72 flex flex-col max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-lg border border-glass-border/80 bg-canvas-elevated/95 backdrop-blur-md shadow-xl shadow-black/40 p-2"
             >
               <p className="px-1.5 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-ink-muted/60">
                 {viewScope === 'curated'
                   ? (canEdit ? 'Loaded but not part of this view — assign to include' : 'Loaded but not part of this view')
                   : (canEdit ? 'Loaded but not rendered — assign to a layer to show' : 'Loaded but not in any layer')}
               </p>
-              <div className="max-h-64 overflow-y-auto custom-scrollbar">
+              <div className="max-h-64 min-h-0 flex-1 overflow-y-auto custom-scrollbar">
                 {unassignedEntities.slice(0, UNASSIGNED_LIST_CAP).map(e => (
                   <button
                     key={e.id}
@@ -439,7 +440,8 @@ export function CanvasStatusChips({
               side="top"
               align="start"
               sideOffset={6}
-              className="z-[9999] w-80 rounded-lg border border-glass-border bg-canvas-elevated shadow-xl shadow-black/40 p-2"
+              collisionPadding={8}
+              className="z-[9999] w-80 flex flex-col max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-lg border border-glass-border bg-canvas-elevated shadow-xl shadow-black/40 p-2"
             >
               <p className="px-1.5 text-[11.5px] font-semibold text-ink">Placed here, but not in this source</p>
               <p className="px-1.5 pt-0.5 pb-2 text-[11px] text-ink-muted leading-relaxed">
@@ -447,7 +449,7 @@ export function CanvasStatusChips({
                 placed in another environment. Until they’re cleaned up they stay placed, and show again if they
                 come back.
               </p>
-              <div className="max-h-64 overflow-y-auto custom-scrollbar">
+              <div className="max-h-64 min-h-0 flex-1 overflow-y-auto custom-scrollbar">
                 {notFoundPlacements.slice(0, UNASSIGNED_LIST_CAP).map(p => (
                   <div key={p.urn} className="px-1.5 py-1 flex items-center gap-2 min-w-0" title={p.urn}>
                     <span className="truncate text-[11.5px] text-ink">{p.label}</span>

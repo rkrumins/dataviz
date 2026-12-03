@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, Download, Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 export type ExportDetail = 'changes' | 'properties'
 
@@ -54,8 +55,8 @@ export function ExportMenu({ onExport, busy = false, label = 'Export CSV', count
         <ChevronDown className="w-3 h-3 opacity-70" aria-hidden />
       </button>
       {open && (
-        <div role="menu" aria-label={label}
-          className="absolute right-0 top-full mt-1 z-30 w-64 p-1 rounded-xl bg-canvas-elevated border border-glass-border shadow-glass-lg">
+        <AnchoredPanel role="menu" aria-label={label} align="end"
+          className="w-64 p-1 rounded-xl bg-canvas-elevated border border-glass-border shadow-glass-lg">
           {count !== undefined && (
             <p className="px-2.5 pt-1.5 pb-1 text-[10.5px] text-ink-muted">{count.toLocaleString()} {count === 1 ? 'change' : 'changes'}, as filtered</p>
           )}
@@ -67,7 +68,7 @@ export function ExportMenu({ onExport, busy = false, label = 'Export CSV', count
               <span className="block text-[11px] text-ink-muted">{c.about}</span>
             </button>
           ))}
-        </div>
+        </AnchoredPanel>
       )}
     </div>
   )

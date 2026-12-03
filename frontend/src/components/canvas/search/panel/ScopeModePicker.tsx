@@ -22,6 +22,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { cn } from '@/lib/utils'
 import { Backdrop } from '@/components/ui/Backdrop'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import { useSearchStore } from '@/store/searchStore'
 
 
@@ -150,9 +151,10 @@ export function ScopeModePicker() {
                     />
                 </button>
                 {open && (
-                    <div
+                    <AnchoredPanel
+                        offset={6}
                         className={cn(
-                            'absolute left-0 top-full mt-1.5 z-40 w-80',
+                            'w-80',
                             // Solid background (no transparency) — matches the
                             // shadcn dropdown pattern used elsewhere in the
                             // panel. Previously bg-canvas-elevated/95 +
@@ -221,7 +223,7 @@ export function ScopeModePicker() {
                                 </button>
                             )
                         })}
-                    </div>
+                    </AnchoredPanel>
                 )}
             </div>
             {confirm && (

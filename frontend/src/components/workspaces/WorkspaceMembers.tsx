@@ -169,8 +169,9 @@ function ChangeEndMenu({ name, busy, exception, onChange }: {
             <Popover.Portal>
                 <Popover.Content
                     sideOffset={6}
+                    collisionPadding={8}
                     align="start"
-                    className="z-50 w-44 rounded-xl border border-glass-border bg-canvas-elevated p-1 shadow-lg animate-in fade-in zoom-in-95"
+                    className="z-50 w-44 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-xl border border-glass-border bg-canvas-elevated p-1 shadow-lg animate-in fade-in zoom-in-95"
                 >
                     {exception && (
                         <p className="px-2.5 pt-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">

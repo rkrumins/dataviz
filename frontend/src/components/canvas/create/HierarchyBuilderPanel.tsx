@@ -19,6 +19,7 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { motion, AnimatePresence } from 'framer-motion'
 import * as LucideIcons from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import { useCanvasStore } from '@/store/canvas'
 import type { LineageNode } from '@/store/canvas'
 import { useWorkspacesStore } from '@/store/workspaces'
@@ -766,16 +767,14 @@ export function HierarchyBuilderPanel({ onClose, onEntityStaged }: HierarchyBuil
                         Change
                       </button>
                     )}
-                    <AnimatePresence>
-                      {showEdgePicker && (
-                        <EdgePickerPopover
-                          options={edgeOptions}
-                          selectedId={active.edgeType}
-                          onPick={(id) => { setEdgeType(id); setShowEdgePicker(false) }}
-                          onClose={() => setShowEdgePicker(false)}
-                        />
-                      )}
-                    </AnimatePresence>
+                    {showEdgePicker && (
+                      <EdgePickerPopover
+                        options={edgeOptions}
+                        selectedId={active.edgeType}
+                        onPick={(id) => { setEdgeType(id); setShowEdgePicker(false) }}
+                        onClose={() => setShowEdgePicker(false)}
+                      />
+                    )}
                   </div>
                 ) : null}
 
@@ -1191,13 +1190,9 @@ function TypeChipDropdown({
   }
 
   return (
-    <motion.div
+    <AnchoredPanel
       ref={ref}
-      initial={{ opacity: 0, scale: 0.97, y: -4 }}
-      animate={{ opacity: 1, scale: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.97, y: -4 }}
-      transition={{ duration: 0.12 }}
-      className="absolute left-0 top-full mt-1 z-50 w-[260px] bg-canvas-elevated/98 backdrop-blur-xl border border-glass-border rounded-xl shadow-lg overflow-hidden"
+      className="w-[260px] bg-canvas-elevated/98 backdrop-blur-xl border border-glass-border rounded-xl shadow-lg overflow-hidden animate-in fade-in zoom-in-95 duration-100"
     >
       <div className="p-2 border-b border-glass-border">
         <div className="relative">
@@ -1225,7 +1220,7 @@ function TypeChipDropdown({
           </button>
         ))}
       </div>
-    </motion.div>
+    </AnchoredPanel>
   )
 }
 
@@ -1240,13 +1235,9 @@ function EdgePickerPopover({
   const ref = useRef<HTMLDivElement>(null)
   useDismiss(ref, onClose)
   return (
-    <motion.div
+    <AnchoredPanel
       ref={ref}
-      initial={{ opacity: 0, scale: 0.97, y: -4 }}
-      animate={{ opacity: 1, scale: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.97, y: -4 }}
-      transition={{ duration: 0.12 }}
-      className="absolute left-0 top-full mt-1 z-50 w-[260px] bg-canvas-elevated/98 backdrop-blur-xl border border-glass-border rounded-xl shadow-lg overflow-hidden p-1.5 space-y-1"
+      className="w-[260px] bg-canvas-elevated/98 backdrop-blur-xl border border-glass-border rounded-xl shadow-lg overflow-hidden p-1.5 space-y-1 animate-in fade-in zoom-in-95 duration-100"
     >
       {options.map((o) => (
         <button
@@ -1267,7 +1258,7 @@ function EdgePickerPopover({
           </span>
         </button>
       ))}
-    </motion.div>
+    </AnchoredPanel>
   )
 }
 
@@ -1434,16 +1425,14 @@ function PasteMode({
                       {issue && <span className="block text-[10px] text-rose-500 truncate">{issue}</span>}
                     </span>
                   </div>
-                  <AnimatePresence>
-                    {openTypeRow === i && (
-                      <TypeChipDropdown
-                        types={allowedChildSchemas(parentTypeAt[i], entityTypes, rootEntityTypes, hierarchyMap, relationshipTypes, containmentEdgeTypes)}
-                        selectedId={r.typeId}
-                        onPick={(id) => rewriteType(i, id)}
-                        onClose={() => setOpenTypeRow(null)}
-                      />
-                    )}
-                  </AnimatePresence>
+                  {openTypeRow === i && (
+                    <TypeChipDropdown
+                      types={allowedChildSchemas(parentTypeAt[i], entityTypes, rootEntityTypes, hierarchyMap, relationshipTypes, containmentEdgeTypes)}
+                      selectedId={r.typeId}
+                      onPick={(id) => rewriteType(i, id)}
+                      onClose={() => setOpenTypeRow(null)}
+                    />
+                  )}
                 </div>
               )
             })}

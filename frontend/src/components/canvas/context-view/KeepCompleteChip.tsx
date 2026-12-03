@@ -51,7 +51,8 @@ export function KeepCompleteChip({ sourceName, onKeep, onOnlyHere }: KeepComplet
           side="top"
           align="end"
           sideOffset={6}
-          className="z-[9999] w-80 rounded-lg border border-glass-border bg-canvas-elevated shadow-xl shadow-black/40 p-3"
+          collisionPadding={8}
+          className="z-[9999] w-80 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-lg border border-glass-border bg-canvas-elevated shadow-xl shadow-black/40 p-3"
         >
           <p className="text-[12px] font-semibold text-ink">This view shows everything in {sourceName || 'this source'}.</p>
           <p className="pt-1 text-[11px] text-ink-muted leading-relaxed">Keep it complete as new top-level entities arrive?</p>

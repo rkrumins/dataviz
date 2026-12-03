@@ -48,11 +48,11 @@ export function AddClauseMenu({ joiner, relationDepth, onAdd, disabled }: {
             <Popover.Portal>
                 <Popover.Content align="start" sideOffset={6} collisionPadding={12}
                                  onKeyDown={(e) => { if (e.key !== 'Escape') e.stopPropagation() }}
-                                 className="z-50 w-[min(22rem,calc(100vw-1.5rem))] rounded-xl border border-glass-border bg-canvas-elevated shadow-2xl shadow-black/25 overflow-hidden">
-                    <Command label="Add a condition" className="flex flex-col">
+                                 className="z-50 w-[min(22rem,calc(100vw-1.5rem))] flex flex-col max-h-[var(--radix-popover-content-available-height)] rounded-xl border border-glass-border bg-canvas-elevated shadow-2xl shadow-black/25 overflow-hidden">
+                    <Command label="Add a condition" className="flex min-h-0 flex-1 flex-col">
                         <Command.Input autoFocus placeholder="What should it be or have?"
                                        className="w-full border-b border-glass-border bg-transparent px-3 py-2.5 text-sm text-ink placeholder:text-ink-muted outline-none" />
-                        <Command.List className="max-h-80 overflow-y-auto custom-scrollbar p-1.5">
+                        <Command.List className="max-h-80 min-h-0 flex-1 overflow-y-auto custom-scrollbar p-1.5">
                             <Command.Empty className="px-3 py-6 text-center text-sm text-ink-muted">
                                 Nothing by that name — try Code mode for anything else.
                             </Command.Empty>

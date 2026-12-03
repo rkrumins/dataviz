@@ -58,6 +58,7 @@ import { getProviderLogo } from '@/components/admin/ProviderLogos'
 import { ViewEditorContext } from '@/components/layout/viewEditorContext'
 import type { ScopeMode } from '../ViewWizard'
 import type { ProviderScopeOption } from '../useBlankScopeOptions'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 // ─── Types ─────────────────────────────────────────────────────────
 
@@ -223,7 +224,7 @@ function DataSourceSortControl({
                 <ChevronDown className={cn('w-3 h-3 transition-transform', open && 'rotate-180')} />
             </button>
             {open && (
-                <div className="absolute right-0 top-full z-50 mt-1.5 w-44 p-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-xl">
+                <AnchoredPanel align="end" offset={6} className="w-44 p-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-xl">
                     {DS_SORT_OPTIONS.map(opt => {
                         const active = sort === opt.key
                         return (
@@ -246,7 +247,7 @@ function DataSourceSortControl({
                             </button>
                         )
                     })}
-                </div>
+                </AnchoredPanel>
             )}
         </div>
     )

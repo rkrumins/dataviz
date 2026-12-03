@@ -330,7 +330,7 @@ function NameLine({ text, lookup, viewId, onPick }: {
                     <Popover.Portal>
                         <Popover.Content align="start" sideOffset={6} collisionPadding={12} aria-label={`Which “${text}”`}
                                          data-floating-layer=""
-                                         className="z-50 w-[min(22rem,calc(100vw-1.5rem))] rounded-xl border border-glass-border bg-canvas-elevated p-1 shadow-2xl shadow-black/25">
+                                         className="z-50 w-[min(22rem,calc(100vw-1.5rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-xl border border-glass-border bg-canvas-elevated p-1 shadow-2xl shadow-black/25">
                             {lookup.matches.map((m) => (
                                 <button key={m.urn} type="button" onClick={() => void choose(m)}
                                         className="flex w-full flex-col items-start rounded-lg px-2 py-1.5 text-left hover:bg-black/[0.04] dark:hover:bg-white/[0.05]">

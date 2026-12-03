@@ -1,11 +1,13 @@
 /**
  * OverflowMenu — the "…" on a thread or a message: a short list of actions. Opens downwards, or
- * upwards near the foot of the window; arrows move through it, Enter picks, Esc closes it (and
- * only it — the drawer around it stays) with focus back on the "…".
+ * upwards near the foot of the window (an AnchoredPanel, so no drawer or card cuts it off);
+ * arrows move through it, Enter picks, Esc closes it (and only it — the drawer around it
+ * stays) with focus back on the "…".
  */
 import { useEffect, useRef, useState, type ComponentType } from 'react'
 import { MoreHorizontal } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 export interface MenuItem {
     label: string
@@ -59,9 +61,8 @@ export function OverflowMenu({ label, items, className, triggerClassName }: {
                 <MoreHorizontal className="w-4 h-4" aria-hidden />
             </button>
             {open && (
-                <div role="menu" aria-label={label}
-                    className={cn('absolute right-0 z-30 min-w-[11rem] rounded-xl border border-glass-border/70 bg-canvas-elevated shadow-glass-lg py-1 animate-in fade-in zoom-in-95',
-                        open === 'down' ? 'top-full mt-1' : 'bottom-full mb-1')}>
+                <AnchoredPanel role="menu" aria-label={label} align="end" side={open === 'down' ? 'bottom' : 'top'}
+                    className="min-w-[11rem] rounded-xl border border-glass-border/70 bg-canvas-elevated shadow-glass-lg py-1 animate-in fade-in zoom-in-95">
                     {shown.map((item) => {
                         const Icon = item.icon
                         return (
@@ -75,7 +76,7 @@ export function OverflowMenu({ label, items, className, triggerClassName }: {
                             </button>
                         )
                     })}
-                </div>
+                </AnchoredPanel>
             )}
         </div>
     )

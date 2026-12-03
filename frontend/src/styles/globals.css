@@ -119,6 +119,21 @@
     font-family: 'Inter Variable', 'Inter', system-ui, sans-serif;
   }
 
+  /* AnchoredPanel (components/ui/AnchoredPanel.tsx) lifts a dropdown into the top layer as
+     a popover. Clear the browser's popover box — centred, padded, its own colours — so the
+     panel's own classes decide how it looks. Zero specificity: every utility wins.
+     `display` overrides the browser hiding a popover that is not open yet: React focuses an
+     `autoFocus` field before the panel's effect opens it, and a hidden field cannot take
+     focus. The panel is opened before the first paint, so it is never seen unopened. */
+  :where(.anchored-panel[popover]) {
+    display: block;
+    margin: 0;
+    padding: 0;
+    inset: auto;
+    color: inherit;
+    background-color: transparent;
+  }
+
   /* Colour fade on CONTROLS, not on everything.
    *
    * This was `* { transition-property: background-color, border-color, color;

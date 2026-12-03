@@ -280,6 +280,9 @@ export function ExplorerViewCard({
           'will-change-transform',
           // Deeper lift + stronger, colored shadow for a more tactile hover.
           'hover:-translate-y-1.5 hover:shadow-xl hover:shadow-black/5 dark:hover:shadow-black/30',
+          // Its "..." menu is portaled out of the card, so the pointer leaving for the
+          // menu ends the hover: hold the lift, or the button would drop away from it.
+          'has-[[aria-expanded=true]]:-translate-y-1.5',
           'hover:bg-black/[0.02] dark:hover:bg-white/[0.02]',
           'transition-[transform,box-shadow,border-color,background-color] duration-200 ease-out',
           isSelected
@@ -380,7 +383,7 @@ export function ExplorerViewCard({
         )}
 
         {/* ── Top-right actions (hover reveal) ── */}
-        <div className="absolute top-3 right-3 flex items-center gap-0.5 rounded-lg bg-canvas-elevated/90 border border-glass-border/50 p-0.5 shadow-sm invisible group-hover:visible z-10">
+        <div className="absolute top-3 right-3 flex items-center gap-0.5 rounded-lg bg-canvas-elevated/90 border border-glass-border/50 p-0.5 shadow-sm invisible group-hover:visible has-[[aria-expanded=true]]:visible z-10">
           {isDeleted ? (
             <>
               {onRestore && (

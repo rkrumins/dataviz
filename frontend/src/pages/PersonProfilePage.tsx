@@ -311,8 +311,8 @@ function AskThem({ profile: p, views }: { profile: PersonProfile; views: View[] 
                 </button>
             </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
-                <DropdownMenu.Content align="end" sideOffset={6}
-                    className="z-[9999] max-h-80 w-72 overflow-y-auto rounded-xl border border-glass-border bg-canvas p-1 shadow-xl">
+                <DropdownMenu.Content align="end" sideOffset={6} collisionPadding={8}
+                    className="z-[9999] max-h-[min(20rem,var(--radix-dropdown-menu-content-available-height))] w-72 overflow-y-auto rounded-xl border border-glass-border bg-canvas p-1 shadow-xl">
                     <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-ink-muted">What is it about?</p>
                     {views.length > 0 && <DropdownMenu.Label className="px-2.5 pt-1.5 text-[10.5px] font-bold uppercase tracking-wider text-ink-muted">Their views</DropdownMenu.Label>}
                     {views.slice(0, 8).map(v => (

@@ -27,11 +27,10 @@
  * animated chevron, and selected options carry an accent-lineage
  * check mark.
  */
-import { AnimatePresence, motion } from 'framer-motion'
+import { motion } from 'framer-motion'
 import { Check, ChevronDown, Search, Sparkles, X } from 'lucide-react'
 import {
     type ClipboardEvent,
-    type CSSProperties,
     type KeyboardEvent,
     type ReactNode,
     useCallback,
@@ -45,6 +44,7 @@ import {
 import { createPortal } from 'react-dom'
 
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 import { anchorInView, followAnchor } from '../../panel/anchorInView'
 
@@ -546,63 +546,34 @@ function UnifiedPickerDropdown({
 }: DropdownProps) {
     if (!open) return null
 
-    const inner = (
-        <motion.div
-            ref={portal ? portalRef : undefined}
-            data-floating-layer={portal ? '' : undefined}
-            id={listboxId}
-            role="listbox"
-            initial={{ opacity: 0, y: portalCoords?.flipped ? 4 : -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: portalCoords?.flipped ? 2 : -2 }}
-            transition={{ duration: 0.12 }}
-            style={portal && portalCoords ? {
-                position: 'fixed',
-                top: portalCoords.flipped ? undefined : portalCoords.top,
-                bottom: portalCoords.flipped
-                    ? (typeof window !== 'undefined' ? window.innerHeight - portalCoords.top : undefined)
-                    : undefined,
-                left: portalCoords.left,
-                width: portalCoords.width,
-                maxHeight: portalCoords.maxHeight,
-                zIndex: 9999,
-            } as CSSProperties : undefined}
-            className={cn(
-                'rounded-xl border border-glass-border',
-                portal
-                    ? 'bg-canvas-elevated shadow-2xl shadow-black/50'
-                    : 'absolute left-0 right-0 top-full mt-1 z-30 bg-canvas-elevated/95 backdrop-blur-xl shadow-2xl shadow-black/40',
-                'max-h-72 overflow-y-auto py-1 custom-scrollbar',
-            )}
-        >
-            {filteredOptions.length === 0 ? (
-                <NoMatches
-                    query={query.trim()}
-                    allowFreeText={allowFreeText}
-                    emptyHint={emptyHint}
-                    renderNoMatches={renderNoMatches}
-                    onUse={() => allowFreeText && onPick(query.trim())}
-                />
-            ) : (
-                filteredOptions.map((opt, i) => {
-                    const isPicked = selectedSet.has(opt.value)
-                    const isActive = i === highlightIndex
-                    const isDisabled = opt.disabled || (atMax && !isPicked)
-                    return (
-                        <OptionRow
-                            key={opt.value}
-                            option={opt}
-                            isPicked={isPicked}
-                            isActive={isActive}
-                            isDisabled={isDisabled}
-                            mono={mono}
-                            onClick={() => !isDisabled && onPick(opt.value)}
-                            onMouseEnter={() => onHighlight(i)}
-                        />
-                    )
-                })
-            )}
-        </motion.div>
+    const body = (
+        <>{filteredOptions.length === 0 ? (
+            <NoMatches
+                query={query.trim()}
+                allowFreeText={allowFreeText}
+                emptyHint={emptyHint}
+                renderNoMatches={renderNoMatches}
+                onUse={() => allowFreeText && onPick(query.trim())}
+            />
+        ) : (
+            filteredOptions.map((opt, i) => {
+                const isPicked = selectedSet.has(opt.value)
+                const isActive = i === highlightIndex
+                const isDisabled = opt.disabled || (atMax && !isPicked)
+                return (
+                    <OptionRow
+                        key={opt.value}
+                        option={opt}
+                        isPicked={isPicked}
+                        isActive={isActive}
+                        isDisabled={isDisabled}
+                        mono={mono}
+                        onClick={() => !isDisabled && onPick(opt.value)}
+                        onMouseEnter={() => onHighlight(i)}
+                    />
+                )
+            })
+        )}</>
     )
 
     if (portal) {
@@ -610,12 +581,43 @@ function UnifiedPickerDropdown({
         // Portal path uses a plain fragment, NOT <AnimatePresence>: a portaled
         // popover whose exit is interrupted (StrictMode double-mount, rapid
         // toggle) strands an invisible click-blocker at z-9999 over the page.
-        // No AnimatePresence = instant unmount = can't strand. The inline
-        // (non-portal, in-flow) path below is not a page-wide blocker, so it
-        // keeps its AnimatePresence exit.
-        return createPortal(<>{inner}</>, document.body)
+        // No AnimatePresence = instant unmount = can't strand.
+        return createPortal(
+            <motion.div
+                ref={portalRef}
+                data-floating-layer=""
+                id={listboxId}
+                role="listbox"
+                initial={{ opacity: 0, y: portalCoords.flipped ? 4 : -4 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.12 }}
+                style={{
+                    position: 'fixed',
+                    top: portalCoords.flipped ? undefined : portalCoords.top,
+                    bottom: portalCoords.flipped ? window.innerHeight - portalCoords.top : undefined,
+                    left: portalCoords.left,
+                    width: portalCoords.width,
+                    maxHeight: portalCoords.maxHeight,
+                    zIndex: 9999,
+                }}
+                className="rounded-xl border border-glass-border bg-canvas-elevated shadow-2xl shadow-black/50 max-h-72 overflow-y-auto py-1 custom-scrollbar"
+            >
+                {body}
+            </motion.div>,
+            document.body,
+        )
     }
-    return <AnimatePresence>{inner}</AnimatePresence>
+    // In flow: an AnchoredPanel, so the box the field sits in can't cut it off.
+    return (
+        <AnchoredPanel
+            id={listboxId}
+            role="listbox"
+            matchWidth="exact"
+            className="rounded-xl border border-glass-border bg-canvas-elevated/95 backdrop-blur-xl shadow-2xl shadow-black/40 max-h-72 overflow-y-auto py-1 custom-scrollbar animate-in fade-in slide-in-from-top-1 duration-100"
+        >
+            {body}
+        </AnchoredPanel>
+    )
 }
 
 

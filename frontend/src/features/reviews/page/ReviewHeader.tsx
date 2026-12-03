@@ -109,8 +109,8 @@ export function ReviewHeader({ wsId, actions, primaryAction, shortcuts }: {
                 </button>
               </DropdownMenu.Trigger>
               <DropdownMenu.Portal>
-                <DropdownMenu.Content align="end" sideOffset={6}
-                  className="z-50 w-56 p-1 bg-canvas-elevated border border-glass-border rounded-xl shadow-lg animate-in fade-in slide-in-from-top-1 duration-100">
+                <DropdownMenu.Content align="end" sideOffset={6} collisionPadding={8}
+                  className="z-50 w-56 max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto p-1 bg-canvas-elevated border border-glass-border rounded-xl shadow-lg animate-in fade-in slide-in-from-top-1 duration-100">
                   {canWithdraw && (
                     <DropdownMenu.Item onSelect={actions.withdraw} className={cn(MENU_ITEM, 'text-ink')}>
                       <CornerUpLeft className="w-3.5 h-3.5 text-ink-muted" aria-hidden /> Withdraw sending it back

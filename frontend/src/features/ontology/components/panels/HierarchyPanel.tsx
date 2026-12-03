@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react'
 import * as LucideIcons from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import { Backdrop } from '@/components/ui/Backdrop'
 import type { OntologyDefinitionResponse } from '@/services/ontologyDefinitionService'
 import type { EntityTypeSchema } from '@/types/schema'
@@ -372,7 +373,7 @@ export function HierarchyTreeNode({
               {showNestPicker && (
                 <>
                   <Backdrop open={showNestPicker} onClick={() => setShowNestPicker(false)} zClassName="z-40" className="bg-transparent" />
-                  <div className="absolute right-0 top-full mt-1 w-56 bg-canvas-elevated border border-glass-border rounded-xl shadow-xl z-50 p-1 max-h-60 overflow-y-auto">
+                  <AnchoredPanel align="end" className="w-56 bg-canvas-elevated border border-glass-border rounded-xl shadow-xl p-1 max-h-60 overflow-y-auto">
                     <p className="px-3 py-1 text-[10px] font-semibold text-ink-muted uppercase tracking-wider">Also contain under...</p>
                     {potentialParents.map(p => {
                       const alreadyParent = currentParents.has(p.id)
@@ -406,7 +407,7 @@ export function HierarchyTreeNode({
                         </button>
                       )
                     })}
-                  </div>
+                  </AnchoredPanel>
                 </>
               )}
             </div>
@@ -512,7 +513,7 @@ export function OrphanTypeRow({
               {showPicker && (
                 <>
                   <Backdrop open={showPicker} onClick={() => setShowPicker(false)} zClassName="z-40" className="bg-transparent" />
-                  <div className="absolute right-0 top-full mt-1 w-56 bg-canvas-elevated border border-glass-border rounded-xl shadow-xl z-50 p-1 max-h-60 overflow-y-auto">
+                  <AnchoredPanel align="end" className="w-56 bg-canvas-elevated border border-glass-border rounded-xl shadow-xl p-1 max-h-60 overflow-y-auto">
                     <p className="px-3 py-1 text-[10px] font-semibold text-ink-muted uppercase tracking-wider">Choose parent</p>
                     {potentialParents.map(p => {
                       const isSelf = p.id === et.id
@@ -537,7 +538,7 @@ export function OrphanTypeRow({
                         </button>
                       )
                     })}
-                  </div>
+                  </AnchoredPanel>
                 </>
               )}
             </div>

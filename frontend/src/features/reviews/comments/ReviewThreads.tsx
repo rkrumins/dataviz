@@ -11,6 +11,7 @@ import { CheckCircle2, CornerDownRight, History, Loader2, MessageSquare, MoreHor
 import { cn } from '@/lib/utils'
 import { timeAgo } from '@/lib/timeAgo'
 import { UserAvatar } from '@/components/ui/UserAvatar'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import { useAuthStore } from '@/store/auth'
 import type { ReviewComment, ReviewThread, ReviewThreadFilter } from '@/services/versioningApiService'
 import { CommentComposer } from './CommentComposer'
@@ -89,7 +90,7 @@ function CommentItem({ wsId, prId, comment, names, access, reply }: {
             <MoreHorizontal className="w-3.5 h-3.5" />
           </button>
           {menu && (
-            <div role="menu" className="absolute right-0 top-full mt-1 z-20 w-32 rounded-lg border border-glass-border bg-canvas-elevated shadow-glass-lg py-1">
+            <AnchoredPanel role="menu" align="end" className="w-32 rounded-lg border border-glass-border bg-canvas-elevated shadow-glass-lg py-1">
               {mayEdit && (
                 <button type="button" role="menuitem" onClick={() => { setMenu(false); setEditing(true) }}
                   className="w-full text-left px-3 py-1.5 text-[12px] text-ink hover:bg-black/[0.04] dark:hover:bg-white/[0.06]">Edit</button>
@@ -98,7 +99,7 @@ function CommentItem({ wsId, prId, comment, names, access, reply }: {
                 <button type="button" role="menuitem" onClick={() => { setMenu(false); setConfirming(true) }}
                   className="w-full text-left px-3 py-1.5 text-[12px] text-rose-600 dark:text-rose-300 hover:bg-black/[0.04] dark:hover:bg-white/[0.06]">Delete</button>
               )}
-            </div>
+            </AnchoredPanel>
           )}
         </div>
       )}

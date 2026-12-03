@@ -197,7 +197,7 @@ export const LibraryPopover: FC<LibraryPopoverProps> = ({
                     collisionPadding={12}
                     onKeyDown={keepKeysHere}
                     className={cn(
-                        'w-[420px] max-w-[calc(100vw-24px)] max-h-[70vh] rounded-xl overflow-hidden',
+                        'w-[420px] max-w-[calc(100vw-24px)] max-h-[min(70vh,var(--radix-popover-content-available-height))] rounded-xl overflow-hidden',
                         'bg-canvas-elevated/98 backdrop-blur-2xl',
                         'border border-glass-border shadow-2xl shadow-black/25',
                         'z-50 flex flex-col',

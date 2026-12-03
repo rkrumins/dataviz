@@ -3,6 +3,7 @@ import { ChevronDown, Check, ArrowUpDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { SortOption } from '@/hooks/useExplorerViews'
 import { SORT_LABELS } from './sortOptions'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -99,9 +100,11 @@ export function ExplorerSortControl({ sort, onSortChange }: ExplorerSortControlP
 
       {/* ── Dropdown ── */}
       {open && (
-        <div
+        <AnchoredPanel
+          align="end"
+          offset={6}
           className={cn(
-            'absolute right-0 top-full z-50 mt-1.5 w-60 p-1',
+            'w-60 p-1',
             'bg-canvas border border-glass-border rounded-xl shadow-xl',
           )}
         >
@@ -134,7 +137,7 @@ export function ExplorerSortControl({ sort, onSortChange }: ExplorerSortControlP
               </div>
             )
           })}
-        </div>
+        </AnchoredPanel>
       )}
     </div>
   )

@@ -55,6 +55,7 @@ import {
     type ParentContext,
     type PlacementFacts,
 } from '@/lib/placement/placement'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 
 // ============================================
@@ -1404,10 +1405,10 @@ export function WizardAssignmentTree({
                             <MoreHorizontal className="w-3 h-3" />
                         </button>
                         {advancedOpen && (
-                            <div
+                            <AnchoredPanel
                                 role="menu"
                                 aria-label="More filters"
-                                className="absolute left-0 top-full mt-1 z-20 w-64 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-lg p-1"
+                                className="w-64 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-lg p-1"
                             >
                                 <div role="group" aria-label="Advanced">
                                     <p className="px-2 pt-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
@@ -1430,7 +1431,7 @@ export function WizardAssignmentTree({
                                         </span>
                                     </button>
                                 </div>
-                            </div>
+                            </AnchoredPanel>
                         )}
                     </div>
 

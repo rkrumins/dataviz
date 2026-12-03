@@ -15,6 +15,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 export interface FilterOption {
     key: string
@@ -78,11 +79,12 @@ export function FilterMenu({
             </button>
 
             {open && (
-                <div
+                <AnchoredPanel
                     role="listbox"
                     aria-label={label}
+                    offset={6}
                     className={cn(
-                        'absolute left-0 top-full z-30 mt-1.5 min-w-[13rem] max-h-72 overflow-y-auto',
+                        'min-w-[13rem] max-h-72 overflow-y-auto',
                         'rounded-xl border border-glass-border bg-canvas-elevated shadow-xl p-1',
                     )}
                 >
@@ -104,7 +106,7 @@ export function FilterMenu({
                             onSelect={() => { onChange(option.key); setOpen(false) }}
                         />
                     ))}
-                </div>
+                </AnchoredPanel>
             )}
         </div>
     )
