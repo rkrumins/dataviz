@@ -134,7 +134,10 @@ const NO_PARENTS: readonly string[] = []
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 
-export function buildTraceView(i: TraceViewInputs): TraceView {
+/** `lanesOnly`: a provisional build read for its lanes alone (where each card is anchored) draws no
+ *  wires. They are the costliest part of a build — the pair ledger behind them — and it would only
+ *  throw them away. */
+export function buildTraceView(i: TraceViewInputs, { lanesOnly = false }: { lanesOnly?: boolean } = {}): TraceView {
   // RAW edges only: rollups are a summary OF the raw hops, so counting them
   // as hops would double-count and put container-grain distances on the same
   // ruler as column-grain ones.
@@ -445,14 +448,14 @@ export function buildTraceView(i: TraceViewInputs): TraceView {
 
   // WIRES last: they are drawn between the cards that survived scoping and
   // are visible right now, so a hidden branch contributes none.
-  const wires = buildTraceWires({
+  const wires = lanesOnly ? [] : buildTraceWires({
     sg,
     model: i.model,
     visible,
     // The SUBGRAPH's edges, not the model's: the ledger and the projection
     // must count the same hops, and the subgraph is what dropped the
-    // dangling ones.
-    ledger: buildLedger(i.model, i.completePairs, sg.lineageEdges),
+    // dangling ones. Built for the pairs the wires ask about alone.
+    ledger: (asked) => buildLedger(i.model, i.completePairs, sg.lineageEdges, asked),
   })
 
   return { lanes, visible, wires, outsideView: anchorlessChains.size, counts: { up, down } }
