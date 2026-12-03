@@ -170,7 +170,7 @@ erDiagram
 
 | Tier | Tables | Cardinality | Partitioned? |
 |------|--------|-------------|--------------|
-| **Control-plane** | `graphs`, `branches`, `branch_members`, `merge_requests`, `projection_state`, `jobs`, `import_rows`, `import_mentions` | low / medium | no |
+| **Control-plane** | `graphs`, `branches`, `branch_members`, `merge_requests`, `projection_state`, `jobs`, `import_rows`, `import_row_payloads`, `import_mentions` | low / medium | no |
 | **Versioned data** | `commits`, `node_versions`, `edge_versions`, `entity_heads`, `merkle_nodes`, `working_changes` | high, append-only | **HASH(`graph_id`) × 64** |
 
 `PARTITIONED_TABLES` is the authoritative list (`models.py:45-52`).
@@ -238,6 +238,13 @@ one job per `(graph_id, idempotency_key)` among the jobs that have a key, finish
 scan — resumable across a crash, reused by both preview and apply (idempotent re-runs). **Plain
 (non-partitioned)** and GC'd by job after a terminal state, because rows are transient and keyed by
 `job_id`, not `graph_id` (`models.py:328-334`).
+
+Each row's payload, the normalized file row, is written once beside it in **`import_row_payloads`**
+(same key) and never changed; `import_rows.raw` stays NULL (`20261206_1000_gv_import_payloads`). A
+window rewrites its rows with their resolution, and none of those rewrites is HOT, because
+`matched_entity_id` is indexed. With the payload inside, each rewrite copied about a kilobyte into
+the table and the WAL; now it copies a narrow row. A row staged before the revision keeps its payload
+in `raw`, and every reader takes it from either place.
 
 ---
 

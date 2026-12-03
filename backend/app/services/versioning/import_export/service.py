@@ -29,7 +29,8 @@ from .. import config, db, provenance
 from ..errors import JobActive, MainWriteForbidden, UndoRefused, _HttpMapped
 from ..ids import prefixed_id
 from ..job_lease import Draining, Lease, Superseded, friendly_infra_error, is_transient
-from ..models import BranchORM, GraphORM, ImportMentionORM, ImportRowORM, JobORM, MergeRequestORM
+from ..models import (BranchORM, GraphORM, ImportMentionORM, ImportRowORM, ImportRowPayloadORM, JobORM,
+                      MergeRequestORM)
 from ..service import AccessDenied, ConcurrencyError, GraphVersioningService, NotUpToDate, Viewer
 from . import contract, stream
 from . import identifier as identifiers
@@ -39,7 +40,7 @@ from .formats import get_adapter
 from .import_worker import (BY_URN, IdentifierMatchedNothing, ImportWorker, ReplaceBlocked,
                             ReplaceRowsRefused, TooManyRows, _normalize_page,
                             _label as _row_label, _record_pages, by_urn_cause, lease_job,
-                            refused_budget, refused_digest, within_budget)
+                            refused_budget, refused_digest, staged_payloads, within_budget)
 from . import property_job
 from .property_job import PropertyJobStopped, PropertyJobWorker
 from .resolve import _ALREADY_GONE, _STATUS
@@ -500,10 +501,11 @@ class ImportExportService:
             if after is not None:
                 q = q.where(ImportRowORM.row_index > after)
             rows = (await s.execute(q.order_by(ImportRowORM.row_index).limit(limit))).scalars().all()
+            raw = await staged_payloads(s, job_id, [(r.row_index, r.raw) for r in rows])
             sample = [{"rowIndex": r.row_index, "kind": r.kind, "op": r.resolved_op,
                        "status": r.status, "matchedEntityId": r.matched_entity_id,
-                       "label": _row_label({**(r.raw or {}), "kind": r.kind}),
-                       "reasons": r.reasons or [], "code": r.code, "at": (r.raw or {}).get("_at"),
+                       "label": _row_label({**raw[r.row_index], "kind": r.kind}),
+                       "reasons": r.reasons or [], "code": r.code, "at": raw[r.row_index].get("_at"),
                        **({"fix": FIXES.get(r.code or "invalid_row")} if r.status == "invalid" else {})}
                       for r in rows]
         return {"job": job, "summary": job.get("summary"), "sample": sample,
@@ -1514,6 +1516,7 @@ class ImportExportService:
                                                 f"{active}). Retry this one once it has finished.")
                 if row.last_cursor is None:
                     await s.execute(delete(ImportRowORM).where(ImportRowORM.job_id == job_id))
+                    await s.execute(delete(ImportRowPayloadORM).where(ImportRowPayloadORM.job_id == job_id))
                     await s.execute(delete(ImportMentionORM).where(ImportMentionORM.job_id == job_id))
                 summary = row.summary if isinstance(row.summary, dict) else {}
                 row.summary = {k: v for k, v in summary.items() if k not in ("takeovers", "failure")} or None

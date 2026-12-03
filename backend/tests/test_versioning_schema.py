@@ -13,7 +13,7 @@ from backend.app.services.versioning import config, db, models
 _PG = postgresql.dialect()
 _EXPECTED_TABLES = {
     "graphs", "branches", "branch_members", "merge_requests", "projection_state",
-    "jobs", "import_rows", "commits", "node_versions", "edge_versions", "entity_heads",
+    "jobs", "import_rows", "import_row_payloads", "commits", "node_versions", "edge_versions", "entity_heads",
     "merkle_nodes", "working_changes", "bootstrap_nodes", "bootstrap_review", "fork_bases",
     "projection_quarantine", "rollup_deltas", "key_index", "entity_keys", "import_mentions",
     "review_comments", "review_decisions", "review_requests", "review_events", "change_sets",

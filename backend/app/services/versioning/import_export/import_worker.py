@@ -53,14 +53,15 @@ from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 from sqlalchemy import (BigInteger, Text, and_, bindparam, delete, exists, false, func, null, or_,
                         select, text, tuple_)
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 
 from backend.app.services.view_placement import NodeFacts, suggest_placement
 
 from .. import config, db
 from ..ids import new_entity_id, uuid_urn
 from ..job_lease import QUEUED, Lease, Superseded
-from ..models import BranchORM, EdgeVersionORM, ImportMentionORM, ImportRowORM, JobORM, NodeVersionORM
+from ..models import (BranchORM, EdgeVersionORM, ImportMentionORM, ImportRowORM, ImportRowPayloadORM,
+                      JobORM, NodeVersionORM)
 from ..service import KnownState, OntologyViolation, _skeleton_of
 from . import identifier as identifiers
 from . import keys as matching
@@ -93,14 +94,27 @@ _RESOLVE_ROWS = text(
                for name in ("eids", "ops", "statuses", "reasons", "codes")))
 # Stage a batch of rows: each column one array (unnest), one statement — an executemany sent one a
 # row. ``raw`` and ``reasons`` go as JSON text; a column a row doesn't set (a parsed row's
-# resolution, a row without reasons) stays NULL.
+# resolution, a row without reasons) stays NULL. Each row's payload goes beside it, in
+# ``import_row_payloads`` (none for an empty one), and its ``raw`` stays NULL: a window rewrites the
+# row with its resolution, and rewrites a narrow row so (``ImportRowPayloadORM``).
 _STAGE_ROWS = text(
-    f"INSERT INTO {ImportRowORM.__table__.fullname} (job_id, row_index, kind, raw, matched_entity_id, "
-    "resolved_op, status, reasons, code) SELECT :job_id, v.row_index, v.kind, CAST(v.raw AS jsonb), "
-    "v.eid, v.op, v.status, CAST(v.reasons AS jsonb), v.code FROM unnest(CAST(:idx AS bigint[]), "
-    "CAST(:kinds AS text[]), CAST(:raws AS text[]), CAST(:eids AS text[]), CAST(:ops AS text[]), "
-    "CAST(:statuses AS text[]), CAST(:reasons AS text[]), CAST(:codes AS text[])) "
-    "AS v(row_index, kind, raw, eid, op, status, reasons, code)")
+    "WITH v AS (SELECT * FROM unnest(CAST(:idx AS bigint[]), CAST(:kinds AS text[]), "
+    "CAST(:raws AS text[]), CAST(:eids AS text[]), CAST(:ops AS text[]), CAST(:statuses AS text[]), "
+    "CAST(:reasons AS text[]), CAST(:codes AS text[])) "
+    "AS v(row_index, kind, raw, eid, op, status, reasons, code)), "
+    f"p AS (INSERT INTO {ImportRowPayloadORM.__table__.fullname} (job_id, row_index, raw) "
+    "SELECT :job_id, v.row_index, CAST(v.raw AS jsonb) FROM v WHERE v.raw <> '{}') "
+    f"INSERT INTO {ImportRowORM.__table__.fullname} (job_id, row_index, kind, matched_entity_id, "
+    "resolved_op, status, reasons, code) SELECT :job_id, v.row_index, v.kind, v.eid, v.op, v.status, "
+    "CAST(v.reasons AS jsonb), v.code FROM v")
+# The payloads of a batch of staged rows, by row index: ``= ANY(:idx)`` keeps the read to the
+# batch's rows, whatever the planner thinks the job holds.
+_PAYLOADS = text(
+    f"SELECT row_index, raw FROM {ImportRowPayloadORM.__table__.fullname} "
+    "WHERE job_id = :job_id AND row_index = ANY(CAST(:idx AS bigint[]))")
+#: A staged row's payload, read beside it (:func:`_with_raw`): in ``import_row_payloads``, or in
+#: the row itself for one staged before that table; NULL for an empty one.
+_RAW = func.coalesce(ImportRowPayloadORM.raw, ImportRowORM.raw, type_=JSONB)
 # Keep the entities a batch of rows names (``mentions``) that no row of the job matched: one
 # statement a chunk, the ids as one array, never an IN list of them and a round trip back. OFFSET 0
 # keeps the check one index probe an id: as an anti-join, the job's rows could be hashed whole.
@@ -414,6 +428,27 @@ async def _stage_rows(s, job_id: str, rows: List[Dict[str, Any]]) -> None:
             "ops": [r.get("resolved_op") for r in chunk], "statuses": [r.get("status") for r in chunk],
             "reasons": [json.dumps(r["reasons"]) if r.get("reasons") else None for r in chunk],
             "codes": [r.get("code") for r in chunk]})
+
+
+def _with_raw(stmt):
+    """``stmt``, a select of a job's staged rows that reads :data:`_RAW`, with each row's payload
+    joined beside it. For a read of the job's rows once a run; a window's or a page's own rows
+    read theirs by index (:func:`staged_payloads`)."""
+    return stmt.select_from(ImportRowORM).outerjoin(ImportRowPayloadORM, and_(
+        ImportRowPayloadORM.job_id == ImportRowORM.job_id,
+        ImportRowPayloadORM.row_index == ImportRowORM.row_index))
+
+
+async def staged_payloads(s, job_id: str, rows) -> Dict[int, Dict[str, Any]]:
+    """``{row_index: payload}`` for ``rows``, ``(row_index, raw)`` pairs of the job's staged rows
+    as ``import_rows`` holds them: a row's own ``raw`` when it holds one (staged before
+    ``import_row_payloads``), else the payload beside it, read for just those rows; ``{}`` for an
+    empty one."""
+    out = {idx: raw for idx, raw in rows if raw is not None}
+    rest = [idx for idx, raw in rows if raw is None]
+    for chunk in _chunks(rest, _PERSIST_BATCH):
+        out.update((await s.execute(_PAYLOADS, {"job_id": job_id, "idx": chunk})).all())
+    return {idx: out.get(idx) or {} for idx, _raw in rows}
 
 
 async def _persist_mentions(s, job_id: str, resolutions) -> None:
@@ -1421,16 +1456,16 @@ class ImportWorker:
         await self._read_refused(job_id)
         # Only the rows that leave a link: a file id that is not the node's own, or an identifier
         # value beside a urn — never a whole row, which a large job has millions of.
-        fid, urn = ImportRowORM.raw["entity_id"].astext, ImportRowORM.raw["urn"].astext
-        value = ImportRowORM.raw["properties"][ident].astext if ident else null()
+        fid, urn = _RAW["entity_id"].astext, _RAW["urn"].astext
+        value = _RAW["properties"][ident].astext if ident else null()
         links = or_(and_(fid != "", fid != ImportRowORM.matched_entity_id),
                     and_(urn.isnot(None), value.isnot(None)) if ident else false())
         async with db.graphver_session() as s:
-            landed = (await s.execute(
+            landed = (await s.execute(_with_raw(
                 select(fid, urn, value, ImportRowORM.matched_entity_id)
                 .where(ImportRowORM.job_id == job_id, ImportRowORM.kind == "node",
                        ImportRowORM.resolved_op.in_(_LANDED), links,
-                       ImportRowORM.matched_entity_id.is_not(None)))).all()   # not a delete of nothing
+                       ImportRowORM.matched_entity_id.is_not(None))))).all()  # not a delete of nothing
         for row_fid, row_urn, row_value, eid in landed:
             self._link(row_fid, row_urn, row_value, eid)
         onto = self._ontology or {}
@@ -1439,8 +1474,8 @@ class ImportWorker:
         if self._keys is None:
             return
         async with db.graphver_session() as s:
-            result = await s.stream(select(ImportRowORM.kind, ImportRowORM.raw)
-                                    .where(ImportRowORM.job_id == job_id))
+            result = await s.stream(_with_raw(select(ImportRowORM.kind, _RAW)
+                                              .where(ImportRowORM.job_id == job_id)))
             await self._read_keys(snap, result)
 
     async def validation_state(self, snap, graph_id: str, branch_id: str, rows) -> None:
@@ -1521,11 +1556,11 @@ class ImportWorker:
     async def _read_refused(self, job_id: str) -> None:
         """A resumed run: the keys of the node rows earlier windows refused (:meth:`_note_refused`)."""
         async with db.graphver_session() as s:
-            rows = (await s.execute(
-                select(ImportRowORM.row_index, ImportRowORM.code, ImportRowORM.raw)
+            rows = (await s.execute(_with_raw(
+                select(ImportRowORM.row_index, ImportRowORM.code, _RAW)
                 .where(ImportRowORM.job_id == job_id, ImportRowORM.kind == "node",
                        ImportRowORM.resolved_op == "invalid")
-                .order_by(ImportRowORM.row_index).limit(_REFUSED_NAMES_MAX))).all()
+                .order_by(ImportRowORM.row_index).limit(_REFUSED_NAMES_MAX)))).all()
         for index, code, raw in rows:
             self._note_refused(raw or {}, index, code or "invalid_row")
 
@@ -1629,7 +1664,8 @@ class ImportWorker:
                 .where(ImportRowORM.job_id == job_id, ImportRowORM.kind == kind,
                        ImportRowORM.row_index > after, ImportRowORM.resolved_op.is_(None))
                 .order_by(ImportRowORM.row_index).limit(config.IMPORT_COMMIT_WINDOW))).all()
-        return [{**raw, "_row_index": idx} for idx, raw in rows]
+            payloads = await staged_payloads(s, job_id, rows)
+        return [{**payloads[idx], "_row_index": idx} for idx, _raw in rows]
 
     async def _pointer_hits(self, snap, names, by_urn: Optional[Dict[str, str]] = None) -> Dict[str, str]:
         """``{name: node id}`` for the names rows point at nodes by: the live node that carries the
@@ -1836,12 +1872,11 @@ class ImportWorker:
         created edges."""
         created = (ImportRowORM.job_id == job_id, ImportRowORM.resolved_op == "create")
         async with db.graphver_session() as s:
-            nodes = (await s.execute(
-                select(ImportRowORM.matched_entity_id, ImportRowORM.raw["urn"].astext,
-                       ImportRowORM.raw["layerAssignment"], ImportRowORM.raw["entityType"].astext,
-                       ImportRowORM.raw["displayName"].astext, ImportRowORM.raw["tags"],
-                       ImportRowORM.raw["properties"])
-                .where(*created, ImportRowORM.kind == "node").order_by(ImportRowORM.row_index))).all()
+            nodes = (await s.execute(_with_raw(
+                select(ImportRowORM.matched_entity_id, _RAW["urn"].astext, _RAW["layerAssignment"],
+                       _RAW["entityType"].astext, _RAW["displayName"].astext, _RAW["tags"],
+                       _RAW["properties"])
+                .where(*created, ImportRowORM.kind == "node").order_by(ImportRowORM.row_index)))).all()
             # Each created node's projection key is the urn it was stored with — the file's urn
             # is only a pointer — read from the draft's versions, as the edges are below.
             stored: Dict[str, Optional[str]] = {}
@@ -2000,15 +2035,26 @@ async def _analyze_graph(graph_id: str) -> None:
 async def sweep_staged_rows(*, older_than_days: float, batch: int = 50_000) -> int:
     """Delete the staged rows of import jobs that finished more than ``older_than_days`` ago, a
     batch per transaction (a large import stages millions). Their preview sample goes with them;
-    the draft's changes, the review surface, stay. Returns how many rows went."""
+    the draft's changes, the review surface, stay. Returns how many rows went. A job is found by
+    its payloads too: a worker from before they had their own table sweeps only the rows."""
     cutoff = (datetime.now(timezone.utc) - timedelta(days=older_than_days)).isoformat()
     async with db.graphver_session() as s:
         jobs = (await s.execute(select(JobORM.id).where(
             JobORM.job_type == "ingest", JobORM.status.in_(("completed", "failed", "cancelled")),
             JobORM.completed_at < cutoff,
-            exists().where(ImportRowORM.job_id == JobORM.id)))).scalars().all()
+            or_(exists().where(ImportRowORM.job_id == JobORM.id),
+                exists().where(ImportRowPayloadORM.job_id == JobORM.id))))).scalars().all()
     removed = 0
     for job_id in jobs:
+        while True:              # the payloads first: a job is found again by the rows it still has
+            async with db.graphver_session() as s:
+                first = (select(ImportRowPayloadORM.row_index)
+                         .where(ImportRowPayloadORM.job_id == job_id).limit(batch))
+                gone = (await s.execute(delete(ImportRowPayloadORM).where(
+                    ImportRowPayloadORM.job_id == job_id,
+                    ImportRowPayloadORM.row_index.in_(first)))).rowcount
+            if gone < batch:
+                break
         while True:
             async with db.graphver_session() as s:
                 first = select(ImportRowORM.row_index).where(ImportRowORM.job_id == job_id).limit(batch)

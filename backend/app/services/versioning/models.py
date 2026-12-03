@@ -856,7 +856,9 @@ class ImportRowORM(VersioningBase):
     job_id = Column(Text, nullable=False)
     row_index = Column(BigInteger, nullable=False)        # parse-order cursor
     kind = Column(Text, nullable=False)                   # node | edge
-    raw = Column(JSONB, nullable=False)                   # normalized (bulk_ingest) row shape
+    # The normalized (bulk_ingest) row, for a row staged before ``import_row_payloads``; NULL for
+    # one staged since, whose payload is there (``ImportRowPayloadORM``).
+    raw = Column(JSONB, nullable=True)
     match_key = Column(Text, nullable=True)               # urn | endpoint-triple | qualifiedName
     matched_entity_id = Column(Text, nullable=True)       # resolved at the resolve phase
     resolved_op = Column(Text, nullable=True)             # create|update|delete|unchanged|invalid
@@ -876,6 +878,26 @@ class ImportRowORM(VersioningBase):
         Index("ix_import_rows_kind_row", "job_id", "kind", "row_index"),
         Index("ix_import_rows_matched", "job_id", "matched_entity_id"),   # a replace's absence check
         CheckConstraint("kind IN ('node','edge')", name="ck_import_rows_kind"),
+    )
+
+
+class ImportRowPayloadORM(VersioningBase):
+    """A staged row's normalized file row (its ``raw``), beside it rather than in it: written once,
+    as the row is staged, and never changed. Each window rewrites its rows in ``import_rows`` with
+    their resolution, and a row holding its payload was copied whole by each rewrite — about a kilobyte,
+    in the table and its log, for every row of a file. Without it, the rewrite copies a narrow row.
+    An empty payload (a row an in-memory import staged already resolved, ``_slim_row``) has none. A
+    row staged before this table holds its payload itself (``import_rows.raw``), and the readers
+    read either. Transient, by job, and deleted with the rows (20261206_1000_gv_import_payloads)."""
+
+    __tablename__ = "import_row_payloads"
+
+    job_id = Column(Text, nullable=False)
+    row_index = Column(BigInteger, nullable=False)
+    raw = Column(JSONB, nullable=False)
+
+    __table_args__ = _plain(
+        PrimaryKeyConstraint("job_id", "row_index", name="pk_import_row_payloads"),
     )
 
 
@@ -1367,6 +1389,11 @@ def _ensure_schema_upgrades(conn) -> None:
                   lambda: ensure_heads_identity(conn), required=True, tries=10)
     # The same revision. Not required: the heads are only written more slowly without it.
     _bounded_step(conn, "the heads' fillfactor was not set", lambda: ensure_heads_fillfactor(conn))
+    # 20261206_1000_gv_import_payloads. Required: this release stages every row with its ``raw``
+    # NULL (its payload in import_row_payloads, which create_all made above). A window holds the
+    # table for seconds: short tries.
+    _bounded_step(conn, "import_rows.raw was not made nullable",
+                  lambda: ensure_import_rows_raw_nullable(conn), required=True, tries=10)
 
 
 def _bounded_step(conn, failure: str, step, *, required: bool = False, tries: int = 1) -> None:
@@ -1749,6 +1776,22 @@ def ensure_heads_fillfactor(conn) -> None:
         {"s": _SCHEMA, "ff": f"fillfactor={HEADS_FILLFACTOR}"}).scalars().all()
     for name in rows:
         conn.execute(text(f'ALTER TABLE "{_SCHEMA}"."{name}" SET (fillfactor = {HEADS_FILLFACTOR})'))
+
+
+def ensure_import_rows_raw_nullable(conn) -> None:
+    """Let ``import_rows.raw`` be NULL: a row is staged with its payload beside it, in
+    ``import_row_payloads`` (``ImportRowPayloadORM``). A catalog change only, and a no-op without
+    the table, or once the column allows it (an ALTER takes the table's ACCESS EXCLUSIVE lock even
+    when it changes nothing). ``conn`` is a synchronous connection (alembic's bind, or
+    ``run_sync``'s)."""
+    inspector = sa_inspect(conn)
+    if not inspector.has_table("import_rows", schema=_SCHEMA):
+        return                            # create_schema_and_partitions builds it from the models
+    raw = next((c for c in inspector.get_columns("import_rows", schema=_SCHEMA) if c["name"] == "raw"),
+               None)
+    if raw is None or raw["nullable"]:
+        return
+    conn.execute(text(f'ALTER TABLE "{_SCHEMA}"."import_rows" ALTER COLUMN raw DROP NOT NULL'))
 
 
 def ensure_ps_property_names_column(conn) -> None:

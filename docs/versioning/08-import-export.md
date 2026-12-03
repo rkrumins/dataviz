@@ -200,7 +200,8 @@ store and database as the web tier, because the web tier stores an upload and a 
 ### 3a. Parse
 
 `_parse` streams the file through the format adapter's `parse`, calls `normalize(raw, kind)` per
-record, and stages the rows in `import_rows`, 2,000 at a time (`_PARSE_BATCH`, multi-row INSERTs):
+record, and stages the rows in `import_rows`, each with its payload beside it in
+`import_row_payloads`, 2,000 at a time (`_PARSE_BATCH`, one statement for both tables):
 **the whole file is never buffered** (except the formats read whole; see §7). The file is one object,
 or a resumable upload's parts read in order as one stream (`uploads.open_source`, §3d). Records whose
 `kind` is neither `node` nor `edge` are skipped, never fatal. A JSON array or an Excel workbook larger
@@ -733,7 +734,8 @@ Each window writes those no row of the job matched into `import_mentions(job_id,
 every node it links writes none; the in-memory path writes the decided rows' with them. The
 absence check (`_unmatched`) excludes both. So a refused row sent on with `maxRefusedRows` never makes
 the replace delete what it was about, and an edge row never loses its ends. The table is transient
-by job and deleted with `import_rows` (the staged-rows sweep, a restart, a graph purge).
+by job and deleted with `import_rows` and `import_row_payloads` (the staged-rows sweep, a restart,
+a graph purge).
 
 **`replaceScope=keyed`.** With a property identifier, `_scope_pages` filters each page of the
 scope to what holds the property, as the draft holds it: a node that does (the draft's own values,

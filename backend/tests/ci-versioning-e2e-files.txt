@@ -82,6 +82,7 @@ tests/integration/test_import_identifier.py
 tests/integration/test_import_in_memory.py
 tests/integration/test_import_matching_identity.py
 tests/integration/test_import_one_active.py
+tests/integration/test_import_payloads_schema.py
 tests/integration/test_import_pointers.py
 tests/integration/test_import_prop_fallback.py
 tests/integration/test_import_refused_rows_flow.py

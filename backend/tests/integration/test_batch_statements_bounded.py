@@ -16,7 +16,7 @@ from sqlalchemy import text
 from backend.app.services.versioning import db
 from backend.app.services.versioning import service as service_mod
 from backend.app.services.versioning.import_export import import_worker, snapshot
-from backend.app.services.versioning.models import EntityHeadORM, ImportRowORM
+from backend.app.services.versioning.models import EntityHeadORM, ImportRowORM, ImportRowPayloadORM
 from backend.tests.integration.test_fork_overlay_delta import _run
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(
@@ -96,10 +96,15 @@ def test_a_jobs_batches_read_only_the_staged_rows_they_name():
     async def case(_svc):
         job_id = "vjob_bounded_" + os.urandom(6).hex()
         table = ImportRowORM.__table__.fullname
+        payloads = ImportRowPayloadORM.__table__.fullname
         async with db.graphver_session() as s:
             await s.execute(text(
-                f"INSERT INTO {table} (job_id, row_index, kind, raw, matched_entity_id) "
-                "SELECT :j, i, 'node', '{}'::jsonb, 'M' || i FROM generate_series(0, :n - 1) AS i"),
+                f"INSERT INTO {table} (job_id, row_index, kind, matched_entity_id) "
+                "SELECT :j, i, 'node', 'M' || i FROM generate_series(0, :n - 1) AS i"),
+                {"j": job_id, "n": 2 * N})
+            await s.execute(text(
+                f"INSERT INTO {payloads} (job_id, row_index, raw) "
+                """SELECT :j, i, '{"urn": "u"}'::jsonb FROM generate_series(0, :n - 1) AS i"""),
                 {"j": job_id, "n": 2 * N})
         try:
             idx = list(range(100, 100 + BATCH))
@@ -109,7 +114,10 @@ def test_a_jobs_batches_read_only_the_staged_rows_they_name():
             assert await _rows_read(import_worker._RESOLVE_ROWS, resolve, "import_rows") <= 2 * BATCH
             mentions = {"job_id": job_id, "ids": [f"M{i}" for i in idx]}
             assert await _rows_read(import_worker._KEEP_MENTIONS, mentions, "import_rows") <= 2 * BATCH
+            window = {"job_id": job_id, "idx": idx}
+            assert await _rows_read(import_worker._PAYLOADS, window, "import_row_payloads") <= 2 * BATCH
         finally:
             async with db.graphver_session() as s:
                 await s.execute(text(f"DELETE FROM {table} WHERE job_id = :j"), {"j": job_id})
+                await s.execute(text(f"DELETE FROM {payloads} WHERE job_id = :j"), {"j": job_id})
     _run(case)

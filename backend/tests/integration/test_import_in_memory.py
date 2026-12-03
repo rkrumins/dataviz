@@ -24,7 +24,7 @@ import shutil
 import tempfile
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from backend.app.services.storage.object_store import LocalFsObjectStore
 from backend.app.services.versioning import config, db, models
@@ -60,7 +60,7 @@ async def _outcome(svc, gid, branch_id, job_id):
     state = await svc.materialize_state(graph_id=gid, branch_id=branch_id)
     async with db.graphver_session() as s:
         made = dict((await s.execute(
-            select(ImportRowORM.matched_entity_id, ImportRowORM.raw["urn"].astext)
+            import_worker._with_raw(select(ImportRowORM.matched_entity_id, import_worker._RAW["urn"].astext))
             .where(ImportRowORM.job_id == job_id, ImportRowORM.kind == "node",
                    ImportRowORM.resolved_op == "create"))).all())
         rows = [(r.row_index, r.kind, r.resolved_op, r.status, r.reasons) for r in (await s.execute(
@@ -78,9 +78,9 @@ async def _outcome(svc, gid, branch_id, job_id):
 async def _slim(job_id) -> int:
     """The job's unchanged rows staged slim: without the fields only their window would read."""
     async with db.graphver_session() as s:
-        return (await s.execute(select(func.count()).select_from(ImportRowORM).where(
+        return (await s.execute(import_worker._with_raw(select(func.count())).where(
             ImportRowORM.job_id == job_id, ImportRowORM.status == "unchanged",
-            ~ImportRowORM.raw.has_key("displayName")))).scalar_one()
+            or_(import_worker._RAW.is_(None), ~import_worker._RAW.has_key("displayName"))))).scalar_one()
 
 
 async def _same(svc, ie, store, seed, lines, *, mode="upsert", scope=None):
