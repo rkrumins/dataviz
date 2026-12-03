@@ -377,20 +377,40 @@ Each window's ops are applied to the draft before the next window is resolved, v
 `apply_ops(graph_id, ops, actor, branch_id=draft, message="import")`. Each window is one `edit` commit
 on the draft, with the message `import` — so a huge import becomes a sequence of ordinary commits, and the engine's
 referential-integrity, edge-integrity, cascade-delete, and ontology gates all apply. The resolutions
-are recorded on `import_rows` (`_persist_resolutions`, one `UPDATE … FROM unnest()` per 5,000 rows),
-and `job.summary` tallies `{new, updated, unchanged, deleted, invalid}`. A commit's entity heads are
-written in bulk too (`_write_deltas`: multi-row INSERTs for the versions, an `unnest()` UPDATE then
-INSERT for the heads, keeping the per-entity compare-and-swap), so an import writes about 1,500–2,500
-rows a second: six times the row-at-a-time rate.
+are recorded on `import_rows` (`_persist_resolutions`, one upsert per 5,000 rows), and `job.summary`
+tallies `{new, updated, unchanged, deleted, invalid}`. A commit's versions and entity heads are
+written in bulk too (`_write_deltas`: an `unnest()` INSERT per 5,000 versions, and one upsert per
+5,000 heads that keeps the per-entity compare-and-swap, `_CAS_HEADS`), so an import writes about
+1,500–2,500 rows a second: six times the row-at-a-time rate.
+
+**Plans that hold whatever the statistics say.** A window's statements carry their batch as arrays.
+Postgres plans a prepared statement for its values only five times, then may keep a generic plan
+that takes every array for 10 elements; and the statistics a job starts with take its staged rows,
+and its new draft's heads, for a handful. So each statement reads its batch and no more under any
+plan:
+- the resolutions and the heads' compare-and-swap are upserts on the primary key
+  (`INSERT … SELECT FROM unnest() ON CONFLICT … DO UPDATE`), driven by the batch: each row finds
+  its own in the executor, and no plan joins the batch to the job's or the draft's rows. As an
+  `UPDATE … FROM unnest()`, the generic plan rescanned the batch for each row it named, and the
+  resolutions took 180 s of a 100k import, against 2.5 s now;
+- a batch's payloads and edge pairs are read with one key probe each (`LATERAL … OFFSET 0`);
+- the first earlier row of each entity a window names (`_earlier`) is planned for its ids at each
+  run (`force_custom_plan`);
+- `import_rows` is analyzed once a job's rows are staged, before its first window
+  (`_analyze_staged`), so those plans see the job as it is.
+
+`test_batch_statements_bounded.py` runs each statement under its generic plan, and with nested
+loops off, and bounds the rows it handles.
 
 The versioning worker's hourly sweep (`GRAPHVER_DRAFT_SWEEP_SECS`) deletes the staged rows of
 imports that ended more than `IMPORT_STAGING_GC_DAYS` (3; `1` keeps them a day) ago, a batch at a
 time — completed, failed or cancelled alike — so they go within the hour after they are due. Until then a large import's rows take their
-space in Postgres: about 3.4 times the file's size, since each is a JSONB row too small for Postgres
-to compress, with two indexes. Measured with `bench_versioning` (100k nodes and 100k edges, a
-97.5 MB file): 335 MB of `import_rows`, 348 MB of versions and heads on the draft, and 1.06 GB of
-WAL for the one import. Deleted staged rows leave space that autovacuum reuses; the table doesn't
-give it back to the disk.
+space in Postgres: about 2.5 times the file's size, since each row's payload is a JSONB value too
+small for Postgres to compress. Measured with `bench_versioning` (a full update of 100k nodes and
+100k edges, a 106 MB file): 163 MB of `import_row_payloads`, 102 MB of `import_rows` and its
+indexes, 348 MB of versions and heads on the draft, and 2.2 GB of WAL for the import, 440 MB of it
+for the staged rows. Deleted staged rows leave space that autovacuum reuses; the tables don't give
+it back to the disk.
 
 ### 3d. Resumable uploads
 

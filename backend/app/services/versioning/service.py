@@ -352,31 +352,27 @@ _INSERT_HEADS = (
 _SET_IDENTITY = ("urn = EXCLUDED.urn, qualified_name = EXCLUDED.qualified_name, "
                  "entity_type = EXCLUDED.entity_type, source_entity_id = EXCLUDED.source_entity_id, "
                  "target_entity_id = EXCLUDED.target_entity_id, edge_type = EXCLUDED.edge_type")
-# Point every head at its new version, whatever it was.
-_UPSERT_HEADS = text(
-    _INSERT_HEADS + "DO UPDATE SET head_version_id = EXCLUDED.head_version_id, "
+_ADVANCE_TO_EXCLUDED = (
+    "DO UPDATE SET head_version_id = EXCLUDED.head_version_id, "
     "content_hash = EXCLUDED.content_hash, is_tombstone = EXCLUDED.is_tombstone, "
-    "entity_kind = EXCLUDED.entity_kind, updated_at = EXCLUDED.updated_at, " + _SET_IDENTITY,
-).bindparams(*_head_arrays())
-# Add the heads of entities that have none on the branch yet; returns the ones added.
-_ADD_HEADS = text(_INSERT_HEADS + "DO NOTHING RETURNING entity_id").bindparams(*_head_arrays())
-# Advance the heads still at their pre-image (the CAS); returns the ones advanced. A head whose
-# payload is {} reads as absent, so the pre-image of "absent" (:absent) matches it too. The
-# ``= ANY(:eids)`` bound keeps the heads read to the batch's: joined to the unnest alone, a draft
-# its statistics still thought small (taken as the job began) was hashed whole every batch, so
-# each batch cost what the draft held by then and a 1M-row import ~20 s of finding nothing.
-_ADVANCE_HEADS = text(
-    f"UPDATE {EntityHeadORM.__table__.fullname} AS h SET head_version_id = v.vid, "
-    "content_hash = v.hash, is_tombstone = v.tomb, entity_kind = v.kind, updated_at = :now, "
-    "urn = v.urn, qualified_name = v.qname, entity_type = v.etype, source_entity_id = v.src, "
-    "target_entity_id = v.tgt, edge_type = v.rtype "
-    "FROM unnest(:eids, :vids, :hashes, :tombs, :kinds, :urns, :qnames, :etypes, :srcs, :tgts, :rtypes, "
-    ":pres) AS v(entity_id, vid, hash, tomb, kind, urn, qname, etype, src, tgt, rtype, pre) "
-    "WHERE h.graph_id = :graph_id AND h.branch_id = :branch_id AND h.entity_id = ANY(:eids) "
-    "AND h.entity_id = v.entity_id "
-    "AND (h.content_hash = v.pre OR (v.pre = :absent AND h.content_hash = :empty)) "
-    "RETURNING h.entity_id",
-).bindparams(*_head_arrays(), bindparam("pres", type_=ARRAY(Text)))
+    "entity_kind = EXCLUDED.entity_kind, updated_at = EXCLUDED.updated_at, " + _SET_IDENTITY)
+# Point every head at its new version, whatever it was.
+_UPSERT_HEADS = text(_INSERT_HEADS + _ADVANCE_TO_EXCLUDED).bindparams(*_head_arrays())
+# The compare-and-swap of a batch of heads, one upsert: a head still at its pre-image (``:pres``,
+# each entity's, one JSON object) advances, an entity with no head on the branch gets one, and one
+# whose head moved gets neither; returns the ones written. A head whose payload is {} reads as
+# absent, so the pre-image of "absent" (:absent) matches it too. Driven by the batch, each row
+# finding its head by the primary key in the executor, it reads the batch's heads and no others,
+# whatever the planner believes the branch holds. As an UPDATE joined to the unnest, then an
+# INSERT for the rest, it was planned: for a draft whose statistics (taken as the job began) said
+# it held nothing, a custom plan read the draft's every head for each batch, and the generic plan a
+# prepared statement comes to after five runs rescanned the batch for each head it named.
+_CAS_HEADS = text(
+    _INSERT_HEADS + _ADVANCE_TO_EXCLUDED
+    + f" WHERE {EntityHeadORM.__tablename__}.content_hash = (:pres ->> EXCLUDED.entity_id) "
+    f"OR ((:pres ->> EXCLUDED.entity_id) = :absent AND {EntityHeadORM.__tablename__}.content_hash "
+    "= :empty) RETURNING entity_id",
+).bindparams(*_head_arrays(), bindparam("pres", type_=JSONB))
 # Every head this transaction writes carries its identity, set by the statement that writes it:
 # ``trg_heads_identity`` need not read each one's version row (models.ensure_heads_identity).
 _VOUCH_HEADS = text("SELECT set_config('graphver.heads_vouched', 'on', true)")
@@ -13322,9 +13318,9 @@ class GraphVersioningService:
         contended resource, and this is its CAS. A create reads the entity as absent, so its
         pre-image is the empty-state hash (content_hash(None)) — which is exactly what a tombstone
         head stores, so a legit delete→re-create (resurrect) MATCHES, while a concurrent LIVE
-        create (different hash) correctly misses. Two statements a batch, not one per entity: an
-        UPDATE advances the heads still at their pre-image, then an INSERT adds the entities with
-        no head yet. An entity advanced by neither lost the race."""
+        create (different hash) correctly misses. One statement a batch, not one per entity
+        (``_CAS_HEADS``): an upsert that advances the heads still at their pre-image and adds the
+        entities with no head yet. An entity it wrote neither way lost the race."""
         idents = [h.get("identity") or (None,) * 6 for h in heads]
         arrays = {"eids": [h["entity_id"] for h in heads], "vids": [h["head_version_id"] for h in heads],
                   "hashes": [h["content_hash"] for h in heads], "tombs": [h["is_tombstone"] for h in heads],
@@ -13335,15 +13331,11 @@ class GraphVersioningService:
         if not occ_guard:
             await s.execute(_UPSERT_HEADS, {**arrays, **scalars})
             return
-        advanced = set((await s.execute(
-            _ADVANCE_HEADS, {**arrays, **scalars, "pres": [h["pre_image"] for h in heads],
-                             "absent": _HASH_NONE, "empty": _HASH_EMPTY})).scalars())
-        fresh = [i for i, h in enumerate(heads) if h["entity_id"] not in advanced]
-        if fresh:
-            rest = {k: [v[i] for i in fresh] for k, v in arrays.items()}
-            advanced.update((await s.execute(_ADD_HEADS, {**rest, **scalars})).scalars())
+        written = set((await s.execute(_CAS_HEADS, {
+            **arrays, **scalars, "pres": {h["entity_id"]: h["pre_image"] for h in heads},
+            "absent": _HASH_NONE, "empty": _HASH_EMPTY})).scalars())
         for h in heads:
-            if h["entity_id"] not in advanced:
+            if h["entity_id"] not in written:
                 raise _StaleHead(h["entity_id"])
 
     async def _branch_contributors(self, s, graph_id, branch_id) -> List[str]:

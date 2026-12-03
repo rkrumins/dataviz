@@ -51,8 +51,8 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
-from sqlalchemy import (BigInteger, Text, and_, bindparam, delete, exists, false, func, null, or_,
-                        select, text, tuple_)
+from sqlalchemy import (BigInteger, Text, and_, any_, bindparam, delete, exists, false, func, null,
+                        or_, select, text, tuple_)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 
 from backend.app.services.view_placement import NodeFacts, suggest_placement
@@ -81,14 +81,22 @@ _PERSIST_BATCH = 5000
 #: Keys of refused node rows a run keeps for the edges that name them (``end_refused``).
 _REFUSED_NAMES_MAX = 200_000
 # Record a batch of resolutions: each column one array parameter, so the statement never changes.
-# ``= ANY(:idx)`` bounds the rows read to the batch's, whatever the planner thinks the job holds:
-# joined to the unnest alone, a job its statistics still thought small could be hashed whole.
+# An upsert on the primary key, driven by the batch: each row finds its staged row by the key, in
+# the executor, so the statement reads the batch's rows and no others whatever the planner believes
+# the job holds. As an UPDATE joined to the unnest it was planned, and the generic plan a prepared
+# statement comes to after five runs takes the batch for 10 rows: it rescanned the batch for each
+# staged row it named, 5000 × 5000 a batch (180 s of a 100k import, against 2.5 s now). Every row is
+# staged before it is resolved, so none is inserted (``kind`` only completes the row offered): were
+# the job's rows gone (a retry, a purge), the window's checkpoint would fail, and this with it.
 _RESOLVE_ROWS = text(
-    f"UPDATE {ImportRowORM.__table__.fullname} AS r SET matched_entity_id = v.eid, resolved_op = v.op, "
-    "status = v.status, reasons = v.reasons::jsonb, code = v.code "
+    f"INSERT INTO {ImportRowORM.__table__.fullname} (job_id, row_index, kind, matched_entity_id, "
+    "resolved_op, status, reasons, code) "
+    "SELECT :job_id, v.row_index, :kind, v.eid, v.op, v.status, CAST(v.reasons AS jsonb), v.code "
     "FROM unnest(:idx, :eids, :ops, :statuses, :reasons, :codes) "
     "AS v(row_index, eid, op, status, reasons, code) "
-    "WHERE r.job_id = :job_id AND r.row_index = ANY(:idx) AND r.row_index = v.row_index",
+    "ON CONFLICT (job_id, row_index) DO UPDATE SET matched_entity_id = EXCLUDED.matched_entity_id, "
+    "resolved_op = EXCLUDED.resolved_op, status = EXCLUDED.status, reasons = EXCLUDED.reasons, "
+    "code = EXCLUDED.code",
 ).bindparams(bindparam("idx", type_=ARRAY(BigInteger)),
              *(bindparam(name, type_=ARRAY(Text))
                for name in ("eids", "ops", "statuses", "reasons", "codes")))
@@ -107,11 +115,15 @@ _STAGE_ROWS = text(
     f"INSERT INTO {ImportRowORM.__table__.fullname} (job_id, row_index, kind, matched_entity_id, "
     "resolved_op, status, reasons, code) SELECT :job_id, v.row_index, v.kind, v.eid, v.op, v.status, "
     "CAST(v.reasons AS jsonb), v.code FROM v")
-# The payloads of a batch of staged rows, by row index: ``= ANY(:idx)`` keeps the read to the
-# batch's rows, whatever the planner thinks the job holds.
+# The payloads of a batch of staged rows, by row index: a probe of the primary key a row (LATERAL;
+# OFFSET 0 keeps the planner from flattening it back into a join). The key is the table's only
+# index, so no plan reads more than the batch's rows, whatever the planner thinks the job holds:
+# as ``= ANY(:idx)``, a generic plan could read the job's every payload and test each against the
+# whole batch.
 _PAYLOADS = text(
-    f"SELECT row_index, raw FROM {ImportRowPayloadORM.__table__.fullname} "
-    "WHERE job_id = :job_id AND row_index = ANY(CAST(:idx AS bigint[]))")
+    "SELECT i.row_index, p.raw FROM unnest(CAST(:idx AS bigint[])) AS i(row_index) CROSS JOIN LATERAL ("
+    f"SELECT p.raw FROM {ImportRowPayloadORM.__table__.fullname} AS p WHERE p.job_id = :job_id "
+    "AND p.row_index = i.row_index OFFSET 0) AS p")
 #: A staged row's payload, read beside it (:func:`_with_raw`): in ``import_row_payloads``, or in
 #: the row itself for one staged before that table; NULL for an empty one.
 _RAW = func.coalesce(ImportRowPayloadORM.raw, ImportRowORM.raw, type_=JSONB)
@@ -123,6 +135,19 @@ _KEEP_MENTIONS = text(
     "SELECT :job_id, m.id FROM unnest(CAST(:ids AS text[])) AS m(id) "
     f"WHERE NOT EXISTS (SELECT 1 FROM {ImportRowORM.__table__.fullname} AS r "
     "WHERE r.job_id = :job_id AND r.matched_entity_id = m.id OFFSET 0) ON CONFLICT DO NOTHING")
+# The first row of the job before a window that resolved to each of a batch of entities, of the
+# window's kind and not refused (:meth:`ImportWorker._earlier`): the ids as one array, read through
+# ``ix_import_rows_matched``. Planned for its ids at each run (``_CUSTOM_PLANS``): the generic plan
+# a prepared statement comes to after five runs, taking the ids for 10, read every earlier row of
+# the kind and tested each against all 5000 ids in turn (82 s of a 100k import, against 1.1 s).
+_EARLIER = (select(ImportRowORM.matched_entity_id, func.min(ImportRowORM.row_index))
+            .where(ImportRowORM.job_id == bindparam("job_id"), ImportRowORM.kind == bindparam("kind"),
+                   ImportRowORM.row_index < bindparam("before"),
+                   ImportRowORM.matched_entity_id == any_(bindparam("ids", type_=ARRAY(Text))),
+                   ImportRowORM.resolved_op != "invalid")
+            .group_by(ImportRowORM.matched_entity_id))
+# Plan the rest of the transaction's statements for their values, each run (SET LOCAL).
+_CUSTOM_PLANS = text("SELECT set_config('plan_cache_mode', 'force_custom_plan', true)")
 # A node row's resolutions that leave it naming a node later rows may point at.
 _LANDED = ("create", "update", "unchanged")
 # What an import's summary tallies, per row by its resolution (``deleted`` also counts what a
@@ -1178,6 +1203,8 @@ class ImportWorker:
         if step == "eparse":                        # in memory, part-way through staging its edges
             await self._stage_edges(job_id, snap, graph_id, branch_id, after)
             return True
+        if pos.cursor in ("node:-1", "mnode:-1", "edge:-1") and (pos.total or 0) > _PERSIST_BATCH:
+            await _analyze_staged()                 # the rows the windows read next are all staged
         kind = "node" if step == "mnode" else step
         rows = await self._window(job_id, kind, after) if kind else []
         if not rows and kind == "node":             # the node windows are done: on to the edges
@@ -1209,7 +1236,7 @@ class ImportWorker:
             report = tally_refused(summary.get("refused"), resolutions, labels, where)
             if report:
                 summary["refused"] = report
-            await self._persist_resolutions(s, job_id, resolutions)
+            await self._persist_resolutions(s, job_id, kind, resolutions)
             if self._reconcile_mode == "replace":     # only a replace reads them (_unmatched)
                 await _persist_mentions(s, job_id, resolutions)
             await self._lease.checkpoint(
@@ -1631,16 +1658,15 @@ class ImportWorker:
         whichever window it falls in. One indexed read of the job's resolved rows per chunk."""
         eids = (lookups.get("node_eids") or set()) if kind == "node" else (
             set((lookups.get("edge_to_eid") or {}).values()) | (lookups.get("edge_eids") or set()))
+        ids = sorted(e for e in eids if e)
         out: Dict[str, int] = {}
+        if not ids:
+            return out
         async with db.graphver_session() as s:
-            for chunk in _chunks(sorted(e for e in eids if e), _PERSIST_BATCH):
-                out.update((await s.execute(
-                    select(ImportRowORM.matched_entity_id, func.min(ImportRowORM.row_index))
-                    .where(ImportRowORM.job_id == job_id, ImportRowORM.kind == kind,
-                           ImportRowORM.row_index < before,
-                           ImportRowORM.matched_entity_id.in_(chunk),
-                           ImportRowORM.resolved_op != "invalid")
-                    .group_by(ImportRowORM.matched_entity_id))).all())
+            await s.execute(_CUSTOM_PLANS)
+            for chunk in _chunks(ids, _PERSIST_BATCH):
+                out.update((await s.execute(_EARLIER, {
+                    "job_id": job_id, "kind": kind, "before": before, "ids": chunk})).all())
         return out
 
     async def _draft_token(self, branch_id: str, snap) -> Optional[Tuple[Optional[str], int]]:
@@ -2000,13 +2026,13 @@ class ImportWorker:
         return [eid for eid in eids if eid not in matched]
 
     @staticmethod
-    async def _persist_resolutions(s, job_id: str, resolutions) -> None:
-        """Record each row's resolution, in the window's transaction: one UPDATE per few thousand
-        rows, each column as one array (unnest), rather than a round trip per row (which took over
-        a third of an import)."""
+    async def _persist_resolutions(s, job_id: str, kind: str, resolutions) -> None:
+        """Record each row's resolution, in the window's transaction (its rows ``kind``'s): one
+        statement per few thousand rows (:data:`_RESOLVE_ROWS`), each column as one array (unnest),
+        rather than a round trip per row (which took over a third of an import)."""
         for chunk in _chunks(resolutions, _PERSIST_BATCH):
             await s.execute(_RESOLVE_ROWS, {
-                "job_id": job_id, "idx": [r["_row_index"] for r in chunk],
+                "job_id": job_id, "kind": kind, "idx": [r["_row_index"] for r in chunk],
                 "eids": [r["matched_entity_id"] for r in chunk],
                 "ops": [r["resolved_op"] for r in chunk], "statuses": [r["status"] for r in chunk],
                 "reasons": [json.dumps(r["reasons"]) if r["reasons"] else None for r in chunk],
@@ -2030,6 +2056,18 @@ async def _analyze_graph(graph_id: str) -> None:
                     await s.execute(text(f"ANALYZE {part}"))
     except Exception as exc:                                     # noqa: BLE001 — best effort
         logger.warning("import into %s: could not refresh statistics: %s", graph_id, exc)
+
+
+async def _analyze_staged() -> None:
+    """Refresh the planner's statistics of ``import_rows`` once a job's rows are staged, before its
+    first window reads them. Until then they describe the table without the job and take its rows
+    for a handful, so a window's read of a few thousand of them can be planned as a read of all of
+    them. Best effort (it needs the table's owner), as :func:`_analyze_graph`."""
+    try:
+        async with db.graphver_session() as s:
+            await s.execute(text(f"ANALYZE {ImportRowORM.__table__.fullname}"))
+    except Exception as exc:                                     # noqa: BLE001 — best effort
+        logger.warning("import: could not refresh the staged rows' statistics: %s", exc)
 
 
 async def sweep_staged_rows(*, older_than_days: float, batch: int = 50_000) -> int:
