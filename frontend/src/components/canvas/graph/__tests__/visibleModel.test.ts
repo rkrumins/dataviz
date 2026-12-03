@@ -193,3 +193,77 @@ describe('children a reveal keeps beside a window', () => {
   })
 })
 
+
+describe('a filter — the search’s Show only and Hide', () => {
+  /** One domain holding `n` systems (s0…), each holding applications not loaded. */
+  const flat = (n: number): Estate => ({
+    nodes: [node('d', 'domain', 'Finance', n), ...Array.from({ length: n }, (_, i) => node(`s${i}`, 'system', `s${i}`, 3))],
+    edges: Array.from({ length: n }, (_, i) => contains('d', `s${i}`)),
+  })
+  /** Lets the domain and its even systems through. */
+  const even = (id: string) => !id.startsWith('s') || Number(id.slice(1)) % 2 === 0
+
+  it('takes an open container’s window from what it lets through, and tells what it left out', () => {
+    const t = tree(flat(20), { expanded: new Set(['d']), windows: { d: 4 }, filter: even })
+    expect(t.children.get('d')).toEqual(['s0', 's2', 's4', 's6', moreTileId('d')])
+    expect(entity(t, 'd')).toMatchObject({ display: 'frame', loadedChildren: 20, hiddenChildren: 16, filteredOut: 10 })
+    // The tile stands for the 16 not drawn; the filter left out 10 of them — Show more brings 6.
+    expect(t.items.get(moreTileId('d'))).toMatchObject({ hidden: 16, left: 10 })
+    // No filter, no trace of one.
+    const plain = tree(flat(20), { expanded: new Set(['d']) })
+    expect(entity(plain, 'd')).not.toHaveProperty('filteredOut')
+    expect(plain.items.get(moreTileId('d'))).not.toHaveProperty('left')
+    expect(plain).not.toHaveProperty('leftOut')
+  })
+
+  it('keeps a tile for what it left out alone, so a container leaving something out is never merged', () => {
+    const t = tree(flat(20), { expanded: new Set(['d']), filter: even })
+    expect(t.children.get('d')).toHaveLength(11)    // the ten let through, and the tile
+    expect(t.items.get(moreTileId('d'))).toMatchObject({ hidden: 10, left: 10 })
+    const chain = tree(estate(1, 2), { expanded: new Set(['d0', 'd0.s0']), filter: (id) => id !== 'd0.s1' })
+    expect(chain.children.get('d0')).toEqual(['d0.s0', moreTileId('d0')])
+    expect(entity(chain, 'd0')).toMatchObject({ passThrough: false, hiddenChildren: 1, filteredOut: 1 })
+  })
+
+  it('never turns a frame into rows, nor a container it empties into one with nothing loaded', () => {
+    // Every system left out: still a frame holding 20 — no skeletons, no first page asked again.
+    const t = tree(flat(20), { expanded: new Set(['d']), filter: (id) => id === 'd' })
+    expect(entity(t, 'd')).toMatchObject({ display: 'frame', loadedChildren: 20, empty: false, hiddenChildren: 20, filteredOut: 20 })
+    expect(t.children.get('d')).toEqual([moreTileId('d')])
+    // A table whose columns are all left out: still a rows card, listing none.
+    const table = 'd0.s0.a0.t0'
+    const rows = tree(estate(1, 3), { expanded: new Set(['d0', 'd0.s0', 'd0.s0.a0', table]), filter: (id) => !id.startsWith(`${table}.`) })
+    expect(entity(rows, table)).toMatchObject({ display: 'rows', rows: [], loadedChildren: 3, hiddenChildren: 3, filteredOut: 3, empty: false })
+  })
+
+  it('draws what a reveal keeps beside the window, whatever the filter says', () => {
+    const t = tree(flat(20), { expanded: new Set(['d']), windows: { d: 2 }, filter: even, kept: new Map([['d', new Set(['s7'])]]) })
+    expect(t.children.get('d')).toEqual(['s0', 's2', 's7', moreTileId('d')])
+    expect(t.items.get(moreTileId('d'))).toMatchObject({ hidden: 17, left: 9 })
+  })
+
+  it('is at its cap only while more it lets through is left', () => {
+    const cap = { windows: { d: 3 }, windowMax: { frame: 3, rows: 3 }, expanded: new Set(['d']) }
+    // Three let through, all three shown: all that is left is what the filter left out.
+    const all = tree(flat(5), { ...cap, filter: (id) => id !== 's1' && id !== 's3' })
+    expect(entity(all, 'd')).toMatchObject({ capped: false, hiddenChildren: 2, filteredOut: 2 })
+    // Four let through, three shown: one more past the cap.
+    const capped = tree(flat(5), { ...cap, filter: (id) => id !== 's1' })
+    expect(entity(capped, 'd')).toMatchObject({ capped: true, hiddenChildren: 2, filteredOut: 1 })
+  })
+
+  it('filters the top of the board too, and asks nothing of a closed card’s children', () => {
+    const asked: Array<[string, string | null]> = []
+    const t = tree(estate(3, 1), { filter: (id, container) => { asked.push([id, container]); return id !== 'd1' } })
+    expect(t.roots).toEqual(['d0', 'd2', moreTileId(null)])
+    expect(t.items.get(moreTileId(null))).toMatchObject({ kind: 'more', ownerId: null, hidden: 1, left: 1 })
+    expect([...t.leftOut!]).toEqual(['d1'])
+    expect(asked).toEqual([['d0', null], ['d1', null], ['d2', null]])
+  })
+
+  it('keeps at the top what a reveal keeps there, and cannot say how many not loaded would pass', () => {
+    const t = tree(estate(3, 1), { filter: (id) => id === 'd0', kept: new Map([[TOP, new Set(['d2'])]]), topMore: { hidden: 140 } })
+    expect(t.roots).toEqual(['d0', 'd2', moreTileId(null)])
+    expect(t.items.get(moreTileId(null))).toMatchObject({ hidden: null, left: 1 })
+  })
+})

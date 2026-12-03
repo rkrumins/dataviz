@@ -392,6 +392,14 @@ Every new capability ships behind its own switch, off by default.
     - ⌘I opens and folds the trace's dock;
     - `?` lists the board's keys (its edit keys only where it takes edits), with a way to the app's
       Help, which `?` opens everywhere else. A keyboard button beside the zoom opens the same list.
+  - **The search's Show only and Hide on the board:** the search token's segments now apply to the
+    board, as they do in the Context View. Show only draws the matches and what holds them; Hide
+    draws all but the matches. The selection, and each entity gone to while the filter stands,
+    stay drawn. A container's "+N more" (a table's footer, a Tree deck) says how many the search
+    left out, apart from what Show more can bring; one standing only for what was left out offers
+    nothing to show. The top of the board is filtered too, behind its own tile. Lines from what
+    is left out end on that tile, as for a window: a filter hides cards, never flows. Hide offers no
+    "✦ N matches" on its tiles, and only Highlight steps the board back around the matches.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

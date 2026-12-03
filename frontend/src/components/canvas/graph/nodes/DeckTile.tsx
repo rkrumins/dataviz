@@ -7,7 +7,7 @@
 import { memo, useMemo, useState } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import type { NodeProps } from '@xyflow/react'
-import { ChevronRight, Focus, Layers, Plus, Search } from 'lucide-react'
+import { ChevronRight, EyeOff, Focus, Layers, Plus, Search } from 'lucide-react'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { useViewEntityType } from '@/hooks/useViewSchema'
 import { nodeIndexOf } from '@/lib/storeIndex'
@@ -93,7 +93,12 @@ export const DeckTile = memo(function DeckTile({ id, data }: NodeProps<BoardNode
   const deck = data.kind === 'deck' ? data : null
   const folded = deck?.folded ?? NO_FOLDED
   const count = folded.length + (deck?.hidden ?? 0)
-  const noun = useDeckNoun(deck ?? { kind: 'deck', parentId: null, folded: [], hidden: 0, capped: false }, count)
+  // Children the search's Show only or Hide left out: beside the count, never listed or loaded.
+  const left = deck?.left ?? 0
+  const onlyLeft = left > 0 && count === 0 && deck?.hidden != null
+  const noun = useDeckNoun(deck ?? { kind: 'deck', parentId: null, folded: [], hidden: 0, capped: false }, onlyLeft ? left : count)
+  // At the top no card above the row names what was left out: said as Islands' top tile says it.
+  const leftNoun = deck?.parentId == null ? null : noun
   const names = useCanvasStore((s) => s.nodes)
   const listed = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -116,7 +121,9 @@ export const DeckTile = memo(function DeckTile({ id, data }: NodeProps<BoardNode
           className={cn('gx-deck nodrag nopan relative h-full w-full rounded-[14px] border flex items-center gap-3 px-3 text-left', matches > 0 && 'gx-has-match', lightClass(light))}
           data-tile-id={id}
           data-matches={matches || undefined}
-          aria-label={`${count.toLocaleString()}${unknown ? '+' : ''} more ${noun}${matches > 0 ? `, ${matches.toLocaleString()} matching` : ''} — list them`}
+          disabled={onlyLeft}
+          aria-label={onlyLeft ? `${left.toLocaleString()} ${leftNoun ? `${leftNoun} ` : ''}left out by the search`
+            : `${count.toLocaleString()}${unknown ? '+' : ''} more ${noun}${matches > 0 ? `, ${matches.toLocaleString()} matching` : ''}${left > 0 ? `, ${left.toLocaleString()} left out` : ''} — list them`}
         >
           {matches > 0 && (
             <span className="gx-match-corner inline-flex items-center h-5 px-2 rounded-full text-[10.5px] font-semibold whitespace-nowrap bg-amber-500 text-white" aria-hidden>
@@ -126,12 +133,19 @@ export const DeckTile = memo(function DeckTile({ id, data }: NodeProps<BoardNode
           <span className="flex items-center flex-shrink-0">
             {folded.slice(0, FAN).map((f, i) => <Glyph key={f} id={f} i={i} />)}
             {folded.length === 0 && (
-              <span className="w-6 h-6 rounded-[8px] flex items-center justify-center bg-accent-lineage/10 text-accent-lineage"><Layers className="w-3.5 h-3.5" /></span>
+              <span className="w-6 h-6 rounded-[8px] flex items-center justify-center bg-accent-lineage/10 text-accent-lineage">
+                {onlyLeft ? <EyeOff className="w-3.5 h-3.5" /> : <Layers className="w-3.5 h-3.5" />}
+              </span>
             )}
           </span>
           <span className="min-w-0 flex-1">
-            <span className="gx-tile-label block truncate text-[13px] font-semibold text-ink">+{count.toLocaleString()}{unknown ? '+' : ''} more</span>
-            <span className="gx-detail block truncate text-[11px] text-ink-muted">{noun} · show them</span>
+            <span className="gx-tile-label block truncate text-[13px] font-semibold text-ink">
+              {onlyLeft ? `${left.toLocaleString()} left out` : `+${count.toLocaleString()}${unknown ? '+' : ''} more`}
+            </span>
+            <span className="gx-detail block truncate text-[11px] text-ink-muted">
+              {onlyLeft ? (leftNoun ? `${leftNoun} · left out by the search` : 'Left out by the search')
+                : `${noun} · show them${left > 0 ? ` · ${left.toLocaleString()} left out` : ''}`}
+            </span>
           </span>
         </button>
       </Popover.Trigger>

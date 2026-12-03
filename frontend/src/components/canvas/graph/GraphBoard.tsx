@@ -196,12 +196,14 @@ function Spotlight({ target }: { target: React.RefObject<HTMLDivElement | null> 
 }
 
 /** A search standing: `data-gx-search` on the board steps back every card that neither matches nor
- *  holds a match (board.css) — written outside React, so no card re-renders for it. */
+ *  holds a match (board.css) — written outside React, so no card re-renders for it. Only to
+ *  highlight: Show only and Hide leave out what they would step back. */
 function SearchSpotlight({ target }: { target: React.RefObject<HTMLDivElement | null> }) {
   useLayoutEffect(() => {
     let on: boolean | null = null
     const apply = () => {
-      const next = useSearchStore.getState().matchUrnSet.size > 0
+      const { matchUrnSet, canvasFilterMode } = useSearchStore.getState()
+      const next = matchUrnSet.size > 0 && canvasFilterMode === 'highlight'
       if (next === on) return
       on = next
       if (next) target.current?.setAttribute('data-gx-search', 'on')

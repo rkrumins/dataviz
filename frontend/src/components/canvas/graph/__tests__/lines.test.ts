@@ -78,6 +78,50 @@ describe('where an entity lands on the board', () => {
   })
 })
 
+describe('lines under a filter — the search’s Show only and Hide', () => {
+  const placerFor = (est: Estate, t: VisibleTree) => {
+    const containment = containmentIndexOf(est.edges, ['CONTAINS'])
+    const placer = endPlacer(t, (id) => containment.parentEdgeOf.get(id)?.source)
+    return (id: string) => { const end = placer.placeOf(id); return end && placer.keyOf(end) }
+  }
+
+  it('lands what a filter left out of a container on its tile, the container a holder', () => {
+    const est = estate(2, 3)
+    const t = tree(est, { expanded: new Set(['d0']), filter: (id) => id !== 'd0.s1' })
+    const at = placerFor(est, t)
+    expect(at('d0.s0')).toBe('d0.s0')
+    expect(at('d0.s1')).toBe(moreTileId('d0'))
+    expect(at('d0.s1.a2')).toBe(moreTileId('d0'))
+    expect(lineFrontier(t)).toMatchObject({ holders: ['d0'] })
+  })
+
+  it('lands a top-level entity it left out, and all inside it, on the top’s tile — asked as the card it would be', () => {
+    const est = estate(3, 2)
+    const t = tree(est, { filter: (id) => id !== 'd1' })
+    const at = placerFor(est, t)
+    expect(at('d1')).toBe(moreTileId(null))
+    expect(at('d1.s0.a1')).toBe(moreTileId(null))
+    expect(at('d2')).toBe('d2')
+    expect(lineFrontier(t).rows).toEqual(expect.arrayContaining(['d0', 'd1', 'd2']))
+  })
+
+  it('draws their flows to the tiles: a filter hides cards, never flows', () => {
+    const est = estate(3, 2)
+    const t = tree(est, { expanded: new Set(['d0']), filter: (id) => id !== 'd1' && id !== 'd0.s1' })
+    const containment = containmentIndexOf(est.edges, ['CONTAINS'])
+    const { lines } = projectLines({
+      tree: t,
+      parentOf: (id) => containment.parentEdgeOf.get(id)?.source,
+      relationships: [flow('d0.s1.a0', 'd2')],
+      cells: [cell('d1', 'd2', 4)],
+      frontier: lineFrontier(t),
+    })
+    // The top's tile stands for no one entity: the line names the tile.
+    expect(lines.find((l) => l.id === `${moreTileId(null)}>d2`)).toMatchObject({ weight: 4, sourceEntity: moreTileId(null) })
+    expect(lines.find((l) => l.id === `${moreTileId('d0')}>d2`)).toMatchObject({ weight: 1, sourceEntity: 'd0' })
+  })
+})
+
 describe('lines on the board', () => {
   it('draws a roll-up between two closed cards', () => {
     const b = board(estate(2, 2), [], [cell('d0', 'd1', 40)])

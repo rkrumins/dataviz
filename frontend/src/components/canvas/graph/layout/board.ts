@@ -59,7 +59,8 @@ export interface BoardLayout {
 export interface TreeChild { id: string; kind: 'branch' | 'card' | 'deck' }
 
 /** Tree: what a row folds away — the loaded children it does not show, and how many more its window
- *  leaves out (null: unknown, more exist). Capped: the window shows all it may (`shown`). */
+ *  leaves out (null: unknown, more exist). Capped: the window shows all it may (`shown`). `left`:
+ *  children a filter left out, which Load more never brings (not counted in `hidden`). */
 export interface TreeDeck {
   id: string
   parent: string | null
@@ -67,6 +68,7 @@ export interface TreeDeck {
   hidden: number | null
   capped: boolean
   shown?: number
+  left?: number
 }
 
 /** Tree: the band every card of one depth sits in. */
@@ -355,7 +357,11 @@ export function layoutTree(opts: LayoutOptions): BoardLayout {
     if (folded.length > 0 || (more?.kind === 'more' && (more.hidden == null || more.hidden > 0))) {
       const id = deckId(parent)
       const m = more?.kind === 'more' ? more : undefined
-      decks.set(id, { id, parent, folded, hidden: m ? m.hidden : 0, capped: !!m?.capped, ...(m?.shown != null ? { shown: m.shown } : {}) })
+      const left = m?.left ?? 0
+      decks.set(id, {
+        id, parent, folded, hidden: !m ? 0 : m.hidden == null ? null : m.hidden - left, capped: !!m?.capped,
+        ...(m?.shown != null ? { shown: m.shown } : {}), ...(left > 0 ? { left } : {}),
+      })
       for (const f of folded) foldedTo.set(f, id)
       row.push({ id, kind: 'deck' })
     }

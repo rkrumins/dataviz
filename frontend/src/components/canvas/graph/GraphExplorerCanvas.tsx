@@ -269,6 +269,12 @@ const REVEAL_FOLLOW_MS = 3000
 /** The most entities the board draws together for the Focus Lens's Show on canvas: as many as one
  *  container keeps beside its window, so drawing one never puts back another. */
 const SHOW_MAX = KEPT_PER_CONTAINER
+/** The most entities gone to under Show only or Hide that stay drawn, whatever the filter says (the
+ *  oldest go first). */
+const REVEALED_MAX = 2 * SHOW_MAX
+/** The search's Show only or Hide stands: a mode that leaves out, and matches to go by. */
+const isFiltering = (s: { canvasFilterMode: string; matchUrnSet: ReadonlySet<string> }) =>
+  s.canvasFilterMode !== 'highlight' && s.matchUrnSet.size > 0
 
 /** An entity the board is going to: the path it was asked along (else as loaded), and who waits to
  *  hear where the reader landed. */
@@ -378,12 +384,45 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     ? (scopeTotal != null ? Math.max(0, scopeTotal - scopeLoaded) || null : null)
     : feed.total != null ? Math.max(0, feed.total - topLevelCount) || null : null
   const topMore = useMemo(() => (hasTopMore ? { hidden: topHidden } : undefined), [hasTopMore, topHidden])
+  const liveSelection = useCanvasStore((s) => s.selectedNodeIds)
+  // A trace's selection is its own: the board's rows keep the one it was left with.
+  const [heldSelection, setHeldSelection] = useState<readonly string[] | null>(null)
+  const selectedForRows = heldSelection ?? liveSelection
+  // ── The search's Show only and Hide ─────────────────────────────
+  const matchSet = useSearchStore((s) => s.matchUrnSet)
+  const matchesBelow = useSearchStore((s) => s.ancestorMatchCounts)
+  const filterMode = useSearchStore((s) => s.canvasFilterMode)
+  const filtering = isFiltering({ canvasFilterMode: filterMode, matchUrnSet: matchSet })
+  /** What go-tos and Show on canvas asked for while a filter stood: drawn all the same, until the
+   *  filter is put away. */
+  const [revealed, setRevealed] = useState<readonly string[]>(NO_IDS)
+  const keepRevealed = useCallback((ids: readonly string[]) => {
+    if (isFiltering(useSearchStore.getState())) setRevealed((cur) => [...new Set([...cur, ...ids])].slice(-REVEALED_MAX))
+  }, [])
+  useEffect(() => useSearchStore.subscribe((state) => {
+    if (!isFiltering(state)) setRevealed((cur) => (cur.length === 0 ? cur : NO_IDS))
+  }), [])
+  // Show only draws the matches and what holds them; Hide draws all but the matches. Drawn all the
+  // same, with what holds them: the selection, what a reveal keeps beside a window or asked for.
+  const boardFilter = useMemo(() => {
+    if (!filtering) return undefined
+    const always = new Set<string>()
+    const keep = (id: string) => {
+      for (let p: string | undefined = id; p !== undefined && !always.has(p); p = containment.parentEdgeOf.get(p)?.source) always.add(p)
+    }
+    for (const id of selectedForRows) keep(id)
+    for (const ids of keptMap.values()) for (const id of ids) keep(id)
+    for (const id of revealed) keep(id)
+    return filterMode === 'isolate'
+      ? (id: string) => always.has(id) || matchSet.has(id) || (matchesBelow.get(id) ?? 0) > 0
+      : (id: string) => always.has(id) || !matchSet.has(id)
+  }, [filtering, filterMode, matchSet, matchesBelow, selectedForRows, keptMap, revealed, containment])
   const browseVisible = useMemo(() => probe.time('board.visible', () => buildVisibleTree({
     nodes, nodeIndex, containment, expanded, windows,
     loading: loadingNodes ?? EMPTY_SET, failed: failedNodes ?? EMPTY_SET, pagerHasMore,
     scopeRootId, canContain, frameWindow: WINDOW.frame, rowsWindow: WINDOW.rows, topMore,
-    windowMax: WINDOW_MAX, kept: keptMap,
-  })), [nodes, nodeIndex, containment, expanded, windows, loadingNodes, failedNodes, pagerHasMore, scopeRootId, canContain, topMore, keptMap])
+    windowMax: WINDOW_MAX, kept: keptMap, filter: boardFilter,
+  })), [nodes, nodeIndex, containment, expanded, windows, loadingNodes, failedNodes, pagerHasMore, scopeRootId, canContain, topMore, keptMap, boardFilter])
   // In a trace, the trace's frame; the board's own is kept as it is, to come back to. What follows
   // from it (lines, layout, nodes) is the browse board's own wherever it would change the board.
   const visible = traceTree ?? browseVisible
@@ -581,10 +620,6 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
 
   // Tree: what a row's deck never folds away — the selection, and the cards the reader took out of
   // a deck (for this visit).
-  const liveSelection = useCanvasStore((s) => s.selectedNodeIds)
-  // A trace's selection is its own: the board's rows keep the one it was left with.
-  const [heldSelection, setHeldSelection] = useState<readonly string[] | null>(null)
-  const selectedForRows = heldSelection ?? liveSelection
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(EMPTY_SET)
   const featured = useMemo(
     () => (arrangement === 'tree' ? new Set([...selectedForRows, ...unfolded]) : EMPTY_SET),
@@ -1410,6 +1445,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const goThere = useCallback((id: string, path?: readonly string[]): Promise<RevealOutcome> => new Promise((resolve) => {
     // A reveal asked before this one landed lands nowhere now.
     pendingReveal.current?.landed?.(LANDED_NOWHERE)
+    // Under Show only or Hide, what the reader goes to is drawn all the same (a trace's own aside).
+    if (!tracingRef.current) keepRevealed([id])
     const pending: PendingReveal = { id, path, landed: resolve }
     pendingReveal.current = pending
     // The reader asked for the camera: the board is not framed over it when its lineage lands.
@@ -1429,7 +1466,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       const deepest = [...(path ?? pathTo(id))].reverse().find((step) => revealBoxOf(step))
       resolve(deepest ? { landedOn: 'ancestor', urn: deepest, displayName: nameOf(L.nodeIndex.get(deepest), deepest) } : LANDED_NOWHERE)
     }, REVEAL_GIVE_UP_MS)
-  }), [advanceReveal, goTo, pathTo, revealBoxOf])
+  }), [advanceReveal, goTo, pathTo, revealBoxOf, keepRevealed])
   // ── Trace: in and out ──────────────────────────────────────────
   /** The board as the reader left it for a trace — its camera and selection — put back on exit. */
   const browseSnap = useRef<{ camera: Camera | null; nodes: string[]; edges: string[] } | null>(null)
@@ -1591,12 +1628,11 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   useEffect(() => { searchRef.current = search })
   // The matches behind each "+N more" and in each deck: counted once per search answer and board.
   const [boardMatches] = useState(() => new BoardMatches())
-  const matchSet = useSearchStore((s) => s.matchUrnSet)
-  const matchesBelow = useSearchStore((s) => s.ancestorMatchCounts)
   useEffect(() => {
-    boardMatches.set(matchSet.size === 0 ? NO_MATCHES
+    // Hide offers none: the matches are what it leaves out.
+    boardMatches.set(matchSet.size === 0 || (filterMode === 'hide' && !traceTree) ? NO_MATCHES
       : hiddenMatches(visible, { has: (id) => matchSet.has(id), below: (id) => matchesBelow.get(id) ?? 0 }, layout.decks))
-  }, [boardMatches, visible, layout, matchSet, matchesBelow])
+  }, [boardMatches, visible, layout, matchSet, matchesBelow, filterMode, traceTree])
   // A tile's "✦ N matches": the standing search, asked again for that container's own children
   // (a private ask — the board's highlights stay the search's), and up to 24 kept beside its window.
   const showMatchesIn = useCallback(async (owner: string) => {
@@ -1656,6 +1692,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     if (!focus || tracingRef.current) return
     const paths = await prepareShown(picked)
     if (tracingRef.current) return
+    keepRevealed(picked)
     const { selectedNodeIds, selectNode: select } = useCanvasStore.getState()
     // Selecting the one selection again would clear it.
     if (paths.has(focus) && !(selectedNodeIds.length === 1 && selectedNodeIds[0] === focus)) select(focus)
@@ -1685,7 +1722,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     if (drawn.length < picked.length) {
       notify('warning', `${(picked.length - drawn.length).toLocaleString()} of ${picked.length.toLocaleString()} couldn’t be shown on the board.`)
     }
-  }, [prepareShown, advanceShow, revealBoxOf, frameDrawn, notify])
+  }, [prepareShown, advanceShow, revealBoxOf, frameDrawn, notify, keepRevealed])
 
   const actions = useMemo<BoardActions>(() => ({
     toggle: (id) => {
@@ -1715,7 +1752,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       const L = latest.current
       const item = L.visible.items.get(ownerId)
       const display = item?.kind === 'entity' && item.display === 'rows' ? 'rows' : 'frame'
-      const loaded = childrenOf(L.containment, ownerId).length
+      // What a filter left out is no part of the window: past what passes, the next page is asked.
+      const left = item?.kind === 'entity' ? item.filteredOut ?? 0 : 0
+      const loaded = left > 0 && item?.kind === 'entity' ? item.loadedChildren - left : childrenOf(L.containment, ownerId).length
       const next = explorer.getState().showMore(ownerId, display, loaded)
       if (next > loaded && L.pagerHasMore(ownerId) !== false) void L.loadChildren(ownerId)
     },

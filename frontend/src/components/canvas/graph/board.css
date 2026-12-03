@@ -462,7 +462,8 @@
     10px 10px 0 -1px var(--nx-bg-elevated), 10px 10px 0 0 rgb(15 23 42 / 0.06);
   transition: transform 140ms ease, box-shadow 140ms ease;
 }
-.gx-board .gx-deck:hover {
+/* Not a tile with nothing to show (`:where` keeps the dark theme's rules after this one winning). */
+.gx-board .gx-deck:hover:where(:enabled) {
   transform: translateY(-1px);
   border-color: rgb(var(--nx-accent-lineage-rgb) / 0.35);
   box-shadow:
@@ -487,7 +488,7 @@
     8px 8px 0 -1px var(--nx-bg-elevated), 8px 8px 0 0 rgb(15 23 42 / 0.06);
   transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
 }
-.gx-board .gx-more:hover {
+.gx-board .gx-more:hover:where(:enabled) {
   transform: translateY(-1px);
   border-color: rgb(var(--nx-accent-lineage-rgb) / 0.35);
   box-shadow:

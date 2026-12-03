@@ -52,6 +52,12 @@ export interface VisibleModelInput {
    *  down. A child only a reveal brought (no page) is drawn only when kept: warming a search hit up
    *  never shifts a window. */
   kept?: ReadonlyMap<string, ReadonlySet<string>>
+  /** What a filter lets the board draw (the search's Show only and Hide): asked of an open
+   *  container's children after their order and before its window, and of the top of the board's
+   *  (container null). A child kept beside a window always passes. Rows or frame, what is loaded,
+   *  empty and skeletons still come from every child: a filter never turns a frame into rows, nor
+   *  a container whose loaded children all fail it into one that loads its first page again. */
+  filter?: (id: string, container: string | null) => boolean
 }
 
 /** Natural order ("table_2" before "table_10"), case-insensitive. */
@@ -95,7 +101,7 @@ export const isRevealOnly = (node: LineageNode | undefined) => node?.data?.viaRe
 export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
   const {
     nodes, nodeIndex, containment, expanded, windows, loading, failed, pagerHasMore,
-    scopeRootId, canContain, frameWindow, rowsWindow, skeletonMax = 6, topMore, windowMax, kept,
+    scopeRootId, canContain, frameWindow, rowsWindow, skeletonMax = 6, topMore, windowMax, kept, filter,
   } = input
   const items = new Map<string, VisibleItem>()
   const children = new Map<string, string[]>()
@@ -159,10 +165,13 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     const display: EntityDisplay = !open ? 'card' : leavesOnly ? 'rows' : 'frame'
     const window = Math.max(0, windows[id] ?? (display === 'rows' ? rowsWindow : frameWindow))
     const keptHere = kept?.get(id)
+    // What a filter lets through, in order: the window takes from these.
+    const passing = open && filter ? kids.filter((k) => !!keptHere?.has(k) || filter(k, id)) : kids
+    const filteredOut = kids.length - passing.length
     let paged = 0
     // The window takes the first children pages brought; what is kept is drawn beside it, in order.
-    const shown = !open ? [] : !keptHere ? kids.slice(0, window)
-      : kids.filter((k) => (!isRevealOnly(nodeIndex.get(k)) && paged++ < window) || keptHere.has(k))
+    const shown = !open ? [] : !keptHere ? passing.slice(0, window)
+      : passing.filter((k) => (!isRevealOnly(nodeIndex.get(k)) && paged++ < window) || keptHere.has(k))
     const total = count != null ? Math.max(count, kids.length) : null
     // No page read yet and nothing counted: a container a reveal went through holds more than the
     // step it keeps, as far as anyone knows.
@@ -178,7 +187,9 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
       hiddenChildren: hidden, loading: isLoading, failed: isFailed,
       empty: open && kids.length === 0 && !isLoading && !isFailed && (count === 0 || pagerHasMore(id) === false),
       passThrough: false, chain: NO_CHAIN, level: 0,
-      capped: open && windowMax != null && window >= windowMax[display === 'rows' ? 'rows' : 'frame'] && (hidden == null || hidden > 0),
+      // Capped only with more that passes left: what a filter left out, Focus inside leaves out too.
+      capped: open && windowMax != null && window >= windowMax[display === 'rows' ? 'rows' : 'frame'] && (hidden == null || hidden > filteredOut),
+      ...(filteredOut > 0 ? { filteredOut } : {}),
     }
     items.set(id, entity)
 
@@ -203,7 +214,11 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
       }
       if (hidden == null || hidden > 0) {
         const mid = moreTileId(id)
-        items.set(mid, { kind: 'more', id: mid, parentId: id, ownerId: id, depth: depth + 1, hidden, ...(entity.capped ? { capped: true, shown: shown.length } : {}) })
+        items.set(mid, {
+          kind: 'more', id: mid, parentId: id, ownerId: id, depth: depth + 1, hidden,
+          ...(entity.capped ? { capped: true, shown: shown.length } : {}),
+          ...(filteredOut > 0 ? { left: filteredOut } : {}),
+        })
         drawn.push(mid)
       }
       children.set(id, drawn)
@@ -248,15 +263,22 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     }
   }
   const roots: string[] = []
+  // The top of the board is filtered as a container's children are; what a reveal keeps there passes.
+  const keptAtTop = kept?.get(scopeRootId && nodeIndex.has(scopeRootId) ? scopeRootId : TOP)
+  const leftOut = new Set<string>()
   for (const id of rootIds) {
+    if (filter && !keptAtTop?.has(id) && !filter(id, null)) { leftOut.add(id); continue }
     place(id, null, 0)
     if (items.has(id)) roots.push(id)
   }
   for (const id of roots) if (isOpenFrame(items.get(id))) finish(id, NO_CHAIN, 1)
-  if (topMore && (topMore.hidden == null || topMore.hidden > 0)) {
+  const notLoaded = topMore != null && (topMore.hidden == null || topMore.hidden > 0)
+  if (notLoaded || leftOut.size > 0) {
     const mid = moreTileId(null)
-    items.set(mid, { kind: 'more', id: mid, parentId: null, ownerId: null, depth: 0, hidden: topMore.hidden })
+    // Filtered, how many of those not loaded would pass is not known.
+    const hidden = notLoaded ? (filter ? null : topMore!.hidden) : leftOut.size
+    items.set(mid, { kind: 'more', id: mid, parentId: null, ownerId: null, depth: 0, hidden, ...(leftOut.size > 0 ? { left: leftOut.size } : {}) })
     roots.push(mid)
   }
-  return { roots, items, children }
+  return { roots, items, children, ...(leftOut.size > 0 ? { leftOut } : {}) }
 }

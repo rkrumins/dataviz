@@ -62,6 +62,9 @@ export interface VisibleEntity extends ItemBase {
   /** Open, showing as many of its children as a window may, with more left out: Show more can
    *  add none — Focus inside shows them all. */
   capped: boolean
+  /** Loaded children a filter left out (the search's Show only and Hide), counted in
+   *  `hiddenChildren`: Show more brings none of them. Absent: none. */
+  filteredOut?: number
 }
 
 export interface VisibleRow extends ItemBase {
@@ -81,6 +84,8 @@ export interface VisibleMore extends ItemBase {
   /** Its container shows all a window may (`VisibleEntity.capped`); how many that is. */
   capped?: boolean
   shown?: number
+  /** Of those it stands for, how many a filter left out: Show more brings none of them. */
+  left?: number
 }
 
 export interface VisibleSkeleton extends ItemBase {
@@ -98,6 +103,9 @@ export interface VisibleTree {
   /** Drawn container (frame, or a tree arrangement's open card) → its drawn children in base
    *  order: entities, then skeletons, then its more tile. Rows are not listed here. */
   children: ReadonlyMap<string, readonly string[]>
+  /** Entities a filter left out of the top of the board: the top's tile stands for them, and
+   *  their lines end there. */
+  leftOut?: ReadonlySet<string>
 }
 
 /** Id of a container's "+N more" tile; `null` owner = the top of the board. */

@@ -118,6 +118,9 @@ export function lineFrontier(tree: VisibleTree): LineFrontier {
       else if (item.hiddenChildren !== 0) holders.push(item.id)
     }
   }
+  // Left out of the top of the board by a filter: asked as the closed cards they would be — their
+  // flows end at the top's tile. A filter hides cards, never flows.
+  for (const id of tree.leftOut ?? []) rows.push(id)
   return { rows, holders }
 }
 
@@ -183,7 +186,10 @@ export function endPlacer(tree: VisibleTree, parentOf: (id: string) => string | 
       : null
 
   // An entity lands on itself when drawn (its card, header or row), else on the nearest drawn
-  // container above it — and so does every entity on the way up, which is remembered with it.
+  // container above it — and so does every entity on the way up, which is remembered with it. One
+  // a filter left out of the top of the board (or under one) lands on the top's tile.
+  const leftOut = tree.leftOut
+  const topEnd = leftOut && items.has(moreTileId(null)) ? endAt(moreTileId(null), '') : null
   const placed = new Map<string, LineEnd | null>()
   const placeOf = (id: string): LineEnd | null => {
     const known = placed.get(id)
@@ -196,12 +202,13 @@ export function endPlacer(tree: VisibleTree, parentOf: (id: string) => string | 
     }
     const path = [id]
     const seen = new Set(path)
-    let end: LineEnd | null = null
-    for (let p = parentOf(id); p !== undefined && !seen.has(p); p = parentOf(p)) {
+    let end: LineEnd | null = topEnd && leftOut!.has(id) ? topEnd : null
+    for (let p = end ? undefined : parentOf(id); p !== undefined && !seen.has(p); p = parentOf(p)) {
       const above = items.get(p)
       if (above) { end = endFor(p, above); break }
       const hit = placed.get(p)
       if (hit !== undefined) { end = hit; break }
+      if (topEnd && leftOut!.has(p)) { end = topEnd; break }
       seen.add(p)
       path.push(p)
     }

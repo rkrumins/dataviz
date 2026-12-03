@@ -24,7 +24,7 @@
  */
 import { Fragment, memo, useMemo, type CSSProperties, type ReactNode } from 'react'
 import type { NodeProps } from '@xyflow/react'
-import { ArrowDownLeft, ArrowUpRight, ChevronRight, Ellipsis, Focus, GitBranch, GripVertical, Info, Layers, Plus, RotateCw, Search } from 'lucide-react'
+import { ArrowDownLeft, ArrowUpRight, ChevronRight, Ellipsis, EyeOff, Focus, GitBranch, GripVertical, Info, Layers, Plus, RotateCw, Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { useCanvasIdentityProperty } from '@/components/dataSource/NodeIdentity'
@@ -669,7 +669,11 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
   const entity = data.entity
   const facts = useFacts(node, t.facts)
   const noun = useChildNoun(look.childNoun, entity.childCount ?? entity.loadedChildren)
-  const moreNoun = useChildNoun(look.childNoun, entity.hiddenChildren ?? 2)
+  // Rows the search's Show only or Hide left out, and the rows Show more can still bring.
+  const left = entity.filteredOut ?? 0
+  const beyond = entity.hiddenChildren == null ? null : entity.hiddenChildren - left
+  const onlyLeft = left > 0 && beyond === 0
+  const moreNoun = useChildNoun(look.childNoun, onlyLeft ? left : beyond ?? 2)
   const mark = useSearchMark(id)
   const traced = useTraceMark(id)
   const change = useChangeMark(id, node?.data?.isPending)
@@ -724,11 +728,18 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
             <button type="button" className="nodrag nopan inline-flex items-center gap-1 text-[11.5px] text-accent-lineage hover:underline" onClick={(e) => { e.stopPropagation(); actions.retry(id) }}>
               <RotateCw className="w-3 h-3" /> Couldn’t load — retry
             </button>
+          ) : onlyLeft ? (
+            <span className="inline-flex items-center gap-1 text-[11.5px] text-ink-muted">
+              <EyeOff className="w-3 h-3" /> {left.toLocaleString()} {moreNoun} left out by the search
+            </span>
           ) : (
             <button type="button" className="nodrag nopan inline-flex items-center gap-1 text-[11.5px] font-medium text-accent-lineage hover:underline" onClick={(e) => { e.stopPropagation(); actions.showMore(id) }}>
               <Plus className="w-3 h-3" />
-              {entity.hiddenChildren == null ? 'Show more' : `${entity.hiddenChildren.toLocaleString()} more ${moreNoun} · Show more`}
+              {beyond == null ? 'Show more' : `${beyond.toLocaleString()} more ${moreNoun} · Show more`}
             </button>
+          )}
+          {left > 0 && !onlyLeft && !entity.failed && (
+            <span className="ml-auto pl-2 text-[11px] text-ink-muted whitespace-nowrap">{left.toLocaleString()} left out</span>
           )}
           <PortRails end={`${id}#more`} />
         </div>
