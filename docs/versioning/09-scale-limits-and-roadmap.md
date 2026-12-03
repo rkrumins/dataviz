@@ -231,6 +231,35 @@ the export or the read modes.
   - The causes, the leads and what done looks like are in §10, Further work found by the scale
     runs, items 1 to 3.
 
+### The full-update round trip: export, change every row, import, publish
+
+What people hit and the harness never measured until December 2026: export a published graph,
+change a property on every node and relationship, import the file back by `entity_id`, publish,
+and land the change in FalkorDB. Then again. `run roundtrip --cycles N` does exactly that
+(`bench_versioning.py`), on one 4-CPU, 15 GB machine with Postgres 16 at its default settings
+(128 MB of shared buffers).
+
+Before, each import window looked its entities up by reading every version of them ever written,
+on every branch. Each round trip adds two versions of every entity it changes, so every cycle cost
+more than the last. Current state is now read from each branch's heads, which carry each entity's
+identity under their own indexes ([02](02-data-model.md)). The landing reads FalkorDB first only
+for an entity that may have lost a property ([04](04-projection-and-cache.md)).
+
+At 100,000 nodes and 100,000 relationships:
+
+| Step | Before: cycles 1 → 4 | Now: the last six of 14 round trips on one graph |
+|------|---------------------:|-------------------------------:|
+| Import | 295, 159, 188, 216 s | 83–96 s |
+| Publish (its lock held throughout) | 26, 29, 29, 28 s | 31–34 s |
+| Landing in FalkorDB | 51, 55, 55, 55 s | 33–36 s |
+
+Before, the median import window went from 9.6 s at the second cycle to 14.3 s at the fourth, and
+its slowest statements were the existing-edge lookups (2.3 s each).
+
+The import no longer grows with history: round trips 9 to 14 on one graph each imported in
+83–96 s, with no trend from one to the next. The publish is no faster (31–34 s, against 26–29 s
+before), and its lock covers the whole squash (§10, Further work, item 1).
+
 ### Measuring at your size
 
 CI runs the 1M + 1M graph end to end every week (`.github/workflows/versioning-scale.yml`, also on
@@ -257,6 +286,7 @@ $B run undo --state s.json --label undo
 $B run property --state s.json --label property-again
 $B run publish --field-rules hold --state s.json --label publish-fields
 $B run readmodes --nodes 5000000 --edges 5000000 --changes 100000 --state s.json --label readmodes
+$B run roundtrip --cycles 3 --state s.json --label roundtrip
 $B report --state s.json --md report.md
 ```
 
@@ -268,6 +298,17 @@ one, checks a refusal's count.
 
 Watch each step's peak memory (flat in the graph's size), its time (linear), how long the publish
 held the graph's publish lock, and how much Postgres and FalkorDB grew.
+
+`run roundtrip` repeats, `--cycles` times on the published graph, what a person or a script does
+to change every entity: export main as NDJSON, change one property of every node and relationship
+in the file, import it back into a new draft by `entity_id`, publish, and land the change in
+FalkorDB. It reports each stage of each cycle, and holds the last cycle to within 20% of the
+first: a stage that costs what the graph's history holds, rather than what its rows change, grows
+from cycle to cycle. The `versioning-scale` workflow runs it as a job of its own (`cycles`,
+`roundtrip_nodes`, `roundtrip_edges`; three cycles at 100k + 100k by default, the size its time
+targets are set for). Run nothing else against the same databases meanwhile: the integration
+suite's session cleanup (`tests/integration/conftest.py`) unpins every `gvt_*` key the harness
+projects into, and deletes the keys.
 
 `run readmodes` measures what readers get while a change lands, in each read mode
 ([04](04-projection-and-cache.md) §5, Read modes): the published graph seeded whole into a key of its
@@ -664,6 +705,8 @@ give only their defaults. [Versioned Graph Settings](/guide/versioned-graph-sett
 | `GRAPHVER_GRAPH_LOCK_TIMEOUT_MS` | `5000` | longest wait for any one graph, draft, lifecycle, move, PR or graph-row lock; a write `_retry_seq` retries (save, checkpoint, pull, publish, merge, revert, restore, sync, bulk ingest) tries `GRAPHVER_COMMIT_MAX_RETRIES` times before 503 `lock_busy`, anything else answers it after one wait |
 | `GRAPHVER_FORK_REWIND_MAX` / `_WARN` | `200000` / `50000` | entities a fork's patch set may classify before its reads go to Postgres / parent changes not taken in that recommend an update ([17](17-forks-and-residency.md) §2, §7) |
 | `GRAPHVER_OVERLAY_CACHE_ENTRIES` | `400000` | entries the overlay deltas a process keeps for drafts' and forks' reads hold together: about 1.2 KB each (0.74 KB a draft's, 0.87 KB a fork's, measured, before allocator slack and the chains a rollup read keeps), so under 512 MB a process; an evicted delta is built again on its next read, 2 to 6 s at 50,000 to 145,000 entries |
+| `GRAPHVER_HEADS_INDEX_READS` | on | current state found by key through the heads' identity columns ([02](02-data-model.md)): an import's nodes by urn or qualified name and relationships by their ends, a node's incident relationships, the landing's relationship ends; `0` sends every one of these to the version log, as before |
+| `GRAPHVER_HEADS_CORRECTION_MAX` | `50000` | entities a branch may have changed since a pinned layer's seq for that layer's identity lookups to correct the heads; past it they read the log |
 | `GRAPHVER_SET_FIELDS` | `tags` | payload fields merged as unordered sets in 3-way merge |
 | `IMPORT_COMMIT_WINDOW` / `INLINE_IMPORT_MAX` | `10000` / `5000` | import windowing / inline-vs-async threshold |
 | `OBJECT_STORE_BACKEND` | `database` | where import/export artifacts live: `database`, `local` (a shared mount) or `s3` (opt-in) |
@@ -790,6 +833,13 @@ are set for 100k + 100k. A missed target is reported but doesn't fail the run. T
      prepares its pages outside the lock and only writes under it.
    - *Done when* a page costs the same at the start and at the end, and a publish of 5M + 5M takes
      about five times as long as one of 1M + 1M, its lock held for no longer.
+   - *Since (December 2026).* A page asks `main` for its ids at the base through `main`'s heads.
+     An entity whose head is at or before the base is that head. Only one changed since is probed
+     in the log, one index probe each ([02](02-data-model.md)). So a page no longer sorts every
+     version its ids ever had. The 1M and 5M runs haven't been repeated since. At 500,000 + 500,000
+     on the harness's 4-CPU machine, a publish of 1,000,000 changes took 271 s for the first load
+     and 194 s and 206 s for the two full updates after it. The lock was held throughout.
+     Preparing the pages outside the lock is still to do.
 
 2. **The import: each window costs more than the last, and memory grows with the graph.**
    - *Measured.* The last tenth of the edge windows took 168% longer than the first at 5M, 167%
@@ -805,6 +855,13 @@ are set for 100k + 100k. A missed target is reported but doesn't fail the run. T
        `tracemalloc` snapshots at the 100th window and the 400th.
    - *Done when* each tenth of the windows takes within 20% of the first (the harness's target),
      and peak memory is within 100 MB at 100k, 1M and 5M.
+   - *Since (December 2026).* An edge window looks up only the (source, target) pairs its rows
+     name, and a node is found by urn or qualified name, both through the heads' identity indexes
+     ([02](02-data-model.md)). Neither reads history any more: at 100k + 100k a full-update round
+     trip's import costs the same every cycle (§2, The full-update round trip). A first load still grows:
+     at 500,000 + 500,000 the last tenth of its edge windows took 52% longer than the first.
+     Peak memory was 370 MB at 100k + 100k and 355 MB at 500k + 500k on the harness's machine, the
+     same as before these changes at 100k.
 
 3. **The read modes at 5,000,000: after items 1 and 2.**
    - The 5M run spent 5.5 hours on the import and the publish, so it measured no read mode.
