@@ -1,6 +1,7 @@
 /**
  * The board's stand-ins: the "+N more" tile a container shows for the children it doesn't draw
- * (or the top of the board for what it has not loaded), the skeleton card a container shows while
+ * (or the top of the board for what it has not loaded; in a trace, what the trace holds past what
+ * it draws), the skeleton card a container shows while
  * its first page loads, and — focused inside a container — the chips at the board's edges for
  * lineage with what lies outside it.
  */
@@ -19,13 +20,14 @@ import { formatCount } from '../lines/geometry'
 import { useBoardActions } from '../boardContext'
 import { lightClass, useEntityLight } from '../state/boardFocus'
 import { useHiddenMatches } from '../state/boardMatches'
+import { useBoardEntity, useTracing } from '../state/boardTrace'
 import { sameBoardNode, type BoardNode, type StubNodeData } from '../toFlow'
 import { PortRails } from './PortRails'
 
 /** What a container's "+N more" stands for, as a noun: the one type it holds, plural ("tables") —
  *  else "items". */
 function useMoreNoun(ownerId: string | null, count: number): string {
-  const owner = useCanvasStore((s) => (ownerId ? nodeIndexOf(s.nodes).get(ownerId) : undefined))
+  const owner = useBoardEntity(ownerId)
   const ownerType = useViewEntityType(String(owner?.data?.type ?? ''))
   const holds = ownerType?.hierarchy?.canContain ?? []
   const childType = holds.length === 1 ? holds[0] : ''
@@ -35,7 +37,9 @@ function useMoreNoun(ownerId: string | null, count: number): string {
 }
 
 /** The children a container does not draw: a small stack of cards — how many, of what, and how to
- *  see them (show more; at a window's cap, focus inside; at the top of the board, load more). */
+ *  see them (show more; at a window's cap, focus inside; at the top of the board, load more). In a
+ *  trace it shows more of what the trace holds, and nothing that would leave the trace: no search,
+ *  no focusing inside — a window at its cap says so. */
 export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode>) {
   const actions = useBoardActions()
   const light = useEntityLight(id)
@@ -43,23 +47,27 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
   const noun = useMoreNoun(more?.ownerId ?? null, more?.hidden ?? 2)
   // Matches of the search standing behind it.
   const matches = useHiddenMatches(id)
+  const tracing = useTracing()
   if (!more) return null
   const top = more.ownerId == null
   const count = more.hidden == null ? null : more.hidden.toLocaleString()
   // A window at its cap: Show more would add none — focused inside, the container shows them all.
   const capped = more.shown != null && more.ownerId != null
   const of = capped && more.hidden != null ? `Showing ${more.shown!.toLocaleString()} of ${(more.shown! + more.hidden).toLocaleString()}` : null
-  const Icon = capped ? Focus : Plus
+  // A trace can't focus inside: at its cap, the tile only says how many it shows.
+  const atCap = capped && tracing
+  const Icon = capped && !tracing ? Focus : Plus
   return (
     <div className="relative h-full w-full">
       <button
         type="button"
-        className={cn('gx-more nodrag nopan relative h-full w-full rounded-[14px] border flex items-center gap-3 px-3 text-left', !top && 'pr-11', matches > 0 && 'gx-more--matches', lightClass(light))}
+        className={cn('gx-more nodrag nopan relative h-full w-full rounded-[14px] border flex items-center gap-3 px-3 text-left disabled:cursor-default', !top && !tracing && 'pr-11', matches > 0 && 'gx-more--matches', lightClass(light))}
         data-tile-id={id}
         data-capped={capped || undefined}
         data-matches={matches || undefined}
+        disabled={atCap}
         onClick={(e) => { e.stopPropagation(); if (capped) actions.focusInside(more.ownerId!); else actions.showMore(more.ownerId) }}
-        aria-label={capped ? `${of ?? 'Showing as many as fit'} — focus inside to see them all` : top ? 'Load more top-level entities' : `Show more (${count ?? 'more'} not shown)`}
+        aria-label={atCap ? (of ?? 'Showing as many as a trace draws') : capped ? `${of ?? 'Showing as many as fit'} — focus inside to see them all` : top && !tracing ? 'Load more top-level entities' : `Show more (${count ?? 'more'} not shown)`}
       >
         <span className="gx-more__icon w-8 h-8 rounded-[10px] flex items-center justify-center flex-shrink-0 bg-accent-lineage/10 text-accent-lineage">
           <Icon className="w-4 h-4" />
@@ -68,7 +76,7 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
           <span className="gx-tile-label block truncate text-[13px] font-semibold text-ink">
             {capped ? (of ?? 'As many as fit') : count == null ? `More ${top ? '' : noun}`.trim() : `+${count} more ${top ? '' : noun}`.trim()}
           </span>
-          <span className="gx-detail block truncate text-[11px] text-ink-muted">{capped ? 'Focus inside to see them all' : top ? 'Load more' : 'Show more'}</span>
+          <span className="gx-detail block truncate text-[11px] text-ink-muted">{atCap ? 'As many as a trace draws' : capped ? 'Focus inside to see them all' : top && !tracing ? 'Load more' : 'Show more'}</span>
         </span>
       </button>
       {/* The search's matches it stands for: shown beside the window on request. */}
@@ -84,7 +92,7 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
         </button>
       )}
       {/* Search what it stands for: the search box, scoped to its container. */}
-      {!top && (
+      {!top && !tracing && (
         <button
           type="button"
           className="gx-more__find nodrag nopan absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"

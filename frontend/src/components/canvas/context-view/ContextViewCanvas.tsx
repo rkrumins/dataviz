@@ -231,6 +231,7 @@ import {
   type TraceHistoryEntryRecord,
 } from '@/hooks/lib/traceHistoryStack'
 import { FULL_WALK_INITIAL_DEPTH } from '@/hooks/useLensWalk'
+import { openingTraceDepth } from '@/hooks/lib/traceDepth'
 import { useResolvedNames } from '@/hooks/useResolvedNames'
 import { buildTraceShareLink, decodeTraceShare } from '@/hooks/lib/traceShareCodec'
 import type { TraceShareSummary } from '@/components/canvas/trace/TraceSharePopover'
@@ -264,15 +265,6 @@ const EMPTY_TRACE_NODES: ReadonlySet<string> = new Set<string>()
 /** "Nothing hidden" for the edge projection while the OVERLAY draws: a
  *  trace's hidden types are its own, ephemeral set — never browse's. */
 const EMPTY_TYPE_SET: ReadonlySet<string> = new Set<string>()
-
-/** The hops a new trace opens on: the reader's default (preferences), within the hops the walk
- *  holds. */
-function openingTraceDepth(): { up: number; down: number } {
-  const depth = usePreferencesStore.getState().defaultTraceDepth
-    ?? usePreferencesStore.getInitialState().defaultTraceDepth
-  const within = (n: number) => (Number.isFinite(n) ? Math.max(0, Math.min(FULL_WALK_INITIAL_DEPTH, Math.round(n))) : 1)
-  return { up: within(depth.up), down: within(depth.down) }
-}
 
 /**
  * ONE ontology lookup for the Flows panel's rows, the overlay's colour

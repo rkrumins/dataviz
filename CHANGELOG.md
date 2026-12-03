@@ -231,15 +231,29 @@ Every new capability ships behind its own switch, off by default.
     three seconds after you went to an entity, the camera kept going back to it as the board
     settled, so a Fit, a zoom or a drag in that time was undone. Now the camera follows it only
     until you do something.
-  - **Tracing on the board, the groundwork** (the board's Trace button still says "not yet"):
-    the pieces the board draws a trace with, each tested on its own — the trace's frame (one lane,
-    each chain under its highest walked ancestor; a card's count and its "+N more" only ever about
-    its children on the lineage; the 200 top-level entities nearest the focus, the rest behind a
-    "+N more"; past 4,000 cards the deepest open containers close first, never one that holds a
-    traced entity), each card's column by the Lens's hop rule (upstream left of the focus,
-    downstream right), and the trace's lines drawn between the cards and rows their ends land on.
-    The graph harness traces too: its stand-in server answers the trace walk as the server does,
-    page by page. A trace's telemetry now says which canvas traced (`surface`).
+  - **Trace on the board:** press **T** on what is selected (up to 25 entities), Shift +
+    double-click a card or a column, or use a card's **Trace** hover tool, the menu's **Trace
+    Lineage** or the drawer's **Root Cause**, **Impact** and **Full Lineage**. The board becomes the
+    trace, drawn in Flow with a column per hop: what you traced in the middle ("Focus"), what feeds
+    it to the left ("1 up", "2 up"…), what it feeds to the right. Each card wears its part — what
+    you traced in the accent, upstream and downstream in the lineage's colours, the containers the
+    flow only passes through stepped back — and says how much inside it is on the lineage ("4 on
+    this lineage"); entities the board never loaded are drawn from the trace. Opening a card, Show
+    more and the depth (Trace settings) change only the trace: nothing is asked for again within
+    what was walked. From the press of T the board is read-only — nothing is edited, moved or
+    arranged, and Focus inside, search inside and the layout switch wait — and the menu adds to the
+    trace, removes from it or traces from a card. **Esc** (once a popover over the board has closed)
+    or **Exit trace** gives the board back exactly as it was: what was open, the selection, the
+    camera. A trace never writes what the board has loaded; a test holds the board to that.
+  - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
+    on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
+    count and its "+N more" only ever about its children on the lineage; the 200 top-level entities
+    nearest the focus, the rest behind a "+N more"; past 4,000 cards the deepest open containers
+    close first, never one that holds a traced entity), each card's column by the Lens's hop rule
+    (upstream left of the focus, downstream right), and the trace's lines drawn between the cards
+    and rows their ends land on. The graph harness traces too: its stand-in server answers the trace
+    walk as the server does, page by page. A trace's telemetry now says which canvas traced
+    (`surface`).
 - **Playground** (`playgroundEnabled`): your own workspace at its first stage — one shared sandbox
   anyone who can sign in may join, on its own sandbox provider, with a per-person graph quota.
   - **Three ways to start:** a sample (a retail pipeline, a customer 360, an ML feature pipeline),

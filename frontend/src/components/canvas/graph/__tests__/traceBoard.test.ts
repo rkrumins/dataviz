@@ -129,6 +129,29 @@ describe('the trace’s frame', () => {
     expect(b.line('FOCUS>r000')).toMatchObject({ weight: 1 })
   })
 
+  it('always draws what was traced: each window on the way to a seed opens as far as it', () => {
+    const open = ['FOCUS', 'ft', 'r000', 'r000.t25']
+    const v = traced(wide(1, 30, 30), 'f', open)
+    // A second seed, the 21st column of the 26th table: past both windows.
+    const seed = 'r000.t25.c20'
+    const b = board(v, open, ['f', seed])
+    expect(b.frame.input.windows).toMatchObject({ r000: 26, 'r000.t25': 21 })
+    expect(b.tree.items.get('r000')).toMatchObject({ hiddenChildren: 4 })
+    expect(b.tree.items.get('r000.t25')).toMatchObject({ display: 'rows', hiddenChildren: 9 })
+    expect(b.tree.items.get(seed)).toMatchObject({ kind: 'row' })
+    // A window the reader widened further stays as wide.
+    const wider = board(v, open, ['f', seed], { windows: { 'r000.t25': 30 } })
+    expect(wider.frame.input.windows['r000.t25']).toBe(30)
+  })
+
+  it('reports its roots in the order its top draws them: nearest the focus first, then what its "+N more" holds', () => {
+    const v = traced(wide(250, 1), 'f', [])
+    const b = board(v, [], ['f'])
+    expect(b.frame.roots).toHaveLength(251)
+    expect(b.frame.roots.slice(0, 200)).toEqual(b.tree.roots.filter((id) => id !== moreTileId(null)))
+    expect(b.frame.roots.slice(200)).toEqual(Array.from({ length: 51 }, (_, i) => `r${pad(199 + i, 3)}`))
+  })
+
   it('closes the deepest open containers past the drawing budget, nearest kept longest — never what holds a seed', () => {
     const open = ['FOCUS', 'ft', ...Array.from({ length: 10 }, (_, r) => `r${pad(r, 3)}`)]
     const v = traced(wide(10, 10), 'f', open)

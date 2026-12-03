@@ -13,6 +13,10 @@
  *    its type's colour, and a row of figures: how many it holds, its lineage in and out, its
  *    owner and tags.
  *
+ * In a trace, a card wears its part in the lineage (`data-trace-role`: the focus, upstream,
+ * downstream, both, or a container the flow passes through) and says how much inside it is on the
+ * lineage; an entity the trace reached and the board never loaded reads from the trace.
+ *
  * Sizes come from the board's tokens, never from the content: text truncates, the card never
  * grows. Everything a card shows of the reader's state (selected, pulsing, where the reader is) is
  * read per card from the stores with a primitive selector, so a click re-renders the card it
@@ -20,13 +24,12 @@
  */
 import { memo, useMemo, type CSSProperties, type ReactNode } from 'react'
 import type { NodeProps } from '@xyflow/react'
-import { ArrowDownLeft, ArrowUpRight, ChevronRight, Ellipsis, Focus, Info, Layers, Plus, RotateCw, Search } from 'lucide-react'
+import { ArrowDownLeft, ArrowUpRight, ChevronRight, Ellipsis, Focus, GitBranch, Info, Layers, Plus, RotateCw, Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { useCanvasIdentityProperty } from '@/components/dataSource/NodeIdentity'
 import { useViewEntityType } from '@/hooks/useViewSchema'
 import { resolveEntityName, technicalIdentity } from '@/lib/entityDisplayName'
-import { nodeIndexOf } from '@/lib/storeIndex'
 import { generateColorFromType, generateIconFallback } from '@/lib/type-visuals'
 import { useCanvasStore, type LineageNode } from '@/store/canvas'
 import { usePersonaMode } from '@/store/persona'
@@ -37,17 +40,13 @@ import { frameChrome, KPI_ROW_H } from '../layout/tokens'
 import type { VisibleEntity } from '../model/types'
 import { lightClass, pathClass, useEntityLight, useInsideHere, useIsPointedAt, usePathLight } from '../state/boardFocus'
 import { usePorts } from '../state/boardPorts'
+import { useBoardEntity, useTraceMark, useTracing } from '../state/boardTrace'
 import { sameBoardNode, type BoardNode, type EntityNodeData } from '../toFlow'
 import { ColumnRow, ExpandPill, FactsLine } from './CardParts'
 import { cardFacts, type CardFacts } from './cardFacts'
 import { PortRails } from './PortRails'
 import { MatchBadge } from './SearchMarks'
 import { searchClass, useSearchMark } from './searchMark'
-
-/** The loaded entity behind an id — the same object until that entity changes. */
-function useEntityNode(id: string): LineageNode | undefined {
-  return useCanvasStore((s) => nodeIndexOf(s.nodes).get(id))
-}
 
 /** How an entity reads: its name for this persona, its identifier, its type's look, and the
  *  system it lives in. */
@@ -113,14 +112,15 @@ function IconTile({ icon, color, size = 'lg' }: { icon: string; color: string; s
 }
 
 /** "Table · Snowflake" — its type and the system it lives in; with a count, how many it holds
- *  ("System · 6 applications"). */
-function Meta({ look, count, noun }: { look: Look; count?: number | null; noun?: string }) {
+ *  ("System · 6 applications"); in a trace, how much inside it is on the lineage. */
+function Meta({ look, count, noun, lineage }: { look: Look; count?: number | null; noun?: string; lineage?: string }) {
   return (
     <span className="gx-meta flex items-center gap-1.5 min-w-0 text-[11px] leading-[14px] text-ink-muted">
       <span className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ backgroundColor: look.color }} aria-hidden />
       <span className="truncate">
         {look.typeName}
         {count != null && count > 0 && <> · {count.toLocaleString()} {noun}</>}
+        {lineage && <> · <span className="gx-lineage-count font-medium text-accent-lineage">{lineage}</span></>}
         {look.source && <> · {look.source}</>}
       </span>
     </span>
@@ -129,10 +129,21 @@ function Meta({ look, count, noun }: { look: Look; count?: number | null; noun?:
 
 const ID_STYLE: CSSProperties = { direction: 'rtl', textAlign: 'left' }
 
+/** In a trace, what a closed card holds on the lineage — "4 on this lineage", or "≈12 flows" while
+ *  only a roll-up has said — unless the reader turned the counts off (as on the Context View). */
+function useLineageNote(id: string, open: boolean): string | undefined {
+  const traced = useTraceMark(id)
+  const show = usePreferencesStore((s) => s.showLineageCounts) ?? true
+  if (!traced || !show || open) return undefined
+  if (traced.onLineage > 0) return `${traced.onLineage.toLocaleString()} on this lineage`
+  if (traced.approx) return `≈${traced.approx.toLocaleString()} ${traced.approx === 1 ? 'flow' : 'flows'}`
+  return undefined
+}
+
 /** One container on a Flow card's path chip: a click opens its menu (close it, focus inside it…). */
 function PathStep({ id }: { id: string }) {
   const actions = useBoardActions()
-  const node = useEntityNode(id)
+  const node = useBoardEntity(id)
   const persona = usePersonaMode()
   const name = resolveEntityName(node?.data, persona, id)
   const where = usePathLight(id)
@@ -169,7 +180,7 @@ function PathChip({ path }: { path: readonly string[] }) {
 /** A card's words, each line a fixed height (`CARD_LINE`: Flow's path 16, name 18 a line,
  *  identifier 12, type line 14, facts 18, 2 apart), centred in the card: where it sits (Flow), its
  *  name, its identifier (Technical view), its type line, and its facts. */
-function CardText({ look, facts, lines, path, note }: { look: Look; facts: CardFacts | null; lines: 1 | 2; path?: readonly string[]; note?: ReactNode }) {
+function CardText({ look, facts, lines, path, note, lineage }: { look: Look; facts: CardFacts | null; lines: 1 | 2; path?: readonly string[]; note?: ReactNode; lineage?: string }) {
   return (
     <span className="gx-text flex flex-col justify-center gap-0.5 min-w-0 flex-1">
       {path && path.length > 0 && <PathChip path={path} />}
@@ -184,7 +195,7 @@ function CardText({ look, facts, lines, path, note }: { look: Look; facts: CardF
           {look.technical.value}
         </span>
       )}
-      {note ?? <Meta look={look} />}
+      {note ?? <Meta look={look} lineage={lineage} />}
       {facts && <FactsLine facts={facts} />}
     </span>
   )
@@ -209,10 +220,11 @@ function CardNote({ id, entity }: { id: string; entity: VisibleEntity }) {
   )
 }
 
-/** The hover tools: focus inside it, its details. On a card they sit on its top edge (the card
- *  rises above its neighbours while pointed at: `.gx-n-card:hover`); in a frame's header, at its
- *  right end. Drawn while the pointer is on it (the board's focus store, which every move off a
- *  card clears). */
+/** The hover tools: focus inside it, search inside it, trace its lineage, its details — in a trace,
+ *  trace from it and its details (focusing or searching would leave the trace). On a card they sit
+ *  on its top edge (the card rises above its neighbours while pointed at: `.gx-n-card:hover`); in a
+ *  frame's header, at its right end. Drawn while the pointer is on it (the board's focus store,
+ *  which every move off a card clears). */
 const TOOL = 'nodrag nopan w-[22px] h-[22px] rounded-md flex items-center justify-center text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/10'
 const INLINE_TOOL = 'bg-canvas-elevated/90 shadow-sm'
 
@@ -220,6 +232,7 @@ function HoverTools({ id, name, deep, holds = deep, edge = true }: { id: string;
   const actions = useBoardActions()
   // Drawn for the card under the pointer only: a board of hundreds of cards carries none of them.
   const pointed = useIsPointedAt(id)
+  const tracing = useTracing()
   if (!pointed) return null
   return (
     <span
@@ -230,7 +243,7 @@ function HoverTools({ id, name, deep, holds = deep, edge = true }: { id: string;
           : 'right-1.5 top-1/2 -translate-y-1/2',
       )}
     >
-      {deep && (
+      {deep && !tracing && (
         <button
           type="button"
           className={cn(TOOL, !edge && INLINE_TOOL)}
@@ -241,7 +254,7 @@ function HoverTools({ id, name, deep, holds = deep, edge = true }: { id: string;
           <Focus className="w-3.5 h-3.5" />
         </button>
       )}
-      {holds && (
+      {holds && !tracing && (
         <button
           type="button"
           className={cn(TOOL, !edge && INLINE_TOOL)}
@@ -252,6 +265,15 @@ function HoverTools({ id, name, deep, holds = deep, edge = true }: { id: string;
           <Search className="w-3.5 h-3.5" />
         </button>
       )}
+      <button
+        type="button"
+        className={cn(TOOL, !edge && INLINE_TOOL)}
+        aria-label={`Trace ${name}`}
+        title={tracing ? 'Trace from here (T)' : 'Trace lineage (T)'}
+        onClick={(e) => { e.stopPropagation(); actions.trace(id) }}
+      >
+        <GitBranch className="w-3.5 h-3.5" />
+      </button>
       <button
         type="button"
         className={cn(TOOL, !edge && INLINE_TOOL)}
@@ -269,7 +291,7 @@ function HoverTools({ id, name, deep, holds = deep, edge = true }: { id: string;
  *  A click opens that level's menu (close it, focus inside it, its details). */
 function ChainStep({ id }: { id: string }) {
   const actions = useBoardActions()
-  const node = useEntityNode(id)
+  const node = useBoardEntity(id)
   const persona = usePersonaMode()
   const name = resolveEntityName(node?.data, persona, id)
   const where = usePathLight(id)
@@ -348,7 +370,7 @@ function FrameNote({ id, entity, top }: { id: string; entity: VisibleEntity; top
 }
 
 function CardView({ id, data, selected }: { id: string; data: EntityNodeData; selected: boolean }) {
-  const node = useEntityNode(id)
+  const node = useBoardEntity(id)
   const look = useEntityLook(id, node)
   const t = useBoardTokens()
   const pulsing = usePulsing(id)
@@ -359,6 +381,8 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
   const facts = useFacts(node, t.facts)
   const noun = useChildNoun(look.childNoun, entity.childCount ?? entity.loadedChildren)
   const mark = useSearchMark(id)
+  const traced = useTraceMark(id)
+  const lineage = useLineageNote(id, entity.expanded)
   return (
     <div
       className={cn(
@@ -373,6 +397,7 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
       )}
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
+      data-trace-role={traced?.role}
     >
       {mark.below > 0 && <MatchBadge id={id} count={mark.below} className="gx-match-corner" />}
       <IconTile icon={look.icon} color={look.color} />
@@ -382,6 +407,7 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
         lines={facts ? 1 : t.titleLines}
         path={data.path}
         note={entity.expanded && (entity.empty || (entity.failed && entity.loadedChildren === 0)) ? <CardNote id={id} entity={entity} /> : undefined}
+        lineage={lineage}
       />
       <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
       <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} />
@@ -464,7 +490,7 @@ function HeadFigures({ id }: { id: string }) {
  *  crossing its edge, its owner and tags, its tools, and the pill that closes it. What it holds
  *  reads below: its closed children, then what is open in it. */
 function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; selected: boolean }) {
-  const node = useEntityNode(id)
+  const node = useBoardEntity(id)
   const look = useEntityLook(id, node)
   const t = useBoardTokens()
   const pulsing = usePulsing(id)
@@ -509,7 +535,7 @@ function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; 
  *  much shows, its flows, the pill that closes it): what it holds sits beside the rail, so the
  *  containers around a card read like an outline's indents, never as boxes in boxes. */
 function SectionView({ id, data, selected }: { id: string; data: EntityNodeData; selected: boolean }) {
-  const node = useEntityNode(id)
+  const node = useBoardEntity(id)
   const look = useEntityLook(id, node)
   const t = useBoardTokens()
   const pulsing = usePulsing(id)
@@ -547,7 +573,7 @@ function SectionView({ id, data, selected }: { id: string; data: EntityNodeData;
 
 /** A table's card: its header as any card's, then its columns as rows, then how many more. */
 function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; selected: boolean }) {
-  const node = useEntityNode(id)
+  const node = useBoardEntity(id)
   const look = useEntityLook(id, node)
   const t = useBoardTokens()
   const actions = useBoardActions()
@@ -560,6 +586,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
   const noun = useChildNoun(look.childNoun, entity.childCount ?? entity.loadedChildren)
   const moreNoun = useChildNoun(look.childNoun, entity.hiddenChildren ?? 2)
   const mark = useSearchMark(id)
+  const traced = useTraceMark(id)
   return (
     <div
       className={cn(
@@ -573,6 +600,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
       )}
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
+      data-trace-role={traced?.role}
     >
       {mark.below > 0 && <MatchBadge id={id} count={mark.below} className="gx-match-corner" />}
       <div className="gx-rows-head relative flex items-center gap-2.5 px-2.5" style={{ height: t.cardH }}>
@@ -631,7 +659,7 @@ function Figure({ icon: Icon, value, label, tone }: { icon: typeof Layers; value
 
 /** Tree: an open entity, what it holds hanging below it — the card the branches grow from. */
 function SummaryView({ id, data, selected }: { id: string; data: EntityNodeData; selected: boolean }) {
-  const node = useEntityNode(id)
+  const node = useBoardEntity(id)
   const look = useEntityLook(id, node)
   const t = useBoardTokens()
   const pulsing = usePulsing(id)

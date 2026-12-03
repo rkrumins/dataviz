@@ -36,7 +36,8 @@ export interface TraceFrameOptions {
   expanded: ReadonlySet<string>
   /** The trace's own windows: Show more inside a trace never widens the board's. */
   windows: Readonly<Record<string, number>>
-  /** The entities traced: their containers stay open whatever the budget. */
+  /** The entities traced: their containers stay open whatever the budget, and the windows on the
+   *  way to them open as far as them. */
   seeds: readonly string[]
   /** The most cards drawn: past it, the deepest open containers close (their cards stay drawn). */
   drawMax: number
@@ -49,6 +50,8 @@ export interface TraceFrame {
   input: VisibleModelInput
   /** A card's container on the trace's board. */
   parentOf: (id: string) => string | undefined
+  /** The trace's roots in the order its top draws them (the first `top`, then its "+N more"). */
+  roots: readonly string[]
   /** Open containers the budget closed. */
   closed: number
 }
@@ -121,7 +124,8 @@ export function traceFrame(view: TraceView, opts: TraceFrameOptions): TraceFrame
   const byLabel = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
   const nearer = (a: TraceCard, b: TraceCard) =>
     (nearest.get(a.id) ?? Infinity) - (nearest.get(b.id) ?? Infinity) || byLabel.compare(a.label, b.label) || (a.id < b.id ? -1 : 1)
-  const shownRoots = roots.length > top ? [...roots].sort(nearer).slice(0, top) : roots
+  const ordered = roots.length > top ? [...roots].sort(nearer) : roots
+  const shownRoots = ordered.slice(0, top)
   childrenOf.set(TRACE_ROOT, shownRoots.map((r) => r.id))
   nodeIndex.set(TRACE_ROOT, { id: TRACE_ROOT, type: 'generic', position: ORIGIN, data: { urn: TRACE_ROOT, label: '', type: '' } } as LineageNode)
 
@@ -133,6 +137,19 @@ export function traceFrame(view: TraceView, opts: TraceFrameOptions): TraceFrame
     for (let id: string | undefined = seed; id !== undefined && !keep.has(id); id = parents.get(id)) keep.add(id)
   }
   const isRows = (id: string) => kidsOf(id).every((k) => kidsOf(k).length === 0)
+  // What was traced is always drawn: each window on the way to a seed opens as far as it.
+  const shownWindows: Record<string, number> = { ...windows }
+  for (const seed of seeds) {
+    const seen = new Set([seed])
+    for (let kid = seed, p = parents.get(seed); p !== undefined && !seen.has(p); kid = p, p = parents.get(p)) {
+      seen.add(p)
+      const rows = isRows(p)
+      const at = stableOrder(kidsOf(p), nodeIndex).indexOf(kid)
+      if (at >= (shownWindows[p] ?? (rows ? WINDOW.rows : WINDOW.frame))) {
+        shownWindows[p] = Math.min(rows ? WINDOW.rowsMax : WINDOW.frameMax, at + 1)
+      }
+    }
+  }
   const expanded = new Set<string>()
   let closed = 0
   let drawn = shownRoots.length + (roots.length > shownRoots.length ? 1 : 0)
@@ -144,7 +161,7 @@ export function traceFrame(view: TraceView, opts: TraceFrameOptions): TraceFrame
     const next: string[] = []
     for (const id of open) {
       const kids = kidsOf(id)
-      const window = windows[id] ?? (isRows(id) ? WINDOW.rows : WINDOW.frame)
+      const window = shownWindows[id] ?? (isRows(id) ? WINDOW.rows : WINDOW.frame)
       const shown = Math.min(window, kids.length)
       const cost = shown + (kids.length > shown ? 1 : 0)
       if (!keep.has(id) && drawn + cost > drawMax) { closed += 1; continue }
@@ -163,7 +180,7 @@ export function traceFrame(view: TraceView, opts: TraceFrameOptions): TraceFrame
   const containment: ContainmentIndex = { parentEdgeOf, childrenOf }
   return {
     input: {
-      nodes, nodeIndex, containment, expanded, windows,
+      nodes, nodeIndex, containment, expanded, windows: shownWindows,
       loading: NONE, failed: NONE, pagerHasMore: NO_PAGES,
       scopeRootId: TRACE_ROOT, canContain,
       frameWindow: WINDOW.frame, rowsWindow: WINDOW.rows,
@@ -171,6 +188,7 @@ export function traceFrame(view: TraceView, opts: TraceFrameOptions): TraceFrame
       ...(roots.length > shownRoots.length ? { topMore: { hidden: roots.length - shownRoots.length } } : {}),
     },
     parentOf: (id) => parents.get(id),
+    roots: ordered.map((r) => r.id),
     closed,
   }
 }
@@ -186,6 +204,17 @@ export function traceFrameLines(view: TraceView, tree: VisibleTree, parentOf: (i
     ...(tree.items.has(topTile) ? { fallback: placer.endAt(topTile, '') } : {}),
     previous,
   })
+}
+
+/** The trace's lines, remembered from one frame to the next: lines that come out the same keep
+ *  their objects, and lines that all come out the same are the last projection. */
+export class TraceLineMemory {
+  private last: LineProjection | undefined
+  project(view: TraceView, tree: VisibleTree, parentOf: (id: string) => string | undefined): LineProjection {
+    this.last = traceFrameLines(view, tree, parentOf, this.last)
+    return this.last
+  }
+  forget() { this.last = undefined }
 }
 
 /** Which way the trace looks, and how far. */

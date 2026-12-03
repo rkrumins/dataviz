@@ -9,7 +9,6 @@ import { PersonChip } from '@/components/ui/PersonChip'
 import { UserAvatar } from '@/components/ui/UserAvatar'
 import { useViewEntityType } from '@/hooks/useViewSchema'
 import { resolveEntityName } from '@/lib/entityDisplayName'
-import { nodeIndexOf } from '@/lib/storeIndex'
 import { generateColorFromType, generateIconFallback } from '@/lib/type-visuals'
 import { cn } from '@/lib/utils'
 import { useCanvasStore } from '@/store/canvas'
@@ -20,6 +19,7 @@ import { formatCount } from '../lines/geometry'
 import { rowSlot } from '../model/lines'
 import type { VisibleEntity } from '../model/types'
 import { lightClass, useEntityLight } from '../state/boardFocus'
+import { useBoardEntity, useTraceMark } from '../state/boardTrace'
 import { columnType, dataTypeFamily, isPersonalData, type CardFacts, type DataTypeFamily } from './cardFacts'
 import { PortRails } from './PortRails'
 
@@ -106,12 +106,13 @@ const FAMILY: Record<DataTypeFamily, { icon: LucideIcon; tone: string; says: str
  *  as its source names it, and whether it holds personal data. A row that is not a column (no
  *  data type) shows its entity type's icon instead. */
 export function ColumnRow({ id, index, color, card }: { id: string; index: number; color: string; card: string }) {
-  const node = useCanvasStore((s) => nodeIndexOf(s.nodes).get(id))
+  const node = useBoardEntity(id)
   const selected = useCanvasStore((s) => s.selectedNodeIds.includes(id))
   const match = useIsMatch(id)
   const persona = usePersonaMode()
   const light = useEntityLight(id)
   const t = useBoardTokens()
+  const traced = useTraceMark(id)
   const typeId = String(node?.data?.type ?? '')
   const type = useViewEntityType(typeId)
   const name = resolveEntityName(node?.data, persona, id)
@@ -130,6 +131,7 @@ export function ColumnRow({ id, index, color, card }: { id: string; index: numbe
       style={{ height: t.rowH }}
       data-row-id={id}
       data-row-index={index}
+      data-trace-role={traced?.role}
     >
       {raw
         ? <Icon className={cn('gx-row-glyph w-3.5 h-3.5 flex-shrink-0 opacity-85', family.tone)} aria-label={family.says} />

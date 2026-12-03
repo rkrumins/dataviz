@@ -3,6 +3,9 @@
  * graph, or the containers focused inside), how the board is laid out (Islands, Flow or Tree), the level controls — open the next level
  * of everything shown, or close it all — and the Arrange menu. On the toolbar's own type scale,
  * so it reads as one row with the tools on its right.
+ *
+ * While a trace holds the board, the board is the trace's, drawn in Flow: the switch says so, and
+ * what would change the board's own (the levels, the navigator, the Arrange menu) waits for it.
  */
 import type { ReactNode } from 'react'
 import { ChevronsDown, ChevronsUp, Group, Network, PanelLeft, Workflow } from 'lucide-react'
@@ -17,7 +20,11 @@ const ARRANGEMENTS = [
   { value: 'tree' as const, label: 'Tree', icon: Network },
 ]
 
-export function BoardLead({ navigator, path, arrangement, onArrangement, onOpenLevel, onCloseAll, canOpen, canClose, busy, arrange }: {
+/** In a trace: Flow, the only way a trace is drawn. */
+const TRACE_ARRANGEMENTS = ARRANGEMENTS.map((a) => ({ ...a, disabled: a.value !== 'flow' }))
+const noop = () => {}
+
+export function BoardLead({ navigator, path, arrangement, onArrangement, onOpenLevel, onCloseAll, canOpen, canClose, busy, arrange, tracing }: {
   /** The structure navigator: shown, and its switch. */
   navigator?: { open: boolean; onToggle: () => void }
   /** Where the board is (BoardPath). */
@@ -32,8 +39,17 @@ export function BoardLead({ navigator, path, arrangement, onArrangement, onOpenL
   busy: boolean
   /** The Arrange menu. */
   arrange?: ReactNode
+  /** A trace holds the board. */
+  tracing?: boolean
 }) {
   const tool = 'inline-flex items-center gap-2 h-9 px-3 rounded-xl text-sm font-medium whitespace-nowrap transition-colors disabled:opacity-40 disabled:cursor-not-allowed'
+  if (tracing) {
+    return (
+      <HoverTip label="A trace is drawn in Flow" detail="Upstream on the left, what you traced in the middle, downstream on the right, a column per hop. Leave the trace (Esc) to lay the board out your way again.">
+        <Segmented label="How the board is laid out" options={TRACE_ARRANGEMENTS} value="flow" onChange={noop} size="lg" />
+      </HoverTip>
+    )
+  }
   return (
     <>
       {navigator && (

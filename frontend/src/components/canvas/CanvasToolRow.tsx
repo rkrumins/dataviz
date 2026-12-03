@@ -33,7 +33,7 @@ import { useCanvasEditGate } from '@/features/versioning/canvas/useDraftSave'
 import { DraftSaveControls } from '@/features/versioning/canvas/DraftSaveControls'
 import { ImportDialog } from '@/features/import-export/ImportDialog'
 import { ExportDialog } from '@/features/import-export/ExportDialog'
-import { CanvasTools, EditEntry } from './context-view/header/ViewerActions'
+import { CanvasTools, EditEntry, type CanvasToolsProps } from './context-view/header/ViewerActions'
 import { ToolbarFoldProvider, useToolbarFold } from './context-view/header/toolbarFold'
 import { StartEditingDialog } from './context-view/StartEditingDialog'
 import { LineageLens } from './context-view/LineageLens'
@@ -57,6 +57,13 @@ export interface CanvasToolRowProps {
   traceActive: boolean
   onStartTrace: (nodeId: string) => void
   onExitTrace: () => void
+  /** A canvas whose trace starts from the whole selection (up to the trace's cap) and whose depth
+   *  sits beside Trace while it runs. In place of `onStartTrace`. */
+  trace?: {
+    seedCount: number
+    onStart: () => void
+    depth?: CanvasToolsProps['traceDepth']
+  }
   /** Plain clicks add to the selection. */
   multiSelectArmed: boolean
   onToggleMultiSelect: () => void
@@ -69,7 +76,7 @@ export interface CanvasToolRowProps {
 
 export function CanvasToolRow({
   lead, search, display, children, showLineageFlow, onToggleLineageFlow, traceActive, onStartTrace,
-  onExitTrace, multiSelectArmed, onToggleMultiSelect, propertyManagerOpen, onTogglePropertyManager,
+  onExitTrace, trace, multiSelectArmed, onToggleMultiSelect, propertyManagerOpen, onTogglePropertyManager,
   onRevealOnCanvas,
 }: CanvasToolRowProps) {
   const selectedNodeIds = useCanvasStore((s) => s.selectedNodeIds)
@@ -150,9 +157,11 @@ export function CanvasToolRow({
                 onToggleLineageFlow={onToggleLineageFlow}
                 display={display}
                 traceActive={traceActive}
-                canTrace={!!single}
+                canTrace={trace ? trace.seedCount > 0 : !!single}
+                traceSeedCount={trace?.seedCount}
+                traceDepth={trace?.depth}
                 canOpenLens={!!single}
-                onStartTrace={() => { if (single) onStartTrace(single) }}
+                onStartTrace={() => { if (trace) trace.onStart(); else if (single) onStartTrace(single) }}
                 onExitTrace={onExitTrace}
                 lineageReady={lineageReady}
                 multiSelectArmed={multiSelectArmed}

@@ -213,6 +213,55 @@
   opacity: 0.32;
 }
 
+/* ── Trace ──────────────────────────────────────────────────────── */
+
+/* In a trace each card wears its part in the lineage on its left bar, as the Context View tints
+   the rows the flow runs through: what was traced in the accent, with a ring; upstream in the
+   lineage's incoming colour, downstream in its outgoing one, both ways in both. A container the
+   flow only passes through (a host) steps back: it is never the answer. The reader's selection
+   still reads over all of them. */
+.gx-board .gx-card[data-trace-role='focus']:not(.gx-selected) {
+  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.6);
+  border-left-color: rgb(var(--nx-accent-lineage-rgb));
+  background-image: linear-gradient(to right, rgb(var(--nx-accent-lineage-rgb) / 0.1), transparent 65%);
+  box-shadow: 0 0 0 3px rgb(var(--nx-accent-lineage-rgb) / 0.16), 0 12px 26px -12px rgb(var(--nx-accent-lineage-rgb) / 0.45);
+}
+.gx-board .gx-card[data-trace-role='up']:not(.gx-selected) {
+  border-left-color: rgb(var(--nx-lineage-in-rgb));
+  background-image: linear-gradient(to right, rgb(var(--nx-lineage-in-rgb) / 0.07), transparent 60%);
+}
+.gx-board .gx-card[data-trace-role='down']:not(.gx-selected) {
+  border-left-color: rgb(var(--nx-lineage-out-rgb));
+  background-image: linear-gradient(to right, rgb(var(--nx-lineage-out-rgb) / 0.07), transparent 60%);
+}
+.gx-board .gx-card[data-trace-role='both']:not(.gx-selected) {
+  border-left-color: rgb(var(--nx-lineage-in-rgb));
+  background-image: linear-gradient(to right, rgb(var(--nx-lineage-in-rgb) / 0.07), rgb(var(--nx-lineage-out-rgb) / 0.07) 45%, transparent 80%);
+}
+.gx-board .gx-card[data-trace-role='host']:not(.gx-selected) {
+  border-left-color: rgb(148 163 184 / 0.55);
+}
+.gx-board .gx-card[data-trace-role='host'] > .gx-icon,
+.gx-board .gx-card[data-trace-role='host'] > .gx-text,
+.gx-board .gx-card[data-trace-role='host'] > .gx-rows-head > .gx-icon,
+.gx-board .gx-card[data-trace-role='host'] > .gx-rows-head > .gx-text {
+  opacity: 0.78;
+}
+/* A table's columns on the lineage: a bar in their direction's colour. */
+.gx-board .gx-row[data-trace-role='focus'] {
+  box-shadow: inset 3px 0 0 rgb(var(--nx-accent-lineage-rgb));
+  background: rgb(var(--nx-accent-lineage-rgb) / 0.08);
+}
+.gx-board .gx-row[data-trace-role='up'] {
+  box-shadow: inset 3px 0 0 rgb(var(--nx-lineage-in-rgb) / 0.8);
+}
+.gx-board .gx-row[data-trace-role='down'] {
+  box-shadow: inset 3px 0 0 rgb(var(--nx-lineage-out-rgb) / 0.8);
+}
+.gx-board .gx-row[data-trace-role='both'] {
+  box-shadow: inset 3px 0 0 rgb(var(--nx-lineage-in-rgb) / 0.8), inset 6px 0 0 rgb(var(--nx-lineage-out-rgb) / 0.6);
+}
+
 /* ── Where the reader is ───────────────────────────────────────── */
 
 /* What the reader points at (or a step of the board's chrome they point at, or else what they
