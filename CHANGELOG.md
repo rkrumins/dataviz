@@ -320,6 +320,25 @@ Every new capability ships behind its own switch, off by default.
     row's **Properties** opens the Property Manager, and search results can be edited in bulk —
     every match, or what was picked. None of it on Published or in a trace, and a trace begun
     mid-link puts the link down.
+  - **Editing on the board, checked in a browser:** the graph harness can open a draft on its view
+    (`draft=1`), and four of its screenshots edit in one: `edit` (and `edit:dark`) — systems
+    renamed, added and deleted, two changes already saved on the draft, and a closed domain that
+    changed inside, each marked; `grip` — a system held over another domain by its grip, the chip
+    saying what the drop would do; `connect` — a link drawn onto another system, and the picker
+    asking which type; `review` — Review & Save over the board. The real-app walk
+    (`node scripts/graph-live.mjs`) turns version control on for its data source, then edits in a
+    draft: a rename, a new dataset moved into another container by its grip, a link, Review & Save,
+    a reload into the draft — all of it still there — and the draft discarded.
+  - **A line no longer takes the press meant for a header it crosses:** lines are drawn over open
+    islands' and sections' headers, and a line passing over one — often a line from a card near
+    the island's edge, curving back to the top level — took the press meant for its close pill or
+    tools, and opened the line's details instead. Where a line crosses a header or a button on the
+    board, it now yields: the press reaches what lies beneath.
+  - **A card renamed on the board stays in view:** a container shows its children in order by
+    name, the first dozen with "+N more" for the rest, so a new name could move a card past them
+    and out of sight the moment it was renamed. A card renamed with F2 or the menu's Rename now
+    stays drawn, at its new place in the order. After a reload it takes its place like any other
+    card, and the "+N more" holding it says that something inside changed.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

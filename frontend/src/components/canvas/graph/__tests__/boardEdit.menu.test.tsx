@@ -151,6 +151,25 @@ describe('editing on the board, from its menus and keys', () => {
     expect(staged().map((c) => c.type)).toEqual(['rename_entity', 'rename_entity'])
   }, 30000)
 
+  it('a card renamed past its container’s window stays drawn, beside it', async () => {
+    // 14 systems: the domain's window draws the first 12 by name, from Billing.
+    await mount({ draft: true, more: { systems: 14 } })
+    await openDomain('d:0')
+    const billing = 'd:0/s:3'
+    expect(nameOf(billing)).toBe('Billing')
+    expect(nodeEl(billing)).not.toBeNull()
+    await act(async () => { useCanvasStore.getState().selectNode(billing) })
+    await press('F2')
+    const input = await screen.findByPlaceholderText('Enter name...')
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'Zeta Settlements' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+    // Its new name sorts it last, past the window: it is drawn all the same, and marked.
+    await waitFor(() => expect(nodeEl(billing)?.textContent).toContain('Zeta Settlements'))
+    await waitFor(() => expect(changeOf(billing)).toBe('modified:staged'))
+  }, 30000)
+
   it('⌘D draws the copy beside the original, and the notice’s Undo takes it back', async () => {
     await mount({ draft: true })
     browsing()

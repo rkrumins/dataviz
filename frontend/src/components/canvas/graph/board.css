@@ -775,6 +775,11 @@
   pointer-events: stroke;
   cursor: pointer;
 }
+/* A line crossing an open container's header, or a card's or a header's controls, yields them the
+   pointer (GraphBoard's `yieldTo`): while the pointer is on what it crosses, no line is hit. */
+.gx-board[data-gx-yield] .gx-line__hit {
+  pointer-events: none;
+}
 /* A moving line: dashes marching from its source to its target. */
 .gx-board .gx-line__flow {
   stroke-dasharray: 2 10;

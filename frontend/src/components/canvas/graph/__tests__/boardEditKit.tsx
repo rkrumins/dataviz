@@ -12,7 +12,7 @@ import { ReactFlowProvider } from '@xyflow/react'
 import { expect } from 'vitest'
 
 import { GraphExplorerCanvas } from '../GraphExplorerCanvas'
-import { DEFAULT_SHAPE, ESTATE_TYPES, estateProvider, nodeOf, topLevel, type HarnessReport } from '@/harness/graphFixtures'
+import { DEFAULT_SHAPE, ESTATE_TYPES, estateProvider, nodeOf, topLevel, type EstateShape, type HarnessReport } from '@/harness/graphFixtures'
 import { ProviderOverride } from '@/providers/GraphProviderContext'
 import { toCanvasNode } from '@/lib/canvasNodeMapper'
 import { useCanvasStore, type LineageEdge } from '@/store/canvas'
@@ -27,6 +27,8 @@ import { useStageEntityCreation } from '@/components/canvas/create/useStageEntit
 import { installJsdomLayout } from '@/test/canvasHarness'
 
 export const shape = { ...DEFAULT_SHAPE, domains: 3 }
+/** The estate the board is mounted on: `shape`, or one a test asks for. */
+let estate: EstateShape = shape
 export const REAL = 'urn:system:saved-1'
 export let report: HarnessReport
 let restoreFetch = () => {}
@@ -71,7 +73,7 @@ function seed(draft: boolean) {
   const store = useCanvasStore.getState()
   store.forceCloseDrawer()
   store.clearSelection()
-  store.setGraph(topLevel(shape).map((id) => toCanvasNode(nodeOf(id, shape))), [] as LineageEdge[])
+  store.setGraph(topLevel(estate).map((id) => toCanvasNode(nodeOf(id, estate))), [] as LineageEdge[])
   store.setHydrationPhase('complete')
   useExplorerTopLevelFeed.getState().reset('v1')
 }
@@ -114,7 +116,7 @@ function spied<T extends object>(provider: T): T {
 }
 
 export function board() {
-  const provider = spied(estateProvider(shape, 0, report))
+  const provider = spied(estateProvider(estate, 0, report))
   return (
     <MemoryRouter>
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -131,7 +133,8 @@ export function board() {
   )
 }
 
-export async function mount({ draft, assigned = {} }: { draft: boolean; assigned?: Record<string, string> }) {
+export async function mount({ draft, assigned = {}, more }: { draft: boolean; assigned?: Record<string, string>; more?: Partial<EstateShape> }) {
+  estate = { ...shape, ...more }
   installJsdomLayout()
   stubFetch(assigned)
   seed(draft)

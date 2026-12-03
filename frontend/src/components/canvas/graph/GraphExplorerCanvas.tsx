@@ -1922,6 +1922,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     // C: a link from the one entity selected — else the Connect tool, on or off.
     onConnectMode: (id) => connectApi.current?.arm(id),
     onConnectTool: () => connectApi.current?.toggleTool(),
+    // Renamed, a card can sort past its container's window: it stays drawn, beside it.
+    onInlineEditSave: (id) => explorer.getState().keep([[latest.current.containment.parentEdgeOf.get(id)?.source ?? null, id]]),
   })
   // Delete from data: the menu's and the Delete key's, with a notice that offers Undo.
   const deletes = useBoardDeletes({

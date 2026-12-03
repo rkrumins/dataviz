@@ -30,6 +30,7 @@ import { MoreTile, SkeletonCard, StubTile } from './nodes/BoardTiles'
 import { DeckTile } from './nodes/DeckTile'
 import { absoluteBoxes } from './lines/geometry'
 import { LineLayer, type LineLayerProps } from './lines/LineLayer'
+import { beneathLine, YIELDS_TO } from './lines/beneathLine'
 import { StructureLayer, type StructureLayerProps } from './lines/StructureLayer'
 import { easeOut, glideSet, invZoomStep, LOD_MAP, lodBand, MORPH_MS, reducedMotion, tweenFrame, TWEEN_MS, type LodBand, type Rect } from './motion'
 import { probe } from '@/lib/probes'
@@ -212,6 +213,16 @@ function SearchSpotlight({ target }: { target: React.RefObject<HTMLDivElement | 
   return null
 }
 
+/** What the pointer is over, for the board: a line crossing an open container's header or a
+ *  control yields to it — `data-gx-yield` takes the lines out of the hit test (board.css) until the
+ *  pointer leaves what lay beneath, so a press there finds the header's pill or tools, not the line. */
+function yieldTo(board: HTMLElement, target: Element, x: number, y: number): Element {
+  const beneath = target.classList.contains('gx-line__hit') ? beneathLine(x, y) : null
+  if (beneath) board.setAttribute('data-gx-yield', '')
+  else if (!target.closest(YIELDS_TO)) board.removeAttribute('data-gx-yield')
+  return beneath ?? target
+}
+
 /** What the pointer is over: a line, a row, a tile, a card or a frame's header — or nothing; and,
  *  on no card, the open container whose body it is in. */
 function pointedAt(el: Element): { entity: string | null; line: string | null; within: string | null } {
@@ -297,20 +308,24 @@ export function GraphBoard({
     focus.point(p.entity, p.line, p.within)
   }), [glide, focus])
   const t = useBoardTokens()
+  const track = (e: React.PointerEvent) => {
+    const board = boardRef.current
+    // An entity held by its grip lights nothing it passes over (edit/useGripMove.ts).
+    if (!board || board.hasAttribute('data-gx-gesture')) return
+    const p = pointedAt(yieldTo(board, e.target as Element, e.clientX, e.clientY))
+    if (glide.get() !== null) passing.current = p
+    else focus.point(p.entity, p.line, p.within)
+  }
   return (
     <div
       ref={boardRef}
       className="gx-board relative w-full h-full"
       style={{ '--gx-title-lines': t.titleLines } as CSSProperties}
       data-testid="graph-board"
-      onPointerOver={(e) => {
-        // An entity held by its grip lights nothing it passes over (edit/useGripMove.ts).
-        if (boardRef.current?.hasAttribute('data-gx-gesture')) return
-        const p = pointedAt(e.target as Element)
-        if (glide.get() !== null) passing.current = p
-        else focus.point(p.entity, p.line, p.within)
-      }}
-      onPointerLeave={() => { passing.current = null; focus.point(null) }}
+      onPointerOver={track}
+      // Slid along a line onto a header or a control: there, too, the line yields.
+      onPointerMove={(e) => { if ((e.target as Element).classList.contains('gx-line__hit')) track(e) }}
+      onPointerLeave={() => { boardRef.current?.removeAttribute('data-gx-yield'); passing.current = null; focus.point(null) }}
     >
       <ReactFlow<BoardNode, Edge>
         nodes={shown}

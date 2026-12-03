@@ -206,6 +206,35 @@ describe('GraphExplorerCanvas', () => {
     expect(useCanvasStore.getState().drawerEdge).toMatchObject({ kind: 'connection', source: 'd:0', target: 'd:1' })
   }, 20000)
 
+  it('a line crossing an open container’s header yields it the pointer: its pill closes it, and no drawer opens', async () => {
+    usePreferencesStore.setState({ boardLineMode: 'auto' })
+    await mount()
+    await act(async () => { fireEvent.click(chevronOf('d:1')) })
+    await waitFor(() => expect(nodeEl('d:1/s:0')).not.toBeNull())
+    await waitFor(() => expect(document.querySelector('.gx-lines .gx-line__hit')).not.toBeNull(), { timeout: 5000 })
+    const board = screen.getByTestId('graph-board')
+    const hit = document.querySelector<SVGPathElement>('.gx-lines .gx-line__hit')!
+    const pill = chevronOf('d:1')
+    const island = nodeEl('d:1')!.querySelector('.gx-frame')!
+    // Where the line passes over Sales' header, its pill lies beneath (jsdom has no layout).
+    const doc = document as unknown as { elementsFromPoint?: (x: number, y: number) => Element[] }
+    doc.elementsFromPoint = () => [hit, pill, pill.closest('.gx-frame__header')!, island]
+    try {
+      fireEvent.pointerOver(hit)
+      expect(board).toHaveAttribute('data-gx-yield')        // no line is hit while on the pill
+      fireEvent.pointerOver(pill)
+      expect(board).toHaveAttribute('data-gx-yield')
+      fireEvent.pointerOver(island)                          // into the island's body: lines again
+      expect(board).not.toHaveAttribute('data-gx-yield')
+      // A click the line takes all the same (a touch gives no hover) is the pill's: Sales closes.
+      await act(async () => { fireEvent.click(hit) })
+      expect(chevronOf('d:1')).toHaveAttribute('aria-expanded', 'false')
+      expect(useCanvasStore.getState().drawerEdge).toBeNull()
+    } finally {
+      delete doc.elementsFromPoint
+    }
+  }, 20000)
+
   it('comes back as the reader left it, loading what they had open', async () => {
     await mount()
     await act(async () => { fireEvent.click(chevronOf('d:0')) })

@@ -20,6 +20,7 @@ import type { Box } from '../layout/board'
 import { byStrength, type BoardLine } from '../model/lines'
 import { useBoardFocus, useLineLight, usePointedEntity } from '../state/boardFocus'
 import { Z, type BoardNode } from '../toFlow'
+import { beneathLine } from './beneathLine'
 import { absoluteBoxes, anchorOf, baseWidth, DASH_BUDGET, dashFor, formatCount, lineGeometry, treeRoute, type LineGeometry, type TreeRouting } from './geometry'
 
 /** How a line looks at rest: its main type's colour and its dash — and, for a link, whether it
@@ -199,7 +200,14 @@ const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route,
         fill="none"
         stroke="transparent"
         strokeWidth={12}
-        onClick={onLineClick ? (e) => { e.stopPropagation(); onLineClick(line) } : undefined}
+        onClick={onLineClick ? (e) => {
+          e.stopPropagation()
+          // Where it crosses a header or a control, the click is theirs — as a hover would have made
+          // it (GraphBoard); a touch, or a line that glided under a still pointer, gives no hover.
+          const beneath = beneathLine(e.clientX, e.clientY)
+          if (beneath) beneath.click()
+          else onLineClick(line)
+        } : undefined}
         onContextMenu={onLineContextMenu ? (e) => { e.stopPropagation(); onLineContextMenu(line, e) } : undefined}
       />
     </g>

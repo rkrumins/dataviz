@@ -5,8 +5,9 @@
  *
  * It sets up what it needs through the API, idempotently: signs in (a forced first password change
  * goes to GRAPH_LIVE_NEW_PASSWORD), registers the FalkorDB provider, a workspace over the seed graph
- * with the system ontology, its aggregation, a Graph view, and switches the preview on. Then it walks
- * the board in Chromium, the way a reader would, and fails on anything wrong — a console error, a
+ * with the system ontology, its aggregation, version control on its data source, a Graph view, and
+ * switches the preview on. Then it walks the board in Chromium, the way a reader would — last, an
+ * edit in a draft, saved, reloaded and discarded — and fails on anything wrong: a console error, a
  * failed request, an overlap, a step that does not land.
  *
  *   node scripts/graph-live.mjs [--app=http://localhost:5173] [--graph=nexus_lineage]
@@ -128,10 +129,29 @@ async function setUp(context) {
     })).body
   }
 
+  // The preview, and editing: a draft needs version control (both global, on by default).
   const features = (await call(context, 'GET', '/admin/features')).body
-  if (features.values.graphExplorerEnabled !== true) {
-    await call(context, 'PATCH', '/admin/features', { data: { ...features.values, graphExplorerEnabled: true, version: features.version } })
+  const wanted = { graphExplorerEnabled: true, versioningEnabled: true, editModeEnabled: true }
+  if (Object.entries(wanted).some(([k, v]) => features.values[k] !== v)) {
+    await call(context, 'PATCH', '/admin/features', { data: { ...features.values, ...wanted, version: features.version } })
   }
+
+  // Version control on the data source: the copy into the versioned store runs on the versioning
+  // worker. Without it the board has no graph to open a draft on, and Edit stays off.
+  const versioning = `/${workspace.id}/graph/bootstrap`
+  const started = (await call(context, 'POST', `${versioning}?dataSourceId=${source.id}`, { expect: [200, 202] })).body
+  let versioned = started.alreadyEnabled === true
+  for (const deadline = Date.now() + 300_000; !versioned && Date.now() < deadline;) {
+    const job = (await call(context, 'GET', `${versioning}/status?dataSourceId=${source.id}`)).body
+    if (job.status === 'completed') versioned = true
+    else if (job.status === 'failed') throw new Error(`enabling version control failed: ${JSON.stringify(job.failure ?? job.error)}`)
+    else if (job.status === 'needs_decision' && job.awaiting === 'duplicates') {
+      // The seed holds an identifier twice: keep one copy of each, as the enablement offers.
+      await call(context, 'POST', `${versioning}/decision?dataSourceId=${source.id}`, { data: { action: 'collapse', fingerprint: job.duplicates.fingerprint } })
+    } else if (job.status === 'needs_decision') throw new Error(`enabling version control waits on a decision about its ${job.awaiting}`)
+    else await new Promise((r) => setTimeout(r, 2000))
+  }
+  if (!versioned) throw new Error('enabling version control did not finish in 5 minutes')
   return { workspace, source, view, aggregated }
 }
 
@@ -235,6 +255,128 @@ const flowAt = (page, id) => page.evaluate((id) => {
   const m = /translate\(([-\d.]+)px,\s*([-\d.]+)px\)/.exec(document.querySelector(`.react-flow__node[data-id="${CSS.escape(id)}"]`)?.style.transform ?? '')
   return m ? { x: Number(m[1]), y: Number(m[2]) } : null
 }, id)
+
+/** The id of the card — or open container — drawn under this name. */
+const idNamed = (page, name) => page.evaluate((name) => [...document.querySelectorAll('.react-flow__node')]
+  .find((n) => n.querySelector('.gx-name')?.textContent?.trim() === name)?.getAttribute('data-id') ?? null, name)
+
+/** The cards drawn inside an open container: Islands draws them within its box. */
+const cardsInside = (page, id) => page.evaluate((id) => {
+  const frame = document.querySelector(`.react-flow__node[data-id="${CSS.escape(id)}"]`)?.getBoundingClientRect()
+  if (!frame) return []
+  return [...document.querySelectorAll('.react-flow__node')].filter((n) => {
+    const b = n.getBoundingClientRect()
+    return n.getAttribute('data-id') !== id && n.querySelector('.gx-card')
+      && b.left >= frame.left && b.right <= frame.right && b.top >= frame.top && b.bottom <= frame.bottom
+  }).map((n) => n.getAttribute('data-id'))
+}, id)
+
+/** The tool row's Review & Save, in a draft (a drawer's own comes after it on the page). */
+const reviewSave = (page) => page.getByRole('button', { name: /^Review & Save/ }).first()
+
+/** A card's change mark, `added|modified|removed:staged|committed`, or null. */
+const markOf = (page, id) => node(page, id).locator('[data-gx-change]').first().getAttribute('data-gx-change', { timeout: 2000 }).catch(() => null)
+
+/** Open the container drawn under this name, by its chevron. */
+async function openNamed(page, name) {
+  const id = await idNamed(page, name)
+  if (!id) throw new Error(`no ${name} drawn`)
+  if (await node(page, id).locator('.gx-chevron[aria-expanded="true"]').count() === 0) {
+    // Far out, chevrons step back: zoom in about the card, with the wheel, until its own shows.
+    const chevron = node(page, id).locator('.gx-chevron').first()
+    for (let i = 0; i < 12 && !(await chevron.isVisible()); i++) {
+      const box = await node(page, id).boundingBox()
+      if (!box) throw new Error(`${name} is not on screen`)
+      await page.mouse.move(box.x + Math.min(box.width / 2, 60), box.y + Math.min(box.height / 2, 20))
+      await page.mouse.wheel(0, -120)
+      await page.waitForTimeout(150)
+    }
+    await press(page, chevron)
+    await page.waitForFunction((id) => document.querySelector(`.react-flow__node[data-id="${CSS.escape(id)}"] .gx-chevron`)?.getAttribute('aria-expanded') === 'true', id, { timeout: 10_000 })
+      .catch(() => { throw new Error(`pressing ${name}'s chevron did not open it`) })
+  }
+  await settledAndSound(page, `opened ${name}`)
+  await fit(page)
+  return id
+}
+
+/** Until a card's change mark reads `mark`. */
+async function expectMark(page, id, mark, what) {
+  const seen = await page.waitForFunction(({ id, mark }) => document.querySelector(`.react-flow__node[data-id="${CSS.escape(id)}"] [data-gx-change]`)?.getAttribute('data-gx-change') === mark,
+    { id, mark }, { timeout: 15_000 }).then(() => true, () => false)
+  if (!seen) throw new Error(`${what}: ${id} is marked ${(await markOf(page, id)) ?? 'not at all'}, not ${mark}`)
+  ok(`${what}: marked ${mark}`)
+}
+
+/** The middle of a card's head (its name), on screen. */
+async function headOf(page, id) {
+  const b = await node(page, id).boundingBox()
+  if (!b) throw new Error(`${id} is not on screen`)
+  return { x: b.x + b.width / 2, y: b.y + Math.min(b.height, 60) / 2 }
+}
+
+/** A spot on a container's own header, on the board, clear of the board's edge (where a held
+ *  grip pans) and of anything drawn over it, as near `near` as it can be: a drop there lands on
+ *  the container itself. */
+const headerSpot = (page, id, near) => page.evaluate(({ id, near }) => {
+  const el = document.querySelector(`.react-flow__node[data-id="${CSS.escape(id)}"]`)
+  const box = el?.getBoundingClientRect()
+  const board = document.querySelector('[data-testid="graph-board"]')?.getBoundingClientRect()
+  if (!box || !board) return null
+  const xs = []
+  for (let x = box.left + 40; x <= box.right - 40; x += 16) xs.push(x)
+  xs.sort((a, b) => Math.abs(a - near.x) - Math.abs(b - near.x))
+  for (const y of [box.top + 18, box.top + 28]) {
+    if (y < board.top + 60 || y > board.bottom - 60) continue
+    for (const x of xs) {
+      if (x < board.left + 60 || x > board.right - 60) continue
+      if (document.elementFromPoint(x, y)?.closest('.react-flow__node') === el) return { x, y }
+    }
+  }
+  return null
+}, { id, near })
+
+/** Zoom in with the wheel about the point between two spots, as a hand would, until a card's tools
+ *  show (they step back at mid zoom) — and both spots are still well on the board. */
+async function zoomBetween(page, a, b) {
+  const board = page.locator('[data-testid="graph-board"]')
+  for (let i = 0; i < 16 && (await board.getAttribute('data-lod')) !== 'near'; i++) {
+    const [p, q] = [await a(), await b()]
+    await page.mouse.move((p.x + q.x) / 2, (p.y + q.y) / 2)
+    await page.mouse.wheel(0, -120)
+    await page.waitForTimeout(120)
+  }
+  await page.waitForTimeout(300)
+  await steady(page)
+  if ((await board.getAttribute('data-lod')) !== 'near') throw new Error('the wheel did not bring the board near enough for its tools')
+  const box = await board.boundingBox()
+  for (const p of [await a(), await b()]) {
+    if (p.x < box.x + 60 || p.x > box.x + box.width - 60 || p.y < box.y + 60 || p.y > box.y + box.height - 60) {
+      throw new Error(`zoomed in, a spot the drag needs is off the board (${Math.round(p.x)}, ${Math.round(p.y)})`)
+    }
+  }
+}
+
+/** Point at a card, so its tools show, and find one of them. */
+async function toolOf(page, id, selector) {
+  const box = await node(page, id).boundingBox()
+  if (!box) throw new Error(`${id} is not on screen`)
+  await page.mouse.move(box.x + box.width / 2, box.y + Math.min(box.height, 60) / 2)
+  const tool = node(page, id).locator(selector).first()
+  await tool.waitFor({ timeout: 5000 }).catch(() => { throw new Error(`pointing at ${id} showed no ${selector}`) })
+  return tool
+}
+
+/** Press a tool, carry it over a spot, and let go there — a hand's drag, in steps. */
+async function dragTo(page, tool, at, held) {
+  const box = await tool.boundingBox()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(at.x, at.y, { steps: 16 })
+  await page.waitForTimeout(250)
+  await held?.()
+  await page.mouse.up()
+}
 
 async function walk(page, { view }) {
   let roots = []
@@ -450,6 +592,197 @@ async function walk(page, { view }) {
       await settledAndSound(page, persona)
       await page.screenshot({ path: `${OUT}/graph-live-${persona.toLowerCase()}.png` })
     }
+  })
+
+  // ── An edit in a draft: made, saved, reloaded, discarded ──
+  // In the seed's Snowflake platform: SILVER and GOLD hold datasets; TRANSFORMS links two of them.
+  const draft = { silver: null, gold: null, renamed: null, original: null, added: null, partner: null }
+  const NEW_NAME = 'walk_renamed_dataset'
+  const ADDED = 'walk_new_dataset'
+
+  await attempt(page, 'Edit: open a draft', async () => {
+    await fit(page)
+    const edit = page.locator('[data-toolbar-item="edit"]')
+    await edit.waitFor({ timeout: 15_000 })
+    if (await edit.isDisabled()) throw new Error('Edit is off: version control is not on for the data source')
+    const made = page.waitForResponse((r) => /\/versioning\/graphs\/[^/]+\/branches$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST', { timeout: 20_000 }).catch(() => null)
+    await edit.click()
+    const dialog = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Start editing' }) })
+    await dialog.waitFor({ timeout: 10_000 })
+    await dialog.getByRole('button', { name: 'Create & edit' }).click()
+    const res = await made
+    if (![200, 201].includes(res?.status())) throw new Error(`Create & edit answered ${res?.status() ?? 'nothing'}`)
+    await reviewSave(page).waitFor({ timeout: 15_000 })
+    ok('a new draft is open: the tool row offers Review & Save')
+  })
+
+  await attempt(page, 'Edit: rename, add inside, move by the grip, draw a link', async () => {
+    // From the top level: what earlier steps opened would leave these few cards far out.
+    const closeAll = page.getByRole('button', { name: 'Close all', exact: true })
+    if (await closeAll.isEnabled()) {
+      await closeAll.click()
+      await settledAndSound(page, 'closed all')
+      await fit(page)
+    }
+    await openNamed(page, 'Snowflake')
+    draft.silver = await openNamed(page, 'SILVER')
+    draft.gold = await openNamed(page, 'GOLD')
+
+    // Rename a dataset of SILVER: select it, F2, a new name, Enter.
+    const [dataset] = await cardsInside(page, draft.silver)
+    if (!dataset) throw new Error('no dataset drawn inside SILVER')
+    draft.renamed = dataset
+    draft.original = (await node(page, dataset).locator('.gx-name').first().textContent())?.trim()
+    await press(page, node(page, dataset).locator('.gx-card').first())
+    await page.keyboard.press('F2')
+    const input = page.locator('input:focus')
+    await input.waitFor({ timeout: 5000 }).catch(() => { throw new Error('F2 opened no name to edit') })
+    await input.fill(NEW_NAME)
+    await input.press('Enter')
+    await expectMark(page, dataset, 'modified:staged', `${draft.original} renamed with F2`)
+
+    // A new dataset inside SILVER, from its menu's Add Child Entity (the builder, in the right rail).
+    const silver = await node(page, draft.silver).boundingBox()
+    await page.mouse.click(silver.x + 24, silver.y + 12, { button: 'right' })
+    await page.getByRole('button', { name: 'Add Child Entity', exact: true }).click()
+    const types = page.getByPlaceholder('Search entity types...')
+    await types.waitFor({ timeout: 10_000 })
+    await types.fill('dataset')
+    await types.press('Enter')
+    const name = page.getByPlaceholder('Enter display name...')
+    await name.waitFor({ timeout: 5000 })
+    await name.fill(ADDED)
+    await page.getByRole('button', { name: 'Add', exact: true }).click()
+    // Its name field empty again, Esc closes the builder.
+    await name.press('Escape')
+    await page.getByRole('heading', { name: 'Add entities' }).waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail('Esc did not close the builder'))
+    await page.waitForFunction((n) => [...document.querySelectorAll('.react-flow__node .gx-name')].some((e) => e.textContent.trim() === n), ADDED, { timeout: 10_000 })
+      .catch(() => { throw new Error(`${ADDED} is not drawn`) })
+    draft.added = await idNamed(page, ADDED)
+    if (!(await cardsInside(page, draft.silver)).includes(draft.added)) throw new Error(`${ADDED} is not drawn inside SILVER`)
+    await expectMark(page, draft.added, 'added:staged', `${ADDED} added inside SILVER`)
+
+    // Into GOLD by its grip: the chip under the pointer says so before the drop — let go on GOLD's
+    // own header, as near the dataset as it can be.
+    const goldHead = async () => {
+      const [b, near] = [await node(page, draft.gold).boundingBox(), await headOf(page, draft.added)]
+      if (!b) throw new Error('GOLD is not on screen')
+      return { x: Math.min(Math.max(near.x, b.x + 40), b.x + b.width - 40), y: b.y + 18 }
+    }
+    await zoomBetween(page, () => headOf(page, draft.added), goldHead)
+    const grip = await toolOf(page, draft.added, '[aria-label$="to another parent"]')
+    const spot = await headerSpot(page, draft.gold, await headOf(page, draft.added))
+    if (!spot) throw new Error('no spot on GOLD\'s header to let go on')
+    let says = ''
+    await dragTo(page, grip, spot, async () => {
+      says = ((await page.locator('[data-drop-hint]').textContent({ timeout: 3000 }).catch(() => '')) ?? '').trim()
+      await page.screenshot({ path: `${OUT}/graph-live-grip.png` })
+    })
+    if (!/Move inside GOLD.*changes the data/.test(says)) throw new Error(`held over GOLD, the chip read “${says}”`)
+    ok(`held over GOLD, the chip read “${says}”`)
+    await settledAndSound(page, `moved ${ADDED}`)
+    await fit(page)
+    draft.added = await idNamed(page, ADDED)
+    if (!(await cardsInside(page, draft.gold)).includes(draft.added)) throw new Error(`let go, ${ADDED} is not drawn inside GOLD`)
+    ok(`let go, ${ADDED} is drawn inside GOLD`)
+
+    // A link from it to another dataset of GOLD: at once when one relationship type fits, else the
+    // picker asks which.
+    // The nearest other dataset of GOLD, so both stay on screen as the board comes near.
+    const from = await headOf(page, draft.added)
+    let nearest = Infinity
+    for (const id of await cardsInside(page, draft.gold)) {
+      if (id === draft.added) continue
+      const at = await headOf(page, id)
+      const d = Math.hypot(at.x - from.x, at.y - from.y)
+      if (d < nearest) [nearest, draft.partner] = [d, id]
+    }
+    if (!draft.partner) throw new Error('no other dataset drawn inside GOLD')
+    await zoomBetween(page, () => headOf(page, draft.added), () => headOf(page, draft.partner))
+    const handle = await toolOf(page, draft.added, 'button[data-connect-handle]')
+    await dragTo(page, handle, await headOf(page, draft.partner))
+    const picker = page.getByRole('heading', { name: 'Connect', exact: true })
+    if (await picker.waitFor({ timeout: 2000 }).then(() => true, () => false)) {
+      await page.getByRole('button', { name: /^Transforms/ }).click()
+      ok('the picker asked which type: Transforms')
+    } else ok('one relationship type fits: linked at once')
+    await page.waitForSelector('.gx-line[data-line-change="added"]', { timeout: 10_000 })
+      .then(() => ok('its line is drawn, marked new'), () => fail('no line drawn marked new'))
+    await settledAndSound(page, 'after the edits')
+    await page.screenshot({ path: `${OUT}/graph-live-edit.png` })
+  })
+
+  await attempt(page, 'Edit: Review & Save', async () => {
+    await reviewSave(page).click()
+    const panel = page.getByRole('dialog', { name: 'Review & Save Changes' })
+    await panel.waitFor({ timeout: 10_000 })
+    // The rename, the new dataset (its move points its create at GOLD) and the link.
+    const save = panel.getByRole('button', { name: /^Save \d+ changes?$/ })
+    const label = ((await save.textContent()) ?? '').trim()
+    label === 'Save 3 changes' ? ok('the panel lists the 3 changes') : fail(`the panel offers “${label}”, not 3 changes`)
+    await page.screenshot({ path: `${OUT}/graph-live-review.png` })
+    const saved = page.waitForResponse((r) => r.url().includes('/graph/changes') && r.request().method() === 'POST', { timeout: 30_000 }).catch(() => null)
+    await save.click()
+    const res = await saved
+    if (res?.status() !== 200) throw new Error(`the save answered ${res?.status() ?? 'nothing'}${res ? `: ${(await res.text()).slice(0, 240)}` : ''}`)
+    await page.getByText('Saved to draft.').first().waitFor({ timeout: 10_000 })
+      .then(() => ok('saved: “Saved to draft.”'), () => fail('no “Saved to draft.” notice'))
+    await panel.getByRole('button', { name: 'Close', exact: true }).click()
+    await panel.waitFor({ state: 'hidden', timeout: 5000 })
+    await settledAndSound(page, 'after the save')
+    await fit(page)
+    // The new dataset has its real id now; once the draft's diff is read again, the marks say saved.
+    draft.added = await idNamed(page, ADDED)
+    if (!draft.added) throw new Error(`after the save ${ADDED} is not drawn`)
+    await expectMark(page, draft.added, 'added:committed', `${ADDED} saved`)
+    await expectMark(page, draft.renamed, 'modified:committed', `${NEW_NAME} saved`)
+  })
+
+  await attempt(page, 'Edit: reload in the draft', async () => {
+    if (!new URL(page.url()).searchParams.get('branch')) fail('the address does not keep the draft (?branch=)')
+    await page.reload()
+    await page.waitForSelector('.react-flow__node', { timeout: 30_000 })
+    await steady(page)
+    await settledAndSound(page, 'reloaded')
+    await reviewSave(page).waitFor({ timeout: 15_000 })
+      .catch(() => { throw new Error('after a reload the draft is not open') })
+    await fit(page)
+    // In the session a renamed card stays drawn; reloaded, it takes its place by its new name — here
+    // past SILVER's window, behind its "+N more", which says a change is inside. Show more draws it.
+    if (!(await idNamed(page, NEW_NAME))) {
+      const more = node(page, `more:${draft.silver}`)
+      if (!(await more.count())) throw new Error(`after a reload ${NEW_NAME} is not drawn, and SILVER shows no more`)
+      if (!(await more.getByText('Changed inside').count())) fail(`SILVER's "+N more" does not say a change is inside it`)
+      await press(page, more.locator('button.gx-more').first())
+      await settledAndSound(page, 'SILVER, shown more')
+      await fit(page)
+    }
+    if (!(await idNamed(page, NEW_NAME))) fail(`after a reload ${NEW_NAME} is not drawn`)
+    else ok(`the rename is there: ${NEW_NAME}`)
+    draft.added = await idNamed(page, ADDED)
+    if (!draft.added || !(await cardsInside(page, draft.gold)).includes(draft.added)) throw new Error(`after a reload ${ADDED} is not drawn inside GOLD`)
+    await expectMark(page, draft.added, 'added:committed', `${ADDED} inside GOLD`)
+    const linked = await page.evaluate(({ a, b }) => [...document.querySelectorAll('.gx-line')]
+      .some((l) => { const ends = (l.getAttribute('data-line-id') ?? '').split('>'); return ends.includes(a) && ends.includes(b) }), { a: draft.added, b: draft.partner })
+    linked ? ok('and its link to the other dataset is drawn') : fail('after a reload the link is not drawn')
+    await page.screenshot({ path: `${OUT}/graph-live-draft.png` })
+  })
+
+  await attempt(page, 'Edit: discard the draft', async () => {
+    page.once('dialog', (d) => void d.accept())
+    const abandoned = page.waitForResponse((r) => r.url().includes('/abandon') && r.request().method() === 'POST', { timeout: 20_000 }).catch(() => null)
+    await page.getByRole('button', { name: 'Discard draft' }).click()
+    const res = await abandoned
+    if (!res || res.status() >= 300) throw new Error(`discarding the draft answered ${res?.status() ?? 'nothing'}`)
+    await page.getByText('Draft discarded.').first().waitFor({ timeout: 10_000 })
+      .then(() => ok('discarded: “Draft discarded.”'), () => fail('no “Draft discarded.” notice'))
+    await page.locator('[data-toolbar-item="edit"]').waitFor({ timeout: 15_000 })
+    await settledAndSound(page, 'back on Published')
+    await fit(page)
+    if (await idNamed(page, ADDED)) fail(`back on Published, ${ADDED} is still drawn`)
+    else if (await idNamed(page, NEW_NAME)) fail(`back on Published, ${NEW_NAME} is still drawn`)
+    else if (draft.original && !(await idNamed(page, draft.original))) fail(`back on Published, ${draft.original} is not drawn under its own name`)
+    else ok('back on Published: none of it is there')
   })
 }
 

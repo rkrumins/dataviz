@@ -61,6 +61,16 @@
  *   trace     a column selected and traced (T): its lineage in hop columns — what feeds it on the
  *             left, what it feeds on the right — with the trace's dock at the foot; Esc gives the
  *             board back as it was, its camera too
+ *   edit      in a draft (as every fixture below): in Finance a system renamed, one added and one
+ *             deleted; in Sales two changes already saved on the draft; in Marketing one renamed,
+ *             then the domain closed — each card marked new, edited or deleted (dashed while staged,
+ *             solid once saved), the deleted one's name struck through, Marketing saying it changed
+ *             inside
+ *   grip      a system taken by its grip and held over another domain: the chip under the pointer
+ *             says what the drop would do and the domain is ringed; let go, it moves inside
+ *   connect   a link drawn from a system's handle onto a system of another domain: two relationship
+ *             types fit, so the picker asks which; the link is staged and its line drawn marked new
+ *   review    a rename and a new system, then Review & Save: the panel lists both over the board
  *
  * Every fixture checks the board's geometry — no two siblings overlap, every child sits inside
  * its frame, no two cards share a spot — and its budgets: the slowest layout, and the longest task
@@ -79,9 +89,13 @@ const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
   : ['top', 'deep', 'islands-deep', 'islands-deep:dark', 'zoom', 'huge', 'tree', 'tree:dark', 'deep:dark', 'business', 'lines', 'system',
     'columns', 'columns:dark', 'flow', 'flow:dark', 'flow-columns', 'dive', 'dive:tree', 'dive:dark', 'links', 'hover', 'focus',
     'focus:dark', 'arrange', 'restore', 'where', 'where:tree', 'where:flow', 'where:dark', 'reveal', 'search', 'search:dark', 'types', 'types:dark',
-    'navigator', 'navigator:dark', 'navigator:business', 'morph', 'overview', 'overview:tree', 'overview:flow', 'overview:dark', 'trace', 'trace:dark']
+    'navigator', 'navigator:dark', 'navigator:business', 'morph', 'overview', 'overview:tree', 'overview:flow', 'overview:dark', 'trace', 'trace:dark',
+    'edit', 'edit:dark', 'grip', 'connect', 'review']
 /** The board's Edge density per fixture (Display › Lines); the rest keep its default, Adaptive. */
 const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto', flow: 'auto', 'flow-columns': 'auto', hover: 'stubs' }
+
+/** The fixtures that edit: the harness opens a draft on the view for them (`draft=1`). */
+const EDITING = ['edit', 'grip', 'connect', 'review']
 
 /** Budgets: the slowest single layout (ms) and the longest main-thread task (ms) while stepping. */
 const BUDGET = { layoutMs: 20, longTaskMs: 200 }
@@ -254,6 +268,51 @@ const whereLit = (page) => page.evaluate(() => ({
   lit: document.querySelectorAll('.gx-structure__lit').length,
 }))
 
+/** Open each of these domains by its chevron (a real press), lineage let land between. */
+async function openDomains(page, ids, fixture) {
+  for (const id of ids) {
+    await settled(page)
+    await centreOn(page, id)
+    await press(page, page.locator(`.react-flow__node[data-id="${CSS_ESCAPE(id)}"] .gx-chevron`).first())
+    await page.waitForFunction((id) => document.querySelector(`.react-flow__node[data-id="${id}"] .gx-chevron`)?.getAttribute('aria-expanded') === 'true', id, { timeout: 10_000 })
+      .then(() => {}, () => fail(fixture, `pressing ${id}'s chevron did not open it`))
+    await page.waitForTimeout(450)
+  }
+  await settled(page)
+}
+
+/** The camera between these cards (an open one's header), at a zoom where a card's tools show. */
+async function between(page, ids, zoom = 0.8) {
+  await page.evaluate(({ ids, zoom }) => {
+    const boxes = ids.map((id) => window.__rf.getInternalNode(id)).filter(Boolean).map((n) => ({
+      x: n.internals.positionAbsolute.x, y: n.internals.positionAbsolute.y, w: n.measured?.width ?? n.width, h: Math.min(n.measured?.height ?? n.height, 76),
+    }))
+    const left = Math.min(...boxes.map((b) => b.x))
+    const right = Math.max(...boxes.map((b) => b.x + b.w))
+    const top = Math.min(...boxes.map((b) => b.y))
+    const bottom = Math.max(...boxes.map((b) => b.y + b.h))
+    window.__rf.setCenter((left + right) / 2, (top + bottom) / 2, { zoom })
+  }, { ids, zoom })
+  await page.waitForTimeout(250)
+}
+
+/** Point at a card, so its tools show, and find one of them. */
+async function toolOf(page, id, selector) {
+  const box = await page.locator(`.react-flow__node[data-id="${CSS_ESCAPE(id)}"]`).boundingBox()
+  await page.mouse.move(box.x + box.width / 2, box.y + Math.min(box.height, 76) / 2)
+  const tool = page.locator(`.react-flow__node[data-id="${CSS_ESCAPE(id)}"] ${selector}`).first()
+  await tool.waitFor({ timeout: 5000 })
+  return tool
+}
+
+/** The draft's change mark on each card drawn: id → `added|modified|removed:staged|committed`. */
+const changeMarks = (page) => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('.react-flow__node')]
+  .map((n) => [n.getAttribute('data-id'), n.querySelector('[data-gx-change]')?.getAttribute('data-gx-change')])
+  .filter(([, mark]) => mark)))
+
+/** One of the harness's edits (`draft=1`): `rename`, `addChild`, `saved`, `staged`. */
+const harness = (page, fn, ...args) => page.evaluate(({ fn, args }) => window.__harness[fn](...args), { fn, args })
+
 async function watchLongTasks(page) {
   await page.evaluate(() => {
     window.__longest = 0
@@ -291,6 +350,7 @@ try {
       ...(name === 'trace' ? { domains: '3' } : {}),
       ...(LINE_MODE[name] ? { lines: LINE_MODE[name] } : {}),
       ...(name === 'morph' ? { motion: 'on' } : {}),
+      ...(EDITING.includes(name) ? { draft: '1' } : {}),
     })
     await page.goto(`http://localhost:${PORT}/graph-harness.html?${query}`)
     await page.waitForSelector('.react-flow__node', { timeout: 30_000 })
@@ -1114,7 +1174,143 @@ try {
       } else ok('and its camera')
     }
 
-    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'search', 'types', 'navigator', 'morph', 'overview', 'trace'].includes(name)) {
+    if (name === 'edit') {
+      await openDomains(page, ['d:0', 'd:1', 'd:2'], spec)
+      // Finance: one renamed (as F2 saves it), one added (as the builder stages it), one deleted (Delete).
+      await harness(page, 'rename', 'd:0/s:1', 'Billing ledger')
+      const added = await harness(page, 'addChild', 'd:0', 'Payments gateway')
+      await centreOn(page, 'd:0/s:2')
+      await press(page, page.locator('.react-flow__node[data-id="d:0/s:2"] .gx-card').first())
+      await page.keyboard.press('Delete')
+      // Sales: saved on the draft already. Marketing: renamed inside, then closed.
+      await harness(page, 'saved', [{ id: 'd:1/s:0', status: 'modified' }, { id: 'd:1/s:1', status: 'added' }])
+      await harness(page, 'rename', 'd:2/s:0', 'Partner analytics')
+      await centreOn(page, 'd:2')
+      // An open island closes by its own pill, at the right of its header: brought to the middle.
+      await page.evaluate(() => {
+        const b = document.querySelector('.react-flow__node[data-id="d:2"] .gx-chevron').getBoundingClientRect()
+        const at = window.__rf.screenToFlowPosition({ x: b.x + b.width / 2, y: b.y + b.height / 2 })
+        window.__rf.setCenter(at.x, at.y, { zoom: window.__rf.getZoom() })
+      })
+      await page.waitForTimeout(250)
+      await press(page, page.locator('.react-flow__node[data-id="d:2"] .gx-chevron').first())
+      // Closed, it is a card again, and may be off screen (not drawn): nothing is left inside it.
+      await page.waitForFunction(() => !window.__rf.getNodes().some((n) => n.parentId === 'd:2'), null, { timeout: 10_000 })
+        .catch(() => fail(spec, 'pressing d:2’s pill did not close it'))
+      await settled(page)
+      const staged = await harness(page, 'staged')
+      if (staged.join() !== 'rename_entity,create_entity,delete_entity,rename_entity') fail(spec, `staged ${JSON.stringify(staged)}`)
+      else ok('staged: two renames, a new system and a deletion')
+      await page.evaluate(() => window.__rf.fitView({ nodes: [{ id: 'd:0' }, { id: 'd:1' }, { id: 'd:2' }], padding: 0.04 }))
+      await page.waitForTimeout(500)
+      const marks = await changeMarks(page)
+      const want = { 'd:0/s:1': 'modified:staged', [added]: 'added:staged', 'd:0/s:2': 'removed:staged', 'd:1/s:0': 'modified:committed', 'd:1/s:1': 'added:committed' }
+      const wrong = Object.entries(want).filter(([id, mark]) => marks[id] !== mark)
+      if (wrong.length) fail(spec, wrong.map(([id, mark]) => `${id} is marked ${marks[id] ?? 'not at all'}, not ${mark}`).join('; '))
+      else ok(`each change marked on its card: ${Object.values(want).join(', ')}`)
+      const unmarked = Object.keys(marks).filter((id) => !(id in want))
+      if (unmarked.length) fail(spec, `marked though unchanged: ${unmarked.slice(0, 3).join(', ')}`)
+      if ((await page.evaluate((id) => window.__rf.getNode(id)?.parentId, added)) !== 'd:0') fail(spec, 'the new system is not drawn inside Finance')
+      else ok('the new system is drawn inside Finance')
+      const struck = await page.evaluate(() => getComputedStyle(document.querySelector('.react-flow__node[data-id="d:0/s:2"] .gx-name')).textDecorationLine)
+      if (!struck.includes('line-through')) fail(spec, `the deleted system's name reads ${struck}, not struck through`)
+      else ok('the deleted system’s name is struck through')
+      if (await page.locator('.react-flow__node[data-id="d:2"] .gx-changed-inside').count() !== 1) fail(spec, 'closed, Marketing does not say it changed inside')
+      else if (await page.locator('.gx-changed-inside').count() !== 1) fail(spec, 'another container says it changed inside')
+      else ok('closed, Marketing says it changed inside — and no other container does')
+      checkGeometry(spec, await geometry(page))
+    }
+
+    if (name === 'grip') {
+      await openDomains(page, ['d:0', 'd:1'], spec)
+      const moved = 'd:0/s:3'
+      await between(page, [moved, 'd:1'])
+      const grip = await toolOf(page, moved, '[aria-label$="to another parent"]').catch(() => null)
+      if (!grip) fail(spec, `pointing at ${moved} offered no grip`)
+      else {
+        const g = await grip.boundingBox()
+        await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2)
+        await page.mouse.down()
+        // Over Sales' header, clear of the systems it holds.
+        const target = await page.locator('.react-flow__node[data-id="d:1"]').boundingBox()
+        await page.mouse.move(target.x + Math.min(target.width / 2, 420), target.y + 26, { steps: 16 })
+        const hint = page.locator('[data-drop-hint]')
+        await hint.waitFor({ timeout: 5000 }).catch(() => {})
+        const says = await hint.textContent().catch(() => '')
+        if ((await hint.getAttribute('data-drop-hint').catch(() => null)) !== 'data' || !/Move inside Sales.*changes the data/.test(says)) fail(spec, `held over Sales, the chip reads “${says}”`)
+        else ok(`held over Sales, the chip reads “${says.trim()}”`)
+        if (await page.locator('.react-flow__node[data-id="d:1"][data-gx-drop="data"]').count() !== 1) fail(spec, 'Sales is not ringed as where it would go')
+        else ok('Sales is ringed as where it would go')
+        if (!(await page.getByTestId('grip-ghost').isVisible())) fail(spec, 'no ghost of the card under the pointer')
+        await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-held.png` })
+        await page.mouse.up()
+        await page.waitForFunction((id) => window.__rf.getNode(id)?.parentId === 'd:1', moved, { timeout: 10_000 })
+          .then(() => ok('let go, it is drawn inside Sales'), () => fail(spec, 'let go, it is not drawn inside Sales'))
+        const staged = await harness(page, 'staged')
+        if (staged.join() !== 'move_entity') fail(spec, `staged ${JSON.stringify(staged)}, not one move`)
+        else ok('one move staged')
+        if (await page.locator('[data-drop-hint], [data-gx-drop], [data-gx-gesture]').count()) fail(spec, 'the chip, ring or gesture outlived the drop')
+        await settled(page)
+        await page.evaluate(() => window.__rf.fitView({ nodes: [{ id: 'd:0' }, { id: 'd:1' }], padding: 0.04 }))
+        await page.waitForTimeout(500)
+        checkGeometry(spec, await geometry(page))
+      }
+    }
+
+    if (name === 'connect') {
+      await openDomains(page, ['d:0', 'd:1'], spec)
+      const from = 'd:0/s:3'
+      const to = 'd:1/s:2'
+      await between(page, [from, to])
+      const handle = await toolOf(page, from, 'button[data-connect-handle]').catch(() => null)
+      if (!handle) fail(spec, `pointing at ${from} offered no link handle`)
+      else {
+        const h = await handle.boundingBox()
+        await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2)
+        await page.mouse.down()
+        const target = await page.locator(`.react-flow__node[data-id="${to}"]`).boundingBox()
+        await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 16 })
+        await page.waitForTimeout(300)
+        if (await page.locator('[data-gx-gesture="connect"]').count() !== 1) fail(spec, 'the board does not say a link is in hand')
+        else ok('a link in hand: the board aims, its lines seen through')
+        await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-drag.png` })
+        await page.mouse.up()
+        const picker = page.getByRole('heading', { name: 'Connect', exact: true })
+        await picker.waitFor({ timeout: 5000 }).then(() => ok('dropped on a system of Sales, two types fit: the picker asks which'), () => fail(spec, 'no picker asked which type'))
+        for (const type of ['Flows to', 'Feeds']) {
+          if (await page.getByRole('button', { name: new RegExp(`^${type}`) }).count() !== 1) fail(spec, `the picker offers no ${type}`)
+        }
+        await page.waitForTimeout(250)
+        await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-picker.png` })
+        await page.getByRole('button', { name: /^Flows to/ }).click()
+        const staged = await harness(page, 'staged')
+        if (staged.join() !== 'create_edge') fail(spec, `staged ${JSON.stringify(staged)}, not one link`)
+        else ok('one link staged')
+        await page.waitForSelector('.gx-line[data-line-change="added"]', { timeout: 10_000 })
+          .then(() => ok('its line is drawn, marked new'), () => fail(spec, 'no line drawn marked new'))
+        await page.evaluate(() => window.__rf.fitView({ nodes: [{ id: 'd:0' }, { id: 'd:1' }], padding: 0.04 }))
+        await page.waitForTimeout(500)
+        checkGeometry(spec, await geometry(page))
+      }
+    }
+
+    if (name === 'review') {
+      await openDomains(page, ['d:0'], spec)
+      await harness(page, 'rename', 'd:0/s:1', 'Billing ledger')
+      await harness(page, 'addChild', 'd:0', 'Payments gateway')
+      await page.waitForTimeout(300)
+      await page.getByRole('button', { name: /^Review & Save/ }).click()
+      const panel = page.getByRole('dialog', { name: 'Review & Save Changes' })
+      await panel.waitFor({ timeout: 5000 }).then(() => ok('Review & Save opens the panel over the board'), () => fail(spec, 'Review & Save opened no panel'))
+      await page.waitForTimeout(600)
+      if (!(await panel.getByRole('button', { name: 'Save 2 changes' }).isVisible().catch(() => false))) fail(spec, 'the panel does not offer to save the 2 changes')
+      else ok('it lists the 2 changes, and offers to save them')
+      await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-open.png` })
+      await page.keyboard.press('Escape')
+      await panel.waitFor({ state: 'hidden', timeout: 5000 }).then(() => ok('Esc closes it'), () => fail(spec, 'Esc did not close the panel'))
+    }
+
+    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'search', 'types', 'navigator', 'morph', 'overview', 'trace', 'edit', 'grip', 'connect'].includes(name)) {
       // Tree: the whole board; Islands: the opened domain (Flow frames itself: it draws no domain).
       await page.evaluate((tree) => window.__rf.fitView(tree ? { padding: 0.04 } : { nodes: [{ id: 'd:0' }], padding: 0.04 }), name === 'tree')
       await page.waitForTimeout(400)

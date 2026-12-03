@@ -12,6 +12,7 @@
  *   persona   `business` (default `technical`)
  *   density   minimal | compact | comfortable | spacious
  *   motion    `on` to keep animations (off by default, for stable screenshots)
+ *   draft     `1`: a draft open on the view, to edit in (the editing fixtures)
  *
  * `window.__harness` reports the reads the canvas made; `window.__rf` is the React Flow instance
  * (zoom, fit, read node positions) for scripts/graph-shot.mjs.
@@ -28,6 +29,10 @@ import { GraphExplorerCanvas } from '../components/canvas/graph/GraphExplorerCan
 import { NotificationStack } from '../components/ui/notifications'
 import { toCanvasNode } from '../lib/canvasNodeMapper'
 import { ProviderOverride } from '../providers/GraphProviderContext'
+import { useStageEntityCreation, type StageEntityInput } from '../components/canvas/create/useStageEntityCreation'
+import { buildChangeSet } from '../features/versioning/model/changeModel'
+import { stageNodeEdit } from '../features/versioning/model/stageNodeEdit'
+import { useStagedChangesStore } from '../store/stagedChangesStore'
 import { useBranchStore } from '../store/branchStore'
 import { useCanvasStore, type LineageEdge } from '../store/canvas'
 import { DEFAULT_FEATURES, useFeaturesStore } from '../store/features'
@@ -66,6 +71,27 @@ document.body.style.margin = '0'
 // `estate=scale`: the scale estate (`scaleEstateSpec.json`, ~5.3M entities); else the default one,
 // shaped by the URL.
 const estate = params.get('estate') === 'scale' ? scaleEstate() : defaultEstate(shape)
+// `draft=1`: a draft is open on the view, so the board takes edits.
+const draft = params.get('draft') === '1'
+const DRAFT = 'harness-draft'
+/** The creation hook's stageEntity, from `ExposeEdits` (a hook lives in a component). */
+let stageChild: ((input: StageEntityInput) => string) | null = null
+/** With `draft=1`, for the editing fixtures: edits made as the board makes them — F2's rename, the
+ *  builder's new entity (a delete is the Delete key's own) — and changes already saved on the draft. */
+const edits = {
+  rename: (id: string, label: string) => {
+    const node = useCanvasStore.getState().nodes.find((n) => n.id === id)
+    if (node) stageNodeEdit(id, node.data, { ...node.data, label })
+  },
+  addChild: (parentUrn: string, displayName: string, entityType = 'system') =>
+    stageChild?.({ entityType, displayName, parentUrn }) ?? null,
+  saved: (changes: Array<{ id: string; status: 'added' | 'modified' }>) =>
+    useBranchStore.getState().setActiveChangeSet(buildChangeSet(changes.map(({ id, status }) => ({
+      entityId: id, urn: id, kind: 'node' as const, status, label: estate.nameOf(id), origin: { source: 'branch' as const, branchId: DRAFT },
+    })))),
+  /** What is staged, by type. */
+  staged: () => useStagedChangesStore.getState().changes.map((c) => c.type),
+}
 const report: HarnessReport = { childPages: 0, topLevelPages: 0, rollupAsks: 0, edgeAsks: 0, inFlight: 0, maxInFlight: 0, work: [], ...(params.has('trace') ? { trace: [] } : {}) }
 ;(window as unknown as { __harness: unknown }).__harness = {
   report,
@@ -82,6 +108,7 @@ const report: HarnessReport = { childPages: 0, topLevelPages: 0, rollupAsks: 0, 
   total: estate.total(),
   /** The estate itself, for the scale fixtures to find their way (a chain, a wide container). */
   estate,
+  ...(draft ? edits : {}),
 }
 const provider = modelProvider(estate, LATENCY, report)
 // The search server (`graphSearch.ts`), with the round trip's latency. The search pipeline asks only
@@ -116,8 +143,12 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 }) as typeof globalThis.fetch
 
 usePersonaStore.setState({ mode: persona })
-useFeaturesStore.setState({ values: { ...DEFAULT_FEATURES, graphExplorerEnabled: true } } as never)
-useBranchStore.setState({ workspaceId: null, dataSourceId: null, viewId: null, currentBranchId: null } as never)
+useFeaturesStore.setState({ values: { ...DEFAULT_FEATURES, graphExplorerEnabled: true, ...(draft ? { editModeEnabled: true } : {}) } } as never)
+// A draft is the view's (its workspace and id). No data source and no versioned graph, so nothing is
+// ever asked of a server: the fixtures stage changes, they never save them.
+useBranchStore.setState((draft
+  ? { workspaceId: 'harness-ws', dataSourceId: null, viewId: 'harness-view', currentBranchId: DRAFT }
+  : { workspaceId: null, dataSourceId: null, viewId: null, currentBranchId: null }) as never)
 const density = params.get('density') as CanvasDensity | null
 if (density) usePreferencesStore.setState({ canvasDensity: density } as never)
 // Edge density: stubs (On hover), click, auto (Adaptive), raw (All edges).
@@ -139,6 +170,8 @@ useSchemaStore.setState({
       { id: 'CONTAINS', name: 'Contains', color: '#94a3b8', containment: true },
       { id: 'FLOWS_TO', name: 'Flows to', color: '#6366f1', lineage: true },
       ...LINK_TYPES,
+      // In a draft, a second lineage type: a link drawn between two systems then asks which.
+      ...(draft ? [{ id: 'FEEDS', name: 'Feeds', color: '#0ea5e9', lineage: true }] : []),
     ].map((r) => ({
       id: r.id, name: r.name, sourceTypes: [], targetTypes: [],
       visual: { strokeColor: r.color, strokeWidth: 1.5, strokeStyle: 'solid', animated: false, animationSpeed: 'normal', arrowType: 'arrow', curveType: 'bezier' },
@@ -146,7 +179,7 @@ useSchemaStore.setState({
       isContainment: 'containment' in r, isLineage: 'lineage' in r,
     })),
     globalVisuals: {},
-    containmentEdgeTypes: ['CONTAINS'], lineageEdgeTypes: ['FLOWS_TO'],
+    containmentEdgeTypes: ['CONTAINS'], lineageEdgeTypes: draft ? ['FLOWS_TO', 'FEEDS'] : ['FLOWS_TO'],
     rootEntityTypes: ['domain'], defaultViewId: 'harness-view',
     views: [{
       id: 'harness-view', name: 'Enterprise estate', workspaceId: 'harness-ws',
@@ -171,6 +204,13 @@ useExplorerTopLevelFeed.getState().set({
   loading: false,
 })
 
+/** `draft=1`: hands the builder's creation hook to `__harness.addChild`. */
+function ExposeEdits() {
+  const { stageEntity } = useStageEntityCreation()
+  useEffect(() => { stageChild = stageEntity }, [stageEntity])
+  return null
+}
+
 /** The React Flow instance, for the shot script. */
 export function ExposeFlow() {
   const rf = useReactFlow()
@@ -187,6 +227,7 @@ createRoot(document.getElementById('root')!).render(
       } as never}>
         <ReactFlowProvider>
           <ExposeFlow />
+          {draft && <ExposeEdits />}
           <div style={{ height: '100vh', width: '100vw' }} className="bg-canvas">
             <GraphExplorerCanvas />
           </div>
