@@ -319,7 +319,6 @@ export function DisplaySettingsSections({
   const zoomPct = formatZoom(canvasZoom)
   const canZoomOut = canvasZoom > CANVAS_ZOOM_MIN + 0.001
   const canZoomIn = canvasZoom < CANVAS_ZOOM_MAX - 0.001
-  const densityLabel = DENSITY_OPTIONS.find(o => o.mode === canvasDensity)?.label ?? 'Spacious'
   // The icon toggle lives in the preferences store and is read here rather
   // than threaded through the header's four layers of props.
   const showEntityIcons = usePreferencesStore((s) => s.showCanvasEntityIcons) ?? true
@@ -411,36 +410,11 @@ export function DisplaySettingsSections({
       <div className="h-px bg-black/[0.08] dark:bg-white/[0.06] mx-3" />
 
       {/* Density */}
-      <CollapsibleSection id="density" icon={Rows3} title="Density" summary={densityLabel}>
-        <p className="px-1 pt-1 pb-2 text-[11px] text-ink-muted/80 leading-snug">
-          Row height, padding, and icon size in every layer column.
-        </p>
-        <div role="radiogroup" aria-label="Canvas density" className="grid grid-cols-4 gap-1.5">
-          {DENSITY_OPTIONS.map(opt => {
-            const active = canvasDensity === opt.mode
-            const Icon = opt.icon
-            return (
-              <button
-                key={opt.mode}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                onClick={() => onSetCanvasDensity(opt.mode)}
-                title={opt.description}
-                className={cn(
-                  'flex flex-col items-center gap-1 px-2 py-2 rounded-lg border text-[11px] font-medium transition-colors',
-                  active
-                    ? 'bg-accent-lineage/15 border-accent-lineage/40 text-accent-lineage shadow-sm shadow-accent-lineage/10 dark:bg-accent-lineage/20 dark:border-accent-lineage/35'
-                    : 'bg-black/[0.02] border-transparent text-ink-muted hover:bg-black/[0.05] hover:border-black/[0.08] hover:text-ink dark:bg-white/[0.02] dark:hover:bg-white/[0.05] dark:hover:border-white/[0.06]',
-                )}
-              >
-                <Icon className="w-3.5 h-3.5" strokeWidth={2.2} />
-                <span>{opt.label}</span>
-              </button>
-            )
-          })}
-        </div>
-      </CollapsibleSection>
+      <DensitySection
+        density={canvasDensity}
+        onDensity={onSetCanvasDensity}
+        description="Row height, padding, and icon size in every layer column."
+      />
 
       <div className="h-px bg-black/[0.08] dark:bg-white/[0.06] mx-3" />
 
@@ -619,6 +593,48 @@ export function DisplaySettingsSections({
         </div>
       </CollapsibleSection>
     </>
+  )
+}
+
+/** How tightly a canvas draws its entities: Minimal, Compact, Comfortable or Spacious — the
+ *  Context View's rows, and the new Graph board's cards. `description` says what it sizes there. */
+export function DensitySection({ density, onDensity, description }: {
+  density: CanvasDensity
+  onDensity: (density: CanvasDensity) => void
+  description: string
+}) {
+  const densityLabel = DENSITY_OPTIONS.find(o => o.mode === density)?.label ?? 'Spacious'
+  return (
+    <CollapsibleSection id="density" icon={Rows3} title="Density" summary={densityLabel}>
+      <p className="px-1 pt-1 pb-2 text-[11px] text-ink-muted/80 leading-snug">
+        {description}
+      </p>
+      <div role="radiogroup" aria-label="Canvas density" className="grid grid-cols-4 gap-1.5">
+        {DENSITY_OPTIONS.map(opt => {
+          const active = density === opt.mode
+          const Icon = opt.icon
+          return (
+            <button
+              key={opt.mode}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              onClick={() => onDensity(opt.mode)}
+              title={opt.description}
+              className={cn(
+                'flex flex-col items-center gap-1 px-2 py-2 rounded-lg border text-[11px] font-medium transition-colors',
+                active
+                  ? 'bg-accent-lineage/15 border-accent-lineage/40 text-accent-lineage shadow-sm shadow-accent-lineage/10 dark:bg-accent-lineage/20 dark:border-accent-lineage/35'
+                  : 'bg-black/[0.02] border-transparent text-ink-muted hover:bg-black/[0.05] hover:border-black/[0.08] hover:text-ink dark:bg-white/[0.02] dark:hover:bg-white/[0.05] dark:hover:border-white/[0.06]',
+              )}
+            >
+              <Icon className="w-3.5 h-3.5" strokeWidth={2.2} />
+              <span>{opt.label}</span>
+            </button>
+          )
+        })}
+      </div>
+    </CollapsibleSection>
   )
 }
 

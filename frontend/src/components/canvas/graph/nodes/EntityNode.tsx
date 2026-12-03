@@ -22,7 +22,7 @@
  * read per card from the stores with a primitive selector, so a click re-renders the card it
  * touched and no other.
  */
-import { memo, useMemo, type CSSProperties, type ReactNode } from 'react'
+import { Fragment, memo, useMemo, type CSSProperties, type ReactNode } from 'react'
 import type { NodeProps } from '@xyflow/react'
 import { ArrowDownLeft, ArrowUpRight, ChevronRight, Ellipsis, Focus, GitBranch, GripVertical, Info, Layers, Plus, RotateCw, Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -54,11 +54,14 @@ import { RuleChipRow } from '../../property-manager/DisplayRuleTagChips'
 import type { DisplayRuleTag } from '@/store/displayRuleMatchStore'
 
 /** How an entity reads: its name for this persona, its identifier, its type's look, and the
- *  system it lives in. */
+ *  system it lives in — and whether the reader shows its type's icon and names its type (the
+ *  Display menu's switches, shared with the other canvases). */
 function useEntityLook(id: string, node: LineageNode | undefined) {
   const persona = usePersonaMode()
   const identityProperty = useCanvasIdentityProperty()
   const showIds = usePreferencesStore((s) => s.showCanvasEntityIds) ?? true
+  const showsIcon = usePreferencesStore((s) => s.showCanvasEntityIcons) ?? true
+  const showsType = usePreferencesStore((s) => s.showCanvasTypeBadge) ?? true
   const typeId = String(node?.data?.type ?? '')
   const type = useViewEntityType(typeId)
   const name = resolveEntityName(node?.data, persona, id)
@@ -76,6 +79,10 @@ function useEntityLook(id: string, node: LineageNode | undefined) {
     childNoun: holds.length === 1 ? holds[0] : undefined,
     /** The system it lives in, when it says. */
     source: typeof source === 'string' && source.trim() ? source.trim() : undefined,
+    /** Its type's glyph is drawn; else its text takes the room. */
+    showsIcon,
+    /** Its type is named on its type line and in what an open container holds; its dot stays. */
+    showsType,
   }
 }
 type Look = ReturnType<typeof useEntityLook>
@@ -120,14 +127,16 @@ function IconTile({ icon, color, size = 'lg' }: { icon: string; color: string; s
  *  ("System · 6 applications"); in a trace, how much inside it is on the lineage; where a card has
  *  no room for its facts line, the display rules that tag it as dots. */
 function Meta({ look, count, noun, lineage, dots }: { look: Look; count?: number | null; noun?: string; lineage?: string; dots?: ReadonlyArray<DisplayRuleTag> }) {
+  const parts: ReactNode[] = []
+  if (look.showsType) parts.push(look.typeName)
+  if (count != null && count > 0) parts.push(`${count.toLocaleString()} ${noun}`)
+  if (lineage) parts.push(<span className="gx-lineage-count font-medium text-accent-lineage">{lineage}</span>)
+  if (look.source) parts.push(look.source)
   return (
     <span className="gx-meta flex items-center gap-1.5 min-w-0 text-[11px] leading-[14px] text-ink-muted">
       <span className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ backgroundColor: look.color }} aria-hidden />
       <span className="truncate">
-        {look.typeName}
-        {count != null && count > 0 && <> · {count.toLocaleString()} {noun}</>}
-        {lineage && <> · <span className="gx-lineage-count font-medium text-accent-lineage">{lineage}</span></>}
-        {look.source && <> · {look.source}</>}
+        {parts.map((part, i) => <Fragment key={i}>{i > 0 && ' · '}{part}</Fragment>)}
       </span>
       {dots && dots.length > 0 && <RuleChipRow tags={dots} size="dot" max={3} className="flex-shrink-0" />}
     </span>
@@ -363,15 +372,19 @@ function MenuButton({ id, name }: { id: string; name: string }) {
   )
 }
 
-/** "System · 12 of 40" — its type, and how much of what it holds shows. */
+/** "System · 12 of 40" — its type, and how much of what it holds shows; with types not named,
+ *  "12 of 40 applications". */
 function useHolding(entity: VisibleEntity, look: Look): string {
   const total = entity.childCount ?? entity.loadedChildren
   const shown = entity.hiddenChildren != null ? total - entity.hiddenChildren : entity.loadedChildren
   const noun = useChildNoun(look.childNoun, total)
+  const type = look.showsType ? `${look.typeName} · ` : ''
   if (entity.childCount != null && entity.childCount > 0 && shown < total) {
-    return `${look.typeName} · ${Math.max(0, Math.min(shown, total)).toLocaleString()} of ${total.toLocaleString()}`
+    const of = `${Math.max(0, Math.min(shown, total)).toLocaleString()} of ${total.toLocaleString()}`
+    return look.showsType ? `${type}${of}` : `${of} ${noun}`
   }
-  return total > 0 ? `${look.typeName} · ${total.toLocaleString()} ${noun}` : look.typeName
+  if (total > 0) return `${type}${total.toLocaleString()} ${noun}`
+  return look.showsType ? look.typeName : ''
 }
 
 /** An open container's names: the levels merged into it, then its own. */
@@ -445,7 +458,7 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
       {rule.look.frameKind && <span className="gx-rule-frame" aria-hidden />}
       {mark.below > 0 && <MatchBadge id={id} count={mark.below} className="gx-match-corner" />}
       {changedInside && <ChangedInside />}
-      <IconTile icon={look.icon} color={look.color} />
+      {look.showsIcon && <IconTile icon={look.icon} color={look.color} />}
       <CardText
         look={look}
         facts={facts}
@@ -573,7 +586,7 @@ function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; 
       {rule.look.frameKind && <span className="gx-rule-frame" aria-hidden />}
       {/* Its header is the island, to a link drawn onto it (a drop in its body lands on nothing). */}
       <div id={`layer-node-${id}`} className="gx-frame__header gx-island__head relative flex items-center gap-3" style={{ height: chrome.header, paddingInline: chrome.pad }}>
-        <IconTile icon={look.icon} color={look.color} size={twoLines ? (entity.level === 1 ? 'lg' : 'md') : 'sm'} />
+        {look.showsIcon && <IconTile icon={look.icon} color={look.color} size={twoLines ? (entity.level === 1 ? 'lg' : 'md') : 'sm'} />}
         <div className={cn('gx-tab min-w-0 flex-1 flex', twoLines ? 'flex-col justify-center gap-0.5' : 'items-center gap-2')}>
           <span className="gx-island__title min-w-0 flex"><Names entity={entity} look={look} /></span>
           <span className="gx-meta truncate text-[11.5px] leading-[15px] text-ink-muted">{holding}</span>
@@ -623,7 +636,7 @@ function SectionView({ id, data, selected }: { id: string; data: EntityNodeData;
     >
       {rule.look.frameKind && <span className="gx-rule-frame" aria-hidden />}
       <div id={`layer-node-${id}`} className="gx-frame__header gx-section__head relative flex items-center gap-2" style={{ height: chrome.header, paddingInline: chrome.pad }}>
-        <IconTile icon={look.icon} color={look.color} size="sm" />
+        {look.showsIcon && <IconTile icon={look.icon} color={look.color} size="sm" />}
         <div className="gx-tab min-w-0 flex-1 flex items-center gap-2">
           <span className="gx-section__title min-w-0 flex text-[13.5px] leading-[18px]"><Names entity={entity} look={look} /></span>
           <span className="gx-meta flex-shrink-0 text-[11px] text-ink-muted whitespace-nowrap">{holding}</span>
@@ -686,14 +699,14 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
       {mark.below > 0 && <MatchBadge id={id} count={mark.below} className="gx-match-corner" />}
       {changedBehind && <ChangedInside />}
       <div className="gx-rows-head relative flex items-center gap-2.5 px-2.5" style={{ height: t.cardH }}>
-        <IconTile icon={look.icon} color={look.color} />
+        {look.showsIcon && <IconTile icon={look.icon} color={look.color} />}
         <CardText look={look} facts={facts} rules={rule.tags} room={t.facts} lines={facts || (t.facts && rule.tags.length > 0) ? 1 : t.titleLines} path={data.path} />
         <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
         <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} editable={!change?.startsWith('removed')} />
         <PortRails end={id} />
       </div>
       <div className="gx-rows-list">
-        {entity.rows.map((rowId, i) => <ColumnRow key={rowId} id={rowId} index={i} color={look.color} card={id} rule={rowRules[i]} />)}
+        {entity.rows.map((rowId, i) => <ColumnRow key={rowId} id={rowId} index={i} color={look.color} card={id} rule={rowRules[i]} icon={look.showsIcon} />)}
         {entity.rows.length === 0 && entity.loading && [0, 1, 2].map((i) => (
           <div key={i} className="flex items-center gap-2 px-3 border-t border-black/[0.045] dark:border-white/[0.05]" style={{ height: t.rowH }}>
             <span className="h-2 rounded-full bg-black/[0.07] dark:bg-white/[0.08] animate-pulse" style={{ width: `${55 - i * 12}%` }} />
@@ -778,7 +791,7 @@ function SummaryView({ id, data, selected }: { id: string; data: EntityNodeData;
       {rule.look.frameKind && <span className="gx-rule-frame" aria-hidden />}
       {mark.below > 0 && <MatchBadge id={id} count={mark.below} className="gx-match-corner" />}
       <div className="gx-summary__head relative flex items-center gap-3 px-3 rounded-t-[15px]" style={{ height: t.heroH - KPI_ROW_H }}>
-        <IconTile icon={look.icon} color={look.color} />
+        {look.showsIcon && <IconTile icon={look.icon} color={look.color} />}
         <CardText look={look} facts={null} lines={t.titleLines} />
         <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
       </div>

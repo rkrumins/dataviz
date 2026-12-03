@@ -570,8 +570,9 @@ const MOTION_OPTIONS: Array<{ motion: LineageMotion; label: string; description:
 
 /** How lines move and how cards sit over them — lineMotion.ts, and
  *  `.nx-row-card` in globals.css. Self-contained store access, like the
- *  toggles below. */
-function AppearanceSection({ disabled }: { disabled: boolean }) {
+ *  toggles below. `partners`: the Context View's off-screen partners switch
+ *  (the new Graph board has none). */
+export function AppearanceSection({ disabled, partners = true }: { disabled: boolean; partners?: boolean }) {
   const motion = usePreferencesStore((s) => s.lineageMotion) ?? 'focus'
   const setMotion = usePreferencesStore((s) => s.setLineageMotion)
   const frosted = usePreferencesStore((s) => s.frostedCards) ?? false
@@ -672,15 +673,17 @@ function AppearanceSection({ disabled }: { disabled: boolean }) {
           </div>
         </div>
       </button>
-      <SwitchRow
-        on={trays}
-        disabled={disabled}
-        onToggle={toggleTrays}
-        label="Off-screen partners"
-        detail={trays
-          ? 'Lists the selected entity\'s partners scrolled out of each column'
-          : 'A small hint instead — click it for the list'}
-      />
+      {partners && (
+        <SwitchRow
+          on={trays}
+          disabled={disabled}
+          onToggle={toggleTrays}
+          label="Off-screen partners"
+          detail={trays
+            ? 'Lists the selected entity\'s partners scrolled out of each column'
+            : 'A small hint instead — click it for the list'}
+        />
+      )}
     </CollapsibleSection>
   )
 }
@@ -704,7 +707,7 @@ const LINE_WEIGHTS: { weight: LineWeight; label: string }[] = [
 
 /** How heavy lines are drawn — on the canvas and in a trace alike. Each choice shows a line at
  *  the width it draws one. */
-function LineWeightSection({ disabled }: { disabled: boolean }) {
+export function LineWeightSection({ disabled }: { disabled: boolean }) {
   const weight = usePreferencesStore((s) => s.lineWeight) ?? 'regular'
   const setWeight = usePreferencesStore((s) => s.setLineWeight)
   return (
@@ -831,7 +834,7 @@ function SwitchRow({ on, disabled, onToggle, label, detail }: {
 
 /** The product's lineage DIRECTION pair — incoming / outgoing on every
  *  surface (lib/lineageDirectionColors.ts): presets, or the reader's own. */
-function DirectionColors({ disabled }: { disabled: boolean }) {
+export function DirectionColors({ disabled }: { disabled: boolean }) {
   const stored = usePreferencesStore((s) => s.lineageDirectionColors)
   const setColors = usePreferencesStore((s) => s.setLineageDirectionColors)
   const colors = resolveLineageDirectionColors(stored)

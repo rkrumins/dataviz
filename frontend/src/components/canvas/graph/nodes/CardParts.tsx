@@ -111,10 +111,11 @@ const FAMILY: Record<DataTypeFamily, { icon: LucideIcon; tone: string; says: str
 
 /** One of a rows card's rows — a table's column: what kind of value it holds, its name, the
  *  display rules that tag it (dots), its type as its source names it, and whether it holds
- *  personal data. A row that is not a column (no data type) shows its entity type's icon instead.
- *  The rules' look is its card's to read (`useRowRuleLooks`: one selector for all its rows); a
- *  change mark outranks it. */
-export function ColumnRow({ id, index, color, card, rule }: { id: string; index: number; color: string; card: string; rule?: RuleLook }) {
+ *  personal data. A row that is not a column (no data type) shows its entity type's icon instead;
+ *  neither glyph while the reader hides entity icons (`icon`, its card's to read). The rules' look
+ *  is its card's to read (`useRowRuleLooks`: one selector for all its rows); a change mark
+ *  outranks it. */
+export function ColumnRow({ id, index, color, card, rule, icon = true }: { id: string; index: number; color: string; card: string; rule?: RuleLook; icon?: boolean }) {
   const node = useBoardEntity(id)
   const selected = useCanvasStore((s) => s.selectedNodeIds.includes(id))
   const match = useIsMatch(id)
@@ -147,9 +148,9 @@ export function ColumnRow({ id, index, color, card, rule }: { id: string; index:
       data-gx-change={change}
       {...painted.attrs}
     >
-      {raw
+      {icon && (raw
         ? <Icon className={cn('gx-row-glyph w-3.5 h-3.5 flex-shrink-0 opacity-85', family.tone)} aria-label={family.says} />
-        : <DynamicIcon name={type?.visual?.icon ?? generateIconFallback(typeId)} className="gx-row-glyph w-3 h-3 flex-shrink-0 opacity-70" style={{ color: type?.visual?.color ?? color }} />}
+        : <DynamicIcon name={type?.visual?.icon ?? generateIconFallback(typeId)} className="gx-row-glyph w-3 h-3 flex-shrink-0 opacity-70" style={{ color: type?.visual?.color ?? color }} />)}
       <span className="gx-row-name truncate min-w-0 flex-1" title={name}>{name}</span>
       {rule && rule.tags.length > 0 && <RuleChipRow tags={rule.tags} size="dot" max={3} className="gx-row-detail flex-shrink-0" />}
       {pii && <ShieldAlert className="gx-row-detail w-3 h-3 flex-shrink-0 text-rose-500" aria-label="Personal data" />}

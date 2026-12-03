@@ -348,6 +348,17 @@ Every new capability ships behind its own switch, off by default.
     rule's tint and frame; in a trace, lines take no rule's look. The Property Manager's counts now
     resolve on a Graph view (they stayed at "Counting…"). The graph harness shows all of it with
     `rules=1`.
+  - **The board's Display menu:** it now offers what the board draws to, from the Context View's
+    own controls: density, entity icons, line weight and lineage colours, and in the Technical view
+    line motion, frosted cards and arrow markers. A Reset puts back what the menu shows (the
+    Business view doesn't offer it for the Technical view's settings). The board follows each
+    switch, where before it ignored them: without the type badge a card keeps its type's dot and
+    drops the word; without icons, cards, islands, sections and a table's columns show no glyph;
+    frosted cards let lines show through, without the blur the Context View's cards use, since the
+    board can draw 4,000 of them. The toolbar's Lineage switch now hides and shows the board's
+    lineage, as the legend does, and the canvas tour's lineage step finds it. These settings are
+    shared with the other canvases, as before; the Graph and Hierarchy canvases' menus are
+    unchanged.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

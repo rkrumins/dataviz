@@ -402,6 +402,11 @@ interface PreferencesState {
   subtleCanvasTreeLines: boolean
   toggleSubtleCanvasTreeLines: () => void
   resetCanvasDisplaySettings: () => void
+  /** Puts back what the new Graph board's Display menu offers: density, icons, IDs, type badges,
+   *  how many lines it draws, their weight, motion, direction colours and arrows, frosted cards,
+   *  the minimap and the dot grid. Like each switch there, they are shared with the other
+   *  canvases, as the Context View's Reset's are. */
+  resetBoardDisplaySettings: () => void
 
 
   /** What a newly opened container frame shows: only the entities inside
@@ -743,6 +748,20 @@ export const usePreferencesStore = create<PreferencesState>()(
         showCanvasEntityIds: true,
         subtleCanvasTreeLines: false,
         showMemoryUsage: false,
+      }),
+      resetBoardDisplaySettings: () => set({
+        canvasDensity: 'spacious',
+        showCanvasEntityIcons: true,
+        showCanvasEntityIds: true,
+        showCanvasTypeBadge: true,
+        boardLineMode: 'auto',
+        lineWeight: 'regular',
+        lineageMotion: 'focus',
+        lineageDirectionColors: DEFAULT_LINEAGE_DIRECTION_COLORS,
+        frostedCards: false,
+        showEdgeDirection: true,
+        showMinimap: true,
+        showGrid: true,
       }),
 
       // Lineage Lens body mode

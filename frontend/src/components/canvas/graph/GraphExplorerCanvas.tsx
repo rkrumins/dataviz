@@ -687,6 +687,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const lineWeight = usePreferencesStore((s) => s.lineWeight)
   const lineMotion = usePreferencesStore((s) => s.lineageMotion)
   const showDirection = usePreferencesStore((s) => s.showEdgeDirection)
+  const frostedCards = usePreferencesStore((s) => s.frostedCards) ?? false
   const selectedIds = useCanvasStore((s) => s.selectedNodeIds)
   // Tree: a line to a card a row folded away meets its deck.
   const onBoard = useMemo(() => (layout.foldedTo ? foldIntoDecks(drawn, layout.foldedTo) : drawn), [drawn, layout])
@@ -2265,8 +2266,12 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
             } : undefined}
             mapAndGrid
             lines={{ mode: renderMode, onMode: setBoardLineMode }}
+            board
           />
         )}
+        // The legend's lineage row: hidden, the board draws no lineage (a trace still draws its own).
+        showLineageFlow={!hiddenTypes.has(LINEAGE_KEY)}
+        onToggleLineageFlow={() => visibility.toggle(LINEAGE_KEY)}
         traceActive={tracing}
         onStartTrace={(id) => startTrace([id])}
         onExitTrace={exitTrace}
@@ -2325,7 +2330,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         )}
         {/* The board and its drawers: a drawer's widest leaves the board room, not the panel. */}
         <div className="flex-1 min-w-0 flex">
-        <div ref={bodyRef} data-canvas-body className="relative flex-1 min-w-0">
+        <div ref={bodyRef} data-canvas-body data-frosted-cards={frostedCards || undefined} className="relative flex-1 min-w-0">
           <GraphBoard
             nodes={flowNodes}
             lines={lineLayer}
