@@ -131,10 +131,14 @@ jobs:
           # (docs/SCALING_CONCURRENT_USERS.md §4): a reader process, as a web pod, opens at most
           # graphver's two pools (10+5, and the route pool's 3+2) and the management READONLY pool
           # (10+5), 35; ten of them and the harness's own come to about 430.
+          # The WAL as a deployment sets it (docs/INFRASTRUCTURE_LAUNCH_SCALE.md §5.2), sized for
+          # this runner: full-page images compressed, and checkpoints far enough apart that a bulk
+          # import doesn't force one every few seconds (docs/versioning/09-scale-limits-and-roadmap.md §2).
           docker run -d --name postgres -p 5432:5432 --shm-size=1g \
             -e POSTGRES_USER=synodic -e POSTGRES_PASSWORD=synodic -e POSTGRES_DB=synodic \
             -e PGDATA=/var/lib/postgresql/data/pgdata -v "$data":/var/lib/postgresql/data \
-            postgres:16.14-alpine -c max_connections=500
+            postgres:16.14-alpine -c max_connections=500 \
+            -c wal_compression=lz4 -c max_wal_size=4GB -c checkpoint_timeout=15min
           for _ in $(seq 1 60); do
             docker exec postgres pg_isready -U synodic && exit 0
             sleep 2
@@ -312,6 +316,12 @@ jobs:
           pip install -r backend/requirements.txt
       - name: No FalkorDB snapshots
         run: python -c "import redis; redis.Redis(port=6379).config_set('save', '')"
+      - name: The WAL as the scale job sets it
+        # A service container takes no server flags; these three apply on a reload.
+        run: |
+          docker exec ${{ job.services.postgres.id }} psql -U synodic -d synodic -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET wal_compression = 'lz4'" -c "ALTER SYSTEM SET max_wal_size = '4GB'" \
+            -c "ALTER SYSTEM SET checkpoint_timeout = '15min'" -c "SELECT pg_reload_conf()"
       - name: Build the management and graphver schemas
         run: |
           python -m backend.scripts.upgrade upgrade
