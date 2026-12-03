@@ -17,6 +17,7 @@
  * stops the moment the board stops taking edits (a trace, the draft closing).
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject } from 'react'
+import { createPortal } from 'react-dom'
 
 import { useNotificationStore } from '@/components/ui/notifications'
 import type { LinkOntology } from '@/hooks/useCanvasInteractions'
@@ -61,6 +62,9 @@ export interface BoardConnectProps {
   onEngage: () => void
   stageEdgeCreate: (sourceId: string, targetId: string, edgeType: string) => string | null
   nameOf: (id: string) => string
+  /** Where the connect pill goes: a slot in the board's status stack, below the trace's walk and
+   *  above the selection trail. */
+  pillSlot: HTMLElement | null
 }
 
 const NO_IDS: string[] = []
@@ -75,7 +79,7 @@ function groupOf(id: string): string[] | null {
   return held.length > 1 && held.includes(id) ? held : null
 }
 
-export function BoardConnect({ apiRef, writable, canWrite, board, onEngage, stageEdgeCreate, nameOf }: BoardConnectProps) {
+export function BoardConnect({ apiRef, writable, canWrite, board, onEngage, stageEdgeCreate, nameOf, pillSlot }: BoardConnectProps) {
   const relationshipTypes = useViewRelationshipTypes()
   const containmentEdgeTypes = useViewContainmentEdgeTypes()
   const entityTypes = useViewEntityTypes()
@@ -184,31 +188,30 @@ export function BoardConnect({ apiRef, writable, canWrite, board, onEngage, stag
       />
       {dragHoverId && dragHint && <BulkLinkMarks picked={NO_IDS} pickedRole="Target" hover={{ id: dragHoverId, level: dragHint.level }} />}
       {/* What a click-to-connect is waiting for, and the way out. */}
-      {writable && mode && (
-        <div className="absolute inset-x-0 top-3 z-40 px-4 pointer-events-none">
-          <ConnectModePill
-            phase={mode}
-            sourceLabel={state.sourceId ? nameOf(state.sourceId) : null}
-            sourceCount={sourceIds.length}
-            targetCount={state.targets.length}
-            nudge={state.nudge}
-            tool={state.tool}
-            onLinkTargets={() => commitTargets()}
-            onClearTargets={clearTargets}
-            onCancel={cancel}
-            onExitTool={() => setTool(false)}
-            onSearchTarget={() => {
-              // The keyboard path: the same link, its target chosen from a searchable list.
-              const id = state.sourceId
-              if (!id) return
-              cancel()
-              useCreateLinkStore.getState().open({
-                sourceUrn: String(entityOf(id)?.data?.urn ?? id),
-                anchor: { x: Math.round(window.innerWidth / 2) - 150, y: 140 },
-              })
-            }}
-          />
-        </div>
+      {writable && mode && pillSlot && createPortal(
+        <ConnectModePill
+          phase={mode}
+          sourceLabel={state.sourceId ? nameOf(state.sourceId) : null}
+          sourceCount={sourceIds.length}
+          targetCount={state.targets.length}
+          nudge={state.nudge}
+          tool={state.tool}
+          onLinkTargets={() => commitTargets()}
+          onClearTargets={clearTargets}
+          onCancel={cancel}
+          onExitTool={() => setTool(false)}
+          onSearchTarget={() => {
+            // The keyboard path: the same link, its target chosen from a searchable list.
+            const id = state.sourceId
+            if (!id) return
+            cancel()
+            useCreateLinkStore.getState().open({
+              sourceUrn: String(entityOf(id)?.data?.urn ?? id),
+              anchor: { x: Math.round(window.innerWidth / 2) - 150, y: 140 },
+            })
+          }}
+        />,
+        pillSlot,
       )}
       {state.mode === 'picking' && state.sourceId && state.targetId && state.pickerPos && (
         <EdgeTypePickerPopover

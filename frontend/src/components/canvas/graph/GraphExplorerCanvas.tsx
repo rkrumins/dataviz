@@ -42,6 +42,9 @@ import { getEdgeTypeDefinition } from '@/utils/edgeTypeUtils'
 import { useAggregatedEdgesCacheVersion, useAggregatedLineage } from '@/hooks/useAggregatedLineage'
 import { useGraphHydration } from '@/hooks/useGraphHydration'
 import { useHolderRollups } from '@/hooks/useHolderRollups'
+import { useFailoverRetry } from '@/hooks/useFailoverRetry'
+import { useProjectionCatchUp } from '@/hooks/useProjectionCatchUp'
+import { useSourceChangedRefresh } from '@/hooks/useSourceChangedRefresh'
 import { useViewLibrary } from '@/hooks/useViewLibrary'
 import { useDisplayRuleEngine } from '@/hooks/useDisplayRuleEngine'
 import { useDisplayRuleMatchStore } from '@/store/displayRuleMatchStore'
@@ -60,6 +63,7 @@ import { EXPLORER_TOP_LEVEL_PAGE, useExplorerTopLevelFeed } from '@/store/graphE
 import { usePersonaMode } from '@/store/persona'
 import { resolveEntityName } from '@/lib/entityDisplayName'
 import { usePreferencesStore } from '@/store/preferences'
+import { useFeature } from '@/store/features'
 import { normalizeEdgeType, useActiveView, useSchemaStore } from '@/store/schema'
 import { useAuthStore } from '@/store/auth'
 import { useBranchStore, useEffectiveBranchId, useIsDraftMode } from '@/store/branchStore'
@@ -98,6 +102,7 @@ import { StagedChangesPanel } from '../context-view/StagedChangesPanel'
 import { BoardActionsContext, BoardTokensContext, BoardWritableContext, type BoardActions } from './boardContext'
 import { ArrangeMenu } from './chrome/ArrangeMenu'
 import { BoardLead } from './chrome/BoardLead'
+import { BoardDock } from './chrome/BoardDock'
 import { BoardLegend, type LegendRow } from './chrome/BoardLegend'
 import { BoardMap } from './chrome/BoardMap'
 import { BoardPath } from './chrome/BoardPath'
@@ -148,6 +153,9 @@ import { MAX_TRACE_SEEDS, traceSeedAddition } from '@/hooks/useCanvasTraceWalk'
 import { traceSeedKey } from '@/hooks/lib/traceHistoryStack'
 import type { LineageRenderMode } from '@/store/preferences'
 import { TraceWalkIndicator } from '../context-view/TraceWalkIndicator'
+import { CanvasStatusStack } from '../context-view/CanvasStatusStack'
+import { CanvasDataBanners } from '../context-view/CanvasDataBanners'
+import { useCanvasProviderPill } from '../canvasProviderPill'
 import { compareSelectionAction, menuSelection } from '../selectionMenu'
 import { BoardTrace, BoardTraceContext, type TraceMark } from './state/boardTrace'
 import { useBoardTrace, type TraceDirection } from './trace/useBoardTrace'
@@ -409,7 +417,16 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     holders: frontier.holders.filter((id) => !isTempUrn(id)),
     boundary: boundary.filter((id) => !isTempUrn(id)),
   }), [frontier, boundary])
-  const { aggregatedEdges, fetchAggregated } = useAggregatedLineage({ granularity: null })
+  const {
+    aggregatedEdges,
+    fetchAggregated,
+    // What the roll-ups say of themselves: the board's data banners (CanvasDataBanners).
+    truncated: aggregationTruncated,
+    staleReason: aggregationStaleReason,
+    degradedDetail: aggregationDegradedDetail,
+    error: aggregationError,
+    retryAggregated,
+  } = useAggregatedLineage({ granularity: null })
   const { holderEdges, fetchHolders } = useHolderRollups(null)
   const lineageVersion = useAggregatedEdgesCacheVersion(provider?.scopeKey)
   // Asked once the board holds still; `answered` names the board whose lineage has landed.
@@ -1888,6 +1905,21 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // The board stops taking edits (a trace begins, the draft closes): what the grip holds is put down.
   const cancelGrip = grip.cancel
   useEffect(() => { if (!canEditGraph || tracing) cancelGrip() }, [canEditGraph, tracing, cancelGrip])
+  // ── The top of the board: the Context View's status stack ────────
+  // The banners' conditions are acted on here, as the Context View does: a source change refreshes
+  // the roll-ups once its rebuild lands, a failover asks again on its own, and a source behind its
+  // history is asked how far.
+  useSourceChangedRefresh(draft.dataSourceId, aggregationStaleReason)
+  useFailoverRetry(aggregationStaleReason, provider?.scopeKey)
+  const projectionCatchUp = useProjectionCatchUp(draft.dataSourceId, aggregationStaleReason)
+  // A load that came back short, over data the board keeps (CanvasRouter holds its retry).
+  const providerPill = useCanvasProviderPill()
+  const edgeFetchFailures = useCanvasStore((s) => s.edgeFetchFailures)
+  const edgesTruncated = useCanvasStore((s) => s.edgesTruncated)
+  const storeSubsetIssue = useCanvasStore((s) => s.subsetIssue)
+  const searchViewsOn = useFeature('searchViewsEnabled')
+  // Where the connect pill goes: BoardConnect owns its state, the stack's activity lane its place.
+  const [connectSlot, setConnectSlot] = useState<HTMLDivElement | null>(null)
   // Drawing links (edit/BoardConnect.tsx) marks the board itself while a connection is in hand.
   const bodyRef = useRef<HTMLDivElement>(null)
   const boardEl = useCallback(() => bodyRef.current?.querySelector<HTMLElement>('.gx-board') ?? null, [])
@@ -2330,64 +2362,97 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         )}
         {/* The board and its drawers: a drawer's widest leaves the board room, not the panel. */}
         <div className="flex-1 min-w-0 flex">
-        <div ref={bodyRef} data-canvas-body data-frosted-cards={frostedCards || undefined} className="relative flex-1 min-w-0">
-          <GraphBoard
-            nodes={flowNodes}
-            lines={lineLayer}
-            structure={structure}
-            onInit={setRf}
-            onNodeClick={onNodeClick}
-            onNodeDoubleClick={onNodeDoubleClick}
-            onNodeContextMenu={onNodeContextMenu}
-            onPaneClick={clearSelection}
-            onPaneContextMenu={onPaneContextMenu}
-            onMoveStart={(event) => {
-              if (!event) return
-              cameraTouched.current = true
-              following.current = null
-            }}
-            onMoveEnd={onMoveEnd}
-            onNodeDrop={onNodeDrop}
-            showGrid={showGrid}
-            morphKey={traceOn ? 'trace' : arrangement}
-          >
-            {namedLanes.length > 0 && <LaneLabels lanes={namedLanes} />}
-            {trail.length > 0 && !tracing && <BoardTrail steps={trail} onGo={goToStep} />}
-            {shownArrangement === 'flow' && layout.columns && <FlowHeaders columns={layout.columns} grid={layout.grid} />}
-            <OverviewLayer blocks={overview} colorOf={overviewColor} />
-            <ZoomPill>
-              {!traceOn && (
-                <BoardLegend
-                  rows={legendRows}
-                  hidden={hiddenTypes}
-                  onToggle={visibility.toggle}
-                  onSolo={(key) => visibility.solo(key, legendRows.map((r) => r.key))}
-                  onShowAll={visibility.showAll}
+        <div ref={bodyRef} data-canvas-body data-frosted-cards={frostedCards || undefined} className="relative flex-1 min-w-0 flex flex-col">
+          {/* The top of the board — the Context View's one status stack: the data banners, then what
+              the board is showing (a load that came back short), in flow; what it is doing floats
+              just below, over the board: the trace's walk, a link being drawn, then where the
+              selection sits — so neither pill ever covers the trail. */}
+          <CanvasStatusStack
+            notices={providerPill}
+            activity={<>
+              {/* The trace, narrated while its walk runs: Cancel leaves it, Continue lifts the memory
+                  checkpoint, Try again asks again for what failed. */}
+              {tracing && trace.walk.progress && (
+                <TraceWalkIndicator
+                  key={traceSeedKey(tracedUrns)}
+                  phase={trace.walk.progress.phase}
+                  nodes={trace.walk.progress.nodes}
+                  flows={trace.walk.progress.flows}
+                  requests={trace.walk.progress.requests}
+                  pending={trace.walk.progress.pending}
+                  error={trace.walk.progress.error}
+                  upCount={trace.view?.counts.up ?? 0}
+                  downCount={trace.view?.counts.down ?? 0}
+                  onCancel={exitTrace}
+                  onContinue={trace.walk.continuePastCheckpoint}
+                  onRetry={trace.walk.retryWalk}
                 />
               )}
-            </ZoomPill>
-            {showMinimap && <BoardMap colorOf={colorOf} />}
-          </GraphBoard>
-          {/* The trace, narrated while its walk runs: Cancel leaves it, Continue lifts the memory
-              checkpoint, Try again asks again for what failed. */}
-          {tracing && trace.walk.progress && (
-            <div className="absolute inset-x-0 top-3 z-40 px-4 pointer-events-none">
-              <TraceWalkIndicator
-                key={traceSeedKey(tracedUrns)}
-                phase={trace.walk.progress.phase}
-                nodes={trace.walk.progress.nodes}
-                flows={trace.walk.progress.flows}
-                requests={trace.walk.progress.requests}
-                pending={trace.walk.progress.pending}
-                error={trace.walk.progress.error}
-                upCount={trace.view?.counts.up ?? 0}
-                downCount={trace.view?.counts.down ?? 0}
-                onCancel={exitTrace}
-                onContinue={trace.walk.continuePastCheckpoint}
-                onRetry={trace.walk.retryWalk}
-              />
-            </div>
-          )}
+              {/* The connect pill, put here by BoardConnect. */}
+              <div ref={setConnectSlot} className="contents" />
+              {trail.length > 0 && !tracing && <BoardTrail steps={trail} onGo={goToStep} />}
+            </>}
+          >
+            <CanvasDataBanners
+              aggregationTruncated={aggregationTruncated}
+              aggregationStaleReason={aggregationStaleReason}
+              aggregationDegradedDetail={aggregationDegradedDetail}
+              aggregationError={aggregationError}
+              retryAggregated={retryAggregated}
+              projectionCatchUp={projectionCatchUp}
+              edgeFetchFailures={edgeFetchFailures}
+              edgesTruncated={edgesTruncated}
+              retryEdges={hydration.retryEdges}
+              scopeWsId={draft.scopeWsId}
+              dataSourceId={draft.dataSourceId}
+              noContainmentTypes={isSchemaReady && containmentTypes.length === 0 && edges.length > 0}
+              // A subset view whose matches can't be listed says why.
+              subsetIssue={activeView?.search ? (searchViewsOn ? storeSubsetIssue : 'off') : null}
+            />
+          </CanvasStatusStack>
+          {/* The board, under the stack: a banner pushes it down rather than covering it. */}
+          <div className="relative flex-1 min-h-0">
+            <GraphBoard
+              nodes={flowNodes}
+              lines={lineLayer}
+              structure={structure}
+              onInit={setRf}
+              onNodeClick={onNodeClick}
+              onNodeDoubleClick={onNodeDoubleClick}
+              onNodeContextMenu={onNodeContextMenu}
+              onPaneClick={clearSelection}
+              onPaneContextMenu={onPaneContextMenu}
+              onMoveStart={(event) => {
+                if (!event) return
+                cameraTouched.current = true
+                following.current = null
+              }}
+              onMoveEnd={onMoveEnd}
+              onNodeDrop={onNodeDrop}
+              showGrid={showGrid}
+              morphKey={traceOn ? 'trace' : arrangement}
+            >
+              {namedLanes.length > 0 && <LaneLabels lanes={namedLanes} />}
+              {shownArrangement === 'flow' && layout.columns && <FlowHeaders columns={layout.columns} grid={layout.grid} />}
+              <OverviewLayer blocks={overview} colorOf={overviewColor} />
+              <ZoomPill>
+                {!traceOn && (
+                  <BoardLegend
+                    rows={legendRows}
+                    hidden={hiddenTypes}
+                    onToggle={visibility.toggle}
+                    onSolo={(key) => visibility.solo(key, legendRows.map((r) => r.key))}
+                    onShowAll={visibility.showAll}
+                  />
+                )}
+              </ZoomPill>
+              {/* Bottom right: the tab's memory, what this view has loaded, then the map. */}
+              <BoardDock dataSourceId={draft.dataSourceId}>
+                {showMinimap && <BoardMap colorOf={colorOf} />}
+              </BoardDock>
+            </GraphBoard>
+            {isEmpty && <BuilderEmptyState />}
+          </div>
           {/* The trace's dock: its reach, sides and depth, history, link, keep and export. */}
           {tracing && (
             <BoardTraceDock
@@ -2404,7 +2469,6 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
               onOpenDetails={(ref) => useCanvasStore.getState().openNodeDrawer(ref)}
             />
           )}
-          {isEmpty && <BuilderEmptyState />}
           {/* What is held, and what to do with all of it (outside a trace, whose dock reads it; the
               Link panel takes its place while open). */}
           {!tracing && bulkLinkSurface !== 'panel' && (
@@ -2419,7 +2483,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
               onOpenShared={selectedIds.length > 1 ? () => useCanvasStore.getState().openNodesDrawer(selectedIds) : undefined}
               sharedEditable={editable}
               onLink={editable ? () => useBulkLinkStore.getState().openPanel() : undefined}
-              placementClassName={cn('left-4 bottom-16', showMinimap ? 'right-[14.5rem]' : 'right-4')}
+              placementClassName="left-4 bottom-16 right-[calc(1rem_+_var(--board-dock-width,0px))]"
               hint={<><Kbd shortcut="mod" /> click adds one<span className="mx-0.5 text-ink-muted/60" aria-hidden>·</span><Kbd shortcut="shift" /> drag selects a box</>}
             />
           )}
@@ -2432,6 +2496,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
             onEngage={dropHover}
             stageEdgeCreate={interactions.stageEdgeCreate}
             nameOf={nameNow}
+            pillSlot={connectSlot}
           />
           <BoardBulkLinks
             writable={editable}

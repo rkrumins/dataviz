@@ -196,9 +196,10 @@ export function CanvasRouter({ className, layoutType: layoutTypeProp }: CanvasRo
   }, [layoutType, graphExplorerOn])
 
   // What a load that ended short says over a canvas that keeps its data. The
-  // Context View shows it in its own status stack, below its toolbar and with
-  // its other notices — floated over the whole canvas, as it is for the others,
-  // it landed on that toolbar's search and menu buttons.
+  // Context View and the Graph board show it in their own status stacks, below
+  // their toolbars and with their other notices — floated over the whole
+  // canvas, as it is for the others, it landed on that toolbar's search and
+  // menu buttons.
   const providerPill = failedState && hasNodes ? (
     <CanvasProviderStatePill
       state={failedState}
@@ -208,7 +209,7 @@ export function CanvasRouter({ className, layoutType: layoutTypeProp }: CanvasRo
       onRetry={retryHydration}
     />
   ) : null
-  const pillInCanvas = CanvasComponent === ReferenceModelCanvas
+  const pillInCanvas = CanvasComponent === ReferenceModelCanvas || CanvasComponent === GraphExplorerCanvas
 
   return (
     <ErrorBoundary
@@ -272,8 +273,10 @@ export function CanvasRouter({ className, layoutType: layoutTypeProp }: CanvasRo
           </div>
         )}
 
-        {/* Not over the Hierarchy: its own toolbar starts here, with Expand. */}
-        {activeView && CanvasComponent !== HierarchyCanvas && layoutType !== 'graph' && layoutType !== 'reference' && (
+        {/* Not over the Hierarchy: its own toolbar starts here, with Expand. Nor over the Graph
+            board, whose toolbar starts here too. */}
+        {activeView && CanvasComponent !== HierarchyCanvas && CanvasComponent !== GraphExplorerCanvas
+          && layoutType !== 'graph' && layoutType !== 'reference' && (
           <div className="absolute top-4 left-4 z-10 pointer-events-none">
             <ViewBadge
               name={activeView.name}

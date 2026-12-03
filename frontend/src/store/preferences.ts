@@ -404,7 +404,7 @@ interface PreferencesState {
   resetCanvasDisplaySettings: () => void
   /** Puts back what the new Graph board's Display menu offers: density, icons, IDs, type badges,
    *  how many lines it draws, their weight, motion, direction colours and arrows, frosted cards,
-   *  the minimap and the dot grid. Like each switch there, they are shared with the other
+   *  the minimap, the dot grid and memory usage. Like each switch there, they are shared with the other
    *  canvases, as the Context View's Reset's are. */
   resetBoardDisplaySettings: () => void
 
@@ -762,6 +762,7 @@ export const usePreferencesStore = create<PreferencesState>()(
         showEdgeDirection: true,
         showMinimap: true,
         showGrid: true,
+        showMemoryUsage: false,
       }),
 
       // Lineage Lens body mode

@@ -6,6 +6,7 @@
  * says which entities and relationships each matches, and how many (boardRules.test.tsx).
  */
 import 'fake-indexeddb/auto'
+import type { ReactNode } from 'react'
 import { act, fireEvent, render, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -27,6 +28,7 @@ import { useHierarchyBuilderStore } from '@/components/canvas/create/hierarchyBu
 import { useStageEntityCreation } from '@/components/canvas/create/useStageEntityCreation'
 import { installJsdomLayout } from '@/test/canvasHarness'
 import { RemoteGraphProvider } from '@/providers/RemoteGraphProvider'
+import { CanvasProviderPillSlot } from '../../canvasProviderPill'
 import type { DisplayRuleConfig } from '@/types/schema'
 
 export const shape = { ...DEFAULT_SHAPE, domains: 3 }
@@ -45,6 +47,10 @@ export interface BoardRules {
   edges?: Record<string, string[]>
 }
 let rules: BoardRules | null = null
+/** Answers that take the place of the estate's own, method by method, given the estate's
+ *  (boardStatus.test.tsx: a roll-up that came back short). */
+export type Answers = (estate: ReturnType<typeof estateProvider>) => Record<string, unknown>
+let answers: Answers | null = null
 const plainInstanceOf = Function.prototype[Symbol.hasInstance]
 
 function seed(draft: boolean, edges: LineageEdge[] = []) {
@@ -151,7 +157,8 @@ function answeringRules<T extends object>(provider: T, given: BoardRules): T {
 }
 
 export function board() {
-  const base = estateProvider(estate, 0, report)
+  const own = estateProvider(estate, 0, report)
+  const base = answers ? Object.assign(own, answers(own)) : own
   const provider = spied(rules ? answeringRules(base, rules) : base)
   return (
     <MemoryRouter>
@@ -169,11 +176,15 @@ export function board() {
   )
 }
 
-export async function mount({ draft, assigned = {}, more, rules: given, edges }: {
+export async function mount({ draft, assigned = {}, more, rules: given, edges, answer, pill }: {
   draft: boolean; assigned?: Record<string, string>; more?: Partial<EstateShape>; rules?: BoardRules; edges?: LineageEdge[]
+  answer?: Answers
+  /** What CanvasRouter hands the board to show in its status stack. */
+  pill?: ReactNode
 }) {
   estate = { ...shape, ...more }
   rules = given ?? null
+  answers = answer ?? null
   // The rule engine asks only the live API: with rules, this provider passes for it.
   if (rules) {
     Object.defineProperty(RemoteGraphProvider, Symbol.hasInstance, {
@@ -187,7 +198,7 @@ export async function mount({ draft, assigned = {}, more, rules: given, edges }:
   saves = []
   calls = []
   report = { childPages: 0, topLevelPages: 0, rollupAsks: 0, edgeAsks: 0, inFlight: 0, maxInFlight: 0, trace: [] }
-  const view = render(board())
+  const view = render(pill ? <CanvasProviderPillSlot value={pill}>{board()}</CanvasProviderPillSlot> : board())
   await waitFor(() => expect(nodeEl('d:0')).not.toBeNull())
   return view
 }
@@ -222,6 +233,7 @@ export async function openDomain(id: string) {
  *  on the page's address. */
 export function resetBoard() {
   restoreFetch()
+  answers = null
   if (rules) {
     Object.defineProperty(RemoteGraphProvider, Symbol.hasInstance, { configurable: true, value: plainInstanceOf })
     rules = null

@@ -3,11 +3,11 @@
  * selected entity, from below where the board is focused, then the entity itself. Pointing at a
  * step shows it on the board (its island and tab, its Tree route and what hangs below it, its cards
  * in Flow); a click selects it and goes there. A deep trail keeps its last three steps in view and
- * folds the rest into a menu.
+ * folds the rest into a menu. It floats in the board's status stack, below what the board is doing
+ * (a trace's walk, a link being drawn), so neither ever covers it.
  */
 import { useEffect, useRef } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { Panel } from '@xyflow/react'
 import { ChevronRight, Ellipsis } from 'lucide-react'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { cn } from '@/lib/utils'
@@ -56,40 +56,38 @@ export function BoardTrail({ steps, onGo }: {
   const folded = steps.length > SHOWN + 1 ? steps.slice(0, steps.length - SHOWN) : []
   const shown = folded.length > 0 ? steps.slice(-SHOWN) : steps
   return (
-    <Panel position="top-center" className="!mt-3 nodrag nopan">
-      <nav
-        aria-label="Where the selection is"
-        className="gx-trail glass-panel-subtle rounded-full flex items-center gap-0.5 p-1 shadow-lg max-w-[min(760px,calc(100vw-48px))] animate-in fade-in slide-in-from-top-1 duration-150"
-      >
-        {folded.length > 0 && (
-          <>
-            <DropdownMenu.Root modal={false}>
-              <DropdownMenu.Trigger asChild>
-                <button type="button" className={cn(STEP, 'text-ink-muted hover:text-ink hover:bg-black/[0.05] dark:hover:bg-white/[0.08]')} aria-label="More of the trail">
-                  <Ellipsis className="w-4 h-4" />
-                </button>
-              </DropdownMenu.Trigger>
-              <DropdownMenu.Portal>
-                <DropdownMenu.Content
-                  sideOffset={6}
-                  align="start"
-                  className="min-w-[200px] max-w-[320px] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto bg-canvas-elevated/95 backdrop-blur-xl border border-black/[0.10] dark:border-white/[0.08] rounded-xl shadow-2xl shadow-black/20 dark:shadow-black/40 p-1.5 z-50 animate-in fade-in zoom-in-95"
-                  onPointerLeave={() => focus.show(null)}
-                >
-                  {folded.map((id) => <FoldedStep key={id} id={id} onGo={() => { focus.show(null); onGo(id) }} onPoint={(p) => focus.show(p)} />)}
-                </DropdownMenu.Content>
-              </DropdownMenu.Portal>
-            </DropdownMenu.Root>
-            <Sep />
-          </>
-        )}
-        {shown.map((id, i) => (
-          <span key={id} className="contents">
-            {i > 0 && <Sep />}
-            <TrailStep id={id} last={i === shown.length - 1} onGo={onGo} />
-          </span>
-        ))}
-      </nav>
-    </Panel>
+    <nav
+      aria-label="Where the selection is"
+      className="gx-trail pointer-events-auto glass-panel-subtle rounded-full flex items-center gap-0.5 p-1 shadow-lg max-w-[min(760px,calc(100vw-48px))] animate-in fade-in slide-in-from-top-1 duration-150"
+    >
+      {folded.length > 0 && (
+        <>
+          <DropdownMenu.Root modal={false}>
+            <DropdownMenu.Trigger asChild>
+              <button type="button" className={cn(STEP, 'text-ink-muted hover:text-ink hover:bg-black/[0.05] dark:hover:bg-white/[0.08]')} aria-label="More of the trail">
+                <Ellipsis className="w-4 h-4" />
+              </button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                sideOffset={6}
+                align="start"
+                className="min-w-[200px] max-w-[320px] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto bg-canvas-elevated/95 backdrop-blur-xl border border-black/[0.10] dark:border-white/[0.08] rounded-xl shadow-2xl shadow-black/20 dark:shadow-black/40 p-1.5 z-50 animate-in fade-in zoom-in-95"
+                onPointerLeave={() => focus.show(null)}
+              >
+                {folded.map((id) => <FoldedStep key={id} id={id} onGo={() => { focus.show(null); onGo(id) }} onPoint={(p) => focus.show(p)} />)}
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+          <Sep />
+        </>
+      )}
+      {shown.map((id, i) => (
+        <span key={id} className="contents">
+          {i > 0 && <Sep />}
+          <TrailStep id={id} last={i === shown.length - 1} onGo={onGo} />
+        </span>
+      ))}
+    </nav>
   )
 }

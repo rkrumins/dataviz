@@ -21,8 +21,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { createPortal } from 'react-dom'
 import { motion } from 'framer-motion'
 import {
-  ChevronDown, Eye, EyeOff, Grid3X3, Map as MapIcon, Minus, MoveRight, Plus, RotateCcw, Settings2, Sliders, SlidersHorizontal,
-  Unlink, Wrench, ZoomIn,
+  ChevronDown, Eye, EyeOff, Grid3X3, Map as MapIcon, MemoryStick, Minus, MoveRight, Plus, RotateCcw, Settings2, Sliders,
+  SlidersHorizontal, Unlink, Wrench, ZoomIn,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { HoverTip } from '@/components/ui/HoverTip'
@@ -359,6 +359,7 @@ function boardAtDefaults(s: ReturnType<typeof usePreferencesStore.getState>, tec
     && s.showCanvasTypeBadge !== false
     && s.showMinimap !== false
     && s.showGrid !== false
+    && s.showMemoryUsage !== true
     && (s.boardLineMode ?? 'auto') === 'auto'
     && (s.lineWeight ?? 'regular') === 'regular'
     && sameColor(colors.in, DEFAULT_LINEAGE_DIRECTION_COLORS.in)
@@ -371,8 +372,8 @@ function boardAtDefaults(s: ReturnType<typeof usePreferencesStore.getState>, tec
  * dot grid (its Technical-only Canvas Controls once held them) and, on both,
  * each entity's ID — the Technical view's, as on the Context View — and its
  * type badge. On the new Graph board (`board`), also its density, entity
- * icons and lines — how many, how heavy, how they move, their colours and
- * arrows — and frosted cards, with a Reset.
+ * icons, memory usage and lines — how many, how heavy, how they move, their
+ * colours and arrows — and frosted cards, with a Reset.
  */
 export function CanvasDisplayMenu({ zoom, mapAndGrid = false, lines, board = false }: CanvasDisplayMenuProps) {
   const technical = usePersonaMode() === 'technical'
@@ -389,12 +390,14 @@ export function CanvasDisplayMenu({ zoom, mapAndGrid = false, lines, board = fal
   const setDensity = usePreferencesStore((s) => s.setCanvasDensity)
   const showEntityIcons = usePreferencesStore((s) => s.showCanvasEntityIcons) ?? true
   const toggleEntityIcons = usePreferencesStore((s) => s.toggleCanvasEntityIcons)
+  const showMemoryUsage = usePreferencesStore((s) => s.showMemoryUsage) ?? false
+  const toggleMemoryUsage = usePreferencesStore((s) => s.toggleMemoryUsage)
   const showArrows = usePreferencesStore((s) => s.showEdgeDirection) ?? true
   const toggleArrows = usePreferencesStore((s) => s.toggleEdgeDirection)
   const resetBoard = usePreferencesStore((s) => s.resetBoardDisplaySettings)
   const custom = usePreferencesStore((s) => board && !boardAtDefaults(s, technical))
-  const switchesOn = [technical && showEntityIds, showTypeBadge, board && showEntityIcons, mapAndGrid && showMinimap, mapAndGrid && showGrid]
-    .filter(Boolean).length
+  const switchesOn = [technical && showEntityIds, showTypeBadge, board && showEntityIcons, mapAndGrid && showMinimap, mapAndGrid && showGrid,
+    board && showMemoryUsage].filter(Boolean).length
 
   return (
     <DisplayPopover label={board
@@ -512,6 +515,18 @@ export function CanvasDisplayMenu({ zoom, mapAndGrid = false, lines, board = fal
                     accent="purple"
                   />
                 </>
+              )}
+              {/* The tab's memory, bottom right: the Technical view's, or anyone's while it is on (as
+                  on the Context View). */}
+              {board && (technical || showMemoryUsage) && (
+                <ToggleRow
+                  label="Show memory usage"
+                  description={showMemoryUsage ? 'Always shown, bottom right' : 'Shown only when the tab is heavy'}
+                  icon={MemoryStick}
+                  active={showMemoryUsage}
+                  onClick={toggleMemoryUsage}
+                  accent="purple"
+                />
               )}
             </div>
           </CollapsibleSection>

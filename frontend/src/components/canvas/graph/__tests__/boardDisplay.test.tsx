@@ -23,6 +23,7 @@ import { chevronOf, mount, nodeEl, resetBoard, settled } from './boardEditKit'
 const KEYS = [
   'canvasDensity', 'showCanvasEntityIcons', 'showCanvasEntityIds', 'showCanvasTypeBadge', 'showMinimap', 'showGrid',
   'boardLineMode', 'lineWeight', 'lineageMotion', 'lineageDirectionColors', 'frostedCards', 'showEdgeDirection',
+  'showMemoryUsage',
 ] as const
 type Shown = Pick<ReturnType<typeof usePreferencesStore.getState>, (typeof KEYS)[number]>
 const shown = (): Shown => {
@@ -33,6 +34,7 @@ const DEFAULTS: Shown = {
   canvasDensity: 'spacious', showCanvasEntityIcons: true, showCanvasEntityIds: true, showCanvasTypeBadge: true,
   showMinimap: true, showGrid: true, boardLineMode: 'auto', lineWeight: 'regular', lineageMotion: 'focus',
   lineageDirectionColors: DEFAULT_LINEAGE_DIRECTION_COLORS, frostedCards: false, showEdgeDirection: true,
+  showMemoryUsage: false,
 }
 
 /** A flow between two of the top level, loaded as itself. */
@@ -95,12 +97,13 @@ describe('the board’s Display menu', () => {
     expect(within(menu).getByRole('radiogroup', { name: 'Lineage colours' })).toBeInTheDocument()
     expect(within(menu).getByRole('switch', { name: /frosted cards/i })).toBeInTheDocument()
     expect(within(menu).getByRole('switch', { name: /arrow markers/i })).toBeInTheDocument()
+    expect(within(menu).getByRole('switch', { name: /show memory usage/i })).toBeInTheDocument()
     // What the board has none of is not offered.
     expect(within(menu).queryByText('Off-screen partners')).toBeNull()
     expect(within(menu).queryByText(/tree lines/i)).toBeNull()
   })
 
-  it('the Business view: density, icons, line weight and lineage colours — not motion, frosted cards, arrows or IDs', () => {
+  it('the Business view: density, icons, line weight and lineage colours — not motion, frosted cards, arrows, IDs or memory', () => {
     persona('business')
     const menu = openMenu()
     expect(within(menu).getByRole('radiogroup', { name: 'Canvas density' })).toBeInTheDocument()
@@ -111,6 +114,10 @@ describe('the board’s Display menu', () => {
     expect(within(menu).queryByRole('switch', { name: /frosted cards/i })).toBeNull()
     expect(within(menu).queryByRole('switch', { name: /arrow markers/i })).toBeNull()
     expect(within(menu).queryByRole('switch', { name: /show entity ids/i })).toBeNull()
+    expect(within(menu).queryByRole('switch', { name: /show memory usage/i })).toBeNull()
+    // …unless it is on: then this view offers the way to turn it off, as the Context View does.
+    act(() => { usePreferencesStore.setState({ showMemoryUsage: true }) })
+    expect(within(menu).getByRole('switch', { name: /show memory usage/i })).toBeInTheDocument()
   })
 
   it('the other canvases’ menu is as it was', () => {
@@ -121,6 +128,7 @@ describe('the board’s Display menu', () => {
     expect(within(menu).queryByRole('switch', { name: /show entity icons/i })).toBeNull()
     expect(within(menu).queryByRole('radiogroup', { name: 'Line weight' })).toBeNull()
     expect(within(menu).queryByRole('switch', { name: /arrow markers/i })).toBeNull()
+    expect(within(menu).queryByRole('switch', { name: /show memory usage/i })).toBeNull()
     expect(within(menu).queryByRole('button', { name: /reset/i })).toBeNull()
   })
 
@@ -148,7 +156,7 @@ describe('the board’s Display menu', () => {
       usePreferencesStore.setState({
         canvasDensity: 'compact', showCanvasEntityIcons: false, showCanvasTypeBadge: false, showMinimap: false,
         showGrid: false, boardLineMode: 'raw', lineWeight: 'thick', lineageMotion: 'off',
-        lineageDirectionColors: { in: '#ff0000', out: '#00ff00' }, showEdgeDirection: false,
+        lineageDirectionColors: { in: '#ff0000', out: '#00ff00' }, showEdgeDirection: false, showMemoryUsage: true,
       })
     })
     fireEvent.click(within(menu).getByRole('button', { name: /reset/i }))

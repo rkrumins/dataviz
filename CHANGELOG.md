@@ -359,6 +359,27 @@ Every new capability ships behind its own switch, off by default.
     lineage, as the legend does, and the canvas tour's lineage step finds it. These settings are
     shared with the other canvases, as before; the Graph and Hierarchy canvases' menus are
     unchanged.
+  - **The board's status, where the Context View keeps it:** the top of the board is now the
+    Context View's status stack, and its banners show on the board in the same words, pushing the
+    board down rather than covering it. They say when:
+    - connections are still catching up;
+    - summaries are missing;
+    - a read hit its cap;
+    - the graph store refused part of a read under its per-query limits, with a link to adjust
+      them for system administrators;
+    - the store is failing over;
+    - what is shown is the last known good copy;
+    - a rebuild is under way;
+    - relationships failed to load, with Retry;
+    - no containment types are configured;
+    - a subset view can't list its matches.
+
+    The provider's pill now sits in the stack instead of over the toolbar's search. The connect
+    pill and the selection trail share one lane under it, the pills first, so neither covers the
+    trail. Bottom right, one column above the trace dock holds the tab's memory, what this view has
+    loaded, and the map; the selection bar keeps clear of it. The memory shows when the tab is
+    heavy, or always with the Display menu's new "Show memory usage". The view badge no longer
+    floats over the board on layered-lineage views.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities
