@@ -17,6 +17,11 @@ export const reducedMotion = () =>
     || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
   )
 
+/** The whole board in view, never closer than 110%: the zoom pill's button, ⌘0 and the Display
+ *  menu's Fit all come here. */
+export const fitBoard = (rf: { fitView: (options: { padding: number; maxZoom: number; duration: number }) => unknown }) =>
+  rf.fitView({ padding: 0.12, maxZoom: 1.1, duration: reducedMotion() ? 0 : 300 })
+
 export type LodBand = 'near' | 'mid' | 'far'
 
 /** At and above NEAR a card says everything; at and below FAR the board reads like a map; at and

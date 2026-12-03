@@ -14,7 +14,7 @@ import { MemoryGauge } from '../../context-view/MemoryGauge'
 
 export function BoardDock({ dataSourceId, children }: {
   dataSourceId: string | null
-  /** Below the rest: the map. */
+  /** Below the rest: a blank model's first steps (in its draft), then the map. */
   children?: ReactNode
 }) {
   const column = useRef<HTMLDivElement>(null)

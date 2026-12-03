@@ -65,6 +65,8 @@ export interface CanvasKeyboardHandlers {
     onFocusSearch?: () => void
     /** Toggle the search results panel (Cmd/Ctrl+Shift+F). */
     onToggleSearchPanel?: () => void
+    /** List the canvas's keys (?) — only canvases that pass it take the key from the app's Help */
+    onShowShortcuts?: () => void
 }
 
 export interface UseCanvasKeyboardOptions {
@@ -147,6 +149,17 @@ export function useCanvasKeyboard({
         if (e.key === '/' && !isMod) {
             e.preventDefault()
             handlersRef.current.onFocusSearch?.()
+            return
+        }
+
+        // The canvas's keys: ? — where a canvas lists them. The app's Help listens for it on the
+        // window, after this listener: the canvas answers it, and Help never sees it. A modal
+        // open over the canvas keeps it (and Help answers there, as everywhere else).
+        if (e.key === '?' && !isMod && handlersRef.current.onShowShortcuts) {
+            if (document.querySelector('[aria-modal="true"]:not([aria-hidden="true"])')) return
+            e.preventDefault()
+            e.stopPropagation()
+            handlersRef.current.onShowShortcuts()
             return
         }
 

@@ -380,6 +380,18 @@ Every new capability ships behind its own switch, off by default.
     loaded, and the map; the selection bar keeps clear of it. The memory shows when the tab is
     heavy, or always with the Display menu's new "Show memory usage". The view badge no longer
     floats over the board on layered-lineage views.
+  - **The board's empty states, keys and shortcuts:** the board says it is empty only once the
+    view's load has come back with nothing, never under the overlay of a load that failed or is
+    still warming. A blank (hand-built) model opens on the Context View's "Start building", which
+    opens a draft; in its draft it offers "Add your first entity", with its first steps in the
+    bottom-right column. On the board:
+    - ⌘0 (Ctrl+0 elsewhere) fits the board, as the zoom pill's Fit and the Display menu's Fit now
+      do alike, never closer than 110%; ⌘1–3 zoom to 50%, 75% and 100%;
+    - Esc closes the drawer (the entity's or the relationship's), then puts the search away, after
+      a trace and after any dialog open over the board;
+    - ⌘I opens and folds the trace's dock;
+    - `?` lists the board's keys (its edit keys only where it takes edits), with a way to the app's
+      Help, which `?` opens everywhere else. A keyboard button beside the zoom opens the same list.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

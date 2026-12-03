@@ -6,7 +6,7 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { Panel, useReactFlow, useStoreApi } from '@xyflow/react'
 import { Maximize, Minus, Plus } from 'lucide-react'
-import { reducedMotion } from '../motion'
+import { fitBoard, reducedMotion } from '../motion'
 
 const BTN = 'nodrag nopan w-7 h-7 rounded-lg flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-lineage/40'
 
@@ -44,7 +44,7 @@ export function ZoomPill({ children }: { children?: ReactNode }) {
           <Plus className="w-4 h-4" />
         </button>
         <span className="w-px h-4 mx-0.5 bg-black/10 dark:bg-white/10" aria-hidden />
-        <button type="button" className={BTN} aria-label="Fit the board" title="Fit the board" onClick={() => void rf.fitView({ padding: 0.12, maxZoom: 1.1, duration: ms(300) })}>
+        <button type="button" className={BTN} aria-label="Fit the board" title="Fit the board" onClick={() => void fitBoard(rf)}>
           <Maximize className="w-4 h-4" />
         </button>
       </div>

@@ -3,7 +3,9 @@
  * screen, a draft open on its view (or Published), a `/graph/changes` stub that records each save,
  * and the helpers that drive it — keys, chevrons, what is staged, and whether the server was ever
  * asked about something the draft made. With `rules`, the view has display rules, and the server
- * says which entities and relationships each matches, and how many (boardRules.test.tsx).
+ * says which entities and relationships each matches, and how many (boardRules.test.tsx). With no
+ * domains the board opens empty; `status` is how the view's load ended, and `resolve` adds to what
+ * the server says of the view's versioned graph (`kind: 'blank'`: a hand-built model).
  */
 import 'fake-indexeddb/auto'
 import type { ReactNode } from 'react'
@@ -30,6 +32,7 @@ import { installJsdomLayout } from '@/test/canvasHarness'
 import { RemoteGraphProvider } from '@/providers/RemoteGraphProvider'
 import { CanvasProviderPillSlot } from '../../canvasProviderPill'
 import type { DisplayRuleConfig } from '@/types/schema'
+import type { HydrationStatus } from '@/hooks/useGraphHydration'
 
 export const shape = { ...DEFAULT_SHAPE, domains: 3 }
 /** The estate the board is mounted on: `shape`, or one a test asks for. */
@@ -51,9 +54,11 @@ let rules: BoardRules | null = null
  *  (boardStatus.test.tsx: a roll-up that came back short). */
 export type Answers = (estate: ReturnType<typeof estateProvider>) => Record<string, unknown>
 let answers: Answers | null = null
+/** What the server adds to its resolve of the view's graph (`kind: 'blank'`). */
+let resolved: Record<string, unknown> = {}
 const plainInstanceOf = Function.prototype[Symbol.hasInstance]
 
-function seed(draft: boolean, edges: LineageEdge[] = []) {
+function seed(draft: boolean, edges: LineageEdge[] = [], status: HydrationStatus = 'ready') {
   usePersonaStore.setState({ mode: 'technical' })
   useFeaturesStore.setState({ values: { ...DEFAULT_FEATURES, graphExplorerEnabled: true, editModeEnabled: true } } as never)
   // A draft is open on this view (its workspace, data source and view), or none is: Published.
@@ -93,6 +98,8 @@ function seed(draft: boolean, edges: LineageEdge[] = []) {
   store.clearSelection()
   store.setGraph(topLevel(estate).map((id) => toCanvasNode(nodeOf(id, estate))), edges)
   store.setHydrationPhase('complete')
+  // How the view's load ended — CanvasRouter's, mirrored into the store.
+  store.setHydrationStatus(status)
   useExplorerTopLevelFeed.getState().reset('v1')
 }
 
@@ -107,7 +114,7 @@ function stubFetch(assigned: Record<string, string>) {
     }
     // What a delete takes with it: nothing past what the board holds.
     if (url.includes('/delete-impact')) return json({ nodes: [], edges: [], nodeTotal: 0, edgeTotal: 0 })
-    if (url.includes('/versioning/')) return url.includes('/versioning/resolve') ? json({ graphId: 'g1', mainBranchId: 'main', mainHeadCommitSeq: 1 }) : json({}, 404)
+    if (url.includes('/versioning/')) return url.includes('/versioning/resolve') ? json({ graphId: 'g1', mainBranchId: 'main', mainHeadCommitSeq: 1, ...resolved }) : json({}, 404)
     return json(url.includes('/library') ? { viewId: 'v1', displayRules: rules?.library ?? [], savedQueries: [], canEdit: true } : {})
   }) as typeof globalThis.fetch
   restoreFetch = () => { globalThis.fetch = original }
@@ -176,15 +183,20 @@ export function board() {
   )
 }
 
-export async function mount({ draft, assigned = {}, more, rules: given, edges, answer, pill }: {
+export async function mount({ draft, assigned = {}, more, rules: given, edges, answer, pill, status, resolve }: {
   draft: boolean; assigned?: Record<string, string>; more?: Partial<EstateShape>; rules?: BoardRules; edges?: LineageEdge[]
   answer?: Answers
   /** What CanvasRouter hands the board to show in its status stack. */
   pill?: ReactNode
+  /** How the view's load ended (ready unless said). */
+  status?: HydrationStatus
+  /** What the server adds to its resolve of the view's graph. */
+  resolve?: Record<string, unknown>
 }) {
   estate = { ...shape, ...more }
   rules = given ?? null
   answers = answer ?? null
+  resolved = resolve ?? {}
   // The rule engine asks only the live API: with rules, this provider passes for it.
   if (rules) {
     Object.defineProperty(RemoteGraphProvider, Symbol.hasInstance, {
@@ -194,12 +206,13 @@ export async function mount({ draft, assigned = {}, more, rules: given, edges, a
   }
   installJsdomLayout()
   stubFetch(assigned)
-  seed(draft, edges)
+  seed(draft, edges, status)
   saves = []
   calls = []
   report = { childPages: 0, topLevelPages: 0, rollupAsks: 0, edgeAsks: 0, inFlight: 0, maxInFlight: 0, trace: [] }
   const view = render(pill ? <CanvasProviderPillSlot value={pill}>{board()}</CanvasProviderPillSlot> : board())
-  await waitFor(() => expect(nodeEl('d:0')).not.toBeNull())
+  // The first card — or, with nothing at the top, the board itself.
+  await waitFor(() => expect(estate.domains > 0 ? nodeEl('d:0') : document.querySelector('[data-testid="graph-board"]')).not.toBeNull())
   return view
 }
 

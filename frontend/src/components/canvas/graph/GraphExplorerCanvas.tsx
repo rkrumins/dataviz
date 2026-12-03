@@ -65,13 +65,15 @@ import { resolveEntityName } from '@/lib/entityDisplayName'
 import { usePreferencesStore } from '@/store/preferences'
 import { useFeature } from '@/store/features'
 import { normalizeEdgeType, useActiveView, useSchemaStore } from '@/store/schema'
-import { useAuthStore } from '@/store/auth'
+import { useAuthStore, usePermission } from '@/store/auth'
 import { useBranchStore, useEffectiveBranchId, useIsDraftMode } from '@/store/branchStore'
 import { useStagedChangesStore, type StagedChangeType } from '@/store/stagedChangesStore'
 import { useLibraryCanEdit } from '@/store/viewLibraryStore'
 import { updateViewArrangement, viewToViewConfig } from '@/services/viewApiService'
 import type { GraphArrangement } from '@/types/schema'
 import { remapIdSet } from '@/features/versioning/canvas/useDraftSave'
+import { useResolveGraph } from '@/features/versioning/hooks/useVersioning'
+import { ensureDraftOpen } from '@/features/versioning/model/ensureDraftOpen'
 import { useAppNotifications } from '@/components/ui/notifications'
 import { EntityDrawer } from '@/components/panels/entity/EntityDrawer'
 import { RelationshipDrawer } from '@/components/panels/RelationshipDrawer'
@@ -82,6 +84,8 @@ import { edgeDashArray } from '../context-view/edgeDash'
 import { useExpandBelow } from '../context-view/useExpandBelow'
 import { CHILDREN_PAGE_SIZE } from '@/config/pagination'
 import { BuilderEmptyState } from '../create/BuilderEmptyState'
+import { BlankCanvasEmptyState } from '../context-view/BlankCanvasEmptyState'
+import { FirstStepsChecklist } from '../context-view/FirstStepsChecklist'
 import { HierarchyBuilderPanel } from '../create/HierarchyBuilderPanel'
 import { useHierarchyBuilderStore } from '../create/hierarchyBuilderStore'
 import { BuildPanel } from '../create/buildmode/BuildPanel'
@@ -106,6 +110,7 @@ import { BoardDock } from './chrome/BoardDock'
 import { BoardLegend, type LegendRow } from './chrome/BoardLegend'
 import { BoardMap } from './chrome/BoardMap'
 import { BoardPath } from './chrome/BoardPath'
+import { BoardShortcuts, ShortcutsButton } from './chrome/BoardShortcuts'
 import { BoardTrail } from './chrome/BoardTrail'
 import { FlowHeaders } from './chrome/FlowHeaders'
 import { OverviewLayer } from './chrome/OverviewLayer'
@@ -116,7 +121,7 @@ import type { TreeRouting } from './lines/geometry'
 import type { LineLayerProps, LineLook } from './lines/LineLayer'
 import { RuleLookMemory } from './lines/ruleLooks'
 import type { StructureLayerProps } from './lines/StructureLayer'
-import { easeOut, MORPH_MS, reducedMotion, TWEEN_MS } from './motion'
+import { easeOut, fitBoard, MORPH_MS, reducedMotion, TWEEN_MS } from './motion'
 import { layoutBoard, newLayoutCache, type BoardLayout, type Box } from './layout/board'
 import { flowColumnTitle, flowEdges, flowItems, FlowMemory, layoutFlow, traceColumnTitle, type FlowLayout } from './layout/flow'
 import type { SiblingEdge } from './layout/order'
@@ -295,6 +300,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const edges = useCanvasStore((s) => s.edges)
   const childPaging = useCanvasStore((s) => s.childPaging)
   const hydrationPhase = useCanvasStore((s) => s.hydrationPhase)
+  // How the view's load ended (CanvasRouter's, mirrored here): a load that failed or is still
+  // warming is the router's overlay to tell, never an empty board.
+  const hydrationStatus = useCanvasStore((s) => s.hydrationStatus)
   const selectNode = useCanvasStore((s) => s.selectNode)
   const clearSelection = useCanvasStore((s) => s.clearSelection)
   const drawerEdge = useCanvasStore((s) => s.drawerEdge)
@@ -1872,6 +1880,11 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   }, [explorer])
   const draft = useBoardDraft({ tracingRef, tracing, scopeKey: provider?.scopeKey, remapEntityIds })
   const { canEditGraph, canWrite } = draft
+  // A blank (hand-built) model opens on the Context View's "Start building" while it is empty, and
+  // shows its first steps in its draft. The resolve is the versioning bar's (one query).
+  const resolved = useResolveGraph(draft.scopeWsId ?? undefined, draft.dataSourceId, draft.viewId)
+  const isBlankModel = resolved.data?.kind === 'blank'
+  const canManage = usePermission('workspace:datasource:manage', draft.scopeWsId ?? undefined)
   // A move made below the board (the drawer's "Choose a new parent…") asks the board.
   useBoardMoveHost({
     tracingRef,
@@ -1943,8 +1956,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     if (parentUrn) explorer.getState().open([...pathTo(parentUrn), parentUrn])
     explorer.getState().keep([[parentUrn ?? null, tempUrn]])
   }, [explorer, pathTo])
-  /** N, the empty board's buttons, the palette: the builder — only where the board may write (on
-   *  Published it would open a draft). */
+  /** N, the palette and a blank model's "Add your first entity" open the builder — only where the
+   *  board may write (on Published it would open a draft). The board's other empty state opens it
+   *  itself, starting a draft from Published, as on the other canvases. */
   const openBuilder = useCallback((typeId?: string) => {
     if (canWrite()) useHierarchyBuilderStore.getState().open(typeId ? { initialTypeId: typeId } : undefined)
   }, [canWrite])
@@ -1963,9 +1977,31 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     if (document.querySelector('[role="dialog"]')) return true
     return exitTrace()
   }
+  // Then Esc closes the drawer (the entity's, or the relationship's), then puts the search away — as
+  // the Context View's. A dialog open over the board has its own Esc first.
+  const closeDrawerOnEsc = () => {
+    const { drawerNodeId, drawerNodeIds, drawerEdge: edgeOpen } = useCanvasStore.getState()
+    if (!drawerNodeId && !drawerNodeIds && !edgeOpen) return false
+    if (document.querySelector('[role="dialog"]')) return true
+    // A drawer move: held, whole, while the drawer has edits not staged yet.
+    useCanvasStore.getState().requestDrawerMove(() => {
+      useCanvasStore.getState().closeNodeDrawer()
+      clearSelection()
+    })
+    return true
+  }
+  const clearSearchOnEsc = () => {
+    const session = searchRef.current
+    if (session.panelOpen || useSearchStore.getState().matchUrnSet.size === 0) return false
+    if (document.querySelector('[role="dialog"]')) return true
+    session.clearQuery()
+    return true
+  }
   const interactions = useCanvasInteractions({
     selectableIds: () => (rf?.getNodes() ?? []).filter((n) => n.type === NODE_TYPE.entity).map((n) => n.id),
     onExitTrace: exitTraceOnEsc,
+    onCloseEntityDrawer: closeDrawerOnEsc,
+    onClearSearch: clearSearchOnEsc,
     duplicateSubtree: dup.duplicateSubtree,
     onNodeDuplicated: (originalId, copyId) => dup.revealCopy(originalId, copyId),
     onDuplicateWithOptions: (id) => { if (canWrite()) dup.setDuplicateFor(id) },
@@ -2006,8 +2042,11 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // no edit mode, a draft read-only for the reader) — nor from the press of T, in a trace.
   const keys = interactions.keyboardHandlers
   const writeKey = (fn: () => void) => () => { if (canWrite()) fn() }
+  // The board's keys, listed (`?`): while the list is open the board's keys are off, so its Esc
+  // closes the list and nothing else.
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
   useCanvasKeyboard({
-    enabled: true,
+    enabled: !shortcutsOpen,
     handlers: {
       ...keys,
       // The builder is not drawn in a trace: Esc passes it by there (it is back once the trace ends).
@@ -2040,8 +2079,34 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       // `/` and ⌘⇧F: the search box, and the results beside the board.
       onFocusSearch: () => searchRef.current.inputRef.current?.focus(),
       onToggleSearchPanel: () => searchRef.current.togglePanel(),
+      // ⌘0 fits the board, as its zoom pill does; ⌘1–3 zoom to 50%, 75% and 100%. The reader has the
+      // camera then: the board is not framed again when its lineage lands.
+      onFitView: () => {
+        letGo()
+        if (rf) void fitBoard(rf)
+      },
+      onZoomPreset: (level) => {
+        letGo()
+        void rf?.zoomTo([0.5, 0.75, 1][level - 1], { duration: reducedMotion() ? 0 : 200 })
+      },
+      // ?: the board's keys — in place of the app's Help, which the list leads to.
+      onShowShortcuts: () => setShortcutsOpen(true),
     },
   })
+  // ⌘I folds or opens the trace's dock, as the Context View's (a key the shared hook leaves alone).
+  useEffect(() => {
+    if (!tracing) return
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'i') {
+        e.preventDefault()
+        setDockExpanded((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [tracing])
 
   const onNodeClick: NodeMouseHandler<BoardNode> = useCallback((event, node) => {
     if (node.type !== NODE_TYPE.entity) return
@@ -2220,7 +2285,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     )
   }
 
-  const isEmpty = nodes.length === 0 && hydrationPhase === 'complete'
+  // Empty once a load has come back with nothing — not while it loads, and never under the
+  // router's overlay for a load that failed.
+  const isEmpty = nodes.length === 0 && hydrationPhase === 'complete' && hydrationStatus === 'ready'
   const relationshipOpen = !!drawerEdge && !nodeDrawerOpen
   // The board takes edits: a draft the reader may write, with no trace holding it.
   const editable = canEditGraph && !tracing
@@ -2294,7 +2361,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
             zoom={rf ? {
               onZoomIn: () => void rf.zoomIn({ duration: 200 }),
               onZoomOut: () => void rf.zoomOut({ duration: 200 }),
-              onFit: () => void rf.fitView({ padding: 0.12, duration: 300 }),
+              onFit: () => void fitBoard(rf),
             } : undefined}
             mapAndGrid
             lines={{ mode: renderMode, onMode: setBoardLineMode }}
@@ -2445,13 +2512,30 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
                     onShowAll={visibility.showAll}
                   />
                 )}
+                <ShortcutsButton onOpen={() => setShortcutsOpen(true)} />
               </ZoomPill>
-              {/* Bottom right: the tab's memory, what this view has loaded, then the map. */}
+              {/* Bottom right: the tab's memory, what this view has loaded, a blank model's first
+                  steps in its draft, then the map. */}
               <BoardDock dataSourceId={draft.dataSourceId}>
+                {isBlankModel && draft.isDraft && draft.graphId && (
+                  <FirstStepsChecklist
+                    graphId={draft.graphId}
+                    mainHeadSeq={resolved.data?.mainHeadCommitSeq ?? 0}
+                    className="static z-auto pointer-events-auto"
+                  />
+                )}
                 {showMinimap && <BoardMap colorOf={colorOf} />}
               </BoardDock>
             </GraphBoard>
-            {isEmpty && <BuilderEmptyState />}
+            {isEmpty && (isBlankModel ? (
+              <BlankCanvasEmptyState
+                modelName={activeView?.name ?? null}
+                isDraft={draft.isDraft}
+                canManage={canManage}
+                onAddEntity={() => openBuilder()}
+                onStartBuilding={() => { void ensureDraftOpen() }}
+              />
+            ) : <BuilderEmptyState />)}
           </div>
           {/* The trace's dock: its reach, sides and depth, history, link, keep and export. */}
           {tracing && (
@@ -2638,6 +2722,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         }}
       />
       <GripGhost store={grip.store} />
+      <BoardShortcuts open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} writable={editable} />
       <CommandPalette
         isOpen={interactions.state.commandPalette.isOpen}
         onClose={interactions.closeCommandPalette}
