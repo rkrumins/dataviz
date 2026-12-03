@@ -35,10 +35,13 @@ export interface BoardActions {
   trace: (id: string) => void
   /** Its grip is pressed: dragged by it, the entity moves inside another (a change to the data). */
   grip: (id: string, event: PointerEvent) => void
+  /** Its link handle is pressed at a point on screen: a new link is drawn from it (a change to the
+   *  data) — dragged to its target, or, a click, armed until the target is clicked. */
+  connect: (id: string, at: { x: number; y: number }) => void
 }
 
 const noop = () => {}
-const NOOP_ACTIONS: BoardActions = { toggle: noop, showMore: noop, openDetails: noop, retry: noop, prefetch: noop, focusInside: noop, reach: noop, openMenu: noop, reveal: noop, unfold: noop, searchInside: noop, showMatches: noop, trace: noop, grip: noop }
+const NOOP_ACTIONS: BoardActions = { toggle: noop, showMore: noop, openDetails: noop, retry: noop, prefetch: noop, focusInside: noop, reach: noop, openMenu: noop, reveal: noop, unfold: noop, searchInside: noop, showMatches: noop, trace: noop, grip: noop, connect: noop }
 
 export const BoardActionsContext = createContext<BoardActions>(NOOP_ACTIONS)
 export const useBoardActions = () => useContext(BoardActionsContext)

@@ -51,7 +51,7 @@ import {
 } from '@/hooks/useViewSchema'
 import { useGraphProvider } from '@/providers/GraphProviderContext'
 import type { AggregatedEdgeInfo } from '@/providers/GraphDataProvider'
-import { useCanvasStore, type LineageEdge, type LineageNode } from '@/store/canvas'
+import { isSelectableNode, useCanvasStore, type LineageEdge, type LineageNode } from '@/store/canvas'
 import { useConnectionVisibility } from '@/store/connectionVisibility'
 import { useCanvasReveal } from '@/store/canvasReveal'
 import { EXPLORER_TOP_LEVEL_PAGE, useExplorerTopLevelFeed } from '@/store/graphExplorer'
@@ -132,6 +132,13 @@ import { useBoardRename } from './edit/useBoardRename'
 import { remapHeld } from './edit/remapHeld'
 import { useGripMove } from './edit/useGripMove'
 import { GripGhost } from './edit/GripGhost'
+import { BoardBulkLinks, BoardConnect, type BoardConnectApi } from './edit/BoardConnect'
+import { useBulkLinkStore } from '../context-view/bulkLinkStore'
+import { PropertyManagerDrawer } from '../property-manager/PropertyManagerDrawer'
+import { PropertyOpHost } from '../property-manager/PropertyOpHost'
+import { searchPreset } from '../property-manager/op/opModel'
+import { usePropertyJobsStore } from '@/store/propertyJobsStore'
+import { useCanvasPropertyJobs } from '@/features/versioning/canvas/useCanvasPropertyJobs'
 import { CHANGES_MAX, changedAncestors, changeMarks } from './model/changes'
 import { BoardChanges, BoardChangesContext } from './state/boardChanges'
 import { MAX_TRACE_SEEDS, traceSeedAddition } from '@/hooks/useCanvasTraceWalk'
@@ -644,6 +651,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const openMenu = useRef<BoardActions['openMenu']>(() => {})
   // An entity's grip pressed: set once the gesture exists (below, with the draft).
   const gripStart = useRef<BoardActions['grip']>(() => {})
+  // A link drawn from an entity: its handle, C, "Connect To…" (edit/BoardConnect.tsx, below).
+  const connectApi = useRef<BoardConnectApi | null>(null)
 
   // What handlers read: always the latest, never a re-created callback.
   const latest = useRef({ visible, layout, containment, nodeIndex, loadingNodes, pagerHasMore, loadChildren, cancelChildLoad, askFrontier })
@@ -1681,6 +1690,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     reach: (id) => goTo(pathTo(id), { pulse: id }),
     openMenu: (id, event) => openMenu.current(id, event),
     grip: (id, event) => gripStart.current(id, event),
+    connect: (id, at) => connectApi.current?.begin(id, at),
     reveal: (id) => { void reveal(id) },
     unfold: (id, openIt) => {
       if (tracingRef.current) return
@@ -1860,6 +1870,17 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // The board stops taking edits (a trace begins, the draft closes): what the grip holds is put down.
   const cancelGrip = grip.cancel
   useEffect(() => { if (!canEditGraph || tracing) cancelGrip() }, [canEditGraph, tracing, cancelGrip])
+  // Drawing links (edit/BoardConnect.tsx) marks the board itself while a connection is in hand.
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const boardEl = useCallback(() => bodyRef.current?.querySelector<HTMLElement>('.gx-board') ?? null, [])
+  const dropHover = useCallback(() => focus.point(null), [focus])
+  // Bulk property changes: written to the draft open here by a job on the server while the board
+  // takes edits, and followed to the end (the board re-read once one lands).
+  const [propertyManagerOpen, setPropertyManagerOpen] = useState(false)
+  const propertyGraphWrite = useCanvasPropertyJobs({
+    wsId: draft.scopeWsId, graphId: draft.graphId, branchId: draft.branchId, writable: canEditGraph && !tracing,
+  })
+  const bulkLinkSurface = useBulkLinkStore((s) => s.surface)
   // The right rail: making entities takes it (an explicit act), so the builder is never hidden
   // behind a drawer left open; a trace takes no edits, and the drawers have it back meanwhile.
   const builderMounted = useHierarchyBuilderStore((s) => s.isOpen && s.surface === 'rail')
@@ -1898,6 +1919,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     duplicateSubtree: dup.duplicateSubtree,
     onNodeDuplicated: (originalId, copyId) => dup.revealCopy(originalId, copyId),
     onDuplicateWithOptions: (id) => { if (canWrite()) dup.setDuplicateFor(id) },
+    // C: a link from the one entity selected — else the Connect tool, on or off.
+    onConnectMode: (id) => connectApi.current?.arm(id),
+    onConnectTool: () => connectApi.current?.toggleTool(),
   })
   // Delete from data: the menu's and the Delete key's, with a notice that offers Undo.
   const deletes = useBoardDeletes({
@@ -1973,6 +1997,13 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     if (isApplePlatform() && event.ctrlKey && !event.metaKey) return
     const rowEl = (event.target as HTMLElement).closest<HTMLElement>('[data-row-id]')
     const id = rowEl?.dataset.rowId ?? node.id
+    // Picking the other side of a bulk link: a click adds a card to it (or takes it off), and the
+    // selection stays.
+    const bulk = useBulkLinkStore.getState()
+    if (bulk.surface && bulk.pickingOnCanvas) {
+      if (isSelectableNode(id) && !useCanvasStore.getState().selectedNodeIds.includes(id)) bulk.togglePicked(id)
+      return
+    }
     selectNode(id, multiSelectArmed || event.metaKey || event.ctrlKey || event.shiftKey)
   }, [selectNode, multiSelectArmed])
 
@@ -2229,7 +2260,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         }}
         multiSelectArmed={multiSelectArmed}
         onToggleMultiSelect={() => setMultiSelectArmed((v) => !v)}
-        propertyManagerOpen={false}
+        propertyManagerOpen={propertyManagerOpen}
+        onTogglePropertyManager={viewId ? () => setPropertyManagerOpen((v) => !v) : undefined}
         onRevealOnCanvas={(id) => void reveal(id)}
         // The Lens's Trace traces from what was picked in it; its Show on canvas draws what was
         // walked — not while a trace holds the board (it would load into it).
@@ -2247,6 +2279,16 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
           onClear={search.clearQuery}
           onRevealNode={revealHit}
           onFrameMatches={frameMatches}
+          // Change what the search found, in bulk — the matches, or what was picked among them.
+          onEditMatches={editable ? (query, count) => usePropertyJobsStore.getState().requestOp({
+            target: searchPreset(query.predicate, query.scope?.scopeMode === 'data_source' ? 'data_source' : 'view', count ?? undefined),
+          }) : undefined}
+          onEditPicked={editable
+            ? (urns) => usePropertyJobsStore.getState().requestOp({ target: { kind: 'selection', ids: urns } })
+            : undefined}
+          onEditPickedEdges={editable
+            ? (ids) => usePropertyJobsStore.getState().requestOp({ target: { kind: 'relationships', ids } })
+            : undefined}
         />
         {showNavigator && !tracing && (
           <StructurePanel
@@ -2264,7 +2306,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         )}
         {/* The board and its drawers: a drawer's widest leaves the board room, not the panel. */}
         <div className="flex-1 min-w-0 flex">
-        <div data-canvas-body className="relative flex-1 min-w-0">
+        <div ref={bodyRef} data-canvas-body className="relative flex-1 min-w-0">
           <GraphBoard
             nodes={flowNodes}
             lines={lineLayer}
@@ -2339,8 +2381,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
             />
           )}
           {isEmpty && <BuilderEmptyState />}
-          {/* What is held, and what to do with all of it (outside a trace, whose dock reads it). */}
-          {!tracing && (
+          {/* What is held, and what to do with all of it (outside a trace, whose dock reads it; the
+              Link panel takes its place while open). */}
+          {!tracing && bulkLinkSurface !== 'panel' && (
             <SelectionBar
               nodeIds={selectedIds}
               labelFor={(id) => nameOf(nodeIndex.get(id), id)}
@@ -2351,10 +2394,28 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
               onOpenDetails={offerDetails ? () => useCanvasStore.getState().openNodeDrawer(selectedIds[0]) : undefined}
               onOpenShared={selectedIds.length > 1 ? () => useCanvasStore.getState().openNodesDrawer(selectedIds) : undefined}
               sharedEditable={editable}
+              onLink={editable ? () => useBulkLinkStore.getState().openPanel() : undefined}
               placementClassName={cn('left-4 bottom-16', showMinimap ? 'right-[14.5rem]' : 'right-4')}
               hint={<><Kbd shortcut="mod" /> click adds one<span className="mx-0.5 text-ink-muted/60" aria-hidden>·</span><Kbd shortcut="shift" /> drag selects a box</>}
             />
           )}
+          {/* Drawing links: the band, the reminder, the type picker — and linking a selection. */}
+          <BoardConnect
+            apiRef={connectApi}
+            writable={editable}
+            canWrite={canWrite}
+            board={boardEl}
+            onEngage={dropHover}
+            stageEdgeCreate={interactions.stageEdgeCreate}
+            nameOf={nameNow}
+          />
+          <BoardBulkLinks
+            writable={editable}
+            canWrite={canWrite}
+            selection={selectedIds}
+            nameOf={nameNow}
+            stageEdgeCreateMany={interactions.stageEdgeCreateMany}
+          />
         </div>
         {builderMounted && !tracing && (
           <HierarchyBuilderPanel onClose={() => useHierarchyBuilderStore.getState().close()} onEntityStaged={onEntityStaged} />
@@ -2380,6 +2441,19 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
             onReverseEdge={canEditGraph && !tracing ? interactions.reverseEdge : undefined}
           />
         )}
+        {/* Property Manager: the view's display rules, and its properties to change in bulk. */}
+        {viewId && (
+          <PropertyManagerDrawer
+            viewId={viewId}
+            open={propertyManagerOpen}
+            onClose={() => setPropertyManagerOpen(false)}
+            knownEntityTypes={entityTypes.map((t) => t.id)}
+            onSearchPredicate={(p) => {
+              useSearchStore.getState().requestSearchRun(p, 'property-manager')
+              search.openPanel()
+            }}
+          />
+        )}
         </div>
       </div>
       <CanvasContextMenu
@@ -2399,6 +2473,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         // Edits — only where the board takes them (a draft the reader may write, no trace); each
         // asks the board again when chosen.
         onCreateChild={editable ? (id) => { if (canWrite()) interactions.createChild(id) } : undefined}
+        onConnect={editable ? (id) => { if (canWrite()) connectApi.current?.arm(id, interactions.state.contextMenu.position) } : undefined}
         onLinkNode={editable ? (id) => {
           if (!canWrite()) return
           useCreateLinkStore.getState().open({
@@ -2449,6 +2524,13 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       <MoveParentDialog nodeId={editable ? moveParentFor : null} reach={draft.reach} onClose={() => setMoveParentFor(null)} />
       {/* Link to… — finds the other end by name. */}
       <CreateLinkPopover onCreateLink={(s, t, e) => (canWrite() ? interactions.stageEdgeCreate(s, t, e) : null)} />
+      <PropertyOpHost
+        viewId={viewId ?? ''}
+        graphWrite={propertyGraphWrite}
+        blocked={tracing && canEditGraph ? 'A trace is read-only — leave it to change properties.' : null}
+        knownEntityTypes={entityTypes.map((t) => t.id)}
+        onOpenManager={() => setPropertyManagerOpen(true)}
+      />
       {/* Steps through what changed, on the board, when Review & Save or the version bar starts it. */}
       <ChangeNavigator reveal={revealStep} />
       {/* Review & Save: the draft's staged edits, saved as one commit. Not while a trace holds the

@@ -706,9 +706,18 @@
 .gx-board[data-gx-gesture] .gx-line__hit {
   pointer-events: none;
 }
-.gx-board[data-gx-gesture],
-.gx-board[data-gx-gesture] * {
+.gx-board[data-gx-gesture='grip'],
+.gx-board[data-gx-gesture='grip'] * {
   cursor: grabbing !important;
+}
+/* A link being drawn (edit/BoardConnect.tsx): lines are seen through as above, the pointer aims,
+   and the connection's own reminder takes the selection trail's place at the board's top. */
+.gx-board[data-gx-gesture='connect'],
+.gx-board[data-gx-gesture='connect'] * {
+  cursor: crosshair !important;
+}
+.gx-board[data-gx-gesture='connect'] .gx-trail {
+  display: none;
 }
 .gx-board .react-flow__node[data-gx-drop='data'] > * {
   outline: calc(2px * var(--gx-inv-zoom, 1)) solid rgb(var(--nx-accent-lineage-rgb));

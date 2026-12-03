@@ -15,11 +15,12 @@ import { cn } from '@/lib/utils'
 import { useCanvasStore } from '@/store/canvas'
 import { usePersonaMode } from '@/store/persona'
 import { useIsMatch } from '@/store/searchStore'
-import { useBoardActions, useBoardTokens } from '../boardContext'
+import { NodeConnectionHandle } from '../../context-view/NodeConnectionHandle'
+import { useBoardActions, useBoardTokens, useBoardWritable } from '../boardContext'
 import { formatCount } from '../lines/geometry'
 import { rowSlot } from '../model/lines'
 import type { VisibleEntity } from '../model/types'
-import { lightClass, useEntityLight } from '../state/boardFocus'
+import { lightClass, useEntityLight, useIsPointedAt } from '../state/boardFocus'
 import { useBoardEntity, useTraceMark } from '../state/boardTrace'
 import { columnType, dataTypeFamily, isPersonalData, type CardFacts, type DataTypeFamily } from './cardFacts'
 import { PortRails } from './PortRails'
@@ -132,6 +133,7 @@ export function ColumnRow({ id, index, color, card }: { id: string; index: numbe
         match && 'gx-match',
       )}
       style={{ height: t.rowH }}
+      id={`layer-node-${id}`}
       data-row-id={id}
       data-row-index={index}
       data-trace-role={traced?.role}
@@ -148,8 +150,32 @@ export function ColumnRow({ id, index, color, card }: { id: string; index: numbe
         </span>
       )}
       <PortRails end={`${card}#${rowSlot(id)}`} />
+      {!change?.startsWith('removed') && <LinkHandle id={id} />}
     </div>
   )
+}
+
+/** Draws a new link from an entity: drag from it onto another card or column — or click it, then
+ *  click the target (edit/BoardConnect.tsx). On the right edge of what holds it; `nodrag nopan`, so
+ *  React Flow neither drags the card nor pans the board by it. */
+export function ConnectHandle({ id }: { id: string }) {
+  const actions = useBoardActions()
+  return (
+    <span className="nodrag nopan">
+      <NodeConnectionHandle visible onBeginConnect={(at) => actions.connect(id, at)} />
+    </span>
+  )
+}
+
+/** The link handle where nothing else asks whether the pointer is on it: an open container's
+ *  header, a column row. Offered while the board takes edits — and only then does each one listen
+ *  for the pointer (a read-only board may hold thousands of rows). */
+export function LinkHandle({ id }: { id: string }) {
+  return useBoardWritable() ? <PointedLinkHandle id={id} /> : null
+}
+
+function PointedLinkHandle({ id }: { id: string }) {
+  return useIsPointedAt(id) ? <ConnectHandle id={id} /> : null
 }
 
 /** A container holding a change of the draft that it doesn't show — closed, or past its window: on

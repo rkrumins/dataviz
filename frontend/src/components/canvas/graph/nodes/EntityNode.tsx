@@ -43,7 +43,7 @@ import { usePorts } from '../state/boardPorts'
 import { useChangeBehind, useChangedInside } from '../state/boardChanges'
 import { useBoardEntity, useTraceMark, useTracing } from '../state/boardTrace'
 import { sameBoardNode, type BoardNode, type EntityNodeData } from '../toFlow'
-import { ChangedInside, ColumnRow, ExpandPill, FactsLine } from './CardParts'
+import { ChangedInside, ColumnRow, ConnectHandle, ExpandPill, FactsLine, LinkHandle } from './CardParts'
 import { cardFacts, type CardFacts } from './cardFacts'
 import { PortRails } from './PortRails'
 import { MatchBadge } from './SearchMarks'
@@ -223,10 +223,11 @@ function CardNote({ id, entity }: { id: string; entity: VisibleEntity }) {
 }
 
 /** The hover tools: focus inside it, search inside it, trace its lineage, its details — in a trace,
- *  trace from it and its details (focusing or searching would leave the trace). On a card they sit
- *  on its top edge (the card rises above its neighbours while pointed at: `.gx-n-card:hover`); in a
- *  frame's header, at its right end. Drawn while the pointer is on it (the board's focus store,
- *  which every move off a card clears). */
+ *  trace from it and its details (focusing or searching would leave the trace); in a draft the
+ *  reader may write, its grip, and the link handle on its right edge. On a card they sit on its top
+ *  edge (the card rises above its neighbours while pointed at: `.gx-n-card:hover`); in a frame's
+ *  header, at its right end. Drawn while the pointer is on it (the board's focus store, which every
+ *  move off a card clears). */
 const TOOL = 'nodrag nopan w-[22px] h-[22px] rounded-md flex items-center justify-center text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/10'
 const INLINE_TOOL = 'bg-canvas-elevated/90 shadow-sm'
 
@@ -249,7 +250,7 @@ function Grip({ id, name, className }: { id: string; name: string; className: st
   )
 }
 
-function HoverTools({ id, name, deep, holds = deep, edge = true, movable = false }: { id: string; name: string; deep: boolean; holds?: boolean; edge?: boolean; movable?: boolean }) {
+function HoverTools({ id, name, deep, holds = deep, edge = true, editable = false }: { id: string; name: string; deep: boolean; holds?: boolean; edge?: boolean; editable?: boolean }) {
   const actions = useBoardActions()
   // Drawn for the card under the pointer only: a board of hundreds of cards carries none of them.
   const pointed = useIsPointedAt(id)
@@ -257,56 +258,59 @@ function HoverTools({ id, name, deep, holds = deep, edge = true, movable = false
   const writable = useBoardWritable()
   if (!pointed) return null
   return (
-    <span
-      className={cn(
-        'gx-actions absolute flex items-center gap-0.5 animate-in fade-in duration-150',
-        edge
-          ? '-top-[13px] right-3 p-0.5 rounded-lg bg-canvas-elevated border border-black/[0.08] dark:border-white/[0.1] shadow-[0_6px_16px_-6px_rgb(0_0_0/0.3)]'
-          : 'right-1.5 top-1/2 -translate-y-1/2',
-      )}
-    >
-      {movable && writable && <Grip id={id} name={name} className={cn(TOOL, !edge && INLINE_TOOL)} />}
-      {deep && !tracing && (
+    <>
+      <span
+        className={cn(
+          'gx-actions absolute flex items-center gap-0.5 animate-in fade-in duration-150',
+          edge
+            ? '-top-[13px] right-3 p-0.5 rounded-lg bg-canvas-elevated border border-black/[0.08] dark:border-white/[0.1] shadow-[0_6px_16px_-6px_rgb(0_0_0/0.3)]'
+            : 'right-1.5 top-1/2 -translate-y-1/2',
+        )}
+      >
+        {editable && writable && <Grip id={id} name={name} className={cn(TOOL, !edge && INLINE_TOOL)} />}
+        {deep && !tracing && (
+          <button
+            type="button"
+            className={cn(TOOL, !edge && INLINE_TOOL)}
+            aria-label={`Focus inside ${name}`}
+            title="Focus inside"
+            onClick={(e) => { e.stopPropagation(); actions.focusInside(id) }}
+          >
+            <Focus className="w-3.5 h-3.5" />
+          </button>
+        )}
+        {holds && !tracing && (
+          <button
+            type="button"
+            className={cn(TOOL, !edge && INLINE_TOOL)}
+            aria-label={`Search inside ${name}`}
+            title="Search inside"
+            onClick={(e) => { e.stopPropagation(); actions.searchInside(id) }}
+          >
+            <Search className="w-3.5 h-3.5" />
+          </button>
+        )}
         <button
           type="button"
           className={cn(TOOL, !edge && INLINE_TOOL)}
-          aria-label={`Focus inside ${name}`}
-          title="Focus inside"
-          onClick={(e) => { e.stopPropagation(); actions.focusInside(id) }}
+          aria-label={`Trace ${name}`}
+          title={tracing ? 'Trace from here (T)' : 'Trace lineage (T)'}
+          onClick={(e) => { e.stopPropagation(); actions.trace(id) }}
         >
-          <Focus className="w-3.5 h-3.5" />
+          <GitBranch className="w-3.5 h-3.5" />
         </button>
-      )}
-      {holds && !tracing && (
         <button
           type="button"
           className={cn(TOOL, !edge && INLINE_TOOL)}
-          aria-label={`Search inside ${name}`}
-          title="Search inside"
-          onClick={(e) => { e.stopPropagation(); actions.searchInside(id) }}
+          aria-label={`Details of ${name}`}
+          title="Details"
+          onClick={(e) => { e.stopPropagation(); actions.openDetails(id) }}
         >
-          <Search className="w-3.5 h-3.5" />
+          <Info className="w-3.5 h-3.5" />
         </button>
-      )}
-      <button
-        type="button"
-        className={cn(TOOL, !edge && INLINE_TOOL)}
-        aria-label={`Trace ${name}`}
-        title={tracing ? 'Trace from here (T)' : 'Trace lineage (T)'}
-        onClick={(e) => { e.stopPropagation(); actions.trace(id) }}
-      >
-        <GitBranch className="w-3.5 h-3.5" />
-      </button>
-      <button
-        type="button"
-        className={cn(TOOL, !edge && INLINE_TOOL)}
-        aria-label={`Details of ${name}`}
-        title="Details"
-        onClick={(e) => { e.stopPropagation(); actions.openDetails(id) }}
-      >
-        <Info className="w-3.5 h-3.5" />
-      </button>
-    </span>
+      </span>
+      {editable && writable && <ConnectHandle id={id} />}
+    </>
   )
 }
 
@@ -421,6 +425,7 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
         searchClass(mark),
       )}
       style={{ '--gx-type': look.color } as CSSProperties}
+      id={`layer-node-${id}`}
       data-entity-id={id}
       data-trace-role={traced?.role}
       data-gx-change={change}
@@ -437,19 +442,19 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
         lineage={lineage}
       />
       <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
-      <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} movable={!change?.startsWith('removed')} />
+      <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} editable={!change?.startsWith('removed')} />
       <PortRails end={id} />
     </div>
   )
 }
 
 /** An open container's tools in its header: its grip (in a draft), focus inside it, its details. */
-function HeadTools({ id, name, deep, movable = false }: { id: string; name: string; deep: boolean; movable?: boolean }) {
+function HeadTools({ id, name, deep, editable = false }: { id: string; name: string; deep: boolean; editable?: boolean }) {
   const actions = useBoardActions()
   const writable = useBoardWritable()
   return (
     <span className="gx-head-tools gx-tab-tool flex items-center gap-0.5 flex-shrink-0">
-      {movable && writable && <Grip id={id} name={name} className={TOOL} />}
+      {editable && writable && <Grip id={id} name={name} className={TOOL} />}
       {deep && (
         <button
           type="button"
@@ -541,7 +546,8 @@ function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; 
       data-island-level={entity.level}
       data-gx-change={change}
     >
-      <div className="gx-frame__header gx-island__head relative flex items-center gap-3" style={{ height: chrome.header, paddingInline: chrome.pad }}>
+      {/* Its header is the island, to a link drawn onto it (a drop in its body lands on nothing). */}
+      <div id={`layer-node-${id}`} className="gx-frame__header gx-island__head relative flex items-center gap-3" style={{ height: chrome.header, paddingInline: chrome.pad }}>
         <IconTile icon={look.icon} color={look.color} size={twoLines ? (entity.level === 1 ? 'lg' : 'md') : 'sm'} />
         <div className={cn('gx-tab min-w-0 flex-1 flex', twoLines ? 'flex-col justify-center gap-0.5' : 'items-center gap-2')}>
           <span className="gx-island__title min-w-0 flex"><Names entity={entity} look={look} /></span>
@@ -550,10 +556,11 @@ function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; 
         {mark.below > 0 && <MatchBadge id={id} count={mark.below} />}
         <HeadFigures id={id} />
         {facts && entity.level === 1 && <span className="gx-head-facts flex-shrink min-w-0 max-w-[260px] flex"><FactsLine facts={facts} /></span>}
-        <HeadTools id={id} name={look.name} deep={entity.deep} movable={!change?.startsWith('removed')} />
+        <HeadTools id={id} name={look.name} deep={entity.deep} editable={!change?.startsWith('removed')} />
         <MenuButton id={id} name={look.name} />
         <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
         <PortRails end={id} />
+        {!change?.startsWith('removed') && <LinkHandle id={id} />}
       </div>
       <span className="gx-far-title" aria-hidden>{look.name}</span>
       <FrameNote id={id} entity={entity} top={chrome.header} />
@@ -585,7 +592,7 @@ function SectionView({ id, data, selected }: { id: string; data: EntityNodeData;
       data-section-level={entity.level}
       data-gx-change={change}
     >
-      <div className="gx-frame__header gx-section__head relative flex items-center gap-2" style={{ height: chrome.header, paddingInline: chrome.pad }}>
+      <div id={`layer-node-${id}`} className="gx-frame__header gx-section__head relative flex items-center gap-2" style={{ height: chrome.header, paddingInline: chrome.pad }}>
         <IconTile icon={look.icon} color={look.color} size="sm" />
         <div className="gx-tab min-w-0 flex-1 flex items-center gap-2">
           <span className="gx-section__title min-w-0 flex text-[13.5px] leading-[18px]"><Names entity={entity} look={look} /></span>
@@ -593,10 +600,11 @@ function SectionView({ id, data, selected }: { id: string; data: EntityNodeData;
         </div>
         {mark.below > 0 && <MatchBadge id={id} count={mark.below} />}
         <HeadFigures id={id} />
-        <HeadTools id={id} name={look.name} deep={entity.deep} movable={!change?.startsWith('removed')} />
+        <HeadTools id={id} name={look.name} deep={entity.deep} editable={!change?.startsWith('removed')} />
         <MenuButton id={id} name={look.name} />
         <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
         <PortRails end={id} />
+        {!change?.startsWith('removed') && <LinkHandle id={id} />}
       </div>
       <span className="gx-far-title" aria-hidden>{look.name}</span>
       <FrameNote id={id} entity={entity} top={chrome.header} />
@@ -634,6 +642,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
         searchClass(mark),
       )}
       style={{ '--gx-type': look.color } as CSSProperties}
+      id={`layer-node-${id}`}
       data-entity-id={id}
       data-trace-role={traced?.role}
       data-gx-change={change}
@@ -644,7 +653,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
         <IconTile icon={look.icon} color={look.color} />
         <CardText look={look} facts={facts} lines={facts ? 1 : t.titleLines} path={data.path} />
         <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
-        <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} movable={!change?.startsWith('removed')} />
+        <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} editable={!change?.startsWith('removed')} />
         <PortRails end={id} />
       </div>
       <div className="gx-rows-list">
@@ -723,6 +732,7 @@ function SummaryView({ id, data, selected }: { id: string; data: EntityNodeData;
         searchClass(mark),
       )}
       style={{ '--gx-type': look.color } as CSSProperties}
+      id={`layer-node-${id}`}
       data-entity-id={id}
       data-gx-change={change}
     >
@@ -739,7 +749,7 @@ function SummaryView({ id, data, selected }: { id: string; data: EntityNodeData;
         <span className="flex-1" />
         {facts && <FactsLine facts={facts} />}
       </div>
-      <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} movable={!change?.startsWith('removed')} />
+      <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} editable={!change?.startsWith('removed')} />
       <PortRails end={id} />
     </div>
   )

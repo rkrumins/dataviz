@@ -224,7 +224,8 @@ export function useGripMove(deps: GripMoveDeps) {
   const start = useCallback((id: string, event: ReactPointerEvent) => {
     if (event.button !== 0 || gesture.current || !live.current.canWrite()) return
     const board = (event.currentTarget as Element).closest<HTMLElement>('.gx-board')
-    if (!board) return
+    // Not while another gesture holds the board (a link being drawn).
+    if (!board || board.hasAttribute('data-gx-gesture')) return
     event.preventDefault()
     const g: Gesture = {
       id, pointerId: event.pointerId, board,

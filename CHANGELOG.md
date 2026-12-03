@@ -306,6 +306,20 @@ Every new capability ships behind its own switch, off by default.
     deck stands for its container. **Esc** puts it down, the board pans near its edge, and the
     click a drop makes selects nothing. A plain drag of a card still only arranges the view. None
     of it on Published, in a trace, or for what the draft deletes.
+  - **Drawing links on the board:** in a draft you may write, a pointed card — and a table's column,
+    an island's or a section's header — carries a link handle on its right edge. Drag from it onto
+    another card, column or header: when one relationship type fits, the two are linked at once,
+    with a notice that names the link ("Linked Orders → Billing · Feeds") and offers **Undo**; when
+    several fit, a picker asks which. While a link is in hand the pointer aims, lines are seen
+    through, and the card under it says whether a drop there would link. **C** turns the Connect
+    tool on (click a card, then what it links to), or, with one entity selected, links from it;
+    the menu's **Connect To…** does the same, and the reminder at the board's top can find the
+    target by name instead. **Esc** steps back. Several at once: a selection dragged onto a card
+    (or a card onto a selection) asks how to link them, and the selection bar's **Link…** links the
+    selection to entities picked on the board. Every link is staged for Review & Save. The tool
+    row's **Properties** opens the Property Manager, and search results can be edited in bulk —
+    every match, or what was picked. None of it on Published or in a trace, and a trace begun
+    mid-link puts the link down.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities
