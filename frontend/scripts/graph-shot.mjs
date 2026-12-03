@@ -58,6 +58,9 @@
  *   navigator the structure beside the board: its chevrons open the board level after level, a click
  *             (and Home, ↓, Enter) selects and goes there, pointing at a row lights it on the board,
  *             its in-view bars follow a pan, and a search keeps what matches and what holds it
+ *   trace     a column selected and traced (T): its lineage in hop columns — what feeds it on the
+ *             left, what it feeds on the right — with the trace's dock at the foot; Esc gives the
+ *             board back as it was, its camera too
  *
  * Every fixture checks the board's geometry — no two siblings overlap, every child sits inside
  * its frame, no two cards share a spot — and its budgets: the slowest layout, and the longest task
@@ -76,7 +79,7 @@ const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
   : ['top', 'deep', 'islands-deep', 'islands-deep:dark', 'zoom', 'huge', 'tree', 'tree:dark', 'deep:dark', 'business', 'lines', 'system',
     'columns', 'columns:dark', 'flow', 'flow:dark', 'flow-columns', 'dive', 'dive:tree', 'dive:dark', 'links', 'hover', 'focus',
     'focus:dark', 'arrange', 'restore', 'where', 'where:tree', 'where:flow', 'where:dark', 'reveal', 'search', 'search:dark', 'types', 'types:dark',
-    'navigator', 'navigator:dark', 'navigator:business', 'morph', 'overview', 'overview:tree', 'overview:flow', 'overview:dark']
+    'navigator', 'navigator:dark', 'navigator:business', 'morph', 'overview', 'overview:tree', 'overview:flow', 'overview:dark', 'trace', 'trace:dark']
 /** The board's Edge density per fixture (Display › Lines); the rest keep its default, Adaptive. */
 const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto', flow: 'auto', 'flow-columns': 'auto', hover: 'stubs' }
 
@@ -1061,7 +1064,55 @@ try {
       await page.waitForTimeout(400)
     }
 
-    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'search', 'types', 'navigator', 'morph', 'overview'].includes(name)) {
+    if (name === 'trace') {
+      // Fed from two Finance columns, feeding one in Marketing (the estate's tiers).
+      const focus = 'd:1/s:0/a:1/c:0/n:0/t:0/col:0'
+      const table = 'd:1/s:0/a:1/c:0/n:0/t:0'
+      const up = ['d:0/s:0/a:4/c:0/n:0/t:0', 'd:0/s:6/a:0/c:0/n:0/t:0']
+      const down = 'd:2/s:0/a:0/c:0/n:0/t:0'
+      await settled(page)
+      await page.evaluate((t) => window.__harness.reveal(t), focus)
+      const row = page.locator(`.react-flow__node [data-row-id="${CSS_ESCAPE(focus)}"]`).first()
+      await row.waitFor({ timeout: 15_000 }).catch(() => fail(spec, `going to ${focus} never drew it`))
+      await settled(page)
+      await page.waitForTimeout(600)
+      await row.click()
+      await page.mouse.move(5, 995)
+      await page.waitForTimeout(300)
+      const drawn = async () => (await geometry(page)).map((n) => n.id).sort().join(' ')
+      const board = await drawn()
+      const camera = await page.evaluate(() => window.__rf.getViewport())
+      await page.keyboard.press('t')
+      await page.locator(`[data-row-id="${CSS_ESCAPE(focus)}"][data-trace-role="focus"]`).waitFor({ timeout: 15_000 })
+        .then(() => ok('T traces the selected column'), () => fail(spec, 'T drew no trace'))
+      // The walk is narrated until it is done.
+      await page.waitForFunction(() => !document.querySelector('.nx-trace-stages'), null, { timeout: 30_000 })
+        .catch(() => fail(spec, 'the trace’s walk never finished'))
+      await page.waitForTimeout(700)
+      const heads = await page.$$eval('[data-flow-column][data-hop]', (els) => Object.fromEntries(els.map((e) => [e.getAttribute('data-hop'), e.textContent.trim()])))
+      if (!/^1 up/.test(heads['-1'] ?? '') || !/^Focus/.test(heads['0'] ?? '') || !/^1 down/.test(heads['1'] ?? '')) fail(spec, `its columns read ${JSON.stringify(heads)}`)
+      else ok('its columns read 1 up · Focus · 1 down')
+      const traced = await geometry(page)
+      const x = (id) => traced.find((n) => n.id === id)?.x ?? NaN
+      if (!(up.every((u) => x(u) < x(table)) && x(down) > x(table))) fail(spec, 'what feeds it is not on its left, or what it feeds not on its right')
+      else ok('what feeds it sits on its left, what it feeds on its right')
+      checkGeometry(spec, traced)
+      if (!(await page.getByRole('region', { name: 'Trace dock' }).isVisible().catch(() => false))) fail(spec, 'no trace dock at the board’s foot')
+      else ok('the trace’s dock sits at the board’s foot')
+      await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-traced.png` })
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => !document.querySelector('[data-trace-role]'), null, { timeout: 10_000 })
+        .catch(() => fail(spec, 'Esc did not leave the trace'))
+      await page.waitForTimeout(700)
+      if (await drawn() !== board) fail(spec, 'leaving the trace did not give the board back as it was')
+      else ok('Esc gives the board back as it was')
+      const back = await page.evaluate(() => window.__rf.getViewport())
+      if (Math.abs(back.x - camera.x) > 1 || Math.abs(back.y - camera.y) > 1 || Math.abs(back.zoom - camera.zoom) > 0.001) {
+        fail(spec, `the camera came back to ${JSON.stringify(back)}, not ${JSON.stringify(camera)}`)
+      } else ok('and its camera')
+    }
+
+    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'search', 'types', 'navigator', 'morph', 'overview', 'trace'].includes(name)) {
       // Tree: the whole board; Islands: the opened domain (Flow frames itself: it draws no domain).
       await page.evaluate((tree) => window.__rf.fitView(tree ? { padding: 0.04 } : { nodes: [{ id: 'd:0' }], padding: 0.04 }), name === 'tree')
       await page.waitForTimeout(400)

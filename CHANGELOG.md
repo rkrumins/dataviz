@@ -254,6 +254,15 @@ Every new capability ships behind its own switch, off by default.
     and the list under **Trace** picks one up again, beside the traces you kept. A link with a
     trace opens it as the view opens, once; leaving it frames the board. The zoom and the map rise
     above the dock. None of it writes what the board has loaded.
+  - **The Focus Lens on the board:** **F** opens the Focus Lens on the one entity selected, as the
+    toolbar's Lens does, and a card's menu opens it too (**Focus Connections**). Its **Trace**
+    traces, on the board, from what you picked in it. Its **Show on canvas** draws the path you
+    walked in it on the board — up to the last 24 entities walked to, each one's way opened as going
+    to it opens it — then frames them together and selects where the walk ended; what could not be
+    drawn is said. While a trace holds the board, the Lens offers no Show on canvas: drawing would
+    load into the trace. The harness's screenshots (`trace`, `trace:dark`), the scale run (a whole
+    domain traced, within the board's 4,000 cards) and the real-app walk ("Trace a column, then
+    leave") each trace, then leave, and check that the board comes back as it was.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

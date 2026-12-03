@@ -11,7 +11,7 @@
  * and Export. Each canvas brings what is its own: its name and extras on the left, its search, its
  * Display menu, and its trace.
  */
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { cn } from '@/lib/utils'
 import { usePermission } from '@/store/auth'
@@ -81,12 +81,22 @@ export interface CanvasToolRowProps {
   onTogglePropertyManager?: () => void
   /** Shows an entity on the canvas, for the Focus Lens. */
   onRevealOnCanvas: (nodeId: string) => void
+  /** The Focus Lens's ways back to a canvas that offers them: trace from an entity in it, and show
+   *  what was walked in it on the canvas (the focus last). */
+  lens?: { onTrace?: (nodeId: string) => void; onShowPath?: (nodeIds: string[]) => void }
+  /** Opens the Focus Lens on an entity from outside the row — a key, a card's menu. */
+  lensRef?: Ref<LensOpener>
+}
+
+/** Opens the tool row's Focus Lens on an entity. */
+export interface LensOpener {
+  open: (nodeId: string) => void
 }
 
 export function CanvasToolRow({
   lead, search, display, children, showLineageFlow, onToggleLineageFlow, traceActive, onStartTrace,
   onExitTrace, trace, multiSelectArmed, onToggleMultiSelect, propertyManagerOpen, onTogglePropertyManager,
-  onRevealOnCanvas,
+  onRevealOnCanvas, lens, lensRef,
 }: CanvasToolRowProps) {
   const selectedNodeIds = useCanvasStore((s) => s.selectedNodeIds)
   // Trace and the Lens each walk from one entity on these canvases.
@@ -131,6 +141,7 @@ export function CanvasToolRow({
   // The Focus Lens, over the canvas: one entity's connections, walked hop by hop.
   const provider = useGraphProviderIfAvailable()
   const [lensHistory, setLensHistory] = useState<LensHistory>(EMPTY_LENS_HISTORY)
+  useImperativeHandle(lensRef, () => ({ open: (nodeId: string) => setLensHistory({ entries: [nodeId], cursor: 0 }) }), [])
   const lensFocal = lensFocalOf(lensHistory)
   const [lensFullWalk, setLensFullWalk] = useState(false)
   const lensDepth = usePreferencesStore((s) => s.lensInitialDepth)
@@ -216,6 +227,8 @@ export function CanvasToolRow({
         onJumpTo={(index) => setLensHistory((h) => lensJump(h, index))}
         onClose={() => setLensHistory(EMPTY_LENS_HISTORY)}
         onRevealOnCanvas={onRevealOnCanvas}
+        onShowPathOnCanvas={lens?.onShowPath}
+        onTrace={lens?.onTrace}
         onOpenDetails={(nodeId) => useCanvasStore.getState().openNodeDrawer(nodeId)}
         fullWalkEnabled={lensFullWalk}
         walkProgress={lensFocal ? lensWalk.walkProgressFor(lensFocal) : null}

@@ -233,6 +233,8 @@ const flowAt = (page, id) => page.evaluate((id) => {
 
 async function walk(page, { view }) {
   let roots = []
+  /** The search's hit (a column): the trace's starting point. */
+  let hit = null
   await attempt(page, 'First screen', async () => {
     await page.goto(`${APP}/views/${view.id}`)
     await page.waitForSelector('[data-testid="graph-board"]', { timeout: 30_000 })
@@ -291,11 +293,52 @@ async function walk(page, { view }) {
     await page.waitForSelector('.react-flow__node .gx-match', { timeout: 20_000 })
       .catch(() => { throw new Error(`going to the hit for "${QUERY}" drew nothing marked`) })
     ok(`the hit for "${QUERY}" is drawn and marked`)
+    hit = await page.evaluate(() => {
+      const el = document.querySelector('.react-flow__node .gx-match')
+      return el?.closest('[data-row-id]')?.getAttribute('data-row-id') ?? el?.closest('.react-flow__node')?.getAttribute('data-id') ?? null
+    })
     await settledAndSound(page, 'after going to the hit')
     await page.screenshot({ path: `${OUT}/graph-live-search.png` })
     await page.getByRole('button', { name: 'Clear search' }).click()
     await page.waitForFunction(() => !document.querySelector('.react-flow__node .gx-match'), null, { timeout: 5_000 })
       .then(() => ok('cleared the search'), () => fail('clearing the search left matches marked'))
+  })
+
+  await attempt(page, 'Trace a column, then leave', async () => {
+    if (!hit) throw new Error('the search found nothing to trace')
+    await steady(page)
+    const board = (await drawnIds(page)).sort().join(' ')
+    const target = page.locator(`[data-row-id="${hit.replace(/[\\"]/g, '\\$&')}"]`).first()
+    await ((await target.count()) ? target : node(page, hit)).click()
+    const answered = page.waitForResponse((r) => r.url().includes('/trace/closure'), { timeout: 20_000 }).catch(() => null)
+    await page.keyboard.press('t')
+    const res = await answered
+    if (!res) throw new Error('pressing T asked for no trace')
+    if (res.status() !== 200) throw new Error(`the trace answered ${res.status()}: ${(await res.text()).slice(0, 240)}`)
+    await page.waitForSelector('[data-trace-role="focus"]', { timeout: 20_000 })
+      .catch(() => { throw new Error('the trace drew nothing as its focus') })
+    // The walk is narrated until it is done.
+    await page.waitForFunction(() => !document.querySelector('.nx-trace-stages'), null, { timeout: 60_000 })
+      .catch(() => fail('the trace’s walk never finished'))
+    const roles = await page.evaluate(() => {
+      const count = {}
+      for (const el of document.querySelectorAll('[data-trace-role]')) count[el.getAttribute('data-trace-role')] = (count[el.getAttribute('data-trace-role')] ?? 0) + 1
+      return count
+    })
+    roles.up || roles.down || roles.both
+      ? ok(`traced ${hit}: ${Object.entries(roles).map(([role, n]) => `${n} ${role}`).join(', ')}`)
+      : fail(`the trace of ${hit} drew nothing upstream or downstream`)
+    ;(await page.getByRole('region', { name: 'Trace dock' }).isVisible().catch(() => false))
+      ? ok('the trace’s dock sits at the board’s foot') : fail('no trace dock')
+    await settledAndSound(page, 'in the trace')
+    await page.screenshot({ path: `${OUT}/graph-live-trace.png` })
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => !document.querySelector('[data-trace-role]'), null, { timeout: 10_000 })
+      .catch(() => { throw new Error('Esc did not leave the trace') })
+    await page.waitForTimeout(600)
+    ;(await drawnIds(page)).sort().join(' ') === board
+      ? ok('Esc gives the board back as it was') : fail('leaving the trace did not give the board back as it was')
+    await settledAndSound(page, 'after the trace')
   })
 
   await attempt(page, 'Types', async () => {

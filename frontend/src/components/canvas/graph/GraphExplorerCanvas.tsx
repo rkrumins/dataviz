@@ -67,7 +67,7 @@ import { useCanvasEditGate } from '@/features/versioning/canvas/useDraftSave'
 import { useAppNotifications } from '@/components/ui/notifications'
 import { EntityDrawer } from '@/components/panels/entity/EntityDrawer'
 import { RelationshipDrawer } from '@/components/panels/RelationshipDrawer'
-import { CanvasToolRow } from '../CanvasToolRow'
+import { CanvasToolRow, type LensOpener } from '../CanvasToolRow'
 import { CanvasContextMenu, type ContextMenuAction } from '../CanvasContextMenu'
 import { CanvasDisplayMenu } from '../context-view/header/DisplayMenu'
 import { edgeDashArray } from '../context-view/edgeDash'
@@ -207,6 +207,9 @@ const SEARCH_MAX_DEPTH = 64
  *  moves it. */
 const REVEAL_GIVE_UP_MS = 2000
 const REVEAL_FOLLOW_MS = 3000
+/** The most entities the board draws together for the Focus Lens's Show on canvas: as many as one
+ *  container keeps beside its window, so drawing one never puts back another. */
+const SHOW_MAX = KEPT_PER_CONTAINER
 
 /** An entity the board is going to: the path it was asked along (else as loaded), and who waits to
  *  hear where the reader landed. */
@@ -1143,32 +1146,19 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     const y = Math.min(...boxes.map((b) => b.y))
     return { x, y, w: Math.max(...boxes.map((b) => b.x + b.w)) - x, h: Math.max(...boxes.map((b) => b.y + b.h)) - y }
   }, [tokens])
-  const advanceReveal = useCallback(() => {
-    const pending = pendingReveal.current
-    if (!pending || !rf) return
-    const box = revealBoxOf(pending.id)
-    if (box) {
-      pendingReveal.current = null
-      const el = document.querySelector('[data-testid="graph-board"]')?.getBoundingClientRect()
-      const cam = revealCamera(box, { w: el?.width ?? 0, h: el?.height ?? 0, zoom: rf.getZoom() })
-      void rf.setCenter(cam.x, cam.y, { zoom: cam.zoom, duration: reducedMotion() ? 0 : 450 })
-      following.current = { id: pending.id, box, zoom: cam.zoom, until: performance.now() + REVEAL_FOLLOW_MS }
-      useCanvasStore.getState().pulseNode(pending.id)
-      pending.landed?.({ landedOn: 'hit', urn: pending.id, displayName: nameOf(latest.current.nodeIndex.get(pending.id) ?? traceRef.current.entities.get(pending.id), pending.id) })
-      return
-    }
-    // In a trace, what the trace opened is all the way there is.
-    if (tracingRef.current) return
+  /** One step of the way to drawing an entity: out of the scope as far as needed, open what is
+   *  closed on the way, widen a window that leaves it out (or keep it beside the window). */
+  const drawToward = useCallback((id: string, path: readonly string[] | undefined) => {
     const L = latest.current
     // Tree: folded into its row's deck — taken out of it.
-    if (L.layout.foldedTo?.has(pending.id)) {
-      setUnfolded((cur) => new Set([...cur, pending.id]))
+    if (L.layout.foldedTo?.has(id)) {
+      setUnfolded((cur) => new Set([...cur, id]))
       return
     }
     const s = explorer.getState()
     const keptHere = keptIndex(s.kept)
-    const plan = revealPlan(pending.id, {
-      path: pending.path ?? pathTo(pending.id),
+    const plan = revealPlan(id, {
+      path: path ?? pathTo(id),
       scope: s.scope,
       expanded: s.expanded,
       // What pages brought, in the order windows take them: a step only a reveal brought is kept.
@@ -1202,9 +1192,38 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       }
     }
     s.widen(plan.widen)
-  }, [rf, revealBoxOf, explorer, pathTo])
+  }, [explorer, pathTo])
+  const advanceReveal = useCallback(() => {
+    const pending = pendingReveal.current
+    if (!pending || !rf) return
+    const box = revealBoxOf(pending.id)
+    if (box) {
+      pendingReveal.current = null
+      const el = document.querySelector('[data-testid="graph-board"]')?.getBoundingClientRect()
+      const cam = revealCamera(box, { w: el?.width ?? 0, h: el?.height ?? 0, zoom: rf.getZoom() })
+      void rf.setCenter(cam.x, cam.y, { zoom: cam.zoom, duration: reducedMotion() ? 0 : 450 })
+      following.current = { id: pending.id, box, zoom: cam.zoom, until: performance.now() + REVEAL_FOLLOW_MS }
+      useCanvasStore.getState().pulseNode(pending.id)
+      pending.landed?.({ landedOn: 'hit', urn: pending.id, displayName: nameOf(latest.current.nodeIndex.get(pending.id) ?? traceRef.current.entities.get(pending.id), pending.id) })
+      return
+    }
+    // In a trace, what the trace opened is all the way there is.
+    if (tracingRef.current) return
+    drawToward(pending.id, pending.path)
+  }, [rf, revealBoxOf, drawToward])
   // Each change the board draws may be the one that draws it.
   useEffect(() => { advanceReveal() }, [visible, layout, advanceReveal])
+  /** Entities the board is drawing together (the Focus Lens's Show on canvas), and the end of the
+   *  wait for them. */
+  const pendingShow = useRef<{ ids: readonly string[]; paths: ReadonlyMap<string, readonly string[]>; done: (current?: boolean) => void } | null>(null)
+  const advanceShow = useCallback(() => {
+    const show = pendingShow.current
+    if (!show) return
+    const undrawn = show.ids.filter((id) => !revealBoxOf(id))
+    if (undrawn.length === 0) { show.done(); return }
+    for (const id of undrawn) drawToward(id, show.paths.get(id))
+  }, [revealBoxOf, drawToward])
+  useEffect(() => { advanceShow() }, [visible, layout, advanceShow])
   // Once there, a re-sort as its lineage lands moves it: the camera goes with it.
   useLayoutEffect(() => {
     const f = following.current
@@ -1271,6 +1290,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       for (const id of [...L.loadingNodes]) L.cancelChildLoad(id)
       pendingReveal.current?.landed?.(LANDED_NOWHERE)
       pendingReveal.current = null
+      pendingShow.current?.done(false)
       anchor.current = null
       pendingFrame.current = null
       following.current = null
@@ -1353,7 +1373,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // The drawer's Locate, a search hit's "Show on canvas", the trail and the toolbar's reveal all
   // come here — for an entity loaded or not, however deep (`useBoardReveal`). In a trace, within
   // the trace: the board's own reveal would load and open its way there.
-  const { revealPath, prefetch: prefetchPath, loadChildrenFound } = useBoardReveal({ provider, containmentTypes, lineageTypes, goThere })
+  const { revealPath, prefetch: prefetchPath, prepare: prepareShown, loadChildrenFound } = useBoardReveal({ provider, containmentTypes, lineageTypes, goThere })
   const reveal = useCallback((id: string) => (tracingRef.current ? traceReveal(id) : revealPath(id)), [traceReveal, revealPath])
   useCanvasReveal(reveal)
 
@@ -1419,22 +1439,64 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     s.open([owner])
     s.keep(found.map((n) => [owner, n.urn] as const))
   }, [provider, explorer, loadChildrenFound, notify])
-  // "Frame matches": the matches the board draws, in view (the rest show as counts on the cards and
-  // tiles that hold them).
-  const frameMatches = useCallback((urns: string[]) => {
-    if (!rf) return
+  /** Bring these entities into view together, as far as they are drawn: false when none is. */
+  const frameDrawn = useCallback((urns: readonly string[]): boolean => {
+    if (!rf) return false
     const boxes = urns.map((u) => revealBoxOf(u)).filter((b): b is Box => !!b)
-    if (boxes.length === 0) {
-      notify('info', 'None of these matches is drawn yet — pick one to go to it.')
-      return
-    }
+    if (boxes.length === 0) return false
     const x = Math.min(...boxes.map((b) => b.x))
     const y = Math.min(...boxes.map((b) => b.y))
     const w = Math.max(...boxes.map((b) => b.x + b.w)) - x
     const h = Math.max(...boxes.map((b) => b.y + b.h)) - y
     cameraTouched.current = true
     void rf.fitBounds({ x, y, width: w, height: h }, { padding: 0.18, duration: reducedMotion() ? 0 : 320 })
-  }, [rf, revealBoxOf, notify])
+    return true
+  }, [rf, revealBoxOf])
+  // "Frame matches": the matches the board draws, in view (the rest show as counts on the cards and
+  // tiles that hold them).
+  const frameMatches = useCallback((urns: string[]) => {
+    if (rf && !frameDrawn(urns)) notify('info', 'None of these matches is drawn yet — pick one to go to it.')
+  }, [rf, frameDrawn, notify])
+  /** The Focus Lens's Show on canvas: draw what was walked (the last `SHOW_MAX` walked to), each
+   *  one's way opened as going to it opens it, then frame them together and select where the walk
+   *  ended. */
+  const showOnBoard = useCallback(async (ids: readonly string[]) => {
+    // Newest first, each once: where the walk ended leads.
+    const picked = [...new Set([...ids].reverse())].slice(0, SHOW_MAX)
+    const focus = picked[0]
+    if (!focus || tracingRef.current) return
+    const paths = await prepareShown(picked)
+    if (tracingRef.current) return
+    const { selectedNodeIds, selectNode: select } = useCanvasStore.getState()
+    // Selecting the one selection again would clear it.
+    if (paths.has(focus) && !(selectedNodeIds.length === 1 && selectedNodeIds[0] === focus)) select(focus)
+    const current = await new Promise<boolean>((resolve) => {
+      // A show asked before this one gives way to it.
+      pendingShow.current?.done(false)
+      let timer = 0
+      const done = (current = true) => {
+        window.clearTimeout(timer)
+        if (pendingShow.current?.done === done) pendingShow.current = null
+        resolve(current)
+      }
+      timer = window.setTimeout(() => done(), REVEAL_GIVE_UP_MS)
+      pendingShow.current = { ids: [...paths.keys()], paths, done }
+      advanceShow()
+    })
+    // Given way to another show, or to a trace.
+    if (!current) return
+    const drawn = picked.filter((id) => revealBoxOf(id))
+    // An earlier go-to's camera no longer follows its entity: this frames them all.
+    following.current = null
+    if (!frameDrawn(drawn)) {
+      notify('warning', 'None of these could be shown on the board.')
+      return
+    }
+    useCanvasStore.getState().pulseNode(focus)
+    if (drawn.length < picked.length) {
+      notify('warning', `${(picked.length - drawn.length).toLocaleString()} of ${picked.length.toLocaleString()} couldn’t be shown on the board.`)
+    }
+  }, [prepareShown, advanceShow, revealBoxOf, frameDrawn, notify])
 
   const actions = useMemo<BoardActions>(() => ({
     toggle: (id) => {
@@ -1605,6 +1667,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
 
   // ── Selection, menus, keys ─────────────────────────────────────
   const [multiSelectArmed, setMultiSelectArmed] = useState(false)
+  /** Opens the tool row's Focus Lens on an entity. */
+  const lensOpener = useRef<LensOpener>(null)
   const { canEditGraph } = useCanvasEditGate()
   const interactions = useCanvasInteractions({
     selectableIds: () => (rf?.getNodes() ?? []).filter((n) => n.type === NODE_TYPE.entity).map((n) => n.id),
@@ -1627,6 +1691,11 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       ...(tracing ? { onCreate: noop, onConnectMode: noop } : {}),
       // T: trace what is selected — all of it, up to the trace's cap.
       onTrace: () => startTrace(useCanvasStore.getState().selectedNodeIds),
+      // F: the Focus Lens on the one entity selected (as the toolbar's Lens).
+      onFocusLens: () => {
+        const selected = useCanvasStore.getState().selectedNodeIds
+        if (selected.length === 1) lensOpener.current?.open(selected[0])
+      },
       // `/` and ⌘⇧F: the search box, and the results beside the board.
       onFocusSearch: () => searchRef.current.inputRef.current?.focus(),
       onToggleSearchPanel: () => searchRef.current.togglePanel(),
@@ -1876,6 +1945,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         onToggleMultiSelect={() => setMultiSelectArmed((v) => !v)}
         propertyManagerOpen={false}
         onRevealOnCanvas={(id) => void reveal(id)}
+        // The Lens's Trace traces from what was picked in it; its Show on canvas draws what was
+        // walked — not while a trace holds the board (it would load into it).
+        lens={{ onTrace: (id) => startTrace([id]), onShowPath: tracing ? undefined : (ids) => void showOnBoard(ids) }}
+        lensRef={lensOpener}
       />
       <div className="flex-1 min-h-0 flex">
         {/* The search's results: grouped by the type of the top-level entity a hit sits in, then by
@@ -2009,6 +2082,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         expandActions={menuActions}
         viewOnly={!canEditGraph || tracing}
         onTraceNode={tracing ? undefined : (id) => startTrace(menuSelection(id, selectedIds))}
+        onFocusConnections={(id) => lensOpener.current?.open(id)}
         trace={tracing ? { actions: traceMenuActions, editingPaused: canEditGraph, onExit: exitTrace } : undefined}
       />
     </div>

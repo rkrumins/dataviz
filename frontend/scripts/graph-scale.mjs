@@ -31,6 +31,9 @@
  *                    and gone to on the board (timed)
  *   scale-deep30     open a chain thirty levels down, one level at a time
  *   scale-fanout     Open level over 800 top-level entities, then Load everything: to the board's cap
+ *   scale-trace      a wide trace: a whole domain of the default estate traced (its 1,200 columns that
+ *                    carry lineage, and what they feed) — drawn within the board's cap, holding the
+ *                    gate, and Esc gives the board back as it was
  *   scale-churn      300 seeded random actions; the gate at every settle, glides sampled
  *
  * Per step it records click → next paint (Event Timing), the longest task, the board's probes
@@ -62,11 +65,13 @@ const PROFILE = (() => {
 // A stylesheet added to the page (`--css=...`): to try a rule's effect on the timings.
 const CSS = args.find((a) => a.startsWith('--css='))?.slice(6) ?? ''
 const NAMES = args.filter((a) => !a.startsWith('--'))
-const ALL = ['scale-first', 'scale-wide', 'scale-wide-100k', 'scale-reveal', 'scale-search', 'scale-types', 'scale-deep30', 'scale-fanout', 'scale-churn']
+const ALL = ['scale-first', 'scale-wide', 'scale-wide-100k', 'scale-reveal', 'scale-search', 'scale-types', 'scale-deep30', 'scale-fanout', 'scale-trace', 'scale-churn']
 const FIXTURES = NAMES.length ? NAMES : ALL
 const PORT = DEV ? 5199 : 5299
 const OUT = '.harness'
 const LATENCY = 40
+/** The most cards the board draws (`DRAW_MAX` in GraphExplorerCanvas.tsx), a trace's included. */
+const DRAW_MAX = 4000
 const BUDGETS = JSON.parse(readFileSync(new URL('./graph-budgets.json', import.meta.url), 'utf8'))
 mkdirSync(OUT, { recursive: true })
 
@@ -392,7 +397,10 @@ try {
       }).observe({ type: 'event', durationThreshold: 16, buffered: false })
     })
     const started = Date.now()
-    await page.goto(`http://localhost:${PORT}/graph-harness.html?estate=scale&latency=${LATENCY}&lines=auto${fixture === 'scale-churn' ? '&motion=on' : ''}`)
+    // A wide trace needs lineage that fans out: the default estate's (the scale estate's runs into
+    // hubs too wide to walk).
+    const estate = fixture === 'scale-trace' ? '' : 'estate=scale&'
+    await page.goto(`http://localhost:${PORT}/graph-harness.html?${estate}latency=${LATENCY}&lines=auto${fixture === 'scale-churn' ? '&motion=on' : ''}`)
     await page.waitForSelector('.react-flow__node', { timeout: 60_000 })
     await settled(page)
     const first = { wall: Date.now() - started, ...(await page.evaluate(() => ({ longest: Math.round(window.__longest), nodes: window.__rf.getNodes().length }))) }
@@ -603,6 +611,28 @@ try {
         if (row.nodes > BUDGETS.drawnCap) fail(fixture, `${row.nodes} cards drawn (cap ${BUDGETS.drawnCap})`)
         else ok(`Load everything stopped at ${row.nodes.toLocaleString()} cards drawn, ${row.held.toLocaleString()} loaded`)
       }
+    }
+
+    if (fixture === 'scale-trace') {
+      const drawn = () => page.evaluate(() => window.__rf.getNodes().map((n) => n.id).sort().join(' '))
+      await page.locator('.react-flow__node[data-id="d:0"] .gx-name').first().click()
+      const board = await drawn()
+      const row = await step(page, fixture, 'trace a domain (T)', async () => {
+        await page.keyboard.press('t')
+        await page.waitForSelector('[data-trace-role]', { timeout: 30_000 })
+        // The walk is narrated until it is done (or pauses at its memory checkpoint).
+        await page.waitForFunction(() => !document.querySelector('.nx-trace-stages')
+          || [...document.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Continue'), null, { timeout: 120_000 })
+      })
+      const reach = await page.evaluate(() => document.querySelector('[role="region"][aria-label="Trace dock"]')?.textContent?.match(/[\d,]+/g)?.slice(0, 2) ?? [])
+      if (row.nodes > DRAW_MAX) fail(fixture, `the trace draws ${row.nodes} cards (cap ${DRAW_MAX})`)
+      else ok(`the trace draws ${row.nodes.toLocaleString()} cards (cap ${DRAW_MAX.toLocaleString()}); its dock reads ${reach.join(' / ')}`)
+      await step(page, fixture, 'leave the trace (Esc)', async () => {
+        await page.keyboard.press('Escape')
+        await page.waitForFunction(() => !document.querySelector('[data-trace-role]'), null, { timeout: 15_000 })
+      })
+      if ((await drawn()) !== board) fail(fixture, 'leaving the trace did not give the board back as it was')
+      else ok('Esc gives the board back as it was')
     }
 
     if (fixture === 'scale-churn') {

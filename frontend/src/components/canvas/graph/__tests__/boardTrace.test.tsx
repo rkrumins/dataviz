@@ -410,3 +410,84 @@ describe('the trace’s session', () => {
     expect(storedHistory().entries.map((e) => e.urn)).toEqual([FOCUS])
   }, 40000)
 })
+
+describe('the Focus Lens on the board', () => {
+  /** What the focus feeds: a column of a Marketing table. */
+  const PARTNER = `${DOWN}/col:0`
+  const lensOpen = () => screen.queryByRole('dialog', { name: /^Connections of / })
+  const lens = () => screen.findByRole('dialog', { name: /^Connections of / }, { timeout: 5000 })
+  /** An entity's card in the Lens's own graph. */
+  async function inLens(dialog: HTMLElement, urn: string) {
+    const find = () => dialog.querySelector<HTMLElement>(`.react-flow__node[data-id="n:${CSS.escape(urn)}"]`)
+    await waitFor(() => expect(find()).not.toBeNull(), { timeout: 8000 })
+    return find()!
+  }
+  /** Walk the Lens on to an entity it draws: a double-click makes it the Lens's subject. */
+  async function walkTo(dialog: HTMLElement, urn: string) {
+    const card = await inLens(dialog, urn)
+    await act(async () => { fireEvent.doubleClick(within(card).getAllByText(estateName(urn))[0]) })
+    await within(dialog).findByRole('button', { name: 'Copy path' })
+  }
+
+  it('opens on the entity selected (F), and from a card’s menu (Focus Connections)', async () => {
+    await mount()
+    await settled()
+    await act(async () => { useCanvasStore.getState().selectNode('d:1') })
+    await press('f')
+    expect(await lens()).toHaveAttribute('aria-label', `Connections of ${estateName('d:1')}`)
+    await act(async () => { fireEvent.click(within(await lens()).getByRole('button', { name: 'Close' })) })
+    await waitFor(() => expect(lensOpen()).toBeNull())
+    await act(async () => { fireEvent.contextMenu(nodeEl('d:2')!.querySelector('.gx-card')!) })
+    await act(async () => { fireEvent.click(await screen.findByText('Focus Connections')) })
+    expect(await lens()).toHaveAttribute('aria-label', `Connections of ${estateName('d:2')}`)
+  }, 30000)
+
+  it('shows the path walked in it on the board: each drawn, framed together, where the walk ended selected', async () => {
+    await mount()
+    await settled()
+    // Neither is loaded: the board loads the way to each and opens it.
+    expect(document.querySelector(`[data-row-id="${FOCUS}"]`)).toBeNull()
+    await act(async () => { useCanvasStore.getState().selectNode(FOCUS) })
+    await press('f')
+    const dialog = await lens()
+    await walkTo(dialog, PARTNER)
+    const camera = cameraNow()
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Show on canvas' })) })
+    await waitFor(() => expect(lensOpen()).toBeNull())
+    await waitFor(() => {
+      expect(document.querySelector(`[data-row-id="${FOCUS}"]`)).not.toBeNull()
+      expect(document.querySelector(`[data-row-id="${PARTNER}"]`)).not.toBeNull()
+    }, { timeout: 8000 })
+    expect(useCanvasStore.getState().selectedNodeIds).toEqual([PARTNER])
+    await waitFor(() => expect(cameraNow()).not.toBe(camera), { timeout: 3000 })
+  }, 30000)
+
+  it('traces on the board from what is picked in it', async () => {
+    await mount()
+    await settled()
+    await act(async () => { useCanvasStore.getState().selectNode(FOCUS) })
+    await press('f')
+    const dialog = await lens()
+    // The table holding what the focus feeds: a click picks it, and the bar naming it offers Trace
+    // (beside Reveal on canvas). A column inside it is picked in its table, without that bar.
+    const card = await inLens(dialog, DOWN)
+    await act(async () => { fireEvent.click(within(card).getAllByText(estateName(DOWN))[0]) })
+    const picked = (await within(dialog).findByRole('button', { name: 'Reveal on canvas' })).parentElement!
+    await act(async () => { fireEvent.click(within(picked).getByRole('button', { name: 'Trace' })) })
+    await waitFor(() => focusIs(DOWN), { timeout: 8000 })
+    expect(lensOpen()).toBeNull()
+  }, 30000)
+
+  it('opens in a trace, but offers no Show on canvas there: drawing would load into the trace', async () => {
+    await mount()
+    await settled()
+    await traceFrom(FOCUS)
+    const { writes, stop } = storeWrites()
+    await press('f')
+    const dialog = await lens()
+    await walkTo(dialog, PARTNER)
+    expect(within(dialog).queryByRole('button', { name: 'Show on canvas' })).toBeNull()
+    stop()
+    expect(writes).toEqual({ nodes: 0, edges: 0 })
+  }, 30000)
+})

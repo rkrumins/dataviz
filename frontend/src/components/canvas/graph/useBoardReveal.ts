@@ -13,7 +13,9 @@
  *    step it would not show, and brings it into view — or, short of it, the deepest step it drew.
  *
  * Warming a hit up (`prefetch`, as a search row rests under the pointer) loads its path the same
- * way, without its lineage: nothing on the board changes until the reveal is asked for.
+ * way, without its lineage: nothing on the board changes until the reveal is asked for. Several
+ * entities to draw together (`prepare`, the Focus Lens's Show on canvas) load the same way too,
+ * all of them in one store update.
  */
 import { useCallback, useLayoutEffect, useRef } from 'react'
 
@@ -36,11 +38,21 @@ export interface BoardRevealDeps {
   goThere: (id: string, path: readonly string[]) => Promise<RevealOutcome>
 }
 
+/** An entity to load, with the way to it (outermost first) and what the server sent of it. */
+interface Target {
+  urn: string
+  path: readonly string[]
+  sent: readonly GraphNode[]
+}
+
 export interface BoardReveal {
   /** Go to an entity; `ancestorPath`, outermost first, when the caller knows it (a search hit). */
   revealPath: (urn: string, ancestorPath?: readonly AncestorRef[]) => Promise<RevealOutcome>
   /** Load an entity's path ahead of a reveal not asked for yet. */
   prefetch: (urn: string, ancestorPath?: readonly AncestorRef[]) => Promise<void>
+  /** Load entities, the way to each and their lineage in one store update, without going there:
+   *  the path of each that came — for the board to draw them together. */
+  prepare: (urns: readonly string[]) => Promise<Map<string, string[]>>
   /** Load some of a container's children a search found (as the search sent them) with the
    *  containment edges placing them in it — one store update — for the board to keep. */
   loadChildrenFound: (container: string, found: readonly GraphNode[]) => Promise<void>
@@ -114,22 +126,22 @@ export function useBoardReveal({ provider, containmentTypes, lineageTypes, goThe
     }
   }, [])
 
-  /** Load the entities missing along the path and the containment edges between them — and, for a
-   *  reveal, the entity's lineage — in one store update. */
-  const load = useCallback(async (urn: string, path: readonly string[], sent: readonly GraphNode[], withLineage: boolean) => {
+  /** Load the entities missing along each path and the containment edges between them — and, for a
+   *  reveal, the entities' lineage — in one store update. */
+  const load = useCallback(async (targets: readonly Target[], withLineage: boolean) => {
     const { provider: p, containmentTypes: types, lineageTypes: lineage } = deps.current
-    if (!p) return
-    const all = [...path, urn]
+    if (!p || targets.length === 0) return
+    const all = [...new Set(targets.flatMap((t) => [...t.path, t.urn]))]
     const held = useCanvasStore.getState()._nodeIndex
-    const given = new Map(sent.map((n) => [n.urn, n]))
+    const given = new Map(targets.flatMap((t) => t.sent.map((n) => [n.urn, n] as const)))
     const missing = all.filter((u) => !held.has(u) && !given.has(u))
     // The edges on every reveal whose path is not whole in the store — a path whose entities came
     // with an earlier reveal that lost its edges gets them back.
-    const needEdges = all.length > 1 && !pathHeld(urn, path, types)
+    const needEdges = targets.some((t) => t.path.length > 0 && !pathHeld(t.urn, t.path, types))
     const [fetched, between, flows] = await Promise.allSettled([
       missing.length > 0 ? p.getNodes({ urns: missing, limit: missing.length }) : Promise.resolve([] as GraphNode[]),
       needEdges ? p.getEdgesBetween(all, types.length > 0 ? [...types] : undefined) : Promise.resolve([]),
-      withLineage ? primeLineageFor(p, [urn], lineage, types) : Promise.resolve(null),
+      withLineage ? primeLineageFor(p, targets.map((t) => t.urn), lineage, types) : Promise.resolve(null),
     ])
     const store = useCanvasStore.getState()
     const nodes: LineageNode[] = []
@@ -140,7 +152,7 @@ export function useBoardReveal({ provider, containmentTypes, lineageTypes, goThe
     }
     given.forEach(add)
     if (fetched.status === 'fulfilled') fetched.value.forEach(add)
-    else console.warn('[board reveal] path entities failed for', urn, fetched.reason)
+    else console.warn('[board reveal] path entities failed for', targets.map((t) => t.urn), fetched.reason)
     const edges: LineageEdge[] = []
     if (between.status === 'fulfilled') edges.push(...between.value.map((e) => toCanvasEdge(e)))
     else store.noteEdgeFetchFailure(between.reason instanceof Error ? between.reason.message : undefined)
@@ -151,7 +163,7 @@ export function useBoardReveal({ provider, containmentTypes, lineageTypes, goThe
 
   const revealPath = useCallback(async (urn: string, ancestorPath?: readonly AncestorRef[]): Promise<RevealOutcome> => {
     const { path, sent } = await pathOf(urn, ancestorPath)
-    await load(urn, path, sent, true)
+    await load([{ urn, path, sent }], true)
     const held = useCanvasStore.getState()._nodeIndex
     if (held.has(urn)) return deps.current.goThere(urn, path)
     // The entity itself never came: as far down its path as the board can go.
@@ -168,7 +180,14 @@ export function useBoardReveal({ provider, containmentTypes, lineageTypes, goThe
     // Nothing to warm: the whole way is held already.
     if (ancestorPath && ancestorPath.length > 0 ? pathHeld(urn, cleanPath(urn, ancestorPath.map((a) => a.urn)), types) : loadedPath(urn, types)) return
     const { path, sent } = await pathOf(urn, ancestorPath)
-    await load(urn, path, sent, false)
+    await load([{ urn, path, sent }], false)
+  }, [pathOf, load])
+
+  const prepare = useCallback(async (urns: readonly string[]) => {
+    const targets = await Promise.all(urns.map(async (urn) => ({ urn, ...(await pathOf(urn)) })))
+    await load(targets, true)
+    const held = useCanvasStore.getState()._nodeIndex
+    return new Map(targets.filter((t) => held.has(t.urn)).map((t) => [t.urn, t.path]))
   }, [pathOf, load])
 
   const loadChildrenFound = useCallback(async (container: string, found: readonly GraphNode[]) => {
@@ -189,5 +208,5 @@ export function useBoardReveal({ provider, containmentTypes, lineageTypes, goThe
     if (nodes.length > 0 || edges.length > 0) store.addGraph(nodes, edges)
   }, [])
 
-  return { revealPath, prefetch, loadChildrenFound }
+  return { revealPath, prefetch, prepare, loadChildrenFound }
 }
