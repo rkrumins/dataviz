@@ -348,6 +348,7 @@ tests/test_settings_snapshot.py
 tests/test_settings_validate.py
 tests/test_settings_world.py
 tests/test_shard_capacity.py
+tests/test_snapshot_reading_once.py
 tests/test_source_changed_signal.py
 tests/test_squash_plan_unit.py
 tests/test_sso_membership_events.py

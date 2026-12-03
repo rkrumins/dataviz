@@ -980,7 +980,8 @@ class ImportWorker:
         seen = self._seen.get(kind)
         if seen is None or not self._deciding.get(kind):
             return [], rows
-        lookups = await (self._node_lookups if kind == "node" else self._edge_lookups)(snap, rows)
+        with snap.reading_once():
+            lookups = await (self._node_lookups if kind == "node" else self._edge_lookups)(snap, rows)
         lookups.update(created_from=self._created_from, keys=self._keys, earlier={})
         _ops, resolutions = await asyncio.to_thread(self.resolve, rows, lookups)
         by_index = {res["_row_index"]: res for res in resolutions}
@@ -1156,7 +1157,8 @@ class ImportWorker:
             await self._identity_state(job_id, snap, graph_id, branch_id)
             self._identity_read = True
         token = await self._draft_token(branch_id, snap)          # before the lookups read the draft
-        lookups = await (self._node_lookups if kind == "node" else self._edge_lookups)(snap, rows)
+        with snap.reading_once():
+            lookups = await (self._node_lookups if kind == "node" else self._edge_lookups)(snap, rows)
         lookups.update(created_from=self._created_from, keys=self._keys,
                        earlier=await self._earlier(job_id, kind, rows[0]["_row_index"], lookups))
         ops, resolutions = await asyncio.to_thread(self.resolve, rows, lookups)  # pure Python
@@ -1653,7 +1655,9 @@ class ImportWorker:
         ident = self._identity_prop
         wanted = {n for r in rows for n in pointers(
             r.get("urn"), (r.get("properties") or {}).get(ident) if ident else None)}
-        by_id = await snap.lookup_live("node", {r["entity_id"] for r in rows if r.get("entity_id")})
+        # With their payloads, which ``_heads`` reads them for below: read once (reading_once).
+        by_id = await snap.lookup_live("node", {r["entity_id"] for r in rows if r.get("entity_id")},
+                                       payload=True)
         urn_to_eid = await self._pointer_hits(snap, wanted)
         qname_to_eid = await snap.nodes_by_qname(r.get("qualifiedName") for r in rows if not r.get("urn"))
         named = set(by_id) | set(urn_to_eid.values()) | {e for e in qname_to_eid.values() if e}
@@ -1686,7 +1690,8 @@ class ImportWorker:
         values = {v for r in rows if (v := key_value((r.get("properties") or {}).get(self._prop)))}
         named_by_urn = {n for r in rows for n in pointers(r.get("urn"))}   # as given, and canonical
         urns = {u for r in rows if (u := key_value(r.get("urn"))) and not uuid_urn(u)}
-        by_id = await snap.lookup_live("node", {r["entity_id"] for r in rows if r.get("entity_id")})
+        by_id = await snap.lookup_live("node", {r["entity_id"] for r in rows if r.get("entity_id")},
+                                       payload=True)        # as _node_lookups' (read once)
         hits, dupes, restore = await self._prop_hits(snap, values)
         held = await snap.nodes_by_urn(named_by_urn) if named_by_urn else {}
         urn_hits = await self._pointer_hits(snap, named_by_urn, by_urn=held)
@@ -1739,9 +1744,10 @@ class ImportWorker:
             out.update(urns[n] for n in pointers(r.get(f"{end}Urn")) if n in urns)
             return out
 
+        own = {r["entity_id"] for r in rows if r.get("entity_id")}
+        await snap.lookup_live("edge", own, payload=True)          # as _plain_edge_lookups'
         edge_to_eid = await snap.edges_by_pairs(
             (a, b) for r in rows for a in cands(r, "source") for b in cands(r, "target"))
-        own = {r["entity_id"] for r in rows if r.get("entity_id")}
         current, hash_of, texts = await _heads(snap, "edge", set(edge_to_eid.values()) | own)
         return {"urn_to_eid": {**src_hits, **tgt_hits}, "dupes": {**src_dupes, **tgt_dupes},
                 "urn_hits": {**src_urns, **tgt_urns},
@@ -1806,11 +1812,13 @@ class ImportWorker:
                            if e)
             return out
 
+        # The edges rows name by their own id, as an export writes them: such a row updates that
+        # edge, and one whose ends differ from it is refused rather than made a second edge. Read
+        # with their payloads first, so the pairs' lookup and ``_heads`` read them once.
+        own = {r["entity_id"] for r in rows if r.get("entity_id")}
+        await snap.lookup_live("edge", own, payload=True)
         edge_to_eid = await snap.edges_by_pairs(
             (a, b) for r in rows for a in cands(r, "source") for b in cands(r, "target"))
-        # And the edges rows name by their own id, as an export writes them: such a row updates
-        # that edge, and one whose ends differ from it is refused rather than made a second edge.
-        own = {r["entity_id"] for r in rows if r.get("entity_id")}
         current, hash_of, texts = await _heads(snap, "edge", set(edge_to_eid.values()) | own)
         return {"urn_to_eid": {**src_urns, **tgt_urns}, "qname_to_eid": {**src_qnames, **tgt_qnames},
                 "node_eids": set(src_ids) | set(tgt_ids), "edge_to_eid": edge_to_eid,

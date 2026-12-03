@@ -388,6 +388,9 @@ class Snapshot:
         self._keyed: Optional[bool] = None
         #: Per pinned layer (by position): what its branch changed after its seq (:meth:`_correction`).
         self._corrections: Dict[int, "_Correction"] = {}
+        #: Within :meth:`reading_once`, each entity's :meth:`lookup_live` answer by ``(kind, id)``:
+        #: its winner (None when not live) and whether that was read with its payload.
+        self._memo: Optional[Dict[Tuple[str, str], Tuple[Optional[Winner], bool]]] = None
 
     @property
     def is_draft(self) -> bool:
@@ -419,9 +422,42 @@ class Snapshot:
                     if live:
                         yield live
 
+    @contextlib.contextmanager
+    def reading_once(self):
+        """Within the block, :meth:`lookup_live` reads each entity once and answers again from
+        that read: a window's lookups name its entities by id, then by key, then for their
+        payloads, and read each up to three times. Only while nothing writes; the draft moves with
+        each window's write."""
+        self._memo = {}
+        try:
+            yield self
+        finally:
+            self._memo = None
+
     async def lookup_live(self, kind: str, entity_ids: Iterable[str], payload: bool = False) -> Dict[str, Winner]:
         """The live entities among ``entity_ids`` (deciding layer first, top down), with each
-        version's payload when ``payload``."""
+        version's payload when ``payload``. Within :meth:`reading_once`, each read once."""
+        memo = self._memo
+        if memo is None:
+            return await self._read_live(kind, entity_ids, payload)
+        out: Dict[str, Winner] = {}
+        unread: Set[str] = set()
+        for eid in set(entity_ids):
+            known = memo.get((kind, eid))
+            if known is None or (payload and not known[1]):
+                unread.add(eid)
+            elif known[0] is not None:
+                out[eid] = known[0]
+        if unread:
+            found = await self._read_live(kind, unread, payload)
+            for eid in unread:
+                w = found.get(eid)
+                memo[(kind, eid)] = (w, payload or w is None)
+                if w is not None:
+                    out[eid] = w
+        return out
+
+    async def _read_live(self, kind: str, entity_ids: Iterable[str], payload: bool) -> Dict[str, Winner]:
         remaining = set(entity_ids)
         out: Dict[str, Winner] = {}
         for layer in reversed(self.layers):
