@@ -1,0 +1,176 @@
+/**
+ * The board in a draft, for the editing tests (boardEdit*.test.tsx): the estate's top level on
+ * screen, a draft open on its view (or Published), a `/graph/changes` stub that records each save,
+ * and the helpers that drive it — keys, chevrons, what is staged, and whether the server was ever
+ * asked about something the draft made.
+ */
+import 'fake-indexeddb/auto'
+import { act, fireEvent, render, renderHook, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
+import { ReactFlowProvider } from '@xyflow/react'
+import { expect } from 'vitest'
+
+import { GraphExplorerCanvas } from '../GraphExplorerCanvas'
+import { DEFAULT_SHAPE, ESTATE_TYPES, estateProvider, nodeOf, topLevel, type HarnessReport } from '@/harness/graphFixtures'
+import { ProviderOverride } from '@/providers/GraphProviderContext'
+import { toCanvasNode } from '@/lib/canvasNodeMapper'
+import { useCanvasStore, type LineageEdge } from '@/store/canvas'
+import { useSchemaStore } from '@/store/schema'
+import { useBranchStore } from '@/store/branchStore'
+import { DEFAULT_FEATURES, useFeaturesStore } from '@/store/features'
+import { usePersonaStore } from '@/store/persona'
+import { useExplorerTopLevelFeed } from '@/store/graphExplorer'
+import { useStagedChangesStore } from '@/store/stagedChangesStore'
+import { useHierarchyBuilderStore } from '@/components/canvas/create/hierarchyBuilderStore'
+import { useStageEntityCreation } from '@/components/canvas/create/useStageEntityCreation'
+import { installJsdomLayout } from '@/test/canvasHarness'
+
+export const shape = { ...DEFAULT_SHAPE, domains: 3 }
+export const REAL = 'urn:system:saved-1'
+export let report: HarnessReport
+let restoreFetch = () => {}
+/** The `/graph/changes` saves the board sent. */
+export let saves: Array<{ ops: Array<{ op: string; kind: string; ref?: string }> }> = []
+
+function seed(draft: boolean) {
+  usePersonaStore.setState({ mode: 'technical' })
+  useFeaturesStore.setState({ values: { ...DEFAULT_FEATURES, graphExplorerEnabled: true, editModeEnabled: true } } as never)
+  // A draft is open on this view (its workspace, data source and view), or none is: Published.
+  useBranchStore.setState({
+    workspaceId: draft ? 'ws' : null, dataSourceId: draft ? 'ds1' : null, viewId: draft ? 'v1' : null,
+    currentBranchId: draft ? 'b1' : null, graphId: draft ? 'g1' : null,
+  } as never)
+  useSchemaStore.setState({
+    activeViewId: 'v1',
+    schema: {
+      id: 's', name: 's', version: '1',
+      entityTypes: ESTATE_TYPES.map((t, level) => ({
+        id: t.id, name: t.name, pluralName: t.plural, description: '', fields: [],
+        visual: { icon: t.icon, color: t.color, shape: 'rounded', size: 'md', borderStyle: 'solid', showInMinimap: true },
+        hierarchy: { level, canContain: [...t.holds], canBeContainedBy: [], defaultExpanded: false, rollUpFields: [] },
+        behavior: { selectable: true, draggable: true, expandable: t.holds.length > 0, traceable: true, clickAction: 'select', doubleClickAction: 'expand' },
+      })),
+      // One containment relationship, so things can move from one parent to another.
+      relationshipTypes: [{
+        id: 'CONTAINS', name: 'Contains', sourceTypes: [], targetTypes: [], isContainment: true,
+        visual: { strokeColor: '#94a3b8', strokeWidth: 1, strokeStyle: 'solid', animated: false, curveType: 'bezier' },
+      }],
+      globalVisuals: {},
+      containmentEdgeTypes: ['CONTAINS'], lineageEdgeTypes: ['FLOWS_TO'],
+      rootEntityTypes: ['domain'], defaultViewId: 'v1',
+      views: [{
+        id: 'v1', name: 'Estate', workspaceId: 'ws', dataSourceId: 'ds1',
+        content: { visibleEntityTypes: [], visibleRelationshipTypes: [], defaultDepth: 3, maxDepth: 10, rootEntityTypes: [] },
+        layout: { type: 'graph' }, filters: {}, entityOverrides: {}, isDefault: true,
+      }],
+    },
+  } as never)
+  useStagedChangesStore.setState({ changes: [], redoStack: [], past: [], isReviewPanelOpen: false, applyStatus: 'idle' } as never)
+  useHierarchyBuilderStore.getState().close()
+  const store = useCanvasStore.getState()
+  store.forceCloseDrawer()
+  store.clearSelection()
+  store.setGraph(topLevel(shape).map((id) => toCanvasNode(nodeOf(id, shape))), [] as LineageEdge[])
+  store.setHydrationPhase('complete')
+  useExplorerTopLevelFeed.getState().reset('v1')
+}
+
+function stubFetch(assigned: Record<string, string>) {
+  const original = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+    if (url.includes('/graph/changes')) {
+      saves.push(JSON.parse(String(init?.body ?? '{}')))
+      return json({ commitId: 'c1', assigned })
+    }
+    // What a delete takes with it: nothing past what the board holds.
+    if (url.includes('/delete-impact')) return json({ nodes: [], edges: [], nodeTotal: 0, edgeTotal: 0 })
+    if (url.includes('/versioning/')) return url.includes('/versioning/resolve') ? json({ graphId: 'g1', mainBranchId: 'main', mainHeadCommitSeq: 1 }) : json({}, 404)
+    return json(url.includes('/library') ? { viewId: 'v1', displayRules: [], savedQueries: [], canEdit: true } : {})
+  }) as typeof globalThis.fetch
+  restoreFetch = () => { globalThis.fetch = original }
+}
+
+/** Every call the board made of its provider, with the arguments as sent (the harness's own
+ *  record keeps only counts for some). */
+export let calls: Array<{ method: string; args: string }> = []
+const asSent = (args: unknown[]) => {
+  try { return JSON.stringify(args) } catch { return String(args) }
+}
+/** The provider, recording each call before it answers. */
+function spied<T extends object>(provider: T): T {
+  return new Proxy(provider, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver)
+      if (typeof value !== 'function') return value
+      return (...args: unknown[]) => {
+        calls.push({ method: String(prop), args: asSent(args) })
+        return value.apply(target, args)
+      }
+    },
+  })
+}
+
+export function board() {
+  const provider = spied(estateProvider(shape, 0, report))
+  return (
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ProviderOverride value={{
+          provider, isLoading: false, error: null, scopeKind: 'ready',
+          workspaceId: 'ws', dataSourceId: 'ds1', providerReady: true, providerVersion: 1,
+        } as never}>
+          <ReactFlowProvider>
+            <div style={{ width: 1400, height: 900 }}><GraphExplorerCanvas /></div>
+          </ReactFlowProvider>
+        </ProviderOverride>
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+}
+
+export async function mount({ draft, assigned = {} }: { draft: boolean; assigned?: Record<string, string> }) {
+  installJsdomLayout()
+  stubFetch(assigned)
+  seed(draft)
+  saves = []
+  calls = []
+  report = { childPages: 0, topLevelPages: 0, rollupAsks: 0, edgeAsks: 0, inFlight: 0, maxInFlight: 0, trace: [] }
+  const view = render(board())
+  await waitFor(() => expect(nodeEl('d:0')).not.toBeNull())
+  return view
+}
+
+export const nodeEl = (id: string) => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`)
+export const chevronOf = (id: string) => nodeEl(id)!.querySelector<HTMLButtonElement>('.gx-chevron')!
+export const press = (key: string, mods: { metaKey?: boolean; shiftKey?: boolean } = {}) =>
+  act(async () => { fireEvent.keyDown(document.body, { key, ...mods }) })
+export const staged = () => useStagedChangesStore.getState().changes
+/** Until nothing the board asked for is still on its way. */
+export const settled = () => waitFor(() => expect(report.inFlight).toBe(0), { timeout: 5000 })
+/** Whether the server was ever asked about anything a draft made. */
+export const askedAboutStaged = () =>
+  JSON.stringify(report.trace).includes('urn:staged:') || calls.some((c) => c.args.includes('urn:staged:'))
+export const changeOf = (id: string) => nodeEl(id)?.querySelector('[data-gx-change]')?.getAttribute('data-gx-change') ?? null
+
+/** Stage a new system in a domain, as the builder does. */
+export async function stageSystem(parentUrn: string, displayName = 'Ledger Two'): Promise<string> {
+  const { result } = renderHook(() => useStageEntityCreation())
+  let urn = ''
+  await act(async () => { urn = result.current.stageEntity({ entityType: 'system', displayName, parentUrn }) })
+  return urn
+}
+
+export async function openDomain(id: string) {
+  await act(async () => { fireEvent.click(chevronOf(id)) })
+  await waitFor(() => expect(nodeEl(`${id}/s:0`)).not.toBeNull())
+  await settled()
+}
+
+/** After each test: the real fetch back, and no query left on the page's address. */
+export function resetBoard() {
+  restoreFetch()
+  window.history.replaceState(null, '', '/')
+}

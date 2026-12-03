@@ -59,6 +59,8 @@ export interface CanvasKeyboardHandlers {
     onZoomPreset?: (level: 1 | 2 | 3) => void
     /** Open the Lineage Lens on the selected node (F) */
     onFocusLens?: () => void
+    /** Rename the selected entity in place (F2) — only canvases that pass it take the key */
+    onRename?: () => void
     /** Focus the view search box (/). */
     onFocusSearch?: () => void
     /** Toggle the search results panel (Cmd/Ctrl+Shift+F). */
@@ -275,6 +277,15 @@ export function useCanvasKeyboard({
         if (e.key === 'c' && !isMod) {
             e.preventDefault()
             handlersRef.current.onConnectMode?.()
+            return
+        }
+
+        // Rename: F2 — taken only where a canvas renames, so elsewhere the key stays the page's
+        if (e.key === 'F2' && !isMod) {
+            if (handlersRef.current.onRename) {
+                e.preventDefault()
+                handlersRef.current.onRename()
+            }
             return
         }
 

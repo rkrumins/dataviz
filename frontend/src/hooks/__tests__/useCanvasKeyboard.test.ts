@@ -7,7 +7,7 @@
  * Lens — the new ⌘⇧F binding must not shadow it.
  */
 import { renderHook } from '@testing-library/react'
-import { fireEvent } from '@testing-library/react'
+import { createEvent, fireEvent } from '@testing-library/react'
 import { describe, it, expect, vi } from 'vitest'
 
 import { useCanvasKeyboard } from '../useCanvasKeyboard'
@@ -97,5 +97,22 @@ describe('keys typed inside a keyboard scope (a drawer)', () => {
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }))
     expect(onDelete).toHaveBeenCalledTimes(1)
     drawer.remove()
+  })
+})
+
+describe('useCanvasKeyboard — F2 renames', () => {
+  it('F2 calls onRename, and takes the key', () => {
+    const handlers = setup({ onRename: vi.fn() })
+    const event = createEvent.keyDown(document.body, { key: 'F2' })
+    fireEvent(document.body, event)
+    expect(handlers.onRename).toHaveBeenCalledTimes(1)
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('with no handler, F2 is left to the page', () => {
+    setup()
+    const event = createEvent.keyDown(document.body, { key: 'F2' })
+    fireEvent(document.body, event)
+    expect(event.defaultPrevented).toBe(false)
   })
 })

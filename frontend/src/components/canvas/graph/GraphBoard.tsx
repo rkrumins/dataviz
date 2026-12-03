@@ -243,6 +243,8 @@ export interface GraphBoardProps {
   onNodeDoubleClick?: NodeMouseHandler<BoardNode>
   onNodeContextMenu?: NodeMouseHandler<BoardNode>
   onPaneClick?: () => void
+  /** A right-click on the board's empty space. */
+  onPaneContextMenu?: (event: MouseEvent | React.MouseEvent<Element, MouseEvent>) => void
   /** The camera starts moving; `event` is null when the board moved it, not the reader. */
   onMoveStart?: (event: MouseEvent | TouchEvent | null) => void
   /** The camera came to rest, there. */
@@ -258,7 +260,7 @@ export interface GraphBoardProps {
 }
 
 export function GraphBoard({
-  nodes, lines, structure, onInit, onNodeClick, onNodeDoubleClick, onNodeContextMenu, onPaneClick, onMoveStart, onMoveEnd, onNodeDrop,
+  nodes, lines, structure, onInit, onNodeClick, onNodeDoubleClick, onNodeContextMenu, onPaneClick, onPaneContextMenu, onMoveStart, onMoveEnd, onNodeDrop,
   showGrid = true, cull = true, morphKey, children,
 }: GraphBoardProps) {
   const boardRef = useRef<HTMLDivElement>(null)
@@ -319,6 +321,7 @@ export function GraphBoard({
         onNodeDoubleClick={onNodeDoubleClick}
         onNodeContextMenu={onNodeContextMenu}
         onPaneClick={onPaneClick}
+        onPaneContextMenu={onPaneContextMenu}
         onMoveStart={onMoveStart}
         onMoveEnd={onMoveEnd}
         zIndexMode="manual"

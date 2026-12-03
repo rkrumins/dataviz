@@ -141,6 +141,26 @@ describe('useDuplicateSubtree — prepare and commit', () => {
     expect(after.properties.duplicatedFrom).toBe('r')
   })
 
+  it('asks the server only about what it holds: an entity staged in the draft is left out of the boundary read', async () => {
+    const staged = 'urn:staged:new-1'
+    const { nodes, edges, _nodeIndex, _edgeIndex } = useCanvasStore.getState() as unknown as {
+      nodes: LineageNode[]; edges: LineageEdge[]; _nodeIndex: Set<string>; _edgeIndex: Set<string>
+    }
+    useCanvasStore.setState({
+      nodes: [...nodes, node(staged, 'New', 'dataset', 0)],
+      edges: [...edges, edge('r-new', 'r', staged, 'CONTAINS')],
+      _nodeIndex: new Set([..._nodeIndex, staged]),
+      _edgeIndex: new Set([..._edgeIndex, 'r-new']),
+    } as never)
+    const { result } = renderHook(() => useDuplicateSubtree())
+    const prepared = await act(async () => result.current.prepareDuplicate('r', { boundary: true }))
+    // The staged entity is still copied; the server is only not asked about it.
+    expect(prepared!.descendants).toBe(3)
+    const asked = getEdges.mock.calls.flatMap(([q]) => [...(q.sourceUrns ?? []), ...(q.targetUrns ?? [])])
+    expect(asked.some((urn) => urn.startsWith('urn:staged:'))).toBe(false)
+    expect(new Set(asked)).toEqual(new Set(['r', 'c1', 'c2']))
+  })
+
   it('⌘D reads nothing from the server and copies only what is inside', async () => {
     const { result } = renderHook(() => useDuplicateSubtree())
     await act(async () => result.current.duplicateSubtree('r'))

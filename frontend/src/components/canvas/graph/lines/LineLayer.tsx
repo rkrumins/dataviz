@@ -50,11 +50,13 @@ export interface LineLayerProps {
   /** Lines drawn quietly at rest — faint, thin, no arrow — and in full when lit. */
   quiet?: ReadonlySet<string>
   onLineClick?: (line: BoardLine) => void
+  /** A right-click on a line: its menu. */
+  onLineContextMenu?: (line: BoardLine, event: React.MouseEvent) => void
 }
 
 type Geometry = (line: BoardLine) => LineGeometry | null
 
-export function LineLayer({ nodes, shown: latest, fan, look, weight, showDirection, moveAtRest, slots, tree, quiet, onLineClick }: LineLayerProps & { nodes: readonly BoardNode[] }) {
+export function LineLayer({ nodes, shown: latest, fan, look, weight, showDirection, moveAtRest, slots, tree, quiet, onLineClick, onLineContextMenu }: LineLayerProps & { nodes: readonly BoardNode[] }) {
   const t = useBoardTokens()
   // A new set of lines draws in a pass of its own, after the cards: opening a container answers
   // first, its lineage a moment later. (Lines already drawn follow their boxes in the same frame.)
@@ -100,7 +102,7 @@ export function LineLayer({ nodes, shown: latest, fan, look, weight, showDirecti
   // Roll-ups draw dashed only where a dash can be read: on a sparse board, or lit.
   const sparse = nextRenderTier(shown.length, 'premium') === 'premium'
   const shownIds = useMemo(() => new Set(shown.map((l) => l.id)), [shown])
-  const common = { look, weight, showDirection, sparse, onLineClick }
+  const common = { look, weight, showDirection, sparse, onLineClick, onLineContextMenu }
   const focus = useBoardFocus()
   const svg = useRef<SVGSVGElement>(null)
   useLayoutEffect(() => {
@@ -141,6 +143,7 @@ interface PathProps {
   /** Faint at rest (see `LineLayerProps.quiet`). */
   quiet?: boolean
   onLineClick?: (line: BoardLine) => void
+  onLineContextMenu?: (line: BoardLine, event: React.MouseEvent) => void
 }
 
 /** The rest of the pointed-at entity's lines: those not drawn at rest, strongest first. */
@@ -162,7 +165,7 @@ function HoverFan({ geometry, shownIds, budget, ...common }: Omit<PathProps, 'li
 /** A relationship new in the draft: the canvases' "added" green. */
 const NEW_LINE = 'rgb(16 185 129)'
 
-const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route, length, look, weight, showDirection, sparse, moveAtRest, quiet, onLineClick }: PathProps) {
+const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route, length, look, weight, showDirection, sparse, moveAtRest, quiet, onLineClick, onLineContextMenu }: PathProps) {
   const light = useLineLight(line.id)
   const lit = light !== ''
   const dir = light.replace('+', '')
@@ -197,6 +200,7 @@ const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route,
         stroke="transparent"
         strokeWidth={12}
         onClick={onLineClick ? (e) => { e.stopPropagation(); onLineClick(line) } : undefined}
+        onContextMenu={onLineContextMenu ? (e) => { e.stopPropagation(); onLineContextMenu(line, e) } : undefined}
       />
     </g>
   )

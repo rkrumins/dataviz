@@ -69,7 +69,7 @@ import { useAppNotifications } from '@/components/ui/notifications'
 import { EntityDrawer } from '@/components/panels/entity/EntityDrawer'
 import { RelationshipDrawer } from '@/components/panels/RelationshipDrawer'
 import { CanvasToolRow, type LensOpener } from '../CanvasToolRow'
-import { CanvasContextMenu, type ContextMenuAction } from '../CanvasContextMenu'
+import { CanvasContextMenu, type ContextMenuAction, type ContextMenuTarget } from '../CanvasContextMenu'
 import { CanvasDisplayMenu } from '../context-view/header/DisplayMenu'
 import { edgeDashArray } from '../context-view/edgeDash'
 import { useExpandBelow } from '../context-view/useExpandBelow'
@@ -79,6 +79,16 @@ import { HierarchyBuilderPanel } from '../create/HierarchyBuilderPanel'
 import { useHierarchyBuilderStore } from '../create/hierarchyBuilderStore'
 import { BuildPanel } from '../create/buildmode/BuildPanel'
 import { CommandPalette } from '../CommandPalette'
+import { InlineNodeEditor } from '../InlineNodeEditor'
+import { CreateLinkPopover } from '../edge-create/CreateLinkPopover'
+import { useCreateLinkStore } from '../edge-create/createLinkStore'
+import { DuplicateDialog } from '../context-view/DuplicateDialog'
+import { MoveParentDialog } from '../context-view/MoveParentDialog'
+import { SelectionBar } from '../context-view/SelectionBar'
+import { dataTagText } from '../context-view/changeKind'
+import { useAskAboutNode } from '@/features/discussions/useAskAboutNode'
+import { useOpensDetailsOnSelect } from '@/store/detailsOnSelect'
+import { Kbd } from '@/components/ui/Kbd'
 import { isTempUrn } from '../context-view/assignmentMutations'
 import { ChangeNavigator } from '../context-view/ChangeNavigator'
 import { StagedChangesPanel } from '../context-view/StagedChangesPanel'
@@ -115,6 +125,9 @@ import { buildVisibleTree, isDrawable, isRevealOnly, stableOrder } from './model
 import { loadedPath, useBoardReveal } from './useBoardReveal'
 import { useBoardDraft } from './edit/useBoardDraft'
 import { useBoardMoveHost } from './edit/useBoardMoveHost'
+import { useBoardDeletes } from './edit/useBoardDeletes'
+import { useBoardDuplicate } from './edit/useBoardDuplicate'
+import { useBoardRename } from './edit/useBoardRename'
 import { remapHeld } from './edit/remapHeld'
 import { CHANGES_MAX, changedAncestors, changeMarks } from './model/changes'
 import { BoardChanges, BoardChangesContext } from './state/boardChanges'
@@ -122,7 +135,7 @@ import { MAX_TRACE_SEEDS, traceSeedAddition } from '@/hooks/useCanvasTraceWalk'
 import { traceSeedKey } from '@/hooks/lib/traceHistoryStack'
 import type { LineageRenderMode } from '@/store/preferences'
 import { TraceWalkIndicator } from '../context-view/TraceWalkIndicator'
-import { menuSelection } from '../selectionMenu'
+import { compareSelectionAction, menuSelection } from '../selectionMenu'
 import { BoardTrace, BoardTraceContext, type TraceMark } from './state/boardTrace'
 import { useBoardTrace, type TraceDirection } from './trace/useBoardTrace'
 import { useBoardTraceSession } from './trace/useBoardTraceSession'
@@ -265,6 +278,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const clearSelection = useCanvasStore((s) => s.clearSelection)
   const drawerEdge = useCanvasStore((s) => s.drawerEdge)
   const nodeDrawerOpen = useCanvasStore((s) => !!s.drawerNodeId || !!s.drawerNodeIds)
+  // Whether a click opens an entity's details (the persona's answer, or the reader's preference).
+  const opensDetails = useOpensDetailsOnSelect()
   const containmentTypes = useViewContainmentEdgeTypes()
   const hierarchy = useViewEntityTypeHierarchyMap()
   const entityTypes = useViewEntityTypes()
@@ -715,6 +730,17 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       data: { members: line.members },
     }, (id) => storeEdges.find((e) => e.id === id)))
   }, [])
+  /** Opens the board's context menu (the interactions' — set below, once they exist). */
+  const openContextMenu = useRef<(event: React.MouseEvent, target: ContextMenuTarget) => void>(() => {})
+  /** The line right-clicked: its menu offers Details, and — for a line that is one relationship —
+   *  Delete and Reverse. Kept as right-clicked: a line's id does not outlive the next open or close. */
+  const [menuLine, setMenuLine] = useState<BoardLine | null>(null)
+  /** The entity "Move to another parent…" was chosen for (its dialog is open). */
+  const [moveParentFor, setMoveParentFor] = useState<string | null>(null)
+  const onLineContextMenu = useCallback((line: BoardLine, event: React.MouseEvent) => {
+    setMenuLine(line)
+    openContextMenu.current(event, { type: 'edge', id: line.id, source: line.sourceEntity, target: line.targetEntity })
+  }, [])
   // Tree: lines between its lanes, or back along one, run through the gaps between lanes.
   const treeRouting = useMemo<TreeRouting | undefined>(() => (
     shownArrangement === 'tree' && layout.lanes
@@ -757,7 +783,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     slots,
     tree: treeRouting,
     onLineClick,
-  }), [presented, quietLines, lineMode, lineBudget, look, lineWeight, showDirection, lineMotion, slots, treeRouting, onLineClick])
+    onLineContextMenu,
+  }), [presented, quietLines, lineMode, lineBudget, look, lineWeight, showDirection, lineMotion, slots, treeRouting, onLineClick, onLineContextMenu])
 
   // What lights when the reader points: every line, the selection, the reader's motion.
   const [focus] = useState(() => new BoardFocus())
@@ -1821,6 +1848,13 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const openBuilder = useCallback((typeId?: string) => {
     if (canWrite()) useHierarchyBuilderStore.getState().open(typeId ? { initialTypeId: typeId } : undefined)
   }, [canWrite])
+  const nameNow = useCallback((id: string) => nameOf(latest.current.nodeIndex.get(id), id), [])
+  /** An entity the board can edit: one the store holds (not a "+N more", a stub, or one only a
+   *  trace walked to). */
+  const isEntity = useCallback((id: string) => latest.current.nodeIndex.has(id), [])
+  // Duplicate: the copy beside its original, as the builder's entities are.
+  const placeCopy = useCallback((originalId: string, copyId: string) => onEntityStaged(copyId, parentOf(originalId)), [onEntityStaged, parentOf])
+  const dup = useBoardDuplicate({ placeCopy, nameOf: nameNow })
   // Esc leaves a trace — once a popover open over the board has had it. Review & Save closes on
   // its own Esc, before anything on the board.
   const exitTraceOnEsc = () => {
@@ -1832,7 +1866,37 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const interactions = useCanvasInteractions({
     selectableIds: () => (rf?.getNodes() ?? []).filter((n) => n.type === NODE_TYPE.entity).map((n) => n.id),
     onExitTrace: exitTraceOnEsc,
+    duplicateSubtree: dup.duplicateSubtree,
+    onNodeDuplicated: (originalId, copyId) => dup.revealCopy(originalId, copyId),
+    onDuplicateWithOptions: (id) => { if (canWrite()) dup.setDuplicateFor(id) },
   })
+  // Delete from data: the menu's and the Delete key's, with a notice that offers Undo.
+  const deletes = useBoardDeletes({
+    stageDeletes: interactions.stageDeletes,
+    canWrite,
+    tracing,
+    isDraft: draft.isDraft,
+    editModeEnabled: draft.editModeEnabled,
+    canEditGraph,
+    canEnterEdit: !!draft.graphId && !atRevision,
+    isEntity,
+    nameOf: nameNow,
+    reach: draft.reach,
+  })
+  useLayoutEffect(() => { openContextMenu.current = interactions.openContextMenu })
+  /** A right-click on the board's empty space: create here (inside what the board is focused on),
+   *  select all. */
+  const onPaneContextMenu = useCallback((event: MouseEvent | React.MouseEvent) => {
+    openContextMenu.current(event as React.MouseEvent, { type: 'canvas', position: { x: event.clientX, y: event.clientY } })
+  }, [])
+  /** The pane menu's "Create entity here": inside the container the board is focused on. */
+  const createHere = () => {
+    if (!canWrite()) return
+    const root = scopeRootId ? latest.current.nodeIndex.get(scopeRootId) : undefined
+    useHierarchyBuilderStore.getState().open(root ? { parentUrn: String(root.data?.urn ?? root.id) } : undefined)
+  }
+  // Rename: F2 and the card's menu.
+  const startRename = useBoardRename({ canWrite, entityOf: (id) => latest.current.nodeIndex.get(id), reveal, startInlineEdit: interactions.startInlineEdit })
   // Keys that change data ask the board when pressed: nothing where it takes no edits (Published,
   // no edit mode, a draft read-only for the reader) — nor from the press of T, in a trace.
   const keys = interactions.keyboardHandlers
@@ -1848,7 +1912,15 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
           && !inlineEdit.nodeId && !commandPalette.isOpen && !contextMenu.isOpen && exitTraceOnEsc()) return
         keys.onCancel()
       },
-      onDelete: writeKey(keys.onDelete),
+      onDelete: writeKey(() => {
+        deletes.deleteFromData(useCanvasStore.getState().selectedNodeIds)
+        clearSelection()
+      }),
+      // F2: rename the one entity selected, in place.
+      onRename: writeKey(() => {
+        const selected = useCanvasStore.getState().selectedNodeIds
+        if (selected.length === 1) void startRename(selected[0])
+      }),
       onDuplicate: writeKey(keys.onDuplicate),
       onDuplicateWithOptions: writeKey(keys.onDuplicateWithOptions),
       onCreate: () => openBuilder(),
@@ -1908,9 +1980,13 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const menuTarget = interactions.state.contextMenu.target
   const menuActions = useMemo<ContextMenuAction[]>(() => {
     if (menuTarget?.type !== 'node') return []
-    const item = visible.items.get(menuTarget.id)
-    if (item?.kind !== 'entity' || !item.isContainer) return []
     const close = interactions.closeContextMenu
+    // Rename leads, for every entity the board may edit — a table's column too.
+    const rename: ContextMenuAction[] = canEditGraph && !tracing && nodeIndex.has(menuTarget.id)
+      ? [{ id: 'gx-rename', label: 'Rename', icon: 'PencilLine', shortcut: 'F2', dividerAfter: true, onClick: () => { close(); void startRename(menuTarget.id) } }]
+      : []
+    const item = visible.items.get(menuTarget.id)
+    if (item?.kind !== 'entity' || !item.isContainer) return rename
     // In a trace: open or close it in the trace — nothing that changes the board's own.
     if (tracing) {
       return [item.expanded
@@ -1939,8 +2015,14 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       ...(canFocus ? [focusItem] : []),
       ...(canTidy ? [tidyItem] : []),
     ]
-    return items
-  }, [menuTarget, visible, interactions.closeContextMenu, actions, expandBelow, arrangement, tidy, tracing])
+    return [...rename, ...items]
+  }, [menuTarget, visible, interactions.closeContextMenu, actions, expandBelow, arrangement, tidy, tracing, canEditGraph, nodeIndex, startRename])
+  // A selection right-clicked: what its entities share, side by side (and, in a draft, edited).
+  const selectionMenuActions = useMemo<ContextMenuAction[]>(() => {
+    if (tracing || menuTarget?.type !== 'node') return []
+    const ids = menuSelection(menuTarget.id, selectedIds).filter((id) => nodeIndex.has(id))
+    return ids.length > 1 ? [compareSelectionAction(ids, interactions.closeContextMenu)] : []
+  }, [tracing, menuTarget, selectedIds, nodeIndex, interactions.closeContextMenu])
   // A trace card's own actions, at the top of its menu: trace again from here, add it to this
   // trace, or take a starting point out — for the selection the card is part of.
   const tracedUrns = trace.walk.tracedUrns
@@ -1972,6 +2054,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const traceDown = useCallback((id: string) => startTrace([id], 'down'), [startTrace])
   const traceFull = useCallback((id: string) => startTrace([id]), [startTrace])
   const resolveTraceNode = useCallback((id: string) => traceEntities.get(id) ?? null, [traceEntities])
+  // "Ask about this": the questions drawer, asking about the entity (absent where questions are off).
+  const askAboutNode = useAskAboutNode(resolveTraceNode)
   const edgeColorOf = useCallback(
     (type: string) => getEdgeTypeDefinition(type, relationshipTypes, containmentTypes).color, [relationshipTypes, containmentTypes])
 
@@ -2026,6 +2110,12 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
 
   const isEmpty = nodes.length === 0 && hydrationPhase === 'complete'
   const relationshipOpen = !!drawerEdge && !nodeDrawerOpen
+  // The board takes edits: a draft the reader may write, with no trace holding it.
+  const editable = canEditGraph && !tracing
+  // One held entity gets the bar only where a click does not open its details (the CV's rule).
+  const offerDetails = !opensDetails && selectedIds.length === 1 && !nodeDrawerOpen
+  // A line that is one relationship, not a roll-up, can also go, or turn round, from its menu.
+  const singleLine = menuLine && menuLine.members.length === 1 && !menuLine.rollup ? menuLine.members[0] : null
   // The board's providers hold the whole canvas: its chrome (the trail, the navigator) reads where the
   // reader is and asks the board to go places, as its cards do.
   return (
@@ -2154,6 +2244,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
             onNodeDoubleClick={onNodeDoubleClick}
             onNodeContextMenu={onNodeContextMenu}
             onPaneClick={clearSelection}
+            onPaneContextMenu={onPaneContextMenu}
             onMoveStart={(event) => {
               if (!event) return
               cameraTouched.current = true
@@ -2218,6 +2309,22 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
             />
           )}
           {isEmpty && <BuilderEmptyState />}
+          {/* What is held, and what to do with all of it (outside a trace, whose dock reads it). */}
+          {!tracing && (
+            <SelectionBar
+              nodeIds={selectedIds}
+              labelFor={(id) => nameOf(nodeIndex.get(id), id)}
+              onRemove={(id) => selectNode(id, true)}
+              onClear={clearSelection}
+              onTrace={() => startTrace(selectedIds)}
+              onOpenLens={selectedIds.length === 1 ? () => openLens(selectedIds[0]) : undefined}
+              onOpenDetails={offerDetails ? () => useCanvasStore.getState().openNodeDrawer(selectedIds[0]) : undefined}
+              onOpenShared={selectedIds.length > 1 ? () => useCanvasStore.getState().openNodesDrawer(selectedIds) : undefined}
+              sharedEditable={editable}
+              placementClassName={cn('left-4 bottom-16', showMinimap ? 'right-[14.5rem]' : 'right-4')}
+              hint={<><Kbd shortcut="mod" /> click adds one<span className="mx-0.5 text-ink-muted/60" aria-hidden>·</span><Kbd shortcut="shift" /> drag selects a box</>}
+            />
+          )}
         </div>
         {builderMounted && !tracing && (
           <HierarchyBuilderPanel onClose={() => useHierarchyBuilderStore.getState().close()} onEntityStaged={onEntityStaged} />
@@ -2227,6 +2334,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
           canEdit={canEditGraph && !tracing}
           writesLocked={tracing}
           onFocusNode={(id) => reveal(id)}
+          onLocateMany={(ids) => void showOnBoard(ids)}
           resolveNode={resolveTraceNode}
           onTraceUp={traceUp}
           onTraceDown={traceDown}
@@ -2237,6 +2345,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
             canEdit={canEditGraph && !tracing}
             writesLocked={tracing}
             onFocusNode={(id) => reveal(id)}
+            onLocateMany={(ids) => void showOnBoard(ids)}
             onDeleteEdge={canEditGraph && !tracing ? interactions.deleteEdge : undefined}
             onReverseEdge={canEditGraph && !tracing ? interactions.reverseEdge : undefined}
           />
@@ -2251,11 +2360,65 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         onEditNode={interactions.editNode}
         onCopyUrn={interactions.copyUrn}
         expandActions={menuActions}
-        viewOnly={!canEditGraph || tracing}
+        customActions={selectionMenuActions}
+        viewOnly={!editable}
         onTraceNode={tracing ? undefined : (id) => startTrace(menuSelection(id, selectedIds))}
         onFocusConnections={openLens}
+        onAskAboutNode={askAboutNode}
         trace={tracing ? { actions: traceMenuActions, editingPaused: canEditGraph, onExit: exitTrace } : undefined}
+        // Edits — only where the board takes them (a draft the reader may write, no trace); each
+        // asks the board again when chosen.
+        onCreateChild={editable ? (id) => { if (canWrite()) interactions.createChild(id) } : undefined}
+        onLinkNode={editable ? (id) => {
+          if (!canWrite()) return
+          useCreateLinkStore.getState().open({
+            sourceUrn: String(latest.current.nodeIndex.get(id)?.data?.urn ?? id),
+            anchor: interactions.state.contextMenu.position,
+          })
+        } : undefined}
+        onDuplicateWithOptions={editable ? (id) => { if (canWrite()) dup.setDuplicateFor(id) } : undefined}
+        onMoveToParent={editable && menuTarget?.type === 'node' && nodeIndex.has(menuTarget.id)
+          ? (id) => { if (canWrite()) setMoveParentFor(id) } : undefined}
+        moveToParentHint={dataTagText(draft.reach)}
+        deleteFromData={deletes.menuItem}
+        // A line: what it stands for; a line that is one relationship can also go, or turn round.
+        onEditEdge={() => { if (menuLine) onLineClick(menuLine) }}
+        onDeleteEdge={editable && singleLine ? () => { if (canWrite()) interactions.deleteEdge(singleLine.id) } : undefined}
+        onReverseEdge={editable && singleLine ? () => { if (canWrite()) interactions.reverseEdge(singleLine.id) } : undefined}
+        // The empty board: make an entity there (inside what the board is focused on), or select all.
+        onCreateNode={editable ? createHere : undefined}
+        createNodeInside={scopeRootId ? nameOf(nodeIndex.get(scopeRootId), scopeRootId) : undefined}
+        onSelectAll={interactions.selectAll}
       />
+      {/* Rename in place (F2, or the card's menu): the save stages the new name. */}
+      <InlineNodeEditor
+        nodeId={interactions.state.inlineEdit.nodeId}
+        value={interactions.state.inlineEdit.value}
+        position={interactions.state.inlineEdit.position}
+        onSave={interactions.saveInlineEdit}
+        onCancel={interactions.cancelInlineEdit}
+      />
+      {/* Duplicate… — what comes with the copy, counted before anything is staged. */}
+      {dup.duplicateFor && editable && (
+        <DuplicateDialog
+          nodeId={dup.duplicateFor}
+          prepare={dup.prepareDuplicate}
+          commit={dup.commitDuplicate}
+          onDone={(originalId, copyId, counts) => {
+            selectNode(copyId)
+            const relationships = counts.internal + counts.incoming + counts.outgoing
+            dup.revealCopy(originalId, copyId, [
+              `${counts.entities.toLocaleString()} ${counts.entities === 1 ? 'entity' : 'entities'}`,
+              relationships > 0 ? `${relationships.toLocaleString()} ${relationships === 1 ? 'relationship' : 'relationships'}` : null,
+            ].filter(Boolean).join(' and '))
+          }}
+          onClose={() => dup.setDuplicateFor(null)}
+        />
+      )}
+      {/* Move to another parent… — a data change, chosen in a dialog (the board is its host). */}
+      <MoveParentDialog nodeId={editable ? moveParentFor : null} reach={draft.reach} onClose={() => setMoveParentFor(null)} />
+      {/* Link to… — finds the other end by name. */}
+      <CreateLinkPopover onCreateLink={(s, t, e) => (canWrite() ? interactions.stageEdgeCreate(s, t, e) : null)} />
       {/* Steps through what changed, on the board, when Review & Save or the version bar starts it. */}
       <ChangeNavigator reveal={revealStep} />
       {/* Review & Save: the draft's staged edits, saved as one commit. Not while a trace holds the

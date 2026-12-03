@@ -493,14 +493,18 @@ describe('GraphExplorerCanvas', () => {
     await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Tree' })) })
     await act(async () => { fireEvent.click(chevronOf('d:0')) })
     await waitFor(() => expect(nodeEl('deck:d:0')).not.toBeNull())
-    const folded = [...document.querySelectorAll('.react-flow__node')].map((n) => n.getAttribute('data-id'))
+    // Once the row's lineage has landed: the Tree may re-sort the row once as it does, and with it
+    // what the deck holds.
+    await act(async () => { expect(await (window as unknown as { __gxSettled: () => Promise<boolean> }).__gxSettled()).toBe(true) })
     const user = userEvent.setup()
     await user.click(nodeEl('deck:d:0')!.querySelector('.gx-deck')!)
     const list = await screen.findByRole('listbox', { name: /More systems/ })
     const rows = within(list).getAllByRole('option')
     expect(rows).toHaveLength(2)
     const pick = rows[0].getAttribute('data-deck-row')!
-    expect(folded).not.toContain(pick)
+    // What the board draws, as the list was read.
+    const drawn = [...document.querySelectorAll('.react-flow__node')].map((n) => n.getAttribute('data-id'))
+    expect(drawn).not.toContain(pick)
     await user.click(rows[0])
     await waitFor(() => expect(nodeEl(pick)).not.toBeNull())
     expect(useCanvasStore.getState().selectedNodeIds).toEqual([pick])

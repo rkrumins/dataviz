@@ -282,6 +282,20 @@ Every new capability ships behind its own switch, off by default.
     never asked of the server: opening it shows what was made inside it ("Nothing inside" else), and
     its lineage, a trace, the Lens and a search inside wait until it is saved, and say so; a view's
     default arrangement never names it.
+  - **Editing from the board's menus and keys:** in a draft you may write, a card's menu leads with
+    **Rename** (or F2) — the name edited in place, over the name itself, the business label in the
+    Business view — and offers **Add Child Entity**, **Duplicate…**, **Link to…**, **Move to another
+    parent…**, **Delete from data** and **Ask about this**; a selection of several adds **Compare &
+    edit N…**. ⌘D copies an entity with everything inside it, and Duplicate… chooses what comes
+    with the copy: the copy appears beside the original, with **Undo**. The Delete key and Delete
+    from data stage the delete as one step, with a notice that offers **Undo** and **Review &
+    Save**. A right-click on the empty board offers **Create Entity Here** ("Add inside …" when the
+    board is focused inside a container) and **Select All**; on a line, **Edit Edge** opens what it
+    stands for, and a line that is one relationship can also be reversed or deleted. A selection
+    gets the selection bar (Compare & edit, Trace, the Lens for one, Details where a click does not
+    open them), and the drawers' **Locate all** shows every entity on the board. On Published and in
+    a trace the menus read, and offer none of it. Duplicate… no longer asks the server about what a
+    draft made, on any canvas.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities
