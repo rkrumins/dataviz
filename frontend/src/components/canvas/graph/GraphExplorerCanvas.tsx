@@ -733,7 +733,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       }
     }
     const gliding = () => (window as unknown as { __gxProbe?: { get(k: string): unknown } }).__gxProbe?.get('glide.active') === true
-    const settledNow = () => w.__gxLineageSettled === true && (latest.current.loadingNodes?.size ?? 0) === 0 && !gliding()
+    // A top-level page in flight counts: until it lands, the lineage it will ask for is not asked.
+    const settledNow = () => w.__gxLineageSettled === true && (latest.current.loadingNodes?.size ?? 0) === 0
+      && !useExplorerTopLevelFeed.getState().loading && !gliding()
     w.__gxCheck = () => {
       const { nested, nodes } = drawn()
       return geometryCheck(nodes, { nested, expected: settledNow() ? latest.current.layout.absolute : undefined })
@@ -853,6 +855,12 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     }, TWEEN_MS + 40)
     return () => clearTimeout(timer)
   }, [lineageSettled, rf])
+  /** The reader acted — a press or a key anywhere on the board: an entity just gone to stops
+   *  pulling the camera back to it, and the board is not framed again when its lineage lands. */
+  const letGo = useCallback(() => {
+    following.current = null
+    cameraTouched.current = true
+  }, [])
 
   // ── Saving the board ───────────────────────────────────────────
   // The reader's own arrangement saves itself a moment after they last changed the board or moved
@@ -1875,9 +1883,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     <ViewSearchSessionContext.Provider value={search}>
     <ViewRowSearchContext.Provider value={search.rowSearch}>
     {/* Whatever the reader does next is theirs: an entity just gone to stops pulling the camera
-        back to it (the zoom pill, a drag, the toolbar — not only a pan or a zoom of the board). */}
+        back to it, and the board is not framed again when its lineage lands (the zoom pill, a
+        drag, the toolbar, a chevron — not only a pan or a zoom of the board). */}
     <div className={cn('w-full h-full relative flex flex-col', className)}
-      onPointerDownCapture={() => { following.current = null }} onKeyDownCapture={() => { following.current = null }}>
+      onPointerDownCapture={letGo} onKeyDownCapture={letGo}>
       <CanvasToolRow
         lead={(
           <BoardLead

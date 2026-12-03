@@ -23,6 +23,7 @@ import { ProviderOverride } from '@/providers/GraphProviderContext'
 import { toCanvasNode } from '@/lib/canvasNodeMapper'
 import { useCanvasStore, type LineageEdge } from '@/store/canvas'
 import { revealNodeOnCanvas } from '@/store/canvasReveal'
+import { invalidateAggregatedEdges } from '@/hooks/useAggregatedLineage'
 import { useSchemaStore } from '@/store/schema'
 import { useBranchStore } from '@/store/branchStore'
 import { DEFAULT_FEATURES, useFeaturesStore } from '@/store/features'
@@ -91,12 +92,17 @@ function stubFetch() {
   restoreFetch = () => { globalThis.fetch = original }
 }
 
-async function mount(viewDefault?: GraphArrangement, { search = false, estate = shape } = {}) {
+async function mount(viewDefault?: GraphArrangement, { search = false, estate = shape, before }: {
+  search?: boolean; estate?: typeof shape
+  /** Changes the provider makes before the board first asks it anything. */
+  before?: (provider: ReturnType<typeof estateProvider>) => void
+} = {}) {
   installJsdomLayout()
   stubFetch()
   seed(viewDefault, estate)
   report = { childPages: 0, topLevelPages: 0, rollupAsks: 0, edgeAsks: 0, inFlight: 0, maxInFlight: 0 }
   const provider = estateProvider(estate, 0, report)
+  before?.(provider)
   searching = null
   if (search) {
     Object.assign(provider, { searchAdvanced: estateSearch(defaultEstate(estate), SEARCH_BUDGET) })
@@ -302,6 +308,33 @@ describe('GraphExplorerCanvas', () => {
     const fitted = cameraNow()
     await landAndWait()
     expect(cameraNow()).toBe(fitted)
+  }, 20000)
+
+  it('is not framed again when its lineage lands once the reader has acted', async () => {
+    // The first lineage waits until the test lets it land; the reader zooms in meanwhile. (Asked
+    // afresh: earlier tests leave the same roll-ups cached.)
+    let held: Array<() => void> | null = []
+    await mount(undefined, {
+      before: (provider) => {
+        invalidateAggregatedEdges()
+        const ask = provider.getAggregatedEdges.bind(provider)
+        provider.getAggregatedEdges = ((q: never) => held
+          ? new Promise((resolve) => { held!.push(() => resolve(ask(q))) })
+          : ask(q)) as typeof provider.getAggregatedEdges
+      },
+    })
+    await waitFor(() => expect(held!.length).toBeGreaterThan(0))
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Zoom in' }))
+    await act(async () => { await new Promise((r) => setTimeout(r, 500)) })
+    const zoomed = cameraNow()
+    await act(async () => {
+      const waiting = held!
+      held = null
+      waiting.forEach((go) => go())
+    })
+    // Past the wait before the board would frame itself again, and that frame's glide.
+    await act(async () => { await new Promise((r) => setTimeout(r, 900)) })
+    expect(cameraNow()).toBe(zoomed)
   }, 20000)
 
   it('searches the whole graph from the toolbar: marks what matches, counts what a closed card holds, goes to a hit however deep', async () => {

@@ -230,7 +230,9 @@ Every new capability ships behind its own switch, off by default.
     request, an overlap or a step that does not land. Its first runs found one fault, fixed: for
     three seconds after you went to an entity, the camera kept going back to it as the board
     settled, so a Fit, a zoom or a drag in that time was undone. Now the camera follows it only
-    until you do something.
+    until you do something. Likewise, the board frames itself once more when its lineage first
+    lands only if you have not touched it yet: a press or a key before then (a chevron, the zoom
+    pill, "+N more") keeps the camera where you put it, instead of zooming out to fit everything.
   - **Trace on the board:** press **T** on what is selected (up to 25 entities), Shift +
     double-click a card or a column, or use a card's **Trace** hover tool, the menu's **Trace
     Lineage** or the drawer's **Root Cause**, **Impact** and **Full Lineage**. The board becomes the
