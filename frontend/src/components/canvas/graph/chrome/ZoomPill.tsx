@@ -27,7 +27,7 @@ export function ZoomPill({ children }: { children?: ReactNode }) {
   }, [store])
   const ms = (duration: number) => (reducedMotion() ? 0 : duration)
   return (
-    <Panel position="bottom-left" className="!m-3 nopan nodrag flex items-end gap-2">
+    <Panel position="bottom-left" className="!m-3 nopan nodrag flex items-end gap-2" style={{ bottom: 'var(--trace-dock-height, 0px)' }}>
       <div role="group" aria-label="Zoom" className="glass-panel-subtle rounded-xl flex items-center gap-0.5 p-1 shadow-lg">
         <button type="button" className={BTN} aria-label="Zoom out" title="Zoom out" onClick={() => void rf.zoomOut({ duration: ms(200) })}>
           <Minus className="w-4 h-4" />

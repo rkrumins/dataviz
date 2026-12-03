@@ -112,6 +112,9 @@ import { TraceWalkIndicator } from '../context-view/TraceWalkIndicator'
 import { menuSelection } from '../selectionMenu'
 import { BoardTrace, BoardTraceContext, type TraceMark } from './state/boardTrace'
 import { useBoardTrace, type TraceDirection } from './trace/useBoardTrace'
+import { useBoardTraceSession } from './trace/useBoardTraceSession'
+import { BoardTraceDock } from './trace/BoardTraceDock'
+import { useViewExecutionContext } from '@/providers/ViewExecutionContext'
 import { LANDED_NOWHERE, type RevealOutcome, type RevealSearchHit } from '@/hooks/useRevealSearchHit'
 import { HeaderSearch } from '@/components/canvas/context-view/header/HeaderSearch'
 import { SearchMapPanel } from '@/components/canvas/search/SearchMapPanel'
@@ -1243,21 +1246,23 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const browseSnap = useRef<{ camera: Camera | null; nodes: string[]; edges: string[] } | null>(null)
   /** Stops Open level (defined below). */
   const cancelOpenLevel = useRef<() => void>(() => {})
-  /** Trace these entities (the first `MAX_TRACE_SEEDS`), looking `direction`'s way. The board
-   *  locks at once — before the walk's first render — and what it had in flight is dropped, so
-   *  nothing lands behind the trace. */
-  const startTrace = useCallback((ids: readonly string[], direction: TraceDirection = 'both') => {
-    const picked = [...new Set(ids)]
-    if (picked.length === 0) return
+  /** The trace dock opened up (its tabs), or just its title bar. */
+  const [dockExpanded, setDockExpanded] = useState(false)
+  /** Writes what the reader has open in the trace to its history entry (the session's, below). */
+  const flushTrace = useRef<() => void>(() => {})
+  /** Every way into a trace comes here — a new one, one from the history, a link, a kept one. The
+   *  board locks at once — before the walk's first render — and what it had in flight is dropped,
+   *  so nothing lands behind the trace; then `then` runs. */
+  const enterTrace = useCallback((then: () => void) => {
     // A trace closes the drawer: a drawer move, held — whole — while it has edits not staged yet.
     useCanvasStore.getState().requestDrawerMove(() => {
-      if (picked.length > MAX_TRACE_SEEDS) {
-        notify('warning', `Tracing the first ${MAX_TRACE_SEEDS} of ${picked.length.toLocaleString()} selected entities.`)
-      }
       const store = useCanvasStore.getState()
       store.closeNodeDrawer()
       if (!tracingRef.current) {
-        browseSnap.current = { camera: rf?.getViewport() ?? null, nodes: store.selectedNodeIds, edges: store.selectedEdgeIds }
+        // A board not framed yet (a trace a link opened as the view opened) goes back to where it
+        // would have opened: its saved place, else framed on the way out.
+        const camera = framed.current ? rf?.getViewport() : start?.viewport
+        browseSnap.current = { camera: camera ?? null, nodes: store.selectedNodeIds, edges: store.selectedEdgeIds }
         setHeldSelection(store.selectedNodeIds)
       }
       tracingRef.current = true
@@ -1272,13 +1277,14 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       // The reader has the camera now: the board is not framed again when its lineage lands.
       reframed.current = true
       frameTrace.current = true
-      const urnOf = (id: string) => String((L.nodeIndex.get(id) ?? traceRef.current.entities.get(id))?.data?.urn ?? id)
-      traceRef.current.start(picked.slice(0, MAX_TRACE_SEEDS).map(urnOf), direction)
+      then()
     })
-  }, [notify, rf])
+  }, [rf, start])
   /** Back to the board as it was: its frame (never touched), its camera and its selection. */
   const exitTrace = useCallback((): boolean => {
     if (!tracingRef.current) return false
+    // What the reader has open, written to the trace's entry before the trace goes.
+    flushTrace.current()
     tracingRef.current = false
     pendingReveal.current?.landed?.(LANDED_NOWHERE)
     pendingReveal.current = null
@@ -1287,6 +1293,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     frameTrace.current = false
     cameraAim.current = null
     traceRef.current.exit()
+    // The next trace's dock opens as its title bar.
+    setDockExpanded(false)
     useCanvasStore.getState().closeNodeDrawer()
     const snap = browseSnap.current
     browseSnap.current = null
@@ -1295,18 +1303,52 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       // Put back as it was, opening nothing.
       useCanvasStore.setState({ selectedNodeIds: snap.nodes, selectedEdgeIds: snap.edges })
       if (snap.camera && rf) void rf.setViewport(snap.camera, { duration: reducedMotion() ? 0 : MORPH_MS, ease: easeOut, interpolate: 'linear' })
+      // A board never framed before the trace is framed once it is drawn again.
+      else pendingFrame.current = {}
     }
     return true
   }, [rf])
+  // ── The trace's session: its history in this view, links, kept traces and the dock ──
+  const atRevision = useViewExecutionContext()?.asOfSeq != null
+  /** The board's name for an entity it has loaded, as the board is when asked. */
+  const boardName = useCallback((urn: string) => {
+    const label = latest.current.nodeIndex.get(urn)?.data?.label
+    return typeof label === 'string' && label ? label : undefined
+  }, [])
+  const traceSession = useBoardTraceSession(trace, {
+    provider,
+    userId: userId ?? 'anon',
+    viewId: activeView?.id ?? null,
+    viewName: activeView?.name ?? null,
+    dataSourceId: activeView?.dataSourceId ?? null,
+    atRevision,
+    enter: enterTrace,
+    leave: exitTrace,
+    nameOf: boardName,
+  })
+  const { start: startSession, open: openInTrace, toggle: toggleInTrace, setDepth: setTraceDepth, addSeeds, removeSeed } = traceSession
+  useLayoutEffect(() => { flushTrace.current = traceSession.flush }, [traceSession.flush])
+  /** Trace these entities (the first `MAX_TRACE_SEEDS`), looking `direction`'s way. */
+  const startTrace = useCallback((ids: readonly string[], direction: TraceDirection = 'both') => {
+    const picked = [...new Set(ids)]
+    if (picked.length === 0) return
+    const L = latest.current
+    const urnOf = (id: string) => String((L.nodeIndex.get(id) ?? traceRef.current.entities.get(id))?.data?.urn ?? id)
+    startSession(picked.slice(0, MAX_TRACE_SEEDS).map(urnOf), direction, () => {
+      if (picked.length > MAX_TRACE_SEEDS) {
+        notify('warning', `Tracing the first ${MAX_TRACE_SEEDS} of ${picked.length.toLocaleString()} selected entities.`)
+      }
+    })
+  }, [startSession, notify])
   /** Go to an entity in the trace on screen: open the way to it in the trace and bring it into
    *  view — or say it is not on this lineage. */
   const traceReveal = useCallback((id: string): Promise<RevealOutcome> => {
     const t = traceRef.current
     if (!t.drawn) return Promise.resolve(LANDED_NOWHERE)
-    if (t.open(id)) return goThere(id)
+    if (openInTrace(id)) return goThere(id)
     notify('info', `${nameOf(latest.current.nodeIndex.get(id) ?? t.entities.get(id), id)} isn’t on this lineage.`)
     return Promise.resolve(LANDED_NOWHERE)
-  }, [goThere, notify])
+  }, [goThere, notify, openInTrace])
 
   // The drawer's Locate, a search hit's "Show on canvas", the trail and the toolbar's reveal all
   // come here — for an entity loaded or not, however deep (`useBoardReveal`). In a trace, within
@@ -1402,7 +1444,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       const before = boxOf(L.layout, L.visible, id)
       if (before) anchor.current = { id, before }
       following.current = null
-      if (tracingRef.current) { traceRef.current.toggle(id); return }
+      if (tracingRef.current) { toggleInTrace(id); return }
       const open = explorer.getState().toggle(id)
       if (open) {
         if (childrenOf(L.containment, id).length === 0) void L.loadChildren(id)
@@ -1457,7 +1499,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     },
     showMatches: (id) => { if (!tracingRef.current) void showMatchesIn(id) },
     trace: (id) => startTrace([id]),
-  }), [explorer, loadMoreTopLevel, goTo, pathTo, reveal, showMatchesIn, startTrace])
+  }), [explorer, loadMoreTopLevel, goTo, pathTo, reveal, showMatchesIn, startTrace, toggleInTrace])
 
   // ── The selection trail ────────────────────────────────────────
   // The containers above what the reader selected (below where the board is focused), then it.
@@ -1669,7 +1711,6 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // A trace card's own actions, at the top of its menu: trace again from here, add it to this
   // trace, or take a starting point out — for the selection the card is part of.
   const tracedUrns = trace.walk.tracedUrns
-  const { addSeeds, removeSeed } = trace
   const traceMenuActions = useMemo<ContextMenuAction[]>(() => {
     if (!tracing || menuTarget?.type !== 'node') return []
     const ids = menuSelection(menuTarget.id, selectedIds)
@@ -1698,6 +1739,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const traceDown = useCallback((id: string) => startTrace([id], 'down'), [startTrace])
   const traceFull = useCallback((id: string) => startTrace([id]), [startTrace])
   const resolveTraceNode = useCallback((id: string) => traceEntities.get(id) ?? null, [traceEntities])
+  const edgeColorOf = useCallback(
+    (type: string) => getEdgeTypeDefinition(type, relationshipTypes, containmentTypes).color, [relationshipTypes, containmentTypes])
 
   // ── Morphing between arrangements ──────────────────────────────
   /** The card the camera keeps still through a switch of arrangement: the selection when it is in
@@ -1825,7 +1868,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         trace={{
           seedCount: selectedIds.length,
           onStart: () => startTrace(useCanvasStore.getState().selectedNodeIds),
-          depth: traceOn ? { upstream: trace.sides.depthUp, downstream: trace.sides.depthDown, onChange: trace.setDepth } : undefined,
+          depth: traceOn ? { upstream: trace.sides.depthUp, downstream: trace.sides.depthDown, onChange: setTraceDepth } : undefined,
+          history: traceSession.launcher,
+          saved: traceSession.saved,
         }}
         multiSelectArmed={multiSelectArmed}
         onToggleMultiSelect={() => setMultiSelectArmed((v) => !v)}
@@ -1860,7 +1905,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         )}
         {/* The board and its drawers: a drawer's widest leaves the board room, not the panel. */}
         <div className="flex-1 min-w-0 flex">
-        <div className="relative flex-1 min-w-0">
+        <div data-canvas-body className="relative flex-1 min-w-0">
           <GraphBoard
             nodes={flowNodes}
             lines={lineLayer}
@@ -1916,6 +1961,22 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
                 onRetry={trace.walk.retryWalk}
               />
             </div>
+          )}
+          {/* The trace's dock: its reach, sides and depth, history, link, keep and export. */}
+          {tracing && (
+            <BoardTraceDock
+              trace={trace}
+              session={traceSession}
+              provider={provider}
+              lineageTypes={lineageTypes}
+              colorOf={edgeColorOf}
+              expanded={dockExpanded}
+              onToggleExpanded={() => setDockExpanded((v) => !v)}
+              onExit={exitTrace}
+              onTraceFrom={(urn) => startTrace([urn])}
+              // An entity only the walk holds opens too: the drawer resolves it through `resolveTraceNode`.
+              onOpenDetails={(ref) => useCanvasStore.getState().openNodeDrawer(ref)}
+            />
           )}
           {isEmpty && <BuilderEmptyState />}
         </div>

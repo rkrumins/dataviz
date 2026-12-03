@@ -245,6 +245,15 @@ Every new capability ships behind its own switch, off by default.
     trace, removes from it or traces from a card. **Esc** (once a popover over the board has closed)
     or **Exit trace** gives the board back exactly as it was: what was open, the selection, the
     camera. A trace never writes what the board has loaded; a test holds the board to that.
+  - **The trace's dock and history on the board:** while a trace is open, the trace dock sits at
+    the foot of the board, as in the Context View — what was traced and how far it reaches, the
+    sides and depth read, its starting points (each can be taken out), **Share** (a link that
+    opens the trace as it is, open cards and all) and **Export and save** (CSV, JSON, or kept in
+    this browser, saying what changed since when it is opened again). Each trace of a view is kept
+    in its history with its depth and what was open: the dock's back and forward go through them,
+    and the list under **Trace** picks one up again, beside the traces you kept. A link with a
+    trace opens it as the view opens, once; leaving it frames the board. The zoom and the map rise
+    above the dock. None of it writes what the board has loaded.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

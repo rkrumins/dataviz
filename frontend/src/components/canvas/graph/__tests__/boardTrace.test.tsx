@@ -5,7 +5,12 @@
  * the depth touches only the trace (no page asked, no closure asked again); and leaving it (Esc)
  * gives the board back exactly: no canvas-store write of its nodes or edges, no explorer write, the
  * same cards, the reader's selection and camera.
+ *
+ * And what outlives one trace (the trace's session): each trace of the view is kept in its history
+ * with its depth and what was open, to go back and forward through or pick up again; a link opens
+ * one for someone else; a trace kept in this browser opens again — none of it a store write.
  */
+import 'fake-indexeddb/auto'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -13,7 +18,9 @@ import { ReactFlowProvider } from '@xyflow/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { GraphExplorerCanvas } from '../GraphExplorerCanvas'
-import { DEFAULT_SHAPE, ESTATE_TYPES, estateProvider, nodeOf, topLevel, type HarnessReport } from '@/harness/graphFixtures'
+import { DEFAULT_SHAPE, ESTATE_TYPES, estateProvider, nameOf as estateName, nodeOf, topLevel, type HarnessReport } from '@/harness/graphFixtures'
+import { currentTraceEntry, hydrateTraceHistory } from '@/hooks/lib/traceHistoryStack'
+import { buildTraceShareLink, decodeTraceShare } from '@/hooks/lib/traceShareCodec'
 import { ProviderOverride } from '@/providers/GraphProviderContext'
 import { toCanvasNode } from '@/lib/canvasNodeMapper'
 import { useCanvasStore, type LineageEdge } from '@/store/canvas'
@@ -118,7 +125,10 @@ const nodeEl = (id: string) => document.querySelector<HTMLElement>(`.react-flow_
 const xOf = (id: string) => Number(/translate\(([-\d.]+)px/.exec(nodeEl(id)!.style.transform)?.[1])
 
 beforeEach(() => { vi.useRealTimers(); localStorage.clear() })
-afterEach(() => { restoreFetch() })
+afterEach(() => {
+  restoreFetch()
+  window.history.replaceState(null, '', '/')
+})
 
 const cameraNow = () => document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform
 const chevronOf = (id: string) => nodeEl(id)!.querySelector<HTMLButtonElement>('.gx-chevron')!
@@ -254,5 +264,149 @@ describe('a trace on the board', () => {
     expect(document.querySelector('[data-trace-role="focus"]')).not.toBeNull()
     stop()
     expect(writes).toEqual({ nodes: 0, edges: 0 })
+  }, 40000)
+})
+
+/** This view's trace history, as kept in the browser (the reader is signed out: "anon"). */
+const storedHistory = () => hydrateTraceHistory(localStorage.getItem('nx:trace-history:v1:anon:v1'))
+/** Trace one entity as a reader would — select it, press T — and wait until it is drawn. */
+async function traceFrom(id: string) {
+  await act(async () => { useCanvasStore.getState().selectNode(id) })
+  await press('t')
+  await waitFor(() => expect(document.querySelector(`[data-row-id="${id}"][data-trace-role="focus"]`)).not.toBeNull(), { timeout: 8000 })
+}
+const focusIs = (id: string) => expect(nodeEl(id)?.querySelector('[data-trace-role]')).toHaveAttribute('data-trace-role', 'focus')
+const leave = async () => {
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Exit trace' })) })
+  await waitFor(() => expect(document.querySelector('[data-trace-role]')).toBeNull())
+}
+
+describe('the trace’s session', () => {
+  it('names what was traced in its dock, whose Exit gives the board back exactly', async () => {
+    await mount()
+    await settled()
+    await act(async () => { useCanvasStore.getState().selectNode(FOCUS) })
+    const board = drawnIds()
+    const camera = cameraNow()
+    const { writes, stop } = storeWrites()
+    // Selected already (selecting it again would clear it): T traces it.
+    await press('t')
+    await waitFor(() => expect(document.querySelector(`[data-row-id="${FOCUS}"][data-trace-role="focus"]`)).not.toBeNull(), { timeout: 8000 })
+    expect(await screen.findByLabelText(`Trace controls for ${estateName(FOCUS)}`)).toBeInTheDocument()
+    await leave()
+    expect(screen.queryByLabelText(/^Trace controls for/)).toBeNull()
+    await waitFor(() => expect(drawnIds()).toEqual(board))
+    expect(useCanvasStore.getState().selectedNodeIds).toEqual([FOCUS])
+    await waitFor(() => expect(cameraNow()).toBe(camera), { timeout: 3000 })
+    stop()
+    expect(writes).toEqual({ nodes: 0, edges: 0 })
+  }, 40000)
+
+  it('keeps each trace in the view’s history, with its depth and what was open, to go back to or pick up again', async () => {
+    await mount()
+    await settled()
+    await traceFrom(FOCUS)
+    expect(currentTraceEntry(storedHistory())).toMatchObject({ urn: FOCUS })
+    const depthUp = currentTraceEntry(storedHistory())!.view.depthUp
+    // A narrower depth upstream, and a card opened: written to that trace's entry.
+    const user = (await import('@testing-library/user-event')).default.setup()
+    await user.click(screen.getByTitle(/^Trace depth/))
+    const settings = await screen.findByRole('dialog', { name: 'Trace settings' })
+    await user.click(within(settings).getByRole('button', { name: 'Decrease upstream depth' }))
+    await waitFor(() => expect(currentTraceEntry(storedHistory())!.view.depthUp).toBe(depthUp - 1))
+    await press('Escape')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Trace settings' })).toBeNull())
+    await act(async () => { fireEvent.click(chevronOf(DOWN)) })
+    await waitFor(() => expect(currentTraceEntry(storedHistory())!.view.traceExpansion).toContain(DOWN))
+
+    // A trace from another entity: a second entry.
+    await act(async () => { fireEvent.contextMenu(nodeEl(DOWN)!.querySelector('.gx-card')!) })
+    const traceHere = await screen.findByText('Trace from here')
+    await act(async () => { fireEvent.click(traceHere) })
+    await waitFor(() => focusIs(DOWN), { timeout: 8000 })
+    expect(storedHistory().entries.map((e) => e.urn)).toEqual([FOCUS, DOWN])
+
+    // Back: the first trace as it was left — upstream narrowed away, the card open.
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Previous trace' })) })
+    await waitFor(() => expect(document.querySelector(`[data-row-id="${FOCUS}"][data-trace-role="focus"]`)).not.toBeNull(), { timeout: 8000 })
+    await waitFor(() => expect(chevronOf(DOWN)).toHaveAttribute('aria-expanded', 'true'))
+    for (const up of UP) expect(nodeEl(up)).toBeNull()
+    // Forward: the second again.
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Next trace' })) })
+    await waitFor(() => focusIs(DOWN), { timeout: 8000 })
+
+    // Left, and picked up again from the list under Trace (newest first).
+    await leave()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Trace history' })) })
+    const launcher = await screen.findByRole('menu', { name: 'Trace history' })
+    const rows = [...launcher.querySelectorAll<HTMLButtonElement>('[data-history-resume]')]
+    expect(rows).toHaveLength(2)
+    await waitFor(() => expect(rows[1]).toHaveTextContent(estateName(FOCUS)))
+    await act(async () => { fireEvent.click(rows[1]!) })
+    await waitFor(() => expect(document.querySelector(`[data-row-id="${FOCUS}"][data-trace-role="focus"]`)).not.toBeNull(), { timeout: 8000 })
+    await waitFor(() => expect(chevronOf(DOWN)).toHaveAttribute('aria-expanded', 'true'))
+    for (const up of UP) expect(nodeEl(up)).toBeNull()
+  }, 60000)
+
+  it('copies a link that holds the trace on screen as it is', async () => {
+    const writeText = vi.fn(async (_url: string) => {})
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    await mount()
+    await settled()
+    await traceFrom(FOCUS)
+    await act(async () => { fireEvent.click(chevronOf(DOWN)) })
+    await waitFor(() => expect(chevronOf(DOWN)).toHaveAttribute('aria-expanded', 'true'))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Share this trace' })) })
+    const share = await screen.findByRole('dialog', { name: 'Share this trace' })
+    await act(async () => { fireEvent.click(within(share).getByText('Copy link')) })
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1))
+    const shared = decodeTraceShare(new URL(writeText.mock.calls[0]![0]).searchParams.get('trace')!)
+    expect(shared).toMatchObject({ urn: FOCUS, up: true, down: true })
+    expect(shared!.open).toContain(DOWN)
+  }, 40000)
+
+  it('opens a shared trace once, as the board opens, writing nothing — and frames the board on the way out', async () => {
+    const { url } = buildTraceShareLink({
+      urn: FOCUS, label: estateName(FOCUS), up: true, down: true, depthUp: 1, depthDown: 1, open: [DOWN],
+    }, 'http://localhost/')
+    window.history.replaceState(null, '', new URL(url).search)
+    await mount(250)
+    const { writes, stop } = storeWrites()
+    await waitFor(() => expect(document.querySelector(`[data-row-id="${FOCUS}"][data-trace-role="focus"]`)).not.toBeNull(), { timeout: 8000 })
+    // Consumed: a reload does not open it again.
+    expect(window.location.search).not.toContain('trace=')
+    // As it was shared: the card that was open, open; and the first entry of the history.
+    await waitFor(() => expect(chevronOf(DOWN)).toHaveAttribute('aria-expanded', 'true'))
+    expect(currentTraceEntry(storedHistory())).toMatchObject({ urn: FOCUS })
+    await settled()
+    stop()
+    expect(writes).toEqual({ nodes: 0, edges: 0 })
+    // The board was never framed before the trace: leaving frames it, rather than leaving the
+    // camera on the trace.
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    const traced = cameraNow()
+    await press('Escape')
+    await waitFor(() => expect(nodeEl('d:0')).not.toBeNull())
+    await waitFor(() => expect(cameraNow()).not.toBe(traced), { timeout: 3000 })
+  }, 40000)
+
+  it('keeps a trace in this browser, and opens it again from the list under Trace', async () => {
+    await mount()
+    await settled()
+    await traceFrom(FOCUS)
+    const keep = screen.getByRole('button', { name: 'Export and save this trace' })
+    await waitFor(() => expect(keep).toBeEnabled())
+    await act(async () => { fireEvent.click(keep) })
+    const panel = screen.getByRole('dialog', { name: 'Export and save this trace' })
+    await act(async () => { fireEvent.click(panel.querySelector<HTMLButtonElement>('[data-keep="save"]')!) })
+    await waitFor(() => expect(panel.querySelector('[data-saved-trace]')).toBeTruthy())
+    await leave()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Trace history' })) })
+    const launcher = await screen.findByRole('menu', { name: 'Trace history' })
+    const kept = await within(launcher).findByRole('region', { name: 'Saved traces' })
+    await act(async () => { fireEvent.click(kept.querySelector<HTMLButtonElement>('[data-saved-open]')!) })
+    await waitFor(() => expect(document.querySelector(`[data-row-id="${FOCUS}"][data-trace-role="focus"]`)).not.toBeNull(), { timeout: 8000 })
+    // The same trace again: its entry in the history, not a second one.
+    expect(storedHistory().entries.map((e) => e.urn)).toEqual([FOCUS])
   }, 40000)
 })

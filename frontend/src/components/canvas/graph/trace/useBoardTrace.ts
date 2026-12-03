@@ -79,21 +79,34 @@ export function useBoardTrace(provider: GraphDataProvider | null, { drawMax }: {
   }, [model])
 
   const { start: startWalk, exit: exitWalk, removeSeed, tracedUrns } = walk
-  const { exit: exitOverlay, toggle, expandPath, revealPath } = overlay
+  const { exit: exitOverlay, toggle, expandPath, revealPath, restoreExpansion } = overlay
+  /** A trace of other starting points than the one on screen opens as one: not with what the last
+   *  had open, shut or shown more of. */
+  const reseed = useCallback((urns: readonly string[]) => {
+    if (sameSeeds(urns, tracedUrns)) return
+    if (urns[0] === tracedUrns[0]) exitOverlay()
+    setWindows({})
+    setTop(TRACE_TOP)
+    lineMemory.forget()
+  }, [tracedUrns, exitOverlay, lineMemory])
   /** Trace these entities (up to the walk's cap), looking `direction`'s way to the reader's
    *  default depth. The same entities again keep what the reader has open. */
   const start = useCallback((urns: readonly string[], direction: TraceDirection = 'both') => {
     if (urns.length === 0) return
     setSides(sidesFor(direction))
-    if (!sameSeeds(urns, tracedUrns)) {
-      // A new trace opens as one: not with what the last had open, shut or shown more of.
-      if (urns[0] === tracedUrns[0]) exitOverlay()
-      setWindows({})
-      setTop(TRACE_TOP)
-      lineMemory.forget()
-    }
+    reseed(urns)
     startWalk(urns)
-  }, [tracedUrns, startWalk, exitOverlay, lineMemory])
+  }, [reseed, startWalk])
+  /** Put a trace back as it was left (history, a link, a kept trace): its starting points, the
+   *  sides and depths read, and what was open — none open: as it opens. */
+  const restore = useCallback((urns: readonly string[], to: TraceSides, open: readonly string[]) => {
+    if (urns.length === 0) return
+    setSides(to)
+    // Before the picture goes back, which a re-seed would otherwise wipe.
+    reseed(urns)
+    if (open.length > 0) restoreExpansion(urns[0], open)
+    startWalk(urns)
+  }, [reseed, restoreExpansion, startWalk])
   /** Add entities to the trace on screen: only they are walked, and the picture stays. */
   const addSeeds = useCallback((urns: readonly string[]) => {
     const next = [...tracedUrns, ...urns.filter((u) => !tracedUrns.includes(u))].slice(0, MAX_TRACE_SEEDS)
@@ -124,6 +137,10 @@ export function useBoardTrace(provider: GraphDataProvider | null, { drawMax }: {
   const setDepth = useCallback((dir: 'upstream' | 'downstream', depth: number) => {
     setSides((s) => (dir === 'upstream' ? { ...s, depthUp: depth } : { ...s, depthDown: depth }))
   }, [])
+  /** Read one side or not (the dock's arrows). */
+  const setSide = useCallback((side: 'up' | 'down', show: boolean) => {
+    setSides((s) => (side === 'up' ? { ...s, showUpstream: show } : { ...s, showDownstream: show }))
+  }, [])
   /** Draw a card the trace holds: open its containers in the trace, widen each window (and the
    *  top) that leaves the way to it out. False when the trace does not hold it. */
   const open = useCallback((id: string) => {
@@ -151,6 +168,9 @@ export function useBoardTrace(provider: GraphDataProvider | null, { drawMax }: {
     walk,
     sides,
     setDepth,
+    setSide,
+    /** What the reader has open in the trace. */
+    expansion,
     /** The walk holds what was traced: the board draws the trace. */
     drawn: tree !== null,
     view,
@@ -160,6 +180,7 @@ export function useBoardTrace(provider: GraphDataProvider | null, { drawMax }: {
     hops,
     entities,
     start,
+    restore,
     addSeeds,
     removeSeed,
     exit,

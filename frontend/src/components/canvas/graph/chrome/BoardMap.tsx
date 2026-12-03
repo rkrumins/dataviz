@@ -19,7 +19,7 @@ export function BoardMap({ colorOf }: { colorOf: (node: BoardNode) => string }) 
   const [open, setOpen] = useState(true)
   const rf = useReactFlow<BoardNode>()
   return (
-    <Panel position="bottom-right" className="!m-3 nopan nodrag">
+    <Panel position="bottom-right" className="!m-3 nopan nodrag" style={{ bottom: 'var(--trace-dock-height, 0px)' }}>
       <section aria-label="Map of the board" className="glass-panel-subtle rounded-xl overflow-hidden shadow-lg">
         <div className="flex items-center gap-2 px-2.5 h-7 border-b border-black/[0.06] dark:border-white/[0.08]">
           <MapIcon className="w-3 h-3 flex-shrink-0 text-accent-lineage" aria-hidden />

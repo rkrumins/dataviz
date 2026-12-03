@@ -63,6 +63,15 @@ export interface CanvasToolRowProps {
     seedCount: number
     onStart: () => void
     depth?: CanvasToolsProps['traceDepth']
+    /** The traces run in this view, newest first: the launcher under Trace picks one up again. */
+    history?: {
+      entries: NonNullable<CanvasToolsProps['traceHistory']>
+      onResume: NonNullable<CanvasToolsProps['onResumeTraceHistory']>
+      onClear: NonNullable<CanvasToolsProps['onClearTraceHistory']>
+      linkFor?: CanvasToolsProps['onCopyTraceHistoryLink']
+    }
+    /** The traces this reader kept in this view, in the same launcher. */
+    saved?: CanvasToolsProps['savedTraces']
   }
   /** Plain clicks add to the selection. */
   multiSelectArmed: boolean
@@ -160,6 +169,11 @@ export function CanvasToolRow({
                 canTrace={trace ? trace.seedCount > 0 : !!single}
                 traceSeedCount={trace?.seedCount}
                 traceDepth={trace?.depth}
+                traceHistory={trace?.history?.entries}
+                onResumeTraceHistory={trace?.history?.onResume}
+                onClearTraceHistory={trace?.history?.onClear}
+                onCopyTraceHistoryLink={trace?.history?.linkFor}
+                savedTraces={trace?.saved}
                 canOpenLens={!!single}
                 onStartTrace={() => { if (trace) trace.onStart(); else if (single) onStartTrace(single) }}
                 onExitTrace={onExitTrace}

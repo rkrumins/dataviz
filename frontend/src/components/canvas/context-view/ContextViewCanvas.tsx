@@ -151,7 +151,8 @@ import { useConnectionVisibility } from '@/store/connectionVisibility'
 import { useBandReservation, useViewportReservation } from './useBandReservation'
 
 import { buildTraceLaneIndex, isReverseTraceWire } from '@/hooks/lib/traceWireDirection'
-import { useUnifiedTrace, type UseUnifiedTraceResult, type TraceResult } from '@/hooks/useUnifiedTrace'
+import { useUnifiedTrace, type UseUnifiedTraceResult } from '@/hooks/useUnifiedTrace'
+import { nativeDockTrace } from '@/hooks/lib/nativeDockTrace'
 import { useEdgeDetailPanel, useEdgeTypeFilters } from '@/hooks/useEdgeFilters'
 import { getEdgeTypeDefinition, getEdgeTypeFromSchema, type EdgeTypeDefinition } from '@/utils/edgeTypeUtils'
 
@@ -3575,90 +3576,32 @@ export function ContextViewCanvas({
 
   const dockTrace = useMemo<UseUnifiedTraceResult>(() => {
     if (!traceActive || !traceModel || !tracedNodeId) return trace
-    const result: TraceResult = {
+    return nativeDockTrace({
+      base: trace,
       focusId: tracedNodeId,
-      // What the WALK brought back — the dock's truncation notice asks
-      // "how big is this trace", not "how much is on screen".
-      traceNodes: new Set(traceModel.nodes.map(n => n.urn)),
-      upstreamNodes: new Set(traceModel.upstreamUrns),
-      downstreamNodes: new Set(traceModel.downstreamUrns),
-      traceEdges: new Set(traceModel.lineageEdges.map(e => e.id ?? `${e.sourceUrn}>${e.targetUrn}`)),
-      lineageResult: null,
-      isInherited: false,
-      // Partiality is DERIVED from the model (what is still owed), never a
-      // budget park — there is no budget. The dock's truncation notice
-      // therefore only speaks for a walk that genuinely lost something
-      // (a failed step) or is parked at the memory checkpoint. NOT the
-      // model's own `truncated`: that is true whenever anything is still
-      // owed, so the strip said "a step failed at the data source" all
-      // through every normal walk.
-      truncated: tracePhase === 'checkpoint' || tracePhase === 'error',
-      truncationReason: canvasTrace.progress?.phase === 'checkpoint'
-        ? 'checkpoint'
-        : (canvasTrace.progress?.phase === 'error' ? (canvasTrace.progress.error ?? 'timeout') : (traceModel.truncationReason ?? undefined)),
-    }
-    return {
-      ...trace,
-      isTracing: true,
-      focusId: tracedNodeId,
-      result,
-      error: canvasTrace.walkEntry?.status === 'error' ? canvasTrace.walkEntry.error : null,
-      isLoading: canvasTrace.walkEntry?.status === 'loading'
-        || canvasTrace.progress?.phase === 'seeding' || canvasTrace.progress?.phase === 'walking',
+      model: traceModel,
+      walk: canvasTrace,
       upstreamCount: traceParticipants.upstream.length,
       downstreamCount: traceParticipants.downstream.length,
       showUpstream: traceShowUpstream,
       showDownstream: traceShowDownstream,
       setShowUpstream: (show) => { setTraceShowUpstream(show); recordTraceView({ showUpstream: show }) },
       setShowDownstream: (show) => { setTraceShowDownstream(show); recordTraceView({ showDownstream: show }) },
-      // Depth is a VIEW limit on the walked flow: it re-projects instantly,
-      // it is clamped to the walk's own ceiling (one depth rule), and it
-      // NEVER reaches the legacy hook — `trace.setConfig` would queue a
-      // refetch of a flow this session already holds in full. Every other
-      // field on TraceConfig parameterises that same request, which is why
-      // the dock withdraws those controls in `nativeMode`; a stray one must
-      // die here rather than quietly become a network call.
-      config: { ...trace.config, upstreamDepth: traceDepthUp, downstreamDepth: traceDepthDown },
-      setConfig: (cfg) => {
-        const depthUp = cfg.upstreamDepth === undefined
-          ? undefined : Math.min(cfg.upstreamDepth, FULL_WALK_INITIAL_DEPTH)
-        const depthDown = cfg.downstreamDepth === undefined
-          ? undefined : Math.min(cfg.downstreamDepth, FULL_WALK_INITIAL_DEPTH)
-        if (depthUp === undefined && depthDown === undefined) return
+      depthUp: traceDepthUp,
+      depthDown: traceDepthDown,
+      setDepths: (depthUp, depthDown) => {
         if (depthUp !== undefined) setTraceDepthUp(depthUp)
         if (depthDown !== undefined) setTraceDepthDown(depthDown)
         recordTraceView({ depthUp, depthDown })
       },
-      // History — the dock's Recent popover + back/forward, fed from the
-      // per-view stack (newest first for the list).
-      traceHistory: dockHistoryEntries,
-      jumpToHistoryEntry: async (entry) => {
+      history: dockHistoryEntries,
+      jumpToHistoryEntry: (entry) => {
         const idx = traceHistory.entries.findIndex(e => e.urn === entry.focusUrn && e.timestamp === entry.timestamp)
         if (idx >= 0) traceHistoryGo(traceHistoryJump(traceHistory, idx))
       },
-      clearTraceHistory: () => setTraceHistory(emptyTraceHistory()),
-      statistics: {
-        ...trace.statistics,
-        totalNodes: traceModel.nodes.length,
-        totalEdges: traceModel.lineageEdges.length,
-        upstreamCount: traceParticipants.upstream.length,
-        downstreamCount: traceParticipants.downstream.length,
-      },
-      // RETRACE IS NOT A VIEW ACTION. Direction and depth are scope on a flow
-      // already in hand, so the "apply" the dock fires after one of them has
-      // nothing to do and must stay a no-op — re-walking on every arrow is
-      // exactly the refetch storm the native engine exists to end. What
-      // retrace still MEANS is "this walk did not finish": re-kick a failed
-      // initial fetch, or grant the budget / clear the failures for a walk
-      // that stopped short of exhaustion.
-      retrace: async () => {
-        if (canvasTrace.walkEntry?.status === 'error') { canvasTrace.retryWalk(); return }
-        const phase = canvasTrace.progress?.phase
-        if (phase === 'checkpoint') canvasTrace.continuePastCheckpoint()
-        else if (phase === 'error') canvasTrace.retryWalk()
-      },
-    }
-  }, [traceActive, traceModel, tracedNodeId, trace, canvasTrace, tracePhase, traceParticipants, traceShowUpstream, traceShowDownstream, traceDepthUp, traceDepthDown, dockHistoryEntries, traceHistory, traceHistoryGo, recordTraceView])
+      clearHistory: () => setTraceHistory(emptyTraceHistory()),
+    })
+  }, [traceActive, traceModel, tracedNodeId, trace, canvasTrace, traceParticipants, traceShowUpstream, traceShowDownstream, traceDepthUp, traceDepthDown, dockHistoryEntries, traceHistory, traceHistoryGo, recordTraceView])
 
   // Auto-collapse the dock when trace exits so a stale open state doesn't
   // immediately reappear next time the user starts a trace.
