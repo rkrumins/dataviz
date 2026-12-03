@@ -1,6 +1,7 @@
 /**
  * The parts of a card that say more than its name: the pill that opens it (how many it holds),
- * its facts line (tags, owner), and — in a table's card — a column's row with its data type.
+ * its facts line (tags, owner), "changed inside", and — in a table's card — a column's row with its
+ * data type.
  */
 import { useMemo, useRef } from 'react'
 import { Binary, Braces, CalendarClock, ChevronRight, CircleDot, Hash, Loader2, ShieldAlert, ToggleLeft, Type, type LucideIcon } from 'lucide-react'
@@ -22,6 +23,7 @@ import { lightClass, useEntityLight } from '../state/boardFocus'
 import { useBoardEntity, useTraceMark } from '../state/boardTrace'
 import { columnType, dataTypeFamily, isPersonalData, type CardFacts, type DataTypeFamily } from './cardFacts'
 import { PortRails } from './PortRails'
+import { useChangeMark } from './useChangeMark'
 
 /** The open/close pill: how many it holds, and a chevron. `nodrag`: React Flow would otherwise
  *  take a press that wanders a pixel for a node drag, and the click would never arrive. */
@@ -113,6 +115,7 @@ export function ColumnRow({ id, index, color, card }: { id: string; index: numbe
   const light = useEntityLight(id)
   const t = useBoardTokens()
   const traced = useTraceMark(id)
+  const change = useChangeMark(id, node?.data?.isPending)
   const typeId = String(node?.data?.type ?? '')
   const type = useViewEntityType(typeId)
   const name = resolveEntityName(node?.data, persona, id)
@@ -132,6 +135,7 @@ export function ColumnRow({ id, index, color, card }: { id: string; index: numbe
       data-row-id={id}
       data-row-index={index}
       data-trace-role={traced?.role}
+      data-gx-change={change}
     >
       {raw
         ? <Icon className={cn('gx-row-glyph w-3.5 h-3.5 flex-shrink-0 opacity-85', family.tone)} aria-label={family.says} />
@@ -145,5 +149,16 @@ export function ColumnRow({ id, index, color, card }: { id: string; index: numbe
       )}
       <PortRails end={`${card}#${rowSlot(id)}`} />
     </div>
+  )
+}
+
+/** A container holding a change of the draft that it doesn't show — closed, or past its window: on
+ *  its bottom edge, clear of the match badge and the tools on its top one. */
+export function ChangedInside({ className }: { className?: string }) {
+  return (
+    <span className={cn('gx-changed-inside', className)} title="Holds changes made in this draft — open it to see them">
+      <span className="gx-changed-inside__dot" aria-hidden />
+      Changed inside
+    </span>
   )
 }

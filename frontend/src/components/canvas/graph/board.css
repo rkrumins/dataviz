@@ -180,6 +180,95 @@
   border-color: color-mix(in srgb, var(--gx-type) 40%, transparent);
 }
 
+/* ── Changes in a draft ─────────────────────────────────────────── */
+
+/* What the draft changed wears the canvases' colours — new in green, edited in orange, deleted in
+   rose and struck through: a ring once saved on the draft, with a dashed halo over it while it
+   waits for Review & Save (the Context View's language, in the board's own rules: its cards'
+   shadows would hide the shared ring classes). Both keep their width at every zoom; a card keeps
+   its change's colour on its bar when selected, and a trace's roles read over it. */
+.gx-board [data-gx-change^='added'] {
+  --gx-change: 16 185 129;
+}
+.gx-board [data-gx-change^='modified'] {
+  --gx-change: 249 115 22;
+}
+.gx-board [data-gx-change^='removed'] {
+  --gx-change: 244 63 94;
+}
+.gx-board .gx-card[data-gx-change]:not(.gx-selected) {
+  border-color: rgb(var(--gx-change) / 0.7);
+  box-shadow: 0 0 0 calc(2px * var(--gx-inv-zoom, 1)) rgb(var(--gx-change) / 0.6), 0 0 18px -2px rgb(var(--gx-change) / 0.45);
+}
+.gx-board .gx-island[data-gx-change]:not(.gx-selected) {
+  box-shadow: 0 0 0 calc(2px * var(--gx-inv-zoom, 1)) rgb(var(--gx-change) / 0.55), 0 18px 40px -24px rgb(var(--gx-change) / 0.55);
+}
+.gx-board :is(.gx-card, .gx-section)[data-gx-change] {
+  border-left-color: rgb(var(--gx-change));
+}
+.gx-board .gx-island[data-gx-change] > .gx-island__head::before {
+  background: rgb(var(--gx-change));
+}
+.gx-board :is(.gx-card, .gx-frame)[data-gx-change$=':staged']:not(.gx-match) {
+  outline: calc(2px * var(--gx-inv-zoom, 1)) dashed rgb(var(--gx-change) / 0.8);
+  outline-offset: calc(3px * var(--gx-inv-zoom, 1));
+}
+.gx-board .gx-row[data-gx-change] {
+  background: rgb(var(--gx-change) / 0.1);
+  box-shadow: inset 3px 0 0 rgb(var(--gx-change));
+}
+.gx-board .gx-row[data-gx-change$=':staged']:not(.gx-match) {
+  outline: 1px dashed rgb(var(--gx-change) / 0.7);
+  outline-offset: -2px;
+}
+.gx-board [data-gx-change^='removed'] :is(.gx-name, .gx-row-name) {
+  text-decoration: line-through;
+  text-decoration-color: rgb(var(--gx-change) / 0.85);
+}
+.gx-board .gx-card[data-gx-change^='removed'] {
+  opacity: 0.72;
+}
+.gx-board .gx-row[data-gx-change^='removed'] {
+  opacity: 0.6;
+}
+/* "Changed inside": a closed container — or a "+N more", or a table's hidden columns — holding a
+   change it doesn't show, on its bottom edge (the match badge and the tools sit on the top one). */
+.gx-board .gx-changed-inside {
+  position: absolute;
+  left: 14px;
+  bottom: -9px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 18px;
+  padding: 0 8px 0 6px;
+  border-radius: 9999px;
+  border: 1px solid rgb(249 115 22 / 0.45);
+  background: var(--nx-bg-elevated);
+  box-shadow: 0 4px 10px -6px rgb(249 115 22 / 0.6);
+  color: rgb(194 65 12);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+  transform-origin: left bottom;
+}
+.dark .gx-board .gx-changed-inside {
+  border-color: rgb(249 115 22 / 0.5);
+  color: rgb(253 186 116);
+}
+.gx-board .gx-changed-inside__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: rgb(249 115 22);
+}
+.gx-board:is([data-lod='mid'], [data-lod='far']) .gx-changed-inside {
+  transform: scale(min(2.2, max(1, var(--gx-inv-zoom, 1) * 0.8)));
+}
+
 /* ── Search ─────────────────────────────────────────────────────── */
 
 /* A match: an amber outline (the Context View's match colour) that keeps its width at every zoom;

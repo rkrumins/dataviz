@@ -159,6 +159,9 @@ function HoverFan({ geometry, shownIds, budget, ...common }: Omit<PathProps, 'li
   )
 }
 
+/** A relationship new in the draft: the canvases' "added" green. */
+const NEW_LINE = 'rgb(16 185 129)'
+
 const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route, length, look, weight, showDirection, sparse, moveAtRest, quiet, onLineClick }: PathProps) {
   const light = useLineLight(line.id)
   const lit = light !== ''
@@ -168,7 +171,10 @@ const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route,
   // for its dashes does not march.
   const moving = !link && (light.endsWith('+') || (!lit && !!moveAtRest)) && length / FLOW_PERIOD <= DASH_BUDGET
   const rest = look(line)
-  const color = link ? rest.color
+  // A relationship drawn in this draft reads new (green) until it is pointed at.
+  const added = line.members.some((m) => m.data?.isPending === 'create')
+  const color = added && !lit ? NEW_LINE
+    : link ? rest.color
     : dir === 'in' ? 'rgb(var(--nx-lineage-in-rgb))'
     : dir === 'out' || dir === 'on' ? 'rgb(var(--nx-lineage-out-rgb))'
     : rest.color
@@ -179,7 +185,7 @@ const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route,
   const dash = dashFor(link ? rest.dash : hush ? 'none' : lineDash({ isGhost: line.rollup, dashArray: rest.dash }, lit || sparse), length)
   const badge = link ? `${rest.label ?? line.types[0]}${line.weight > 1 ? ` · ${formatCount(line.weight)}` : ''}` : formatCount(line.weight)
   return (
-    <g className={cn('gx-line', lit && 'gx-lit')} data-line-id={line.id} data-line-kind={line.kind} data-line-type={link ? line.types[0] : undefined} data-route={route}>
+    <g className={cn('gx-line', lit && 'gx-lit')} data-line-id={line.id} data-line-kind={line.kind} data-line-type={link ? line.types[0] : undefined} data-route={route} data-line-change={added ? 'added' : undefined}>
       <path d={d} fill="none" stroke={color} strokeWidth={width} strokeOpacity={opacity} strokeLinecap="round" strokeDasharray={dash === 'none' ? undefined : dash} />
       {moving && <path d={d} className="gx-line__flow" fill="none" stroke={color} strokeWidth={Math.max(1.5, width * 0.8)} />}
       {showDirection && rest.arrow !== false && !hush && <path d={arrow} fill={color} fillOpacity={opacity} />}

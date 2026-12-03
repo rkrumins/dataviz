@@ -19,9 +19,11 @@ import { usePersonaMode } from '@/store/persona'
 import { formatCount } from '../lines/geometry'
 import { useBoardActions } from '../boardContext'
 import { lightClass, useEntityLight } from '../state/boardFocus'
+import { useChangeBehind } from '../state/boardChanges'
 import { useHiddenMatches } from '../state/boardMatches'
 import { useBoardEntity, useTracing } from '../state/boardTrace'
 import { sameBoardNode, type BoardNode, type StubNodeData } from '../toFlow'
+import { ChangedInside } from './CardParts'
 import { PortRails } from './PortRails'
 
 /** What a container's "+N more" stands for, as a noun: the one type it holds, plural ("tables") —
@@ -47,6 +49,8 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
   const noun = useMoreNoun(more?.ownerId ?? null, more?.hidden ?? 2)
   // Matches of the search standing behind it.
   const matches = useHiddenMatches(id)
+  // A change of the draft among what it stands for.
+  const changed = useChangeBehind(more?.ownerId)
   const tracing = useTracing()
   if (!more) return null
   const top = more.ownerId == null
@@ -91,6 +95,7 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
           ✦ {matches.toLocaleString()} {matches === 1 ? 'match' : 'matches'} · show
         </button>
       )}
+      {changed && <ChangedInside />}
       {/* Search what it stands for: the search box, scoped to its container. */}
       {!top && !tracing && (
         <button

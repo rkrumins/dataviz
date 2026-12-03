@@ -59,11 +59,12 @@ import { usePersonaMode } from '@/store/persona'
 import { usePreferencesStore } from '@/store/preferences'
 import { normalizeEdgeType, useActiveView, useSchemaStore } from '@/store/schema'
 import { useAuthStore } from '@/store/auth'
-import { useEffectiveBranchId, useIsDraftMode } from '@/store/branchStore'
+import { useBranchStore, useEffectiveBranchId, useIsDraftMode } from '@/store/branchStore'
+import { useStagedChangesStore, type StagedChangeType } from '@/store/stagedChangesStore'
 import { useLibraryCanEdit } from '@/store/viewLibraryStore'
 import { updateViewArrangement, viewToViewConfig } from '@/services/viewApiService'
 import type { GraphArrangement } from '@/types/schema'
-import { useCanvasEditGate } from '@/features/versioning/canvas/useDraftSave'
+import { remapIdSet } from '@/features/versioning/canvas/useDraftSave'
 import { useAppNotifications } from '@/components/ui/notifications'
 import { EntityDrawer } from '@/components/panels/entity/EntityDrawer'
 import { RelationshipDrawer } from '@/components/panels/RelationshipDrawer'
@@ -74,6 +75,13 @@ import { edgeDashArray } from '../context-view/edgeDash'
 import { useExpandBelow } from '../context-view/useExpandBelow'
 import { CHILDREN_PAGE_SIZE } from '@/config/pagination'
 import { BuilderEmptyState } from '../create/BuilderEmptyState'
+import { HierarchyBuilderPanel } from '../create/HierarchyBuilderPanel'
+import { useHierarchyBuilderStore } from '../create/hierarchyBuilderStore'
+import { BuildPanel } from '../create/buildmode/BuildPanel'
+import { CommandPalette } from '../CommandPalette'
+import { isTempUrn } from '../context-view/assignmentMutations'
+import { ChangeNavigator } from '../context-view/ChangeNavigator'
+import { StagedChangesPanel } from '../context-view/StagedChangesPanel'
 import { BoardActionsContext, BoardTokensContext, type BoardActions } from './boardContext'
 import { ArrangeMenu } from './chrome/ArrangeMenu'
 import { BoardLead } from './chrome/BoardLead'
@@ -104,7 +112,12 @@ import { overviewBlocks, type OverviewBlock } from './model/overview'
 import { planIsDone, revealCamera, revealPlan } from './model/reveal'
 import type { VisibleTree } from './model/types'
 import { buildVisibleTree, isDrawable, isRevealOnly, stableOrder } from './model/visibleModel'
-import { useBoardReveal } from './useBoardReveal'
+import { loadedPath, useBoardReveal } from './useBoardReveal'
+import { useBoardDraft } from './edit/useBoardDraft'
+import { useBoardMoveHost } from './edit/useBoardMoveHost'
+import { remapHeld } from './edit/remapHeld'
+import { CHANGES_MAX, changedAncestors, changeMarks } from './model/changes'
+import { BoardChanges, BoardChangesContext } from './state/boardChanges'
 import { MAX_TRACE_SEEDS, traceSeedAddition } from '@/hooks/useCanvasTraceWalk'
 import { traceSeedKey } from '@/hooks/lib/traceHistoryStack'
 import type { LineageRenderMode } from '@/store/preferences'
@@ -116,6 +129,7 @@ import { useBoardTraceSession } from './trace/useBoardTraceSession'
 import { BoardTraceDock } from './trace/BoardTraceDock'
 import { useViewExecutionContext } from '@/providers/ViewExecutionContext'
 import { LANDED_NOWHERE, type RevealOutcome, type RevealSearchHit } from '@/hooks/useRevealSearchHit'
+import type { RevealOutcome as StepOutcome } from '@/hooks/useRevealNode'
 import { HeaderSearch } from '@/components/canvas/context-view/header/HeaderSearch'
 import { SearchMapPanel } from '@/components/canvas/search/SearchMapPanel'
 import { ViewRowSearchContext, ViewSearchSessionContext } from '@/components/canvas/search/session/ViewSearchSessionContext'
@@ -131,7 +145,7 @@ import { StructurePanel, type NavigatorSearch, type StructurePanelProps } from '
 import { BoardFocus, BoardFocusContext } from './state/boardFocus'
 import { BoardPorts, BoardPortsContext } from './state/boardPorts'
 import { BoardView, BoardViewContext } from './state/boardView'
-import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, writeMine, type Camera } from './state/arrangement'
+import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, withoutStaged, writeMine, type Camera } from './state/arrangement'
 import { createExplorerStore, directionOf, ExplorerStoreContext, KEPT_PER_CONTAINER, keptIndex, pinKey, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
 import { NODE_TYPE, newFlowCache, STUBS_PER_SIDE, toFlowNodes, toStubNodes, type BoardNode } from './toFlow'
 import { geometryCheck } from './layout/geometryCheck'
@@ -183,6 +197,12 @@ function boxOf(layout: BoardLayout, tree: VisibleTree, id: string): Box | undefi
   return undefined
 }
 const NO_IDS: readonly string[] = []
+const NO_EDGES: readonly LineageEdge[] = []
+/** The changes that are an entity's own (made, renamed, edited, deleted, moved): the ones a
+ *  container holding it says "changed inside" for. */
+const ENTITY_CHANGES: ReadonlySet<StagedChangeType> = new Set(['create_entity', 'rename_entity', 'update_entity', 'delete_entity', 'move_entity'])
+/** A staged entity, named for a notice that it cannot be asked about yet. */
+const stagedNotice = (name: string, then: string) => `${name} is new in this draft — save it first, then ${then}.`
 /** Entities outside a scope its lineage is asked about, at most. */
 const MAX_BOUNDARY = 200
 /** The board holds still this long before its lineage is asked about. */
@@ -257,7 +277,16 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   ).join('\u0000')
   const linkTypes = useMemo(() => (linkTypesKey ? linkTypesKey.split('\u0000') : []), [linkTypesKey])
   const hydration = useGraphHydration({ extraEdgeTypes: linkTypes })
-  const { loadChildren, loadChildrenBatch, cancelChildLoad, loadingNodes, failedNodes, exhaustedParents } = hydration
+  const { cancelChildLoad, loadingNodes, failedNodes, exhaustedParents } = hydration
+  // An entity staged in a draft (`urn:staged:…`) is not on the server: nothing is asked of it, and
+  // a staged container opens to what was staged inside it.
+  const { loadChildren: loadFromServer, loadChildrenBatch: loadBatchFromServer } = hydration
+  const loadChildren = useCallback<typeof loadFromServer>(
+    (id, options) => (isTempUrn(id) ? Promise.resolve(undefined) : loadFromServer(id, options)), [loadFromServer])
+  const loadChildrenBatch = useCallback<typeof loadBatchFromServer>((ids, options) => {
+    const real = ids.filter((id) => !isTempUrn(id))
+    return real.length > 0 ? loadBatchFromServer(real, options) : Promise.resolve()
+  }, [loadBatchFromServer])
   const feed = useExplorerTopLevelFeed()
 
   // ── A trace: a second frame, drawn in place of the board's own ──
@@ -284,7 +313,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
    *  it reaches into the canvas store). */
   const entityOf = useCallback((id: string) => nodeIndex.get(id) ?? traceEntities.get(id), [nodeIndex, traceEntities])
   const pagerHasMore = useCallback((id: string) => {
-    if (exhaustedParents.has(id)) return false
+    if (exhaustedParents.has(id) || isTempUrn(id)) return false
     return childPaging[id]?.hasMore
   }, [exhaustedParents, childPaging])
 
@@ -346,11 +375,17 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     return [...new Set(out)].slice(0, MAX_BOUNDARY)
   }, [scope, nodes, containment, nodeIndex])
   const frontier = useMemo(() => ({ ...lineFrontier(browseVisible), boundary }), [browseVisible, boundary])
+  // What the server is asked about: never an entity staged in a draft, which it does not hold.
+  const askFrontier = useMemo(() => ({
+    rows: frontier.rows.filter((id) => !isTempUrn(id)),
+    holders: frontier.holders.filter((id) => !isTempUrn(id)),
+    boundary: boundary.filter((id) => !isTempUrn(id)),
+  }), [frontier, boundary])
   const { aggregatedEdges, fetchAggregated } = useAggregatedLineage({ granularity: null })
   const { holderEdges, fetchHolders } = useHolderRollups(null)
   const lineageVersion = useAggregatedEdgesCacheVersion(provider?.scopeKey)
   // Asked once the board holds still; `answered` names the board whose lineage has landed.
-  const askKey = `${lineageVersion}|${frontier.rows.join(',')}|${frontier.holders.join(',')}|${boundary.join(',')}`
+  const askKey = `${lineageVersion}|${askFrontier.rows.join(',')}|${askFrontier.holders.join(',')}|${askFrontier.boundary.join(',')}`
   const [answered, setAnswered] = useState<string | null>(null)
   const asking = useRef<string | null>(null)
   const cells = useMemo(() => {
@@ -360,20 +395,67 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     return out
   }, [aggregatedEdges, holderEdges])
   const parentOf = useCallback((id: string) => containment.parentEdgeOf.get(id)?.source, [containment])
+  // The draft's staged edits. Lineage relationships deleted (or turned around) in it are gone from
+  // the store, but the server's roll-ups count them until it is saved.
+  const stagedList = useStagedChangesStore((s) => s.changes)
+  const stagedDeletes = useMemo(() => {
+    const out: LineageEdge[] = []
+    const linked = new Set(linkTypes)
+    for (const c of stagedList) {
+      if (c.type !== 'delete_edge' && c.type !== 'reverse_edge') continue
+      const edge = (c.before as { edge?: LineageEdge } | undefined)?.edge
+      const type = edge && normalizeEdgeType(edge)
+      if (edge && type && !isContainment(type) && !linked.has(type)) out.push(edge)
+    }
+    return out.length > 0 ? out : NO_EDGES
+  }, [stagedList, isContainment, linkTypes])
   // Remembered between changes: lines that come out the same keep their objects, and a projection
   // that comes out the same is the last one — nothing drawn from it draws again.
   const [lineMemory] = useState(() => new LineMemory())
   const browseProjection = useMemo(() => {
     probe.set('lines.input', relationships.length)
     probe.set('lines.cells', cells.length)
-    return probe.time('board.lines', () => lineMemory.project({ tree: browseVisible, parentOf, relationships, cells, frontier, links: linkEdges }))
-  }, [lineMemory, browseVisible, parentOf, relationships, cells, frontier, linkEdges])
+    return probe.time('board.lines', () => lineMemory.project({ tree: browseVisible, parentOf, relationships, cells, frontier, links: linkEdges, stagedDeletes }))
+  }, [lineMemory, browseVisible, parentOf, relationships, cells, frontier, linkEdges, stagedDeletes])
+  // Where the draft's changes sit: a closed card holding one says "changed inside", and so does a
+  // "+N more" (or a rows card's footer) whose window leaves one out. The staged edits and the
+  // changes saved on the draft — of the latter, those loaded (whichever of the two is fewer to look
+  // through), and the children a saved change gave a loaded container that the board has not loaded.
+  const changeSet = useBranchStore((s) => (s.committedDiffHidden ? null : s.activeChangeSet))
+  const changedAbove = useMemo(() => {
+    const ids: string[] = []
+    for (const c of stagedList) if (ENTITY_CHANGES.has(c.type)) ids.push(c.targetUrn ?? c.targetId)
+    const byId = changeSet?.byEntityId
+    if (byId && byId.size <= containment.parentEdgeOf.size) {
+      for (const [id, c] of byId) if (c.kind === 'node' && containment.parentEdgeOf.has(id)) ids.push(id)
+    } else if (byId) {
+      for (const id of containment.parentEdgeOf.keys()) if (byId.get(id)?.kind === 'node') ids.push(id)
+    }
+    const gained = new Map<string, string>()
+    for (const c of changeSet?.changes ?? []) {
+      if (ids.length + gained.size >= CHANGES_MAX) break
+      if (c.kind !== 'edge' || c.status !== 'added' || !c.sourceUrn || !c.targetUrn) continue
+      if (containment.parentEdgeOf.has(c.targetUrn) || !isContainment(String(c.after?.edgeType ?? c.after?.type ?? ''))) continue
+      gained.set(c.targetUrn, c.sourceUrn)
+    }
+    if (gained.size === 0) return changedAncestors(ids, parentOf)
+    return changedAncestors([...ids, ...gained.keys()], (id) => gained.get(id) ?? parentOf(id))
+  }, [stagedList, changeSet, containment, parentOf, isContainment])
+  const [boardChanges] = useState(() => new BoardChanges())
+  useEffect(() => {
+    // A trace draws a frame of its own: nothing in it says "changed inside".
+    if (traceOn) boardChanges.set(EMPTY_SET, EMPTY_SET)
+    else {
+      const { inside, behind } = changeMarks(browseVisible, changedAbove)
+      boardChanges.set(inside, behind)
+    }
+  }, [boardChanges, browseVisible, changedAbove, traceOn])
   // A trace's lines are its wires, where their ends are drawn.
   const projection = trace.lines ?? browseProjection
   // The top level arrives without relationships (its pages carry entities alone): the links between
   // its loaded entities are read once, when it holds still. Pages below bring their own.
   const topIds = useMemo(
-    () => nodes.filter((n) => !containment.parentEdgeOf.has(n.id) && isDrawable(n.id, n)).map((n) => n.id),
+    () => nodes.filter((n) => !containment.parentEdgeOf.has(n.id) && isDrawable(n.id, n) && !isTempUrn(n.id)).map((n) => n.id),
     [nodes, containment])
   const topKey = topIds.join('\u0000')
   useEffect(() => {
@@ -544,22 +626,22 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const openMenu = useRef<BoardActions['openMenu']>(() => {})
 
   // What handlers read: always the latest, never a re-created callback.
-  const latest = useRef({ visible, layout, containment, nodeIndex, loadingNodes, pagerHasMore, loadChildren, cancelChildLoad, frontier })
+  const latest = useRef({ visible, layout, containment, nodeIndex, loadingNodes, pagerHasMore, loadChildren, cancelChildLoad, askFrontier })
   useLayoutEffect(() => {
-    latest.current = { visible, layout, containment, nodeIndex, loadingNodes, pagerHasMore, loadChildren, cancelChildLoad, frontier }
+    latest.current = { visible, layout, containment, nodeIndex, loadingNodes, pagerHasMore, loadChildren, cancelChildLoad, askFrontier }
   })
 
   // Ask about the board's lineage once it holds still: the roll-ups among its frontier (the pair
   // ledger asks only what changed), and of the frontier and the holders with the holders (so two
   // "+N more" tiles meet) and with what lies outside the scope.
   useEffect(() => {
-    const { frontier: f } = latest.current
+    const { askFrontier: f } = latest.current
     if (f.rows.length === 0 || tracing) return
     const timer = setTimeout(() => {
       asking.current = askKey
       void Promise.allSettled([
         fetchAggregated(f.rows, f.rows),
-        fetchHolders([...f.rows, ...f.holders], [...f.holders, ...(f.boundary ?? [])]),
+        fetchHolders([...f.rows, ...f.holders], [...f.holders, ...f.boundary]),
       ])
         .then(() => { if (asking.current === askKey) setAnswered(askKey) })
     }, LINEAGE_SETTLE_MS)
@@ -958,7 +1040,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     const pending: string[] = []
     for (const item of browseVisible.items.values()) {
       if (item.kind !== 'entity' || !item.expanded || item.loadedChildren > 0) continue
-      if (item.loading || item.failed || item.childCount === 0) continue
+      if (item.loading || item.failed || item.empty || item.childCount === 0) continue
       pending.push(item.id)
       if (pending.length >= RESTORE_BATCH) break
     }
@@ -985,7 +1067,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     if (!viewId) return
     setSavingDefault(true)
     try {
-      const saved = await updateViewArrangement(viewId, next)
+      const saved = await updateViewArrangement(viewId, next && withoutStaged(next))
       useSchemaStore.getState().addOrUpdateView(viewToViewConfig(saved))
       notify('success', next ? 'Saved as this view’s default arrangement.' : 'Cleared this view’s default arrangement.')
     } catch (e) {
@@ -1358,7 +1440,14 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   useLayoutEffect(() => { flushTrace.current = traceSession.flush }, [traceSession.flush])
   /** Trace these entities (the first `MAX_TRACE_SEEDS`), looking `direction`'s way. */
   const startTrace = useCallback((ids: readonly string[], direction: TraceDirection = 'both') => {
-    const picked = [...new Set(ids)]
+    const all = [...new Set(ids)]
+    // An entity staged in a draft has no lineage on the server yet.
+    const picked = all.filter((id) => !isTempUrn(id))
+    if (picked.length < all.length) {
+      notify('info', all.length === 1
+        ? stagedNotice(nameOf(latest.current.nodeIndex.get(all[0]), all[0]), 'trace it')
+        : `${(all.length - picked.length).toLocaleString()} of these are new in this draft — save them first to trace them.`)
+    }
     if (picked.length === 0) return
     const L = latest.current
     const urnOf = (id: string) => String((L.nodeIndex.get(id) ?? traceRef.current.entities.get(id))?.data?.urn ?? id)
@@ -1382,8 +1471,16 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // come here — for an entity loaded or not, however deep (`useBoardReveal`). In a trace, within
   // the trace: the board's own reveal would load and open its way there.
   const { revealPath, prefetch: prefetchPath, prepare: prepareShown, loadChildrenFound } = useBoardReveal({ provider, containmentTypes, lineageTypes, goThere })
-  const reveal = useCallback((id: string) => (tracingRef.current ? traceReveal(id) : revealPath(id)), [traceReveal, revealPath])
+  const reveal = useCallback((id: string) => (tracingRef.current ? traceReveal(id)
+    // An entity staged in a draft: the server knows no way to it — the board's own store does.
+    : isTempUrn(id) ? goThere(id, loadedPath(id, containmentTypes) ?? undefined)
+    : revealPath(id)), [traceReveal, revealPath, goThere, containmentTypes])
   useCanvasReveal(reveal)
+  /** The change navigator's reveal: whether its step was drawn (else it says the entity isn't here). */
+  const revealStep = useCallback(async (id: string): Promise<StepOutcome> => {
+    const landed = await reveal(id)
+    return landed.landedOn === 'hit' && landed.urn ? 'revealed' : 'unavailable'
+  }, [reveal])
 
   // ── Search: one session for the toolbar's box, the results rail and the board's marks ──
   // A hit groups under the type of the top-level entity it sits in (one pseudo-layer per type),
@@ -1563,13 +1660,17 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     },
     searchInside: (id) => {
       if (tracingRef.current) return
+      if (isTempUrn(id)) {
+        notify('info', stagedNotice(nameOf(latest.current.nodeIndex.get(id), id), 'search inside it'))
+        return
+      }
       const session = searchRef.current
       session.setScope({ insideUrn: id, label: nameOf(latest.current.nodeIndex.get(id), id) })
       requestAnimationFrame(() => session.inputRef.current?.focus())
     },
-    showMatches: (id) => { if (!tracingRef.current) void showMatchesIn(id) },
+    showMatches: (id) => { if (!tracingRef.current && !isTempUrn(id)) void showMatchesIn(id) },
     trace: (id) => startTrace([id]),
-  }), [explorer, loadMoreTopLevel, goTo, pathTo, reveal, showMatchesIn, startTrace, toggleInTrace])
+  }), [explorer, loadMoreTopLevel, goTo, pathTo, reveal, showMatchesIn, startTrace, toggleInTrace, notify])
 
   // ── The selection trail ────────────────────────────────────────
   // The containers above what the reader selected (below where the board is focused), then it.
@@ -1677,32 +1778,87 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const [multiSelectArmed, setMultiSelectArmed] = useState(false)
   /** Opens the tool row's Focus Lens on an entity. */
   const lensOpener = useRef<LensOpener>(null)
-  const { canEditGraph } = useCanvasEditGate()
+  /** The Focus Lens on an entity — not one staged in a draft, which the server does not hold. */
+  const openLens = useCallback((id: string) => {
+    if (isTempUrn(id)) notify('info', stagedNotice(nameOf(latest.current.nodeIndex.get(id), id), 'open it in the Lens'))
+    else lensOpener.current?.open(id)
+  }, [notify])
+  // A save gave the entities it made their real ids: the board follows them — what is open, its
+  // windows and scope, cards moved by hand, kept and unfolded children, the selection and the
+  // drawer — so it stays as it was.
+  const remapEntityIds = useCallback((ids: ReadonlyMap<string, string>) => {
+    explorer.getState().remap(ids)
+    setUnfolded((prev) => remapIdSet(prev as Set<string>, ids))
+    const held = remapHeld(useCanvasStore.getState(), ids)
+    if (Object.keys(held).length > 0) useCanvasStore.setState(held)
+  }, [explorer])
+  const draft = useBoardDraft({ tracingRef, tracing, scopeKey: provider?.scopeKey, remapEntityIds })
+  const { canEditGraph, canWrite } = draft
+  // A move made below the board (the drawer's "Choose a new parent…") asks the board.
+  useBoardMoveHost({
+    tracingRef,
+    isDraft: draft.isDraft,
+    editModeEnabled: draft.editModeEnabled,
+    canEditGraph,
+    isDrawn: (id) => latest.current.visible.items.has(id),
+    moved: (childId) => { void reveal(childId) },
+    reach: draft.reach,
+  })
+  // The right rail: making entities takes it (an explicit act), so the builder is never hidden
+  // behind a drawer left open; a trace takes no edits, and the drawers have it back meanwhile.
+  const builderMounted = useHierarchyBuilderStore((s) => s.isOpen && s.surface === 'rail')
+  const builderOpen = useHierarchyBuilderStore((s) => s.isOpen && s.surface === 'rail' && !s.suspended)
+  const buildOpen = useHierarchyBuilderStore((s) => s.isOpen && s.surface === 'build')
+  const drawersShown = (!builderOpen && !buildOpen) || tracing
+  /** What the builder staged appears inside its parent at once, beside the parent's window. */
+  const onEntityStaged = useCallback((tempUrn: string, parentUrn?: string) => {
+    if (tracingRef.current) return
+    if (parentUrn) explorer.getState().open([...pathTo(parentUrn), parentUrn])
+    explorer.getState().keep([[parentUrn ?? null, tempUrn]])
+  }, [explorer, pathTo])
+  /** N, the empty board's buttons, the palette: the builder — only where the board may write (on
+   *  Published it would open a draft). */
+  const openBuilder = useCallback((typeId?: string) => {
+    if (canWrite()) useHierarchyBuilderStore.getState().open(typeId ? { initialTypeId: typeId } : undefined)
+  }, [canWrite])
+  // Esc leaves a trace — once a popover open over the board has had it. Review & Save closes on
+  // its own Esc, before anything on the board.
+  const exitTraceOnEsc = () => {
+    if (useStagedChangesStore.getState().isReviewPanelOpen) return true
+    if (!tracingRef.current) return false
+    if (document.querySelector('[role="dialog"]')) return true
+    return exitTrace()
+  }
   const interactions = useCanvasInteractions({
     selectableIds: () => (rf?.getNodes() ?? []).filter((n) => n.type === NODE_TYPE.entity).map((n) => n.id),
-    // Esc leaves a trace — once a popover open over the board has had it.
-    onExitTrace: () => {
-      if (!tracingRef.current) return false
-      if (document.querySelector('[role="dialog"]')) return true
-      return exitTrace()
-    },
+    onExitTrace: exitTraceOnEsc,
   })
-  // Keys that change data do nothing where the canvas takes no edits (Published, no edit mode) —
-  // nor while a trace holds the board, where nothing is made or connected either.
-  const noop = useCallback(() => {}, [])
+  // Keys that change data ask the board when pressed: nothing where it takes no edits (Published,
+  // no edit mode, a draft read-only for the reader) — nor from the press of T, in a trace.
+  const keys = interactions.keyboardHandlers
+  const writeKey = (fn: () => void) => () => { if (canWrite()) fn() }
   useCanvasKeyboard({
     enabled: true,
     handlers: {
-      ...(canEditGraph && !tracing
-        ? interactions.keyboardHandlers
-        : { ...interactions.keyboardHandlers, onDelete: noop, onDuplicate: noop, onDuplicateWithOptions: noop }),
-      ...(tracing ? { onCreate: noop, onConnectMode: noop } : {}),
+      ...keys,
+      // The builder is not drawn in a trace: Esc passes it by there (it is back once the trace ends).
+      onCancel: () => {
+        const { inlineEdit, commandPalette, contextMenu } = interactions.state
+        if (tracingRef.current && useHierarchyBuilderStore.getState().isOpen
+          && !inlineEdit.nodeId && !commandPalette.isOpen && !contextMenu.isOpen && exitTraceOnEsc()) return
+        keys.onCancel()
+      },
+      onDelete: writeKey(keys.onDelete),
+      onDuplicate: writeKey(keys.onDuplicate),
+      onDuplicateWithOptions: writeKey(keys.onDuplicateWithOptions),
+      onCreate: () => openBuilder(),
+      onConnectMode: writeKey(keys.onConnectMode),
       // T: trace what is selected — all of it, up to the trace's cap.
       onTrace: () => startTrace(useCanvasStore.getState().selectedNodeIds),
       // F: the Focus Lens on the one entity selected (as the toolbar's Lens).
       onFocusLens: () => {
         const selected = useCanvasStore.getState().selectedNodeIds
-        if (selected.length === 1) lensOpener.current?.open(selected[0])
+        if (selected.length === 1) openLens(selected[0])
       },
       // `/` and ⌘⇧F: the search box, and the results beside the board.
       onFocusSearch: () => searchRef.current.inputRef.current?.focus(),
@@ -1880,6 +2036,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     <BoardViewContext.Provider value={boardView}>
     <BoardMatchesContext.Provider value={boardMatches}>
     <BoardTraceContext.Provider value={boardTrace}>
+    <BoardChangesContext.Provider value={boardChanges}>
     <ViewSearchSessionContext.Provider value={search}>
     <ViewRowSearchContext.Provider value={search.rowSearch}>
     {/* Whatever the reader does next is theirs: an entity just gone to stops pulling the camera
@@ -2062,7 +2219,11 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
           )}
           {isEmpty && <BuilderEmptyState />}
         </div>
-        <EntityDrawer
+        {builderMounted && !tracing && (
+          <HierarchyBuilderPanel onClose={() => useHierarchyBuilderStore.getState().close()} onEntityStaged={onEntityStaged} />
+        )}
+        {buildOpen && !tracing && <BuildPanel onClose={() => useHierarchyBuilderStore.getState().close()} />}
+        {drawersShown && <EntityDrawer
           canEdit={canEditGraph && !tracing}
           writesLocked={tracing}
           onFocusNode={(id) => reveal(id)}
@@ -2070,10 +2231,11 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
           onTraceUp={traceUp}
           onTraceDown={traceDown}
           onFullTrace={traceFull}
-        />
-        {relationshipOpen && (
+        />}
+        {drawersShown && relationshipOpen && (
           <RelationshipDrawer
             canEdit={canEditGraph && !tracing}
+            writesLocked={tracing}
             onFocusNode={(id) => reveal(id)}
             onDeleteEdge={canEditGraph && !tracing ? interactions.deleteEdge : undefined}
             onReverseEdge={canEditGraph && !tracing ? interactions.reverseEdge : undefined}
@@ -2091,12 +2253,42 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         expandActions={menuActions}
         viewOnly={!canEditGraph || tracing}
         onTraceNode={tracing ? undefined : (id) => startTrace(menuSelection(id, selectedIds))}
-        onFocusConnections={(id) => lensOpener.current?.open(id)}
+        onFocusConnections={openLens}
         trace={tracing ? { actions: traceMenuActions, editingPaused: canEditGraph, onExit: exitTrace } : undefined}
+      />
+      {/* Steps through what changed, on the board, when Review & Save or the version bar starts it. */}
+      <ChangeNavigator reveal={revealStep} />
+      {/* Review & Save: the draft's staged edits, saved as one commit. Not while a trace holds the
+          board — a save re-keys what it draws. */}
+      <StagedChangesPanel
+        wsId={draft.scopeWsId} graphId={draft.graphId} dataSourceId={draft.dataSourceId} viewId={draft.viewId}
+        reach={draft.reach}
+        onReveal={(id) => {
+          useCanvasStore.getState().openNodeDrawer(id)
+          void reveal(id)
+        }}
+        onConfirm={() => {
+          if (!tracingRef.current) return draft.save()
+          notify('info', 'Leave the trace first — saving changes what the board draws.')
+          return false
+        }}
+      />
+      <CommandPalette
+        isOpen={interactions.state.commandPalette.isOpen}
+        onClose={interactions.closeCommandPalette}
+        onCreateEntity={canEditGraph && !tracing ? (typeId) => {
+          interactions.closeCommandPalette()
+          openBuilder(typeId)
+        } : undefined}
+        onSelectEntity={(id) => {
+          selectNode(id)
+          void reveal(id)
+        }}
       />
     </div>
     </ViewRowSearchContext.Provider>
     </ViewSearchSessionContext.Provider>
+    </BoardChangesContext.Provider>
     </BoardTraceContext.Provider>
     </BoardMatchesContext.Provider>
     </BoardViewContext.Provider>

@@ -11,6 +11,7 @@
  */
 import type { GraphArrangement } from '@/types/schema'
 import { WINDOW, type ExplorerState } from './explorerStore'
+import { isTempUrn, TEMP_URN_PREFIX } from '../../context-view/assignmentMutations'
 
 /** The server's limits (backend `GraphArrangement`). */
 const MAX_IDS = 5000
@@ -92,6 +93,22 @@ export function arrangementOf(s: Pick<ExplorerState, 'arrangement' | 'directions
     },
     ...(camera ? { viewport: { x: camera.x, y: camera.y, zoom: camera.zoom } } : {}),
     savedAt: new Date().toISOString(),
+  }
+}
+
+/** An arrangement without the entities staged in a draft — for a view's default, which every
+ *  reader opens, where a staged entity is one draft's alone. A scope through one ends above it. */
+export function withoutStaged(a: GraphArrangement): GraphArrangement {
+  const real = (id: string) => !isTempUrn(id)
+  const cut = a.scope.findIndex((id) => !real(id))
+  const pins = (p: Record<string, { x: number; y: number }> | undefined) =>
+    p && Object.fromEntries(Object.entries(p).filter(([key]) => !key.includes(TEMP_URN_PREFIX)))
+  return {
+    ...a,
+    expanded: a.expanded.filter(real),
+    scope: cut < 0 ? a.scope : a.scope.slice(0, cut),
+    windows: Object.fromEntries(Object.entries(a.windows).filter(([id]) => real(id))),
+    ...(a.pins ? { pins: { nested: pins(a.pins.nested), tree: pins(a.pins.tree) } } : {}),
   }
 }
 

@@ -40,13 +40,15 @@ import { frameChrome, KPI_ROW_H } from '../layout/tokens'
 import type { VisibleEntity } from '../model/types'
 import { lightClass, pathClass, useEntityLight, useInsideHere, useIsPointedAt, usePathLight } from '../state/boardFocus'
 import { usePorts } from '../state/boardPorts'
+import { useChangeBehind, useChangedInside } from '../state/boardChanges'
 import { useBoardEntity, useTraceMark, useTracing } from '../state/boardTrace'
 import { sameBoardNode, type BoardNode, type EntityNodeData } from '../toFlow'
-import { ColumnRow, ExpandPill, FactsLine } from './CardParts'
+import { ChangedInside, ColumnRow, ExpandPill, FactsLine } from './CardParts'
 import { cardFacts, type CardFacts } from './cardFacts'
 import { PortRails } from './PortRails'
 import { MatchBadge } from './SearchMarks'
 import { searchClass, useSearchMark } from './searchMark'
+import { useChangeMark } from './useChangeMark'
 
 /** How an entity reads: its name for this persona, its identifier, its type's look, and the
  *  system it lives in. */
@@ -383,6 +385,8 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
   const mark = useSearchMark(id)
   const traced = useTraceMark(id)
   const lineage = useLineageNote(id, entity.expanded)
+  const change = useChangeMark(id, node?.data?.isPending)
+  const changedInside = useChangedInside(id)
   return (
     <div
       className={cn(
@@ -398,8 +402,10 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
       data-trace-role={traced?.role}
+      data-gx-change={change}
     >
       {mark.below > 0 && <MatchBadge id={id} count={mark.below} className="gx-match-corner" />}
+      {changedInside && <ChangedInside />}
       <IconTile icon={look.icon} color={look.color} />
       <CardText
         look={look}
@@ -503,12 +509,14 @@ function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; 
   // Room for two lines (its name over what it is) at the roomier densities; else one.
   const twoLines = chrome.header >= 52
   const mark = useSearchMark(id)
+  const change = useChangeMark(id, node?.data?.isPending)
   return (
     <div
       className={cn('gx-frame gx-island relative h-full w-full', selected && 'gx-selected', pulsing && 'lineage-pulse', pathClass(where), searchClass(mark))}
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
       data-island-level={entity.level}
+      data-gx-change={change}
     >
       <div className="gx-frame__header gx-island__head relative flex items-center gap-3" style={{ height: chrome.header, paddingInline: chrome.pad }}>
         <IconTile icon={look.icon} color={look.color} size={twoLines ? (entity.level === 1 ? 'lg' : 'md') : 'sm'} />
@@ -545,12 +553,14 @@ function SectionView({ id, data, selected }: { id: string; data: EntityNodeData;
   const where = usePathLight(id)
   const noun = useChildNoun(look.childNoun, entity.childCount ?? entity.loadedChildren)
   const mark = useSearchMark(id)
+  const change = useChangeMark(id, node?.data?.isPending)
   return (
     <div
       className={cn('gx-frame gx-section relative h-full w-full', selected && 'gx-selected', pulsing && 'lineage-pulse', pathClass(where), searchClass(mark))}
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
       data-section-level={entity.level}
+      data-gx-change={change}
     >
       <div className="gx-frame__header gx-section__head relative flex items-center gap-2" style={{ height: chrome.header, paddingInline: chrome.pad }}>
         <IconTile icon={look.icon} color={look.color} size="sm" />
@@ -587,6 +597,8 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
   const moreNoun = useChildNoun(look.childNoun, entity.hiddenChildren ?? 2)
   const mark = useSearchMark(id)
   const traced = useTraceMark(id)
+  const change = useChangeMark(id, node?.data?.isPending)
+  const changedBehind = useChangeBehind(id)
   return (
     <div
       className={cn(
@@ -601,8 +613,10 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
       data-trace-role={traced?.role}
+      data-gx-change={change}
     >
       {mark.below > 0 && <MatchBadge id={id} count={mark.below} className="gx-match-corner" />}
+      {changedBehind && <ChangedInside />}
       <div className="gx-rows-head relative flex items-center gap-2.5 px-2.5" style={{ height: t.cardH }}>
         <IconTile icon={look.icon} color={look.color} />
         <CardText look={look} facts={facts} lines={facts ? 1 : t.titleLines} path={data.path} />
@@ -674,6 +688,7 @@ function SummaryView({ id, data, selected }: { id: string; data: EntityNodeData;
   const into = crossing?.in ?? 0
   const out = crossing?.out ?? 0
   const mark = useSearchMark(id)
+  const change = useChangeMark(id, node?.data?.isPending)
   return (
     <div
       className={cn(
@@ -686,6 +701,7 @@ function SummaryView({ id, data, selected }: { id: string; data: EntityNodeData;
       )}
       style={{ '--gx-type': look.color } as CSSProperties}
       data-entity-id={id}
+      data-gx-change={change}
     >
       {mark.below > 0 && <MatchBadge id={id} count={mark.below} className="gx-match-corner" />}
       <div className="gx-summary__head relative flex items-center gap-3 px-3 rounded-t-[15px]" style={{ height: t.heroH - KPI_ROW_H }}>

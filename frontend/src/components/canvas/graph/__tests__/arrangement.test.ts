@@ -6,7 +6,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import type { GraphArrangement } from '@/types/schema'
-import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, writeMine } from '../state/arrangement'
+import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, withoutStaged, writeMine } from '../state/arrangement'
 import { KEPT_MAX, KEPT_PER_CONTAINER, WINDOW, createExplorerStore, keptIndex, nextWindow } from '../state/explorerStore'
 import { TOP } from '../model/types'
 
@@ -151,5 +151,25 @@ describe('each reader’s own', () => {
   it('reads a damaged copy as none', () => {
     localStorage.setItem('nx:graph-arrangement:v1:u1:v1', '{not json')
     expect(readMine('u1', 'v1')).toBeNull()
+  })
+})
+
+describe('a view’s default never names what a draft made', () => {
+  const T = 'urn:staged:system:new_1'
+  it('leaves the draft’s new entities out of every part', () => {
+    const a: GraphArrangement = {
+      v: 1, arrangement: 'nested', expanded: ['d:0', T], scope: ['d:0', T, 'd:0/x'],
+      windows: { 'd:0': 36, [T]: 24 },
+      pins: { nested: { [`d:0>${T}`]: { x: 1, y: 2 }, 'd:0>d:0/s:1': { x: 3, y: 4 } }, tree: { [`${T}>c`]: { x: 5, y: 6 } } },
+    }
+    expect(withoutStaged(a)).toEqual({
+      v: 1, arrangement: 'nested', expanded: ['d:0'], scope: ['d:0'],
+      windows: { 'd:0': 36 },
+      pins: { nested: { 'd:0>d:0/s:1': { x: 3, y: 4 } }, tree: {} },
+    })
+  })
+
+  it('keeps a board with nothing staged as it is', () => {
+    expect(withoutStaged(A)).toEqual(A)
   })
 })

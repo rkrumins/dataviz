@@ -89,6 +89,9 @@ export interface ExplorerState {
   unpin: (keys: readonly string[]) => void
   /** Become a saved arrangement, all at once. */
   restore: (a: GraphArrangement) => void
+  /** A draft's save gave its new entities their real ids (old → new): everything keyed by one —
+   *  open, windows, the scope, cards moved by hand, kept children — follows it. */
+  remap: (ids: ReadonlyMap<string, string>) => void
 }
 
 export type ExplorerStore = StoreApi<ExplorerState>
@@ -110,6 +113,45 @@ export function stateOf(a: GraphArrangement): Pick<ExplorerState, 'arrangement' 
     scope: [...a.scope],
     pins: { nested: { ...a.pins?.nested }, tree: { ...a.pins?.tree } },
   }
+}
+
+/** The explorer state keyed by entity ids. */
+type Keyed = Pick<ExplorerState, 'expanded' | 'windows' | 'scope' | 'pins' | 'kept'>
+
+/** A pin key with its ids renamed: either half may be one (the key is `holder>card`). */
+function remapPinKey(key: string, ids: ReadonlyMap<string, string>): string {
+  for (let i = key.indexOf('>'); i >= 0; i = key.indexOf('>', i + 1)) {
+    const holder = key.slice(0, i)
+    const card = key.slice(i + 1)
+    if (ids.has(holder) || ids.has(card)) return `${ids.get(holder) ?? holder}>${ids.get(card) ?? card}`
+  }
+  return key
+}
+
+/** Cards moved by hand, renamed — in their order (the newest wins a clash), or the same object when
+ *  none is renamed. */
+function remapPins(pins: Pins, ids: ReadonlyMap<string, string>): Pins {
+  const keys = Object.keys(pins)
+  const renamed = keys.map((k) => remapPinKey(k, ids))
+  if (renamed.every((k, i) => k === keys[i])) return pins
+  return Object.fromEntries(renamed.map((k, i) => [k, pins[keys[i]]]))
+}
+
+/** What renaming entities (old → new id) changes in the explorer state: only the parts that hold
+ *  one of them, each renamed; the rest keep their identity. */
+export function remapExplorer(s: Keyed, ids: ReadonlyMap<string, string>): Partial<Keyed> {
+  const out: Partial<Keyed> = {}
+  if (ids.size === 0) return out
+  const to = (id: string) => ids.get(id) ?? id
+  const olds = [...ids.keys()]
+  if (olds.some((id) => s.expanded.has(id))) out.expanded = new Set([...s.expanded].map(to))
+  if (olds.some((id) => id in s.windows)) out.windows = Object.fromEntries(Object.entries(s.windows).map(([id, n]) => [to(id), n]))
+  if (s.scope.some((id) => ids.has(id))) out.scope = s.scope.map(to)
+  const nested = remapPins(s.pins.nested, ids)
+  const tree = remapPins(s.pins.tree, ids)
+  if (nested !== s.pins.nested || tree !== s.pins.tree) out.pins = { nested, tree }
+  if (s.kept.some(([c, id]) => ids.has(c) || ids.has(id))) out.kept = s.kept.map(([c, id]): Kept => [to(c), to(id)])
+  return out
 }
 
 export function createExplorerStore(init?: GraphArrangement | null): ExplorerStore {
@@ -193,6 +235,10 @@ export function createExplorerStore(init?: GraphArrangement | null): ExplorerSto
       set({ pins: { ...s.pins, [s.arrangement]: next } })
     },
     restore: (a) => set(stateOf(a)),
+    remap: (ids) => {
+      const next = remapExplorer(get(), ids)
+      if (Object.keys(next).length > 0) set(next)
+    },
   }))
 }
 

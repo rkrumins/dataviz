@@ -174,6 +174,35 @@ describe('lines on the board', () => {
   })
 })
 
+describe('a relationship deleted in the draft', () => {
+  const project = (est: Estate, expanded: string[], cells: AggregatedEdgeInfo[], flows: LineageEdge[], stagedDeletes: LineageEdge[]) => {
+    const t = tree(est, { expanded: new Set(expanded) })
+    const containment = containmentIndexOf(est.edges, ['CONTAINS'])
+    return projectLines({ tree: t, parentOf: (id) => containment.parentEdgeOf.get(id)?.source, relationships: flows, cells, frontier: lineFrontier(t), stagedDeletes })
+  }
+  const a = 'd0.s0.a0.t0.c0'
+  const z = 'd1.s0.a0.t0.c1'
+
+  it('takes the line it alone drew off the board, though the roll-up still counts it', () => {
+    // The store no longer holds it; the server's roll-up between the two cards still counts it.
+    expect(project(estate(2, 2), [], [cell('d0', 'd1', 1)], [], []).lines).toHaveLength(1)
+    expect(project(estate(2, 2), [], [cell('d0', 'd1', 1)], [], [flow(a, z)]).lines).toEqual([])
+  })
+
+  it('leaves a line its other flows still draw, a flow lighter', () => {
+    const lines = project(estate(2, 2), [], [cell('d0', 'd1', 3, ['TRANSFORMS', 'FEEDS'])], [], [flow(a, z, 'FEEDS')]).lines
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatchObject({ id: 'd0>d1', weight: 2, rollup: true })
+  })
+
+  it('leaves the loaded relationships of its pair as they are', () => {
+    const open = ['d0', 'd0.s0', 'd0.s0.a0', 'd0.s0.a0.t0', 'd1', 'd1.s0', 'd1.s0.a0', 'd1.s0.a0.t0']
+    const lines = project(estate(2, 2), open, [], [flow(a, z, 'TRANSFORMS')], [flow(a, z, 'FEEDS')]).lines
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatchObject({ weight: 1, rollup: false, types: ['TRANSFORMS'] })
+  })
+})
+
 describe('placing every loaded relationship', () => {
   const est = estate(3, 4)
   const ids = est.nodes.map((n) => n.id)

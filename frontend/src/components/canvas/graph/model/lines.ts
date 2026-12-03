@@ -85,6 +85,9 @@ export interface LineInput {
   frontier: LineFrontier
   /** The view's other relationships loaded with the entities (links): drawn per type. */
   links?: readonly LineageEdge[]
+  /** Lineage relationships deleted in the draft: gone from the store, but counted by the server's
+   *  roll-ups until the draft is saved — each comes off its pair's roll-up. */
+  stagedDeletes?: readonly LineageEdge[]
   /** The board's last projection: a line that comes out the same is that line, and a projection
    *  that comes out the same is that projection — so nothing drawn from them draws again. */
   previous?: LineProjection
@@ -219,7 +222,7 @@ export function endPlacer(tree: VisibleTree, parentOf: (id: string) => string | 
 
 const isStub = (end: LineEnd) => end.node.startsWith('stub:')
 
-export function projectLines({ tree, parentOf, relationships, cells, frontier, links = [], previous }: LineInput): LineProjection {
+export function projectLines({ tree, parentOf, relationships, cells, frontier, links = [], stagedDeletes = [], previous }: LineInput): LineProjection {
   const items = tree.items
   const { endAt, keyOf, moreEnd, placeOf, entityOf, isMore } = endPlacer(tree, parentOf)
 
@@ -348,11 +351,22 @@ export function projectLines({ tree, parentOf, relationships, cells, frontier, l
     a.rolled += weight
     for (const type of c.edgeTypes.length > 0 ? c.edgeTypes : ['AGGREGATED']) addType(a, type, weight)
   }
+  // A relationship deleted in the draft still counts in its pair's roll-up: taken off, so the line
+  // it alone drew goes.
+  for (const edge of stagedDeletes) {
+    const s = placeOf(edge.source)
+    const t = placeOf(edge.target)
+    const a = s && t && s !== t ? acc.get(s)?.get(t) : undefined
+    if (!a || a.rolled <= 0) continue
+    a.rolled -= 1
+    addType(a, normalizeEdgeType(edge), -1)
+  }
 
   const linesBefore = previous && new Map(previous.lines.map((l) => [l.id, l]))
   const lines: BoardLine[] = []
   for (const from of acc.values()) {
     for (const a of from.values()) {
+      if (a.raw <= 0 && a.rolled <= 0) continue
       lines.push(kept(linesBefore, {
         id: `${keyOf(a.source)}>${keyOf(a.target)}`,
         source: a.source,
@@ -360,7 +374,7 @@ export function projectLines({ tree, parentOf, relationships, cells, frontier, l
         sourceEntity: entityOf(a.source),
         targetEntity: entityOf(a.target),
         weight: Math.max(a.raw, a.rolled),
-        types: [...a.types.entries()].sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1)).map(([type]) => type),
+        types: [...a.types.entries()].filter(([, w]) => w > 0).sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1)).map(([type]) => type),
         members: a.members,
         rollup: a.rolled > a.raw || a.rollupMember,
         partial: isMore(a.source) || isMore(a.target),

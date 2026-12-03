@@ -265,6 +265,23 @@ Every new capability ships behind its own switch, off by default.
     load into the trace. The harness's screenshots (`trace`, `trace:dark`), the scale run (a whole
     domain traced, within the board's 4,000 cards) and the real-app walk ("Trace a column, then
     leave") each trace, then leave, and check that the board comes back as it was.
+  - **Safe to edit in a draft, with Review & Save on the board:** in a draft you may write (with
+    editing on), **N** and the command palette's **Create** (⌘⇧P, now on the board) open the
+    hierarchy builder in the board's right rail, and what it makes appears inside its parent at
+    once, beside the parent's window. The tool row's **Review & Save** opens over the board, with
+    **Undo** and **Redo** (⌘Z, ⇧⌘Z); saving keeps the board as it was — what was open stays open,
+    the selection and the drawer stay on the same entities under their saved ids — and asks for its
+    lineage again. Stepping through the changes (from Review & Save or the version bar) goes to each
+    on the board, and the drawer's **Choose a new parent…** works here. What the draft changed wears
+    the canvases' colours on cards, columns, islands and sections — new in green, edited in orange,
+    deleted in rose and struck through (with what it holds), dashed until saved, solid once saved
+    on the draft — and a closed container, a "+N more" or a table's hidden columns holding a change
+    say **Changed inside**. A relationship drawn in the draft reads new; one deleted in it leaves the
+    board, even where a roll-up counted it. On Published, and while a trace holds the board, none of
+    it is offered and the editing keys do nothing — from the very press of T. What a draft made is
+    never asked of the server: opening it shows what was made inside it ("Nothing inside" else), and
+    its lineage, a trace, the Lens and a search inside wait until it is saved, and say so; a view's
+    default arrangement never names it.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities
@@ -592,6 +609,9 @@ Every new capability ships behind its own switch, off by default.
   `docs/versioning/20-parallel-relationships.md`.
 - A connection kept or merged by a review is one connection in history; the source graph keeps
   every copy until it is rebuilt from history.
+- On the new Graph canvas, a "+N more" counts one fewer for each entity a draft made in a container
+  whose children are not all loaded (the server's count does not hold them yet), and an entity a
+  save gives its real id may glide once to its place among its siblings.
 
 ---
 
