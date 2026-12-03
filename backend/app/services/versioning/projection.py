@@ -2138,6 +2138,7 @@ class FalkorProjector:
                 total_items = sum(len(c) for c in changes)
                 prior = before = None
                 if from_seq > 0 and not paged:
+                    update.count(total_items)          # its size, while it reads what it needs
                     structural, retypes, rekeys = await self._window_meta(
                         s, graph, main_id, from_seq, changes, starts=starts)
                     prior, before = await self._before_window(
@@ -2185,7 +2186,6 @@ class FalkorProjector:
             else:
                 await self._rekey_in_place(client, rekeys)
                 await self._relabel_in_place(client, retypes, levels=level_map)
-                update.count(total_items)
                 dropped = await self._apply(client, *changes, level_map=level_map,
                                             provider_id=provider_id, owned=owned,
                                             prior=prior, before=before, progress=update.add) or 0

@@ -26,9 +26,9 @@ relationships, a full-update round trip now takes the same time every cycle:
 | Landing in FalkorDB | 55 s | 28–36 s |
 
 At 500,000 nodes and 500,000 relationships a round trip changes 1,000,000 entities. On a container
-about a fifth slower than the one above, two such round trips imported in 461 s and 457 s,
-published in 228 s and 233 s, and landed in 217 s and 224 s: each step 5.4 to 6.8 times what a
-100k round trip took on that container, for five times the changes.
+about a fifth slower than the one above, such a round trip imported in 432 s, published in 153 s
+and landed in 197 s: each step 4.9 to 6.7 times what a 100k round trip took on that container, for
+five times the changes.
 
 ### Changed
 
@@ -56,6 +56,15 @@ published in 228 s and 233 s, and landed in 217 s and 224 s: each step 5.4 to 6.
     still holds that it shouldn't, and those entities are written again with it removed. Other
     writes don't check: checking every write made the 100k landing 13% slower.
   - Each page's payloads are read once, and the native-key counts are taken in Postgres.
+- **A large publish reads the draft once, and holds the graph's lock about a third less.** A
+  publish of more than 200,000 changes goes through the draft a page at a time. It read every live
+  head three times, once for the nodes and once for each kind of relationship, and read each
+  entity's row on `main` twice, for the plan and for the gates. Now the node pass stages the
+  relationships it reads, with their rows on `main`, for the relationship passes, and one read of
+  `main` serves the plan and the gates. Each page's copies and their heads are written in one
+  statement. At 500,000 + 500,000 the publish, and its lock, took 146–153 s instead of 232 s: 108 s
+  in Postgres instead of 124 s, and 46 s of Python CPU instead of 112 s. Its memory still peaks
+  while it builds the Merkle tree: 934–939 MB at 1,000,000 changes, against 901–917 MB before.
 - **An import stages each row's payload once.** Each window rewrote its staged rows with their
   resolution, and so copied each row's whole payload again, about a kilobyte, into the table and
   the WAL. The payload now has a table of its own, `import_row_payloads`, written once, and the
@@ -66,6 +75,13 @@ published in 228 s and 233 s, and landed in 217 s and 224 s: each step 5.4 to 6.
   twice in memory.
 - **Imports into several drafts of one graph run side by side.** A window no longer updates the
   graph's own row, so two drafts' imports no longer wait on each other.
+- **The versioning worker runs Python's garbage collector less often.** A job reads and writes rows
+  thousands at a time. With Python 3.13's young collection every 2,000 new objects, each batch
+  outlived two of them into the oldest generation, whose collections walk the worker's whole heap.
+  The worker now starts with a young threshold of 50,000 (`GRAPHVER_GC_YOUNG_THRESHOLD`). On
+  Python 3.13, a 100k + 100k round trip spent 8 s collecting instead of 47 s and took 168 s instead
+  of 207 s, at the same peak memory. Production images run Python 3.15, where this hasn't been
+  measured.
 
 ### Fixed
 
@@ -92,6 +108,11 @@ published in 228 s and 233 s, and landed in 217 s and 224 s: each step 5.4 to 6.
 - **A publish job that finds the graph busy waits its turn**, up to ten minutes with backoff,
   instead of failing and handing its draft back. Several imports that publish themselves into one
   graph now all land.
+- **The versioning worker no longer keeps each import's change list in memory.** After an import
+  it builds the draft's change list and saves it for the web processes, which read it from
+  Postgres. It also kept a copy, which nothing in the worker reads: for 200,000 changes, over
+  100 MB taken from the jobs after it. Three 100k + 100k round trips in one process peaked at
+  744 MB instead of 879 MB.
 
 ### Upgrading
 
@@ -102,6 +123,8 @@ published in 228 s and 233 s, and landed in 217 s and 224 s: each step 5.4 to 6.
   the columns of existing graphs' heads in the background. Until a graph is done, its imports look
   entities up as before.
 - **`GRAPHVER_HEADS_INDEX_READS=0`** turns the new lookups off.
+- **`GRAPHVER_GC_YOUNG_THRESHOLD`** (default `50000`) is the young-generation garbage-collection
+  threshold the versioning worker sets at start-up; `0` leaves Python's own.
 - **`20261206_1000_gv_import_payloads`** creates `graphver.import_row_payloads` and lets
   `import_rows.raw` be NULL, a catalog change. An import staged before it finishes as before. A
   worker from before this release that takes over an import staged after it fails the import at
@@ -115,9 +138,11 @@ published in 228 s and 233 s, and landed in 217 s and 224 s: each step 5.4 to 6.
 
 ### Known limitations
 
-- **A publish still holds the graph's lock from start to finish**: 31–34 s for a full update of
-  100,000 + 100,000, and 228–233 s for one of 500,000 + 500,000. Other publishes and merges into
+- **A publish still holds the graph's lock from start to finish**: 28–31 s for a full update of
+  100,000 + 100,000, and 146–153 s for one of 500,000 + 500,000. Other publishes and merges into
   that graph wait. Saves into drafts and reads don't.
+- **A publish of 1,000,000 changes peaks at about 940 MB** in the versioning worker, while it
+  builds the commit's Merkle tree.
 - **An Excel file parses about nine times slower than NDJSON**: 200,000 rows take about 27 s,
   against about 3 s for NDJSON and 5 s for CSV.
 - **A property an older projector left on a FalkorDB node or relationship stays there** through

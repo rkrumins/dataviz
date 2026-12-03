@@ -22,7 +22,8 @@ from sqlalchemy import text
 from backend.app.services.versioning import db
 from backend.app.services.versioning import service as service_mod
 from backend.app.services.versioning.import_export import import_worker, snapshot
-from backend.app.services.versioning.models import EntityHeadORM, ImportRowORM, ImportRowPayloadORM
+from backend.app.services.versioning.models import (EntityHeadORM, ImportMentionORM, ImportRowORM,
+                                                    ImportRowPayloadORM)
 from backend.tests.integration.test_fork_overlay_delta import _run
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(
@@ -174,6 +175,20 @@ def test_a_jobs_batches_read_only_the_staged_rows_they_name():
             mentions = {"job_id": job_id, "ids": [f"M{i}" for i in idx]}
             assert await _rows_read(import_worker._KEEP_MENTIONS, mentions, "import_rows") <= 2 * BATCH
             assert await _generic_work(import_worker._KEEP_MENTIONS, mentions) <= WORK_MAX
+            # Only what no row of the job matched is kept: an id before, between or after the
+            # matched ones, past a row that matched nothing, and never another job's row.
+            async with db.graphver_session() as s:
+                await s.execute(text(
+                    f"INSERT INTO {table} (job_id, row_index, kind, matched_entity_id, resolved_op) "
+                    "VALUES (:j, :n, 'node', NULL, 'invalid'), (:j || 'z', 0, 'node', 'Z1', 'update')"),
+                    {"j": job_id, "n": 2 * N})
+                named = ["A", "M100", "M1005", "M799", "Z1", "Z2"]
+                await s.execute(import_worker._KEEP_MENTIONS, {"job_id": job_id, "ids": named})
+                kept = (await s.execute(text(
+                    f"SELECT entity_id FROM {ImportMentionORM.__table__.fullname} WHERE job_id = :j "
+                    "ORDER BY 1"), {"j": job_id})).scalars().all()
+                await s.rollback()
+            assert kept == ["A", "M1005", "Z1", "Z2"], kept
             window = {"job_id": job_id, "idx": idx}
             assert await _rows_read(import_worker._PAYLOADS, window, "import_row_payloads") <= 2 * BATCH
             assert await _generic_work(import_worker._PAYLOADS, window) <= WORK_MAX

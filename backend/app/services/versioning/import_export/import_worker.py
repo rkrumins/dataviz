@@ -128,13 +128,19 @@ _PAYLOADS = text(
 #: the row itself for one staged before that table; NULL for an empty one.
 _RAW = func.coalesce(ImportRowPayloadORM.raw, ImportRowORM.raw, type_=JSONB)
 # Keep the entities a batch of rows names (``mentions``) that no row of the job matched: one
-# statement a chunk, the ids as one array, never an IN list of them and a round trip back. OFFSET 0
-# keeps the check one index probe an id: as an anti-join, the job's rows could be hashed whole.
+# statement a chunk, the ids as one array, never an IN list of them and a round trip back. The
+# check is one probe of ``ix_import_rows_matched`` an id: the job's first row at or after the id in
+# that index's order, which is the id's own row if one matched it. No other index gives that order,
+# so no plan reads more, whatever the planner believes the job holds. As an anti-join, the job's
+# rows could be hashed whole; as a probe for ``job_id`` and the id, planned with no statistics, an
+# index on ``job_id`` alone was as cheap, and read every earlier row of the job for each id.
 _KEEP_MENTIONS = text(
     f"INSERT INTO {ImportMentionORM.__table__.fullname} (job_id, entity_id) "
     "SELECT :job_id, m.id FROM unnest(CAST(:ids AS text[])) AS m(id) "
-    f"WHERE NOT EXISTS (SELECT 1 FROM {ImportRowORM.__table__.fullname} AS r "
-    "WHERE r.job_id = :job_id AND r.matched_entity_id = m.id OFFSET 0) ON CONFLICT DO NOTHING")
+    "WHERE NOT EXISTS (SELECT 1 FROM (SELECT r.job_id, r.matched_entity_id "
+    f"FROM {ImportRowORM.__table__.fullname} AS r WHERE (r.job_id, r.matched_entity_id) >= (:job_id, m.id) "
+    "ORDER BY r.job_id, r.matched_entity_id LIMIT 1) AS f "
+    "WHERE f.job_id = :job_id AND f.matched_entity_id = m.id) ON CONFLICT DO NOTHING")
 # The first row of the job before a window that resolved to each of a batch of entities, of the
 # window's kind and not refused (:meth:`ImportWorker._earlier`): the ids as one array, read through
 # ``ix_import_rows_matched``. Planned for its ids at each run (``_CUSTOM_PLANS``): the generic plan

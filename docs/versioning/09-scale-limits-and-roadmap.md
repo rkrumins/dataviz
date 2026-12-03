@@ -309,6 +309,31 @@ against 6.4 at 100k. In round trip 5:
   draft's and `main`'s heads and versions, and 11 s on the Merkle tree.
 - The landing's statements took 81 s in Postgres, and it waited 35 s on FalkorDB.
 
+Then the publish was changed to read each of the draft's heads once (§10, Further work, item 1).
+Round trip 7 ran the code of 5 and 6 again; 8 and 9 ran the change, on the same container and
+settings:
+
+| Step | Round trip 7: before | Round trips 8 and 9: after |
+|------|------:|------:|
+| Import | 474 s | 432, 469 s |
+| Publish (its lock held throughout) | 232 s | 153, 146 s |
+| Landing in FalkorDB | 221 s | 197, 216 s |
+
+Round trip 9 ran with Python's own garbage-collection threshold (`GRAPHVER_GC_YOUNG_THRESHOLD=0`),
+8 with the worker's (§9). The threshold took 8% off the import and 9% off the landing; the two
+publishes differ by less than runs of one setting do. Round trip 7's publish spent 124 s in
+statements and 112 s of CPU in Python; round trip 8's, 108 s and 46 s. Its reads of the draft's
+and `main`'s heads and versions took about 24 s instead of 48 s. Writing `main`'s versions and heads
+took 72–74 s in both, and the Merkle tree 7.5 s.
+
+A publish's memory peaks at its last step, the Merkle tree, which holds every changed entity's
+hash and rebuilds every leaf they touch. At 1,000,000 changes the worker peaked at 910 and 917 MB
+before (round trips 5 and 6) and at 939 and 934 MB after (8 and 9). Round trip 7 reported 667 MB;
+round trip 10 ran its code again with memory sampled every quarter second, and peaked at 901 MB,
+at the Merkle tree. The steps before it hold a page of the draft at a time. At 100k with the publish forced to page
+(`GRAPHVER_SQUASH_PAGED_ABOVE=50000`), it took 33 s instead of 48 s and peaked at 448 MB instead
+of 551 MB.
+
 Each 500k round trip first seeds a new FalkorDB key from `main` (§4.2). A seed keys each
 relationship by its ends' urn and label at the seed's seq, and read each end from every version it
 ever had on `main`. After the first load and four round trips, each page's ends took 24 s, and the
@@ -760,6 +785,7 @@ give only their defaults. [Versioned Graph Settings](/guide/versioned-graph-sett
 | `GRAPHVER_GRAPH_LOCK_TIMEOUT_MS` | `5000` | longest wait for any one graph, draft, lifecycle, move, PR or graph-row lock; a write `_retry_seq` retries (save, checkpoint, pull, publish, merge, revert, restore, sync, bulk ingest) tries `GRAPHVER_COMMIT_MAX_RETRIES` times before 503 `lock_busy`, anything else answers it after one wait |
 | `GRAPHVER_FORK_REWIND_MAX` / `_WARN` | `200000` / `50000` | entities a fork's patch set may classify before its reads go to Postgres / parent changes not taken in that recommend an update ([17](17-forks-and-residency.md) §2, §7) |
 | `GRAPHVER_OVERLAY_CACHE_ENTRIES` | `400000` | entries the overlay deltas a process keeps for drafts' and forks' reads hold together: about 1.2 KB each (0.74 KB a draft's, 0.87 KB a fork's, measured, before allocator slack and the chains a rollup read keeps), so under 512 MB a process; an evicted delta is built again on its next read, 2 to 6 s at 50,000 to 145,000 entries |
+| `GRAPHVER_GC_YOUNG_THRESHOLD` | `50000` | allocations between the cyclic garbage collector's young collections in a versioning-worker process (Python's own is 2,000). At 2,000, each batch of rows a job reads outlives two young collections into the oldest generation, whose collections walk the whole heap: on Python 3.13 they took 47 s of a 100k + 100k round trip's 207 s, against 8 s of 168 s at 50,000. `0` leaves Python's own |
 | `GRAPHVER_HEADS_INDEX_READS` | on | current state found by key through the heads' identity columns ([02](02-data-model.md)): an import's nodes by urn or qualified name and relationships by their ends, a node's incident relationships, the landing's relationship ends; `0` sends every one of these to the version log, as before |
 | `GRAPHVER_HEADS_CORRECTION_MAX` | `50000` | entities a branch may have changed since a pinned layer's seq for that layer's identity lookups to correct the heads; past it they read the log |
 | `GRAPHVER_SET_FIELDS` | `tags` | payload fields merged as unordered sets in 3-way merge |
@@ -898,7 +924,15 @@ are set for 100k + 100k. A missed target is reported but doesn't fail the run. T
      trip 5's 228 s, writing `main`'s versions and heads took 67 s. The rest (reading the draft's
      and `main`'s heads and versions, 46 s; the Merkle tree, 11 s; the Python between the
      statements) is what a publish that plans its pages before taking the lock would move out of
-     it. That is still to do.
+     it.
+   - *Since (later in December 2026).* The paged squash reads each of the draft's heads once.
+     Its node pass stages the edges it reads, with their rows on `main` at the base, in a
+     temporary table that the two edge passes read. One read of `main`'s rows at the base serves
+     both the plan and the gates, and each page's copies and their heads are written in one
+     statement. At 500,000 + 500,000 the publish took 146 s and 153 s instead of 232 s, its lock
+     held throughout (§2, The full-update round trip). Writing `main`'s versions and heads (72–74 s)
+     and the Merkle tree (7.5 s) are what's left under the lock that a publish planning its pages
+     first couldn't move out: an estimated 85–90 s hold. That is still to do.
 
 2. **The import: each window costs more than the last, and memory grows with the graph.**
    - *Measured.* The last tenth of the edge windows took 168% longer than the first at 5M, 167%
