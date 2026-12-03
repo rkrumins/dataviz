@@ -8,6 +8,11 @@
  * lines over them (in On hover, and past Adaptive's budget). Each line reads its own light, so
  * pointing re-renders only the lines it lights or stops lighting; the others step back through
  * one attribute on the layer (`data-gx-focus`), written straight to the DOM.
+ *
+ * A line a display rule paints (`rules`: the relationships it stands for that a rule matches,
+ * `ruleLines.ts`) wears the rule's colour, width and dash, reads at rest, and names the rules by
+ * their colours when lit. Each line is handed its own look, so a rule's answer landing re-renders
+ * only the lines it paints.
  */
 import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef } from 'react'
 import { ViewportPortal } from '@xyflow/react'
@@ -15,6 +20,7 @@ import { cn } from '@/lib/utils'
 import type { LineWeight } from '@/store/preferences'
 import { lineDash, nextRenderTier } from '../../context-view/lineDensity'
 import { lineStrokeWidth } from '../../context-view/lineWeight'
+import { dashArrayOf, type RuleLineLook } from '../../ruleLines'
 import { useBoardTokens } from '../boardContext'
 import type { Box } from '../layout/board'
 import { byStrength, type BoardLine } from '../model/lines'
@@ -50,6 +56,8 @@ export interface LineLayerProps {
   tree?: TreeRouting
   /** Lines drawn quietly at rest — faint, thin, no arrow — and in full when lit. */
   quiet?: ReadonlySet<string>
+  /** The lines display rules paint, by id, and how. */
+  rules?: ReadonlyMap<string, RuleLineLook>
   onLineClick?: (line: BoardLine) => void
   /** A right-click on a line: its menu. */
   onLineContextMenu?: (line: BoardLine, event: React.MouseEvent) => void
@@ -57,7 +65,7 @@ export interface LineLayerProps {
 
 type Geometry = (line: BoardLine) => LineGeometry | null
 
-export function LineLayer({ nodes, shown: latest, fan, look, weight, showDirection, moveAtRest, slots, tree, quiet, onLineClick, onLineContextMenu }: LineLayerProps & { nodes: readonly BoardNode[] }) {
+export function LineLayer({ nodes, shown: latest, fan, look, weight, showDirection, moveAtRest, slots, tree, quiet, rules, onLineClick, onLineContextMenu }: LineLayerProps & { nodes: readonly BoardNode[] }) {
   const t = useBoardTokens()
   // A new set of lines draws in a pass of its own, after the cards: opening a container answers
   // first, its lineage a moment later. (Lines already drawn follow their boxes in the same frame.)
@@ -116,9 +124,9 @@ export function LineLayer({ nodes, shown: latest, fan, look, weight, showDirecti
       <svg ref={svg} className="gx-lines" style={{ zIndex: Z.line }} width={1} height={1} aria-hidden>
         {shown.map((line) => {
           const g = geometry(line)
-          return g && <LinePath key={line.id} line={line} {...flat(g)} moveAtRest={moveAtRest && sparse} quiet={quiet?.has(line.id)} {...common} />
+          return g && <LinePath key={line.id} line={line} {...flat(g)} moveAtRest={moveAtRest && sparse} quiet={quiet?.has(line.id)} rule={rules?.get(line.id)} {...common} />
         })}
-        {fan != null && <HoverFan geometry={geometry} shownIds={shownIds} budget={fan} {...common} />}
+        {fan != null && <HoverFan geometry={geometry} shownIds={shownIds} budget={fan} rules={rules} {...common} />}
       </svg>
     </ViewportPortal>
   )
@@ -143,12 +151,14 @@ interface PathProps {
   moveAtRest?: boolean
   /** Faint at rest (see `LineLayerProps.quiet`). */
   quiet?: boolean
+  /** A display rule paints it (see `LineLayerProps.rules`). */
+  rule?: RuleLineLook
   onLineClick?: (line: BoardLine) => void
   onLineContextMenu?: (line: BoardLine, event: React.MouseEvent) => void
 }
 
 /** The rest of the pointed-at entity's lines: those not drawn at rest, strongest first. */
-function HoverFan({ geometry, shownIds, budget, ...common }: Omit<PathProps, 'line' | 'd' | 'arrow' | 'labelX' | 'labelY' | 'route' | 'length'> & { geometry: Geometry; shownIds: ReadonlySet<string>; budget: number }) {
+function HoverFan({ geometry, shownIds, budget, rules, ...common }: Omit<PathProps, 'line' | 'd' | 'arrow' | 'labelX' | 'labelY' | 'route' | 'length' | 'rule'> & { geometry: Geometry; shownIds: ReadonlySet<string>; budget: number; rules?: ReadonlyMap<string, RuleLineLook> }) {
   const focus = useBoardFocus()
   const pointed = usePointedEntity()
   if (!pointed) return null
@@ -157,7 +167,7 @@ function HoverFan({ geometry, shownIds, budget, ...common }: Omit<PathProps, 'li
     <g className="gx-lines__fan">
       {extra.map((line) => {
         const g = geometry(line)
-        return g && <LinePath key={line.id} line={line} {...flat(g)} {...common} />
+        return g && <LinePath key={line.id} line={line} {...flat(g)} rule={rules?.get(line.id)} {...common} />
       })}
     </g>
   )
@@ -166,7 +176,7 @@ function HoverFan({ geometry, shownIds, budget, ...common }: Omit<PathProps, 'li
 /** A relationship new in the draft: the canvases' "added" green. */
 const NEW_LINE = 'rgb(16 185 129)'
 
-const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route, length, look, weight, showDirection, sparse, moveAtRest, quiet, onLineClick, onLineContextMenu }: PathProps) {
+const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route, length, look, weight, showDirection, sparse, moveAtRest, quiet, rule, onLineClick, onLineContextMenu }: PathProps) {
   const light = useLineLight(line.id)
   const lit = light !== ''
   const dir = light.replace('+', '')
@@ -175,25 +185,31 @@ const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route,
   // for its dashes does not march.
   const moving = !link && (light.endsWith('+') || (!lit && !!moveAtRest)) && length / FLOW_PERIOD <= DASH_BUDGET
   const rest = look(line)
-  // A relationship drawn in this draft reads new (green) until it is pointed at.
+  // A relationship drawn in this draft reads new (green) until it is pointed at — a change outranks
+  // a rule; a rule's line keeps its colour lit too (as the Context View's).
   const added = line.members.some((m) => m.data?.isPending === 'create')
   const color = added && !lit ? NEW_LINE
+    : rule ? rule.color
     : link ? rest.color
     : dir === 'in' ? 'rgb(var(--nx-lineage-in-rgb))'
     : dir === 'out' || dir === 'on' ? 'rgb(var(--nx-lineage-out-rgb))'
     : rest.color
-  const hush = quiet && !lit
-  const width = hush ? 1 : lineStrokeWidth(baseWidth(line.weight), lit ? 'highlighted' : 'idle', weight)
-  const opacity = lit ? 0.95 : hush ? 0.18 : line.partial ? 0.35 : link ? 0.55 : line.rollup ? 0.5 : 0.65
+  // A rule's line reads at rest: never hushed, never fainter than 0.85.
+  const hush = quiet && !lit && !rule
+  const width = hush ? 1 : lineStrokeWidth(rule ? rule.width : baseWidth(line.weight), lit ? 'highlighted' : 'idle', weight)
+  const resting = lit ? 0.95 : hush ? 0.18 : line.partial ? 0.35 : link ? 0.55 : line.rollup ? 0.5 : 0.65
+  const opacity = rule ? Math.max(resting, lit ? 0.95 : 0.85) : resting
   // Hushed, a lineage line is a plain hairline: a dash's texture would still draw the eye.
-  const dash = dashFor(link ? rest.dash : hush ? 'none' : lineDash({ isGhost: line.rollup, dashArray: rest.dash }, lit || sparse), length)
+  const dash = dashFor(rule ? dashArrayOf(rule.dash, width) ?? 'none'
+    : link ? rest.dash : hush ? 'none' : lineDash({ isGhost: line.rollup, dashArray: rest.dash }, lit || sparse), length)
   const badge = link ? `${rest.label ?? line.types[0]}${line.weight > 1 ? ` · ${formatCount(line.weight)}` : ''}` : formatCount(line.weight)
   return (
-    <g className={cn('gx-line', lit && 'gx-lit')} data-line-id={line.id} data-line-kind={line.kind} data-line-type={link ? line.types[0] : undefined} data-route={route} data-line-change={added ? 'added' : undefined}>
+    <g className={cn('gx-line', lit && 'gx-lit')} data-line-id={line.id} data-line-kind={line.kind} data-line-type={link ? line.types[0] : undefined} data-route={route} data-line-change={added ? 'added' : undefined} data-line-rule={rule?.color}>
       <path d={d} fill="none" stroke={color} strokeWidth={width} strokeOpacity={opacity} strokeLinecap="round" strokeDasharray={dash === 'none' ? undefined : dash} />
       {moving && <path d={d} className="gx-line__flow" fill="none" stroke={color} strokeWidth={Math.max(1.5, width * 0.8)} />}
       {showDirection && rest.arrow !== false && !hush && <path d={arrow} fill={color} fillOpacity={opacity} />}
       {lit && (link || line.weight > 1) && <CountBadge x={labelX} y={labelY} text={badge} color={color} />}
+      {lit && rule && rule.chips.length > 0 && <RuleDots x={labelX} y={labelY} chips={rule.chips} beside={link || line.weight > 1 ? badgeWidth(badge) / 2 : 0} />}
       <path
         d={d}
         className="gx-line__hit nopan"
@@ -214,12 +230,30 @@ const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route,
   )
 })
 
+const badgeWidth = (text: string) => 10 + text.length * 6
+
 function CountBadge({ x, y, text, color }: { x: number; y: number; text: string; color: string }) {
-  const w = 10 + text.length * 6
+  const w = badgeWidth(text)
   return (
     <g className="gx-line__count" transform={`translate(${x} ${y})`}>
       <rect x={-w / 2} y={-9} width={w} height={18} rx={9} fill="var(--nx-bg-elevated)" stroke={color} strokeWidth={1} />
       <text textAnchor="middle" dominantBaseline="central" fontSize={10.5} fontWeight={600} fill={color}>{text}</text>
+    </g>
+  )
+}
+
+/** The rules that paint a lit line, as dots in their colours beside its count badge (or where its
+ *  badge would be) — each named by its tooltip. */
+function RuleDots({ x, y, chips, beside }: { x: number; y: number; chips: RuleLineLook['chips']; beside: number }) {
+  const shown = chips.slice(0, 4)
+  const left = beside > 0 ? beside + 7 : -((shown.length - 1) * 9) / 2
+  return (
+    <g className="gx-line__rules" transform={`translate(${x} ${y})`} data-testid="line-rule-dots">
+      {shown.map((tag, i) => (
+        <circle key={tag.id} cx={left + i * 9} cy={0} r={3.5} fill={tag.color} stroke="var(--nx-bg-elevated)" strokeWidth={1.5}>
+          <title>{tag.name}</title>
+        </circle>
+      ))}
     </g>
   )
 }

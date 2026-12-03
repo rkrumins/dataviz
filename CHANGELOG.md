@@ -339,6 +339,15 @@ Every new capability ships behind its own switch, off by default.
     and out of sight the moment it was renamed. A card renamed with F2 or the menu's Rename now
     stays drawn, at its new place in the order. After a reload it takes its place like any other
     card, and the "+N more" holding it says that something inside changed.
+  - **Display rules on the board:** the view's display rules paint the board as they paint the
+    Context View. A card, island or section a rule matches takes the rule's tint and frame (solid
+    or dashed), and a table's columns take theirs row by row, alongside a row's selection and
+    search marks. The rule's chips name it: in a card's facts line, as dots on its type line where
+    there is no room for one, and on an open island's header. A relationship a rule matches is
+    drawn in the rule's colour, width and dash, and is never dimmed. A change mark outranks a
+    rule's tint and frame; in a trace, lines take no rule's look. The Property Manager's counts now
+    resolve on a Graph view (they stayed at "Counting…"). The graph harness shows all of it with
+    `rules=1`.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities
@@ -669,6 +678,8 @@ Every new capability ships behind its own switch, off by default.
 - On the new Graph canvas, a "+N more" counts one fewer for each entity a draft made in a container
   whose children are not all loaded (the server's count does not hold them yet), and an entity a
   save gives its real id may glide once to its place among its siblings.
+- On the new Graph canvas, as on the Context View, display rules paint only what has been loaded:
+  an entity a trace brings in that the board never loaded shows no rule's look in the trace.
 
 ---
 

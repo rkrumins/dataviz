@@ -2,7 +2,8 @@
  * The board in a draft, for the editing tests (boardEdit*.test.tsx): the estate's top level on
  * screen, a draft open on its view (or Published), a `/graph/changes` stub that records each save,
  * and the helpers that drive it — keys, chevrons, what is staged, and whether the server was ever
- * asked about something the draft made.
+ * asked about something the draft made. With `rules`, the view has display rules, and the server
+ * says which entities and relationships each matches, and how many (boardRules.test.tsx).
  */
 import 'fake-indexeddb/auto'
 import { act, fireEvent, render, renderHook, waitFor } from '@testing-library/react'
@@ -25,6 +26,8 @@ import { useStagedChangesStore } from '@/store/stagedChangesStore'
 import { useHierarchyBuilderStore } from '@/components/canvas/create/hierarchyBuilderStore'
 import { useStageEntityCreation } from '@/components/canvas/create/useStageEntityCreation'
 import { installJsdomLayout } from '@/test/canvasHarness'
+import { RemoteGraphProvider } from '@/providers/RemoteGraphProvider'
+import type { DisplayRuleConfig } from '@/types/schema'
 
 export const shape = { ...DEFAULT_SHAPE, domains: 3 }
 /** The estate the board is mounted on: `shape`, or one a test asks for. */
@@ -35,7 +38,16 @@ let restoreFetch = () => {}
 /** The `/graph/changes` saves the board sent. */
 export let saves: Array<{ ops: Array<{ op: string; kind: string; ref?: string }> }> = []
 
-function seed(draft: boolean) {
+/** A view's display rules, and what the server says each matches: entities and relationships, by id. */
+export interface BoardRules {
+  library: DisplayRuleConfig[]
+  entities?: Record<string, string[]>
+  edges?: Record<string, string[]>
+}
+let rules: BoardRules | null = null
+const plainInstanceOf = Function.prototype[Symbol.hasInstance]
+
+function seed(draft: boolean, edges: LineageEdge[] = []) {
   usePersonaStore.setState({ mode: 'technical' })
   useFeaturesStore.setState({ values: { ...DEFAULT_FEATURES, graphExplorerEnabled: true, editModeEnabled: true } } as never)
   // A draft is open on this view (its workspace, data source and view), or none is: Published.
@@ -73,7 +85,7 @@ function seed(draft: boolean) {
   const store = useCanvasStore.getState()
   store.forceCloseDrawer()
   store.clearSelection()
-  store.setGraph(topLevel(estate).map((id) => toCanvasNode(nodeOf(id, estate))), [] as LineageEdge[])
+  store.setGraph(topLevel(estate).map((id) => toCanvasNode(nodeOf(id, estate))), edges)
   store.setHydrationPhase('complete')
   useExplorerTopLevelFeed.getState().reset('v1')
 }
@@ -90,7 +102,7 @@ function stubFetch(assigned: Record<string, string>) {
     // What a delete takes with it: nothing past what the board holds.
     if (url.includes('/delete-impact')) return json({ nodes: [], edges: [], nodeTotal: 0, edgeTotal: 0 })
     if (url.includes('/versioning/')) return url.includes('/versioning/resolve') ? json({ graphId: 'g1', mainBranchId: 'main', mainHeadCommitSeq: 1 }) : json({}, 404)
-    return json(url.includes('/library') ? { viewId: 'v1', displayRules: [], savedQueries: [], canEdit: true } : {})
+    return json(url.includes('/library') ? { viewId: 'v1', displayRules: rules?.library ?? [], savedQueries: [], canEdit: true } : {})
   }) as typeof globalThis.fetch
   restoreFetch = () => { globalThis.fetch = original }
 }
@@ -115,8 +127,32 @@ function spied<T extends object>(provider: T): T {
   })
 }
 
+/** The server's answers to the rule engine: which of the asked entities and relationships each
+ *  rule matches, and each rule's total. */
+function answeringRules<T extends object>(provider: T, given: BoardRules): T {
+  return Object.assign(provider, {
+    searchMembership: async (body: { items: Array<{ id: string }>; urns?: string[]; edges?: Array<{ id: string }> }) => {
+      const urns = new Set(body.urns ?? [])
+      const edgeIds = new Set((body.edges ?? []).map((e) => e.id))
+      return {
+        matches: Object.fromEntries(body.items.map((i) => [i.id, (given.entities?.[i.id] ?? []).filter((u) => urns.has(u))])),
+        edgeMatches: Object.fromEntries(body.items.map((i) => [i.id, (given.edges?.[i.id] ?? []).filter((e) => edgeIds.has(e))])),
+        errors: {}, notes: [],
+      }
+    },
+    searchCounts: async (body: { items: Array<{ id: string }> }) => ({
+      counts: Object.fromEntries(body.items.map((i) => [i.id, {
+        count: (given.entities?.[i.id] ?? given.edges?.[i.id] ?? []).length, status: 'complete', sessionId: null, progress: null,
+      }])),
+      dataVersion: 'test', elapsedMs: 1,
+    }),
+    rulesAnswered: true,
+  })
+}
+
 export function board() {
-  const provider = spied(estateProvider(estate, 0, report))
+  const base = estateProvider(estate, 0, report)
+  const provider = spied(rules ? answeringRules(base, rules) : base)
   return (
     <MemoryRouter>
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -133,11 +169,21 @@ export function board() {
   )
 }
 
-export async function mount({ draft, assigned = {}, more }: { draft: boolean; assigned?: Record<string, string>; more?: Partial<EstateShape> }) {
+export async function mount({ draft, assigned = {}, more, rules: given, edges }: {
+  draft: boolean; assigned?: Record<string, string>; more?: Partial<EstateShape>; rules?: BoardRules; edges?: LineageEdge[]
+}) {
   estate = { ...shape, ...more }
+  rules = given ?? null
+  // The rule engine asks only the live API: with rules, this provider passes for it.
+  if (rules) {
+    Object.defineProperty(RemoteGraphProvider, Symbol.hasInstance, {
+      configurable: true,
+      value: (o: unknown) => !!(o && (o as { rulesAnswered?: boolean }).rulesAnswered) || plainInstanceOf.call(RemoteGraphProvider, o),
+    })
+  }
   installJsdomLayout()
   stubFetch(assigned)
-  seed(draft)
+  seed(draft, edges)
   saves = []
   calls = []
   report = { childPages: 0, topLevelPages: 0, rollupAsks: 0, edgeAsks: 0, inFlight: 0, maxInFlight: 0, trace: [] }
@@ -172,8 +218,13 @@ export async function openDomain(id: string) {
   await settled()
 }
 
-/** After each test: the real fetch back, and no query left on the page's address. */
+/** After each test: the real fetch back, the live API alone passing for itself, and no query left
+ *  on the page's address. */
 export function resetBoard() {
   restoreFetch()
+  if (rules) {
+    Object.defineProperty(RemoteGraphProvider, Symbol.hasInstance, { configurable: true, value: plainInstanceOf })
+    rules = null
+  }
   window.history.replaceState(null, '', '/')
 }

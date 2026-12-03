@@ -43,6 +43,8 @@ import { useAggregatedEdgesCacheVersion, useAggregatedLineage } from '@/hooks/us
 import { useGraphHydration } from '@/hooks/useGraphHydration'
 import { useHolderRollups } from '@/hooks/useHolderRollups'
 import { useViewLibrary } from '@/hooks/useViewLibrary'
+import { useDisplayRuleEngine } from '@/hooks/useDisplayRuleEngine'
+import { useDisplayRuleMatchStore } from '@/store/displayRuleMatchStore'
 import { useCanvasInteractions } from '@/hooks/useCanvasInteractions'
 import { useCanvasKeyboard } from '@/hooks/useCanvasKeyboard'
 import {
@@ -107,6 +109,7 @@ import { ZoomPill } from './chrome/ZoomPill'
 import { GraphBoard } from './GraphBoard'
 import type { TreeRouting } from './lines/geometry'
 import type { LineLayerProps, LineLook } from './lines/LineLayer'
+import { RuleLookMemory } from './lines/ruleLooks'
 import type { StructureLayerProps } from './lines/StructureLayer'
 import { easeOut, MORPH_MS, reducedMotion, TWEEN_MS } from './motion'
 import { layoutBoard, newLayoutCache, type BoardLayout, type Box } from './layout/board'
@@ -709,6 +712,15 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     if (line.kind === 'link') return { color, dash: LINK_DASH, arrow: def?.oneWay ?? true, label: def?.label }
     return { color, dash: edgeDashArray(line.rollup, def?.strokeStyle) }
   }, [typeLooks])
+  // The lines the view's relationship display rules paint, and how — for the relationships each
+  // line stands for. Not in a trace, whose lines stand for no relationships of their own (as the
+  // Context View); a trace's cards keep theirs.
+  const ruleMeta = useDisplayRuleMatchStore((s) => s.ruleMeta)
+  const ruleEdgeMatches = useDisplayRuleMatchStore((s) => s.matchEdgesByRule)
+  const [ruleLookMemory] = useState(() => new RuleLookMemory())
+  const ruleLooks = useMemo(
+    () => (traceOn ? undefined : ruleLookMemory.looks(ruleMeta, ruleEdgeMatches, onBoard)),
+    [traceOn, ruleLookMemory, ruleMeta, ruleEdgeMatches, onBoard])
   // The legend: what is on the board — lineage, and each link type — whether shown or not.
   const legendRows = useMemo<LegendRow[]>(() => {
     const rows: LegendRow[] = []
@@ -796,9 +808,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     moveAtRest: lineMotion === 'all',
     slots,
     tree: treeRouting,
+    rules: ruleLooks,
     onLineClick,
     onLineContextMenu,
-  }), [presented, quietLines, lineMode, lineBudget, look, lineWeight, showDirection, lineMotion, slots, treeRouting, onLineClick, onLineContextMenu])
+  }), [presented, quietLines, lineMode, lineBudget, look, lineWeight, showDirection, lineMotion, slots, treeRouting, ruleLooks, onLineClick, onLineContextMenu])
 
   // What lights when the reader points: every line, the selection, the reader's motion.
   const [focus] = useState(() => new BoardFocus())
@@ -1461,6 +1474,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   }, [rf])
   // ── The trace's session: its history in this view, links, kept traces and the dock ──
   const atRevision = useViewExecutionContext()?.asOfSeq != null
+  // The view's display rules: which entities (and relationships) each tags, asked of the server for
+  // what the board has loaded. Rules match through search, which reads the graph as it is now: off
+  // at a past revision (as the Context View).
+  useDisplayRuleEngine(atRevision ? null : viewId, { lines: true })
   /** The board's name for an entity it has loaded, as the board is when asked. */
   const boardName = useCallback((urn: string) => {
     const label = latest.current.nodeIndex.get(urn)?.data?.label

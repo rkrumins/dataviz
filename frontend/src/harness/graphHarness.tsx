@@ -41,7 +41,7 @@ import { usePersonaStore } from '../store/persona'
 import { usePreferencesStore, type CanvasDensity, type LineageRenderMode } from '../store/preferences'
 import { revealNodeOnCanvas } from '../store/canvasReveal'
 import { useSchemaStore } from '../store/schema'
-import { appLinks, DEFAULT_SHAPE, defaultEstate, ESTATE_PEOPLE, LINK_TYPES, modelProvider, type EstateShape, type HarnessReport } from './graphFixtures'
+import { appLinks, DEFAULT_SHAPE, defaultEstate, ESTATE_PEOPLE, FLOW_TYPE, LINK_TYPES, modelProvider, type EstateShape, type HarnessReport } from './graphFixtures'
 import { scaleEstate } from './graphScaleFixtures'
 import { estateSearch } from './graphSearch'
 import { RemoteGraphProvider } from '../providers/RemoteGraphProvider'
@@ -122,6 +122,42 @@ Object.assign(provider, {
   // What the search panels ask the live API besides: nothing to report.
   discoverSearchableProperties: async () => ({ labels: {}, edges: {}, blobOnlyLabels: [], elapsedMs: 0 }),
 })
+// `rules=1`: the view's display rules — a tint, a dashed frame, and one that styles relationships —
+// with the server's answers: which of the entities and relationships the engine asks about each one
+// matches (by its place in the estate), and how many in all (fixture numbers).
+const RULE_MATCH: Record<string, (id: string) => boolean> = {
+  gold: (urn) => /^d:[02]$|\/s:1$|\/t:0$|\/col:1$/.test(urn),
+  review: (urn) => /^d:1$|\/a:2$|\/col:3$/.test(urn),
+  critical: (id) => id.startsWith('link:SHARES_WITH:') || (id.startsWith('flow:') && id.split('>')[0].endsWith('/col:0')),
+}
+const RULE_COUNTS: Record<string, number> = { gold: 1240, review: 860, critical: 312 }
+const DISPLAY_RULES = params.get('rules') === '1' ? [
+  { id: 'gold', name: 'Gold tier', color: '#d97706', style: { fill: true } },
+  { id: 'review', name: 'Needs review', color: '#e11d48', style: { frame: 'dashed' } },
+  { id: 'critical', name: 'Critical feed', color: '#0d9488', target: 'relationships', style: { dash: 'dashed', width: 3 } },
+].map((rule, i) => ({
+  enabled: true, createdAt: `2026-01-0${i + 1}T00:00:00Z`,
+  predicate: rule.target ? { kind: 'edges', edgeTypes: ['SHARES_WITH', FLOW_TYPE] } : { kind: 'group', op: 'and', children: [] },
+  ...rule,
+})) : []
+if (DISPLAY_RULES.length > 0) {
+  Object.assign(provider, {
+    searchMembership: async (body: { items: Array<{ id: string }>; urns?: string[]; edges?: Array<{ id: string }> }) => {
+      if (LATENCY > 0) await new Promise((r) => setTimeout(r, LATENCY))
+      const pick = (id: string, asked: string[]) => asked.filter((x) => RULE_MATCH[id]?.(x))
+      const edges = (body.edges ?? []).map((e) => e.id)
+      return {
+        matches: Object.fromEntries(body.items.map((i) => [i.id, pick(i.id, body.urns ?? [])])),
+        edgeMatches: Object.fromEntries(body.items.map((i) => [i.id, pick(i.id, edges)])),
+        errors: {}, notes: [],
+      }
+    },
+    searchCounts: async (body: { items: Array<{ id: string }> }) => ({
+      counts: Object.fromEntries(body.items.map((i) => [i.id, { count: RULE_COUNTS[i.id] ?? 0, status: 'complete', sessionId: null, progress: null }])),
+      dataVersion: 'harness', elapsedMs: 1,
+    }),
+  })
+}
 const plainInstanceOf = Function.prototype[Symbol.hasInstance]
 Object.defineProperty(RemoteGraphProvider, Symbol.hasInstance, {
   value: (o: unknown) => o === provider || plainInstanceOf.call(RemoteGraphProvider, o),
@@ -139,7 +175,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.includes('/versioning/')) {
     return url.includes('/versioning/resolve') ? json({ graphId: 'g1', mainBranchId: 'main', mainHeadCommitSeq: 1 }) : json({ detail: 'not found' }, 404)
   }
-  return json(url.includes('/library') ? { viewId: 'harness-view', displayRules: [], savedQueries: [], canEdit: true } : {})
+  return json(url.includes('/library') ? { viewId: 'harness-view', displayRules: DISPLAY_RULES, savedQueries: [], canEdit: true } : {})
 }) as typeof globalThis.fetch
 
 usePersonaStore.setState({ mode: persona })

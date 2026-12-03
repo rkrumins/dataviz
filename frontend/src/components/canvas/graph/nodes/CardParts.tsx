@@ -25,6 +25,9 @@ import { useBoardEntity, useTraceMark } from '../state/boardTrace'
 import { columnType, dataTypeFamily, isPersonalData, type CardFacts, type DataTypeFamily } from './cardFacts'
 import { PortRails } from './PortRails'
 import { useChangeMark } from './useChangeMark'
+import { ruleAttributes, type RuleLook } from './useRuleLook'
+import { RuleChipRow } from '../../property-manager/DisplayRuleTagChips'
+import type { DisplayRuleTag } from '@/store/displayRuleMatchStore'
 
 /** The open/close pill: how many it holds, and a chevron. `nodrag`: React Flow would otherwise
  *  take a press that wanders a pixel for a node drag, and the click would never arrive. */
@@ -84,13 +87,14 @@ function OwnerChip({ owner }: { owner: NonNullable<CardFacts['owner']> }) {
   )
 }
 
-/** Who owns it, then its tags — only what the entity carries. */
-export function FactsLine({ facts }: { facts: CardFacts }) {
+/** The display rules that tag it, then who owns it and its tags — only what the entity carries. */
+export function FactsLine({ facts, rules }: { facts: CardFacts | null; rules?: ReadonlyArray<DisplayRuleTag> }) {
   return (
     <span className="gx-facts flex items-center gap-1.5 min-w-0 h-[18px] overflow-hidden">
-      {facts.owner && <span className="min-w-0 flex flex-shrink"><OwnerChip owner={facts.owner} /></span>}
-      {facts.tags.map((tag) => <TagChip key={tag} tag={tag} />)}
-      {facts.more > 0 && <span className="flex-shrink-0 text-[10.5px] font-medium text-ink-muted tabular-nums">+{facts.more}</span>}
+      {rules && rules.length > 0 && <RuleChipRow tags={rules} size="xs" max={2} className="flex-nowrap flex-shrink-0" />}
+      {facts?.owner && <span className="min-w-0 flex flex-shrink"><OwnerChip owner={facts.owner} /></span>}
+      {facts?.tags.map((tag) => <TagChip key={tag} tag={tag} />)}
+      {facts && facts.more > 0 && <span className="flex-shrink-0 text-[10.5px] font-medium text-ink-muted tabular-nums">+{facts.more}</span>}
     </span>
   )
 }
@@ -105,10 +109,12 @@ const FAMILY: Record<DataTypeFamily, { icon: LucideIcon; tone: string; says: str
   other: { icon: CircleDot, tone: 'text-ink-muted', says: 'Other' },
 }
 
-/** One of a rows card's rows — a table's column: what kind of value it holds, its name, its type
- *  as its source names it, and whether it holds personal data. A row that is not a column (no
- *  data type) shows its entity type's icon instead. */
-export function ColumnRow({ id, index, color, card }: { id: string; index: number; color: string; card: string }) {
+/** One of a rows card's rows — a table's column: what kind of value it holds, its name, the
+ *  display rules that tag it (dots), its type as its source names it, and whether it holds
+ *  personal data. A row that is not a column (no data type) shows its entity type's icon instead.
+ *  The rules' look is its card's to read (`useRowRuleLooks`: one selector for all its rows); a
+ *  change mark outranks it. */
+export function ColumnRow({ id, index, color, card, rule }: { id: string; index: number; color: string; card: string; rule?: RuleLook }) {
   const node = useBoardEntity(id)
   const selected = useCanvasStore((s) => s.selectedNodeIds.includes(id))
   const match = useIsMatch(id)
@@ -124,6 +130,7 @@ export function ColumnRow({ id, index, color, card }: { id: string; index: numbe
   const { raw, pii } = useMemo(() => ({ raw: columnType(data), pii: isPersonalData(data) }), [data])
   const family = FAMILY[dataTypeFamily(raw)]
   const Icon = family.icon
+  const painted = ruleAttributes(change ? undefined : rule?.look)
   return (
     <div
       className={cn(
@@ -132,17 +139,19 @@ export function ColumnRow({ id, index, color, card }: { id: string; index: numbe
         lightClass(light),
         match && 'gx-match',
       )}
-      style={{ height: t.rowH }}
+      style={{ height: t.rowH, ...painted.style }}
       id={`layer-node-${id}`}
       data-row-id={id}
       data-row-index={index}
       data-trace-role={traced?.role}
       data-gx-change={change}
+      {...painted.attrs}
     >
       {raw
         ? <Icon className={cn('gx-row-glyph w-3.5 h-3.5 flex-shrink-0 opacity-85', family.tone)} aria-label={family.says} />
         : <DynamicIcon name={type?.visual?.icon ?? generateIconFallback(typeId)} className="gx-row-glyph w-3 h-3 flex-shrink-0 opacity-70" style={{ color: type?.visual?.color ?? color }} />}
       <span className="gx-row-name truncate min-w-0 flex-1" title={name}>{name}</span>
+      {rule && rule.tags.length > 0 && <RuleChipRow tags={rule.tags} size="dot" max={3} className="gx-row-detail flex-shrink-0" />}
       {pii && <ShieldAlert className="gx-row-detail w-3 h-3 flex-shrink-0 text-rose-500" aria-label="Personal data" />}
       {raw && (
         <span className="gx-row-detail flex-shrink-0 max-w-[45%] truncate font-mono text-[10px] leading-[18px] h-[18px] px-1.5 rounded bg-black/[0.035] dark:bg-white/[0.06] text-ink-muted" title={raw}>

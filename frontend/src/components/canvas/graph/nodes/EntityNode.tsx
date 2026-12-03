@@ -49,6 +49,9 @@ import { PortRails } from './PortRails'
 import { MatchBadge } from './SearchMarks'
 import { searchClass, useSearchMark } from './searchMark'
 import { useChangeMark } from './useChangeMark'
+import { ruleAttributes, useRowRuleLooks, useRuleLook } from './useRuleLook'
+import { RuleChipRow } from '../../property-manager/DisplayRuleTagChips'
+import type { DisplayRuleTag } from '@/store/displayRuleMatchStore'
 
 /** How an entity reads: its name for this persona, its identifier, its type's look, and the
  *  system it lives in. */
@@ -114,8 +117,9 @@ function IconTile({ icon, color, size = 'lg' }: { icon: string; color: string; s
 }
 
 /** "Table · Snowflake" — its type and the system it lives in; with a count, how many it holds
- *  ("System · 6 applications"); in a trace, how much inside it is on the lineage. */
-function Meta({ look, count, noun, lineage }: { look: Look; count?: number | null; noun?: string; lineage?: string }) {
+ *  ("System · 6 applications"); in a trace, how much inside it is on the lineage; where a card has
+ *  no room for its facts line, the display rules that tag it as dots. */
+function Meta({ look, count, noun, lineage, dots }: { look: Look; count?: number | null; noun?: string; lineage?: string; dots?: ReadonlyArray<DisplayRuleTag> }) {
   return (
     <span className="gx-meta flex items-center gap-1.5 min-w-0 text-[11px] leading-[14px] text-ink-muted">
       <span className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ backgroundColor: look.color }} aria-hidden />
@@ -125,6 +129,7 @@ function Meta({ look, count, noun, lineage }: { look: Look; count?: number | nul
         {lineage && <> · <span className="gx-lineage-count font-medium text-accent-lineage">{lineage}</span></>}
         {look.source && <> · {look.source}</>}
       </span>
+      {dots && dots.length > 0 && <RuleChipRow tags={dots} size="dot" max={3} className="flex-shrink-0" />}
     </span>
   )
 }
@@ -179,10 +184,14 @@ function PathChip({ path }: { path: readonly string[] }) {
   )
 }
 
+const NO_RULES: ReadonlyArray<DisplayRuleTag> = []
+
 /** A card's words, each line a fixed height (`CARD_LINE`: Flow's path 16, name 18 a line,
  *  identifier 12, type line 14, facts 18, 2 apart), centred in the card: where it sits (Flow), its
- *  name, its identifier (Technical view), its type line, and its facts. */
-function CardText({ look, facts, lines, path, note, lineage }: { look: Look; facts: CardFacts | null; lines: 1 | 2; path?: readonly string[]; note?: ReactNode; lineage?: string }) {
+ *  name, its identifier (Technical view), its type line, and its facts — the display rules that tag
+ *  it first. Where the density leaves no room for a facts line (`room`), the rules are dots on the
+ *  type line. */
+function CardText({ look, facts, rules = NO_RULES, room = false, lines, path, note, lineage }: { look: Look; facts: CardFacts | null; rules?: ReadonlyArray<DisplayRuleTag>; room?: boolean; lines: 1 | 2; path?: readonly string[]; note?: ReactNode; lineage?: string }) {
   return (
     <span className="gx-text flex flex-col justify-center gap-0.5 min-w-0 flex-1">
       {path && path.length > 0 && <PathChip path={path} />}
@@ -197,8 +206,8 @@ function CardText({ look, facts, lines, path, note, lineage }: { look: Look; fac
           {look.technical.value}
         </span>
       )}
-      {note ?? <Meta look={look} lineage={lineage} />}
-      {facts && <FactsLine facts={facts} />}
+      {note ?? <Meta look={look} lineage={lineage} dots={room ? undefined : rules} />}
+      {(facts || (room && rules.length > 0)) && <FactsLine facts={facts} rules={rules} />}
     </span>
   )
 }
@@ -412,6 +421,8 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
   const lineage = useLineageNote(id, entity.expanded)
   const change = useChangeMark(id, node?.data?.isPending)
   const changedInside = useChangedInside(id)
+  const rule = useRuleLook(id, change !== undefined)
+  const painted = ruleAttributes(rule.look)
   return (
     <div
       className={cn(
@@ -424,19 +435,23 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
         inside && 'gx-inside',
         searchClass(mark),
       )}
-      style={{ '--gx-type': look.color } as CSSProperties}
+      style={{ '--gx-type': look.color, ...painted.style } as CSSProperties}
       id={`layer-node-${id}`}
       data-entity-id={id}
       data-trace-role={traced?.role}
       data-gx-change={change}
+      {...painted.attrs}
     >
+      {rule.look.frameKind && <span className="gx-rule-frame" aria-hidden />}
       {mark.below > 0 && <MatchBadge id={id} count={mark.below} className="gx-match-corner" />}
       {changedInside && <ChangedInside />}
       <IconTile icon={look.icon} color={look.color} />
       <CardText
         look={look}
         facts={facts}
-        lines={facts ? 1 : t.titleLines}
+        rules={rule.tags}
+        room={t.facts}
+        lines={facts || (t.facts && rule.tags.length > 0) ? 1 : t.titleLines}
         path={data.path}
         note={entity.expanded && (entity.empty || (entity.failed && entity.loadedChildren === 0)) ? <CardNote id={id} entity={entity} /> : undefined}
         lineage={lineage}
@@ -518,6 +533,12 @@ function HeadFigures({ id }: { id: string }) {
   )
 }
 
+/** The display rules that tag an open container, as chips in its header. */
+function HeadRules({ tags }: { tags: ReadonlyArray<DisplayRuleTag> }) {
+  if (tags.length === 0) return null
+  return <RuleChipRow tags={tags} size="xs" max={2} className="gx-rule-chips flex-nowrap flex-shrink-0" />
+}
+
 /** An open container at the first or second level: an island — a region tinted in its type's
  *  colour at the first level, a raised panel at the second — headed like a summary card: its glyph,
  *  the levels merged into it and its name, its type and how much of what it holds shows, the flows
@@ -538,14 +559,18 @@ function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; 
   const twoLines = chrome.header >= 52
   const mark = useSearchMark(id)
   const change = useChangeMark(id, node?.data?.isPending)
+  const rule = useRuleLook(id, change !== undefined)
+  const painted = ruleAttributes(rule.look)
   return (
     <div
       className={cn('gx-frame gx-island relative h-full w-full', selected && 'gx-selected', pulsing && 'lineage-pulse', pathClass(where), searchClass(mark))}
-      style={{ '--gx-type': look.color } as CSSProperties}
+      style={{ '--gx-type': look.color, ...painted.style } as CSSProperties}
       data-entity-id={id}
       data-island-level={entity.level}
       data-gx-change={change}
+      {...painted.attrs}
     >
+      {rule.look.frameKind && <span className="gx-rule-frame" aria-hidden />}
       {/* Its header is the island, to a link drawn onto it (a drop in its body lands on nothing). */}
       <div id={`layer-node-${id}`} className="gx-frame__header gx-island__head relative flex items-center gap-3" style={{ height: chrome.header, paddingInline: chrome.pad }}>
         <IconTile icon={look.icon} color={look.color} size={twoLines ? (entity.level === 1 ? 'lg' : 'md') : 'sm'} />
@@ -554,6 +579,7 @@ function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; 
           <span className="gx-meta truncate text-[11.5px] leading-[15px] text-ink-muted">{holding}</span>
         </div>
         {mark.below > 0 && <MatchBadge id={id} count={mark.below} />}
+        <HeadRules tags={rule.tags} />
         <HeadFigures id={id} />
         {facts && entity.level === 1 && <span className="gx-head-facts flex-shrink min-w-0 max-w-[260px] flex"><FactsLine facts={facts} /></span>}
         <HeadTools id={id} name={look.name} deep={entity.deep} editable={!change?.startsWith('removed')} />
@@ -584,14 +610,18 @@ function SectionView({ id, data, selected }: { id: string; data: EntityNodeData;
   const noun = useChildNoun(look.childNoun, entity.childCount ?? entity.loadedChildren)
   const mark = useSearchMark(id)
   const change = useChangeMark(id, node?.data?.isPending)
+  const rule = useRuleLook(id, change !== undefined)
+  const painted = ruleAttributes(rule.look)
   return (
     <div
       className={cn('gx-frame gx-section relative h-full w-full', selected && 'gx-selected', pulsing && 'lineage-pulse', pathClass(where), searchClass(mark))}
-      style={{ '--gx-type': look.color } as CSSProperties}
+      style={{ '--gx-type': look.color, ...painted.style } as CSSProperties}
       data-entity-id={id}
       data-section-level={entity.level}
       data-gx-change={change}
+      {...painted.attrs}
     >
+      {rule.look.frameKind && <span className="gx-rule-frame" aria-hidden />}
       <div id={`layer-node-${id}`} className="gx-frame__header gx-section__head relative flex items-center gap-2" style={{ height: chrome.header, paddingInline: chrome.pad }}>
         <IconTile icon={look.icon} color={look.color} size="sm" />
         <div className="gx-tab min-w-0 flex-1 flex items-center gap-2">
@@ -599,6 +629,7 @@ function SectionView({ id, data, selected }: { id: string; data: EntityNodeData;
           <span className="gx-meta flex-shrink-0 text-[11px] text-ink-muted whitespace-nowrap">{holding}</span>
         </div>
         {mark.below > 0 && <MatchBadge id={id} count={mark.below} />}
+        <HeadRules tags={rule.tags} />
         <HeadFigures id={id} />
         <HeadTools id={id} name={look.name} deep={entity.deep} editable={!change?.startsWith('removed')} />
         <MenuButton id={id} name={look.name} />
@@ -630,6 +661,9 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
   const traced = useTraceMark(id)
   const change = useChangeMark(id, node?.data?.isPending)
   const changedBehind = useChangeBehind(id)
+  const rule = useRuleLook(id, change !== undefined)
+  const painted = ruleAttributes(rule.look)
+  const rowRules = useRowRuleLooks(entity.rows)
   return (
     <div
       className={cn(
@@ -641,23 +675,25 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
         inside && 'gx-inside',
         searchClass(mark),
       )}
-      style={{ '--gx-type': look.color } as CSSProperties}
+      style={{ '--gx-type': look.color, ...painted.style } as CSSProperties}
       id={`layer-node-${id}`}
       data-entity-id={id}
       data-trace-role={traced?.role}
       data-gx-change={change}
+      {...painted.attrs}
     >
+      {rule.look.frameKind && <span className="gx-rule-frame" aria-hidden />}
       {mark.below > 0 && <MatchBadge id={id} count={mark.below} className="gx-match-corner" />}
       {changedBehind && <ChangedInside />}
       <div className="gx-rows-head relative flex items-center gap-2.5 px-2.5" style={{ height: t.cardH }}>
         <IconTile icon={look.icon} color={look.color} />
-        <CardText look={look} facts={facts} lines={facts ? 1 : t.titleLines} path={data.path} />
+        <CardText look={look} facts={facts} rules={rule.tags} room={t.facts} lines={facts || (t.facts && rule.tags.length > 0) ? 1 : t.titleLines} path={data.path} />
         <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
         <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} editable={!change?.startsWith('removed')} />
         <PortRails end={id} />
       </div>
       <div className="gx-rows-list">
-        {entity.rows.map((rowId, i) => <ColumnRow key={rowId} id={rowId} index={i} color={look.color} card={id} />)}
+        {entity.rows.map((rowId, i) => <ColumnRow key={rowId} id={rowId} index={i} color={look.color} card={id} rule={rowRules[i]} />)}
         {entity.rows.length === 0 && entity.loading && [0, 1, 2].map((i) => (
           <div key={i} className="flex items-center gap-2 px-3 border-t border-black/[0.045] dark:border-white/[0.05]" style={{ height: t.rowH }}>
             <span className="h-2 rounded-full bg-black/[0.07] dark:bg-white/[0.08] animate-pulse" style={{ width: `${55 - i * 12}%` }} />
@@ -721,6 +757,8 @@ function SummaryView({ id, data, selected }: { id: string; data: EntityNodeData;
   const out = crossing?.out ?? 0
   const mark = useSearchMark(id)
   const change = useChangeMark(id, node?.data?.isPending)
+  const rule = useRuleLook(id, change !== undefined)
+  const painted = ruleAttributes(rule.look)
   return (
     <div
       className={cn(
@@ -731,11 +769,13 @@ function SummaryView({ id, data, selected }: { id: string; data: EntityNodeData;
         pathClass(where),
         searchClass(mark),
       )}
-      style={{ '--gx-type': look.color } as CSSProperties}
+      style={{ '--gx-type': look.color, ...painted.style } as CSSProperties}
       id={`layer-node-${id}`}
       data-entity-id={id}
       data-gx-change={change}
+      {...painted.attrs}
     >
+      {rule.look.frameKind && <span className="gx-rule-frame" aria-hidden />}
       {mark.below > 0 && <MatchBadge id={id} count={mark.below} className="gx-match-corner" />}
       <div className="gx-summary__head relative flex items-center gap-3 px-3 rounded-t-[15px]" style={{ height: t.heroH - KPI_ROW_H }}>
         <IconTile icon={look.icon} color={look.color} />
@@ -747,7 +787,7 @@ function SummaryView({ id, data, selected }: { id: string; data: EntityNodeData;
         {into > 0 && <Figure icon={ArrowDownLeft} value={formatCount(into)} label="in" tone="in" />}
         {out > 0 && <Figure icon={ArrowUpRight} value={formatCount(out)} label="out" tone="out" />}
         <span className="flex-1" />
-        {facts && <FactsLine facts={facts} />}
+        {(facts || rule.tags.length > 0) && <FactsLine facts={facts} rules={rule.tags} />}
       </div>
       <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} editable={!change?.startsWith('removed')} />
       <PortRails end={id} />

@@ -931,6 +931,81 @@
   line-height: 1.1;
 }
 
+/* ── Display rules ───────────────────────────────────────────── */
+
+/* What a view's display rules paint (nodes/useRuleLook.ts): a tint in the rule's colour — as the
+   Context View's rows (`globals.css`, `.nx-row-card[data-rule-fill]`), on the board's own surface —
+   and a frame. A tint is a background COLOUR, so hover, selection and a trace's washes (background
+   images) still paint over it; at far zoom a painted card is a block in the rule's colour rather
+   than its type's. These come after the level-of-detail rules, and outrank them where both apply. */
+.gx-board .gx-card[data-gx-rule-fill] {
+  background-color: color-mix(in srgb, var(--gx-rule-fill) 14%, var(--nx-bg-elevated));
+}
+.dark .gx-board .gx-card[data-gx-rule-fill] {
+  background-color: color-mix(in srgb, var(--gx-rule-fill) 20%, var(--nx-bg-elevated));
+}
+[data-frosted-cards] .gx-board .gx-card[data-gx-rule-fill] {
+  background-color: color-mix(in srgb, var(--gx-rule-fill) 16%, color-mix(in srgb, var(--nx-bg-elevated) 72%, transparent));
+}
+.gx-board .gx-island[data-gx-rule-fill] {
+  background: color-mix(in srgb, var(--gx-rule-fill) 10%, var(--nx-bg-canvas));
+}
+.gx-board .gx-island[data-island-level='2'][data-gx-rule-fill] {
+  background: color-mix(in srgb, var(--gx-rule-fill) 8%, var(--nx-bg-elevated));
+}
+.dark .gx-board .gx-island[data-gx-rule-fill] {
+  background: color-mix(in srgb, var(--gx-rule-fill) 16%, var(--nx-bg-canvas));
+}
+.dark .gx-board .gx-island[data-island-level='2'][data-gx-rule-fill] {
+  background: color-mix(in srgb, var(--gx-rule-fill) 12%, var(--nx-bg-elevated));
+}
+.gx-board .gx-section[data-gx-rule-fill] {
+  background: color-mix(in srgb, var(--gx-rule-fill) 8%, transparent);
+}
+.dark .gx-board .gx-section[data-gx-rule-fill] {
+  background: color-mix(in srgb, var(--gx-rule-fill) 12%, transparent);
+}
+.gx-board[data-lod='far'] .gx-card[data-gx-rule-fill] {
+  background: color-mix(in srgb, var(--gx-rule-fill) 30%, var(--nx-bg-canvas));
+  border-color: color-mix(in srgb, var(--gx-rule-fill) 55%, transparent);
+}
+/* A column's row: the tint as a background IMAGE, so the row's own background — its selection,
+   a search match, where a lit line meets it — still reads under it; a frame inside the row. */
+.gx-board .gx-row[data-gx-rule-fill] {
+  background-image: linear-gradient(color-mix(in srgb, var(--gx-rule-fill) 14%, transparent), color-mix(in srgb, var(--gx-rule-fill) 14%, transparent));
+}
+.dark .gx-board .gx-row[data-gx-rule-fill] {
+  background-image: linear-gradient(color-mix(in srgb, var(--gx-rule-fill) 20%, transparent), color-mix(in srgb, var(--gx-rule-fill) 20%, transparent));
+}
+.gx-board .gx-row[data-gx-rule-frame] {
+  outline: 2px solid var(--gx-rule-frame);
+  outline-offset: -2px;
+}
+.gx-board .gx-row[data-gx-rule-frame='dashed'] {
+  outline-style: dashed;
+}
+/* A card's frame: its own element over the card's edge (the outline is a change's, a search's or
+   a drop's), as wide on screen at every zoom as a change's ring. */
+.gx-board .gx-rule-frame {
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  border: calc(2px * var(--gx-inv-zoom, 1)) solid var(--gx-rule-frame);
+  pointer-events: none;
+}
+.gx-board [data-gx-rule-frame='dashed'] > .gx-rule-frame {
+  border-style: dashed;
+}
+.gx-board :is(.gx-card, .gx-section) > .gx-rule-frame {
+  left: -3px;
+}
+/* An open container's chips step back with its other details; a lit line's rule dots, with its
+   count, far out. */
+.gx-board:is([data-lod='mid'], [data-lod='far']) .gx-rule-chips,
+.gx-board[data-lod='far'] .gx-line__rules {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .gx-board .gx-card,
   .gx-board .gx-frame,
