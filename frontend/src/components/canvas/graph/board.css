@@ -698,6 +698,43 @@
   transition: none;
 }
 
+/* An entity carried by its grip (edit/useGripMove.ts): lines are seen through, the pointer says
+   it holds something, and where a drop would land wears the drop surfaces' language (dropKind.ts)
+   — a solid accent ring where it moves the data, a muted dashed one where it can't go (the chip
+   under the pointer says why). The top level, or the container the board is focused inside, rings
+   the whole board. */
+.gx-board[data-gx-gesture] .gx-line__hit {
+  pointer-events: none;
+}
+.gx-board[data-gx-gesture],
+.gx-board[data-gx-gesture] * {
+  cursor: grabbing !important;
+}
+.gx-board .react-flow__node[data-gx-drop='data'] > * {
+  outline: calc(2px * var(--gx-inv-zoom, 1)) solid rgb(var(--nx-accent-lineage-rgb));
+  outline-offset: calc(3px * var(--gx-inv-zoom, 1));
+  box-shadow: 0 0 0 calc(7px * var(--gx-inv-zoom, 1)) rgb(var(--nx-accent-lineage-rgb) / 0.16);
+}
+.gx-board .react-flow__node[data-gx-drop='blocked'] > * {
+  outline: calc(2px * var(--gx-inv-zoom, 1)) dashed rgb(148 163 184 / 0.85);
+  outline-offset: calc(3px * var(--gx-inv-zoom, 1));
+}
+.gx-board[data-gx-drop]::after {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  z-index: 5;
+  border-radius: 16px;
+  pointer-events: none;
+}
+.gx-board[data-gx-drop='data']::after {
+  box-shadow: inset 0 0 0 2px rgb(var(--nx-accent-lineage-rgb) / 0.8), inset 0 0 48px rgb(var(--nx-accent-lineage-rgb) / 0.12);
+}
+.gx-board[data-gx-drop='blocked']::after {
+  outline: 2px dashed rgb(148 163 184 / 0.7);
+  outline-offset: -2px;
+}
+
 /* Arriving cards ease in; nothing else animates on its own. On the card, never on React Flow's
    node wrapper: the wrapper's transform IS its position. */
 .gx-board .gx-card,

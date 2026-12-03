@@ -296,6 +296,16 @@ Every new capability ships behind its own switch, off by default.
     open them), and the drawers' **Locate all** shows every entity on the board. On Published and in
     a trace the menus read, and offer none of it. Duplicate… no longer asks the server about what a
     draft made, on any canvas.
+  - **Moving an entity by its grip:** in a draft you may write, a card's hover tools — and an open
+    container's header — carry a grip. Drag an entity by it onto another and it moves inside it: a
+    change to the data, staged for Review & Save, with a notice that offers **Undo**. A chip under
+    the pointer says what a drop there would do ("Move inside Billing · changes the data", "Move to
+    the top level · changes the data") or why it can't (a type that can't hold it, a type that
+    needs a parent, a container deleted in this draft), and where it would land wears a ring. The
+    empty board is the top level — or the container the board is focused inside; a "+N more" or a
+    deck stands for its container. **Esc** puts it down, the board pans near its edge, and the
+    click a drop makes selects nothing. A plain drag of a card still only arranges the view. None
+    of it on Published, in a trace, or for what the draft deletes.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

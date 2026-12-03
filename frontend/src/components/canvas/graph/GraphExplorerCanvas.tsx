@@ -56,6 +56,7 @@ import { useConnectionVisibility } from '@/store/connectionVisibility'
 import { useCanvasReveal } from '@/store/canvasReveal'
 import { EXPLORER_TOP_LEVEL_PAGE, useExplorerTopLevelFeed } from '@/store/graphExplorer'
 import { usePersonaMode } from '@/store/persona'
+import { resolveEntityName } from '@/lib/entityDisplayName'
 import { usePreferencesStore } from '@/store/preferences'
 import { normalizeEdgeType, useActiveView, useSchemaStore } from '@/store/schema'
 import { useAuthStore } from '@/store/auth'
@@ -92,7 +93,7 @@ import { Kbd } from '@/components/ui/Kbd'
 import { isTempUrn } from '../context-view/assignmentMutations'
 import { ChangeNavigator } from '../context-view/ChangeNavigator'
 import { StagedChangesPanel } from '../context-view/StagedChangesPanel'
-import { BoardActionsContext, BoardTokensContext, type BoardActions } from './boardContext'
+import { BoardActionsContext, BoardTokensContext, BoardWritableContext, type BoardActions } from './boardContext'
 import { ArrangeMenu } from './chrome/ArrangeMenu'
 import { BoardLead } from './chrome/BoardLead'
 import { BoardLegend, type LegendRow } from './chrome/BoardLegend'
@@ -129,6 +130,8 @@ import { useBoardDeletes } from './edit/useBoardDeletes'
 import { useBoardDuplicate } from './edit/useBoardDuplicate'
 import { useBoardRename } from './edit/useBoardRename'
 import { remapHeld } from './edit/remapHeld'
+import { useGripMove } from './edit/useGripMove'
+import { GripGhost } from './edit/GripGhost'
 import { CHANGES_MAX, changedAncestors, changeMarks } from './model/changes'
 import { BoardChanges, BoardChangesContext } from './state/boardChanges'
 import { MAX_TRACE_SEEDS, traceSeedAddition } from '@/hooks/useCanvasTraceWalk'
@@ -639,6 +642,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // An entity's menu, opened from somewhere other than its own node (a level named in an island's
   // tab); set once the canvas's interactions exist, below.
   const openMenu = useRef<BoardActions['openMenu']>(() => {})
+  // An entity's grip pressed: set once the gesture exists (below, with the draft).
+  const gripStart = useRef<BoardActions['grip']>(() => {})
 
   // What handlers read: always the latest, never a re-created callback.
   const latest = useRef({ visible, layout, containment, nodeIndex, loadingNodes, pagerHasMore, loadChildren, cancelChildLoad, askFrontier })
@@ -1675,6 +1680,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     focusInside: (id) => goTo([...pathTo(id), id], { diveInto: id }),
     reach: (id) => goTo(pathTo(id), { pulse: id }),
     openMenu: (id, event) => openMenu.current(id, event),
+    grip: (id, event) => gripStart.current(id, event),
     reveal: (id) => { void reveal(id) },
     unfold: (id, openIt) => {
       if (tracingRef.current) return
@@ -1831,6 +1837,29 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     moved: (childId) => { void reveal(childId) },
     reach: draft.reach,
   })
+  // The grip: an entity dragged by it moves inside what it is dropped on — a change to the data.
+  // A tile, a skeleton or a deck stands for its container (the top level's for the top); an
+  // edge chip, for nothing.
+  const grip = useGripMove({
+    canWrite,
+    scopeRoot: () => explorer.getState().scope.at(-1) ?? null,
+    standsFor: (nodeId) => {
+      const { visible: tree, layout: at } = latest.current
+      const item = tree.items.get(nodeId)
+      if (item?.kind === 'entity') return item.id
+      if (item?.kind === 'more') return item.ownerId
+      if (item?.kind === 'skeleton') return item.parentId
+      const deck = at.decks?.get(nodeId)
+      return deck ? deck.parent : undefined
+    },
+    nameOf: (id) => resolveEntityName(latest.current.nodeIndex.get(id)?.data, persona, id),
+    camera: () => rf,
+    onTake: () => focus.point(null),
+  })
+  useLayoutEffect(() => { gripStart.current = grip.start })
+  // The board stops taking edits (a trace begins, the draft closes): what the grip holds is put down.
+  const cancelGrip = grip.cancel
+  useEffect(() => { if (!canEditGraph || tracing) cancelGrip() }, [canEditGraph, tracing, cancelGrip])
   // The right rail: making entities takes it (an explicit act), so the builder is never hidden
   // behind a drawer left open; a trace takes no edits, and the drawers have it back meanwhile.
   const builderMounted = useHierarchyBuilderStore((s) => s.isOpen && s.surface === 'rail')
@@ -2127,6 +2156,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     <BoardMatchesContext.Provider value={boardMatches}>
     <BoardTraceContext.Provider value={boardTrace}>
     <BoardChangesContext.Provider value={boardChanges}>
+    <BoardWritableContext.Provider value={editable}>
     <ViewSearchSessionContext.Provider value={search}>
     <ViewRowSearchContext.Provider value={search.rowSearch}>
     {/* Whatever the reader does next is theirs: an entity just gone to stops pulling the camera
@@ -2436,6 +2466,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
           return false
         }}
       />
+      <GripGhost store={grip.store} />
       <CommandPalette
         isOpen={interactions.state.commandPalette.isOpen}
         onClose={interactions.closeCommandPalette}
@@ -2451,6 +2482,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     </div>
     </ViewRowSearchContext.Provider>
     </ViewSearchSessionContext.Provider>
+    </BoardWritableContext.Provider>
     </BoardChangesContext.Provider>
     </BoardTraceContext.Provider>
     </BoardMatchesContext.Provider>

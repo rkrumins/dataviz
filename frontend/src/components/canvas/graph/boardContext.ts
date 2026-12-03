@@ -2,7 +2,7 @@
  * What the board's cards can ask the canvas to do, and the geometry they draw to. Both are given
  * by context with stable identities, so no card re-renders because the canvas did.
  */
-import { createContext, useContext, type MouseEvent } from 'react'
+import { createContext, useContext, type MouseEvent, type PointerEvent } from 'react'
 import { boardTokens, type BoardTokens } from './layout/tokens'
 
 export interface BoardActions {
@@ -33,13 +33,19 @@ export interface BoardActions {
   showMatches: (id: string) => void
   /** Trace an entity's lineage: the board becomes the trace, upstream left, downstream right. */
   trace: (id: string) => void
+  /** Its grip is pressed: dragged by it, the entity moves inside another (a change to the data). */
+  grip: (id: string, event: PointerEvent) => void
 }
 
 const noop = () => {}
-const NOOP_ACTIONS: BoardActions = { toggle: noop, showMore: noop, openDetails: noop, retry: noop, prefetch: noop, focusInside: noop, reach: noop, openMenu: noop, reveal: noop, unfold: noop, searchInside: noop, showMatches: noop, trace: noop }
+const NOOP_ACTIONS: BoardActions = { toggle: noop, showMore: noop, openDetails: noop, retry: noop, prefetch: noop, focusInside: noop, reach: noop, openMenu: noop, reveal: noop, unfold: noop, searchInside: noop, showMatches: noop, trace: noop, grip: noop }
 
 export const BoardActionsContext = createContext<BoardActions>(NOOP_ACTIONS)
 export const useBoardActions = () => useContext(BoardActionsContext)
+
+/** The board takes edits now: a draft the reader may write, with no trace holding it. */
+export const BoardWritableContext = createContext(false)
+export const useBoardWritable = () => useContext(BoardWritableContext)
 
 export const BoardTokensContext = createContext<BoardTokens>(boardTokens('comfortable'))
 export const useBoardTokens = () => useContext(BoardTokensContext)

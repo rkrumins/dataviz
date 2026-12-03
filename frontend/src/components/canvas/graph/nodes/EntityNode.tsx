@@ -24,7 +24,7 @@
  */
 import { memo, useMemo, type CSSProperties, type ReactNode } from 'react'
 import type { NodeProps } from '@xyflow/react'
-import { ArrowDownLeft, ArrowUpRight, ChevronRight, Ellipsis, Focus, GitBranch, Info, Layers, Plus, RotateCw, Search } from 'lucide-react'
+import { ArrowDownLeft, ArrowUpRight, ChevronRight, Ellipsis, Focus, GitBranch, GripVertical, Info, Layers, Plus, RotateCw, Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { useCanvasIdentityProperty } from '@/components/dataSource/NodeIdentity'
@@ -34,7 +34,7 @@ import { generateColorFromType, generateIconFallback } from '@/lib/type-visuals'
 import { useCanvasStore, type LineageNode } from '@/store/canvas'
 import { usePersonaMode } from '@/store/persona'
 import { usePreferencesStore } from '@/store/preferences'
-import { useBoardActions, useBoardTokens } from '../boardContext'
+import { useBoardActions, useBoardTokens, useBoardWritable } from '../boardContext'
 import { formatCount } from '../lines/geometry'
 import { frameChrome, KPI_ROW_H } from '../layout/tokens'
 import type { VisibleEntity } from '../model/types'
@@ -230,11 +230,31 @@ function CardNote({ id, entity }: { id: string; entity: VisibleEntity }) {
 const TOOL = 'nodrag nopan w-[22px] h-[22px] rounded-md flex items-center justify-center text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/10'
 const INLINE_TOOL = 'bg-canvas-elevated/90 shadow-sm'
 
-function HoverTools({ id, name, deep, holds = deep, edge = true }: { id: string; name: string; deep: boolean; holds?: boolean; edge?: boolean }) {
+/** Drag an entity by it to move it inside another — a change to the data (edit/useGripMove.ts).
+ *  Offered while the board takes edits; React Flow never drags a card by it (`nodrag`), so a plain
+ *  drag of the card still only arranges the view. */
+function Grip({ id, name, className }: { id: string; name: string; className: string }) {
+  const actions = useBoardActions()
+  return (
+    <button
+      type="button"
+      className={cn(className, 'cursor-grab touch-none')}
+      aria-label={`Move ${name} to another parent`}
+      title="Drag to move it inside another entity, or to the top level"
+      onPointerDown={(e) => { e.stopPropagation(); actions.grip(id, e) }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <GripVertical className="w-3.5 h-3.5" />
+    </button>
+  )
+}
+
+function HoverTools({ id, name, deep, holds = deep, edge = true, movable = false }: { id: string; name: string; deep: boolean; holds?: boolean; edge?: boolean; movable?: boolean }) {
   const actions = useBoardActions()
   // Drawn for the card under the pointer only: a board of hundreds of cards carries none of them.
   const pointed = useIsPointedAt(id)
   const tracing = useTracing()
+  const writable = useBoardWritable()
   if (!pointed) return null
   return (
     <span
@@ -245,6 +265,7 @@ function HoverTools({ id, name, deep, holds = deep, edge = true }: { id: string;
           : 'right-1.5 top-1/2 -translate-y-1/2',
       )}
     >
+      {movable && writable && <Grip id={id} name={name} className={cn(TOOL, !edge && INLINE_TOOL)} />}
       {deep && !tracing && (
         <button
           type="button"
@@ -416,17 +437,19 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
         lineage={lineage}
       />
       <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
-      <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} />
+      <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} movable={!change?.startsWith('removed')} />
       <PortRails end={id} />
     </div>
   )
 }
 
-/** An open container's tools in its header: focus inside it, its details. */
-function HeadTools({ id, name, deep }: { id: string; name: string; deep: boolean }) {
+/** An open container's tools in its header: its grip (in a draft), focus inside it, its details. */
+function HeadTools({ id, name, deep, movable = false }: { id: string; name: string; deep: boolean; movable?: boolean }) {
   const actions = useBoardActions()
+  const writable = useBoardWritable()
   return (
     <span className="gx-head-tools gx-tab-tool flex items-center gap-0.5 flex-shrink-0">
+      {movable && writable && <Grip id={id} name={name} className={TOOL} />}
       {deep && (
         <button
           type="button"
@@ -527,7 +550,7 @@ function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; 
         {mark.below > 0 && <MatchBadge id={id} count={mark.below} />}
         <HeadFigures id={id} />
         {facts && entity.level === 1 && <span className="gx-head-facts flex-shrink min-w-0 max-w-[260px] flex"><FactsLine facts={facts} /></span>}
-        <HeadTools id={id} name={look.name} deep={entity.deep} />
+        <HeadTools id={id} name={look.name} deep={entity.deep} movable={!change?.startsWith('removed')} />
         <MenuButton id={id} name={look.name} />
         <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
         <PortRails end={id} />
@@ -570,7 +593,7 @@ function SectionView({ id, data, selected }: { id: string; data: EntityNodeData;
         </div>
         {mark.below > 0 && <MatchBadge id={id} count={mark.below} />}
         <HeadFigures id={id} />
-        <HeadTools id={id} name={look.name} deep={entity.deep} />
+        <HeadTools id={id} name={look.name} deep={entity.deep} movable={!change?.startsWith('removed')} />
         <MenuButton id={id} name={look.name} />
         <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
         <PortRails end={id} />
@@ -621,7 +644,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
         <IconTile icon={look.icon} color={look.color} />
         <CardText look={look} facts={facts} lines={facts ? 1 : t.titleLines} path={data.path} />
         <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
-        <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} />
+        <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} movable={!change?.startsWith('removed')} />
         <PortRails end={id} />
       </div>
       <div className="gx-rows-list">
@@ -716,7 +739,7 @@ function SummaryView({ id, data, selected }: { id: string; data: EntityNodeData;
         <span className="flex-1" />
         {facts && <FactsLine facts={facts} />}
       </div>
-      <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} />
+      <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} movable={!change?.startsWith('removed')} />
       <PortRails end={id} />
     </div>
   )

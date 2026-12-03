@@ -304,6 +304,8 @@ export function GraphBoard({
       style={{ '--gx-title-lines': t.titleLines } as CSSProperties}
       data-testid="graph-board"
       onPointerOver={(e) => {
+        // An entity held by its grip lights nothing it passes over (edit/useGripMove.ts).
+        if (boardRef.current?.hasAttribute('data-gx-gesture')) return
         const p = pointedAt(e.target as Element)
         if (glide.get() !== null) passing.current = p
         else focus.point(p.entity, p.line, p.within)
