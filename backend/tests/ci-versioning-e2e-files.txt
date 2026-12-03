@@ -112,6 +112,7 @@ tests/integration/test_private_draft_read.py
 tests/integration/test_projection_builds_e2e.py
 tests/integration/test_projection_committed_rollups.py
 tests/integration/test_projection_converges.py
+tests/integration/test_projection_endpoints_at_seq.py
 tests/integration/test_projection_fencing_e2e.py
 tests/integration/test_projection_liveness_e2e.py
 tests/integration/test_projection_marker_live.py

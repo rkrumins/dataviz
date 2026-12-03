@@ -4610,6 +4610,21 @@ class FalkorProjector:
         if want and at_seq is None:
             await self._endpoints_from_heads(s, graph, main_id, want, urn_of, label_of)
             want = [e for e in want if e not in urn_of or e not in label_of]
+        elif want:
+            # As of ``at_seq`` (a pass pinned there): a node whose head on main is at or before
+            # it is that head's version, read by id (``_newest_rows``), where the log's
+            # ``DISTINCT ON`` below read every version it ever had there: five round trips in, a
+            # 500k + 500k graph's seed spent 24 s on each page's ends, and was still at it after
+            # 17 minutes; it takes 145 s now. One with no urn there (deleted, or never given one)
+            # is left to the log, as is one main changed since.
+            rows = await self._svc._newest_rows(s.execute, graph.id, main_id, want, at_seq,
+                                                _skeleton_columns)
+            for eid, (kind, row) in rows.items():
+                skeleton = _skeleton_of(kind, *row) if kind == "node" else None
+                if skeleton and skeleton.get("urn"):
+                    urn_of.setdefault(eid, str(skeleton["urn"]))
+                    label_of.setdefault(eid, str(skeleton.get("entityType") or "Entity"))
+            want = [e for e in want if e not in urn_of or e not in label_of]
         at = (NodeVersionORM.commit_seq <= at_seq,) if at_seq is not None else ()
         for chunk in _batches(want, _ENDPOINT_CHUNK):
             rows = (await s.execute(

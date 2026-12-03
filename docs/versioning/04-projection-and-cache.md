@@ -292,7 +292,9 @@ a page at a time (`_apply_paged`), and so is a rebuild of a graph too large to h
   relationship's ends are keyed as of the rebuild's seq too, where it checks the relationships the
   key holds and where it writes main's: keyed by what such a commit made of an end, one the key
   holds would be deleted, and one it lacks written against a node the rebuild did not write,
-  matching nothing.
+  matching nothing. An end whose head on main is at or before that seq is read from the head's
+  version, by id; only one main changed since, or one with no urn there, is read from the log,
+  whose `DISTINCT ON` reads every version the node ever had on main.
 - **Progress.** A paged window reports it too (`progress_done` / `progress_total`), in version
   rows.
 
