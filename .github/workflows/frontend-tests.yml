@@ -36,8 +36,10 @@ jobs:
     name: Frontend unit suite (required)
     runs-on: ubuntu-latest
     # The suite took 14 to 20 minutes here in November 2026 (19.8 on main at 6886150); at 20 a
-    # slower runner cancelled it part-way, as on PR #668's 04bb2da.
-    timeout-minutes: 30
+    # slower runner cancelled it part-way, as on PR #668's 04bb2da. In December it took 21 to 22
+    # (main at e7efffa3 and 43aa0db5), and at 30 slower runners cancelled it part-way twice on
+    # PR #707 (7bd90703, 70f9adfd: 1,422 of its 1,438 files done, no file stuck).
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
