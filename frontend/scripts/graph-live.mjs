@@ -285,7 +285,7 @@ async function walk(page, { view }) {
     const res = await answered
     if (!res) throw new Error(`typing "${QUERY}" sent no search`)
     if (res.status() !== 200) throw new Error(`the search answered ${res.status()}: ${(await res.text()).slice(0, 240)}`)
-    const option = page.getByRole('option', { name: new RegExp(QUERY) }).first()
+    const option = page.getByRole('option', { name: QUERY }).first()
     await option.waitFor({ timeout: 20_000 }).catch(() => { throw new Error(`no top match for "${QUERY}"`) })
     await option.click()
     await page.waitForSelector('.react-flow__node .gx-match', { timeout: 20_000 })

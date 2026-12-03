@@ -141,7 +141,7 @@ export const DeckTile = memo(function DeckTile({ id, data }: NodeProps<BoardNode
           align="center"
           sideOffset={10}
           collisionPadding={16}
-          className="z-50 w-[300px] max-h-[380px] flex flex-col rounded-2xl bg-canvas-elevated/95 backdrop-blur-xl border border-black/[0.08] dark:border-white/[0.08] shadow-2xl shadow-black/20 dark:shadow-black/50 p-1.5 animate-in fade-in zoom-in-95 duration-150"
+          className="z-50 w-[300px] max-h-[min(380px,var(--radix-popover-content-available-height))] flex flex-col rounded-2xl bg-canvas-elevated/95 backdrop-blur-xl border border-black/[0.08] dark:border-white/[0.08] shadow-2xl shadow-black/20 dark:shadow-black/50 p-1.5 animate-in fade-in zoom-in-95 duration-150"
           onPointerLeave={() => focus.show(null)}
         >
           <div className="px-2 pt-1.5 pb-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-muted">

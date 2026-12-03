@@ -73,7 +73,7 @@ export function BoardTrail({ steps, onGo }: {
                 <DropdownMenu.Content
                   sideOffset={6}
                   align="start"
-                  className="min-w-[200px] max-w-[320px] bg-canvas-elevated/95 backdrop-blur-xl border border-black/[0.10] dark:border-white/[0.08] rounded-xl shadow-2xl shadow-black/20 dark:shadow-black/40 p-1.5 z-50 animate-in fade-in zoom-in-95"
+                  className="min-w-[200px] max-w-[320px] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto bg-canvas-elevated/95 backdrop-blur-xl border border-black/[0.10] dark:border-white/[0.08] rounded-xl shadow-2xl shadow-black/20 dark:shadow-black/40 p-1.5 z-50 animate-in fade-in zoom-in-95"
                   onPointerLeave={() => focus.show(null)}
                 >
                   {folded.map((id) => <FoldedStep key={id} id={id} onGo={() => { focus.show(null); onGo(id) }} onPoint={(p) => focus.show(p)} />)}

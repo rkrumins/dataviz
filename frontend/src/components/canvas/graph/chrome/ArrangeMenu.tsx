@@ -74,7 +74,7 @@ export function ArrangeMenu({ onTidy, onSaveDefault, saveDefaultWhyNot, hasDefau
         <DropdownMenu.Content
           sideOffset={8}
           align="start"
-          className="w-[300px] bg-canvas-elevated/95 backdrop-blur-xl border border-black/[0.10] dark:border-white/[0.08] rounded-xl shadow-2xl shadow-black/20 dark:shadow-black/40 p-1.5 z-50 animate-in fade-in zoom-in-95"
+          className="w-[300px] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto bg-canvas-elevated/95 backdrop-blur-xl border border-black/[0.10] dark:border-white/[0.08] rounded-xl shadow-2xl shadow-black/20 dark:shadow-black/40 p-1.5 z-50 animate-in fade-in zoom-in-95"
         >
           {onTidy && (
             <>

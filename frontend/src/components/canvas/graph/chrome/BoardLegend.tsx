@@ -7,6 +7,7 @@
 import { useState } from 'react'
 import { Eye, EyeOff, Info, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import { PortLegend } from '../../context-view/LineageGuide'
 import { formatCount } from '../lines/geometry'
 
@@ -53,9 +54,12 @@ export function BoardLegend({ rows, hidden, onToggle, onSolo, onShowAll }: {
   return (
     <div className="relative">
       {open && (
-        <section
+        <AnchoredPanel
+          side="top"
+          offset={8}
+          role="region"
           aria-label="Legend"
-          className="absolute bottom-full left-0 mb-2 w-[304px] glass-panel-subtle rounded-xl shadow-lg p-3 flex flex-col gap-2.5 animate-in fade-in slide-in-from-bottom-1 duration-150"
+          className="w-[304px] glass-panel-subtle rounded-xl shadow-lg p-3 flex flex-col gap-2.5 animate-in fade-in slide-in-from-bottom-1 duration-150"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-[10px] font-semibold uppercase tracking-[0.1em] text-ink-muted">On the board</span>
@@ -118,7 +122,7 @@ export function BoardLegend({ rows, hidden, onToggle, onSolo, onShowAll }: {
           <p className="text-[10.5px] leading-snug text-ink-muted">
             Thicker lines carry more. Point at a card to light everything it is joined to; a hollow port has lineage off this board.
           </p>
-        </section>
+        </AnchoredPanel>
       )}
       <button
         type="button"
