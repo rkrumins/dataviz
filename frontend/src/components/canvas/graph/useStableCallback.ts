@@ -1,4 +1,4 @@
-import { useCallback, useInsertionEffect, useRef, type RefObject } from 'react'
+import { useCallback, useInsertionEffect, useRef, useState, type RefObject } from 'react'
 
 /** The latest `fn`, taken up as each render commits (before any layout effect runs). */
 function useLatest<F>(fn: F): RefObject<F> {
@@ -20,4 +20,23 @@ export function useStableCallback<F extends (...args: never[]) => unknown>(fn: F
   const latest = useLatest(fn)
   const call = useCallback((...args: Parameters<F>) => latest.current(...args), [latest])
   return call as unknown as F
+}
+
+type Handlers<T> = { [K in keyof T]: (...args: never[]) => unknown }
+
+/**
+ * One object of handlers for the component's life, each calling the latest one under its key —
+ * `useStableCallback` for an object handed on whole (a context's value). Its keys are the first
+ * render's, and each must always be a function.
+ */
+export function useStableHandlers<T extends Handlers<T>>(handlers: T): T {
+  const latest = useLatest(handlers)
+  // The keys, not the handlers: what the functions below are made in holds the ref and the names.
+  const keys = Object.keys(handlers) as (keyof T)[]
+  const [stable] = useState(() => {
+    const out = {} as Record<keyof T, (...args: unknown[]) => unknown>
+    for (const key of keys) out[key] = (...args) => (latest.current[key] as unknown as (...a: unknown[]) => unknown)(...args)
+    return out as unknown as T
+  })
+  return stable
 }

@@ -436,6 +436,11 @@ Every new capability ships behind its own switch, off by default.
     had loaded: after the scale harness's 300 random steps, 446 MB. Its handlers are now made once
     and call the latest: the same steps hold 116 MB, the board's own share 99 MB. The scale
     harness reports the board's heap apart from its stand-in server's and fails past a budget.
+  - **The board no longer holds on to every board it has drawn:** the structure's fault, in the
+    board itself. Each function the board kept from one render to the next held the render it was
+    made in, and the functions kept in that render, back to the first: after the scale harness's 300
+    random steps, 43 MB of past boards. Its handlers, and the actions its cards call, are now made
+    once and call the latest; the functions it reads while drawing are made from just what they read.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

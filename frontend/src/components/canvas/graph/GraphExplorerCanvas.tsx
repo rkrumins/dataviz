@@ -189,6 +189,7 @@ import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, wi
 import { createExplorerStore, directionOf, ExplorerStoreContext, KEPT_PER_CONTAINER, keptIndex, pinKey, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
 import { NODE_TYPE, newFlowCache, STUBS_PER_SIDE, toFlowNodes, toStubNodes, type BoardNode } from './toFlow'
 import { geometryCheck } from './layout/geometryCheck'
+import { useStableCallback, useStableHandlers } from './useStableCallback'
 import { PROBES, probe } from '@/lib/probes'
 
 export function GraphExplorerCanvas({ className }: { className?: string }) {
@@ -288,6 +289,68 @@ interface PendingReveal {
 /** What an entity is called on the board, for a note about where a reveal landed. */
 const nameOf = (node: LineageNode | undefined, id: string) => String(node?.data?.label ?? id)
 
+// ── The functions the board reads while it renders ───────────────
+// Each is made here, outside any render, from what it reads: memoised across renders, a function
+// made in a render would keep that render alive — and, through what that render memoised, every
+// render before it (useStableCallback.ts). Handlers are stable callbacks instead.
+type Containment = ReturnType<typeof containmentIndexOf>
+type EntityTypes = ReturnType<typeof useViewEntityTypes>
+type TypeLook = { color: string; strokeStyle: 'solid' | 'dashed' | 'dotted'; label: string; oneWay: boolean }
+const containsIn = (hierarchy: ReturnType<typeof useViewEntityTypeHierarchyMap>) => (t: string) => hierarchy[t]?.canContain ?? []
+const entityIn = (nodeIndex: ReadonlyMap<string, LineageNode>, walked: ReadonlyMap<string, LineageNode>) =>
+  (id: string) => nodeIndex.get(id) ?? walked.get(id)
+const walkedIn = (walked: ReadonlyMap<string, LineageNode>) => (id: string) => walked.get(id) ?? null
+const hasMoreIn = (exhausted: ReadonlyMap<string, number>, paging: ReturnType<typeof useCanvasStore.getState>['childPaging']) => (id: string) => {
+  if (exhausted.has(id) || isTempUrn(id)) return false
+  return paging[id]?.hasMore
+}
+const parentIn = (containment: Containment) => (id: string) => containment.parentEdgeOf.get(id)?.source
+const siblingEdgesIn = (memory: OrderMemory, links: ReadonlyMap<string, readonly SiblingEdge[]>, settled: boolean) =>
+  (container: string | null, kids: readonly string[]) => memory.edgesFor(container ?? TOP, kids, links.get(container ?? TOP) ?? NO_LINKS, settled)
+const typeColorIn = (entityOf: (id: string) => LineageNode | undefined, entityTypes: EntityTypes) => (id: string) => {
+  const type = String(entityOf(id)?.data?.type ?? '')
+  return entityTypes.find((et) => et.id === type)?.visual?.color ?? generateColorFromType(type)
+}
+const overviewColorIn = (typeColorOf: (id: string) => string) =>
+  (b: OverviewBlock) => (b.entity ? typeColorOf(b.entity) : 'rgb(var(--nx-accent-lineage-rgb))')
+const mapColorIn = (entityTypes: EntityTypes, entityOf: (id: string) => LineageNode | undefined) => {
+  const byType = new Map(entityTypes.map((et) => [et.id, et.visual?.color]))
+  return (n: BoardNode) => {
+    if (n.data.kind !== 'entity') return 'rgb(148 163 184 / 0.5)'
+    const type = String(entityOf(n.id)?.data?.type ?? '')
+    return byType.get(type) ?? generateColorFromType(type)
+  }
+}
+const edgeColorIn = (relationshipTypes: ReturnType<typeof useViewRelationshipTypes>, containmentTypes: string[]) =>
+  (type: string) => getEdgeTypeDefinition(type, relationshipTypes, containmentTypes).color
+const lookIn = (typeLooks: ReadonlyMap<string, TypeLook>) => (line: BoardLine): LineLook => {
+  const def = typeLooks.get(line.types[0] ?? 'AGGREGATED')
+  const color = def?.color ?? 'rgb(148 163 184)'
+  if (line.kind === 'link') return { color, dash: LINK_DASH, arrow: def?.oneWay ?? true, label: def?.label }
+  return { color, dash: edgeDashArray(line.rollup, def?.strokeStyle) }
+}
+/** Where the reader is: as loaded — a tile or a skeleton, the container it stands in; in a trace, as
+ *  the trace holds them. */
+const focusParentIn = (containment: Containment, visible: VisibleTree, traceParentOf: ((id: string) => string | undefined) | undefined) =>
+  (id: string) => (traceParentOf
+    ? visible.items.get(id)?.parentId ?? traceParentOf(id)
+    : containment.parentEdgeOf.get(id)?.source ?? visible.items.get(id)?.parentId ?? undefined)
+/** Tree: the lane an item is drawn in — a deck sits in the lane below the card its row hangs from. */
+const laneDepthIn = (layout: BoardLayout, visible: VisibleTree) => (id: string) => {
+  const deck = layout.decks?.get(id)
+  if (!deck) return visible.items.get(id)?.depth
+  return deck.parent ? (visible.items.get(deck.parent)?.depth ?? -1) + 1 : 0
+}
+/** Show only: the matches and what holds them; Hide: all but the matches — and, either way, what is
+ *  drawn all the same (`always`). */
+const filterIn = (mode: string, always: ReadonlySet<string>, matches: ReadonlySet<string>, below: ReadonlyMap<string, number>) =>
+  mode === 'isolate'
+    ? (id: string) => always.has(id) || matches.has(id) || (below.get(id) ?? 0) > 0
+    : (id: string) => always.has(id) || !matches.has(id)
+/** A narrowed table's row: its name, as this view shows it, holds what was typed. */
+const nameHasIn = (nodeIndex: ReadonlyMap<string, LineageNode>, persona: ReturnType<typeof usePersonaMode>, q: string) =>
+  (k: string) => resolveEntityName(nodeIndex.get(k)?.data, persona, k).toLowerCase().includes(q)
+
 function ExplorerCanvas({ className, start, userId }: { className?: string; start: GraphArrangement | null; userId: string | null }) {
   const isSchemaReady = useViewSchemaIsReady()
   const activeView = useActiveView()
@@ -332,12 +395,12 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // An entity staged in a draft (`urn:staged:…`) is not on the server: nothing is asked of it, and
   // a staged container opens to what was staged inside it.
   const { loadChildren: loadFromServer, loadChildrenBatch: loadBatchFromServer } = hydration
-  const loadChildren = useCallback<typeof loadFromServer>(
-    (id, options) => (isTempUrn(id) ? Promise.resolve(undefined) : loadFromServer(id, options)), [loadFromServer])
-  const loadChildrenBatch = useCallback<typeof loadBatchFromServer>((ids, options) => {
+  const loadChildren = useStableCallback<typeof loadFromServer>(
+    (id, options) => (isTempUrn(id) ? Promise.resolve(undefined) : loadFromServer(id, options)))
+  const loadChildrenBatch = useStableCallback<typeof loadBatchFromServer>((ids, options) => {
     const real = ids.filter((id) => !isTempUrn(id))
     return real.length > 0 ? loadBatchFromServer(real, options) : Promise.resolve()
-  }, [loadBatchFromServer])
+  })
   const feed = useExplorerTopLevelFeed()
 
   // ── A trace: a second frame, drawn in place of the board's own ──
@@ -359,14 +422,11 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
 
   const nodeIndex = useMemo(() => nodeIndexOf(nodes), [nodes])
   const containment = useMemo(() => containmentIndexOf(edges, containmentTypes), [edges, containmentTypes])
-  const canContain = useCallback((t: string) => hierarchy[t]?.canContain ?? [], [hierarchy])
+  const canContain = useMemo(() => containsIn(hierarchy), [hierarchy])
   /** An entity the board draws: as loaded, else as a trace walked it (a trace never loads what
    *  it reaches into the canvas store). */
-  const entityOf = useCallback((id: string) => nodeIndex.get(id) ?? traceEntities.get(id), [nodeIndex, traceEntities])
-  const pagerHasMore = useCallback((id: string) => {
-    if (exhaustedParents.has(id) || isTempUrn(id)) return false
-    return childPaging[id]?.hasMore
-  }, [exhaustedParents, childPaging])
+  const entityOf = useMemo(() => entityIn(nodeIndex, traceEntities), [nodeIndex, traceEntities])
+  const pagerHasMore = useMemo(() => hasMoreIn(exhaustedParents, childPaging), [exhaustedParents, childPaging])
 
   // ── What the board shows ───────────────────────────────────────
   const topLevelCount = useMemo(() => {
@@ -414,9 +474,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     for (const id of selectedForRows) keep(id)
     for (const ids of keptMap.values()) for (const id of ids) keep(id)
     for (const id of revealed) keep(id)
-    return filterMode === 'isolate'
-      ? (id: string) => always.has(id) || matchSet.has(id) || (matchesBelow.get(id) ?? 0) > 0
-      : (id: string) => always.has(id) || !matchSet.has(id)
+    return filterIn(filterMode, always, matchSet, matchesBelow)
   }, [filtering, filterMode, matchSet, matchesBelow, selectedForRows, keptMap, revealed, containment])
   // ── Filter columns: a table's rows narrowed by name, on its card (this board's, never saved) ──
   const [columnFilters] = useState(() => new ColumnFilters())
@@ -425,13 +483,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // A narrowed table's rows: those whose name (as this view shows it) holds what was typed, and
   // the columns the server found for it — then, as everywhere, what the search lets through.
   const narrowed = useMemo(() => (columnsNarrowed.size === 0 ? undefined
-    : new Map([...columnsNarrowed].map(([id, f]) => {
-      const q = f.query.toLowerCase()
-      return [id, {
-        found: f.found?.urns ?? EMPTY_SET,
-        matches: (k: string) => resolveEntityName(nodeIndex.get(k)?.data, persona, k).toLowerCase().includes(q),
-      }] as const
-    }))), [columnsNarrowed, nodeIndex, persona])
+    : new Map([...columnsNarrowed].map(([id, f]) => [id, {
+      found: f.found?.urns ?? EMPTY_SET,
+      matches: nameHasIn(nodeIndex, persona, f.query.toLowerCase()),
+    }] as const))), [columnsNarrowed, nodeIndex, persona])
   const browseVisible = useMemo(() => probe.time('board.visible', () => buildVisibleTree({
     nodes, nodeIndex, containment, expanded, windows,
     loading: loadingNodes ?? EMPTY_SET, failed: failedNodes ?? EMPTY_SET, pagerHasMore,
@@ -501,7 +556,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     for (const [id, c] of holderEdges) if (!aggregatedEdges.has(id)) out.push(c)
     return out
   }, [aggregatedEdges, holderEdges])
-  const parentOf = useCallback((id: string) => containment.parentEdgeOf.get(id)?.source, [containment])
+  const parentOf = useMemo(() => parentIn(containment), [containment])
   // The draft's staged edits. Lineage relationships deleted (or turned around) in it are gone from
   // the store, but the server's roll-ups count them until it is saved.
   const stagedList = useStagedChangesStore((s) => s.changes)
@@ -605,9 +660,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // Bumped by Tidy up: containers re-sort by their lineage as it is now.
   const [tidyEpoch, setTidyEpoch] = useState(0)
   const lineageSettled = answered === askKey
-  const siblingEdges = useCallback(
-    (container: string | null, kids: readonly string[]) =>
-      orderMemory.edgesFor(container ?? TOP, kids, links.get(container ?? TOP) ?? NO_LINKS, lineageSettled),
+  const siblingEdges = useMemo(
+    () => siblingEdgesIn(orderMemory, links, lineageSettled),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- tidyEpoch: a Tidy up re-orders by the lineage the memory forgot
     [orderMemory, links, lineageSettled, tidyEpoch])
   const pins = useExplorer((s) => s.pins.nested)
@@ -691,10 +745,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   }, [traceTree, traceLayout, direction, traceFlowCache])
   const flowNodes = traceNodes ?? browseFlowNodes
   // An entity's type colour (the tree's branches shade from a parent's to its child's).
-  const typeColorOf = useCallback((id: string) => {
-    const type = String(entityOf(id)?.data?.type ?? '')
-    return entityTypes.find((et) => et.id === type)?.visual?.color ?? generateColorFromType(type)
-  }, [entityOf, entityTypes])
+  const typeColorOf = useMemo(() => typeColorIn(entityOf, entityTypes), [entityOf, entityTypes])
   // The tree's branches and lanes, each lane named for the type most of its cards are.
   const structure = useMemo<StructureLayerProps | undefined>(() => (
     shownArrangement === 'tree' && layout.rows && layout.lanes
@@ -781,12 +832,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     const declared = relationshipTypes.find((r) => r.id.toUpperCase() === type)
     return [type, { color: def.color, strokeStyle: def.strokeStyle, label: declared?.name ?? def.label, oneWay: !declared?.bidirectional }] as const
   })), [lineTypes, relationshipTypes, containmentTypes])
-  const look = useCallback((line: BoardLine): LineLook => {
-    const def = typeLooks.get(line.types[0] ?? 'AGGREGATED')
-    const color = def?.color ?? 'rgb(148 163 184)'
-    if (line.kind === 'link') return { color, dash: LINK_DASH, arrow: def?.oneWay ?? true, label: def?.label }
-    return { color, dash: edgeDashArray(line.rollup, def?.strokeStyle) }
-  }, [typeLooks])
+  const look = useMemo(() => lookIn(typeLooks), [typeLooks])
   // The lines the view's relationship display rules paint, and how — for the relationships each
   // line stands for. Not in a trace, whose lines stand for no relationships of their own (as the
   // Context View); a trace's cards keep theirs.
@@ -819,9 +865,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       ? (index, count) => (index < 0 ? flowColumnTitle(index, count) : traceColumnTitle(layout.columns?.[index]?.hop ?? 0))
       : flowColumnTitle,
   }), [shownArrangement, visible, layout, onBoard, namedLanes, traceOn])
-  const overviewColor = useCallback(
-    (b: OverviewBlock) => (b.entity ? typeColorOf(b.entity) : 'rgb(var(--nx-accent-lineage-rgb))'),
-    [typeColorOf])
+  const overviewColor = useMemo(() => overviewColorIn(typeColorOf), [typeColorOf])
   // A click on a line opens what it stands for, resolved now: a line's id does not outlive the next
   // open or close.
   const onLineClick = useCallback((line: BoardLine) => {
@@ -848,12 +892,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       ? {
         lanes: layout.lanes,
         extents: layout.extents,
-        // A deck sits in the lane below the card its row hangs from.
-        depthOf: (id) => {
-          const deck = layout.decks?.get(id)
-          if (!deck) return visible.items.get(id)?.depth
-          return deck.parent ? (visible.items.get(deck.parent)?.depth ?? -1) + 1 : 0
-        },
+        depthOf: laneDepthIn(layout, visible),
       }
       : undefined
   ), [shownArrangement, layout, visible])
@@ -894,15 +933,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const [boardPorts] = useState(() => new BoardPorts())
   useEffect(() => { boardPorts.set(ports) }, [boardPorts, ports])
   useEffect(() => { focus.select(selectedIds) }, [focus, selectedIds])
-  // What holds what, for where the reader is: as loaded — a tile or a skeleton, the container it
-  // stands in.
-  // In a trace, as the trace holds them.
+  // What holds what, for where the reader is.
   const traceParentOf = trace.frame?.parentOf
-  const focusParentOf = useCallback(
-    (id: string) => (traceParentOf
-      ? visible.items.get(id)?.parentId ?? traceParentOf(id)
-      : containment.parentEdgeOf.get(id)?.source ?? visible.items.get(id)?.parentId ?? undefined),
-    [containment, visible, traceParentOf])
+  const focusParentOf = useMemo(() => focusParentIn(containment, visible, traceParentOf), [containment, visible, traceParentOf])
   useEffect(() => { focus.setParents(focusParentOf) }, [focus, focusParentOf])
   useEffect(() => { focus.configure(lineMotion, lineMode !== 'click') }, [focus, lineMotion, lineMode])
   // What each card reads of a trace: whether one holds the board, the card's part in it, and the
@@ -1110,7 +1143,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const restoreBudget = useRef(RESTORE_MAX)
   // What is open but has nothing loaded — past the restore budget, or never asked — loads as it
   // comes into view: whenever the camera rests, and when the board changes, a batch at a time.
-  const loadInView = useCallback(() => {
+  const loadInView = useStableCallback(() => {
     const L = latest.current
     const board = document.querySelector('[data-testid="graph-board"]')?.getBoundingClientRect()
     if (!rf || !board || restoring.current || tracingRef.current) return
@@ -1127,11 +1160,11 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       if (pending.length >= RESTORE_BATCH) break
     }
     if (pending.length > 0) void loadChildrenBatch(pending)
-  }, [rf, loadChildrenBatch])
+  })
   // What is in view, for the structure navigator's bars: the entities and rows on screen, and the
   // containers they are drawn in — published whenever the camera rests and when the board changes.
   const [boardView] = useState(() => new BoardView())
-  const publishInView = useCallback(() => {
+  const publishInView = useStableCallback(() => {
     const L = latest.current
     const board = document.querySelector('[data-testid="graph-board"]')?.getBoundingClientRect()
     if (!rf || !board || tracingRef.current) return
@@ -1147,20 +1180,21 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       for (let p: string | null = item.id; p && !ids.has(p); p = L.visible.items.get(p)?.parentId ?? null) ids.add(p)
     }
     boardView.set(ids)
-  }, [rf, boardView, tokens])
+  })
+  // With rf: the board's instance arrives a render late, and both read it.
   useEffect(() => {
     const timer = setTimeout(() => { loadInView(); publishInView() }, LINEAGE_SETTLE_MS)
     return () => clearTimeout(timer)
-  }, [visible, layout, loadInView, publishInView])
+  }, [visible, layout, rf, loadInView, publishInView])
 
-  const onMoveEnd = useCallback((event: MouseEvent | TouchEvent | null, viewport: Camera) => {
+  const onMoveEnd = useStableCallback((event: MouseEvent | TouchEvent | null, viewport: Camera) => {
     // A trace's camera is its own: the board's is kept to come back to.
     if (tracingRef.current) return
     camera.current = viewport
     if (event) saveSoon.current?.()
     loadInView()
     publishInView()
-  }, [loadInView, publishInView])
+  })
 
   // A restored board's open containers load their first pages, level by level, until what it
   // has open is drawn (or the budget is spent); then opening is the reader's again.
@@ -1192,7 +1226,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     : board.expanded.size === 0 && board.scope.length === 0 && Object.keys(board.windows).length === 0
       && Object.keys(board.pins.nested).length === 0 && Object.keys(board.pins.tree).length === 0), [board, viewDefault])
   const [savingDefault, setSavingDefault] = useState(false)
-  const setDefault = useCallback(async (next: GraphArrangement | null) => {
+  const setDefault = useStableCallback(async (next: GraphArrangement | null) => {
     if (!viewId) return
     setSavingDefault(true)
     try {
@@ -1204,8 +1238,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     } finally {
       setSavingDefault(false)
     }
-  }, [viewId, notify])
-  const resetToDefault = useCallback(() => {
+  })
+  const resetToDefault = useStableCallback(() => {
     if (!viewId) return
     forgetMine(userId, viewId)
     for (const id of explorer.getState().expanded) cancelChildLoad(id)
@@ -1219,13 +1253,13 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     if (!rf) return
     const at = viewDefault?.viewport
     requestAnimationFrame(() => { void (at ? rf.setViewport(at, { duration: 300 }) : rf.fitView({ padding: 0.12, maxZoom: 1.1, duration: 300 })) })
-  }, [viewId, userId, explorer, viewDefault, cancelChildLoad, rf])
+  })
   const saveDefaultWhyNot = !canEditView ? 'Only people who can edit this view set its default'
     : inDraft ? 'Set on the published view: a draft changes the graph, not this'
     : null
 
   // ── Actions ────────────────────────────────────────────────────
-  const loadMoreTopLevel = useCallback(async () => {
+  const loadMoreTopLevel = useStableCallback(async () => {
     const f = useExplorerTopLevelFeed.getState()
     if (f.loading || !f.hasMore || !provider) return
     f.set({ loading: true })
@@ -1237,11 +1271,11 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       useExplorerTopLevelFeed.getState().set({ loading: false })
       notify('error', 'Couldn’t load more top-level entities. Try again in a moment.')
     }
-  }, [provider, notify])
+  })
 
   // ── Arranging by hand ──────────────────────────────────────────
   // A card let go is kept where it was put, inside what holds it (in its content's coordinates).
-  const onNodeDrop = useCallback((id: string, at: { x: number; y: number }) => {
+  const onNodeDrop = useStableCallback((id: string, at: { x: number; y: number }) => {
     if (tracingRef.current) return
     const L = latest.current
     let item = L.visible.items.get(id)
@@ -1259,15 +1293,15 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     const chrome = parent?.kind === 'entity' ? frameChrome(parent, tokens) : { header: 0, pad: 0 }
     const holder = item.parentId ?? explorer.getState().scope.at(-1) ?? null
     explorer.getState().pin(pinKey(holder, item.id), { x: Math.round(at.x - chrome.pad), y: Math.round(at.y - chrome.header - chrome.pad) })
-  }, [explorer, tokens])
+  })
   /** Cards moved by hand back in line, and the order back to the lineage as it is now — in one
    *  container, or across the board. */
-  const tidy = useCallback((containerId?: string) => {
+  const tidy = useStableCallback((containerId?: string) => {
     const all = Object.keys(explorer.getState().pins.nested)
     explorer.getState().unpin(containerId ? all.filter((k) => k.startsWith(`${containerId}>`)) : all)
     orderMemory.forget(containerId ? [containerId] : undefined)
     setTidyEpoch((n) => n + 1)
-  }, [explorer, orderMemory])
+  })
 
   // ── Focus inside: the board becomes what a container holds ─────
   // The camera dives into the container, then the board re-roots to it and frames what it holds;
@@ -1283,7 +1317,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     return up
   }, [])
   const pendingFrame = useRef<{ pulse?: string } | null>(null)
-  const goTo = useCallback((path: readonly string[], opts: { diveInto?: string; pulse?: string } = {}) => {
+  const goTo = useStableCallback((path: readonly string[], opts: { diveInto?: string; pulse?: string } = {}) => {
     if (tracingRef.current) return
     const L = latest.current
     const box = opts.diveInto ? L.layout.absolute.get(opts.diveInto) : undefined
@@ -1304,7 +1338,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     } else {
       apply()
     }
-  }, [explorer, rf])
+  })
   // Frame the board a new scope made (and point out the container the reader came out of).
   useEffect(() => {
     const frame = pendingFrame.current
@@ -1341,7 +1375,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // focuses inside what holds it.
   /** Where an entity is drawn: its box — a row's strip of its card — or, in Flow, an open
    *  container's cards together. */
-  const revealBoxOf = useCallback((id: string): Box | undefined => {
+  const revealBoxOf = useStableCallback((id: string): Box | undefined => {
     const L = latest.current
     const item = L.visible.items.get(id)
     if (item?.kind === 'row') {
@@ -1364,10 +1398,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     const x = Math.min(...boxes.map((b) => b.x))
     const y = Math.min(...boxes.map((b) => b.y))
     return { x, y, w: Math.max(...boxes.map((b) => b.x + b.w)) - x, h: Math.max(...boxes.map((b) => b.y + b.h)) - y }
-  }, [tokens])
+  })
   /** One step of the way to drawing an entity: out of the scope as far as needed, open what is
    *  closed on the way, widen a window that leaves it out (or keep it beside the window). */
-  const drawToward = useCallback((id: string, path: readonly string[] | undefined) => {
+  const drawToward = useStableCallback((id: string, path: readonly string[] | undefined) => {
     const L = latest.current
     // Tree: folded into its row's deck — taken out of it.
     if (L.layout.foldedTo?.has(id)) {
@@ -1411,8 +1445,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       }
     }
     s.widen(plan.widen)
-  }, [explorer, pathTo])
-  const advanceReveal = useCallback(() => {
+  })
+  const advanceReveal = useStableCallback(() => {
     const pending = pendingReveal.current
     if (!pending || !rf) return
     const box = revealBoxOf(pending.id)
@@ -1429,19 +1463,19 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     // In a trace, what the trace opened is all the way there is.
     if (tracingRef.current) return
     drawToward(pending.id, pending.path)
-  }, [rf, revealBoxOf, drawToward])
+  })
   // Each change the board draws may be the one that draws it.
-  useEffect(() => { advanceReveal() }, [visible, layout, advanceReveal])
+  useEffect(() => { advanceReveal() }, [visible, layout, rf, advanceReveal])
   /** Entities the board is drawing together (the Focus Lens's Show on canvas), and the end of the
    *  wait for them. */
   const pendingShow = useRef<{ ids: readonly string[]; paths: ReadonlyMap<string, readonly string[]>; done: (current?: boolean) => void } | null>(null)
-  const advanceShow = useCallback(() => {
+  const advanceShow = useStableCallback(() => {
     const show = pendingShow.current
     if (!show) return
     const undrawn = show.ids.filter((id) => !revealBoxOf(id))
     if (undrawn.length === 0) { show.done(); return }
     for (const id of undrawn) drawToward(id, show.paths.get(id))
-  }, [revealBoxOf, drawToward])
+  })
   useEffect(() => { advanceShow() }, [visible, layout, advanceShow])
   // Once there, a re-sort as its lineage lands moves it: the camera goes with it.
   useLayoutEffect(() => {
@@ -1456,7 +1490,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     void rf.setCenter(cam.x, cam.y, { zoom: cam.zoom, duration: reducedMotion() ? 0 : TWEEN_MS })
   }, [layout, visible, rf, revealBoxOf])
   /** Draw an entity (its path loaded) and bring it into view; resolves where the reader landed. */
-  const goThere = useCallback((id: string, path?: readonly string[]): Promise<RevealOutcome> => new Promise((resolve) => {
+  const goThere = useStableCallback((id: string, path?: readonly string[]): Promise<RevealOutcome> => new Promise((resolve) => {
     // A reveal asked before this one landed lands nowhere now.
     pendingReveal.current?.landed?.(LANDED_NOWHERE)
     // Under Show only or Hide, what the reader goes to is drawn all the same (a trace's own aside).
@@ -1480,7 +1514,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       const deepest = [...(path ?? pathTo(id))].reverse().find((step) => revealBoxOf(step))
       resolve(deepest ? { landedOn: 'ancestor', urn: deepest, displayName: nameOf(L.nodeIndex.get(deepest), deepest) } : LANDED_NOWHERE)
     }, REVEAL_GIVE_UP_MS)
-  }), [advanceReveal, goTo, pathTo, revealBoxOf, keepRevealed])
+  }))
   // ── Trace: in and out ──────────────────────────────────────────
   /** The board as the reader left it for a trace — its camera and selection — put back on exit. */
   const browseSnap = useRef<{ camera: Camera | null; nodes: string[]; edges: string[] } | null>(null)
@@ -1493,7 +1527,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   /** Every way into a trace comes here — a new one, one from the history, a link, a kept one. The
    *  board locks at once — before the walk's first render — and what it had in flight is dropped,
    *  so nothing lands behind the trace; then `then` runs. */
-  const enterTrace = useCallback((then: () => void) => {
+  const enterTrace = useStableCallback((then: () => void) => {
     // A trace closes the drawer: a drawer move, held — whole — while it has edits not staged yet.
     useCanvasStore.getState().requestDrawerMove(() => {
       const store = useCanvasStore.getState()
@@ -1522,9 +1556,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       frameTrace.current = true
       then()
     })
-  }, [rf, start])
+  })
   /** Back to the board as it was: its frame (never touched), its camera and its selection. */
-  const exitTrace = useCallback((): boolean => {
+  const exitTrace = useStableCallback((): boolean => {
     if (!tracingRef.current) return false
     // What the reader has open, written to the trace's entry before the trace goes.
     flushTrace.current()
@@ -1550,7 +1584,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       else pendingFrame.current = {}
     }
     return true
-  }, [rf])
+  })
   // ── The trace's session: its history in this view, links, kept traces and the dock ──
   const atRevision = useViewExecutionContext()?.asOfSeq != null
   // The view's display rules: which entities (and relationships) each tags, asked of the server for
@@ -1576,7 +1610,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const { start: startSession, open: openInTrace, toggle: toggleInTrace, setDepth: setTraceDepth, addSeeds, removeSeed } = traceSession
   useLayoutEffect(() => { flushTrace.current = traceSession.flush }, [traceSession.flush])
   /** Trace these entities (the first `MAX_TRACE_SEEDS`), looking `direction`'s way. */
-  const startTrace = useCallback((ids: readonly string[], direction: TraceDirection = 'both') => {
+  const startTrace = useStableCallback((ids: readonly string[], direction: TraceDirection = 'both') => {
     const all = [...new Set(ids)]
     // An entity staged in a draft has no lineage on the server yet.
     const picked = all.filter((id) => !isTempUrn(id))
@@ -1593,31 +1627,31 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         notify('warning', `Tracing the first ${MAX_TRACE_SEEDS} of ${picked.length.toLocaleString()} selected entities.`)
       }
     })
-  }, [startSession, notify])
+  })
   /** Go to an entity in the trace on screen: open the way to it in the trace and bring it into
    *  view — or say it is not on this lineage. */
-  const traceReveal = useCallback((id: string): Promise<RevealOutcome> => {
+  const traceReveal = useStableCallback((id: string): Promise<RevealOutcome> => {
     const t = traceRef.current
     if (!t.drawn) return Promise.resolve(LANDED_NOWHERE)
     if (openInTrace(id)) return goThere(id)
     notify('info', `${nameOf(latest.current.nodeIndex.get(id) ?? t.entities.get(id), id)} isn’t on this lineage.`)
     return Promise.resolve(LANDED_NOWHERE)
-  }, [goThere, notify, openInTrace])
+  })
 
   // The drawer's Locate, a search hit's "Show on canvas", the trail and the toolbar's reveal all
   // come here — for an entity loaded or not, however deep (`useBoardReveal`). In a trace, within
   // the trace: the board's own reveal would load and open its way there.
   const { revealPath, prefetch: prefetchPath, prepare: prepareShown, loadChildrenFound } = useBoardReveal({ provider, containmentTypes, lineageTypes, goThere })
-  const reveal = useCallback((id: string) => (tracingRef.current ? traceReveal(id)
+  const reveal = useStableCallback((id: string) => (tracingRef.current ? traceReveal(id)
     // An entity staged in a draft: the server knows no way to it — the board's own store does.
     : isTempUrn(id) ? goThere(id, loadedPath(id, containmentTypes) ?? undefined)
-    : revealPath(id)), [traceReveal, revealPath, goThere, containmentTypes])
+    : revealPath(id)))
   useCanvasReveal(reveal)
   /** The change navigator's reveal: whether its step was drawn (else it says the entity isn't here). */
-  const revealStep = useCallback(async (id: string): Promise<StepOutcome> => {
+  const revealStep = useStableCallback(async (id: string): Promise<StepOutcome> => {
     const landed = await reveal(id)
     return landed.landedOn === 'hit' && landed.urn ? 'revealed' : 'unavailable'
-  }, [reveal])
+  })
 
   // ── Search: one session for the toolbar's box, the results rail and the board's marks ──
   // A hit groups under the type of the top-level entity it sits in (one pseudo-layer per type),
@@ -1625,10 +1659,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const typeLayers = useMemo<ViewLayerConfig[]>(() => entityTypes.map((t, order) => ({
     id: `type:${t.id}`, name: t.pluralName || t.name, color: t.visual?.color, icon: t.visual?.icon, entityTypes: [t.id], order,
   })), [entityTypes])
-  const revealHit = useCallback<RevealSearchHit>(
-    (urn, path) => (tracingRef.current ? traceReveal(urn) : revealPath(urn, path)), [traceReveal, revealPath])
-  const prefetchHit = useCallback(
-    (urn: string, path: AncestorRef[]) => (tracingRef.current ? Promise.resolve() : prefetchPath(urn, path)), [prefetchPath])
+  const revealHit = useStableCallback<RevealSearchHit>(
+    (urn, path) => (tracingRef.current ? traceReveal(urn) : revealPath(urn, path)))
+  const prefetchHit = useStableCallback(
+    (urn: string, path: AncestorRef[]) => (tracingRef.current ? Promise.resolve() : prefetchPath(urn, path)))
   // Every search made while the board is on screen (the session's, its panel's counts and
   // compiled query) reaches as deep as the board drills — set before any of them runs.
   useLayoutEffect(() => {
@@ -1651,7 +1685,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   }, [boardMatches, visible, layout, matchSet, matchesBelow, filterMode, traceTree])
   // A tile's "✦ N matches": the standing search, asked again for that container's own children
   // (a private ask — the board's highlights stay the search's), and up to 24 kept beside its window.
-  const showMatchesIn = useCallback(async (owner: string) => {
+  const showMatchesIn = useStableCallback(async (owner: string) => {
     const view = searchRef.current.advanced.view
     if (view.kind !== 'results' || !(provider instanceof RemoteGraphProvider)) return
     const scope: ScopeCondition = { kind: 'descendantOf', urns: [owner], maxDepth: 1 }
@@ -1679,7 +1713,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     const s = explorer.getState()
     s.open([owner])
     s.keep(found.map((n) => [owner, n.urn] as const))
-  }, [provider, explorer, loadChildrenFound, notify])
+  })
   // Filter columns: once a table's filter settles, the columns that match and no page has brought
   // yet are asked of the server — never in a trace, nor when the table's columns are all loaded.
   const columnAsks = useRef(new Map<string, string>())
@@ -1713,7 +1747,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     return () => { for (const t of timers) clearTimeout(t) }
   }, [columnsNarrowed, columnFilters, tracing, pagerHasMore, provider, containmentTypes, loadChildrenFound, notify])
   /** Bring these entities into view together, as far as they are drawn: false when none is. */
-  const frameDrawn = useCallback((urns: readonly string[]): boolean => {
+  const frameDrawn = useStableCallback((urns: readonly string[]): boolean => {
     if (!rf) return false
     const boxes = urns.map((u) => revealBoxOf(u)).filter((b): b is Box => !!b)
     if (boxes.length === 0) return false
@@ -1724,16 +1758,16 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     cameraTouched.current = true
     void rf.fitBounds({ x, y, width: w, height: h }, { padding: 0.18, duration: reducedMotion() ? 0 : 320 })
     return true
-  }, [rf, revealBoxOf])
+  })
   // "Frame matches": the matches the board draws, in view (the rest show as counts on the cards and
   // tiles that hold them).
-  const frameMatches = useCallback((urns: string[]) => {
+  const frameMatches = useStableCallback((urns: string[]) => {
     if (rf && !frameDrawn(urns)) notify('info', 'None of these matches is drawn yet — pick one to go to it.')
-  }, [rf, frameDrawn, notify])
+  })
   /** The Focus Lens's Show on canvas: draw what was walked (the last `SHOW_MAX` walked to), each
    *  one's way opened as going to it opens it, then frame them together and select where the walk
    *  ended. */
-  const showOnBoard = useCallback(async (ids: readonly string[]) => {
+  const showOnBoard = useStableCallback(async (ids: readonly string[]) => {
     // Newest first, each once: where the walk ended leads.
     const picked = [...new Set([...ids].reverse())].slice(0, SHOW_MAX)
     const focus = picked[0]
@@ -1770,9 +1804,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     if (drawn.length < picked.length) {
       notify('warning', `${(picked.length - drawn.length).toLocaleString()} of ${picked.length.toLocaleString()} couldn’t be shown on the board.`)
     }
-  }, [prepareShown, advanceShow, revealBoxOf, frameDrawn, notify, keepRevealed])
+  })
 
-  const actions = useMemo<BoardActions>(() => ({
+  // One object for the board's life, so a card never holds the render it was handed it in.
+  const actions = useStableHandlers<BoardActions>({
     toggle: (id) => {
       // In a trace, a card opens and closes in the trace alone — once the trace is drawn.
       if (tracingRef.current && !traceRef.current.drawn) return
@@ -1844,7 +1879,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     showMatches: (id) => { if (!tracingRef.current && !isTempUrn(id)) void showMatchesIn(id) },
     filterColumns: (id) => { if (!tracingRef.current) columnFilters.edit(id) },
     trace: (id) => startTrace([id]),
-  }), [explorer, loadMoreTopLevel, goTo, pathTo, reveal, showMatchesIn, startTrace, toggleInTrace, notify, columnFilters])
+  })
 
   // ── The selection trail ────────────────────────────────────────
   // The containers above what the reader selected (below where the board is focused), then it.
@@ -1860,11 +1895,11 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     const inScope = scope.every((step, i) => up[i] === step)
     return [...(inScope ? up.slice(scope.length) : up), selectedId]
   }, [selectedId, nodeIndex, containment, scope])
-  const goToStep = useCallback((id: string) => {
+  const goToStep = useStableCallback((id: string) => {
     const { selectedNodeIds, selectNode: select } = useCanvasStore.getState()
     if (selectedNodeIds.length !== 1 || selectedNodeIds[0] !== id) select(id)
     actions.reveal(id)
-  }, [actions])
+  })
 
   // ── The structure navigator ────────────────────────────────────
   const showNavigator = usePreferencesStore((s) => s.showGraphNavigator) ?? true
@@ -1874,10 +1909,13 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const navInput = useMemo<StructurePanelProps['input']>(
     () => ({ nodes, nodeIndex, containment, expanded, scope, visible: browseVisible, canContain, pagerHasMore }),
     [nodes, nodeIndex, containment, expanded, scope, browseVisible, canContain, pagerHasMore])
-  const onNavLoadMore = useCallback((id: string) => { void loadChildren(id) }, [loadChildren])
+  const onNavLoadMore = useStableCallback((id: string) => { void loadChildren(id) })
   // The board's search, shared with the navigator's find box: what it found that the navigator does
   // not list (not loaded, or only warmed up by a reveal) lists below it, a click away on the board.
   const { advanced: searchRun, quick: searchQuick, setQuick: setSearchQuick, resultMatchesQuick } = search
+  const onNavQuery = useStableCallback<NavigatorSearch['onQuery']>((text) => setSearchQuick({ text }))
+  const onNavGo = useStableCallback<NavigatorSearch['onGo']>((hit) => { void revealPath(hit.urn, hit.path) })
+  const onNavWarm = useStableCallback<NavigatorSearch['onWarm']>((hit) => { void prefetchPath(hit.urn, hit.path) })
   const navSearch = useMemo<NavigatorSearch>(() => {
     const view = searchRun.view
     const hits = view.kind === 'results' && resultMatchesQuick ? view.result.hits ?? [] : []
@@ -1887,16 +1925,16 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     }
     return {
       query: searchQuick.text,
-      onQuery: (text) => setSearchQuick({ text }),
+      onQuery: onNavQuery,
       found: hits.filter((h) => !listed(h.node.urn)).slice(0, NAV_FOUND_MAX).map((h) => ({
         urn: h.node.urn, name: h.node.displayName || h.node.urn, entityType: h.node.entityType, path: h.ancestorPath ?? [],
       })),
       total: view.kind === 'results' && resultMatchesQuick ? view.result.totalCount ?? null : null,
       running: view.kind === 'running',
-      onGo: (hit) => { void revealPath(hit.urn, hit.path) },
-      onWarm: (hit) => { void prefetchPath(hit.urn, hit.path) },
+      onGo: onNavGo,
+      onWarm: onNavWarm,
     }
-  }, [searchRun.view, resultMatchesQuick, searchQuick.text, setSearchQuick, nodeIndex, browseVisible, revealPath, prefetchPath])
+  }, [searchRun.view, resultMatchesQuick, searchQuick.text, nodeIndex, browseVisible, onNavQuery, onNavGo, onNavWarm])
 
 
   // ── Open levels ────────────────────────────────────────────────
@@ -1946,26 +1984,26 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const rootEntities = useMemo(() => browseVisible.roots.filter((id) => browseVisible.items.get(id)?.kind === 'entity'), [browseVisible])
   useLayoutEffect(() => { cancelOpenLevel.current = expandBelow.cancel })
   const expandLevels = expandBelow.expand
-  const onNavOpenLevel = useCallback((id: string) => expandLevels([id], false), [expandLevels])
+  const onNavOpenLevel = useStableCallback((id: string) => expandLevels([id], false))
 
   // ── Selection, menus, keys ─────────────────────────────────────
   const [multiSelectArmed, setMultiSelectArmed] = useState(false)
   /** Opens the tool row's Focus Lens on an entity. */
   const lensOpener = useRef<LensOpener>(null)
   /** The Focus Lens on an entity — not one staged in a draft, which the server does not hold. */
-  const openLens = useCallback((id: string) => {
+  const openLens = useStableCallback((id: string) => {
     if (isTempUrn(id)) notify('info', stagedNotice(nameOf(latest.current.nodeIndex.get(id), id), 'open it in the Lens'))
     else lensOpener.current?.open(id)
-  }, [notify])
+  })
   // A save gave the entities it made their real ids: the board follows them — what is open, its
   // windows and scope, cards moved by hand, kept and unfolded children, the selection and the
   // drawer — so it stays as it was.
-  const remapEntityIds = useCallback((ids: ReadonlyMap<string, string>) => {
+  const remapEntityIds = useStableCallback((ids: ReadonlyMap<string, string>) => {
     explorer.getState().remap(ids)
     setUnfolded((prev) => remapIdSet(prev as Set<string>, ids))
     const held = remapHeld(useCanvasStore.getState(), ids)
     if (Object.keys(held).length > 0) useCanvasStore.setState(held)
-  }, [explorer])
+  })
   const draft = useBoardDraft({ tracingRef, tracing, scopeKey: provider?.scopeKey, remapEntityIds })
   const { canEditGraph, canWrite } = draft
   // A blank (hand-built) model opens on the Context View's "Start building" while it is empty, and
@@ -2047,15 +2085,15 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   /** N, the palette and a blank model's "Add your first entity" open the builder — only where the
    *  board may write (on Published it would open a draft). The board's other empty state opens it
    *  itself, starting a draft from Published, as on the other canvases. */
-  const openBuilder = useCallback((typeId?: string) => {
+  const openBuilder = useStableCallback((typeId?: string) => {
     if (canWrite()) useHierarchyBuilderStore.getState().open(typeId ? { initialTypeId: typeId } : undefined)
-  }, [canWrite])
+  })
   const nameNow = useCallback((id: string) => nameOf(latest.current.nodeIndex.get(id), id), [])
   /** An entity the board can edit: one the store holds (not a "+N more", a stub, or one only a
    *  trace walked to). */
   const isEntity = useCallback((id: string) => latest.current.nodeIndex.has(id), [])
   // Duplicate: the copy beside its original, as the builder's entities are.
-  const placeCopy = useCallback((originalId: string, copyId: string) => onEntityStaged(copyId, parentOf(originalId)), [onEntityStaged, parentOf])
+  const placeCopy = useStableCallback((originalId: string, copyId: string) => onEntityStaged(copyId, parentOf(originalId)))
   const dup = useBoardDuplicate({ placeCopy, nameOf: nameNow })
   // Esc leaves a trace — once a popover open over the board has had it. Review & Save closes on
   // its own Esc, before anything on the board.
@@ -2196,7 +2234,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     return () => window.removeEventListener('keydown', onKey)
   }, [tracing])
 
-  const onNodeClick: NodeMouseHandler<BoardNode> = useCallback((event, node) => {
+  const onNodeClick: NodeMouseHandler<BoardNode> = useStableCallback((event, node) => {
     if (node.type !== NODE_TYPE.entity) return
     // A Mac Ctrl-click is the secondary click: the context menu answers it.
     if (isApplePlatform() && event.ctrlKey && !event.metaKey) return
@@ -2210,9 +2248,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       return
     }
     selectNode(id, multiSelectArmed || event.metaKey || event.ctrlKey || event.shiftKey)
-  }, [selectNode, multiSelectArmed])
+  })
 
-  const onNodeDoubleClick: NodeMouseHandler<BoardNode> = useCallback((event, node) => {
+  const onNodeDoubleClick: NodeMouseHandler<BoardNode> = useStableCallback((event, node) => {
     if (node.type !== NODE_TYPE.entity || node.data.kind !== 'entity') return
     // Shift + double-click traces it (on a table's row, that column).
     if (event.shiftKey) {
@@ -2225,7 +2263,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     if (node.data.entity.display === 'frame' && node.data.arrangement === 'nested'
       && !(event.target as HTMLElement).closest('.gx-frame__header')) return
     if (node.data.entity.isContainer) actions.toggle(node.id)
-  }, [actions, startTrace])
+  })
 
   useLayoutEffect(() => {
     openMenu.current = (id, event) => {
@@ -2234,13 +2272,13 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     }
   })
 
-  const onNodeContextMenu: NodeMouseHandler<BoardNode> = useCallback((event, node) => {
+  const onNodeContextMenu: NodeMouseHandler<BoardNode> = useStableCallback((event, node) => {
     if (node.type !== NODE_TYPE.entity) return
     event.preventDefault()
     const rowEl = (event.target as HTMLElement).closest<HTMLElement>('[data-row-id]')
     const id = rowEl?.dataset.rowId ?? node.id
     interactions.openContextMenu(event as unknown as React.MouseEvent, { type: 'node', id, data: entityOf(id)?.data })
-  }, [interactions, entityOf])
+  })
 
   const menuTarget = interactions.state.contextMenu.target
   const menuActions = useMemo<ContextMenuAction[]>(() => {
@@ -2321,17 +2359,16 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const traceUp = useCallback((id: string) => startTrace([id], 'up'), [startTrace])
   const traceDown = useCallback((id: string) => startTrace([id], 'down'), [startTrace])
   const traceFull = useCallback((id: string) => startTrace([id]), [startTrace])
-  const resolveTraceNode = useCallback((id: string) => traceEntities.get(id) ?? null, [traceEntities])
+  const resolveTraceNode = useMemo(() => walkedIn(traceEntities), [traceEntities])
   // "Ask about this": the questions drawer, asking about the entity (absent where questions are off).
   const askAboutNode = useAskAboutNode(resolveTraceNode)
-  const edgeColorOf = useCallback(
-    (type: string) => getEdgeTypeDefinition(type, relationshipTypes, containmentTypes).color, [relationshipTypes, containmentTypes])
+  const edgeColorOf = useMemo(() => edgeColorIn(relationshipTypes, containmentTypes), [relationshipTypes, containmentTypes])
 
   // ── Morphing between arrangements ──────────────────────────────
   /** The card the camera keeps still through a switch of arrangement: the selection when it is in
    *  view, else the card nearest the middle of the view. A card, not an open container: a card is
    *  a card in every arrangement. */
-  const morphAnchor = useCallback((): string | null => {
+  const morphAnchor = useStableCallback((): string | null => {
     const board = document.querySelector('[data-testid="graph-board"]')?.getBoundingClientRect()
     if (!rf || !board) return null
     const { x, y, zoom } = rf.getViewport()
@@ -2354,17 +2391,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       if (d < nearest) { nearest = d; best = id }
     }
     return best
-  }, [rf, visible, layout])
+  })
 
   // ── Map colours ────────────────────────────────────────────────
-  const colorOf = useMemo(() => {
-    const byType = new Map(entityTypes.map((et) => [et.id, et.visual?.color]))
-    return (n: BoardNode) => {
-      if (n.data.kind !== 'entity') return 'rgb(148 163 184 / 0.5)'
-      const type = String(entityOf(n.id)?.data?.type ?? '')
-      return byType.get(type) ?? generateColorFromType(type)
-    }
-  }, [entityTypes, entityOf])
+  const colorOf = useMemo(() => mapColorIn(entityTypes, entityOf), [entityTypes, entityOf])
 
   if (!isSchemaReady) {
     return (
