@@ -6,7 +6,7 @@
  * that far out: one render each time the zoom crosses the line.
  */
 import { memo, useMemo } from 'react'
-import { useReactFlow, useStore, ViewportPortal } from '@xyflow/react'
+import { useReactFlow, useStore } from '@xyflow/react'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { useViewEntityType } from '@/hooks/useViewSchema'
 import { nodeIndexOf } from '@/lib/storeIndex'
@@ -16,6 +16,7 @@ import { revealCamera } from '../model/reveal'
 import { placeLabels, type OverviewBlock } from '../model/overview'
 import { LOD_MAP, reducedMotion } from '../motion'
 import { useBoardFocus } from '../state/boardFocus'
+import { ViewportPortal } from '../ViewportPortal'
 import { useStep } from './useStep'
 
 const Z_MAP = 40

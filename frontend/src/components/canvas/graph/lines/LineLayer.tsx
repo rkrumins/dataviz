@@ -15,7 +15,6 @@
  * only the lines it paints.
  */
 import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef } from 'react'
-import { ViewportPortal } from '@xyflow/react'
 import { cn } from '@/lib/utils'
 import type { LineWeight } from '@/store/preferences'
 import { lineDash, nextRenderTier } from '../../context-view/lineDensity'
@@ -26,6 +25,7 @@ import type { Box } from '../layout/board'
 import { byStrength, type BoardLine } from '../model/lines'
 import { useBoardFocus, useLineLight, usePointedEntity } from '../state/boardFocus'
 import { Z, type BoardNode } from '../toFlow'
+import { ViewportPortal } from '../ViewportPortal'
 import { beneathLine } from './beneathLine'
 import { absoluteBoxes, anchorOf, baseWidth, DASH_BUDGET, dashFor, formatCount, lineGeometry, treeRoute, type LineGeometry, type TreeRouting } from './geometry'
 

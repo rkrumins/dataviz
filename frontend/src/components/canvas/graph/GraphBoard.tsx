@@ -326,6 +326,12 @@ export function GraphBoard({
       style={{ '--gx-title-lines': t.titleLines } as CSSProperties}
       data-testid="graph-board"
       onPointerOver={track}
+      // The camera dragged across the bare board: the pointer stays the board's until it lets go, so
+      // the cards sliding under it are neither hit-tested nor pointed at, frame after frame.
+      onPointerDown={(e) => {
+        const pane = e.target as Element
+        if (e.button === 0 && pane.classList.contains('react-flow__pane')) pane.setPointerCapture?.(e.pointerId)
+      }}
       // Slid along a line onto a header or a control: there, too, the line yields.
       onPointerMove={(e) => { if ((e.target as Element).classList.contains('gx-line__hit')) track(e) }}
       onPointerLeave={() => { boardRef.current?.removeAttribute('data-gx-yield'); passing.current = null; focus.point(null) }}

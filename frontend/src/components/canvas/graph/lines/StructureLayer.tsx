@@ -7,10 +7,10 @@
  * what hangs below it.
  */
 import { memo, useDeferredValue, useId, useMemo } from 'react'
-import { ViewportPortal } from '@xyflow/react'
 import type { TreeChild, TreeLane } from '../layout/board'
 import { useLitPath } from '../state/boardFocus'
 import { Z, type BoardNode } from '../toFlow'
+import { ViewportPortal } from '../ViewportPortal'
 import { pathConnector, subtreeParents, treeBranches } from './connectors'
 import { absoluteBoxes } from './geometry'
 

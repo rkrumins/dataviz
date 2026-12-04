@@ -911,6 +911,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const [menuLine, setMenuLine] = useState<BoardLine | null>(null)
   /** The entity "Move to another parent…" was chosen for (its dialog is open). */
   const [moveParentFor, setMoveParentFor] = useState<string | null>(null)
+  /** Link to… is open: its popover is mounted only then (closed, it read the whole store on every
+   *  landing). */
+  const linkOpen = useCreateLinkStore((s) => s.isOpen)
   const onLineContextMenu = useCallback((line: BoardLine, event: React.MouseEvent) => {
     setMenuLine(line)
     openContextMenu.current(event, { type: 'edge', id: line.id, source: line.sourceEntity, target: line.targetEntity })
@@ -2724,7 +2727,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
                     className="static z-auto pointer-events-auto"
                   />
                 )}
-                {showMinimap && <BoardMap colorOf={colorOf} />}
+                {showMinimap && <BoardMap nodes={flowNodes} colorOf={colorOf} />}
               </BoardDock>
             </GraphBoard>
             {isEmpty && (isBlankModel ? (
@@ -2896,7 +2899,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       {/* Move to another parent… — a data change, chosen in a dialog (the board is its host). */}
       <MoveParentDialog nodeId={editable ? moveParentFor : null} reach={draft.reach} onClose={() => setMoveParentFor(null)} />
       {/* Link to… — finds the other end by name. */}
-      <CreateLinkPopover onCreateLink={(s, t, e) => (canWrite() ? interactions.stageEdgeCreate(s, t, e) : null)} />
+      {linkOpen && <CreateLinkPopover onCreateLink={(s, t, e) => (canWrite() ? interactions.stageEdgeCreate(s, t, e) : null)} />}
       <PropertyOpHost
         viewId={viewId ?? ''}
         graphWrite={propertyGraphWrite}
@@ -2923,18 +2926,21 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       />
       <GripGhost store={grip.store} />
       <BoardShortcuts open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} writable={editable} />
-      <CommandPalette
-        isOpen={interactions.state.commandPalette.isOpen}
-        onClose={interactions.closeCommandPalette}
-        onCreateEntity={canEditGraph && !tracing ? (typeId) => {
-          interactions.closeCommandPalette()
-          openBuilder(typeId)
-        } : undefined}
-        onSelectEntity={(id) => {
-          selectNode(id)
-          void reveal(id)
-        }}
-      />
+      {/* Mounted only while open, as the link popover. */}
+      {interactions.state.commandPalette.isOpen && (
+        <CommandPalette
+          isOpen
+          onClose={interactions.closeCommandPalette}
+          onCreateEntity={canEditGraph && !tracing ? (typeId) => {
+            interactions.closeCommandPalette()
+            openBuilder(typeId)
+          } : undefined}
+          onSelectEntity={(id) => {
+            selectNode(id)
+            void reveal(id)
+          }}
+        />
+      )}
     </div>
     </ViewRowSearchContext.Provider>
     </ViewSearchSessionContext.Provider>

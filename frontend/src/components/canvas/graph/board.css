@@ -1035,3 +1035,24 @@
 :root.reduce-motion .gx-board .gx-line__flow {
   display: none;
 }
+
+/* ── The map ───────────────────────────────────────────────────── */
+
+/* The board in miniature (chrome/BoardMap.tsx): one path per colour, drawn from the layout, and the
+   camera's frame over it — what lies outside it shaded, its edge in the accent. */
+.gx-map {
+  display: block;
+  cursor: grab;
+  touch-action: none;
+}
+.gx-map:active {
+  cursor: grabbing;
+}
+.gx-map__mask {
+  fill: rgb(15 23 42 / 0.08);
+  stroke: rgb(var(--nx-accent-lineage-rgb));
+  stroke-width: 2;
+}
+.dark .gx-map__mask {
+  fill: rgb(2 6 23 / 0.5);
+}

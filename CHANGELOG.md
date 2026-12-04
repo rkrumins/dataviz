@@ -466,6 +466,24 @@ Every new capability ships behind its own switch, off by default.
   - **Open level after a pause:** paused at a checkpoint it stayed greyed out, and nothing offered
     to go on. It can now start afresh, and a container's menu offers what the pause does — Load
     2,000 more, Load everything, Stop here — as the Context View's does.
+  - **The map costs nothing while the camera moves:** React Flow's map drew a shape for every card
+    and checked every card on each camera frame. The board's map now draws the board's own boxes —
+    one shape per colour, the open containers faint under the cards — redrawn only when the board
+    changes, and a moment after the board itself; its view frame follows the camera without
+    redrawing anything. A drag on it pans the board, the wheel zooms, and a click goes there (to a
+    card, the card).
+  - **Panning keeps the pointer:** dragging the bare board, each card sliding under the pointer was
+    hit-tested and pointed at, frame after frame. The pointer is now the board's until it lets go.
+  - **Lines follow the camera without searching the page:** the lines, the Tree's branches, Flow's
+    headers and the overview are drawn in the board's viewport through React Flow's portal, which
+    looked its place up on every change — each camera frame among them — through every drawn
+    card's markup. The board's portal looks it up once.
+  - **What is closed costs nothing:** a deck re-read every loaded name whenever a page landed, and
+    the command palette and Link to… worked through every loaded entity while closed. A deck now
+    reads names only while its list is open, and the palette and Link to… exist only while open.
+    With the changes above, over the scale harness's 300 random steps a press paints in 248 ms and
+    its longest task takes 112 ms (p95; 296 and 164 before), and a drag across 4,000 drawn cards
+    misses fewer frames (p95 67 ms, about 100 before).
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

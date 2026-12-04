@@ -15,6 +15,9 @@
  *                                               time by file and by function
  *   ... -- --trace=200-205                      scale-churn: a performance trace over those steps,
  *                                               the browser's time by kind (style, layout, paint…)
+ *   ... -- --profile-step="open r:23|fit"       a CPU profile of each step whose label holds one of
+ *                                               these texts, in any fixture (`pan`: the pan)
+ *   ... -- --trace-step="open r:23|pan"         a performance trace of each such step
  *
  * Fixtures:
  *   scale-first      the first screen: 1,300 top-level entities, the first 200 drawn
@@ -62,6 +65,10 @@ const TRACE = (() => {
   const m = /^--trace=(\d+)-(\d+)$/.exec(args.find((a) => a.startsWith('--trace=')) ?? '')
   return m ? { from: Number(m[1]), to: Number(m[2]) } : null
 })()
+/** Steps to profile, or trace, by what their labels hold (`|` between texts; any fixture); `pan`: the pan. */
+const stepsTo = (flag) => args.find((a) => a.startsWith(flag))?.slice(flag.length).split('|').filter(Boolean) ?? []
+const PROFILE_STEPS = stepsTo('--profile-step=')
+const TRACE_STEPS = stepsTo('--trace-step=')
 const PROFILE = (() => {
   const m = /^--profile=(\d+)-(\d+)$/.exec(args.find((a) => a.startsWith('--profile=')) ?? '')
   return m ? { from: Number(m[1]), to: Number(m[2]) } : null
@@ -231,12 +238,18 @@ async function fullBoard(page, fixture) {
 /** Fit the board from its zoom pill: the press, to the board at rest. */
 const fitTheBoard = (page, fixture) => step(page, fixture, 'fit the board', () => press(page, page.getByRole('button', { name: 'Fit the board' })))
 
-/** The camera panned across the board as it stands: frame time p95, and how much is drawn. */
+/** The board dragged across as it stands: frame time p95 and the longest, and how much is drawn. */
 async function pan(page, fixture) {
-  const p95 = await panFrames(page)
+  const profiling = PROFILE_STEPS.includes('pan')
+  const tracing = TRACE_STEPS.includes('pan')
+  if (profiling) await profiler.start(page)
+  if (tracing) await tracer.start(page)
+  const { p95, max, frames } = await panFrames(page)
+  if (profiling) await profiler.stop(`${fixture}, pan`)
+  if (tracing) await tracer.stop(`${fixture}, pan`)
   const nodes = await page.evaluate(() => window.__rf.getNodes().length)
-  ;(results[fixture] ??= []).push({ label: 'pan', p95, nodes })
-  console.log(`  · pan frame p95 ${p95} ms (${nodes.toLocaleString()} drawn)`)
+  ;(results[fixture] ??= []).push({ label: 'pan', p95, max, frames, nodes })
+  console.log(`  · pan frame p95 ${p95} ms, longest ${max} (${frames} frames, ${nodes.toLocaleString()} drawn)`)
 }
 
 /** One measured step: what the board did between the press and settling. */
@@ -248,10 +261,16 @@ async function step(page, fixture, label, act) {
     window.__events = []
     window.__stepStart = performance.now()
   })
+  const profiling = PROFILE_STEPS.some((s) => label.includes(s))
+  const tracing = TRACE_STEPS.some((s) => label.includes(s))
+  if (profiling) await profiler.start(page)
+  if (tracing) await tracer.start(page)
   const started = Date.now()
   await act()
   const calm = await settled(page)
   const wall = Date.now() - started
+  if (profiling) await profiler.stop(`${fixture}, ${label}`)
+  if (tracing) await tracer.stop(`${fixture}, ${label}`)
   const m = await page.evaluate(() => ({
     // The board's longest task: a task the estate worked an answer out in (the harness's stand-in
     // for a server, on the page's thread) is the estate's, reported apart.
@@ -306,23 +325,46 @@ async function heapAfterGc(page) {
   return Math.round(usedSize / 1e6)
 }
 
-/** Frame times while the camera pans across the board (p95, ms). */
+/**
+ * The board dragged across by the mouse, as a reader pans: frame gaps from the press to the
+ * release (p95 and the longest). One drag is one camera move to the board — it starts, moves each
+ * frame and rests once — where setting the camera 90 times would be 90 moves, each ending in a rest.
+ */
 async function panFrames(page) {
-  return page.evaluate(async () => {
-    const gaps = []
-    let last = performance.now()
-    const v0 = window.__rf.getViewport()
-    for (let i = 0; i < 90; i++) {
-      await new Promise((r) => requestAnimationFrame(r))
-      const now = performance.now()
-      gaps.push(now - last)
-      last = now
-      window.__rf.setViewport({ ...v0, x: v0.x - i * 12, y: v0.y - i * 6 })
+  // Bare board to press on (a card would be dragged instead), from the bottom right, so the drag
+  // up and to the left stays on the page.
+  const from = await page.evaluate(() => {
+    const b = document.querySelector('[data-testid="graph-board"]').getBoundingClientRect()
+    for (let fy = 0.92; fy >= 0.4; fy -= 0.02) for (let fx = 0.92; fx >= 0.4; fx -= 0.02) {
+      const x = Math.round(b.x + b.width * fx)
+      const y = Math.round(b.y + b.height * fy)
+      if (document.elementFromPoint(x, y)?.classList.contains('react-flow__pane')) return { x, y }
     }
-    window.__rf.setViewport(v0)
-    gaps.sort((a, b) => a - b)
-    return Math.round(gaps[Math.floor(gaps.length * 0.95)] * 10) / 10
+    return null
   })
+  if (!from) throw new Error('no bare board to drag the camera from')
+  const v0 = await page.evaluate(() => {
+    const pan = (window.__pan = { gaps: [], on: true })
+    let last = null
+    const tick = (now) => {
+      if (last != null) pan.gaps.push(now - last)
+      last = now
+      if (pan.on) requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+    return window.__rf.getViewport()
+  })
+  await page.mouse.move(from.x, from.y)
+  await page.mouse.down()
+  for (let i = 1; i <= 90; i++) await page.mouse.move(from.x - i * 8, from.y - i * 4)
+  await page.mouse.up()
+  const gaps = await page.evaluate(() => new Promise((done) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => { window.__pan.on = false; done(window.__pan.gaps) }))
+  }))
+  await page.evaluate((v) => window.__rf.setViewport(v), v0)
+  gaps.sort((a, b) => a - b)
+  const at = (q) => Math.round(gaps[Math.min(gaps.length - 1, Math.floor(gaps.length * q))] * 10) / 10
+  return { p95: at(0.95), max: at(1), frames: gaps.length }
 }
 
 /** The first folder three levels down that a self-containing chain starts from (in the page). */

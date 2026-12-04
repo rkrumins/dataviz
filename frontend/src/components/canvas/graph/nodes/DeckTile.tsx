@@ -13,7 +13,7 @@ import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { useViewEntityType } from '@/hooks/useViewSchema'
 import { nodeIndexOf } from '@/lib/storeIndex'
 import { cn } from '@/lib/utils'
-import { useCanvasStore } from '@/store/canvas'
+import { useCanvasStore, type LineageNode } from '@/store/canvas'
 import { useBoardActions } from '../boardContext'
 import { useStep } from '../chrome/useStep'
 import { lightClass, useBoardFocus, useEntityLight } from '../state/boardFocus'
@@ -25,6 +25,7 @@ const FAN = 3
 /** A list longer than this offers a search. */
 const SEARCH_AT = 8
 const NO_FOLDED: readonly string[] = []
+const NO_NODES: readonly LineageNode[] = []
 
 /** What a deck holds, as a noun: its cards' type, plural ("systems") — else what its row's card
  *  holds. */
@@ -100,7 +101,9 @@ export const DeckTile = memo(function DeckTile({ id, data }: NodeProps<BoardNode
   const noun = useDeckNoun(deck ?? { kind: 'deck', parentId: null, folded: [], hidden: 0, capped: false }, onlyLeft ? left : count)
   // At the top no card above the row names what was left out: said as Islands' top tile says it.
   const leftNoun = deck?.parentId == null ? null : noun
-  const names = useCanvasStore((s) => s.nodes)
+  // The store's names only while the list is open (it finds by them): closed, a deck renders on
+  // no landing.
+  const names = useCanvasStore((s) => (open ? s.nodes : NO_NODES))
   const listed = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (!q) return folded

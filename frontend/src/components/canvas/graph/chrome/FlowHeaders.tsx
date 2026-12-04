@@ -7,9 +7,9 @@
  * reads (board.css).
  */
 import { memo } from 'react'
-import { ViewportPortal } from '@xyflow/react'
 import { ArrowLeftToLine, ArrowRightFromLine, ArrowRightToLine, CircleDashed, Crosshair, Workflow } from 'lucide-react'
 import { flowColumnTitle, traceColumnTitle, type FlowColumnBox } from '../layout/flow'
+import { ViewportPortal } from '../ViewportPortal'
 
 /** How far above its column a header sits. */
 const ABOVE = 56
