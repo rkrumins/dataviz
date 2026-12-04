@@ -22,12 +22,15 @@ export function nodeIndexOf(nodes: readonly LineageNode[]): Map<string, LineageN
   let index = NODE_INDEX.get(nodes)
   if (!index) {
     probe.count('index.nodes')
-    index = new Map()
-    for (const n of nodes) {
-      index.set(n.id, n)
-      const urn = n.data?.urn as string | undefined
-      if (urn && urn !== n.id && !index.has(urn)) index.set(urn, n)
-    }
+    index = probe.time('index.nodes', () => {
+      const built = new Map<string, LineageNode>()
+      for (const n of nodes) {
+        built.set(n.id, n)
+        const urn = n.data?.urn as string | undefined
+        if (urn && urn !== n.id && !built.has(urn)) built.set(urn, n)
+      }
+      return built
+    })
     NODE_INDEX.set(nodes, index)
   }
   return index
@@ -63,15 +66,18 @@ export function containmentIndexOf(edges: readonly LineageEdge[], containmentTyp
   let index = byTypes.get(key)
   if (!index) {
     probe.count('index.containment')
-    index = { parentEdgeOf: new Map(), childrenOf: new Map() }
-    const types = [...containmentTypes]
-    for (const e of edges) {
-      if (!e.source || !e.target || !isContainmentEdgeType(normalizeEdgeType(e), types)) continue
-      if (!index.parentEdgeOf.has(e.target)) index.parentEdgeOf.set(e.target, e)
-      const kids = index.childrenOf.get(e.source)
-      if (kids) kids.push(e.target)
-      else index.childrenOf.set(e.source, [e.target])
-    }
+    index = probe.time('index.containment', () => {
+      const built: ContainmentIndex = { parentEdgeOf: new Map(), childrenOf: new Map() }
+      const types = [...containmentTypes]
+      for (const e of edges) {
+        if (!e.source || !e.target || !isContainmentEdgeType(normalizeEdgeType(e), types)) continue
+        if (!built.parentEdgeOf.has(e.target)) built.parentEdgeOf.set(e.target, e)
+        const kids = built.childrenOf.get(e.source)
+        if (kids) kids.push(e.target)
+        else built.childrenOf.set(e.source, [e.target])
+      }
+      return built
+    })
     byTypes.set(key, index)
   }
   return index

@@ -1,8 +1,9 @@
 {
-  "about": "Budgets for scripts/graph-scale.mjs (the Graph board at scale, production build, latency 40 ms). Deterministic gates fail a run from PS0 on; timings are recorded and become gates (`enforce`) once calibrated, at the phase's target + 25%. See the PS section of the plan.",
-  "phase": "PS0",
+  "about": "Budgets for scripts/graph-scale.mjs (the Graph board at scale, production build, latency 40 ms). The gates fail a run: no overlaps, no id drawn twice, no drift, the heap ceilings. Timings print as met or missed against the phase's targets (`phase`) and are not enforced: a shared runner's timings are too noisy, so the release bar is a local run on the production build. See the PS section of the plan.",
+  "phase": "PS2",
   "churnSteps": 300,
-  "churnHeapMb": 124,
+  "churnHeapMb": 60,
+  "heapAt100kMb": 450,
   "drawnCap": 6000,
   "gates": {
     "settledOverlaps": 0,
@@ -46,8 +47,8 @@
       "PS2": 1000,
       "enforce": false
     },
-    "heapAt100kMb": {
-      "PS2": 450,
+    "revealDeep30Ms": {
+      "PS2": 1200,
       "enforce": false
     }
   },

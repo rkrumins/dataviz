@@ -1009,7 +1009,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       }
       poll()
     })
-  }, [rf, explorer])
+    // Containers' first pages, through the loader Open level uses, without opening them (as a
+    // hover's prefetch loads): how scale-100k gets to 100,000 loaded.
+    w.__gxLoad = (ids: readonly string[]) => loadChildrenBatch(ids)
+  }, [rf, explorer, loadChildrenBatch])
   // Opening or closing a card keeps it still on screen: the camera follows it by however far the
   // layout moved it, in the same glide (in Flow, an open container is where its first card is) —
   // on the cards' own curve, in a straight line, so it never drifts against them. A switch of

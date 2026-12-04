@@ -31,6 +31,9 @@
  *                    and gone to on the board (timed)
  *   scale-deep30     open a chain thirty levels down, one level at a time
  *   scale-fanout     Open level over 800 top-level entities, then Load everything: to the board's cap
+ *   scale-100k       100,000 loaded (every domain's first page, then their folders', through the loader
+ *                    Open level uses): a page of 100 at 1,000 and at 100,000 loaded; opens, a Show more
+ *                    and closes there; Open level past 2,500 drawn; Fit the board and a pan
  *   scale-trace      a wide trace: a whole domain of the default estate traced (its 1,200 columns that
  *                    carry lineage, and what they feed) — drawn within the board's cap, holding the
  *                    gate, and Esc gives the board back as it was
@@ -65,7 +68,7 @@ const PROFILE = (() => {
 // A stylesheet added to the page (`--css=...`): to try a rule's effect on the timings.
 const CSS = args.find((a) => a.startsWith('--css='))?.slice(6) ?? ''
 const NAMES = args.filter((a) => !a.startsWith('--'))
-const ALL = ['scale-first', 'scale-wide', 'scale-wide-100k', 'scale-reveal', 'scale-search', 'scale-types', 'scale-deep30', 'scale-fanout', 'scale-trace', 'scale-churn']
+const ALL = ['scale-first', 'scale-wide', 'scale-wide-100k', 'scale-reveal', 'scale-search', 'scale-types', 'scale-deep30', 'scale-fanout', 'scale-100k', 'scale-trace', 'scale-churn']
 const FIXTURES = NAMES.length ? NAMES : ALL
 const PORT = DEV ? 5199 : 5299
 const OUT = '.harness'
@@ -165,6 +168,25 @@ async function loadTopUntil(page, fixture, id) {
   if (!(await isDrawn(page, id))) throw new Error(`${id} never reached the top of the board`)
 }
 
+/** Press, then wait for a notice that press raised (newer than any before it) to match `re`. */
+async function pressUntilNotice(page, locator, re) {
+  const before = await page.evaluate(() => Math.max(0, ...window.__harness.notices().map((n) => n.id)))
+  await press(page, locator)
+  await page.waitForFunction(({ before, src }) => window.__harness.notices().some((n) => n.id > before && new RegExp(src).test(n.message)),
+    { before, src: re.source }, { timeout: 180_000 }).catch(() => {})
+}
+
+/** Fit the board from its zoom pill: the press, to the board at rest. */
+const fitTheBoard = (page, fixture) => step(page, fixture, 'fit the board', () => press(page, page.getByRole('button', { name: 'Fit the board' })))
+
+/** The camera panned across the board as it stands: frame time p95, and how much is drawn. */
+async function pan(page, fixture) {
+  const p95 = await panFrames(page)
+  const nodes = await page.evaluate(() => window.__rf.getNodes().length)
+  ;(results[fixture] ??= []).push({ label: 'pan', p95, nodes })
+  console.log(`  · pan frame p95 ${p95} ms (${nodes.toLocaleString()} drawn)`)
+}
+
 /** One measured step: what the board did between the press and settling. */
 async function step(page, fixture, label, act) {
   await page.evaluate(() => {
@@ -211,6 +233,7 @@ async function step(page, fixture, label, act) {
     rels: m.rels,
     cells: m.cells,
     rebuilds: (m.probes?.counts?.['index.nodes'] ?? 0) + (m.probes?.counts?.['index.containment'] ?? 0),
+    indexes: +((t('index.nodes')?.total ?? 0) + (t('index.containment')?.total ?? 0)).toFixed(1),
     primed: m.probes?.counts?.['prime.rows'] ?? 0,
     overlaps: m.check.count,
   }
@@ -439,11 +462,10 @@ try {
         if (!more) break
         await step(page, fixture, `load more at the top #${i}`, () => pressIn(page, 'more:__top__', 'button.gx-more'))
       }
+      await fitTheBoard(page, fixture)
       await page.evaluate(() => window.__rf.fitView({ padding: 0.05 }))
       await page.waitForTimeout(400)
-      const p95 = await panFrames(page)
-      ;(results[fixture] ??= []).push({ label: 'pan', p95 })
-      console.log(`  · pan frame p95 ${p95} ms`)
+      await pan(page, fixture)
     }
 
     if (fixture === 'scale-wide-100k') {
@@ -613,6 +635,77 @@ try {
       }
     }
 
+    if (fixture === 'scale-100k') {
+      // The board with 100,000 loaded. The estate's domains hold one folder in ten, and the board
+      // opens only what it draws (a domain draws 12 of its 300), so opening level after level loads
+      // a few hundred a domain. The fixture loads the first pages of every domain, then of their
+      // folders, through the loader Open level uses (`__gxLoad`, probe builds), without opening
+      // them: what a long session holds once it has closed what it opened. r:3, r:4 and r:5 are
+      // left for the presses. PS2: a page of 100 costs the same in the store and its indexes at
+      // 100,000 loaded as at 1,000 (≤ 12 ms).
+      const landing = (label, row) => {
+        const cost = { merge: row.merge?.total ?? 0, indexes: row.indexes ?? 0, visible: row.visible, lines: row.lines, layout: row.layout, toFlow: row.toFlow }
+        results[fixture].push({ label: `a page of 100 at ${label}`, held: row.held, ...cost })
+        console.log(`    a page of 100 at ${label} (${row.held.toLocaleString()} loaded): merge ${cost.merge} ms, indexes ${cost.indexes} ms · visible ${cost.visible}, lines ${cost.lines}, layout ${cost.layout}, toFlow ${cost.toFlow} ms`)
+      }
+      // The whole top level: the 300 domains are among its 1,300.
+      for (let i = 1; i <= 10 && (await isDrawn(page, 'more:__top__')); i++) {
+        await step(page, fixture, `load more at the top #${i}`, () => pressIn(page, 'more:__top__', 'button.gx-more'))
+      }
+      landing('1,000', await step(page, fixture, 'open r:3', () => pressIn(page, 'r:3', '.gx-chevron')))
+      await step(page, fixture, 'close r:3', () => pressIn(page, 'r:3', '.gx-chevron'))
+      const queue = await page.evaluate((spare) => {
+        const h = window.__harness
+        const domains = Array.from({ length: 300 }, (_, i) => `r:${i}`).filter((d) => !spare.includes(d))
+        // A first page is the first 100 in the server's order.
+        const folders = domains.flatMap((d) => h.childrenOf(d).slice(0, 100).filter((u) => h.estate.kindOf(u) === 'folder'))
+        return [...domains, ...folders]
+      }, ['r:3', 'r:4', 'r:5'])
+      let held = 0
+      for (let k = 1; held < 100_000 && queue.length > 0; k++) {
+        const batch = queue.splice(0, 50)
+        held = (await step(page, fixture, `load 50 first pages #${k}`, () => page.evaluate((ids) => window.__gxLoad(ids), batch))).held
+      }
+      if (held < 100_000) throw new Error(`only ${held.toLocaleString()} loaded`)
+      ok(`${held.toLocaleString()} loaded, through the board's own loader`)
+      // At 100,000 loaded: a page of 100, as at 1,000; a Show more; a folder opened (its page) and
+      // closed.
+      landing('100,000', await step(page, fixture, 'open r:4', () => pressIn(page, 'r:4', '.gx-chevron')))
+      if (await isDrawn(page, 'more:r:4')) await step(page, fixture, 'show more in r:4', () => pressIn(page, 'more:r:4', 'button.gx-more'))
+      const folder = await page.evaluate(() => window.__harness.childrenOf('r:4')
+        .find((u) => window.__harness.estate.kindOf(u) === 'folder' && !!window.__rf.getInternalNode(u)))
+      if (folder) {
+        await step(page, fixture, `open ${folder}`, () => pressIn(page, folder, '.gx-chevron'))
+        await step(page, fixture, `close ${folder}`, () => pressIn(page, folder, '.gx-chevron'))
+      }
+      await step(page, fixture, 'close r:4', () => pressIn(page, 'r:4', '.gx-chevron'))
+      // Open level, nearest the view first, until past 2,500 drawn. A checkpoint counts what loads:
+      // with every domain's page loaded, it opens to the board's cap in one go.
+      const ended = /^(Paused opening|Opened|Everything inside|Stopped)/
+      let row = await step(page, fixture, 'open level', () => pressUntilNotice(page, page.getByRole('button', { name: /Open level/ }).first(), ended))
+      const more = page.getByRole('button', { name: /^Load 2,000 more/ }).first()
+      for (let k = 1; row.nodes < 2_500 && k <= 10 && (await more.isVisible().catch(() => false)); k++) {
+        row = await step(page, fixture, `open level, 2,000 more #${k}`, () => pressUntilNotice(page, more, ended))
+      }
+      const stop = page.getByRole('button', { name: /^Stop here/ }).first()
+      if (await stop.isVisible().catch(() => false)) await stop.click()
+      ok(`Open level drew ${row.nodes.toLocaleString()} with ${row.held.toLocaleString()} loaded`)
+      // Presses with the board that full: a closed domain (open, a domain draws its "+N more": it
+      // holds 300) opened, a Show more, closed.
+      const domain = await page.evaluate(() => {
+        for (let i = 5; i < 300; i++) if (window.__rf.getInternalNode(`r:${i}`) && !window.__rf.getInternalNode(`more:r:${i}`)) return `r:${i}`
+        return null
+      })
+      if (domain) {
+        await step(page, fixture, `open ${domain}`, () => pressIn(page, domain, '.gx-chevron'))
+        if (await isDrawn(page, `more:${domain}`)) await step(page, fixture, `show more in ${domain}`, () => pressIn(page, `more:${domain}`, 'button.gx-more'))
+        await step(page, fixture, `close ${domain}`, () => pressIn(page, domain, '.gx-chevron'))
+      }
+      await fitTheBoard(page, fixture)
+      await page.waitForTimeout(400)
+      await pan(page, fixture)
+    }
+
     if (fixture === 'scale-trace') {
       const drawn = () => page.evaluate(() => window.__rf.getNodes().map((n) => n.id).sort().join(' '))
       await page.locator('.react-flow__node[data-id="d:0"] .gx-name').first().click()
@@ -693,6 +786,9 @@ try {
     if (fixture === 'scale-churn' && BUDGETS.churnHeapMb && (STEPS ?? BUDGETS.churnSteps) === BUDGETS.churnSteps && boardHeap > BUDGETS.churnHeapMb) {
       fail(fixture, `the board holds ${boardHeap} MB after ${BUDGETS.churnSteps} steps (budget ${BUDGETS.churnHeapMb} MB) — something keeps what it no longer shows`)
     }
+    if (fixture === 'scale-100k' && boardHeap > BUDGETS.heapAt100kMb) {
+      fail(fixture, `the board holds ${boardHeap} MB with 100,000 loaded (budget ${BUDGETS.heapAt100kMb} MB)`)
+    }
     if (errors.length) fail(fixture, `page errors: ${errors.slice(0, 3).join(' | ')}`)
     await page.screenshot({ path: `${OUT}/graph-${fixture}.png` })
     await page.close()
@@ -700,6 +796,37 @@ try {
 } finally {
   await browser.close()
   if (server) process.kill(-server.pid)
+}
+
+// ── Against the phase's targets ────────────────────────────────────
+// Printed as met or missed, never gated: a shared runner's timings are too noisy. The release bar is
+// a local run on the production build.
+{
+  const rows = Object.values(results).flat()
+  const sorted = (xs) => xs.filter((x) => typeof x === 'number').sort((a, b) => a - b)
+  const p95 = (xs) => { const s = sorted(xs); return s.length ? s[Math.min(s.length - 1, Math.floor(s.length * 0.95))] : null }
+  const max = (xs) => sorted(xs).at(-1) ?? null
+  // A press on a card or a tile: open, close, Show more (not Open level's runs).
+  const clicks = rows.filter((r) => /^(open|close|show more)/.test(r.label ?? '') && !r.label.startsWith('open level'))
+  const page100 = results['scale-100k']?.find((r) => r.label === 'a page of 100 at 100,000')
+  const reveal = (d) => results['scale-reveal']?.find((r) => r.label === `go to ${d} levels down`)?.drawnMs ?? null
+  const measured = [
+    ['firstScreenMs', 'first screen, p95', p95(rows.filter((r) => r.label === 'first screen').map((r) => r.wall))],
+    ['clickToPaintMs', 'press → paint (open, close, Show more), p95', p95(clicks.map((r) => r.paint))],
+    ['longestTaskPerStepMs', 'longest task per open, close or Show more, p95', p95(clicks.map((r) => r.longest))],
+    ['mergePer100RowsMs', 'a page of 100 at 100,000 loaded: the merge and the indexes', page100 ? +(page100.merge + page100.indexes).toFixed(1) : null],
+    ['projectLinesMs', 'lines at 100,000 loaded, the slowest', max((results['scale-100k'] ?? []).filter((r) => r.held >= 100_000).map((r) => r.lines))],
+    ['panFrameP95Ms', 'pan frame p95, the worst', max(rows.filter((r) => r.label === 'pan').map((r) => r.p95))],
+    ['fitAllMs', 'Fit the board (press → paint, or its longest task)', max(rows.filter((r) => r.label === 'fit the board').map((r) => Math.max(r.paint ?? 0, r.longest ?? 0)))],
+    ['revealDeepMs', 'go to an entity 20 levels down', reveal(20)],
+    ['revealDeep30Ms', 'go to an entity 30 levels down', reveal(30)],
+  ]
+  console.log(`\nAgainst ${BUDGETS.phase}'s targets (reported, not gated):`)
+  for (const [key, what, value] of measured) {
+    const target = BUDGETS.timings[key]?.[BUDGETS.phase]
+    if (target == null || (value == null && !rows.length)) continue
+    console.log(`  ${(value == null ? 'not measured' : value <= target ? 'met' : 'MISSED').padEnd(12)} ${what}: ${value ?? '–'} (≤ ${target})`)
+  }
 }
 
 writeFileSync(`${OUT}/scale-results.json`, `${JSON.stringify({ build: DEV ? 'dev' : 'prod', latency: LATENCY, at: new Date().toISOString(), results }, null, 1)}\n`)

@@ -441,6 +441,8 @@ Every new capability ships behind its own switch, off by default.
     made in, and the functions kept in that render, back to the first: after the scale harness's 300
     random steps, 43 MB of past boards. Its handlers, and the actions its cards call, are now made
     once and call the latest; the functions it reads while drawing are made from just what they read.
+    The same steps now hold 65 MB, the board's own share 48 MB (116 and 99 before); the scale
+    harness's budget for it falls from 124 to 60 MB.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

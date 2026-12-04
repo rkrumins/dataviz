@@ -4,10 +4,10 @@
 # events — `npm run harness:graph:scale` (frontend/scripts/graph-scale.mjs).
 #
 # What blocks: the no-overlap gate at every settled step (no two siblings overlapping, children
-# inside their frame, no id drawn twice, every card where the layout put it) and the page throwing.
-# Timings are recorded and uploaded (frontend/.harness/scale-results.json); they become gates once
-# calibrated (frontend/scripts/graph-budgets.json, `enforce`), because a shared runner's timing is
-# noisier than a developer's machine.
+# inside their frame, no id drawn twice, every card where the layout put it), the page throwing,
+# and the heap ceilings (frontend/scripts/graph-budgets.json). Timings are recorded, uploaded
+# (frontend/.harness/scale-results.json) and printed as met or missed against the phase's targets,
+# never gated: a shared runner's timing is noisier than a developer's machine.
 name: graph-scale
 
 on:
@@ -64,6 +64,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: graph-scale
+          # .harness is a hidden folder, which the action leaves out unless told.
+          include-hidden-files: true
           path: |
             frontend/.harness/graph-scale-*.png
             frontend/.harness/scale-results.json

@@ -30,7 +30,7 @@ import { ReactFlowProvider, useReactFlow } from '@xyflow/react'
 
 import '../styles/globals.css'
 import { GraphExplorerCanvas } from '../components/canvas/graph/GraphExplorerCanvas'
-import { NotificationStack } from '../components/ui/notifications'
+import { NotificationStack, useNotificationStore } from '../components/ui/notifications'
 import { toCanvasNode } from '../lib/canvasNodeMapper'
 import { ProviderOverride } from '../providers/GraphProviderContext'
 import { useStageEntityCreation, type StageEntityInput } from '../components/canvas/create/useStageEntityCreation'
@@ -117,6 +117,12 @@ const report: HarnessReport = { childPages: 0, topLevelPages: 0, rollupAsks: 0, 
   total: estate.total(),
   /** Forget what the estate has worked out, so a heap reading is the board's alone. */
   dropCaches: () => estate.dropCaches?.(),
+  /** The notices raised so far (on screen and gone), each with its id: ids only ever grow, so a
+   *  fixture waits for the notice its own press raised. */
+  notices: () => {
+    const { notifications, history } = useNotificationStore.getState()
+    return [...notifications, ...history].map((n) => ({ id: n.id, message: n.message }))
+  },
   /** The estate itself, for the scale fixtures to find their way (a chain, a wide container). */
   estate,
   ...(draft ? edits : {}),
