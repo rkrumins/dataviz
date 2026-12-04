@@ -2,6 +2,7 @@
   "about": "Budgets for scripts/graph-scale.mjs (the Graph board at scale, production build, latency 40 ms). Deterministic gates fail a run from PS0 on; timings are recorded and become gates (`enforce`) once calibrated, at the phase's target + 25%. See the PS section of the plan.",
   "phase": "PS0",
   "churnSteps": 300,
+  "churnHeapMb": 124,
   "drawnCap": 6000,
   "gates": {
     "settledOverlaps": 0,

@@ -440,6 +440,8 @@ export interface EstateModel {
   total(): number
   /** How many of each entity type it holds (the server's statistics). */
   typeCounts?(): Record<string, number>
+  /** Forget what it has worked out (child lists and the like), so the heap holds only the board. */
+  dropCaches?(): void
 }
 
 /** The default estate as a model (domain → system → application → container → container → table
@@ -453,6 +455,7 @@ export function defaultEstate(shape: EstateShape): EstateModel {
     parentOf,
     nameOf,
     nodeOf: (urn) => nodeOf(urn, shape),
+    dropCaches: () => { childLists.delete(shape); reverseLinks.delete(shape) },
     pageEdges: (kids, edgeTypes) => {
       const links = typed(kids.flatMap((k) => linksOf(k, shape)), edgeTypes as string[] | undefined)
         .filter((e, i, arr) => arr.findIndex((o) => o.id === e.id) === i)

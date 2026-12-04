@@ -683,9 +683,16 @@ try {
       }
     }
 
+    // The page serves the estate too, and keeps what it works out (child lists, splits): the
+    // board's own heap is read with those dropped.
     const heap = await heapAfterGc(page)
-    ;(results[fixture] ??= []).push({ label: 'heap after GC (MB)', heap })
-    console.log(`  · heap after GC ${heap} MB`)
+    await page.evaluate(() => window.__harness.dropCaches())
+    const boardHeap = await heapAfterGc(page)
+    ;(results[fixture] ??= []).push({ label: 'heap after GC (MB)', heap, board: boardHeap })
+    console.log(`  · heap after GC ${heap} MB; the board's alone ${boardHeap} MB (the estate's caches dropped)`)
+    if (fixture === 'scale-churn' && BUDGETS.churnHeapMb && (STEPS ?? BUDGETS.churnSteps) === BUDGETS.churnSteps && boardHeap > BUDGETS.churnHeapMb) {
+      fail(fixture, `the board holds ${boardHeap} MB after ${BUDGETS.churnSteps} steps (budget ${BUDGETS.churnHeapMb} MB) — something keeps what it no longer shows`)
+    }
     if (errors.length) fail(fixture, `page errors: ${errors.slice(0, 3).join(' | ')}`)
     await page.screenshot({ path: `${OUT}/graph-${fixture}.png` })
     await page.close()

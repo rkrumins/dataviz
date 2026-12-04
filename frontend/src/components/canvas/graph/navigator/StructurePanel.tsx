@@ -14,7 +14,7 @@
  * in), ← closes (or steps out), ⇧→ opens the next level inside, Enter selects and goes there,
  * Space adds to the selection.
  */
-import { createContext, memo, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, memo, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ChevronRight, EyeOff, Globe2, ListTree, Loader2, PanelLeftClose, RotateCw, Search, Shapes, X } from 'lucide-react'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/Tabs'
@@ -30,6 +30,7 @@ import { useCanvasStore, type LineageNode } from '@/store/canvas'
 import { usePersonaMode } from '@/store/persona'
 import { useBoardActions } from '../boardContext'
 import { useStepOf } from '../chrome/useStep'
+import { useStableCallback } from '../useStableCallback'
 import { pathClass, useBoardFocus, usePathLight } from '../state/boardFocus'
 import { useInView } from '../state/boardView'
 import { navigatorRows, SEARCH_MAX, type EntityRow, type MoreRow, type NavigatorInput } from './navigatorRows'
@@ -66,6 +67,15 @@ const ROW_H = 32
 const INDENT = 14
 const NO_FOUND: readonly FoundHit[] = []
 
+// What the panel memoises outlives a render, so none of it is a closure made in one: in V8 a
+// render's closures share its scope, and each kept one would keep its render's input alive — and
+// the callbacks kept in that render, and theirs (`useStableCallback`). Its derived functions are
+// made here instead, holding only what they read.
+const namesIn = (nodeIndex: NavigatorInput['nodeIndex'], persona: ReturnType<typeof usePersonaMode>) =>
+  (id: string) => resolveEntityName(nodeIndex.get(id)?.data, persona, id)
+const keysOf = (rows: ReadonlyArray<{ id: string }>) => (index: number) => rows[index]?.id ?? index
+const hideOnUnmount = (focus: ReturnType<typeof useBoardFocus>) => () => focus.show(null)
+
 /** The entities the list was built from. The list follows the board a beat behind, and the store
  *  may have moved on meanwhile (it empties while a draft's graph is read afresh): a row is named
  *  and coloured as it was when it was listed. */
@@ -96,20 +106,19 @@ export const StructurePanel = memo(function StructurePanel({
   const actions = useBoardActions()
   const focus = useBoardFocus()
   // Closed under the pointer: the row it was on is no longer shown on the board.
-  useEffect(() => () => focus.show(null), [focus])
+  useEffect(() => hideOnUnmount(focus), [focus])
   // Structure (what is loaded, as a tree) or Types (every type in the graph, from the server).
   const [tab, setTab] = useState<'structure' | 'types'>('structure')
   const [ownQuery, setOwnQuery] = useState('')
   // Sharing the board's search, the box is its box: one query, on the board and here.
   const query = search ? search.query : ownQuery
-  const setQuery = useCallback((text: string) => { if (search) search.onQuery(text); else setOwnQuery(text) }, [search])
+  const setQuery = useStableCallback((text: string) => { if (search) search.onQuery(text); else setOwnQuery(text) })
   // The board answers first: the list follows a beat behind what it shows.
   const deferredInput = useDeferredValue(input)
   const deferredQuery = useDeferredValue(query)
-  const nameOf = useCallback(
-    (id: string) => resolveEntityName(deferredInput.nodeIndex.get(id)?.data, persona, id),
-    [deferredInput.nodeIndex, persona])
-  const nav = useMemo(() => navigatorRows({ ...deferredInput, nameOf, query: deferredQuery }), [deferredInput, nameOf, deferredQuery])
+  const nav = useMemo(
+    () => navigatorRows({ ...deferredInput, nameOf: namesIn(deferredInput.nodeIndex, persona), query: deferredQuery }),
+    [deferredInput, persona, deferredQuery])
   const rows = nav.rows
   // Past what is loaded: what the whole graph holds that matches.
   const found = search && deferredQuery.trim() ? search.found : NO_FOUND
@@ -133,7 +142,7 @@ export const StructurePanel = memo(function StructurePanel({
 
   // ── The list ──
   const scrollRef = useRef<HTMLDivElement>(null)
-  const getItemKey = useCallback((index: number) => listRows[index]?.id ?? index, [listRows])
+  const getItemKey = useMemo(() => keysOf(listRows), [listRows])
   // eslint-disable-next-line react-hooks/incompatible-library -- the virtualizer's functions are read at render, by design
   const virtualizer = useVirtualizer({
     count: listRows.length,
@@ -161,20 +170,20 @@ export const StructurePanel = memo(function StructurePanel({
   // ── Keys: the WAI-ARIA tree ──
   const [focusedId, setFocusedId] = useState<string | null>(null)
   const [keyNav, setKeyNav] = useState(false)
-  const focusRow = useCallback((id: string | undefined) => {
+  const focusRow = useStableCallback((id: string | undefined) => {
     if (!id) return
     setFocusedId(id)
     setKeyNav(true)
     const index = rowAt.get(id)
     if (index !== undefined) virtualizer.scrollToIndex(index, { align: 'auto' })
-  }, [rowAt, virtualizer])
-  const go = useCallback((id: string, add: boolean) => {
+  })
+  const go = useStableCallback((id: string, add: boolean) => {
     if (add) { useCanvasStore.getState().selectNode(id, true); return }
     const { selectedNodeIds, selectNode } = useCanvasStore.getState()
     if (selectedNodeIds.length !== 1 || selectedNodeIds[0] !== id) selectNode(id)
     actions.reveal(id)
-  }, [actions])
-  const onKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+  })
+  const onKeyDown = useStableCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
     if (entityIds.length === 0) return
     const at = focusedId ? entityIds.indexOf(focusedId) : -1
     const last = entityIds.length - 1
@@ -208,7 +217,7 @@ export const StructurePanel = memo(function StructurePanel({
         go(row.id, true)
         return
     }
-  }, [entityIds, focusedId, focusRow, rows, rowAt, actions, onOpenLevel, go])
+  })
 
   const loaded = deferredInput.nodes.length
   return (

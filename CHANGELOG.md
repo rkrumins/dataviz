@@ -430,6 +430,12 @@ Every new capability ships behind its own switch, off by default.
   - **A trace has the camera from the press of T:** the board frames itself once more a moment
     after its lineage first lands. A trace begun in that moment no longer gets that frame, neither
     over its own framing while it runs nor over the camera it gives back on the way out.
+  - **The structure no longer holds on to every board it has shown:** each handler it kept between
+    renders held the render it was made in — the loaded graph as it stood then, and the handlers
+    kept in that render, back to the first. A long session kept every past copy of what the board
+    had loaded: after the scale harness's 300 random steps, 446 MB. Its handlers are now made once
+    and call the latest: the same steps hold 116 MB, the board's own share 99 MB. The scale
+    harness reports the board's heap apart from its stand-in server's and fails past a budget.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

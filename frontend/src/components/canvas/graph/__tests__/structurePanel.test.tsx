@@ -4,7 +4,7 @@
  * empties and fills again. Each row is named and coloured from what its list was built from, so
  * in that beat no row shows its URN, or its type's fallback look, in place of its own.
  */
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { containmentIndexOf, nodeIndexOf } from '@/lib/storeIndex'
 import { generateColorFromType } from '@/lib/type-visuals'
@@ -22,19 +22,19 @@ const est: Estate = {
   edges: [contains(FINANCE, PAYMENTS)],
 }
 
-function props(): StructurePanelProps {
+function props(of: Estate = est): StructurePanelProps {
   const expanded = new Set([FINANCE])
   return {
     width: 300,
     onWidth: vi.fn(),
     onClose: vi.fn(),
     input: {
-      nodes: est.nodes,
-      nodeIndex: nodeIndexOf(est.nodes),
-      containment: containmentIndexOf(est.edges, ['CONTAINS']),
+      nodes: of.nodes,
+      nodeIndex: nodeIndexOf(of.nodes),
+      containment: containmentIndexOf(of.edges, ['CONTAINS']),
       expanded,
       scope: [],
-      visible: tree(est, { expanded }),
+      visible: tree(of, { expanded }),
       canContain: (t) => CAN_CONTAIN[t] ?? [],
       pagerHasMore: () => false,
     },
@@ -70,4 +70,35 @@ describe('StructurePanel', () => {
     const glyph = rows[0].querySelector('.gx-nav-name')!.previousElementSibling!.querySelector('svg') as SVGElement
     expect(glyph.style.color).toBe(held(generateColorFromType('domain')))
   })
+
+  // A handler kept across renders that was made in one keeps that render's input alive — and the
+  // handlers kept in that render, back to the first: the leak the churn found, 50 MB in 300 steps.
+  it('keeps one key handler for its life, which acts on the latest rows', () => {
+    const view = render(<StructurePanel {...props()} />)
+    const list = screen.getByRole('tree')
+    const before = reactProps(list).onKeyDown
+    // A page lands: new arrays, new indexes, a new entity at the end.
+    const grown: Estate = { nodes: [...est.nodes, node('urn:li:domain:zeta', 'domain', 'Zeta', 0)], edges: est.edges }
+    view.rerender(<StructurePanel {...props(grown)} />)
+    expect(reactProps(list).onKeyDown).toBe(before)
+    act(() => { fireEvent.keyDown(list, { key: 'End' }) })
+    expect(list).toHaveAttribute('aria-activedescendant', 'gx-nav-urn:li:domain:zeta')
+  })
+
+  it('types into the search it was last given', () => {
+    const first = vi.fn()
+    const second = vi.fn()
+    const search = (onQuery: (text: string) => void) => ({ query: '', onQuery, found: [], total: null, running: false, onGo: vi.fn(), onWarm: vi.fn() })
+    const view = render(<StructurePanel {...props()} search={search(first)} />)
+    view.rerender(<StructurePanel {...props()} search={search(second)} />)
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Find in what’s loaded' }), { target: { value: 'pay' } })
+    expect(first).not.toHaveBeenCalled()
+    expect(second).toHaveBeenCalledWith('pay')
+  })
 })
+
+/** The props React holds on a drawn element: what its handlers are now. */
+function reactProps(el: Element): Record<string, unknown> {
+  const key = Object.keys(el).find((k) => k.startsWith('__reactProps$'))!
+  return (el as unknown as Record<string, Record<string, unknown>>)[key]
+}

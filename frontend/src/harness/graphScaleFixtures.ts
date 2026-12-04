@@ -290,6 +290,7 @@ export function scaleEstate(spec: ScaleSpec = SCALE_SPEC): EstateModel & {
       return [...out.values()]
     },
     total: () => 5_300_000,
+    dropCaches: () => { SPLIT.clear(); kinds.clear(); lists.clear(); flows.clear(); topList = null },
     // The whole estate's, as the Python port's walk counts it (`backend/scripts/scale_estate.py`).
     typeCounts: (): Record<string, number> => (spec === SCALE_SPEC ? { domain: 300, folder: 190_367, table: 4_168_694, column: 967_020 } : {}),
   }

@@ -115,6 +115,8 @@ const report: HarnessReport = { childPages: 0, topLevelPages: 0, rollupAsks: 0, 
   held: () => ({ nodes: useCanvasStore.getState().nodes.length, edges: useCanvasStore.getState().edges.length }),
   /** Entities in the estate (a number: they are generated, never held). */
   total: estate.total(),
+  /** Forget what the estate has worked out, so a heap reading is the board's alone. */
+  dropCaches: () => estate.dropCaches?.(),
   /** The estate itself, for the scale fixtures to find their way (a chain, a wide container). */
   estate,
   ...(draft ? edits : {}),
