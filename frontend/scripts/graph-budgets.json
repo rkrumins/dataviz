@@ -1,10 +1,10 @@
 {
-  "about": "Budgets for scripts/graph-scale.mjs (the Graph board at scale, production build, latency 40 ms). The gates fail a run: no overlaps, no id drawn twice, no drift, the heap ceilings. Timings print as met or missed against the phase's targets (`phase`) and are not enforced: a shared runner's timings are too noisy, so the release bar is a local run on the production build. See the PS section of the plan.",
+  "about": "Budgets for scripts/graph-scale.mjs (the Graph board at scale, production build, latency 40 ms). The gates fail a run: no overlaps, no id drawn twice, no drift, the heap ceilings, no more React Flow nodes than `drawnCap` (the board's budget, `DRAW_MAX` 4,000, with up to 500 children kept beside windows and the chips at the board's edges), and no page landing that takes room from a container. Timings print as met or missed against the phase's targets (`phase`) and are not enforced: a shared runner's timings are too noisy, so the release bar is a local run on the production build. See the PS section of the plan.",
   "phase": "PS2",
   "churnSteps": 300,
   "churnHeapMb": 60,
   "heapAt100kMb": 450,
-  "drawnCap": 6000,
+  "drawnCap": 4600,
   "gates": {
     "settledOverlaps": 0,
     "duplicateIds": 0,

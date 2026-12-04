@@ -220,15 +220,16 @@ describe('shared children, at random', () => {
     return [...open]
   })
 
-  it('draws every id once, every alias for an entity drawn where it says, and nothing overlaps', () => {
+  it('draws every id once, every alias for an entity drawn where it says, and nothing overlaps — room or none', () => {
     fc.assert(fc.property(
       sharedEstate,
       openWay,
       fc.boolean(),
-      (est, open, edgesFirst) => {
+      fc.option(fc.integer({ min: 1, max: 60 }), { nil: undefined }),
+      (est, open, edgesFirst, drawMax) => {
         // The order edges land in names each child's parent: either way, the board holds.
         const ordered = edgesFirst ? est : { nodes: est.nodes, edges: [...est.edges].reverse() }
-        const vt = tree(ordered, { expanded: new Set(open), frameWindow: 4, rowsWindow: 3 })
+        const vt = tree(ordered, { expanded: new Set(open), frameWindow: 4, rowsWindow: 3, drawMax })
         for (const a of aliases(vt)) {
           const real = vt.items.get(a.of)
           expect(real && real.kind !== 'alias').toBe(true)

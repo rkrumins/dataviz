@@ -73,6 +73,27 @@ describe('what going to an entity changes', () => {
     expect(revealPlan('target', input({ windowOf: (id) => (id === 'c' ? rows : FRAME) })).widen).toEqual({ c: 62 })
   })
 
+  it('widens no further than the room the board has left: a step past it is kept beside its window', () => {
+    expect(revealPlan('target', input({ room: 48 })).widen).toEqual({ c: 60 })
+    expect(revealPlan('target', input({ room: 47 }))).toEqual({ scope: [], open: [], widen: {}, keep: [['c', 'target']] })
+    // Two windows to widen share the room: the first down the way takes it first.
+    const deep = (id: string) => (id === 'a' ? [...kids('a').slice(0, 20), 'b'] : input().kidsOf(id))
+    expect(revealPlan('target', input({ kidsOf: deep, room: 60 }))).toEqual({ scope: [], open: [], widen: { a: 36 }, keep: [['c', 'target']] })
+  })
+
+  it('widens a table’s rows whatever the room: they take none of it', () => {
+    const rows = { window: 12, step: 25, max: 100, free: true }
+    expect(revealPlan('target', input({ windowOf: (id) => (id === 'c' ? rows : FRAME), room: 0 })).widen).toEqual({ c: 62 })
+  })
+
+  it('keeps a step past what a container short of room draws', () => {
+    const cut = { window: 5, step: 1, max: 5 }
+    expect(revealPlan('target', input({ windowOf: (id) => (id === 'c' ? cut : FRAME) })))
+      .toEqual({ scope: [], open: [], widen: {}, keep: [['c', 'target']] })
+    const plenty = { window: 50, step: 1, max: 50 }
+    expect(planIsDone(revealPlan('target', input({ windowOf: (id) => (id === 'c' ? plenty : FRAME) })), [])).toBe(true)
+  })
+
   it('says when there is nothing left to change', () => {
     expect(planIsDone(revealPlan('target', input({ windowOf: () => ({ ...FRAME, window: 60 }) })), [])).toBe(true)
     expect(planIsDone(revealPlan('target', input()), [])).toBe(false)

@@ -32,6 +32,8 @@ export interface MoreNodeData extends Record<string, unknown> {
   shown?: number
   /** Of `hidden`, how many a filter left out (`VisibleMore.left`). */
   left?: number
+  /** The board had no room for them (`VisibleMore.full`). */
+  full?: boolean
 }
 export interface SkeletonNodeData extends Record<string, unknown> {
   kind: 'skeleton'
@@ -63,6 +65,8 @@ export interface DeckNodeData extends Record<string, unknown> {
   shown?: number
   /** Children a filter left out, beside `hidden` (`TreeDeck.left`). */
   left?: number
+  /** The board had no room for what it stands for (`TreeDeck.full`). */
+  full?: boolean
 }
 export type BoardNodeData = EntityNodeData | MoreNodeData | SkeletonNodeData | AliasNodeData | StubNodeData | DeckNodeData
 export type BoardNode = Node<BoardNodeData>
@@ -91,8 +95,9 @@ function itemKey(item: VisibleItem): string {
         'e', item.display, item.expanded, item.isContainer, item.deep, item.childCount, item.loadedChildren,
         item.rows.join(','), item.hiddenChildren, item.loading, item.failed, item.empty, item.depth,
         item.passThrough, item.chain.join(','), item.level, item.capped, item.filteredOut ?? 0, item.narrowed ?? '',
+        item.cutTo ?? '',
       ].join('|')
-    case 'more': return `m|${item.hidden}|${item.depth}|${item.ownerId}|${item.shown ?? ''}|${item.left ?? 0}`
+    case 'more': return `m|${item.hidden}|${item.depth}|${item.ownerId}|${item.shown ?? ''}|${item.left ?? 0}|${item.full ? 1 : 0}`
     case 'skeleton': return `s|${item.index}`
     case 'alias': return `a|${item.of}|${item.owner ?? ''}|${item.depth}`
     default: return 'r'
@@ -132,7 +137,7 @@ export function toFlowNodes(
         : item.kind === 'entity'
           ? { kind: 'entity', entity: item, arrangement, direction, ...(path ? { path } : {}) }
           : item.kind === 'more'
-            ? { kind: 'more', ownerId: item.ownerId, hidden: item.hidden, depth: item.depth, ...(item.capped ? { shown: item.shown } : {}), ...(item.left ? { left: item.left } : {}) }
+            ? { kind: 'more', ownerId: item.ownerId, hidden: item.hidden, depth: item.depth, ...(item.capped ? { shown: item.shown } : {}), ...(item.left ? { left: item.left } : {}), ...(item.full ? { full: true } : {}) }
             : item.kind === 'alias'
               ? { kind: 'alias', of: item.of, owner: item.owner }
               : { kind: 'skeleton', index: item.index }
@@ -172,12 +177,12 @@ export function toFlowNodes(
   for (const deck of layout.decks?.values() ?? []) {
     const box = layout.absolute.get(deck.id)
     if (!box) continue
-    const dataKey = `k|${deck.parent ?? ''}|${deck.folded.join(',')}|${deck.hidden}|${deck.capped}|${deck.shown ?? ''}|${deck.left ?? 0}`
+    const dataKey = `k|${deck.parent ?? ''}|${deck.folded.join(',')}|${deck.hidden}|${deck.capped}|${deck.shown ?? ''}|${deck.left ?? 0}|${deck.full ? 1 : 0}`
     const key = `${dataKey}|${boxKey(box)}`
     let entry = cache.nodes.get(deck.id)
     if (!entry || entry.key !== key) {
       const data: BoardNodeData = entry && entry.dataKey === dataKey ? entry.value.data
-        : { kind: 'deck', parentId: deck.parent, folded: deck.folded, hidden: deck.hidden, capped: deck.capped, ...(deck.shown != null ? { shown: deck.shown } : {}), ...(deck.left ? { left: deck.left } : {}) }
+        : { kind: 'deck', parentId: deck.parent, folded: deck.folded, hidden: deck.hidden, capped: deck.capped, ...(deck.shown != null ? { shown: deck.shown } : {}), ...(deck.left ? { left: deck.left } : {}), ...(deck.full ? { full: true } : {}) }
       entry = {
         key,
         dataKey,

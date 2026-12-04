@@ -451,6 +451,21 @@ Every new capability ships behind its own switch, off by default.
     place, "Shown in Billing ›": pointing at it lights the entity, and a click goes there. A table
     lists such a column as before. Flow, which draws no containers, draws the entity once, with its
     path.
+  - **The board draws no more than it has room for:** 4,000 cards held only for Open level and the
+    trace; opening a container whose open containers were remembered, Show more, Load more at the
+    top, a restored board, a go-to and Focus inside could each draw past it. Room now goes to the
+    top of the board first, then to open containers in the order they were opened. One opened past
+    it draws what fits and a tile saying so — "Showing 3 of 30 · The board is full · Focus inside" —
+    and nothing already drawn moves to make way; closing something gives its room to the next in
+    line. Show more and Load more ask for room first, and say "The board is full — focus inside, or
+    close something" when there is none; top-level entities past it are counted on the top's tile,
+    which then opens the search. A restored board loads only what it has room to draw, and a go-to
+    draws its step beside a full container's cards. The scale harness fills the board and fails
+    past 4,600 cards (the budget, plus what was asked for by name and the tiles), or when a page
+    landing takes room from another container.
+  - **Open level after a pause:** paused at a checkpoint it stayed greyed out, and nothing offered
+    to go on. It can now start afresh, and a container's menu offers what the pause does — Load
+    2,000 more, Load everything, Stop here — as the Context View's does.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

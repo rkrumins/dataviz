@@ -15,7 +15,7 @@ import type { ContainmentIndex } from '@/lib/storeIndex'
 import type { LineageNode } from '@/store/canvas'
 import {
   TOP, aliasId, moreTileId, skeletonId,
-  type EntityDisplay, type VisibleEntity, type VisibleItem, type VisibleTree,
+  type DrawBudget, type EntityDisplay, type VisibleEntity, type VisibleItem, type VisibleTree,
 } from './types'
 
 export interface VisibleModelInput {
@@ -63,6 +63,14 @@ export interface VisibleModelInput {
    *  then `filter`. Apart from `filter`, so a column filter leaves the rest of the board, its top
    *  included, as it is. A narrowed table with nothing that passes says so in a row of its own. */
   narrowed?: ReadonlyMap<string, ColumnNarrowing>
+  /** The most the board draws — cards, aliases, tiles and skeletons; a table's rows cost nothing.
+   *  Room goes to the top of the board first, in reading order, then to each drawn open container
+   *  in the order it was opened (`expanded`'s), never before the containers it is drawn in: its
+   *  window (no more than it holds) and its tile — known before any page lands, so a landing never
+   *  moves room from one container to another, and opening one takes only what is left. A container
+   *  past the room draws what fits of its window, or only its tile, which says the board is full.
+   *  Children kept beside a window are drawn past it. Absent: no limit. */
+  drawMax?: number
 }
 
 /** A table's columns narrowed by name: whether a column matches, and the columns the server found
@@ -126,15 +134,61 @@ interface Want {
   narrow: ColumnNarrowing | undefined
   /** Loaded children a filter left out. */
   filteredOut: number
+  /** What the filters let through, in order: its window takes from these. */
+  passing: string[]
   /** The children it draws, in order: its window of what the filters let through, and what is
    *  kept beside it. */
   shown: string[]
 }
 
+/** The first `window` of what passes (those a page brought, or the server found for a column
+ *  filter), and what is kept beside them, in order. */
+function windowOf(passing: readonly string[], window: number, nodeIndex: ReadonlyMap<string, LineageNode>,
+  keptHere: ReadonlySet<string> | undefined, foundHere: ReadonlySet<string> | undefined): string[] {
+  if (!keptHere && !foundHere) return passing.slice(0, window)
+  let paged = 0
+  return passing.filter((k) => ((!isRevealOnly(nodeIndex.get(k)) || !!foundHere?.has(k)) && paged++ < window) || !!keptHere?.has(k))
+}
+
+/** Open containers waiting for room, the first opened first: a binary heap on their opening order. */
+function openingQueue(rank: ReadonlyMap<string, number>) {
+  const heap: string[] = []
+  const before = (a: string, b: string) => rank.get(a)! < rank.get(b)!
+  return {
+    get size() { return heap.length },
+    push(id: string) {
+      heap.push(id)
+      for (let i = heap.length - 1; i > 0;) {
+        const p = (i - 1) >> 1
+        if (!before(heap[i], heap[p])) break
+        ;[heap[i], heap[p]] = [heap[p], heap[i]]
+        i = p
+      }
+    },
+    pop(): string {
+      const first = heap[0]
+      const last = heap.pop()!
+      if (heap.length > 0) {
+        heap[0] = last
+        for (let i = 0; ;) {
+          const a = 2 * i + 1
+          let m = i
+          if (a < heap.length && before(heap[a], heap[m])) m = a
+          if (a + 1 < heap.length && before(heap[a + 1], heap[m])) m = a + 1
+          if (m === i) break
+          ;[heap[i], heap[m]] = [heap[m], heap[i]]
+          i = m
+        }
+      }
+      return first
+    },
+  }
+}
+
 export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
   const {
     nodes, nodeIndex, containment, expanded, windows, loading, failed, pagerHasMore,
-    scopeRootId, canContain, frameWindow, rowsWindow, skeletonMax = 6, topMore, windowMax, kept, filter, narrowed,
+    scopeRootId, canContain, frameWindow, rowsWindow, skeletonMax = 6, topMore, windowMax, kept, filter, narrowed, drawMax,
   } = input
   const items = new Map<string, VisibleItem>()
   const children = new Map<string, string[]>()
@@ -204,12 +258,10 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
       ? kids.filter((k) => !!keptHere?.has(k)
         || ((!narrow || narrow.found.has(k) || narrow.matches(k)) && (!filter || filter(k, id))))
       : kids
-    let paged = 0
     // The window takes the first children pages (or a column filter's ask) brought; what is kept is
     // drawn beside it, in order.
-    const shown = !open ? [] : !keptHere && !foundHere ? passing.slice(0, window)
-      : passing.filter((k) => ((!isRevealOnly(nodeIndex.get(k)) || !!foundHere?.has(k)) && paged++ < window) || !!keptHere?.has(k))
-    const want: Want = { count, isContainer, open, kids, leavesOnly, display, window, keptHere, narrow, filteredOut: kids.length - passing.length, shown }
+    const shown = !open ? [] : windowOf(passing, window, nodeIndex, keptHere, foundHere)
+    const want: Want = { count, isContainer, open, kids, leavesOnly, display, window, keptHere, narrow, filteredOut: kids.length - passing.length, passing, shown }
     wants.set(id, want)
     return want
   }
@@ -254,22 +306,37 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     visiting.delete(id)
   }
 
+  /** Per open container the board had no room for all its window: how much of it, and what it
+   *  draws. */
+  let cut: Map<string, { to: number; list: string[] }> | undefined
+  /** Roots the board had no room for: the top's tile stands for them. */
+  let cutRoots: Set<string> | undefined
+
   // ── Pass 2: place what is drawn ────────────────────────────────────────────
   const place = (id: string, parentId: string | null, depth: number): void => {
     const node = nodeIndex.get(id)
     if (!node || visiting.has(id)) return
     visiting.add(id)
-    const { count, isContainer, open, kids, leavesOnly, display, window, keptHere, narrow, filteredOut, shown } = wantOf(id, node)
+    const want = wantOf(id, node)
+    const { count, isContainer, open, kids, leavesOnly, display, window, keptHere, narrow, filteredOut } = want
+    const short = cut?.get(id)
+    const shown = short?.list ?? want.shown
     const isLoading = loading.has(id)
     const isFailed = failed.has(id)
     const total = count != null ? Math.max(count, kids.length) : null
     // No page read yet and nothing counted: a container a reveal went through holds more than the
     // step it keeps, as far as anyone knows.
     const moreOnServer = pagerHasMore(id) ?? (total != null ? total > kids.length : !!keptHere)
+    // Skeleton cards stand for a frame's first page while it loads.
+    const skeletons = open && display === 'frame' && kids.length === 0
+      && (isLoading || (!isFailed && pagerHasMore(id) === undefined && (count ?? 1) > 0))
     const hidden = !open ? 0
       : total != null ? total - shown.length
       : kids.length - shown.length > 0 ? kids.length - shown.length
-      : moreOnServer ? null : 0
+      // Short of room before its first page lands: what it holds is behind its tile.
+      : moreOnServer || (short && skeletons) ? null : 0
+    // Short of room, with more that passes left out than a filter would.
+    const full = !!short && (hidden == null || hidden > filteredOut)
     const entity: VisibleEntity = {
       kind: 'entity', id, parentId, depth, display, expanded: open, isContainer, deep: isContainer && !leavesOnly,
       childCount: count, loadedChildren: kids.length,
@@ -278,7 +345,9 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
       empty: open && kids.length === 0 && !isLoading && !isFailed && (count === 0 || pagerHasMore(id) === false),
       passThrough: false, chain: NO_CHAIN, level: 0,
       // Capped only with more that passes left: what a filter left out, Focus inside leaves out too.
-      capped: open && windowMax != null && window >= windowMax[display === 'rows' ? 'rows' : 'frame'] && (hidden == null || hidden > filteredOut),
+      // Short of room on the board, Show more can add none either.
+      capped: full || (open && windowMax != null && window >= windowMax[display === 'rows' ? 'rows' : 'frame'] && (hidden == null || hidden > filteredOut)),
+      ...(full ? { cutTo: short!.to } : {}),
       ...(filteredOut > 0 ? { filteredOut } : {}),
       ...(narrow ? { narrowed: pagerHasMore(id) === false ? 'complete' as const : 'partial' as const } : {}),
     }
@@ -305,8 +374,9 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
           drawn.push(alias)
         }
       }
-      if (kids.length === 0 && (isLoading || (!isFailed && pagerHasMore(id) === undefined && (count ?? 1) > 0))) {
-        const n = Math.max(1, Math.min(skeletonMax, window, count ?? 3))
+      if (skeletons) {
+        // No more than the board has room for (with none, only its tile).
+        const n = short ? Math.min(skeletonMax, short.to, count ?? 3) : Math.max(1, Math.min(skeletonMax, window, count ?? 3))
         for (let i = 0; i < n; i++) {
           const sid = skeletonId(id, i)
           items.set(sid, { kind: 'skeleton', id: sid, parentId: id, depth: depth + 1, index: i })
@@ -319,6 +389,7 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
           kind: 'more', id: mid, parentId: id, ownerId: id, depth: depth + 1, hidden,
           ...(entity.capped ? { capped: true, shown: shown.length } : {}),
           ...(filteredOut > 0 ? { left: filteredOut } : {}),
+          ...(full ? { full: true } : {}),
         })
         drawn.push(mid)
       }
@@ -373,25 +444,91 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
   }
   for (const id of tops) claim(id, TOP)
   for (const id of tops) walk(id)
+
+  // ── The budget: how much of what each would draw the board has room for ────
+  let budget: DrawBudget | undefined
+  /** Whether a container (`TOP`: the top of the board) draws a child it would, within its room. */
+  let draws: ((by: string, kid: string) => boolean) | undefined
+  if (drawMax != null) {
+    // The top's tile is held back: it may be drawn whatever else is.
+    let room = Math.max(0, drawMax - 1)
+    // The top of the board first, in reading order; what a reveal keeps there costs nothing.
+    for (const id of tops) {
+      if (keptAtTop?.has(id)) continue
+      if (room > 0) room--
+      else (cutRoots ??= new Set()).add(id)
+    }
+    // Then each drawn open container, in the order it was opened — once a container drawing it has
+    // had its room, so never before the containers it is drawn in.
+    const rank = new Map<string, number>()
+    for (const id of expanded) rank.set(id, rank.size)
+    const queue = openingQueue(rank)
+    const reached = new Set<string>()
+    const reach = (id: string) => {
+      if (reached.has(id)) return
+      reached.add(id)
+      // A table's rows cost nothing: only frames wait for room.
+      if (wants.get(id)?.display === 'frame') queue.push(id)
+    }
+    for (const id of tops) if (!cutRoots?.has(id)) reach(id)
+    const grants = new Map<string, { want: number; got: number }>()
+    while (queue.size > 0) {
+      const id = queue.pop()
+      const want = wants.get(id)!
+      // Its window, no more than it holds, and its tile when it may draw one — more than its window,
+      // a count not known, a filter, or children still to land (beside their skeletons): set before
+      // any page lands, so a landing takes room from no other container (it may give one back).
+      const total = want.count != null ? Math.max(want.count, want.kids.length) : null
+      const ask = (total != null ? Math.min(want.window, total) : want.window)
+        + (total == null || total > want.window || want.kids.length < total || filter ? 1 : 0)
+      const got = Math.min(ask, room)
+      room -= got
+      grants.set(id, { want: ask, got })
+      let list = want.shown
+      if (got < ask) {
+        // What fits, its tile taking a place (with no room at all, its tile is drawn all the same);
+        // what is kept is drawn beside it.
+        const to = Math.max(0, got - 1)
+        list = windowOf(want.passing, to, nodeIndex, want.keptHere, want.narrow?.found)
+        ;(cut ??= new Map()).set(id, { to, list })
+      }
+      for (const kid of list) if (ownerOf.get(kid) === id || shared?.get(kid)?.includes(id)) reach(kid)
+    }
+    budget = { room, grants }
+    draws = (by, kid) => by === TOP ? !cutRoots?.has(kid)
+      : reached.has(by) && (cut?.get(by)?.list ?? wants.get(by)!.shown).includes(kid)
+  }
+
+  // Who draws a child two would: the top of the board keeps what is at it; else the parent
+  // `parentEdgeOf` names, else the first in reading order — of those with room for it.
   for (const [kid, by] of shared ?? []) {
-    // The top of the board keeps what is at it.
-    if (by[0] === TOP) continue
+    const drawing = draws ? by.filter((c) => draws!(c, kid)) : by
+    if (drawing.length === 0) continue
+    if (drawing[0] === TOP) { ownerOf.set(kid, TOP); continue }
     const primary = containment.parentEdgeOf.get(kid)?.source
-    if (primary !== undefined && by.includes(primary)) ownerOf.set(kid, primary)
+    ownerOf.set(kid, primary !== undefined && drawing.includes(primary) ? primary : drawing[0])
   }
   const roots: string[] = []
   for (const id of tops) {
+    if (cutRoots?.has(id)) continue
     place(id, null, 0)
     if (items.has(id)) roots.push(id)
   }
   for (const id of roots) if (isOpenFrame(items.get(id))) finish(id, NO_CHAIN, 1)
   const notLoaded = topMore != null && (topMore.hidden == null || topMore.hidden > 0)
-  if (notLoaded || leftOut.size > 0) {
+  const cutAtTop = cutRoots?.size ?? 0
+  if (notLoaded || leftOut.size > 0 || cutAtTop > 0) {
     const mid = moreTileId(null)
     // Filtered, how many of those not loaded would pass is not known.
-    const hidden = notLoaded ? (filter ? null : topMore!.hidden) : leftOut.size
-    items.set(mid, { kind: 'more', id: mid, parentId: null, ownerId: null, depth: 0, hidden, ...(leftOut.size > 0 ? { left: leftOut.size } : {}) })
+    const hidden = notLoaded ? (filter || topMore!.hidden == null ? null : topMore!.hidden + cutAtTop) : leftOut.size + cutAtTop
+    items.set(mid, {
+      kind: 'more', id: mid, parentId: null, ownerId: null, depth: 0, hidden,
+      ...(leftOut.size > 0 ? { left: leftOut.size } : {}),
+      ...(cutAtTop > 0 ? { full: true } : {}),
+    })
     roots.push(mid)
   }
-  return { roots, items, children, ...(leftOut.size > 0 ? { leftOut } : {}) }
+  // Roots short of room no other container draws: their lines end at the top's tile.
+  for (const id of cutRoots ?? []) if (!items.has(id)) leftOut.add(id)
+  return { roots, items, children, ...(leftOut.size > 0 ? { leftOut } : {}), ...(budget ? { budget } : {}) }
 }

@@ -63,6 +63,9 @@ export interface VisibleEntity extends ItemBase {
   /** Open, showing as many of its children as a window may, with more left out: Show more can
    *  add none — Focus inside shows them all. */
   capped: boolean
+  /** Open, and the board had room for only this many of its window's children (fewer than the
+   *  window: the board is full). Capped: Focus inside shows them all. Absent: room for its window. */
+  cutTo?: number
   /** Loaded children a filter left out (the search's Show only and Hide), counted in
    *  `hiddenChildren`: Show more brings none of them. Absent: none. */
   filteredOut?: number
@@ -92,6 +95,9 @@ export interface VisibleMore extends ItemBase {
   shown?: number
   /** Of those it stands for, how many a filter left out: Show more brings none of them. */
   left?: number
+  /** The board had no room for all its container's window (at the top of the board: for all it
+   *  holds): the board is full. */
+  full?: boolean
 }
 
 export interface VisibleSkeleton extends ItemBase {
@@ -121,9 +127,21 @@ export interface VisibleTree {
   /** Drawn container (frame, or a tree arrangement's open card) → its drawn children in base
    *  order: entities and aliases, then skeletons, then its more tile. Rows are not listed here. */
   children: ReadonlyMap<string, readonly string[]>
-  /** Entities a filter left out of the top of the board: the top's tile stands for them, and
-   *  their lines end there. */
+  /** Entities at the top of the board not drawn — a filter left them out, or the board had no room
+   *  for them: the top's tile stands for them, and their lines end there. */
   leftOut?: ReadonlySet<string>
+  /** Drawn with a budget (`drawMax`): the room left — reserved, not drawn — and what each drawn
+   *  open container asked for and got. */
+  budget?: DrawBudget
+}
+
+/** The board's drawing budget, as handed out. */
+export interface DrawBudget {
+  /** What is left to hand out: what Show more, Load more and Open level may take. */
+  room: number
+  /** Per drawn open container (not a rows card: rows cost nothing): its window (no more than it
+   *  holds) and its tile, and what it got. */
+  grants: ReadonlyMap<string, { want: number; got: number }>
 }
 
 /** Id of a container's "+N more" tile; `null` owner = the top of the board. */

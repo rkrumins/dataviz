@@ -118,8 +118,8 @@ export function lineFrontier(tree: VisibleTree): LineFrontier {
       else if (item.hiddenChildren !== 0) holders.push(item.id)
     }
   }
-  // Left out of the top of the board by a filter: asked as the closed cards they would be — their
-  // flows end at the top's tile. A filter hides cards, never flows.
+  // Left out of the top of the board by a filter, or for want of room: asked as the closed cards they
+  // would be — their flows end at the top's tile. A filter hides cards, never flows.
   for (const id of tree.leftOut ?? []) rows.push(id)
   return { rows, holders }
 }
@@ -187,7 +187,7 @@ export function endPlacer(tree: VisibleTree, parentOf: (id: string) => string | 
 
   // An entity lands on itself when drawn (its card, header or row), else on the nearest drawn
   // container above it — and so does every entity on the way up, which is remembered with it. One
-  // a filter left out of the top of the board (or under one) lands on the top's tile.
+  // left out of the top of the board (or under one) lands on the top's tile.
   const leftOut = tree.leftOut
   const topEnd = leftOut && items.has(moreTileId(null)) ? endAt(moreTileId(null), '') : null
   const placed = new Map<string, LineEnd | null>()

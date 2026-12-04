@@ -81,7 +81,7 @@ import { CanvasToolRow, type LensOpener } from '../CanvasToolRow'
 import { CanvasContextMenu, type ContextMenuAction, type ContextMenuTarget } from '../CanvasContextMenu'
 import { CanvasDisplayMenu } from '../context-view/header/DisplayMenu'
 import { edgeDashArray } from '../context-view/edgeDash'
-import { useExpandBelow } from '../context-view/useExpandBelow'
+import { isPausedOn, pausedMenuActions, useExpandBelow } from '../context-view/useExpandBelow'
 import { CHILDREN_PAGE_SIZE } from '@/config/pagination'
 import { BuilderEmptyState } from '../create/BuilderEmptyState'
 import { BlankCanvasEmptyState } from '../context-view/BlankCanvasEmptyState'
@@ -134,7 +134,7 @@ import {
 import { crossings } from './model/figures'
 import { overviewBlocks, type OverviewBlock } from './model/overview'
 import { planIsDone, revealCamera, revealPlan } from './model/reveal'
-import type { VisibleTree } from './model/types'
+import { moreTileId, type VisibleTree } from './model/types'
 import { buildVisibleTree, isDrawable, isRevealOnly, stableOrder } from './model/visibleModel'
 import { loadedPath, useBoardReveal } from './useBoardReveal'
 import { useBoardDraft } from './edit/useBoardDraft'
@@ -186,7 +186,7 @@ import { BoardFocus, BoardFocusContext } from './state/boardFocus'
 import { BoardPorts, BoardPortsContext } from './state/boardPorts'
 import { BoardView, BoardViewContext } from './state/boardView'
 import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, withoutStaged, writeMine, type Camera } from './state/arrangement'
-import { createExplorerStore, directionOf, ExplorerStoreContext, KEPT_PER_CONTAINER, keptIndex, pinKey, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
+import { createExplorerStore, directionOf, ExplorerStoreContext, KEPT_PER_CONTAINER, keptIndex, nextWindow, pinKey, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
 import { NODE_TYPE, newFlowCache, STUBS_PER_SIDE, toFlowNodes, toStubNodes, type BoardNode } from './toFlow'
 import { geometryCheck } from './layout/geometryCheck'
 import { useStableCallback, useStableHandlers } from './useStableCallback'
@@ -257,8 +257,13 @@ const SAVE_MS = 800
  *  many in all (past it, they open as the reader opens them). */
 const RESTORE_BATCH = 50
 const RESTORE_MAX = 300
-/** The cards the board draws at most: Open level stops there (the rest is a Focus inside away). */
+/** The most the board draws — cards, aliases, tiles and skeletons (a table's rows cost nothing).
+ *  Room goes to the top of the board, then to open containers in the order they were opened; one
+ *  past it draws what fits and a tile saying the board is full. Open level, Show more and Load more
+ *  take only what is left. */
 const DRAW_MAX = 4_000
+/** What the board says when a step would take room it does not have. */
+const BOARD_FULL = 'The board is full — focus inside, or close something'
 /** How deep its searches reach below the view's roots: the board drills in as deep as the data
  *  goes, past the view's stored depth (a display default of the older canvases), which the server
  *  holds to when a canvas does not ask. */
@@ -495,8 +500,27 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     nodes, nodeIndex, containment, expanded, windows,
     loading: loadingNodes ?? EMPTY_SET, failed: failedNodes ?? EMPTY_SET, pagerHasMore,
     scopeRootId, canContain, frameWindow: WINDOW.frame, rowsWindow: WINDOW.rows, topMore,
-    windowMax: WINDOW_MAX, kept: keptMap, filter: boardFilter, narrowed,
+    windowMax: WINDOW_MAX, kept: keptMap, filter: boardFilter, narrowed, drawMax: DRAW_MAX,
   })), [nodes, nodeIndex, containment, expanded, windows, loadingNodes, failedNodes, pagerHasMore, scopeRootId, canContain, topMore, keptMap, boardFilter, narrowed])
+  // For the scale harness: a page landing takes no container's room. Between two boards the reader
+  // changed nothing on, a container whose room fell while its own ask did not counts in
+  // `budget.taken`.
+  const budgetSeen = useRef<{ budget: VisibleTree['budget']; on: readonly unknown[] } | null>(null)
+  useEffect(() => {
+    if (!PROBES) return
+    const on = [expanded, windows, scopeRootId, keptMap, boardFilter]
+    const prev = budgetSeen.current
+    const now = browseVisible.budget
+    budgetSeen.current = { budget: now, on }
+    if (now) probe.set('budget.room', now.room)
+    if (!prev?.budget || !now || prev.on.some((v, i) => v !== on[i])) return
+    let taken = 0
+    for (const [id, g] of now.grants) {
+      const was = prev.budget.grants.get(id)
+      if (was && g.got < was.got && g.want >= was.want) taken++
+    }
+    if (taken > 0) probe.count('budget.taken', taken)
+  }, [browseVisible, expanded, windows, scopeRootId, keptMap, boardFilter])
   // In a trace, the trace's frame; the board's own is kept as it is, to come back to. What follows
   // from it (lines, layout, nodes) is the browse board's own wherever it would change the board.
   const visible = traceTree ?? browseVisible
@@ -1161,7 +1185,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     const pending: string[] = []
     for (const item of L.visible.items.values()) {
       if (item.kind !== 'entity' || !item.expanded || item.loadedChildren > 0 || item.childCount === 0) continue
-      if (item.loading || item.failed || item.empty || L.loadingNodes.has(item.id)) continue
+      // One the board has no room for draws nothing yet: its page waits until it has some.
+      if (item.loading || item.failed || item.empty || item.cutTo === 0 || L.loadingNodes.has(item.id)) continue
       const b = L.layout.absolute.get(item.id)
       if (!b || b.x > view.x1 || b.x + b.w < view.x0 || b.y > view.y1 || b.y + b.h < view.y0) continue
       pending.push(item.id)
@@ -1211,7 +1236,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     const pending: string[] = []
     for (const item of browseVisible.items.values()) {
       if (item.kind !== 'entity' || !item.expanded || item.loadedChildren > 0) continue
-      if (item.loading || item.failed || item.empty || item.childCount === 0) continue
+      // One the board has no room for loads once it has (in view, as the reader closes something).
+      if (item.loading || item.failed || item.empty || item.childCount === 0 || item.cutTo === 0) continue
       pending.push(item.id)
       if (pending.length >= RESTORE_BATCH) break
     }
@@ -1430,13 +1456,17 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       windowOf: (id) => {
         const item = L.visible.items.get(id)
         if (item?.kind !== 'entity' || !item.expanded) return null
+        // Short of room, it draws what the board had room for: a step past that is kept beside it.
+        if (item.cutTo != null) return { window: item.cutTo, step: 1, max: item.cutTo }
         const rows = item.display === 'rows'
         return {
           window: s.windows[id] ?? (rows ? WINDOW.rows : WINDOW.frame),
           step: rows ? WINDOW.rowsStep : WINDOW.frameStep,
           max: rows ? WINDOW.rowsMax : WINDOW.frameMax,
+          free: rows,
         }
       },
+      room: L.visible.budget?.room,
       revealOnly: (id) => isRevealOnly(L.nodeIndex.get(id)),
       kept: (container, id) => !!keptHere.get(container ?? TOP)?.has(id),
     })
@@ -1834,18 +1864,44 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     showMore: (ownerId) => {
       // In a trace, the trace's own windows.
       if (tracingRef.current) { traceRef.current.showMore(ownerId); return }
+      const L = latest.current
+      const room = L.visible.budget?.room ?? Infinity
       if (ownerId == null) {
         const root = explorer.getState().scope.at(-1)
-        if (root) void latest.current.loadChildren(root)
+        const top = L.visible.items.get(moreTileId(null))
+        // The board is full: what it has no room for at the top is a search away.
+        if (top?.kind === 'more' && top.full) {
+          const session = searchRef.current
+          if (root) session.setScope({ insideUrn: root, label: nameOf(L.nodeIndex.get(root), root) })
+          else session.clearScope()
+          requestAnimationFrame(() => session.inputRef.current?.focus())
+          return
+        }
+        // What lands at the top takes room before any container does: only what is left.
+        const page = root ? CHILDREN_PAGE_SIZE : EXPLORER_TOP_LEVEL_PAGE
+        if (Math.min(page, top?.kind === 'more' ? top.hidden ?? page : page) > room) {
+          notify('info', BOARD_FULL)
+          return
+        }
+        if (root) void L.loadChildren(root)
         else void loadMoreTopLevel()
         return
       }
-      const L = latest.current
       const item = L.visible.items.get(ownerId)
       const display = item?.kind === 'entity' && item.display === 'rows' ? 'rows' : 'frame'
       // What a filter left out is no part of the window: past what passes, the next page is asked.
       const left = item?.kind === 'entity' ? item.filteredOut ?? 0 : 0
       const loaded = left > 0 && item?.kind === 'entity' ? item.loadedChildren - left : childrenOf(L.containment, ownerId).length
+      // A frame shows more in room the board has left (a table's rows take none).
+      if (display === 'frame' && item?.kind === 'entity') {
+        const from = explorer.getState().windows[ownerId] ?? WINDOW.frame
+        const to = nextWindow(explorer.getState().windows[ownerId], 'frame', loaded)
+        const total = item.childCount != null ? Math.max(item.childCount, item.loadedChildren) : null
+        if ((total == null ? to - from : Math.min(to, total) - Math.min(from, total)) > room) {
+          notify('info', BOARD_FULL)
+          return
+        }
+      }
       const next = explorer.getState().showMore(ownerId, display, loaded)
       if (next > loaded && L.pagerHasMore(ownerId) !== false) void L.loadChildren(ownerId)
     },
@@ -1981,13 +2037,15 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       }
       return [...ids].sort((a, b) => away(a) - away(b))
     },
-    drawRoom: () => {
-      let drawn = 0
-      for (const item of latest.current.visible.items.values()) if (item.kind !== 'row') drawn++
-      return DRAW_MAX - drawn
+    // What the board has left to hand out (held for pages on their way, not only what is drawn).
+    drawRoom: () => latest.current.visible.budget?.room ?? 0,
+    // An opened container takes its window of children and its tile — a table's rows, nothing.
+    drawCost: (id) => {
+      const item = latest.current.visible.items.get(id)
+      if (item?.kind === 'entity' && !item.deep) return 0
+      const window = explorer.getState().windows[id] ?? WINDOW.frame
+      return Math.min(window, childCountOf(id) ?? window) + 1
     },
-    // An opened container draws its window of children and a "+N more".
-    drawCost: (id) => Math.min(WINDOW.frame, childCountOf(id) ?? WINDOW.frame) + 1,
   })
   const rootEntities = useMemo(() => browseVisible.roots.filter((id) => browseVisible.items.get(id)?.kind === 'entity'), [browseVisible])
   useLayoutEffect(() => { cancelOpenLevel.current = expandBelow.cancel })
@@ -2315,6 +2373,19 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       id: 'gx-tidy', label: 'Tidy up inside', icon: 'Sparkles', dividerAfter: true,
       onClick: () => { close(); tidy(item.id) },
     } satisfies ContextMenuAction
+    // Open level — while a run is going, the way to stop it; paused on this container, its choices.
+    // A run paused elsewhere leaves these as they are: opening here starts afresh.
+    const paused = isPausedOn(expandBelow.paused, [item.id]) ? expandBelow.paused : null
+    const stop = () => { close(); expandBelow.cancel() }
+    const levels: ContextMenuAction[] = expandBelow.running && !expandBelow.paused
+      ? [{ id: 'gx-open-stop', label: 'Stop opening', icon: 'CircleStop', onClick: stop }]
+      : paused
+        ? pausedMenuActions(paused, (how) => { close(); expandBelow.resume(how) }, stop)
+        : [
+          { id: 'gx-open-level', label: 'Open the next level inside', icon: 'ListTree', onClick: () => { close(); expandBelow.expand([item.id], false) } },
+          { id: 'gx-open-all', label: 'Open every level inside', icon: 'ArrowDownToLine', onClick: () => { close(); expandBelow.expand([item.id], true) } },
+        ]
+    if (!canFocus && !canTidy) levels[levels.length - 1] = { ...levels[levels.length - 1], dividerAfter: true }
     const items: ContextMenuAction[] = [
       item.expanded
         ? { id: 'gx-close', label: 'Close', icon: 'ChevronsUp', onClick: () => { close(); actions.toggle(item.id) } }
@@ -2322,11 +2393,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       ...(item.expanded && item.display === 'rows'
         ? [{ id: 'gx-filter-columns', label: 'Filter columns…', icon: 'ListFilter' as const, onClick: () => { close(); actions.filterColumns(item.id) } }]
         : []),
-      { id: 'gx-open-level', label: 'Open the next level inside', icon: 'ListTree', onClick: () => { close(); expandBelow.expand([item.id], false) } },
-      {
-        id: 'gx-open-all', label: 'Open every level inside', icon: 'ArrowDownToLine', dividerAfter: !canFocus && !canTidy,
-        onClick: () => { close(); expandBelow.expand([item.id], true) },
-      },
+      ...levels,
       ...(canFocus ? [focusItem] : []),
       ...(canTidy ? [tidyItem] : []),
     ]
@@ -2470,7 +2537,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
             }}
             canOpen={rootEntities.length > 0}
             canClose={expanded.size > 0}
-            busy={expandBelow.running}
+            // Paused at a checkpoint, it is not busy: Open level starts afresh (the menu and the
+            // notice resume the paused run).
+            busy={expandBelow.running && !expandBelow.paused}
             tracing={tracing}
             arrange={(
               <ArrangeMenu

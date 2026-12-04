@@ -41,7 +41,8 @@ function useMoreNoun(ownerId: string | null, count: number): string {
 }
 
 /** The children a container does not draw: a small stack of cards — how many, of what, and how to
- *  see them (show more; at a window's cap, focus inside; at the top of the board, load more). In a
+ *  see them (show more; at a window's cap, focus inside; at the top of the board, load more). With
+ *  the board full it says so: a container's tile offers focusing inside, the top's a search. In a
  *  trace it shows more of what the trace holds, and nothing that would leave the trace: no search,
  *  no focusing inside — a window at its cap says so. Those the search's Show only or Hide left out
  *  are counted apart: Show more brings none of them, and a tile standing for nothing else offers
@@ -65,12 +66,19 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
   const count = more.hidden == null ? null : more.hidden.toLocaleString()
   const brings = beyond == null ? null : beyond.toLocaleString()
   const leftNote = left > 0 ? ` · ${left.toLocaleString()} left out` : ''
-  // A window at its cap: Show more would add none — focused inside, the container shows them all.
+  // A window at its cap, or short of room on the board: Show more would add none — focused inside,
+  // the container shows them all.
   const capped = more.shown != null && more.ownerId != null
-  const of = capped && more.hidden != null ? `Showing ${more.shown!.toLocaleString()} of ${(more.shown! + more.hidden).toLocaleString()}` : null
+  // Short of room, it may show none of them: it says how many it stands for.
+  const none = capped && more.shown === 0
+  const of = capped && more.hidden != null
+    ? none ? `${count} ${noun}` : `Showing ${more.shown!.toLocaleString()} of ${(more.shown! + more.hidden).toLocaleString()}`
+    : null
   // A trace can't focus inside: at its cap, the tile only says how many it shows.
   const atCap = capped && tracing
-  const Icon = onlyLeft ? EyeOff : capped && !tracing ? Focus : Plus
+  // The board has no room left at the top: a search finds what it stands for.
+  const searchTop = top && !!more.full && !tracing
+  const Icon = onlyLeft ? EyeOff : capped && !tracing ? Focus : searchTop ? Search : Plus
   return (
     <div className="relative h-full w-full">
       <button
@@ -78,11 +86,15 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
         className={cn('gx-more nodrag nopan relative h-full w-full rounded-[14px] border flex items-center gap-3 px-3 text-left disabled:cursor-default', !top && !tracing && 'pr-11', matches > 0 && 'gx-more--matches', lightClass(light))}
         data-tile-id={id}
         data-capped={capped || undefined}
+        data-full={more.full || undefined}
         data-matches={matches || undefined}
         disabled={atCap || onlyLeft}
         onClick={(e) => { e.stopPropagation(); if (capped) actions.focusInside(more.ownerId!); else actions.showMore(more.ownerId) }}
         aria-label={onlyLeft ? `${left.toLocaleString()} ${top ? '' : `${noun} `}left out by the search`
-          : atCap ? (of ?? 'Showing as many as a trace draws') : capped ? `${of ?? 'Showing as many as fit'} — focus inside to see them all` : top && !tracing ? `Load more top-level entities${leftNote}` : `Show more (${brings ?? 'more'} not shown${leftNote})`}
+          : atCap ? (of ?? 'Showing as many as a trace draws')
+          : capped ? `${of ?? 'Showing as many as fit'} — ${more.full ? 'the board is full: ' : ''}focus inside to see them all`
+          : searchTop ? `${brings ?? 'More'} top-level entities not shown — the board is full: search to find one${leftNote}`
+          : top && !tracing ? `Load more top-level entities${leftNote}` : `Show more (${brings ?? 'more'} not shown${leftNote})`}
       >
         <span className="gx-more__icon w-8 h-8 rounded-[10px] flex items-center justify-center flex-shrink-0 bg-accent-lineage/10 text-accent-lineage">
           <Icon className="w-4 h-4" />
@@ -90,11 +102,12 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
         <span className="min-w-0 flex-1">
           <span className="gx-tile-label block truncate text-[13px] font-semibold text-ink">
             {onlyLeft ? `${left.toLocaleString()} ${top ? '' : `${noun} `}left out`
-              : capped ? (of ?? 'As many as fit') : brings == null ? `More ${top ? '' : noun}`.trim() : `+${brings} more ${top ? '' : noun}`.trim()}
+              : capped ? (of ?? (none ? `More ${noun}` : 'As many as fit')) : brings == null ? `More ${top ? '' : noun}`.trim() : `+${brings} more ${top ? '' : noun}`.trim()}
           </span>
           <span className="gx-detail block truncate text-[11px] text-ink-muted">
             {onlyLeft ? 'Left out by the search'
-              : `${atCap ? 'As many as a trace draws' : capped ? 'Focus inside to see them all' : top && !tracing ? 'Load more' : 'Show more'}${leftNote}`}
+              : `${atCap ? 'As many as a trace draws' : capped ? (more.full ? 'The board is full · Focus inside' : 'Focus inside to see them all')
+                : searchTop ? 'The board is full · Search to find one' : top && !tracing ? 'Load more' : 'Show more'}${leftNote}`}
           </span>
         </span>
       </button>

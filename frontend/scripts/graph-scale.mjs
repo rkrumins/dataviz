@@ -33,7 +33,8 @@
  *   scale-fanout     Open level over 800 top-level entities, then Load everything: to the board's cap
  *   scale-100k       100,000 loaded (every domain's first page, then their folders', through the loader
  *                    Open level uses): a page of 100 at 1,000 and at 100,000 loaded; opens, a Show more
- *                    and closes there; Open level past 2,500 drawn; Fit the board and a pan
+ *                    and closes there; Open level to the board's cap, and an open (short of room) and
+ *                    a close on it; Fit the board and a pan
  *   scale-trace      a wide trace: a whole domain of the default estate traced (its 1,200 columns that
  *                    carry lineage, and what they feed) — drawn within the board's cap, holding the
  *                    gate, and Esc gives the board back as it was
@@ -176,6 +177,57 @@ async function pressUntilNotice(page, locator, re) {
     { before, src: re.source }, { timeout: 180_000 }).catch(() => {})
 }
 
+/** On a board with little room left: Show more past it is refused with a notice and draws nothing
+ *  more; a container opened draws what fits and a tile saying the board is full. */
+async function fullBoard(page, fixture) {
+  const room = () => page.evaluate(() => window.__gxProbe?.get('budget.room') ?? null)
+  const free = await room()
+  if (free == null) { fail(fixture, 'the board reports no room left (budget.room)'); return }
+  const said = () => page.evaluate(() => window.__harness.notices().map((n) => n.message))
+  // A frame's "+N more" a Show more past the room would widen — anywhere on the board: the page
+  // holds only the cards in view.
+  const tile = await page.evaluate((free) => {
+    for (const n of window.__rf.getNodes()) {
+      const d = n.data
+      if (d?.kind === 'more' && d.ownerId != null && d.shown == null && Math.min(24, d.hidden ?? 24) > free) return n.id
+    }
+    return null
+  }, free)
+  if (!tile) { fail(fixture, `no tile on a board with ${free} room left to try Show more on`); return }
+  await page.evaluate((id) => {
+    const n = window.__rf.getInternalNode(id)
+    if (n) window.__rf.setCenter(n.internals.positionAbsolute.x + 132, n.internals.positionAbsolute.y + 38, { zoom: 0.8 })
+  }, tile)
+  await page.waitForTimeout(300)
+  const before = (await said()).filter((m) => m.startsWith('The board is full')).length
+  const pressed = await step(page, fixture, 'show more, the board full', () => pressUntilNotice(page, page.locator(`.react-flow__node[data-id="${tile}"] button.gx-more`), /^The board is full/))
+  if ((await said()).filter((m) => m.startsWith('The board is full')).length <= before) fail(fixture, `Show more with ${free} room left was not refused`)
+  else ok(`Show more with ${free.toLocaleString()} room left refused, ${pressed.nodes.toLocaleString()} cards drawn`)
+  // A closed container whose children hold more, with more of them than the room left.
+  const closed = await page.evaluate((free) => {
+    for (const n of window.__rf.getNodes()) {
+      const e = n.data?.kind === 'entity' ? n.data.entity : null
+      if (!e || e.expanded || !e.isContainer) continue
+      const kids = window.__harness.childrenOf(n.id)
+      if (Math.min(12, kids.length) + 1 > free && kids.length > 0 && window.__harness.childrenOf(kids[0]).length > 0) return n.id
+    }
+    return null
+  }, await room())
+  if (!closed) { fail(fixture, 'no closed container on the full board to open'); return }
+  const row = await step(page, fixture, `open ${closed}, the board full`, () => pressIn(page, closed, '.gx-chevron'))
+  const full = await page.locator(`.react-flow__node[data-id="more:${closed}"] button.gx-more[data-full]`).count()
+  if (!full) fail(fixture, `${closed}, opened with no room for its window, has no tile saying the board is full`)
+  else ok(`${closed}, opened on a full board, draws what fits and a tile saying so (${row.nodes.toLocaleString()} cards drawn)`)
+  if (row.nodes > BUDGETS.drawnCap) fail(fixture, `${row.nodes} cards drawn (cap ${BUDGETS.drawnCap})`)
+  // To look at: the tile saying so.
+  await page.evaluate((id) => {
+    const n = window.__rf.getInternalNode(id)
+    if (n) window.__rf.setCenter(n.internals.positionAbsolute.x + (n.measured?.width ?? 0) / 2, n.internals.positionAbsolute.y, { zoom: 0.8 })
+  }, `more:${closed}`)
+  await page.waitForTimeout(300)
+  await page.screenshot({ path: `${OUT}/graph-${fixture}-full.png` })
+}
+
 /** Fit the board from its zoom pill: the press, to the board at rest. */
 const fitTheBoard = (page, fixture) => step(page, fixture, 'fit the board', () => press(page, page.getByRole('button', { name: 'Fit the board' })))
 
@@ -235,11 +287,14 @@ async function step(page, fixture, label, act) {
     rebuilds: (m.probes?.counts?.['index.nodes'] ?? 0) + (m.probes?.counts?.['index.containment'] ?? 0),
     indexes: +((t('index.nodes')?.total ?? 0) + (t('index.containment')?.total ?? 0)).toFixed(1),
     primed: m.probes?.counts?.['prime.rows'] ?? 0,
+    // Containers whose room a landing took (the board's budget hands out room before pages land).
+    taken: m.probes?.counts?.['budget.taken'] ?? 0,
     overlaps: m.check.count,
   }
   ;(results[fixture] ??= []).push(row)
-  console.log(`  · ${label.padEnd(40)} ${String(wall).padStart(6)} ms  paint ${String(row.paint).padStart(4)}  longest ${String(row.longest).padStart(4)}  estate ${String(row.estate).padStart(4)}  nodes ${String(row.nodes).padStart(5)}  held ${String(row.held).padStart(7)}  cells ${String(row.cells ?? 0).padStart(6)}  rebuilds ${row.rebuilds}  overlaps ${row.overlaps}${calm ? '' : '  (not settled)'}`)
+  console.log(`  · ${label.padEnd(40)} ${String(wall).padStart(6)} ms  paint ${String(row.paint).padStart(4)}  longest ${String(row.longest).padStart(4)}  estate ${String(row.estate).padStart(4)}  nodes ${String(row.nodes).padStart(5)}  held ${String(row.held).padStart(7)}  cells ${String(row.cells ?? 0).padStart(6)}  rebuilds ${row.rebuilds}  overlaps ${row.overlaps}${row.taken ? `  taken ${row.taken}` : ''}${calm ? '' : '  (not settled)'}`)
   if (m.check.count > 0) fail(fixture, `${label}: ${m.check.count} geometry problems — ${JSON.stringify(m.check.problems.slice(0, 3))}`)
+  if (row.taken > 0) fail(fixture, `${label}: a page landing took room from ${row.taken} containers`)
   return row
 }
 
@@ -652,6 +707,7 @@ try {
         })
         if (row.nodes > BUDGETS.drawnCap) fail(fixture, `${row.nodes} cards drawn (cap ${BUDGETS.drawnCap})`)
         else ok(`Load everything stopped at ${row.nodes.toLocaleString()} cards drawn, ${row.held.toLocaleString()} loaded`)
+        await fullBoard(page, fixture)
       }
     }
 
@@ -711,14 +767,17 @@ try {
       if (await stop.isVisible().catch(() => false)) await stop.click()
       ok(`Open level drew ${row.nodes.toLocaleString()} with ${row.held.toLocaleString()} loaded`)
       // Presses with the board that full: a closed domain (open, a domain draws its "+N more": it
-      // holds 300) opened, a Show more, closed.
+      // holds 300) opened — short of room, what fits and a tile saying the board is full, whose
+      // press would focus inside — and closed. (Show more has no room here: refused.)
       const domain = await page.evaluate(() => {
         for (let i = 5; i < 300; i++) if (window.__rf.getInternalNode(`r:${i}`) && !window.__rf.getInternalNode(`more:r:${i}`)) return `r:${i}`
         return null
       })
       if (domain) {
+        const free = await page.evaluate(() => window.__gxProbe?.get('budget.room') ?? null)
         await step(page, fixture, `open ${domain}`, () => pressIn(page, domain, '.gx-chevron'))
-        if (await isDrawn(page, `more:${domain}`)) await step(page, fixture, `show more in ${domain}`, () => pressIn(page, `more:${domain}`, 'button.gx-more'))
+        const full = await page.evaluate((id) => !!window.__rf.getNode(`more:${id}`)?.data?.full, domain)
+        if (free != null && free < 13 && !full) fail(fixture, `${domain}, opened with ${free} room left, has no tile saying the board is full`)
         await step(page, fixture, `close ${domain}`, () => pressIn(page, domain, '.gx-chevron'))
       }
       await fitTheBoard(page, fixture)

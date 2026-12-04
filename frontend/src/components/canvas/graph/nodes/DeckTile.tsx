@@ -2,7 +2,8 @@
  * Tree: the deck a row folds its other closed cards into — a small stack of cards with the first
  * few glyphs fanned on it and how many it holds. A click lists them: a row shows that card in
  * its place in the row (it stays), its chevron opens it; past what is loaded, load more — or, at a
- * window's cap, focus inside, where every one of them is drawn.
+ * window's cap or with the board full, focus inside, where every one of them is drawn (at the top
+ * of a full board, a search finds one).
  */
 import { memo, useMemo, useState } from 'react'
 import * as Popover from '@radix-ui/react-popover'
@@ -120,6 +121,7 @@ export const DeckTile = memo(function DeckTile({ id, data }: NodeProps<BoardNode
           type="button"
           className={cn('gx-deck nodrag nopan relative h-full w-full rounded-[14px] border flex items-center gap-3 px-3 text-left', matches > 0 && 'gx-has-match', lightClass(light))}
           data-tile-id={id}
+          data-full={deck.full || undefined}
           data-matches={matches || undefined}
           disabled={onlyLeft}
           aria-label={onlyLeft ? `${left.toLocaleString()} ${leftNoun ? `${leftNoun} ` : ''}left out by the search`
@@ -144,7 +146,7 @@ export const DeckTile = memo(function DeckTile({ id, data }: NodeProps<BoardNode
             </span>
             <span className="gx-detail block truncate text-[11px] text-ink-muted">
               {onlyLeft ? (leftNoun ? `${leftNoun} · left out by the search` : 'Left out by the search')
-                : `${noun} · show them${left > 0 ? ` · ${left.toLocaleString()} left out` : ''}`}
+                : `${noun} · ${deck.full ? 'the board is full' : 'show them'}${left > 0 ? ` · ${left.toLocaleString()} left out` : ''}`}
             </span>
           </span>
         </button>
@@ -182,7 +184,14 @@ export const DeckTile = memo(function DeckTile({ id, data }: NodeProps<BoardNode
             <div className="mt-1 pt-1.5 border-t border-black/[0.06] dark:border-white/[0.07]">
               {deck.capped && deck.parentId ? (
                 <button type="button" className="w-full flex items-center gap-2 h-8 px-2 rounded-lg text-[12px] font-medium text-accent-lineage hover:bg-accent-lineage/10" onClick={() => { setOpen(false); actions.focusInside(deck.parentId!) }}>
-                  <Focus className="w-3.5 h-3.5" /> Showing {deck.shown?.toLocaleString()} — focus inside for all
+                  <Focus className="w-3.5 h-3.5" /> {deck.full
+                    ? `${deck.shown ? `Showing ${deck.shown.toLocaleString()} — the board is full` : 'The board is full'} · focus inside`
+                    : `Showing ${deck.shown?.toLocaleString()} — focus inside for all`}
+                </button>
+              ) : deck.full ? (
+                // The top of the board, with no room left: what it stands for is a search away.
+                <button type="button" className="w-full flex items-center gap-2 h-8 px-2 rounded-lg text-[12px] font-medium text-accent-lineage hover:bg-accent-lineage/10" onClick={() => { setOpen(false); actions.showMore(deck.parentId) }}>
+                  <Search className="w-3.5 h-3.5" /> The board is full — search to find one
                 </button>
               ) : (
                 <button type="button" className="w-full flex items-center gap-2 h-8 px-2 rounded-lg text-[12px] font-medium text-accent-lineage hover:bg-accent-lineage/10" onClick={() => { setOpen(false); actions.showMore(deck.parentId) }}>
