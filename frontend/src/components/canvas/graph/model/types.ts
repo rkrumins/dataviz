@@ -65,6 +65,11 @@ export interface VisibleEntity extends ItemBase {
   /** Loaded children a filter left out (the search's Show only and Hide), counted in
    *  `hiddenChildren`: Show more brings none of them. Absent: none. */
   filteredOut?: number
+  /** Open, and its rows narrowed by a column filter (Filter columns): its footer counts what
+   *  matches, and with none, a row says so. `complete`: every column is loaded, so what passes is
+   *  every match; `partial`: columns remain on the server, found there only as far as it was asked.
+   *  Absent: not narrowed. */
+  narrowed?: 'complete' | 'partial'
 }
 
 export interface VisibleRow extends ItemBase {

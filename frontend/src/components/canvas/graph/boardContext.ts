@@ -31,6 +31,8 @@ export interface BoardActions {
   searchInside: (id: string) => void
   /** The standing search's matches among a container's own children, drawn beside its window. */
   showMatches: (id: string) => void
+  /** Narrow a table's rows by name: its filter box opens on its card. */
+  filterColumns: (id: string) => void
   /** Trace an entity's lineage: the board becomes the trace, upstream left, downstream right. */
   trace: (id: string) => void
   /** Its grip is pressed: dragged by it, the entity moves inside another (a change to the data). */
@@ -41,7 +43,7 @@ export interface BoardActions {
 }
 
 const noop = () => {}
-const NOOP_ACTIONS: BoardActions = { toggle: noop, showMore: noop, openDetails: noop, retry: noop, prefetch: noop, focusInside: noop, reach: noop, openMenu: noop, reveal: noop, unfold: noop, searchInside: noop, showMatches: noop, trace: noop, grip: noop, connect: noop }
+const NOOP_ACTIONS: BoardActions = { toggle: noop, showMore: noop, openDetails: noop, retry: noop, prefetch: noop, focusInside: noop, reach: noop, openMenu: noop, reveal: noop, unfold: noop, searchInside: noop, showMatches: noop, filterColumns: noop, trace: noop, grip: noop, connect: noop }
 
 export const BoardActionsContext = createContext<BoardActions>(NOOP_ACTIONS)
 export const useBoardActions = () => useContext(BoardActionsContext)

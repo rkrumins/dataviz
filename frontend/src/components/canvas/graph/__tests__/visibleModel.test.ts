@@ -4,6 +4,9 @@
  */
 import { describe, expect, it } from 'vitest'
 
+import type { LineageNode } from '@/store/canvas'
+import { rowsCardHeight } from '../layout/board'
+import { boardTokens } from '../layout/tokens'
 import { TOP, moreTileId, skeletonId, type VisibleEntity } from '../model/types'
 import { contains, estate, node, tree, type Estate } from './fixtures'
 
@@ -265,5 +268,102 @@ describe('a filter — the search’s Show only and Hide', () => {
     const t = tree(estate(3, 1), { filter: (id) => id === 'd0', kept: new Map([[TOP, new Set(['d2'])]]), topMore: { hidden: 140 } })
     expect(t.roots).toEqual(['d0', 'd2', moreTileId(null)])
     expect(t.items.get(moreTileId(null))).toMatchObject({ hidden: null, left: 1 })
+  })
+})
+
+describe('a column filter — Filter columns on a table', () => {
+  /** A table holding 150 columns: the first `paged` brought by pages (every fifth named for
+   *  customers), and the `found` its filter's ask brought — which only a reveal could bring. */
+  const columns = (paged: number, found: Array<[string, string]> = []): Estate => {
+    const nodes = [node('t', 'table', 'orders', 150)]
+    const edges = []
+    for (let i = 0; i < paged; i++) {
+      nodes.push(node(`t.c${i}`, 'column', i % 5 === 0 ? `customer_${i}` : `col_${i}`, 0))
+      edges.push(contains('t', `t.c${i}`))
+    }
+    for (const [id, label] of found) {
+      nodes.push({ ...node(id, 'column', label, 0), data: { ...node(id, 'column', label, 0).data, viaReveal: true } } as LineageNode)
+      edges.push(contains('t', id))
+    }
+    return { nodes, edges }
+  }
+  const FOUND: Array<[string, string]> = [['t.f0', 'account_customer'], ['t.f1', 'zz_customer']]
+  /** Narrowed to "customer": the table's rows whose name holds it, and what the server found. */
+  const narrowedTo = (est: Estate, found: ReadonlySet<string>, over: Partial<Parameters<typeof tree>[1]> = {}) => {
+    const labels = new Map(est.nodes.map((n) => [n.id, String(n.data.label)]))
+    return tree(est, {
+      expanded: new Set(['t']), pagerHasMore: () => true,
+      narrowed: new Map([['t', { found, matches: (id: string) => labels.get(id)!.includes('customer') }]]),
+      ...over,
+    })
+  }
+
+  it('draws what the server found beside the paged rows that match, each taking a place in the window', () => {
+    const est = columns(40, FOUND)
+    const t = narrowedTo(est, new Set(['t.f0', 't.f1']))
+    // Eight of the forty paged match, and the two found: ten, in name order.
+    expect(entity(t, 't')).toMatchObject({ display: 'rows', narrowed: 'partial', loadedChildren: 42, filteredOut: 32, hiddenChildren: 140 })
+    expect(entity(t, 't').rows).toEqual(['t.f0', 't.c0', 't.c5', 't.c10', 't.c15', 't.c20', 't.c25', 't.c30', 't.c35', 't.f1'])
+    // A window of four takes the first four that pass, found or paged.
+    const small = narrowedTo(est, new Set(['t.f0', 't.f1']), { windows: { t: 4 } })
+    expect(entity(small, 't').rows).toEqual(['t.f0', 't.c0', 't.c5', 't.c10'])
+    expect(entity(small, 't')).toMatchObject({ hiddenChildren: 146 })
+  })
+
+  it('lets through, of what matches, only what the search lets through too', () => {
+    const est = columns(40, FOUND)
+    // The search leaves out the second found column and every paged column ending in 0.
+    const t = narrowedTo(est, new Set(['t.f0', 't.f1']), { filter: (id) => id !== 't.f1' && !/^t\.c\d*0$/.test(id) })
+    expect(entity(t, 't').rows).toEqual(['t.f0', 't.c5', 't.c15', 't.c25', 't.c35'])
+    expect(entity(t, 't')).toMatchObject({ narrowed: 'partial', filteredOut: 37, hiddenChildren: 145 })
+  })
+
+  it('leaves the rest of the board as it is: the top still counts what is not loaded', () => {
+    // Narrowed by a column filter alone, the top of the board is not filtered: its tile keeps the
+    // count of what the feed has not brought (a filter there could not say how many would pass).
+    const t = narrowedTo(columns(40), new Set(), { topMore: { hidden: 140 } })
+    expect(t.items.get(moreTileId(null))).toMatchObject({ kind: 'more', hidden: 140 })
+    expect(t.items.get(moreTileId(null))).not.toHaveProperty('left')
+    expect(t).not.toHaveProperty('leftOut')
+  })
+
+  it('draws a found column only while its table is narrowed — cleared, the table is as it was', () => {
+    const est = columns(40, FOUND)
+    const plain = tree(est, { expanded: new Set(['t']), pagerHasMore: () => true })
+    const before = tree(columns(40), { expanded: new Set(['t']), pagerHasMore: () => true })
+    expect(entity(plain, 't').rows).toEqual(entity(before, 't').rows)
+    expect(entity(plain, 't')).not.toHaveProperty('narrowed')
+  })
+
+  it('takes what the server finds next, though the table’s columns are the same list', () => {
+    // The order of a table's columns is kept per list: a new answer must not be read from it.
+    const est = columns(40, FOUND)
+    expect(entity(narrowedTo(est, new Set(['t.f0'])), 't').rows).not.toContain('t.f1')
+    expect(entity(narrowedTo(est, new Set(['t.f0', 't.f1'])), 't').rows).toContain('t.f1')
+    expect(entity(narrowedTo(est, new Set(['t.f0'])), 't').rows).not.toContain('t.f1')
+  })
+
+  it('says whether every match is known: every column loaded, or some still on the server', () => {
+    const est = columns(40)
+    expect(entity(narrowedTo(est, new Set(), { pagerHasMore: () => false }), 't').narrowed).toBe('complete')
+    expect(entity(narrowedTo(est, new Set(), { pagerHasMore: () => true }), 't').narrowed).toBe('partial')
+    // No page read yet: unknown, so not every match is known.
+    expect(entity(narrowedTo(est, new Set(), { pagerHasMore: () => undefined }), 't').narrowed).toBe('partial')
+    // Closed, it lists nothing: nothing to narrow.
+    expect(entity(narrowedTo(est, new Set(), { expanded: new Set() }), 't')).not.toHaveProperty('narrowed')
+  })
+
+  it('keeps a table nothing in matches a rows card, one row high to say so', () => {
+    const est = columns(40)
+    const t = tree(est, {
+      expanded: new Set(['t']), pagerHasMore: () => false,
+      narrowed: new Map([['t', { found: new Set<string>(), matches: () => false }]]),
+    })
+    const table = entity(t, 't')
+    expect(table).toMatchObject({ display: 'rows', rows: [], narrowed: 'complete', empty: false, filteredOut: 40, hiddenChildren: 150 })
+    const tokens = boardTokens('comfortable')
+    expect(rowsCardHeight(table, tokens)).toBe(tokens.cardH + tokens.rowH + tokens.rowsFooter + 6)
+    // Not narrowed, a table with nothing to list has no row for it.
+    expect(rowsCardHeight({ ...table, narrowed: undefined }, tokens)).toBe(tokens.cardH + tokens.rowsFooter + 6)
   })
 })

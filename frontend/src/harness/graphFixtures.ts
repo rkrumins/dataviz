@@ -566,8 +566,11 @@ export function modelProvider(model: EstateModel, latencyMs: number, report: Har
       return out
     } finally { report.inFlight -= 1 }
   }
-  const page = (urn: string, opts?: { offset?: number; limit?: number; lineageEdgeTypes?: string[] }) => {
-    const all = model.childrenOf(urn)
+  const page = (urn: string, opts?: { offset?: number; limit?: number; lineageEdgeTypes?: string[]; searchQuery?: string }) => {
+    // A search narrows the children before they are paged, as the server's does: names holding
+    // the words, case-insensitive.
+    const q = opts?.searchQuery?.trim().toLowerCase()
+    const all = q ? model.childrenOf(urn).filter((k) => model.nameOf(k).toLowerCase().includes(q)) : model.childrenOf(urn)
     const offset = opts?.offset ?? 0
     const kids = all.slice(offset, offset + (opts?.limit ?? 100))
     const next = offset + kids.length
@@ -622,7 +625,7 @@ export function modelProvider(model: EstateModel, latencyMs: number, report: Har
       return { nodes: all.map((id) => model.nodeOf(id)), hasMore: false, nextOffset: all.length }
     })),
     getChildren: (urn: string) => track('getChildren', { urn }, () => model.childrenOf(urn).map((k) => model.nodeOf(k))),
-    getChildrenWithEdges: (urn: string, opts?: { offset?: number; limit?: number; lineageEdgeTypes?: string[] }) => track('getChildrenWithEdges', { urn, offset: opts?.offset ?? 0, limit: opts?.limit }, () => {
+    getChildrenWithEdges: (urn: string, opts?: { offset?: number; limit?: number; lineageEdgeTypes?: string[]; searchQuery?: string }) => track('getChildrenWithEdges', { urn, offset: opts?.offset ?? 0, limit: opts?.limit, ...(opts?.searchQuery ? { searchQuery: opts.searchQuery } : {}) }, () => {
       report.childPages += 1
       return page(urn, opts)
     }),

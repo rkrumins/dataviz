@@ -29,7 +29,7 @@
  * back exactly as it was, its camera and selection included. From the press of Trace the board
  * takes no edits and loads nothing of its own.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Edge, NodeMouseHandler, ReactFlowInstance } from '@xyflow/react'
 import { Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -177,6 +177,7 @@ import { useSearchStore } from '@/store/searchStore'
 import type { AncestorRef } from '@/types/search'
 import type { LayerAssignmentEntry, ViewLayerConfig } from '@/types/schema'
 import { BoardMatches, BoardMatchesContext, hiddenMatches } from './state/boardMatches'
+import { ASK_MS, ColumnFilters, ColumnFiltersContext, FOUND_MAX } from './state/columnFilters'
 import { setScopeCondition, type ScopeCondition } from '@/components/canvas/search/panel/predicateComposition'
 import { RemoteGraphProvider } from '@/providers/RemoteGraphProvider'
 import type { GraphNode } from '@/providers/GraphDataProvider'
@@ -417,12 +418,26 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       ? (id: string) => always.has(id) || matchSet.has(id) || (matchesBelow.get(id) ?? 0) > 0
       : (id: string) => always.has(id) || !matchSet.has(id)
   }, [filtering, filterMode, matchSet, matchesBelow, selectedForRows, keptMap, revealed, containment])
+  // ── Filter columns: a table's rows narrowed by name, on its card (this board's, never saved) ──
+  const [columnFilters] = useState(() => new ColumnFilters())
+  const columnsNarrowed = useSyncExternalStore(columnFilters.subscribe, columnFilters.all)
+  const persona = usePersonaMode()
+  // A narrowed table's rows: those whose name (as this view shows it) holds what was typed, and
+  // the columns the server found for it — then, as everywhere, what the search lets through.
+  const narrowed = useMemo(() => (columnsNarrowed.size === 0 ? undefined
+    : new Map([...columnsNarrowed].map(([id, f]) => {
+      const q = f.query.toLowerCase()
+      return [id, {
+        found: f.found?.urns ?? EMPTY_SET,
+        matches: (k: string) => resolveEntityName(nodeIndex.get(k)?.data, persona, k).toLowerCase().includes(q),
+      }] as const
+    }))), [columnsNarrowed, nodeIndex, persona])
   const browseVisible = useMemo(() => probe.time('board.visible', () => buildVisibleTree({
     nodes, nodeIndex, containment, expanded, windows,
     loading: loadingNodes ?? EMPTY_SET, failed: failedNodes ?? EMPTY_SET, pagerHasMore,
     scopeRootId, canContain, frameWindow: WINDOW.frame, rowsWindow: WINDOW.rows, topMore,
-    windowMax: WINDOW_MAX, kept: keptMap, filter: boardFilter,
-  })), [nodes, nodeIndex, containment, expanded, windows, loadingNodes, failedNodes, pagerHasMore, scopeRootId, canContain, topMore, keptMap, boardFilter])
+    windowMax: WINDOW_MAX, kept: keptMap, filter: boardFilter, narrowed,
+  })), [nodes, nodeIndex, containment, expanded, windows, loadingNodes, failedNodes, pagerHasMore, scopeRootId, canContain, topMore, keptMap, boardFilter, narrowed])
   // In a trace, the trace's frame; the board's own is kept as it is, to come back to. What follows
   // from it (lines, layout, nodes) is the browse board's own wherever it would change the board.
   const visible = traceTree ?? browseVisible
@@ -598,7 +613,6 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const pins = useExplorer((s) => s.pins.nested)
 
   const density = usePreferencesStore((s) => s.canvasDensity) ?? 'comfortable'
-  const persona = usePersonaMode()
   const showIds = usePreferencesStore((s) => s.showCanvasEntityIds) ?? true
   const showMinimap = usePreferencesStore((s) => s.showMinimap)
   const showGrid = usePreferencesStore((s) => s.showGrid)
@@ -1666,6 +1680,38 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     s.open([owner])
     s.keep(found.map((n) => [owner, n.urn] as const))
   }, [provider, explorer, loadChildrenFound, notify])
+  // Filter columns: once a table's filter settles, the columns that match and no page has brought
+  // yet are asked of the server — never in a trace, nor when the table's columns are all loaded.
+  const columnAsks = useRef(new Map<string, string>())
+  useEffect(() => {
+    // An ask holds for its table's filter as it stands: one cleared or changed is asked afresh.
+    for (const [id, q] of columnAsks.current) if (columnsNarrowed.get(id)?.query !== q) columnAsks.current.delete(id)
+    if (tracing) return
+    const timers: ReturnType<typeof setTimeout>[] = []
+    for (const [id, f] of columnsNarrowed) {
+      if (f.found || columnAsks.current.get(id) === f.query || isTempUrn(id) || pagerHasMore(id) === false) continue
+      timers.push(setTimeout(() => {
+        if (tracingRef.current) return
+        columnAsks.current.set(id, f.query)
+        void (async () => {
+          try {
+            const page = await provider.getChildrenWithEdges(id, {
+              searchQuery: f.query, limit: FOUND_MAX, includeLineageEdges: false,
+              ...(containmentTypes.length > 0 ? { edgeTypes: [...containmentTypes] } : {}),
+            })
+            const found = page.children.filter((n) => n.urn !== id)
+            await loadChildrenFound(id, found)
+            columnFilters.found(id, f.query, found.map((n) => n.urn), page.hasMore)
+          } catch (e) {
+            // What is loaded is filtered all the same; the footer says there may be more.
+            columnFilters.found(id, f.query, [], true)
+            notify('error', `Couldn’t look for matching columns: ${e instanceof Error ? e.message : String(e)}`)
+          }
+        })()
+      }, ASK_MS))
+    }
+    return () => { for (const t of timers) clearTimeout(t) }
+  }, [columnsNarrowed, columnFilters, tracing, pagerHasMore, provider, containmentTypes, loadChildrenFound, notify])
   /** Bring these entities into view together, as far as they are drawn: false when none is. */
   const frameDrawn = useCallback((urns: readonly string[]): boolean => {
     if (!rf) return false
@@ -1796,8 +1842,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       requestAnimationFrame(() => session.inputRef.current?.focus())
     },
     showMatches: (id) => { if (!tracingRef.current && !isTempUrn(id)) void showMatchesIn(id) },
+    filterColumns: (id) => { if (!tracingRef.current) columnFilters.edit(id) },
     trace: (id) => startTrace([id]),
-  }), [explorer, loadMoreTopLevel, goTo, pathTo, reveal, showMatchesIn, startTrace, toggleInTrace, notify])
+  }), [explorer, loadMoreTopLevel, goTo, pathTo, reveal, showMatchesIn, startTrace, toggleInTrace, notify, columnFilters])
 
   // ── The selection trail ────────────────────────────────────────
   // The containers above what the reader selected (below where the board is focused), then it.
@@ -2225,6 +2272,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       item.expanded
         ? { id: 'gx-close', label: 'Close', icon: 'ChevronsUp', onClick: () => { close(); actions.toggle(item.id) } }
         : { id: 'gx-open', label: 'Open', icon: 'ChevronsDown', onClick: () => { close(); actions.toggle(item.id) } },
+      ...(item.expanded && item.display === 'rows'
+        ? [{ id: 'gx-filter-columns', label: 'Filter columns…', icon: 'ListFilter' as const, onClick: () => { close(); actions.filterColumns(item.id) } }]
+        : []),
       { id: 'gx-open-level', label: 'Open the next level inside', icon: 'ListTree', onClick: () => { close(); expandBelow.expand([item.id], false) } },
       {
         id: 'gx-open-all', label: 'Open every level inside', icon: 'ArrowDownToLine', dividerAfter: !canFocus && !canTidy,
@@ -2345,6 +2395,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     <BoardPortsContext.Provider value={boardPorts}>
     <BoardViewContext.Provider value={boardView}>
     <BoardMatchesContext.Provider value={boardMatches}>
+    <ColumnFiltersContext.Provider value={columnFilters}>
     <BoardTraceContext.Provider value={boardTrace}>
     <BoardChangesContext.Provider value={boardChanges}>
     <BoardWritableContext.Provider value={editable}>
@@ -2782,6 +2833,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     </BoardWritableContext.Provider>
     </BoardChangesContext.Provider>
     </BoardTraceContext.Provider>
+    </ColumnFiltersContext.Provider>
     </BoardMatchesContext.Provider>
     </BoardViewContext.Provider>
     </BoardPortsContext.Provider>

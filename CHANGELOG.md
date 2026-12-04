@@ -400,6 +400,15 @@ Every new capability ships behind its own switch, off by default.
     nothing to show. The top of the board is filtered too, behind its own tile. Lines from what
     is left out end on that tile, as for a window: a filter hides cards, never flows. Hide offers no
     "✦ N matches" on its tiles, and only Highlight steps the board back around the matches.
+  - **Filter columns on a table's card:** "Filter columns…", in an open table's hover tools and in
+    its menu, puts a box in place of its name. A moment after the last key the rows narrow to the
+    columns whose name, as the view shows it, holds what was typed. While the table has columns no
+    page has brought, the server is asked for its matches among them (up to 100), which are listed
+    with the rest. The footer counts them ("6 of 150 match", with a "+" while more may match on the
+    server) and offers Show more past the window; with none, a row says "No columns match". Enter
+    or a click away keeps the filter, as a chip on the card's type line; Esc or its × clears it. A
+    filter lasts while the board is open, is never saved, and narrows the board, never a trace.
+    Lines from the columns it leaves out end on the footer.
   - **A trace has the camera from the press of T:** the board frames itself once more a moment
     after its lineage first lands. A trace begun in that moment no longer gets that frame, neither
     over its own framing while it runs nor over the camera it gives back on the way out.

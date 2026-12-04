@@ -58,6 +58,18 @@ export interface VisibleModelInput {
    *  empty and skeletons still come from every child: a filter never turns a frame into rows, nor
    *  a container whose loaded children all fail it into one that loads its first page again. */
   filter?: (id: string, container: string | null) => boolean
+  /** Per table a column filter narrows (Filter columns): its columns pass while they match it, and
+   *  then `filter`. Apart from `filter`, so a column filter leaves the rest of the board, its top
+   *  included, as it is. A narrowed table with nothing that passes says so in a row of its own. */
+  narrowed?: ReadonlyMap<string, ColumnNarrowing>
+}
+
+/** A table's columns narrowed by name: whether a column matches, and the columns the server found
+ *  for the filter that no page brought — drawn while the table is narrowed, taking places in the
+ *  window as paged rows do (they match as the server reads names). */
+export interface ColumnNarrowing {
+  matches: (id: string) => boolean
+  found: ReadonlySet<string>
 }
 
 /** Natural order ("table_2" before "table_10"), case-insensitive. */
@@ -82,7 +94,7 @@ const NO_CHAIN: readonly string[] = []
  *  index's, the same array until what it holds changes) while what is loaded and what it keeps are
  *  the same — opening, closing, Show more or a glide re-sort nothing (a container of 100,000 used
  *  to be sorted whole on every change of the board). */
-const SORTED = new WeakMap<readonly string[], { nodeIndex: ReadonlyMap<string, LineageNode>; kept: ReadonlySet<string> | undefined; sorted: string[] }>()
+const SORTED = new WeakMap<readonly string[], { nodeIndex: ReadonlyMap<string, LineageNode>; kept: ReadonlySet<string> | undefined; found: ReadonlySet<string> | undefined; sorted: string[] }>()
 /** The top of the board in order, per loaded graph (its nodes array, its containment, what is kept
  *  at the top). */
 const TOP_ORDER = new WeakMap<readonly LineageNode[], { containment: ContainmentIndex; kept: ReadonlySet<string> | undefined; order: string[] }>()
@@ -101,26 +113,28 @@ export const isRevealOnly = (node: LineageNode | undefined) => node?.data?.viaRe
 export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
   const {
     nodes, nodeIndex, containment, expanded, windows, loading, failed, pagerHasMore,
-    scopeRootId, canContain, frameWindow, rowsWindow, skeletonMax = 6, topMore, windowMax, kept, filter,
+    scopeRootId, canContain, frameWindow, rowsWindow, skeletonMax = 6, topMore, windowMax, kept, filter, narrowed,
   } = input
   const items = new Map<string, VisibleItem>()
   const children = new Map<string, string[]>()
 
   const kidsOf = (id: string): string[] => {
     const keptHere = kept?.get(id)
+    const foundHere = narrowed?.get(id)?.found
     return (containment.childrenOf.get(id) ?? []).filter((k) => {
       const node = nodeIndex.get(k)
-      return isDrawable(k, node) && (!isRevealOnly(node) || !!keptHere?.has(k))
+      return isDrawable(k, node) && (!isRevealOnly(node) || !!keptHere?.has(k) || !!foundHere?.has(k))
     })
   }
   const sortedKids = (id: string, loaded: string[]): string[] => {
     const raw = containment.childrenOf.get(id)
     if (!raw) return stableOrder(loaded, nodeIndex)
     const keptHere = kept?.get(id)
+    const foundHere = narrowed?.get(id)?.found
     const hit = SORTED.get(raw)
-    if (hit && hit.nodeIndex === nodeIndex && hit.kept === keptHere) return hit.sorted
+    if (hit && hit.nodeIndex === nodeIndex && hit.kept === keptHere && hit.found === foundHere) return hit.sorted
     const sorted = stableOrder(loaded, nodeIndex)
-    SORTED.set(raw, { nodeIndex, kept: keptHere, sorted })
+    SORTED.set(raw, { nodeIndex, kept: keptHere, found: foundHere, sorted })
     return sorted
   }
 
@@ -161,17 +175,24 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     const isFailed = failed.has(id)
     // Told by what pages brought: one child a reveal keeps says too little (a folder of a hundred
     // thousand would open as a table's rows because the step kept in it is a table).
-    const leavesOnly = opensAsRows(node, kept?.has(id) ? kids.filter((k) => !isRevealOnly(nodeIndex.get(k))) : kids)
+    const leavesOnly = opensAsRows(node, kept?.has(id) || narrowed?.has(id) ? kids.filter((k) => !isRevealOnly(nodeIndex.get(k))) : kids)
     const display: EntityDisplay = !open ? 'card' : leavesOnly ? 'rows' : 'frame'
     const window = Math.max(0, windows[id] ?? (display === 'rows' ? rowsWindow : frameWindow))
     const keptHere = kept?.get(id)
-    // What a filter lets through, in order: the window takes from these.
-    const passing = open && filter ? kids.filter((k) => !!keptHere?.has(k) || filter(k, id)) : kids
+    const narrow = open ? narrowed?.get(id) : undefined
+    const foundHere = narrow?.found
+    // What the filters let through, in order: the window takes from these. A narrowed table's
+    // columns pass when they match it (or the server found them), and then the board's filter.
+    const passing = open && (filter || narrow)
+      ? kids.filter((k) => !!keptHere?.has(k)
+        || ((!narrow || narrow.found.has(k) || narrow.matches(k)) && (!filter || filter(k, id))))
+      : kids
     const filteredOut = kids.length - passing.length
     let paged = 0
-    // The window takes the first children pages brought; what is kept is drawn beside it, in order.
-    const shown = !open ? [] : !keptHere ? passing.slice(0, window)
-      : passing.filter((k) => (!isRevealOnly(nodeIndex.get(k)) && paged++ < window) || keptHere.has(k))
+    // The window takes the first children pages (or a column filter's ask) brought; what is kept is
+    // drawn beside it, in order.
+    const shown = !open ? [] : !keptHere && !foundHere ? passing.slice(0, window)
+      : passing.filter((k) => ((!isRevealOnly(nodeIndex.get(k)) || !!foundHere?.has(k)) && paged++ < window) || !!keptHere?.has(k))
     const total = count != null ? Math.max(count, kids.length) : null
     // No page read yet and nothing counted: a container a reveal went through holds more than the
     // step it keeps, as far as anyone knows.
@@ -190,6 +211,7 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
       // Capped only with more that passes left: what a filter left out, Focus inside leaves out too.
       capped: open && windowMax != null && window >= windowMax[display === 'rows' ? 'rows' : 'frame'] && (hidden == null || hidden > filteredOut),
       ...(filteredOut > 0 ? { filteredOut } : {}),
+      ...(narrow ? { narrowed: pagerHasMore(id) === false ? 'complete' as const : 'partial' as const } : {}),
     }
     items.set(id, entity)
 

@@ -108,10 +108,11 @@ interface CacheEntry extends Outlined { key: string }
 export type LayoutCache = Map<string, CacheEntry>
 export const newLayoutCache = (): LayoutCache => new Map()
 
-/** A rows card's height: its header, its rows (or skeleton rows while it loads), and a footer
- *  when it holds more than it lists or could not load. */
+/** A rows card's height: its header, its rows (or skeleton rows while it loads; one row saying it
+ *  is empty, or that no column matches its filter), and a footer when it holds more than it lists
+ *  or could not load. */
 export function rowsCardHeight(entity: VisibleEntity, t: BoardTokens): number {
-  const rows = entity.rows.length > 0 ? entity.rows.length : entity.loading ? 3 : entity.failed || entity.empty ? 1 : 0
+  const rows = entity.rows.length > 0 ? entity.rows.length : entity.loading ? 3 : entity.failed || entity.empty || entity.narrowed ? 1 : 0
   const footer = entity.hiddenChildren == null || entity.hiddenChildren > 0 || entity.failed ? t.rowsFooter : 0
   return t.cardH + rows * t.rowH + footer + 6
 }

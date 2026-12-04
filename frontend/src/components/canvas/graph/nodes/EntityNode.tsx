@@ -24,7 +24,7 @@
  */
 import { Fragment, memo, useMemo, type CSSProperties, type ReactNode } from 'react'
 import type { NodeProps } from '@xyflow/react'
-import { ArrowDownLeft, ArrowUpRight, ChevronRight, Ellipsis, EyeOff, Focus, GitBranch, GripVertical, Info, Layers, Plus, RotateCw, Search } from 'lucide-react'
+import { ArrowDownLeft, ArrowUpRight, ChevronRight, Ellipsis, EyeOff, Focus, GitBranch, GripVertical, Info, Layers, ListFilter, Plus, RotateCw, Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { useCanvasIdentityProperty } from '@/components/dataSource/NodeIdentity'
@@ -42,8 +42,10 @@ import { lightClass, pathClass, useEntityLight, useInsideHere, useIsPointedAt, u
 import { usePorts } from '../state/boardPorts'
 import { useChangeBehind, useChangedInside } from '../state/boardChanges'
 import { useBoardEntity, useTraceMark, useTracing } from '../state/boardTrace'
+import { useColumnFilter, useEditingColumns } from '../state/columnFilters'
 import { sameBoardNode, type BoardNode, type EntityNodeData } from '../toFlow'
 import { ChangedInside, ColumnRow, ConnectHandle, ExpandPill, FactsLine, LinkHandle } from './CardParts'
+import { ColumnFilterBox, ColumnFilterChip } from './ColumnFilter'
 import { cardFacts, type CardFacts } from './cardFacts'
 import { PortRails } from './PortRails'
 import { MatchBadge } from './SearchMarks'
@@ -125,8 +127,9 @@ function IconTile({ icon, color, size = 'lg' }: { icon: string; color: string; s
 
 /** "Table · Snowflake" — its type and the system it lives in; with a count, how many it holds
  *  ("System · 6 applications"); in a trace, how much inside it is on the lineage; where a card has
- *  no room for its facts line, the display rules that tag it as dots. */
-function Meta({ look, count, noun, lineage, dots }: { look: Look; count?: number | null; noun?: string; lineage?: string; dots?: ReadonlyArray<DisplayRuleTag> }) {
+ *  no room for its facts line, the display rules that tag it as dots; a table's column filter, as
+ *  a chip. */
+function Meta({ look, count, noun, lineage, dots, chip }: { look: Look; count?: number | null; noun?: string; lineage?: string; dots?: ReadonlyArray<DisplayRuleTag>; chip?: ReactNode }) {
   const parts: ReactNode[] = []
   if (look.showsType) parts.push(look.typeName)
   if (count != null && count > 0) parts.push(`${count.toLocaleString()} ${noun}`)
@@ -139,6 +142,7 @@ function Meta({ look, count, noun, lineage, dots }: { look: Look; count?: number
         {parts.map((part, i) => <Fragment key={i}>{i > 0 && ' · '}{part}</Fragment>)}
       </span>
       {dots && dots.length > 0 && <RuleChipRow tags={dots} size="dot" max={3} className="flex-shrink-0" />}
+      {chip}
     </span>
   )
 }
@@ -200,7 +204,7 @@ const NO_RULES: ReadonlyArray<DisplayRuleTag> = []
  *  name, its identifier (Technical view), its type line, and its facts — the display rules that tag
  *  it first. Where the density leaves no room for a facts line (`room`), the rules are dots on the
  *  type line. */
-function CardText({ look, facts, rules = NO_RULES, room = false, lines, path, note, lineage }: { look: Look; facts: CardFacts | null; rules?: ReadonlyArray<DisplayRuleTag>; room?: boolean; lines: 1 | 2; path?: readonly string[]; note?: ReactNode; lineage?: string }) {
+function CardText({ look, facts, rules = NO_RULES, room = false, lines, path, note, lineage, chip }: { look: Look; facts: CardFacts | null; rules?: ReadonlyArray<DisplayRuleTag>; room?: boolean; lines: 1 | 2; path?: readonly string[]; note?: ReactNode; lineage?: string; chip?: ReactNode }) {
   return (
     <span className="gx-text flex flex-col justify-center gap-0.5 min-w-0 flex-1">
       {path && path.length > 0 && <PathChip path={path} />}
@@ -215,7 +219,7 @@ function CardText({ look, facts, rules = NO_RULES, room = false, lines, path, no
           {look.technical.value}
         </span>
       )}
-      {note ?? <Meta look={look} lineage={lineage} dots={room ? undefined : rules} />}
+      {note ?? <Meta look={look} lineage={lineage} dots={room ? undefined : rules} chip={chip} />}
       {(facts || (room && rules.length > 0)) && <FactsLine facts={facts} rules={rules} />}
     </span>
   )
@@ -240,12 +244,12 @@ function CardNote({ id, entity }: { id: string; entity: VisibleEntity }) {
   )
 }
 
-/** The hover tools: focus inside it, search inside it, trace its lineage, its details — in a trace,
- *  trace from it and its details (focusing or searching would leave the trace); in a draft the
- *  reader may write, its grip, and the link handle on its right edge. On a card they sit on its top
- *  edge (the card rises above its neighbours while pointed at: `.gx-n-card:hover`); in a frame's
- *  header, at its right end. Drawn while the pointer is on it (the board's focus store, which every
- *  move off a card clears). */
+/** The hover tools: focus inside it, search inside it, filter an open table's columns, trace its
+ *  lineage, its details — in a trace, trace from it and its details (focusing or searching would
+ *  leave the trace); in a draft the reader may write, its grip, and the link handle on its right
+ *  edge. On a card they sit on its top edge (the card rises above its neighbours while pointed at:
+ *  `.gx-n-card:hover`); in a frame's header, at its right end. Drawn while the pointer is on it
+ *  (the board's focus store, which every move off a card clears). */
 const TOOL = 'nodrag nopan w-[22px] h-[22px] rounded-md flex items-center justify-center text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/10'
 const INLINE_TOOL = 'bg-canvas-elevated/90 shadow-sm'
 
@@ -268,7 +272,7 @@ function Grip({ id, name, className }: { id: string; name: string; className: st
   )
 }
 
-function HoverTools({ id, name, deep, holds = deep, edge = true, editable = false }: { id: string; name: string; deep: boolean; holds?: boolean; edge?: boolean; editable?: boolean }) {
+function HoverTools({ id, name, deep, holds = deep, edge = true, editable = false, filterable = false }: { id: string; name: string; deep: boolean; holds?: boolean; edge?: boolean; editable?: boolean; filterable?: boolean }) {
   const actions = useBoardActions()
   // Drawn for the card under the pointer only: a board of hundreds of cards carries none of them.
   const pointed = useIsPointedAt(id)
@@ -306,6 +310,17 @@ function HoverTools({ id, name, deep, holds = deep, edge = true, editable = fals
             onClick={(e) => { e.stopPropagation(); actions.searchInside(id) }}
           >
             <Search className="w-3.5 h-3.5" />
+          </button>
+        )}
+        {filterable && !tracing && (
+          <button
+            type="button"
+            className={cn(TOOL, !edge && INLINE_TOOL)}
+            aria-label={`Filter columns of ${name}`}
+            title="Filter columns"
+            onClick={(e) => { e.stopPropagation(); actions.filterColumns(id) }}
+          >
+            <ListFilter className="w-3.5 h-3.5" />
           </button>
         )}
         <button
@@ -681,6 +696,16 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
   const rule = useRuleLook(id, change !== undefined)
   const painted = ruleAttributes(rule.look)
   const rowRules = useRowRuleLooks(entity.rows)
+  // Filter columns: its box in place of the name while the reader types; closed, a chip on the
+  // type line. A trace draws the table whole, so neither shows in one.
+  const tracing = useTracing()
+  const columnFilter = useColumnFilter(id)
+  const editing = useEditingColumns(id) && !tracing
+  const narrowed = entity.narrowed
+  // How many of its columns match: every one, when they are all loaded or the server sent all it
+  // found; else at least these.
+  const matched = entity.loadedChildren - left
+  const exact = narrowed === 'complete' || (columnFilter?.found != null && !columnFilter.found.more)
   return (
     <div
       className={cn(
@@ -704,9 +729,14 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
       {changedBehind && <ChangedInside />}
       <div className="gx-rows-head relative flex items-center gap-2.5 px-2.5" style={{ height: t.cardH }}>
         {look.showsIcon && <IconTile icon={look.icon} color={look.color} />}
-        <CardText look={look} facts={facts} rules={rule.tags} room={t.facts} lines={facts || (t.facts && rule.tags.length > 0) ? 1 : t.titleLines} path={data.path} />
+        {editing ? <ColumnFilterBox id={id} name={look.name} /> : (
+          <CardText
+            look={look} facts={facts} rules={rule.tags} room={t.facts} lines={facts || (t.facts && rule.tags.length > 0) ? 1 : t.titleLines} path={data.path}
+            chip={columnFilter && !tracing ? <ColumnFilterChip id={id} query={columnFilter.query} /> : undefined}
+          />
+        )}
         <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
-        <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} editable={!change?.startsWith('removed')} />
+        <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} editable={!change?.startsWith('removed')} filterable />
         <PortRails end={id} />
       </div>
       <div className="gx-rows-list">
@@ -721,6 +751,11 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
             Nothing inside
           </div>
         )}
+        {entity.rows.length === 0 && narrowed && !entity.loading && !entity.empty && (
+          <div className="gx-no-match flex items-center px-3 text-[11.5px] text-ink-muted border-t border-black/[0.045] dark:border-white/[0.05]" style={{ height: t.rowH }}>
+            {exact ? 'No columns match' : columnFilter?.found ? 'No loaded column matches' : 'Looking for matching columns…'}
+          </div>
+        )}
       </div>
       {(entity.hiddenChildren == null || entity.hiddenChildren > 0 || entity.failed) && (
         <div className="gx-detail absolute inset-x-0 bottom-0 flex items-center px-3 rounded-b-[13px] border-t border-black/[0.05] dark:border-white/[0.06] bg-black/[0.015] dark:bg-white/[0.02]" style={{ height: t.rowsFooter }}>
@@ -728,6 +763,21 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
             <button type="button" className="nodrag nopan inline-flex items-center gap-1 text-[11.5px] text-accent-lineage hover:underline" onClick={(e) => { e.stopPropagation(); actions.retry(id) }}>
               <RotateCw className="w-3 h-3" /> Couldn’t load — retry
             </button>
+          ) : narrowed ? (
+            <span className="gx-match-count flex items-center gap-1 min-w-0 text-[11.5px] text-ink-muted whitespace-nowrap">
+              <ListFilter className="w-3 h-3 flex-shrink-0" aria-hidden />
+              <span className="tabular-nums">
+                {matched.toLocaleString()}{exact ? '' : '+'}{entity.childCount != null ? ` of ${entity.childCount.toLocaleString()}` : ''} match
+              </span>
+              {matched > entity.rows.length && (
+                <>
+                  {' · '}
+                  <button type="button" className="nodrag nopan font-medium text-accent-lineage hover:underline" onClick={(e) => { e.stopPropagation(); actions.showMore(id) }}>
+                    Show more
+                  </button>
+                </>
+              )}
+            </span>
           ) : onlyLeft ? (
             <span className="inline-flex items-center gap-1 text-[11.5px] text-ink-muted">
               <EyeOff className="w-3 h-3" /> {left.toLocaleString()} {moreNoun} left out by the search
@@ -738,7 +788,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
               {beyond == null ? 'Show more' : `${beyond.toLocaleString()} more ${moreNoun} · Show more`}
             </button>
           )}
-          {left > 0 && !onlyLeft && !entity.failed && (
+          {left > 0 && !onlyLeft && !entity.failed && !narrowed && (
             <span className="ml-auto pl-2 text-[11px] text-ink-muted whitespace-nowrap">{left.toLocaleString()} left out</span>
           )}
           <PortRails end={`${id}#more`} />
