@@ -26,7 +26,7 @@ import {
 import '@xyflow/react/dist/style.css'
 import './board.css'
 import { EntityNode } from './nodes/EntityNode'
-import { MoreTile, SkeletonCard, StubTile } from './nodes/BoardTiles'
+import { AliasCard, MoreTile, SkeletonCard, StubTile } from './nodes/BoardTiles'
 import { DeckTile } from './nodes/DeckTile'
 import { absoluteBoxes } from './lines/geometry'
 import { LineLayer, type LineLayerProps } from './lines/LineLayer'
@@ -43,6 +43,7 @@ const nodeTypes: NodeTypes = {
   [NODE_TYPE.entity]: EntityNode,
   [NODE_TYPE.more]: MoreTile,
   [NODE_TYPE.skeleton]: SkeletonCard,
+  [NODE_TYPE.alias]: AliasCard,
   [NODE_TYPE.stub]: StubTile,
   [NODE_TYPE.deck]: DeckTile,
 } as NodeTypes

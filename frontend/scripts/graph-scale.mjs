@@ -283,6 +283,26 @@ function findChain() {
   return null
 }
 
+/** Whether the board is centred on a node, within 60 px (in the page). */
+function centredOn(id) {
+  const r = document.querySelector(`.react-flow__node[data-id="${CSS.escape(id)}"]`)?.getBoundingClientRect()
+  const b = document.querySelector('[data-testid="graph-board"]')?.getBoundingClientRect()
+  return !!r && !!b && Math.abs(r.x + r.width / 2 - (b.x + b.width / 2)) < 60 && Math.abs(r.y + r.height / 2 - (b.y + b.height / 2)) < 60
+}
+
+/** A folder two folders hold, among the first the second shows when opened (in the page). */
+function findShared(firstShown) {
+  const e = window.__harness.estate
+  for (let r = 0; r < 300; r++) for (const other of e.childrenOf(`r:${r}`)) {
+    if (e.kindOf(other) !== 'folder') continue
+    for (const folder of e.childrenOf(other).slice(0, firstShown)) {
+      const [first, second] = e.parentsOf(folder)
+      if (second === other) return { first, other, folder }
+    }
+  }
+  return null
+}
+
 /** A CPU profile over some steps: where the main thread's time went, by file and by function. */
 const profiler = {
   cdp: null,
@@ -733,6 +753,37 @@ try {
       const random = rng(20261201)
       await loadTopUntil(page, fixture, 'r:5')
       await step(page, fixture, 'open r:5', () => pressIn(page, 'r:5', '.gx-chevron'))
+      // A folder two open folders hold is drawn once — in the one whose containment of it landed
+      // first — and as an alias in the other, which goes to it. Both stay open for the churn. The
+      // estate's 13 such folders sit 16th or later in their second parent: within the 36 its window
+      // shows after one Show more.
+      const shared = await page.evaluate(findShared, 36)
+      if (!shared) fail(fixture, 'no folder held by two folders among the first the second shows')
+      else {
+        const { first, other, folder } = shared
+        const alias = `alias:${other}:${folder}`
+        const goTo = (u) => step(page, fixture, `go to ${u}`, async () => {
+          await page.evaluate((u) => window.__harness.reveal(u), u)
+          await page.waitForFunction((u) => !!window.__rf.getInternalNode(u), u, { timeout: 15_000 }).catch(() => {})
+        })
+        await goTo(folder)
+        await goTo(other)
+        await step(page, fixture, `open ${other}`, () => pressIn(page, other, '.gx-chevron'))
+        await showMoreUntil(page, fixture, other, alias).catch((e) => fail(fixture, e.message))
+        const drawn = await page.evaluate(({ folder, alias }) => ({
+          in: window.__rf.getInternalNode(folder)?.parentId ?? null,
+          alias: !!window.__rf.getInternalNode(alias),
+        }), { folder, alias })
+        if (drawn.in !== first || !drawn.alias) fail(fixture, `${folder}: drawn in ${drawn.in}; its alias in ${other} ${drawn.alias ? 'drawn' : 'not drawn'}`)
+        else ok(`${folder}, in ${first} and ${other}: drawn once, in ${first}, and an alias in ${other}`)
+        // Pressed, the alias centres the board on the folder.
+        await step(page, fixture, 'press the alias', async () => {
+          await pressIn(page, alias, 'button.gx-alias')
+          await page.waitForFunction(centredOn, folder, { timeout: 5_000 }).catch(() => {})
+        })
+        if (!(await page.evaluate(centredOn, folder))) fail(fixture, `pressing the alias in ${other} did not centre the board on ${folder}`)
+        else ok('pressing the alias centres the board on the folder')
+      }
       for (let i = 1; i <= (STEPS ?? BUDGETS.churnSteps); i++) {
         const nodes = await page.evaluate(() => window.__rf.getNodes().map((n) => ({ id: n.id, type: n.type, open: n.data?.entity?.expanded ?? false, container: n.data?.entity?.isContainer ?? false })))
         const roll = random()

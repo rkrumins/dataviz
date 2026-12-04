@@ -311,6 +311,10 @@ const typeColorIn = (entityOf: (id: string) => LineageNode | undefined, entityTy
   const type = String(entityOf(id)?.data?.type ?? '')
   return entityTypes.find((et) => et.id === type)?.visual?.color ?? generateColorFromType(type)
 }
+const branchColorIn = (tree: VisibleTree, typeColorOf: (id: string) => string) => (id: string) => {
+  const item = tree.items.get(id)
+  return typeColorOf(item?.kind === 'alias' ? item.of : id)
+}
 const overviewColorIn = (typeColorOf: (id: string) => string) =>
   (b: OverviewBlock) => (b.entity ? typeColorOf(b.entity) : 'rgb(var(--nx-accent-lineage-rgb))')
 const mapColorIn = (entityTypes: EntityTypes, entityOf: (id: string) => LineageNode | undefined) => {
@@ -746,12 +750,13 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const flowNodes = traceNodes ?? browseFlowNodes
   // An entity's type colour (the tree's branches shade from a parent's to its child's).
   const typeColorOf = useMemo(() => typeColorIn(entityOf, entityTypes), [entityOf, entityTypes])
-  // The tree's branches and lanes, each lane named for the type most of its cards are.
+  // The tree's branches and lanes, each lane named for the type most of its cards are. A branch
+  // into an alias takes the colour of the entity it stands for.
   const structure = useMemo<StructureLayerProps | undefined>(() => (
     shownArrangement === 'tree' && layout.rows && layout.lanes
-      ? { rows: layout.rows, lanes: layout.lanes, levelGap: tokens.levelGap, foldedTo: layout.foldedTo, colorOf: typeColorOf }
+      ? { rows: layout.rows, lanes: layout.lanes, levelGap: tokens.levelGap, foldedTo: layout.foldedTo, colorOf: branchColorIn(visible, typeColorOf) }
       : undefined
-  ), [shownArrangement, layout, tokens, typeColorOf])
+  ), [shownArrangement, layout, tokens, visible, typeColorOf])
   const namedLanes = useMemo<NamedLane[]>(() => {
     if (!structure) return []
     const byDepth = new Map<number, Map<string, number>>()
@@ -2025,8 +2030,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     reach: draft.reach,
   })
   // The grip: an entity dragged by it moves inside what it is dropped on — a change to the data.
-  // A tile, a skeleton or a deck stands for its container (the top level's for the top); an
-  // edge chip, for nothing.
+  // A tile, a skeleton or a deck stands for its container (the top level's for the top), an alias
+  // for the entity it stands for; an edge chip, for nothing.
   const grip = useGripMove({
     canWrite,
     scopeRoot: () => explorer.getState().scope.at(-1) ?? null,
@@ -2036,6 +2041,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       if (item?.kind === 'entity') return item.id
       if (item?.kind === 'more') return item.ownerId
       if (item?.kind === 'skeleton') return item.parentId
+      if (item?.kind === 'alias') return item.of
       const deck = at.decks?.get(nodeId)
       return deck ? deck.parent : undefined
     },

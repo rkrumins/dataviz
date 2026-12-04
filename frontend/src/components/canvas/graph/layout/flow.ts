@@ -36,7 +36,9 @@ export function flowItems(tree: VisibleTree): FlowItems {
   const groupOf = new Map<string, string | null>()
   const visit = (id: string, group: string | null) => {
     const item = tree.items.get(id)
-    if (!item || item.kind === 'row' || item.kind === 'skeleton') return
+    // Flow draws no containers: a child two of them hold is drawn once, with its path — never an
+    // alias.
+    if (!item || item.kind === 'row' || item.kind === 'skeleton' || item.kind === 'alias') return
     const kids = tree.children.get(id) ?? []
     // An open container gives way to what it draws — once it draws an entity, not just skeletons.
     if (item.kind === 'entity' && kids.some((k) => tree.items.get(k)?.kind === 'entity')) {

@@ -8,12 +8,13 @@
  * Opening a container before its first page lands shows skeleton cards, so the board answers the
  * click at once. An open container holding nothing but one open container is drawn as one island
  * with it (a pass-through), and each open container knows its level of nesting (islands, then
- * sections).
+ * sections). A child two open containers would draw is drawn once, by the one that owns it, and
+ * as an alias in the other.
  */
 import type { ContainmentIndex } from '@/lib/storeIndex'
 import type { LineageNode } from '@/store/canvas'
 import {
-  TOP, moreTileId, skeletonId,
+  TOP, aliasId, moreTileId, skeletonId,
   type EntityDisplay, type VisibleEntity, type VisibleItem, type VisibleTree,
 } from './types'
 
@@ -110,6 +111,26 @@ export const isDrawable = (id: string, node: LineageNode | undefined) =>
 /** Brought by a reveal (or a search hit warmed up), not by a page: no window counts it. */
 export const isRevealOnly = (node: LineageNode | undefined) => node?.data?.viaReveal === true
 
+/** What an entity would draw, worked out once per board: the walk that finds who draws each child
+ *  reads it, then `place`. */
+interface Want {
+  count: number | null
+  isContainer: boolean
+  open: boolean
+  /** Its loaded children — in order where it is open. */
+  kids: string[]
+  leavesOnly: boolean
+  display: EntityDisplay
+  window: number
+  keptHere: ReadonlySet<string> | undefined
+  narrow: ColumnNarrowing | undefined
+  /** Loaded children a filter left out. */
+  filteredOut: number
+  /** The children it draws, in order: its window of what the filters let through, and what is
+   *  kept beside it. */
+  shown: string[]
+}
+
 export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
   const {
     nodes, nodeIndex, containment, expanded, windows, loading, failed, pagerHasMore,
@@ -159,20 +180,16 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     return holds.length > 0 && holds.every((t) => canContain(t).length === 0)
   }
 
-  const visiting = new Set<string>()
-
-  const place = (id: string, parentId: string | null, depth: number): void => {
-    const node = nodeIndex.get(id)
-    if (!node || visiting.has(id)) return
-    visiting.add(id)
+  const wants = new Map<string, Want>()
+  const wantOf = (id: string, node: LineageNode): Want => {
+    const known = wants.get(id)
+    if (known) return known
     const loadedKids = kidsOf(id)
     const count = childCountOf(node)
     const isContainer = loadedKids.length > 0 || (count == null ? typeHolds(node) : count > 0)
     const open = isContainer && expanded.has(id)
     // In order only where it shows them: a closed card needs how many, not which first.
     const kids = open ? sortedKids(id, loadedKids) : loadedKids
-    const isLoading = loading.has(id)
-    const isFailed = failed.has(id)
     // Told by what pages brought: one child a reveal keeps says too little (a folder of a hundred
     // thousand would open as a table's rows because the step kept in it is a table).
     const leavesOnly = opensAsRows(node, kept?.has(id) || narrowed?.has(id) ? kids.filter((k) => !isRevealOnly(nodeIndex.get(k))) : kids)
@@ -187,12 +204,64 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
       ? kids.filter((k) => !!keptHere?.has(k)
         || ((!narrow || narrow.found.has(k) || narrow.matches(k)) && (!filter || filter(k, id))))
       : kids
-    const filteredOut = kids.length - passing.length
     let paged = 0
     // The window takes the first children pages (or a column filter's ask) brought; what is kept is
     // drawn beside it, in order.
     const shown = !open ? [] : !keptHere && !foundHere ? passing.slice(0, window)
       : passing.filter((k) => ((!isRevealOnly(nodeIndex.get(k)) || !!foundHere?.has(k)) && paged++ < window) || !!keptHere?.has(k))
+    const want: Want = { count, isContainer, open, kids, leavesOnly, display, window, keptHere, narrow, filteredOut: kids.length - passing.length, shown }
+    wants.set(id, want)
+    return want
+  }
+
+  /** The entities on the way to the one walked or placed: met again, one draws nothing (a cycle). */
+  const visiting = new Set<string>()
+
+  // ── Pass 1: who draws each child ───────────────────────────────────────────
+  // A child two open containers would draw (it has two parents, or one of them is the top of the
+  // board) is drawn once, by the one that owns it: the parent `parentEdgeOf` names, when that one
+  // would draw it — the parent a reveal, the trail and the filters follow, so opening another never
+  // moves it — else the first in reading order, the top of the board first. Rows count: a leaf
+  // listed in a table and drawn as a card elsewhere is listed there all the same, but it is one
+  // item, its owner's. Every other open container draws an alias in its place.
+  /** Child → the container that draws it (`TOP`: the top of the board). */
+  const ownerOf = new Map<string, string>()
+  /** Child → every container that would draw it, in reading order, where two would. */
+  let shared: Map<string, string[]> | undefined
+  const claim = (kid: string, by: string) => {
+    const first = ownerOf.get(kid)
+    if (first === undefined) { ownerOf.set(kid, by); return }
+    if (first === by) return
+    shared ??= new Map()
+    const all = shared.get(kid)
+    if (!all) shared.set(kid, [first, by])
+    else if (!all.includes(by)) all.push(by)
+  }
+  const walked = new Set<string>()
+  /** As `place` walks the board: each open container once, never into one on the way to it. */
+  const walk = (id: string): void => {
+    const node = nodeIndex.get(id)
+    if (!node || walked.has(id)) return
+    walked.add(id)
+    const want = wantOf(id, node)
+    if (!want.open) return
+    visiting.add(id)
+    for (const kid of want.shown) {
+      if (visiting.has(kid)) continue
+      claim(kid, id)
+      if (want.display === 'frame') walk(kid)
+    }
+    visiting.delete(id)
+  }
+
+  // ── Pass 2: place what is drawn ────────────────────────────────────────────
+  const place = (id: string, parentId: string | null, depth: number): void => {
+    const node = nodeIndex.get(id)
+    if (!node || visiting.has(id)) return
+    visiting.add(id)
+    const { count, isContainer, open, kids, leavesOnly, display, window, keptHere, narrow, filteredOut, shown } = wantOf(id, node)
+    const isLoading = loading.has(id)
+    const isFailed = failed.has(id)
     const total = count != null ? Math.max(count, kids.length) : null
     // No page read yet and nothing counted: a container a reveal went through holds more than the
     // step it keeps, as far as anyone knows.
@@ -217,14 +286,24 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
 
     if (open && display === 'rows') {
       shown.forEach((rowId, index) => {
-        items.set(rowId, { kind: 'row', id: rowId, parentId: id, depth: depth + 1, index })
+        // A leaf another container owns stays listed here; its one item is that container's.
+        const owner = ownerOf.get(rowId)
+        if (owner === undefined || owner === id) items.set(rowId, { kind: 'row', id: rowId, parentId: id, depth: depth + 1, index })
       })
     } else if (open) {
       const drawn: string[] = []
       for (const kid of shown) {
-        place(kid, id, depth + 1)
-        // Placed here — not an entity already on the path to it (a containment cycle).
-        if (items.get(kid)?.parentId === id) drawn.push(kid)
+        const owner = ownerOf.get(kid)
+        if (owner === undefined || owner === id) {
+          place(kid, id, depth + 1)
+          // Placed here — not an entity already on the path to it (a containment cycle).
+          if (items.get(kid)?.parentId === id) drawn.push(kid)
+        } else if (!visiting.has(kid)) {
+          // Drawn where it is owned: here, a card that says so.
+          const alias = aliasId(id, kid)
+          items.set(alias, { kind: 'alias', id: alias, parentId: id, depth: depth + 1, of: kid, owner: owner === TOP ? null : owner })
+          drawn.push(alias)
+        }
       }
       if (kids.length === 0 && (isLoading || (!isFailed && pagerHasMore(id) === undefined && (count ?? 1) > 0))) {
         const n = Math.max(1, Math.min(skeletonMax, window, count ?? 3))
@@ -284,12 +363,24 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
       TOP_ORDER.set(nodes, { containment, kept: keptTop, order: rootIds })
     }
   }
-  const roots: string[] = []
   // The top of the board is filtered as a container's children are; what a reveal keeps there passes.
   const keptAtTop = kept?.get(scopeRootId && nodeIndex.has(scopeRootId) ? scopeRootId : TOP)
   const leftOut = new Set<string>()
+  const tops: string[] = []
   for (const id of rootIds) {
-    if (filter && !keptAtTop?.has(id) && !filter(id, null)) { leftOut.add(id); continue }
+    if (filter && !keptAtTop?.has(id) && !filter(id, null)) leftOut.add(id)
+    else tops.push(id)
+  }
+  for (const id of tops) claim(id, TOP)
+  for (const id of tops) walk(id)
+  for (const [kid, by] of shared ?? []) {
+    // The top of the board keeps what is at it.
+    if (by[0] === TOP) continue
+    const primary = containment.parentEdgeOf.get(kid)?.source
+    if (primary !== undefined && by.includes(primary)) ownerOf.set(kid, primary)
+  }
+  const roots: string[] = []
+  for (const id of tops) {
     place(id, null, 0)
     if (items.has(id)) roots.push(id)
   }

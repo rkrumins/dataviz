@@ -350,7 +350,8 @@ export function layoutTree(opts: LayoutOptions): BoardLayout {
     const row: TreeChild[] = []
     for (const id of kids) {
       const kind = tree.items.get(id)?.kind
-      if (kind === 'skeleton') row.push({ id, kind: 'card' })
+      // A child another container draws says so in a card of its own; it never folds away.
+      if (kind === 'skeleton' || kind === 'alias') row.push({ id, kind: 'card' })
       else if (kind !== 'entity') continue
       else if (hangs(id)) row.push({ id, kind: 'branch' })
       else if (isOpen(id) || shown.has(id)) row.push({ id, kind: 'card' })

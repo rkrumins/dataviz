@@ -37,6 +37,12 @@ export interface SkeletonNodeData extends Record<string, unknown> {
   kind: 'skeleton'
   index: number
 }
+/** A child another container draws (`VisibleAlias`): a card saying where it is. */
+export interface AliasNodeData extends Record<string, unknown> {
+  kind: 'alias'
+  of: string
+  owner: string | null
+}
 /** A chip at the board's edge: lineage with an entity outside the scope. */
 export interface StubNodeData extends Record<string, unknown> {
   kind: 'stub'
@@ -58,10 +64,10 @@ export interface DeckNodeData extends Record<string, unknown> {
   /** Children a filter left out, beside `hidden` (`TreeDeck.left`). */
   left?: number
 }
-export type BoardNodeData = EntityNodeData | MoreNodeData | SkeletonNodeData | StubNodeData | DeckNodeData
+export type BoardNodeData = EntityNodeData | MoreNodeData | SkeletonNodeData | AliasNodeData | StubNodeData | DeckNodeData
 export type BoardNode = Node<BoardNodeData>
 
-export const NODE_TYPE = { entity: 'gxEntity', more: 'gxMore', skeleton: 'gxSkeleton', stub: 'gxStub', deck: 'gxDeck' } as const
+export const NODE_TYPE = { entity: 'gxEntity', more: 'gxMore', skeleton: 'gxSkeleton', alias: 'gxAlias', stub: 'gxStub', deck: 'gxDeck' } as const
 
 /** A board node draws from its id and data alone — never from where React Flow says it is — so a
  *  box gliding to its new place re-renders nothing inside it. */
@@ -88,6 +94,7 @@ function itemKey(item: VisibleItem): string {
       ].join('|')
     case 'more': return `m|${item.hidden}|${item.depth}|${item.ownerId}|${item.shown ?? ''}|${item.left ?? 0}`
     case 'skeleton': return `s|${item.index}`
+    case 'alias': return `a|${item.of}|${item.owner ?? ''}|${item.depth}`
     default: return 'r'
   }
 }
@@ -126,10 +133,12 @@ export function toFlowNodes(
           ? { kind: 'entity', entity: item, arrangement, direction, ...(path ? { path } : {}) }
           : item.kind === 'more'
             ? { kind: 'more', ownerId: item.ownerId, hidden: item.hidden, depth: item.depth, ...(item.capped ? { shown: item.shown } : {}), ...(item.left ? { left: item.left } : {}) }
-            : { kind: 'skeleton', index: item.index }
+            : item.kind === 'alias'
+              ? { kind: 'alias', of: item.of, owner: item.owner }
+              : { kind: 'skeleton', index: item.index }
       const node: BoardNode = {
         id,
-        type: item.kind === 'entity' ? NODE_TYPE.entity : item.kind === 'more' ? NODE_TYPE.more : NODE_TYPE.skeleton,
+        type: NODE_TYPE[item.kind],
         position: { x: box.x, y: box.y },
         width: box.w,
         height: box.h,

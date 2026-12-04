@@ -3,7 +3,8 @@
  *
  * The board is a tree of drawn items: entities (a card, an open frame holding its children, or a
  * card listing its leaf children as rows), the rows themselves, a "+N more" tile per container
- * whose children are not all shown, and skeleton cards while a container's first page loads.
+ * whose children are not all shown, skeleton cards while a container's first page loads, and an
+ * alias where a container would draw a child another container draws.
  */
 
 /** How containment is drawn: children inside their parent (Islands), below it on lines (Tree) — or
@@ -99,14 +100,26 @@ export interface VisibleSkeleton extends ItemBase {
   index: number
 }
 
-export type VisibleItem = VisibleEntity | VisibleRow | VisibleMore | VisibleSkeleton
+/** A child another open container draws: each entity is drawn once, by the container that owns
+ *  it, and every other open container that would draw it draws this in its place — a closed card
+ *  that says where it is, a click away. Never a line's end, and it has no ports. */
+export interface VisibleAlias extends ItemBase {
+  kind: 'alias'
+  parentId: string
+  /** The entity it stands for. */
+  of: string
+  /** The container that draws that entity (null: the top of the board). */
+  owner: string | null
+}
+
+export type VisibleItem = VisibleEntity | VisibleRow | VisibleMore | VisibleSkeleton | VisibleAlias
 
 export interface VisibleTree {
   /** Items at the top of the board, in base order. */
   roots: readonly string[]
   items: ReadonlyMap<string, VisibleItem>
   /** Drawn container (frame, or a tree arrangement's open card) → its drawn children in base
-   *  order: entities, then skeletons, then its more tile. Rows are not listed here. */
+   *  order: entities and aliases, then skeletons, then its more tile. Rows are not listed here. */
   children: ReadonlyMap<string, readonly string[]>
   /** Entities a filter left out of the top of the board: the top's tile stands for them, and
    *  their lines end there. */
@@ -122,3 +135,5 @@ export const moreTileId = (ownerId: string | null) => `more:${ownerId ?? TOP}`
 export const stubTileId = (side: 'in' | 'out', entityId: string) => `stub:${side}:${entityId}`
 /** Id of a loading container's i-th skeleton card. */
 export const skeletonId = (ownerId: string, i: number) => `skeleton:${ownerId}:${i}`
+/** Id of the card a container draws for a child another container draws. */
+export const aliasId = (parentId: string, childId: string) => `alias:${parentId}:${childId}`

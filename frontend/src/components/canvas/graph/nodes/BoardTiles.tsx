@@ -2,12 +2,13 @@
  * The board's stand-ins: the "+N more" tile a container shows for the children it doesn't draw
  * (or the top of the board for what it has not loaded; in a trace, what the trace holds past what
  * it draws), the skeleton card a container shows while
- * its first page loads, and — focused inside a container — the chips at the board's edges for
- * lineage with what lies outside it.
+ * its first page loads, the card a container shows for a child another container draws, and —
+ * focused inside a container — the chips at the board's edges for lineage with what lies outside
+ * it.
  */
-import { memo } from 'react'
+import { memo, useEffect, useRef } from 'react'
 import type { NodeProps } from '@xyflow/react'
-import { ArrowRight, EyeOff, Focus, Plus, Search } from 'lucide-react'
+import { ArrowRight, ChevronRight, EyeOff, Focus, Plus, Search } from 'lucide-react'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { useViewEntityType } from '@/hooks/useViewSchema'
 import { resolveEntityName } from '@/lib/entityDisplayName'
@@ -18,7 +19,8 @@ import { useCanvasStore } from '@/store/canvas'
 import { usePersonaMode } from '@/store/persona'
 import { formatCount } from '../lines/geometry'
 import { useBoardActions } from '../boardContext'
-import { lightClass, useEntityLight } from '../state/boardFocus'
+import { useStep } from '../chrome/useStep'
+import { lightClass, useBoardFocus, useEntityLight } from '../state/boardFocus'
 import { useChangeBehind } from '../state/boardChanges'
 import { useHiddenMatches } from '../state/boardMatches'
 import { useBoardEntity, useTracing } from '../state/boardTrace'
@@ -136,6 +138,47 @@ export const SkeletonCard = memo(function SkeletonCard({ data }: NodeProps<Board
         <span className="h-2 w-1/3 rounded-full bg-black/[0.05] dark:bg-white/[0.06] animate-pulse" />
       </span>
     </div>
+  )
+}, sameBoardNode)
+
+/** A child another open container draws (it has two parents): drawn once, there, and here as a
+ *  card saying so — its glyph, its name, where it is. Pointed at, it lights that card and the way
+ *  to it; a click goes there. No ports: no line ends here. */
+export const AliasCard = memo(function AliasCard({ data }: NodeProps<BoardNode>) {
+  const actions = useBoardActions()
+  const focus = useBoardFocus()
+  const alias = data.kind === 'alias' ? data : null
+  const { name, icon, color } = useStep(alias?.of ?? '')
+  const owner = useStep(alias?.owner ?? '')
+  // Gone while pointed at (a click takes the camera away, and the board culls it): what it lit is
+  // lit no longer.
+  const pointing = useRef(false)
+  useEffect(() => () => { if (pointing.current) focus.show(null) }, [focus])
+  if (!alias) return null
+  const where = alias.owner == null ? 'at the top level' : `in ${owner.name}`
+  return (
+    <button
+      type="button"
+      className="gx-alias nodrag nopan relative h-full w-full rounded-[14px] border border-dashed bg-canvas-elevated/80 flex items-center gap-2.5 px-2.5 text-left hover:bg-canvas-elevated transition-colors duration-150"
+      style={{ borderColor: `${color}73` }}
+      data-alias-of={alias.of}
+      onPointerEnter={() => { pointing.current = true; focus.show(alias.of) }}
+      onPointerLeave={() => { pointing.current = false; focus.show(null) }}
+      onClick={(e) => { e.stopPropagation(); pointing.current = false; focus.show(null); actions.reveal(alias.of) }}
+      aria-label={`${name}, shown ${where} — go there`}
+      title={`${name} is in here too. It is shown ${where}: go there.`}
+    >
+      <span className="gx-icon w-8 h-8 rounded-[10px] flex items-center justify-center flex-shrink-0" style={{ background: `linear-gradient(140deg, ${color}38 0%, ${color}12 100%)` }}>
+        <DynamicIcon name={icon} className="w-4 h-4" style={{ color }} />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="gx-tile-label block truncate text-[13px] font-medium text-ink">{name}</span>
+        <span className="gx-detail flex items-center gap-0.5 min-w-0 text-[11px] text-ink-muted">
+          <span className="truncate">Shown {where}</span>
+          <ChevronRight className="w-3 h-3 flex-shrink-0" aria-hidden />
+        </span>
+      </span>
+    </button>
   )
 }, sameBoardNode)
 

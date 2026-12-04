@@ -443,6 +443,14 @@ Every new capability ships behind its own switch, off by default.
     once and call the latest; the functions it reads while drawing are made from just what they read.
     The same steps now hold 65 MB, the board's own share 48 MB (116 and 99 before); the scale
     harness's budget for it falls from 124 to 60 MB.
+  - **An entity two open containers hold is drawn once:** each drew a card of its own — the same
+    entity twice, each container making room for it. It is now drawn in the container the board
+    first found it in, when that one shows it (the one Go to, the selection trail and the filters
+    follow, so opening another never moves it), else in the first open one in reading order; an
+    entity at the top of the board stays there. Every other open container shows a card in its
+    place, "Shown in Billing ›": pointing at it lights the entity, and a click goes there. A table
+    lists such a column as before. Flow, which draws no containers, draws the entity once, with its
+    path.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

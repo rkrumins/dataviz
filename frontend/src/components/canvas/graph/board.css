@@ -755,7 +755,8 @@
 .gx-board .gx-card,
 .gx-board .gx-frame,
 .gx-board .gx-more,
-.gx-board .gx-skeleton {
+.gx-board .gx-skeleton,
+.gx-board .gx-alias {
   animation: gx-enter 180ms ease-out;
 }
 @keyframes gx-enter {
@@ -805,7 +806,7 @@
 /* The spotlight (as the Context View's): while a hover lights an entity's lineage, every card it
    does not reach steps back — but never where the reader is (the containers around it stay). One
    attribute on the board, written outside React: no card re-renders for it. */
-.gx-board[data-gx-spot] :is(.gx-card, .gx-deck, .gx-more, .gx-stub):not(.gx-lit, .gx-here, .gx-on-path, .gx-inside) {
+.gx-board[data-gx-spot] :is(.gx-card, .gx-deck, .gx-more, .gx-stub, .gx-alias):not(.gx-lit, .gx-here, .gx-on-path, .gx-inside) {
   opacity: 0.38;
 }
 .gx-board[data-gx-spot] .gx-card.gx-lit:not(.gx-lit-self) {
@@ -1016,7 +1017,8 @@
   .gx-board .gx-card,
   .gx-board .gx-frame,
   .gx-board .gx-more,
-  .gx-board .gx-skeleton {
+  .gx-board .gx-skeleton,
+  .gx-board .gx-alias {
     animation: none;
   }
   .gx-board .gx-line__flow {
@@ -1026,7 +1028,8 @@
 :root.reduce-motion .gx-board .gx-card,
 :root.reduce-motion .gx-board .gx-frame,
 :root.reduce-motion .gx-board .gx-more,
-:root.reduce-motion .gx-board .gx-skeleton {
+:root.reduce-motion .gx-board .gx-skeleton,
+:root.reduce-motion .gx-board .gx-alias {
   animation: none;
 }
 :root.reduce-motion .gx-board .gx-line__flow {

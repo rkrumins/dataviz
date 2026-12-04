@@ -31,7 +31,14 @@ export function hiddenMatches(
     if (total <= 0) continue
     let drawn = 0
     if (item.display === 'rows') for (const row of item.rows) drawn += own(row)
-    else for (const kid of tree.children.get(item.id) ?? []) if (tree.items.get(kid)?.kind === 'entity') drawn += own(kid)
+    else {
+      for (const kid of tree.children.get(item.id) ?? []) {
+        const k = tree.items.get(kid)
+        // An alias's are drawn where it is.
+        if (k?.kind === 'entity') drawn += own(kid)
+        else if (k?.kind === 'alias') drawn += own(k.of)
+      }
+    }
     const hidden = Math.max(0, total - drawn)
     if (hidden > 0) out.set(moreTileId(item.id), hidden)
   }
