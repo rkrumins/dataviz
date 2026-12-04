@@ -121,7 +121,7 @@ import type { TreeRouting } from './lines/geometry'
 import type { LineLayerProps, LineLook } from './lines/LineLayer'
 import { RuleLookMemory } from './lines/ruleLooks'
 import type { StructureLayerProps } from './lines/StructureLayer'
-import { easeOut, fitBoard, MORPH_MS, reducedMotion, TWEEN_MS } from './motion'
+import { easeOut, fitBoard, Glide, MORPH_MS, reducedMotion, TWEEN_MS } from './motion'
 import { layoutBoard, newLayoutCache, type BoardLayout, type Box } from './layout/board'
 import { flowColumnTitle, flowEdges, flowItems, FlowMemory, layoutFlow, traceColumnTitle, type FlowLayout } from './layout/flow'
 import type { SiblingEdge } from './layout/order'
@@ -992,23 +992,31 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
 
   // ── The camera ─────────────────────────────────────────────────
   const [rf, setRf] = useState<ReactFlowInstance<BoardNode, Edge> | null>(null)
-  // For the scale harness (scripts/graph-scale.mjs): the no-overlap gate over what React Flow
-  // draws (and, settled, that it draws exactly where the layout put it), a sampler for glides, and
-  // a promise that the board has settled — no page in flight, no glide, lineage landed.
+  // The board's glides: React Flow has each change's final places at once; the glide, where each
+  // moved card is drawn on its way there.
+  const [glide] = useState(() => new Glide())
+  // For the scale harness (scripts/graph-scale.mjs): the no-overlap gate over what the board draws
+  // (and, settled, that React Flow draws exactly where the layout put it), a sampler for glides,
+  // and a promise that the board has settled — no page in flight, no glide, lineage landed.
   useEffect(() => {
     if (!PROBES || !rf) return
     const w = window as unknown as Record<string, unknown>
     const drawn = () => {
       const nested = explorer.getState().arrangement === 'nested'
+      const now = glide.current()
       return {
         nested,
         nodes: rf.getNodes().map((n) => {
+          const parent = nested ? n.parentId ?? null : null
+          // Mid-glide, a moved card is where the glide draws it: React Flow has it where it goes.
+          const b = now?.at(n.id)
+          if (b) return { id: n.id, parent, x: b.x, y: b.y, w: b.w, h: b.h }
           const at = rf.getInternalNode(n.id)?.internals.positionAbsolute ?? n.position
-          return { id: n.id, parent: nested ? n.parentId ?? null : null, x: at.x, y: at.y, w: n.width ?? 0, h: n.height ?? 0 }
+          return { id: n.id, parent, x: at.x, y: at.y, w: n.width ?? 0, h: n.height ?? 0 }
         }),
       }
     }
-    const gliding = () => (window as unknown as { __gxProbe?: { get(k: string): unknown } }).__gxProbe?.get('glide.active') === true
+    const gliding = () => glide.active
     // A top-level page in flight counts: until it lands, the lineage it will ask for is not asked.
     const settledNow = () => w.__gxLineageSettled === true && (latest.current.loadingNodes?.size ?? 0) === 0
       && !useExplorerTopLevelFeed.getState().loading && !gliding()
@@ -1044,7 +1052,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     // Containers' first pages, through the loader Open level uses, without opening them (as a
     // hover's prefetch loads): how scale-100k gets to 100,000 loaded.
     w.__gxLoad = (ids: readonly string[]) => loadChildrenBatch(ids)
-  }, [rf, explorer, loadChildrenBatch])
+    // Where each card is drawn now, by id (graph-shot's morph fixture follows a glide by it).
+    w.__gxDrawn = () => Object.fromEntries(drawn().nodes.map((n) => [n.id, [n.x, n.y]]))
+  }, [rf, explorer, loadChildrenBatch, glide])
   // Opening or closing a card keeps it still on screen: the camera follows it by however far the
   // layout moved it, in the same glide (in Flow, an open container is where its first card is) —
   // on the cards' own curve, in a straight line, so it never drifts against them. A switch of
@@ -2701,6 +2711,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
               onNodeDrop={onNodeDrop}
               showGrid={showGrid}
               morphKey={traceOn ? 'trace' : arrangement}
+              glide={glide}
             >
               {namedLanes.length > 0 && <LaneLabels lanes={namedLanes} />}
               {shownArrangement === 'flow' && layout.columns && <FlowHeaders columns={layout.columns} grid={layout.grid} />}

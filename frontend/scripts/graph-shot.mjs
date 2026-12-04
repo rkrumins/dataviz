@@ -689,10 +689,8 @@ try {
         const b = await page.locator(`.react-flow__node[data-id="${id}"]`).boundingBox()
         return b && { x: b.x, y: b.y }
       }
-      const positions = () => page.evaluate(() => Object.fromEntries(window.__rf.getNodes().map((n) => {
-        const i = window.__rf.getInternalNode(n.id)
-        return [n.id, [i.internals.positionAbsolute.x, i.internals.positionAbsolute.y]]
-      })))
+      // Where each card is drawn — mid-glide, where the glide has it (React Flow has it where it goes).
+      const positions = () => page.evaluate(() => window.__gxDrawn())
       for (const [label, arrangement] of [['Tree', 'tree'], ['Flow', 'flow'], ['Islands', 'nested']]) {
         const before = await onScreen(still)
         const start = await positions()

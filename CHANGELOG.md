@@ -484,6 +484,12 @@ Every new capability ships behind its own switch, off by default.
     With the changes above, over the scale harness's 300 random steps a press paints in 248 ms and
     its longest task takes 112 ms (p95; 296 and 164 before), and a drag across 4,000 drawn cards
     misses fewer frames (p95 67 ms, about 100 before).
+  - **Glides render nothing per frame:** each frame of a glide — after an open, a landing, a switch
+    of arrangement — rendered the board again, React Flow over every card, and the lines. React Flow
+    now has each change's final places at once; one clock outside React draws the moved cards on
+    their way there (moving each card's frame, and sizing a card that grows or shrinks) and bends the
+    lines and the Tree's branches that meet them, frame by frame, and nothing renders until it is
+    over. A card taken in hand ends a glide; one that comes into view mid-glide joins it where it is.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

@@ -13,8 +13,13 @@
  * `ruleLines.ts`) wears the rule's colour, width and dash, reads at rest, and names the rules by
  * their colours when lit. Each line is handed its own look, so a rule's answer landing re-renders
  * only the lines it paints.
+ *
+ * Its boxes are React Flow's nodes as React Flow commits them, so a line moves in the commit its
+ * cards do. While cards glide, the lines that meet them follow on the glide's clock, written straight
+ * to the DOM (no render per frame), and are written back where React drew them when it is over.
  */
-import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef } from 'react'
+import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useStore, type ReactFlowState } from '@xyflow/react'
 import { cn } from '@/lib/utils'
 import type { LineWeight } from '@/store/preferences'
 import { lineDash, nextRenderTier } from '../../context-view/lineDensity'
@@ -22,7 +27,9 @@ import { lineStrokeWidth } from '../../context-view/lineWeight'
 import { dashArrayOf, type RuleLineLook } from '../../ruleLines'
 import { useBoardTokens } from '../boardContext'
 import type { Box } from '../layout/board'
+import type { BoardTokens } from '../layout/tokens'
 import { byStrength, type BoardLine } from '../model/lines'
+import type { Glide, GlideFrame } from '../motion'
 import { useBoardFocus, useLineLight, usePointedEntity } from '../state/boardFocus'
 import { Z, type BoardNode } from '../toFlow'
 import { ViewportPortal } from '../ViewportPortal'
@@ -65,53 +72,129 @@ export interface LineLayerProps {
 
 type Geometry = (line: BoardLine) => LineGeometry | null
 
-export function LineLayer({ nodes, shown: latest, fan, look, weight, showDirection, moveAtRest, slots, tree, quiet, rules, onLineClick, onLineContextMenu }: LineLayerProps & { nodes: readonly BoardNode[] }) {
+/** Where the lines run, each node's box from `boxOf` — each line worked out once (a line's object
+ *  stays the same while it does: LineMemory), however often the layer renders over the same boxes. */
+function geometryOver(
+  byId: ReadonlyMap<string, BoardNode>,
+  boxOf: (id: string) => Box | undefined,
+  t: BoardTokens,
+  slots: ReadonlyMap<string, number> | undefined,
+  tree: TreeRouting | undefined,
+): Geometry {
+  const at = (id: string): [BoardNode, Box] | null => {
+    const n = byId.get(id)
+    const b = boxOf(id)
+    return n && b ? [n, b] : null
+  }
+  const known = new WeakMap<BoardLine, LineGeometry | null>()
+  const run: Geometry = (line) => {
+    const s = at(line.source.node)
+    const e = at(line.target.node)
+    if (!s || !e) return null
+    const same = line.source.node === line.target.node
+    const from = anchorOf(line.source, 'out', s[0], s[1], t)
+    const to = anchorOf(line.target, same ? 'out' : 'in', e[0], e[1], t)
+    // A line beside others between the same two ends sits its slot to the side, within what
+    // it meets (a row, a footer, a card).
+    const slot = slots?.get(line.id) ?? 0
+    if (slot !== 0) {
+      const room = (end: BoardLine['source'], box: Box) =>
+        (end.slot.startsWith('row:') ? t.rowH : end.slot === 'more' ? t.rowsFooter : Math.min(box.h, t.cardH)) / 2 - 4
+      const shift = (r: number) => Math.max(-r, Math.min(r, slot * FAN))
+      from.y += shift(room(line.source, s[1]))
+      to.y += shift(room(line.target, e[1]))
+    }
+    if (tree && !same) {
+      const ls = tree.depthOf(line.source.node)
+      const lt = tree.depthOf(line.target.node)
+      if (ls != null && lt != null) {
+        return treeRoute(from, to,
+          { lane: ls, box: s[1], span: tree.extents?.get(line.source.node) },
+          { lane: lt, box: e[1], span: tree.extents?.get(line.target.node) },
+          tree, slot)
+      }
+    }
+    return lineGeometry(from, to, same)
+  }
+  return (line) => {
+    let g = known.get(line)
+    if (g === undefined) known.set(line, (g = run(line)))
+    return g
+  }
+}
+
+/** The lines drawn, by id, where a glide finds them; and how a line says it is drawn (and gone). */
+interface DrawnLines {
+  readonly lines: Map<string, { line: BoardLine; el: SVGGElement }>
+  readonly drawn: (line: BoardLine, el: SVGGElement) => () => void
+}
+
+/** What a glide draws the lines from: the boxes as React Flow has them, and how lines run. */
+interface LineBoxes {
+  byId: ReadonlyMap<string, BoardNode>
+  boxes: ReadonlyMap<string, Box>
+  t: BoardTokens
+  slots?: ReadonlyMap<string, number>
+  tree?: TreeRouting
+}
+
+/** A line's paths, arrow and badges, written where `g` runs — as LinePath draws them. */
+function drawLine(el: SVGGElement, g: LineGeometry) {
+  for (const part of el.children) {
+    const c = part.classList
+    if (c.contains('gx-line__arrow')) part.setAttribute('d', g.arrow)
+    else if (c.contains('gx-line__count') || c.contains('gx-line__rules')) part.setAttribute('transform', `translate(${g.label.x} ${g.label.y})`)
+    // The line, its marching dashes, its hit stroke.
+    else if (part.tagName === 'path') part.setAttribute('d', g.d)
+  }
+}
+
+/** The lines that meet a gliding box, drawn where the glide has their ends on this frame. */
+function paintLines(f: GlideFrame, { lines }: DrawnLines, { byId, boxes, t, slots, tree }: LineBoxes) {
+  let geometry: Geometry | null = null
+  for (const { line, el } of lines.values()) {
+    if (!f.ids.has(line.source.node) && !f.ids.has(line.target.node)) continue
+    geometry ??= geometryOver(byId, (id) => f.at(id) ?? boxes.get(id), t, slots, tree)
+    const g = geometry(line)
+    if (g) drawLine(el, g)
+  }
+}
+
+const committed = (s: ReactFlowState) => s.nodes as BoardNode[]
+
+export function LineLayer({ glide, shown: latest, fan, look, weight, showDirection, moveAtRest, slots, tree, quiet, rules, onLineClick, onLineContextMenu }: LineLayerProps & { glide: Glide }) {
   const t = useBoardTokens()
+  const nodes = useStore(committed)
   // A new set of lines draws in a pass of its own, after the cards: opening a container answers
   // first, its lineage a moment later. (Lines already drawn follow their boxes in the same frame.)
   const shown = useDeferredValue(latest)
-  const geometry = useMemo<Geometry>(() => {
-    const boxes = absoluteBoxes(nodes)
-    const byId = new Map(nodes.map((n) => [n.id, n]))
-    const at = (id: string): [BoardNode, Box] | null => {
-      const n = byId.get(id)
-      const b = boxes.get(id)
-      return n && b ? [n, b] : null
+  const boxes = useMemo(() => absoluteBoxes(nodes), [nodes])
+  const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes])
+  const geometry = useMemo(() => geometryOver(byId, (id) => boxes.get(id), t, slots, tree), [byId, boxes, t, slots, tree])
+  // While cards glide, the lines that meet them follow on each of the glide's frames — and when it
+  // is over, they are written where React drew them.
+  const [drawn] = useState<DrawnLines>(() => {
+    const lines = new Map<string, { line: BoardLine; el: SVGGElement }>()
+    return {
+      lines,
+      drawn: (line, el) => {
+        lines.set(line.id, { line, el })
+        return () => { if (lines.get(line.id)?.el === el) lines.delete(line.id) }
+      },
     }
-    return (line) => {
-      const s = at(line.source.node)
-      const e = at(line.target.node)
-      if (!s || !e) return null
-      const same = line.source.node === line.target.node
-      const from = anchorOf(line.source, 'out', s[0], s[1], t)
-      const to = anchorOf(line.target, same ? 'out' : 'in', e[0], e[1], t)
-      // A line beside others between the same two ends sits its slot to the side, within what
-      // it meets (a row, a footer, a card).
-      const slot = slots?.get(line.id) ?? 0
-      if (slot !== 0) {
-        const room = (end: BoardLine['source'], box: Box) =>
-          (end.slot.startsWith('row:') ? t.rowH : end.slot === 'more' ? t.rowsFooter : Math.min(box.h, t.cardH)) / 2 - 4
-        const shift = (r: number) => Math.max(-r, Math.min(r, slot * FAN))
-        from.y += shift(room(line.source, s[1]))
-        to.y += shift(room(line.target, e[1]))
-      }
-      if (tree && !same) {
-        const ls = tree.depthOf(line.source.node)
-        const lt = tree.depthOf(line.target.node)
-        if (ls != null && lt != null) {
-          return treeRoute(from, to,
-            { lane: ls, box: s[1], span: tree.extents?.get(line.source.node) },
-            { lane: lt, box: e[1], span: tree.extents?.get(line.target.node) },
-            tree, slot)
-        }
-      }
-      return lineGeometry(from, to, same)
-    }
-  }, [nodes, t, slots, tree])
+  })
+  const live = useRef<LineBoxes>({ byId, boxes, t, slots, tree })
+  useLayoutEffect(() => {
+    live.current = { byId, boxes, t, slots, tree }
+    // Drawn anew mid-glide: where the glide has their ends now.
+    const now = glide.current()
+    if (now) paintLines(now, drawn, live.current)
+  })
+  useLayoutEffect(() => glide.paint((f) => paintLines(f, drawn, live.current)), [glide, drawn])
   // Roll-ups draw dashed only where a dash can be read: on a sparse board, or lit.
   const sparse = nextRenderTier(shown.length, 'premium') === 'premium'
   const shownIds = useMemo(() => new Set(shown.map((l) => l.id)), [shown])
-  const common = { look, weight, showDirection, sparse, onLineClick, onLineContextMenu }
+  const common = { look, weight, showDirection, sparse, drawn: drawn.drawn, onLineClick, onLineContextMenu }
   const focus = useBoardFocus()
   const svg = useRef<SVGSVGElement>(null)
   useLayoutEffect(() => {
@@ -137,6 +220,8 @@ const flat = (g: LineGeometry) => ({ d: g.d, arrow: g.arrow, labelX: g.label.x, 
 
 interface PathProps {
   line: BoardLine
+  /** Says the line is drawn, there — so a glide finds it. */
+  drawn: DrawnLines['drawn']
   d: string
   arrow: string
   labelX: number
@@ -176,7 +261,7 @@ function HoverFan({ geometry, shownIds, budget, rules, ...common }: Omit<PathPro
 /** A relationship new in the draft: the canvases' "added" green. */
 const NEW_LINE = 'rgb(16 185 129)'
 
-const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route, length, look, weight, showDirection, sparse, moveAtRest, quiet, rule, onLineClick, onLineContextMenu }: PathProps) {
+const LinePath = memo(function LinePath({ line, drawn, d, arrow, labelX, labelY, route, length, look, weight, showDirection, sparse, moveAtRest, quiet, rule, onLineClick, onLineContextMenu }: PathProps) {
   const light = useLineLight(line.id)
   const lit = light !== ''
   const dir = light.replace('+', '')
@@ -204,10 +289,10 @@ const LinePath = memo(function LinePath({ line, d, arrow, labelX, labelY, route,
     : link ? rest.dash : hush ? 'none' : lineDash({ isGhost: line.rollup, dashArray: rest.dash }, lit || sparse), length)
   const badge = link ? `${rest.label ?? line.types[0]}${line.weight > 1 ? ` · ${formatCount(line.weight)}` : ''}` : formatCount(line.weight)
   return (
-    <g className={cn('gx-line', lit && 'gx-lit')} data-line-id={line.id} data-line-kind={line.kind} data-line-type={link ? line.types[0] : undefined} data-route={route} data-line-change={added ? 'added' : undefined} data-line-rule={rule?.color}>
+    <g ref={(el) => (el ? drawn(line, el) : undefined)} className={cn('gx-line', lit && 'gx-lit')} data-line-id={line.id} data-line-kind={line.kind} data-line-type={link ? line.types[0] : undefined} data-route={route} data-line-change={added ? 'added' : undefined} data-line-rule={rule?.color}>
       <path d={d} fill="none" stroke={color} strokeWidth={width} strokeOpacity={opacity} strokeLinecap="round" strokeDasharray={dash === 'none' ? undefined : dash} />
       {moving && <path d={d} className="gx-line__flow" fill="none" stroke={color} strokeWidth={Math.max(1.5, width * 0.8)} />}
-      {showDirection && rest.arrow !== false && !hush && <path d={arrow} fill={color} fillOpacity={opacity} />}
+      {showDirection && rest.arrow !== false && !hush && <path className="gx-line__arrow" d={arrow} fill={color} fillOpacity={opacity} />}
       {lit && (link || line.weight > 1) && <CountBadge x={labelX} y={labelY} text={badge} color={color} />}
       {lit && rule && rule.chips.length > 0 && <RuleDots x={labelX} y={labelY} chips={rule.chips} beside={link || line.weight > 1 ? badgeWidth(badge) / 2 : 0} />}
       <path

@@ -6,7 +6,9 @@
  *   into a container or out of one, and a switch between Islands, Flow and Tree morphs the board
  *   rather than redrawing it (a little slower: everything moves). Lines follow the gliding boxes;
  *   arriving cards fade in; past what a glide may carry, the boxes nearest the middle of the view
- *   glide and the rest jump. Nothing moves on its own otherwise.
+ *   glide and the rest jump. Nothing moves on its own otherwise. React Flow is given each change's
+ *   final places once; the glide draws the cards on their way there on its own clock (motion.ts
+ *   `Glide`, `GlideLayer` below) — nothing renders per frame.
  * - What the pointer is over (a card, a row, a tile, a line — or the island it is in) goes to the
  *   board's focus store, which lights what it reaches (lines/LineLayer.tsx dims the other lines)
  *   and where the reader is.
@@ -18,10 +20,10 @@
  *   and is handed back on release (`onNodeDrop`) to be kept where it was put; the boxes it moved
  *   glide from where they were — it, from where it was dropped.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
-  Background, BackgroundVariant, ReactFlow, useStoreApi,
-  type Edge, type NodeChange, type NodeMouseHandler, type NodeTypes, type ReactFlowInstance, type XYPosition,
+  Background, BackgroundVariant, ReactFlow, useStore, useStoreApi,
+  type Edge, type NodeChange, type NodeMouseHandler, type NodeTypes, type ReactFlowInstance, type ReactFlowState, type XYPosition,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import './board.css'
@@ -32,7 +34,7 @@ import { absoluteBoxes } from './lines/geometry'
 import { LineLayer, type LineLayerProps } from './lines/LineLayer'
 import { beneathLine, YIELDS_TO } from './lines/beneathLine'
 import { StructureLayer, type StructureLayerProps } from './lines/StructureLayer'
-import { easeOut, glideSet, invZoomStep, LOD_MAP, lodBand, MORPH_MS, reducedMotion, tweenFrame, TWEEN_MS, type LodBand, type Rect } from './motion'
+import { Glide, invZoomStep, LOD_MAP, lodBand, MORPH_MS, reducedMotion, TWEEN_MS, type LodBand, type Rect } from './motion'
 import { probe } from '@/lib/probes'
 import { useSearchStore } from '@/store/searchStore'
 import { useBoardTokens } from './boardContext'
@@ -50,93 +52,120 @@ const nodeTypes: NodeTypes = {
 /** The board draws its own lines (lineage, and the tree's structure): React Flow draws none. */
 const NO_EDGES: Edge[] = []
 
-/** A glide in progress: the frame to draw instead of the targets (null when none is). */
-class TweenFrames {
-  private frame: BoardNode[] | null = null
-  private readonly listeners = new Set<() => void>()
-  subscribe = (listener: () => void) => {
-    this.listeners.add(listener)
-    return () => { this.listeners.delete(listener) }
+const committed = (s: ReactFlowState) => s.nodes as BoardNode[]
+
+/** What a card had of its own size (its inline width and height) before a glide sized it. */
+const ownSize = new WeakMap<HTMLElement, [string, string]>()
+
+/** A gliding card drawn where its box is now: its wrapper moved there by a CSS `translate` (React
+ *  Flow writes only its `transform`, so a render never undoes it), and the card sized to the box —
+ *  the wrapper keeps the size React Flow gave it, so nothing is measured again. No box: where the
+ *  board put it. */
+function drawCard(wrapper: HTMLElement, at: Rect | undefined, to: Rect | undefined) {
+  wrapper.style.translate = at && to ? `${at.x - to.x}px ${at.y - to.y}px` : ''
+  const card = wrapper.firstElementChild
+  if (!(card instanceof HTMLElement)) return
+  if (at && to && (at.w !== to.w || at.h !== to.h)) {
+    if (!ownSize.has(card)) ownSize.set(card, [card.style.width, card.style.height])
+    card.style.width = `${at.w}px`
+    card.style.height = `${at.h}px`
+    return
   }
-  get = () => this.frame
-  set(next: BoardNode[] | null) {
-    if (next === this.frame) return
-    this.frame = next
-    for (const l of this.listeners) l()
-  }
+  const own = ownSize.get(card)
+  if (!own) return
+  ownSize.delete(card)
+  card.style.width = own[0]
+  card.style.height = own[1]
 }
 
-/** The nodes to draw: the targets, with boxes that moved gliding there from where they were drawn
- *  (in board coordinates) — longer when `morphKey` changed (the board switched arrangement) — and a
- *  way to say a box is somewhere else now (dropped by hand), so its glide starts there. */
-function useTweenedNodes(targets: BoardNode[], morphKey: string | undefined): [BoardNode[], (id: string, at: XYPosition) => void, TweenFrames] {
+/** The wrappers of the gliding cards React Flow has mounted, by id. */
+function wrappersOf(layer: Element, ids: ReadonlySet<string>): Map<string, HTMLElement> {
+  const found = new Map<string, HTMLElement>()
+  for (const el of layer.children) {
+    const id = el instanceof HTMLElement ? el.dataset.id : undefined
+    if (id && ids.has(id)) found.set(id, el as HTMLElement)
+  }
+  return found
+}
+
+/**
+ * The cards' side of a glide. React Flow is given each change's final places once; this reads them
+ * as React Flow commits them — in the commit its node wrappers move in (React Flow copies its nodes
+ * into its store in an effect, so a landing's wrappers can move a frame after the board renders) —
+ * and hands them to the glide, which draws the moved cards back where they were before the browser
+ * paints, then eases them there on its clock: nothing renders per frame. A card React Flow mounts
+ * mid-glide (one the camera brings into view) is drawn where the glide has it before it is painted.
+ */
+function GlideLayer({ glide, targets, morphKey, held }: { glide: Glide; targets: readonly BoardNode[]; morphKey?: string; held: () => boolean }) {
+  const nodes = useStore(committed)
   const store = useStoreApi()
-  const [frames] = useState(() => new TweenFrames())
-  const frame = useSyncExternalStore(frames.subscribe, frames.get, frames.get)
-  /** Every box as last drawn, in board coordinates; and what holds each. */
-  const last = useRef(new Map<string, Rect>())
-  const holders = useRef(new Map<string, string | undefined>())
-  const lastKey = useRef(morphKey)
   useLayoutEffect(() => {
-    const to = absoluteBoxes(targets)
-    const was = last.current
-    holders.current = new Map(targets.map((n) => [n.id, n.parentId]))
-    const morph = lastKey.current !== morphKey
-    lastKey.current = morphKey
-    const moved = new Map<string, Rect>()
-    for (const [id, b] of to) {
-      const f = was.get(id)
-      if (f && (f.x !== b.x || f.y !== b.y || f.w !== b.w || f.h !== b.h)) moved.set(id, f)
+    let run: { wrappers: Map<string, HTMLElement>; mounts: MutationObserver } | null = null
+    const off = glide.paint((f) => {
+      if (!run) {
+        const layer = store.getState().domNode?.querySelector('.react-flow__nodes')
+        if (!layer) return
+        const wrappers = wrappersOf(layer, f.ids)
+        const mounts = new MutationObserver((records) => {
+          const now = glide.current()
+          if (!now) return
+          for (const r of records) {
+            for (const el of r.addedNodes) {
+              const id = el instanceof HTMLElement ? el.dataset.id : undefined
+              if (!id || !now.ids.has(id)) continue
+              wrappers.set(id, el as HTMLElement)
+              drawCard(el as HTMLElement, now.at(id), now.to(id))
+            }
+          }
+        })
+        mounts.observe(layer, { childList: true })
+        run = { wrappers, mounts }
+      }
+      for (const id of f.ids) {
+        const el = run.wrappers.get(id)
+        if (el) drawCard(el, f.at(id), f.to(id))
+      }
+      if (!f.done) {
+        probe.count('glide.frames')
+        return
+      }
+      run.mounts.disconnect()
+      run = null
+    })
+    const watch = glide.subscribe(() => probe.set('glide.active', glide.active))
+    return () => {
+      off()
+      watch()
+      run?.mounts.disconnect()
     }
-    if (moved.size === 0 || reducedMotion()) {
-      last.current = to
-      frames.set(null)
-      probe.set('glide.active', false)
-      return
-    }
+  }, [glide, store])
+  // A switch of arrangement is a morph — the next change of React Flow's nodes. And when the board
+  // was handed its places, the camera's glide began (GraphExplorerCanvas): the cards' glide is timed
+  // from then too, however late React Flow commits them.
+  const key = useRef(morphKey)
+  const morphNext = useRef(false)
+  const since = useRef<number | undefined>(undefined)
+  useLayoutEffect(() => {
+    since.current = glide.now()
+    if (key.current === morphKey) return
+    key.current = morphKey
+    morphNext.current = true
+  }, [targets, morphKey, glide])
+  useLayoutEffect(() => {
+    const morph = morphNext.current
+    const at = since.current
+    morphNext.current = false
+    since.current = undefined
     const { transform: [tx, ty, zoom], width, height } = store.getState()
-    const gliding = glideSet(moved, { x: (width / 2 - tx) / zoom, y: (height / 2 - ty) / zoom })
-    const ms = morph ? MORPH_MS : TWEEN_MS
-    const at = (e: number) => tweenFrame(targets, to, moved, gliding, e)
-    // The first frame (where the boxes were) is in place before the browser paints.
-    const first = at(0)
-    last.current = absoluteBoxes(first)
-    frames.set(first)
-    const start = performance.now()
-    let raf = 0
-    probe.set('glide.active', true)
-    const tick = (now: number) => {
-      // A frame's time can fall a moment before the glide began: never ease outside 0…1.
-      const p = Math.min(1, Math.max(0, (now - start) / ms))
-      const next = p < 1 ? at(easeOut(p)) : null
-      last.current = next ? absoluteBoxes(next) : to
-      frames.set(next)
-      probe.count('glide.frames')
-      if (p < 1) raf = requestAnimationFrame(tick)
-      else probe.set('glide.active', false)
-    }
-    raf = requestAnimationFrame(tick)
-    return () => { cancelAnimationFrame(raf); probe.set('glide.active', false) }
-  }, [targets, frames, morphKey, store])
-  const movedTo = useCallback((id: string, at: XYPosition) => {
-    // Let go at `at`, in what holds it: it is there now — and so is everything it holds.
-    const box = last.current.get(id)
-    if (!box) return
-    const holder = holders.current.get(id)
-    const origin = holder ? last.current.get(holder) : undefined
-    const dx = at.x + (origin?.x ?? 0) - box.x
-    const dy = at.y + (origin?.y ?? 0) - box.y
-    if (dx === 0 && dy === 0) return
-    const held = new Map<string, string[]>()
-    for (const [kid, h] of holders.current) if (h) held.set(h, [...(held.get(h) ?? []), kid])
-    const shift = (n: string) => {
-      const b = last.current.get(n)
-      if (b) last.current.set(n, { ...b, x: b.x + dx, y: b.y + dy })
-      for (const kid of held.get(n) ?? []) shift(kid)
-    }
-    shift(id)
-  }, [])
-  return [frame ?? targets, movedTo, frames]
+    glide.to(absoluteBoxes(nodes), {
+      centre: { x: (width / 2 - tx) / zoom, y: (height / 2 - ty) / zoom },
+      ms: morph ? MORPH_MS : TWEEN_MS,
+      since: at,
+      // A card in the reader's hand is where the hand has it — and taking one ends a glide.
+      jump: held() || reducedMotion(),
+    })
+  }, [nodes, glide, store, held])
+  return null
 }
 
 /** Writes the zoom band and the inverse zoom onto the board element — outside React. The inverse
@@ -270,21 +299,25 @@ export interface GraphBoardProps {
   cull?: boolean
   /** Changes when the board switches arrangement: the next glide is a morph. */
   morphKey?: string
+  /** The board's glide (its own when not given): where every box is drawn now. */
+  glide?: Glide
   children?: ReactNode
 }
 
 export function GraphBoard({
   nodes, lines, structure, onInit, onNodeClick, onNodeDoubleClick, onNodeContextMenu, onPaneClick, onPaneContextMenu, onMoveStart, onMoveEnd, onNodeDrop,
-  showGrid = true, cull = true, morphKey, children,
+  showGrid = true, cull = true, morphKey, glide: given, children,
 }: GraphBoardProps) {
   const boardRef = useRef<HTMLDivElement>(null)
-  const [tweened, movedTo, glide] = useTweenedNodes(nodes, morphKey)
+  const [own] = useState(() => new Glide())
+  const glide = given ?? own
   // The card being dragged, where the pointer has it.
   const [drag, setDrag] = useState<{ id: string; at: XYPosition } | null>(null)
   const dragRef = useRef(drag)
+  const held = useCallback(() => dragRef.current !== null, [])
   const shown = useMemo(
-    () => (drag ? tweened.map((n) => (n.id === drag.id ? { ...n, position: drag.at, zIndex: 1000 } : n)) : tweened),
-    [tweened, drag])
+    () => (drag ? nodes.map((n) => (n.id === drag.id ? { ...n, position: drag.at, zIndex: 1000 } : n)) : nodes),
+    [nodes, drag])
   const onNodesChange = useCallback((changes: NodeChange<BoardNode>[]) => {
     for (const c of changes) {
       if (c.type !== 'position' || !c.dragging || !c.position) continue
@@ -296,17 +329,16 @@ export function GraphBoard({
     const d = dragRef.current
     dragRef.current = null
     setDrag(null)
-    if (!d) return
-    movedTo(d.id, d.at)
-    onNodeDrop?.(d.id, d.at)
-  }, [movedTo, onNodeDrop])
+    // What it moves glides from where it was drawn; it, from where it was let go.
+    if (d) onNodeDrop?.(d.id, d.at)
+  }, [onNodeDrop])
   const focus = useBoardFocus()
   // Cards gliding under a still pointer light nothing as they pass: what it is over once they stop
   // is what it points at (each pass would light, and restyle, the board a frame at a time).
   const passing = useRef<ReturnType<typeof pointedAt> | null>(null)
   useEffect(() => glide.subscribe(() => {
     const p = passing.current
-    if (glide.get() !== null || !p) return
+    if (glide.active || !p) return
     passing.current = null
     focus.point(p.entity, p.line, p.within)
   }), [glide, focus])
@@ -316,7 +348,7 @@ export function GraphBoard({
     // An entity held by its grip lights nothing it passes over (edit/useGripMove.ts).
     if (!board || board.hasAttribute('data-gx-gesture')) return
     const p = pointedAt(yieldTo(board, e.target as Element, e.clientX, e.clientY))
-    if (glide.get() !== null) passing.current = p
+    if (glide.active) passing.current = p
     else focus.point(p.entity, p.line, p.within)
   }
   return (
@@ -369,8 +401,10 @@ export function GraphBoard({
         <LevelOfDetail target={boardRef} />
         <Spotlight target={boardRef} />
         <SearchSpotlight target={boardRef} />
-        {structure && <StructureLayer nodes={shown} {...structure} />}
-        {lines && <LineLayer nodes={shown} {...lines} />}
+        {structure && <StructureLayer glide={glide} {...structure} />}
+        {lines && <LineLayer glide={glide} {...lines} />}
+        {/* After the layers that follow a glide, so they have its new boxes before it starts. */}
+        <GlideLayer glide={glide} targets={nodes} morphKey={morphKey} held={held} />
         {showGrid && <Background variant={BackgroundVariant.Dots} gap={22} size={1} className="opacity-40" />}
         <div className="gx-vignette" aria-hidden />
         {children}
