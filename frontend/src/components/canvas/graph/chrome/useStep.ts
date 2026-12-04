@@ -6,11 +6,15 @@ import { useViewEntityType } from '@/hooks/useViewSchema'
 import { resolveEntityName } from '@/lib/entityDisplayName'
 import { nodeIndexOf } from '@/lib/storeIndex'
 import { generateColorFromType, generateIconFallback } from '@/lib/type-visuals'
-import { useCanvasStore } from '@/store/canvas'
+import { useCanvasStore, type LineageNode } from '@/store/canvas'
 import { usePersonaMode } from '@/store/persona'
 
 export function useStep(id: string) {
-  const node = useCanvasStore((s) => nodeIndexOf(s.nodes).get(id))
+  return useStepOf(useCanvasStore((s) => nodeIndexOf(s.nodes).get(id)), id)
+}
+
+/** The same, for an entity the caller already holds — as it was when the caller read it. */
+export function useStepOf(node: LineageNode | undefined, id: string) {
   const persona = usePersonaMode()
   const typeId = String(node?.data?.type ?? '')
   const type = useViewEntityType(typeId)

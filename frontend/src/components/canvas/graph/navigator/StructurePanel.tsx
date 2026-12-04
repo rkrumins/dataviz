@@ -14,7 +14,7 @@
  * in), ← closes (or steps out), ⇧→ opens the next level inside, Enter selects and goes there,
  * Space adds to the selection.
  */
-import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, memo, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ChevronRight, EyeOff, Globe2, ListTree, Loader2, PanelLeftClose, RotateCw, Search, Shapes, X } from 'lucide-react'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/Tabs'
@@ -26,10 +26,10 @@ import { useHostRect } from '@/components/canvas/search/studio/useHostRect'
 import { resolveEntityName } from '@/lib/entityDisplayName'
 import { keyboardScopeProps } from '@/lib/keyboardScope'
 import { cn } from '@/lib/utils'
-import { useCanvasStore } from '@/store/canvas'
+import { useCanvasStore, type LineageNode } from '@/store/canvas'
 import { usePersonaMode } from '@/store/persona'
 import { useBoardActions } from '../boardContext'
-import { useStep } from '../chrome/useStep'
+import { useStepOf } from '../chrome/useStep'
 import { pathClass, useBoardFocus, usePathLight } from '../state/boardFocus'
 import { useInView } from '../state/boardView'
 import { navigatorRows, SEARCH_MAX, type EntityRow, type MoreRow, type NavigatorInput } from './navigatorRows'
@@ -65,6 +65,11 @@ const BOARD_MIN = 840
 const ROW_H = 32
 const INDENT = 14
 const NO_FOUND: readonly FoundHit[] = []
+
+/** The entities the list was built from. The list follows the board a beat behind, and the store
+ *  may have moved on meanwhile (it empties while a draft's graph is read afresh): a row is named
+ *  and coloured as it was when it was listed. */
+const ListedNodes = createContext<ReadonlyMap<string, LineageNode>>(new Map())
 
 export interface StructurePanelProps {
   width: number
@@ -282,6 +287,7 @@ export const StructurePanel = memo(function StructurePanel({
         onPointerDown={() => setKeyNav(false)}
         className="relative flex-1 min-h-0 overflow-auto custom-scrollbar outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-lineage/30"
       >
+        <ListedNodes.Provider value={deferredInput.nodeIndex}>
         <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((item) => {
             const row = listRows[item.index]
@@ -311,6 +317,7 @@ export const StructurePanel = memo(function StructurePanel({
             )
           })}
         </div>
+        </ListedNodes.Provider>
         {listRows.length === 0 && !deferredQuery.trim() && (
           <p className="px-4 py-6 text-[12px] text-ink-muted">Nothing loaded yet.</p>
         )}
@@ -343,7 +350,7 @@ function Rails({ ancestors }: { ancestors: readonly string[] }) {
   )
 }
 function Rail({ id, left }: { id: string; left: number }) {
-  const { color } = useStep(id)
+  const { color } = useStepOf(useContext(ListedNodes).get(id), id)
   return <span aria-hidden className="absolute top-0 bottom-0 w-px pointer-events-none" style={{ left, background: `color-mix(in srgb, ${color} 35%, transparent)` }} />
 }
 
@@ -370,7 +377,7 @@ const NavEntityRow = memo(function NavEntityRow({ row, selected, focused, loadin
   onGo: (id: string, add: boolean) => void
   onFocusRow: (id: string) => void
 }) {
-  const { name, icon, color } = useStep(row.id)
+  const { name, icon, color } = useStepOf(useContext(ListedNodes).get(row.id), row.id)
   const actions = useBoardActions()
   const focus = useBoardFocus()
   const inView = useInView(row.id)

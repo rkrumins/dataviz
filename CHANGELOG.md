@@ -413,6 +413,10 @@ Every new capability ships behind its own switch, off by default.
     identifiers, as the Context View's rows do — on a line below the name, each row taller by it, or
     beside the name at minimal density. A card's hover tools offer More, which opens its menu, as
     the Graph canvas's toolbar does. The Business view has neither.
+  - **The structure keeps its names while a draft opens:** the board reads a draft's graph afresh,
+    and for a moment the structure's rows showed each entity's identifier and a stand-in icon in
+    place of its name and its type's look. Each row now keeps the name and look it was listed with
+    until the list follows the board.
   - **A trace has the camera from the press of T:** the board frames itself once more a moment
     after its lineage first lands. A trace begun in that moment no longer gets that frame, neither
     over its own framing while it runs nor over the camera it gives back on the way out.
