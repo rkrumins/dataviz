@@ -13,6 +13,10 @@
  *   density   minimal | compact | comfortable | spacious
  *   motion    `on` to keep animations (off by default, for stable screenshots)
  *   draft     `1`: a draft open on the view, to edit in (the editing fixtures)
+ *   blank     `1`: the view's graph is a blank (hand-built) model, which the reader may build
+ *   load      how the view's load ended (default `ready`; `unavailable`: it failed)
+ *   status    `1`: the roll-ups come back short under the graph store's memory limit, and the
+ *             tab's memory is pinned (the status fixture)
  *
  * `window.__harness` reports the reads the canvas made; `window.__rf` is the React Flow instance
  * (zoom, fit, read node positions) for scripts/graph-shot.mjs.
@@ -34,6 +38,7 @@ import { buildChangeSet } from '../features/versioning/model/changeModel'
 import { stageNodeEdit } from '../features/versioning/model/stageNodeEdit'
 import { useStagedChangesStore } from '../store/stagedChangesStore'
 import { useBranchStore } from '../store/branchStore'
+import { useAuthStore } from '../store/auth'
 import { useCanvasStore, type LineageEdge } from '../store/canvas'
 import { DEFAULT_FEATURES, useFeaturesStore } from '../store/features'
 import { useExplorerTopLevelFeed } from '../store/graphExplorer'
@@ -45,6 +50,7 @@ import { appLinks, DEFAULT_SHAPE, defaultEstate, ESTATE_PEOPLE, FLOW_TYPE, LINK_
 import { scaleEstate } from './graphScaleFixtures'
 import { estateSearch } from './graphSearch'
 import { RemoteGraphProvider } from '../providers/RemoteGraphProvider'
+import type { HydrationStatus } from '../hooks/useGraphHydration'
 
 const params = new URLSearchParams(window.location.search)
 const num = (key: string, fallback: number) => (params.has(key) ? Number(params.get(key)) : fallback)
@@ -74,6 +80,9 @@ const estate = params.get('estate') === 'scale' ? scaleEstate() : defaultEstate(
 // `draft=1`: a draft is open on the view, so the board takes edits.
 const draft = params.get('draft') === '1'
 const DRAFT = 'harness-draft'
+// `blank=1`: the view's graph is a blank model — the view has a data source, so its graph is asked
+// after, and the answer says `blank`.
+const blank = params.get('blank') === '1'
 /** The creation hook's stageEntity, from `ExposeEdits` (a hook lives in a component). */
 let stageChild: ((input: StageEntityInput) => string) | null = null
 /** With `draft=1`, for the editing fixtures: edits made as the board makes them — F2's rename, the
@@ -158,6 +167,19 @@ if (DISPLAY_RULES.length > 0) {
     }),
   })
 }
+// `status=1`: every roll-up comes back cut short under the graph store's per-query memory limit
+// (the banner the board's status stack shows for it).
+if (params.get('status') === '1') {
+  const asked = provider.getAggregatedEdges.bind(provider)
+  Object.assign(provider, {
+    getAggregatedEdges: async (...args: Parameters<typeof asked>) => ({
+      ...(await asked(...args)),
+      staleReason: 'query_memory',
+      degradedDetail: { kind: 'query_memory', endpoint: 'falkordb-0:6379' },
+    }),
+  })
+  usePreferencesStore.setState({ showMemoryUsage: true } as never)
+}
 const plainInstanceOf = Function.prototype[Symbol.hasInstance]
 Object.defineProperty(RemoteGraphProvider, Symbol.hasInstance, {
   value: (o: unknown) => o === provider || plainInstanceOf.call(RemoteGraphProvider, o),
@@ -173,12 +195,20 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return json(ESTATE_PEOPLE.filter((p) => ids.includes(p.id)))
   }
   if (url.includes('/versioning/')) {
-    return url.includes('/versioning/resolve') ? json({ graphId: 'g1', mainBranchId: 'main', mainHeadCommitSeq: 1 }) : json({ detail: 'not found' }, 404)
+    return url.includes('/versioning/resolve')
+      ? json({ graphId: 'g1', mainBranchId: 'main', mainHeadCommitSeq: 1, ...(blank ? { kind: 'blank' } : {}) })
+      : json({ detail: 'not found' }, 404)
   }
   return json(url.includes('/library') ? { viewId: 'harness-view', displayRules: DISPLAY_RULES, savedQueries: [], canEdit: true } : {})
 }) as typeof globalThis.fetch
 
 usePersonaStore.setState({ mode: persona })
+// A blank model's reader may build it (its "Start building").
+if (blank) {
+  useAuthStore.setState({
+    permissions: { sid: 'harness', global: [], ws: { 'harness-ws': ['workspace:datasource:manage'] } }, permissionsStatus: 'ready',
+  } as never)
+}
 useFeaturesStore.setState({ values: { ...DEFAULT_FEATURES, graphExplorerEnabled: true, ...(draft ? { editModeEnabled: true } : {}) } } as never)
 // A draft is the view's (its workspace and id). No data source and no versioned graph, so nothing is
 // ever asked of a server: the fixtures stage changes, they never save them.
@@ -218,7 +248,7 @@ useSchemaStore.setState({
     containmentEdgeTypes: ['CONTAINS'], lineageEdgeTypes: draft ? ['FLOWS_TO', 'FEEDS'] : ['FLOWS_TO'],
     rootEntityTypes: ['domain'], defaultViewId: 'harness-view',
     views: [{
-      id: 'harness-view', name: 'Enterprise estate', workspaceId: 'harness-ws',
+      id: 'harness-view', name: 'Enterprise estate', workspaceId: 'harness-ws', ...(blank ? { dataSourceId: 'harness-ds' } : {}),
       content: { visibleEntityTypes: [], visibleRelationshipTypes: [], defaultDepth: 3, maxDepth: 10, rootEntityTypes: [] },
       layout: { type: 'graph' }, filters: {}, entityOverrides: {}, isDefault: true,
     }],
@@ -231,7 +261,7 @@ const firstPage = top.slice(0, 200)
 const store = useCanvasStore.getState()
 store.setGraph(firstPage.map((id) => toCanvasNode(estate.nodeOf(id))), [] as LineageEdge[])
 store.setHydrationPhase('complete')
-store.setHydrationStatus('ready')
+store.setHydrationStatus((params.get('load') ?? 'ready') as HydrationStatus)
 useExplorerTopLevelFeed.getState().set({
   viewId: 'harness-view',
   cursor: firstPage.length < top.length ? estate.nameOf(firstPage[firstPage.length - 1]) : null,

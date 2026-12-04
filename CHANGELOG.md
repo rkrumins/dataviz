@@ -413,6 +413,16 @@ Every new capability ships behind its own switch, off by default.
     identifiers, as the Context View's rows do — on a line below the name, each row taller by it, or
     beside the name at minimal density. A card's hover tools offer More, which opens its menu, as
     the Graph canvas's toolbar does. The Business view has neither.
+  - **The rest of the board's chrome, checked in a browser:** eight more of the graph harness's
+    screenshots — `rules` (and `rules:dark`): display rules' tints, frames and chips on cards and
+    columns, and a relationship rule's lines; `status`: a banner over the board, the connect pill
+    and the selection trail in the stack, and the memory gauge, Data loads and the map down the
+    dock; `empty`: a blank model's "Start building", and `empty:failed`: no word of empty over a
+    load that failed; `filter`: a table's columns narrowed, matches from the server among them;
+    `isolate`: Show only, at the top and inside; `shortcuts`: `?`, Esc and ⌘0. The real-app walk
+    puts a display rule on its view and finds its tint and chip on SILVER's datasets, then filters
+    a dataset's columns, shows only what a search matches, fits the board with ⌘0 and opens the
+    list of keys.
   - **The structure keeps its names while a draft opens:** the board reads a draft's graph afresh,
     and for a moment the structure's rows showed each entity's identifier and a stand-in icon in
     place of its name and its type's look. Each row now keeps the name and look it was listed with

@@ -71,6 +71,22 @@
  *   connect   a link drawn from a system's handle onto a system of another domain: two relationship
  *             types fit, so the picker asks which; the link is staged and its line drawn marked new
  *   review    a rename and a new system, then Review & Save: the panel lists both over the board
+ *   rules     the view's display rules: a domain tinted, one framed dashed, chips naming them, lines
+ *             styled by a relationship rule; then a path opened to a column — the system, the
+ *             section, the table and its rows in their rules' looks
+ *   status    the status chrome: a banner in the stack above the board (the roll-ups came back short
+ *             under the store's memory limit), pushing the board down; the connect pill and the
+ *             selection's trail in the stack's activity lane; the tab's memory, Data loads (a
+ *             deletion's notice) and the map down the dock at the bottom right
+ *   empty     a blank model with nothing in it: its "Start building"; `empty:failed`, the same load
+ *             failed — the board says nothing of being empty (that is the router's to tell)
+ *   filter    a table of 150 columns narrowed by name on its card: the four on its first page and
+ *             the two the server found past it, the footer counting them, the filter a chip once kept
+ *   isolate   a search shown as Show only: what matches and what holds it stay, the rest is left out
+ *             (said on the tiles standing for it), inside an opened domain too; Highlight gives the
+ *             board back as it was
+ *   shortcuts `?` lists the board's keys (no edit keys on Published) and Esc closes only the list;
+ *             ⌘0 frames the board again from 200%
  *
  * Every fixture checks the board's geometry — no two siblings overlap, every child sits inside
  * its frame, no two cards share a spot — and its budgets: the slowest layout, and the longest task
@@ -90,12 +106,13 @@ const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
     'columns', 'columns:dark', 'flow', 'flow:dark', 'flow-columns', 'dive', 'dive:tree', 'dive:dark', 'links', 'hover', 'focus',
     'focus:dark', 'arrange', 'restore', 'where', 'where:tree', 'where:flow', 'where:dark', 'reveal', 'search', 'search:dark', 'types', 'types:dark',
     'navigator', 'navigator:dark', 'navigator:business', 'morph', 'overview', 'overview:tree', 'overview:flow', 'overview:dark', 'trace', 'trace:dark',
-    'edit', 'edit:dark', 'grip', 'connect', 'review']
+    'edit', 'edit:dark', 'grip', 'connect', 'review', 'rules', 'rules:dark', 'status', 'empty', 'empty:failed', 'filter', 'isolate',
+    'shortcuts']
 /** The board's Edge density per fixture (Display › Lines); the rest keep its default, Adaptive. */
 const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto', flow: 'auto', 'flow-columns': 'auto', hover: 'stubs' }
 
 /** The fixtures that edit: the harness opens a draft on the view for them (`draft=1`). */
-const EDITING = ['edit', 'grip', 'connect', 'review']
+const EDITING = ['edit', 'grip', 'connect', 'review', 'status']
 
 /** Budgets: the slowest single layout (ms) and the longest main-thread task (ms) while stepping. */
 const BUDGET = { layoutMs: 20, longTaskMs: 200 }
@@ -149,8 +166,8 @@ async function centreOn(page, id, zoom = 0.9) {
   await page.waitForTimeout(150)
 }
 
-async function openChain(page, fixture) {
-  for (const id of CHAIN) {
+async function openChain(page, fixture, chain = CHAIN) {
+  for (const id of chain) {
     await settled(page)
     await centreOn(page, id)
     const chevron = page.locator(`.react-flow__node[data-id="${CSS_ESCAPE(id)}"] .gx-chevron`).first()
@@ -310,6 +327,11 @@ const changeMarks = (page) => page.evaluate(() => Object.fromEntries([...documen
   .map((n) => [n.getAttribute('data-id'), n.querySelector('[data-gx-change]')?.getAttribute('data-gx-change')])
   .filter(([, mark]) => mark)))
 
+/** The display rules' looks drawn: id → `fill` (a tint), or its frame's style (`dashed`). */
+const ruleLooks = (page) => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-entity-id], [data-row-id]')]
+  .map((el) => [el.getAttribute('data-entity-id') ?? el.getAttribute('data-row-id'), el.hasAttribute('data-gx-rule-fill') ? 'fill' : el.getAttribute('data-gx-rule-frame')])
+  .filter(([, look]) => look)))
+
 /** One of the harness's edits (`draft=1`): `rename`, `addChild`, `saved`, `staged`. */
 const harness = (page, fn, ...args) => page.evaluate(({ fn, args }) => window.__harness[fn](...args), { fn, args })
 
@@ -351,9 +373,15 @@ try {
       ...(LINE_MODE[name] ? { lines: LINE_MODE[name] } : {}),
       ...(name === 'morph' ? { motion: 'on' } : {}),
       ...(EDITING.includes(name) ? { draft: '1' } : {}),
+      ...(name === 'rules' ? { rules: '1' } : {}),
+      ...(name === 'status' ? { status: '1' } : {}),
+      // An estate with nothing in it, a blank model's — its load failed, for `empty:failed`.
+      ...(name === 'empty' ? { domains: '0', blank: '1', ...(flags.includes('failed') ? { load: 'unavailable' } : {}) } : {}),
+      // Tables wider than their first page (100 columns).
+      ...(name === 'filter' ? { columns: '150' } : {}),
     })
     await page.goto(`http://localhost:${PORT}/graph-harness.html?${query}`)
-    await page.waitForSelector('.react-flow__node', { timeout: 30_000 })
+    await page.waitForSelector(name === 'empty' ? '[data-testid="graph-board"]' : '.react-flow__node', { timeout: 30_000 })
     await page.waitForTimeout(600)
     if (name.startsWith('flow')) {
       await page.getByRole('radio', { name: 'Flow' }).click()
@@ -1310,7 +1338,226 @@ try {
       await panel.waitFor({ state: 'hidden', timeout: 5000 }).then(() => ok('Esc closes it'), () => fail(spec, 'Esc did not close the panel'))
     }
 
-    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'search', 'types', 'navigator', 'morph', 'overview', 'trace', 'edit', 'grip', 'connect'].includes(name)) {
+    if (name === 'rules') {
+      await settled(page)
+      // The top level: Finance and Marketing tinted (Gold tier), Sales framed dashed (Needs review).
+      const sorted = (looks) => JSON.stringify(Object.entries(looks).sort())
+      const top = await ruleLooks(page)
+      const wantTop = { 'd:0': 'fill', 'd:1': 'dashed', 'd:2': 'fill' }
+      if (sorted(top) !== sorted(wantTop)) fail(spec, `the top level wears ${JSON.stringify(top)}, not ${JSON.stringify(wantTop)}`)
+      else ok('Finance and Marketing tinted, Sales framed dashed — and no other domain')
+      const facts = await page.locator('.react-flow__node[data-id="d:0"] .gx-facts').textContent().catch(() => '')
+      if (!facts.includes('Gold tier')) fail(spec, `Finance's facts line reads “${facts}”, naming no rule`)
+      else ok('Finance names its rule in its facts line')
+      await page.waitForSelector('[data-line-rule]', { timeout: 10_000 })
+        .then(() => ok('a relationship rule styles the lines it matches'), () => fail(spec, 'no line wears a relationship rule'))
+      await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-top.png` })
+      // A path opened down to a table: the system (tinted), the application (a dashed frame), the
+      // table (tinted) and its rows — created_at tinted, amount framed.
+      const table = 'd:0/s:1/a:2/c:0/n:0/t:0'
+      await openChain(page, spec, table.split('/').map((_, i, steps) => steps.slice(0, i + 1).join('/')))
+      await settled(page)
+      await page.evaluate((id) => window.__rf.fitView({ nodes: [{ id }], padding: 0.1 }), 'd:0/s:1')
+      await page.waitForTimeout(500)
+      const path = await ruleLooks(page)
+      const wantPath = { 'd:0/s:1': 'fill', 'd:0/s:1/a:2': 'dashed', [table]: 'fill', [`${table}/col:1`]: 'fill', [`${table}/col:3`]: 'dashed' }
+      const wrong = Object.entries(wantPath).filter(([id, look]) => path[id] !== look)
+      if (wrong.length) fail(spec, wrong.map(([id, look]) => `${id} wears ${path[id] ?? 'no look'}, not ${look}`).join('; '))
+      else ok('down the path: the system tinted, the application framed, the table and its rows in their rules’ looks')
+      checkGeometry(spec, await geometry(page))
+    }
+
+    if (name === 'status') {
+      // Every roll-up came back short under the store's memory limit: a banner says so, in the stack
+      // over the board — which it pushes down, never covers.
+      await page.getByTestId('canvas-read-pressure-banner').waitFor({ timeout: 15_000 })
+        .then(() => ok('a banner says the roll-ups came back short'), () => fail(spec, 'no banner said the roll-ups came back short'))
+      const placed = await page.evaluate(() => {
+        const banner = document.querySelector('[data-testid="canvas-read-pressure-banner"]')
+        return {
+          inStack: !!document.querySelector('[data-canvas-status-stack]')?.contains(banner),
+          bannerBottom: banner?.getBoundingClientRect().bottom ?? NaN,
+          boardTop: document.querySelector('[data-testid="graph-board"]')?.getBoundingClientRect().top ?? NaN,
+        }
+      })
+      if (!placed.inStack) fail(spec, 'the banner is not in the status stack')
+      else if (!(placed.bannerBottom <= placed.boardTop + 0.5)) fail(spec, `the banner (to ${placed.bannerBottom} px) lies over the board (from ${placed.boardTop} px)`)
+      else ok('it sits in the stack, the board below it')
+      // A system deleted from the data: its notice, with Undo, is what Data loads lists.
+      await openDomains(page, ['d:0'], spec)
+      await centreOn(page, 'd:0/s:2')
+      await press(page, page.locator('.react-flow__node[data-id="d:0/s:2"] .gx-card').first())
+      await page.keyboard.press('Delete')
+      // Another selected — the trail names where it sits — and C, to link from it: the pill and the
+      // trail share the stack's activity lane, the pill first.
+      await centreOn(page, 'd:0/s:1')
+      await press(page, page.locator('.react-flow__node[data-id="d:0/s:1"] .gx-card').first())
+      await page.keyboard.press('c')
+      await page.locator('[data-connect-ui]').first().waitFor({ timeout: 5000 }).catch(() => fail(spec, 'C armed no link'))
+      const lane = await page.evaluate(() => {
+        const activity = document.querySelector('[data-canvas-status-activity]')
+        const pill = document.querySelector('[data-connect-ui]')
+        const trail = document.querySelector('[aria-label="Where the selection is"]')
+        return {
+          pill: !!pill && !!activity?.contains(pill),
+          trail: !!trail && !!activity?.contains(trail),
+          first: !!pill && !!trail && !!(pill.compareDocumentPosition(trail) & Node.DOCUMENT_POSITION_FOLLOWING),
+        }
+      })
+      if (!lane.pill || !lane.trail) fail(spec, `the activity lane holds ${lane.pill ? 'the pill' : 'no pill'} and ${lane.trail ? 'the trail' : 'no trail'}`)
+      else if (!lane.first) fail(spec, 'the trail comes before the pill')
+      else ok('the connect pill and the trail share the stack’s activity lane, the pill first')
+      // Down the dock at the bottom right: the tab's memory (pinned), Data loads, then the map.
+      const dock = page.locator('[data-board-dock]')
+      const at = (locator) => locator.boundingBox({ timeout: 5000 }).catch(() => null)
+      const gauge = await at(dock.getByText('Memory', { exact: true }))
+      const loads = await at(dock.getByRole('button', { name: /Data loads/ }))
+      const map = await at(dock.getByRole('region', { name: 'Map of the board' }))
+      if (!gauge || !loads || !map) fail(spec, `the dock lacks ${[!gauge && 'the memory gauge', !loads && 'Data loads', !map && 'the map'].filter(Boolean).join(', ')}`)
+      else if (!(gauge.y < loads.y && loads.y < map.y)) fail(spec, 'the dock does not read memory, Data loads, then the map')
+      else ok('the dock holds the tab’s memory, Data loads and the map, top to bottom')
+      checkGeometry(spec, await geometry(page))
+    }
+
+    if (name === 'empty') {
+      const said = page.getByRole('heading', { name: /Start building|Start your model|is empty/ })
+      if (flags.includes('failed')) {
+        // The load failed: the router's overlay tells that, never the board.
+        await page.waitForTimeout(1500)
+        if (await said.count()) fail(spec, `over a load that failed, the board says “${await said.first().textContent()}”`)
+        else ok('over a load that failed, the board says nothing of being empty')
+      } else {
+        await page.getByRole('heading', { name: 'Start building Enterprise estate' }).waitFor({ timeout: 10_000 })
+          .then(() => ok('a blank model opens on “Start building”'), () => fail(spec, 'a blank model opened on no “Start building”'))
+        if (!(await page.getByRole('button', { name: /^Start building/ }).isVisible().catch(() => false))) fail(spec, 'it offers no Start building')
+        if (await said.count() !== 1) fail(spec, `the board says ${await said.count()} things of being empty`)
+      }
+    }
+
+    if (name === 'filter') {
+      // A table of 150 columns, opened: its first page brought 100 of them.
+      await openChain(page, spec)
+      const table = CHAIN.at(-1)
+      await settled(page)
+      await centreOn(page, table)
+      const tool = await toolOf(page, table, 'button[aria-label^="Filter columns of"]').catch(() => null)
+      if (!tool) fail(spec, `pointing at ${table} offered no Filter columns`)
+      else {
+        await tool.click()
+        const box = page.getByRole('textbox', { name: /^Column filter for/ })
+        await box.fill('risk')
+        // The four its first page brought, then the two the server found past it: six, by name.
+        const rows = () => page.$$eval(`.react-flow__node[data-id="${CSS_ESCAPE(table)}"] [data-row-id] .gx-row-name`, (els) => els.map((e) => e.textContent))
+        await page.waitForFunction((t) => document.querySelectorAll(`.react-flow__node[data-id="${t}"] [data-row-id]`).length === 6, table, { timeout: 10_000 }).catch(() => {})
+        const names = await rows()
+        if (names.length !== 6 || !names.every((n) => n.includes('risk'))) fail(spec, `it lists ${JSON.stringify(names)}, not the six risk_band columns`)
+        else ok(`it lists the six that match: ${names.join(', ')}`)
+        const count = await page.locator(`.react-flow__node[data-id="${CSS_ESCAPE(table)}"] .gx-match-count`).textContent().catch(() => '')
+        if (!/6 of 150 match/.test(count)) fail(spec, `its footer reads “${count}”`)
+        else ok(`its footer reads “${count.trim()}”`)
+        await box.press('Enter')
+        const chip = await page.locator(`.react-flow__node[data-id="${CSS_ESCAPE(table)}"] .gx-filter-chip`).textContent().catch(() => '')
+        if (!chip.includes('risk')) fail(spec, 'Enter kept no filter on its type line')
+        else ok('Enter keeps it, a chip on the type line')
+        await settled(page)
+        checkGeometry(spec, await geometry(page))
+        await page.evaluate((id) => window.__rf.fitView({ nodes: [{ id }], padding: 0.25, maxZoom: 1.2 }), table)
+        await page.waitForTimeout(400)
+      }
+    }
+
+    if (name === 'isolate') {
+      await settled(page)
+      const topIds = () => page.evaluate(() => window.__rf.getNodes().filter((n) => !n.parentId).map((n) => n.id).sort().join(' '))
+      const before = await topIds()
+      const box = page.getByRole('combobox', { name: 'Search this view' })
+      await box.click()
+      await box.fill('fx_rates_1')
+      await page.waitForFunction(() => document.querySelector('[data-testid="graph-board"]')?.getAttribute('data-gx-search') === 'on', null, { timeout: 15_000 })
+        .catch(() => fail(spec, 'the search never marked the board'))
+      await page.waitForTimeout(400)
+      // Show only, from the search's token.
+      await page.getByRole('button', { name: /^Highlighting/ }).click()
+      await page.getByRole('radio', { name: 'Show only' }).click()
+      await page.getByRole('button', { name: /^Showing only/ }).click()
+      await page.waitForFunction((n) => window.__rf.getNodes().filter((x) => !x.parentId).length < n, before.split(' ').length, { timeout: 10_000 })
+        .catch(() => fail(spec, 'Show only left the board as it was'))
+      await settled(page)
+      await page.evaluate(() => window.__rf.fitView({ padding: 0.1 }))
+      await page.waitForTimeout(400)
+      // Drawn (on screen, every one of them): only what holds matches; told on a tile, what was
+      // left out.
+      const unmatched = (parent) => page.evaluate((parent) => window.__rf.getNodes()
+        .filter((n) => (n.parentId ?? null) === parent && !n.id.startsWith('more:'))
+        .map((n) => n.id)
+        .filter((id) => !document.querySelector(`.react-flow__node[data-id="${id}"] :is(.gx-match-badge, .gx-match)`)), parent)
+      const leftOut = (parent) => page.locator(`.react-flow__node[data-id="more:${parent ?? '__top__'}"] .gx-more`).innerText({ timeout: 3000 })
+        .then((text) => text.replace(/\s*\n+\s*/g, ' · '), () => '')
+      const stray = await unmatched(null)
+      const told = await leftOut(null)
+      if (stray.length) fail(spec, `drawn though they show no match: ${stray.slice(0, 3).join(', ')}`)
+      else if (!told.includes('left out')) fail(spec, `the top's tile reads “${told}”`)
+      else ok(`the top keeps what holds matches; its tile says “${told.trim()}”`)
+      await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-top.png` })
+      // Inside a domain too.
+      const domain = (await topIds()).split(' ').find((id) => !id.startsWith('more:'))
+      await openDomains(page, [domain], spec)
+      await settled(page)
+      await page.evaluate((id) => window.__rf.fitView({ nodes: [{ id }], padding: 0.06 }), domain)
+      await page.waitForTimeout(400)
+      const strayInside = await unmatched(domain)
+      const toldInside = await leftOut(domain)
+      if (strayInside.length) fail(spec, `inside ${domain}, drawn though they show no match: ${strayInside.slice(0, 3).join(', ')}`)
+      else if (!toldInside.includes('left out')) fail(spec, `inside ${domain}, its tile reads “${toldInside}”`)
+      else ok(`inside ${domain} too; its tile says “${toldInside.trim()}”`)
+      checkGeometry(spec, await geometry(page))
+      await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-inside.png` })
+      // Highlight gives the board back.
+      await page.getByRole('button', { name: /^Showing only/ }).click()
+      await page.getByRole('radio', { name: 'Highlight' }).click()
+      await page.getByRole('button', { name: /^Highlighting/ }).click()
+      await page.waitForFunction((ids) => window.__rf.getNodes().filter((n) => !n.parentId).map((n) => n.id).sort().join(' ') === ids, before, { timeout: 10_000 })
+        .then(() => ok('Highlight gives the top level back as it was'), () => fail(spec, 'Highlight did not give the top level back'))
+      await settled(page)
+      await page.evaluate(() => window.__rf.fitView({ padding: 0.06 }))
+      await page.waitForTimeout(400)
+    }
+
+    if (name === 'shortcuts') {
+      await settled(page)
+      await centreOn(page, 'd:0')
+      await press(page, page.locator('.react-flow__node[data-id="d:0"] .gx-card').first())
+      // ? lists the board's keys — no edit keys on Published.
+      await page.keyboard.press('?')
+      const list = page.getByRole('dialog', { name: 'Keyboard shortcuts' })
+      await list.waitFor({ timeout: 5000 }).then(() => ok('? lists the board’s keys'), () => fail(spec, '? listed no keys'))
+      for (const key of ['Fit the board', 'Trace what is selected']) {
+        if (!(await list.getByText(key, { exact: true }).count())) fail(spec, `the list lacks “${key}”`)
+      }
+      if (await list.getByText('New entity', { exact: true }).count()) fail(spec, 'it lists the edit keys on Published')
+      else ok('no edit keys on Published')
+      await page.waitForTimeout(300)
+      await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-list.png` })
+      // Esc closes the list, and nothing else: the card stays selected.
+      await page.keyboard.press('Escape')
+      await list.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => fail(spec, 'Esc did not close the list'))
+      if (!(await page.locator('.react-flow__node[data-id="d:0"] .gx-selected').count())) fail(spec, 'Esc let go of the selection too')
+      else ok('Esc closes the list, and only the list')
+      // ⌘0 frames the board as the zoom pill's Fit does — from 200%.
+      await page.getByRole('button', { name: 'Fit the board' }).click()
+      await page.waitForTimeout(500)
+      const fitted = await page.evaluate(() => window.__rf.getViewport())
+      await page.evaluate(() => window.__rf.setViewport({ x: 0, y: 0, zoom: 2 }))
+      await page.waitForTimeout(300)
+      await page.keyboard.press('Control+0')
+      await page.waitForFunction((v) => {
+        const now = window.__rf.getViewport()
+        return Math.abs(now.zoom - v.zoom) < 0.001 && Math.abs(now.x - v.x) < 1 && Math.abs(now.y - v.y) < 1
+      }, fitted, { timeout: 5000 })
+        .then(() => ok('⌘0 frames the board as Fit does'), async () => fail(spec, `⌘0 left the camera at ${JSON.stringify(await page.evaluate(() => window.__rf.getViewport()))}, not ${JSON.stringify(fitted)}`))
+    }
+
+    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'search', 'types', 'navigator', 'morph', 'overview', 'trace', 'edit', 'grip', 'connect', 'empty', 'filter', 'isolate', 'shortcuts'].includes(name)) {
       // Tree: the whole board; Islands: the opened domain (Flow frames itself: it draws no domain).
       await page.evaluate((tree) => window.__rf.fitView(tree ? { padding: 0.04 } : { nodes: [{ id: 'd:0' }], padding: 0.04 }), name === 'tree')
       await page.waitForTimeout(400)

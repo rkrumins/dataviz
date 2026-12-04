@@ -5,10 +5,11 @@
  *
  * It sets up what it needs through the API, idempotently: signs in (a forced first password change
  * goes to GRAPH_LIVE_NEW_PASSWORD), registers the FalkorDB provider, a workspace over the seed graph
- * with the system ontology, its aggregation, version control on its data source, a Graph view, and
- * switches the preview on. Then it walks the board in Chromium, the way a reader would — last, an
- * edit in a draft, saved, reloaded and discarded — and fails on anything wrong: a console error, a
- * failed request, an overlap, a step that does not land.
+ * with the system ontology, its aggregation, version control on its data source, a Graph view with a
+ * display rule, and switches the preview on. Then it walks the board in Chromium, the way a reader
+ * would — the rule's look, a column filter, Show only, the keys, and last an edit in a draft, saved,
+ * reloaded and discarded — and fails on anything wrong: a console error, a failed request, an
+ * overlap, a step that does not land.
  *
  *   node scripts/graph-live.mjs [--app=http://localhost:5173] [--graph=nexus_lineage]
  *
@@ -35,6 +36,16 @@ const NEW_PASSWORD = process.env.GRAPH_LIVE_NEW_PASSWORD
 const NAME = 'Graph live walk'
 /** A name the demo seed has four levels down (a column). */
 const QUERY = arg('query', 'company_name')
+/** The display rule setUp puts on the view: the datasets just inside SILVER, tinted, with its chip. */
+const RULE = {
+  id: 'graph-live-silver', name: 'Silver datasets', color: '#d97706', enabled: true, style: { chip: true, fill: true },
+  predicate: {
+    kind: 'group', op: 'and', children: [
+      { kind: 'entityType', op: 'in', values: ['dataset'] },
+      { kind: 'descendantOf', refs: [{ path: ['**', 'SILVER'] }], maxDepth: 1 },
+    ],
+  },
+}
 const OUT = '.harness'
 
 const failures = []
@@ -128,6 +139,8 @@ async function setUp(context) {
       },
     })).body
   }
+  // Its display rule, put in place (or back as it was) by its id.
+  await call(context, 'PUT', `/views/${view.id}/library/rules/${RULE.id}`, { data: RULE })
 
   // The preview, and editing: a draft needs version control (both global, on by default).
   const features = (await call(context, 'GET', '/admin/features')).body
@@ -386,12 +399,17 @@ async function zoomBetween(page, a, b) {
 
 /** Point at a card, so its tools show, and find one of them. */
 async function toolOf(page, id, selector) {
-  const box = await node(page, id).boundingBox()
-  if (!box) throw new Error(`${id} is not on screen`)
-  await page.mouse.move(box.x + box.width / 2, box.y + Math.min(box.height, 60) / 2)
   const tool = node(page, id).locator(selector).first()
-  await tool.waitFor({ timeout: 5000 }).catch(() => { throw new Error(`pointing at ${id} showed no ${selector}`) })
-  return tool
+  // Far out, a card's tools step back: zoom in about it, with the wheel, until they show.
+  for (let i = 0; i < 12; i++) {
+    const box = await node(page, id).boundingBox()
+    if (!box) throw new Error(`${id} is not on screen`)
+    await page.mouse.move(box.x + box.width / 2, box.y + Math.min(box.height, 60) / 2)
+    if (await tool.waitFor({ timeout: i === 0 ? 2000 : 500 }).then(() => true, () => false)) return tool
+    await page.mouse.wheel(0, -120)
+    await page.waitForTimeout(150)
+  }
+  throw new Error(`pointing at ${id} showed no ${selector}`)
 }
 
 /** Press a tool, carry it over a spot, and let go there — a hand's drag, in steps. */
@@ -585,18 +603,32 @@ async function walk(page, { view }) {
       const key = Object.keys(localStorage).find((k) => k.startsWith('nx:graph-arrangement:v1:') && !k.endsWith(':index'))
       return key ? JSON.stringify(JSON.parse(localStorage.getItem(key) ?? '{}').viewport ?? null) : 'nothing saved'
     })
+    // A pin is kept against the card's container (`container>card`). The container itself may be drawn
+    // elsewhere after a reload — what a reveal kept on the board is kept for the session only — so the
+    // card is checked where it sits within it.
+    const holder = await page.evaluate((card) => {
+      const key = Object.keys(localStorage).find((k) => k.startsWith('nx:graph-arrangement:v1:') && !k.endsWith(':index'))
+      const pins = key ? JSON.parse(localStorage.getItem(key) ?? '{}').pins?.nested ?? {} : {}
+      const pin = Object.keys(pins).find((k) => k.endsWith(`>${card}`))
+      return pin ? pin.slice(0, pin.length - card.length - 1) : null
+    }, card)
+    if (!holder) throw new Error(`dragging ${card} saved no pin`)
+    const holderWas = await flowAt(page, holder)
     const before = await camera()
     await page.reload()
     await page.waitForSelector('.react-flow__node', { timeout: 30_000 })
     await steady(page)
     await settledAndSound(page, 'after reload')
     const after = await flowAt(page, card)
-    if (!moved || !after) {
-      throw new Error(`${card} is not drawn after the reload (camera ${before} before, ${await camera()} after; saved ${savedCamera})`)
+    const holderIs = await flowAt(page, holder)
+    if (!moved || !after || !holderWas || !holderIs) {
+      throw new Error(`${card} or its container is not drawn after the reload (camera ${before} before, ${await camera()} after; saved ${savedCamera})`)
     }
-    Math.abs(after.x - moved.x) < 1 && Math.abs(after.y - moved.y) < 1
-      ? ok(`${card} came back where it was dragged`)
-      : fail(`${card} was dragged to ${Math.round(moved.x)},${Math.round(moved.y)} but reloaded at ${Math.round(after.x)},${Math.round(after.y)}`)
+    const at = (p) => `${Math.round(p.x)},${Math.round(p.y)}`
+    const [was, is] = [{ x: moved.x - holderWas.x, y: moved.y - holderWas.y }, { x: after.x - holderIs.x, y: after.y - holderIs.y }]
+    Math.abs(is.x - was.x) < 1 && Math.abs(is.y - was.y) < 1
+      ? ok(`${card} came back where it was dragged in its container`)
+      : fail(`${card} was dragged to ${at(was)} in ${holder} but reloaded at ${at(is)} (the container drawn at ${at(holderWas)}, then ${at(holderIs)})`)
   })
 
   await attempt(page, 'The view default: save, then clear', async () => {
@@ -621,6 +653,162 @@ async function walk(page, { view }) {
     }
   })
 
+  // ── The rest of the chrome: a display rule's look, a column filter, Show only, the keys ──
+  const chrome = { silver: null, datasets: [] }
+  /** The camera, as React Flow's viewport is drawn. */
+  const viewportNow = () => page.evaluate(() => {
+    const m = /translate\(([-\d.]+)px,\s*([-\d.]+)px\)\s*scale\(([-\d.]+)\)/.exec(document.querySelector('.react-flow__viewport')?.style.transform ?? '')
+    return m ? { x: Number(m[1]), y: Number(m[2]), zoom: Number(m[3]) } : null
+  })
+  const closeAll = async () => {
+    const button = page.getByRole('button', { name: 'Close all', exact: true })
+    if (await button.isEnabled()) {
+      await button.click()
+      await settledAndSound(page, 'closed all')
+      await fit(page)
+    }
+  }
+
+  await attempt(page, 'A display rule paints SILVER’s datasets', async () => {
+    // From the top level: what earlier steps opened would leave these few cards far out.
+    await closeAll()
+    await openNamed(page, 'Snowflake')
+    chrome.silver = await openNamed(page, 'SILVER')
+    const gold = await openNamed(page, 'GOLD')
+    chrome.datasets = (await cardsInside(page, chrome.silver)).filter((id) => !id.startsWith('more:'))
+    if (!chrome.datasets.length) throw new Error('no dataset drawn inside SILVER')
+    /** Each card's look: tinted by a rule, and whether it carries the rule's chip. */
+    const looks = (ids) => page.evaluate(({ ids, name }) => ids.map((id) => {
+      const card = document.querySelector(`.react-flow__node[data-id="${CSS.escape(id)}"] [data-entity-id="${CSS.escape(id)}"]`)
+      return {
+        id, fill: !!card?.hasAttribute('data-gx-rule-fill'),
+        chip: [...(card?.querySelectorAll('[title], [aria-label]') ?? [])].some((el) => [el.getAttribute('title'), el.getAttribute('aria-label')].includes(name)),
+      }
+    }), { ids, name: RULE.name })
+    // The rule's matches are asked of the server: each of SILVER's datasets is tinted and carries
+    // its chip, and nothing else is.
+    const painted = await page.waitForFunction((ids) => ids.every((id) => document.querySelector(`.react-flow__node[data-id="${CSS.escape(id)}"] [data-entity-id="${CSS.escape(id)}"][data-gx-rule-fill]`)),
+      chrome.datasets, { timeout: 20_000 }).then(() => true, () => false)
+    const silverLooks = await looks(chrome.datasets)
+    const bare = silverLooks.filter((l) => !l.fill || !l.chip).map((l) => l.id)
+    if (!painted || bare.length) throw new Error(`“${RULE.name}” left ${bare.length} of SILVER’s ${chrome.datasets.length} datasets without its tint or chip: ${bare.slice(0, 3).join(', ')}`)
+    ok(`“${RULE.name}” tints SILVER’s ${chrome.datasets.length} datasets, its chip on each`)
+    const others = await looks([chrome.silver, ...(await cardsInside(page, gold)).filter((id) => !id.startsWith('more:'))])
+    const stray = others.filter((l) => l.fill || l.chip).map((l) => l.id)
+    stray.length ? fail(`“${RULE.name}” also paints ${stray.slice(0, 3).join(', ')}: SILVER itself, or GOLD’s datasets`) : ok('SILVER itself and GOLD’s datasets wear none of it')
+    await page.screenshot({ path: `${OUT}/graph-live-rules.png` })
+  })
+
+  await attempt(page, 'Filter a dataset’s columns', async () => {
+    const [dataset] = chrome.datasets
+    if (!dataset) throw new Error('no dataset of SILVER to open')
+    const name = (await node(page, dataset).locator('.gx-name').first().textContent())?.trim()
+    await openNamed(page, name)
+    const rowNames = () => page.evaluate((id) => [...document.querySelectorAll(`.react-flow__node[data-id="${CSS.escape(id)}"] [data-row-id] .gx-row-name`)]
+      .map((el) => el.textContent.trim()), dataset)
+    const all = await rowNames()
+    if (all.length < 2) throw new Error(`${name} lists ${all.length} column(s): too few to narrow`)
+    // The longest of its names: the one the fewest others hold.
+    const text = [...all].sort((a, b) => b.length - a.length)[0]
+    await (await toolOf(page, dataset, 'button[aria-label^="Filter columns of"]')).click()
+    const box = page.getByRole('textbox', { name: /^Column filter for/ })
+    await box.fill(text)
+    const listed = await page.waitForFunction(({ id, text }) => {
+      const names = [...document.querySelectorAll(`.react-flow__node[data-id="${CSS.escape(id)}"] [data-row-id] .gx-row-name`)].map((el) => el.textContent.trim().toLowerCase())
+      return names.length > 0 && names.every((n) => n.includes(text)) && names.length
+    }, { id: dataset, text: text.toLowerCase() }, { timeout: 10_000 }).then((handle) => handle.jsonValue(), () => 0)
+    if (!listed) throw new Error(`typing “${text}” did not narrow ${name}’s columns to those that hold it`)
+    const count = ((await node(page, dataset).locator('.gx-match-count').first().textContent({ timeout: 3000 }).catch(() => '')) ?? '').trim()
+    const [, matched, of] = /([\d,]+)\+? of ([\d,]+)/.exec(count) ?? []
+    matched && Number(matched.replace(/,/g, '')) === listed && Number(of.replace(/,/g, '')) > listed
+      ? ok(`“${text}” leaves ${listed} of ${name}’s columns; its footer reads “${count}”`)
+      : fail(`filtered by “${text}”, ${name} lists ${listed} and its footer reads “${count}”`)
+    await page.screenshot({ path: `${OUT}/graph-live-filter.png` })
+    // Esc clears it: every column back.
+    await box.press('Escape')
+    await page.waitForFunction(({ id, n }) => document.querySelectorAll(`.react-flow__node[data-id="${CSS.escape(id)}"] [data-row-id]`).length === n, { id: dataset, n: all.length }, { timeout: 5000 })
+      .then(() => ok('Esc clears it: every column is back'), async () => fail(`after Esc ${name} lists ${(await rowNames()).length} columns, not ${all.length}`))
+    await settledAndSound(page, `${name}, filtered and cleared`)
+  })
+
+  await attempt(page, 'Show only what a search matches, then Highlight', async () => {
+    await closeAll()
+    // Nothing selected (a selection stays drawn whatever the search): Esc closes the drawer, then
+    // lets go of the selection.
+    await page.evaluate(() => document.activeElement?.blur())
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Escape')
+    const before = (await drawnIds(page)).sort().join(' ')
+    const box = page.getByRole('combobox', { name: 'Search this view' })
+    await box.click()
+    await box.fill(QUERY)
+    await page.waitForFunction(() => document.querySelector('[data-testid="graph-board"]')?.getAttribute('data-gx-search') === 'on', null, { timeout: 20_000 })
+      .catch(() => { throw new Error(`searching “${QUERY}” never marked the board`) })
+    // The token's card: Show only.
+    await page.getByRole('button', { name: /^Highlighting/ }).click()
+    await page.getByRole('radio', { name: 'Show only' }).click()
+    await page.getByRole('button', { name: /^Showing only/ }).click()
+    await page.waitForFunction((before) => [...document.querySelectorAll('.react-flow__node')].map((n) => n.getAttribute('data-id')).sort().join(' ') !== before, before, { timeout: 10_000 })
+      .catch(() => { throw new Error('Show only left the board as it was') })
+    await settledAndSound(page, 'showing only matches')
+    await fit(page)
+    // Drawn: only what holds a match, each saying so; a tile tells what was left out.
+    const drawn = await page.evaluate(() => [...document.querySelectorAll('.react-flow__node')].map((n) => ({
+      id: n.getAttribute('data-id'), told: !!n.querySelector('.gx-match-badge, .gx-match'), tile: n.querySelector('.gx-more')?.innerText.replace(/\s*\n+\s*/g, ' · ') ?? null,
+    })))
+    const stray = drawn.filter((n) => !n.id.startsWith('more:') && !n.told).map((n) => n.id)
+    const tile = drawn.find((n) => n.id === 'more:__top__')?.tile ?? ''
+    if (stray.length) fail(`showing only matches, drawn though they show none: ${stray.slice(0, 3).join(', ')}`)
+    else if (!tile.includes('left out')) fail(`showing only matches, the top’s tile reads “${tile}”`)
+    else ok(`the top keeps ${drawn.filter((n) => !n.id.startsWith('more:')).length} that hold matches; its tile says “${tile}”`)
+    await page.screenshot({ path: `${OUT}/graph-live-isolate.png` })
+    // Highlight gives the board back. Fit first: the camera still frames the few Show only drew, and
+    // the board draws only what is on screen.
+    await page.getByRole('button', { name: /^Showing only/ }).click()
+    await page.getByRole('radio', { name: 'Highlight' }).click()
+    await page.getByRole('button', { name: /^Highlighting/ }).click()
+    await settledAndSound(page, 'back to Highlight')
+    await fit(page)
+    await page.waitForFunction((before) => [...document.querySelectorAll('.react-flow__node')].map((n) => n.getAttribute('data-id')).sort().join(' ') === before, before, { timeout: 10_000 })
+      .then(() => ok('Highlight gives the top level back as it was'), async () => {
+        const now = await drawnIds(page)
+        const was = before.split(' ')
+        fail(`Highlight did not give the top level back: ${was.filter((id) => !now.includes(id)).join(', ') || 'nothing'} missing, ${now.filter((id) => !was.includes(id)).join(', ') || 'nothing'} more`)
+      })
+    await page.getByRole('button', { name: 'Clear search' }).click()
+    await settledAndSound(page, 'the search cleared')
+  })
+
+  await attempt(page, 'Keys: ⌘0 fits the board, ? lists the keys', async () => {
+    await fit(page)
+    const fitted = await viewportNow()
+    // Keys go to the board, not to the button last pressed.
+    await page.evaluate(() => document.activeElement?.blur())
+    const b = await page.locator('[data-testid="graph-board"]').boundingBox()
+    await page.mouse.move(b.x + b.width * 0.3, b.y + b.height * 0.4)
+    for (let i = 0; i < 4; i++) { await page.mouse.wheel(0, -120); await page.waitForTimeout(80) }
+    await page.waitForTimeout(300)
+    const near = (a, v) => !!a && !!v && Math.abs(a.zoom - v.zoom) < 0.001 && Math.abs(a.x - v.x) < 1 && Math.abs(a.y - v.y) < 1
+    if (near(await viewportNow(), fitted)) throw new Error('the wheel did not move the camera')
+    await page.keyboard.press('Control+0')
+    await page.waitForFunction((v) => {
+      const m = /translate\(([-\d.]+)px,\s*([-\d.]+)px\)\s*scale\(([-\d.]+)\)/.exec(document.querySelector('.react-flow__viewport')?.style.transform ?? '')
+      return !!m && Math.abs(Number(m[3]) - v.zoom) < 0.001 && Math.abs(Number(m[1]) - v.x) < 1 && Math.abs(Number(m[2]) - v.y) < 1
+    }, fitted, { timeout: 5000 })
+      .then(() => ok('⌘0 frames the board as Fit does'), async () => fail(`⌘0 left the camera at ${JSON.stringify(await viewportNow())}, not ${JSON.stringify(fitted)}`))
+    await page.keyboard.press('?')
+    const list = page.getByRole('dialog', { name: 'Keyboard shortcuts' })
+    await list.waitFor({ timeout: 5000 }).catch(() => { throw new Error('? listed no keys') })
+    const lacking = []
+    for (const key of ['Fit the board', 'Trace what is selected']) if (!(await list.getByText(key, { exact: true }).count())) lacking.push(key)
+    lacking.length ? fail(`the keys’ list lacks ${lacking.join(', ')}`) : ok('? lists the board’s keys')
+    // The list fades in: screenshot it once it has.
+    await page.waitForTimeout(300)
+    await page.screenshot({ path: `${OUT}/graph-live-shortcuts.png` })
+    await page.keyboard.press('Escape')
+    await list.waitFor({ state: 'hidden', timeout: 5000 }).then(() => ok('Esc closes the list'), () => fail('Esc did not close the keys’ list'))
+  })
+
   // ── An edit in a draft: made, saved, reloaded, discarded ──
   // In the seed's Snowflake platform: SILVER and GOLD hold datasets; TRANSFORMS links two of them.
   const draft = { silver: null, gold: null, renamed: null, original: null, added: null, partner: null }
@@ -633,6 +821,11 @@ async function walk(page, { view }) {
     await edit.waitFor({ timeout: 15_000 })
     if (await edit.isDisabled()) throw new Error('Edit is off: version control is not on for the data source')
     const made = page.waitForResponse((r) => /\/versioning\/graphs\/[^/]+\/branches$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST', { timeout: 20_000 }).catch(() => null)
+    // The draft's graph is read afresh: the board empties, then draws the draft's top level.
+    const read = page.waitForResponse((r) => {
+      const url = new URL(r.url())
+      return url.pathname.endsWith('/nodes/top-level') && url.searchParams.has('branchId')
+    }, { timeout: 30_000 }).catch(() => null)
     await edit.click()
     const dialog = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Start editing' }) })
     await dialog.waitFor({ timeout: 10_000 })
@@ -641,6 +834,10 @@ async function walk(page, { view }) {
     if (![200, 201].includes(res?.status())) throw new Error(`Create & edit answered ${res?.status() ?? 'nothing'}`)
     await reviewSave(page).waitFor({ timeout: 15_000 })
     ok('a new draft is open: the tool row offers Review & Save')
+    if (!(await read)) throw new Error('the draft’s top level was never read')
+    await page.waitForFunction(() => [...document.querySelectorAll('.react-flow__node .gx-name')].some((n) => n.textContent.trim()), null, { timeout: 15_000 })
+      .catch(() => { throw new Error('in the draft, the board drew nothing') })
+    await settledAndSound(page, 'in the draft')
   })
 
   await attempt(page, 'Edit: rename, add inside, move by the grip, draw a link', async () => {
