@@ -47,10 +47,11 @@ const board = () => document.querySelector<HTMLElement>('.gx-board')!
 const toolsOn = (id: string) => !!nodeEl(id)?.querySelector('[aria-label^="Details of"]')
 
 /** The board holds still — pages landed, lineage asked, nothing gliding (cards gliding under a
- *  still pointer light nothing until they stop). */
-const still = () => act(async () => {
+ *  still pointer light nothing until they stop). Waited for outside `act`, which holds back every
+ *  render until it ends: a board still settling could never get there inside it. */
+const still = () => waitFor(async () => {
   expect(await (window as unknown as { __gxSettled: () => Promise<boolean> }).__gxSettled()).toBe(true)
-})
+}, { timeout: 25_000 })
 /** Point at a card, the board holding still: its hover tools show. */
 async function pointAt(id: string) {
   await still()

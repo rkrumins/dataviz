@@ -523,8 +523,10 @@ describe('GraphExplorerCanvas', () => {
     await act(async () => { fireEvent.click(chevronOf('d:0')) })
     await waitFor(() => expect(nodeEl('deck:d:0')).not.toBeNull())
     // Once the row's lineage has landed: the Tree may re-sort the row once as it does, and with it
-    // what the deck holds.
-    await act(async () => { expect(await (window as unknown as { __gxSettled: () => Promise<boolean> }).__gxSettled()).toBe(true) })
+    // what the deck holds. (Waited for outside `act`, which would hold back the renders that get there.)
+    await waitFor(async () => {
+      expect(await (window as unknown as { __gxSettled: () => Promise<boolean> }).__gxSettled()).toBe(true)
+    }, { timeout: 25_000 })
     const user = userEvent.setup()
     await user.click(nodeEl('deck:d:0')!.querySelector('.gx-deck')!)
     const list = await screen.findByRole('listbox', { name: /More systems/ })

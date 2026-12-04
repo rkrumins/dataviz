@@ -65,9 +65,11 @@ const pill = () => document.querySelector<HTMLElement>('[data-connect-ui]')
 const notices = () => useNotificationStore.getState().notifications
 const linkButton = () => screen.queryByRole('button', { name: /^Link…$/ })
 
-const still = () => act(async () => {
+/** The board holds still. Waited for outside `act`, which holds back every render until it ends: a
+ *  board still settling could never get there inside it. */
+const still = () => waitFor(async () => {
   expect(await (window as unknown as { __gxSettled: () => Promise<boolean> }).__gxSettled()).toBe(true)
-})
+}, { timeout: 25_000 })
 /** Point at a card, the board holding still: its hover tools show. */
 async function pointAt(id: string) {
   await still()
