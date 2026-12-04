@@ -14,7 +14,8 @@ import 'fake-indexeddb/auto'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
-import { ReactFlowProvider } from '@xyflow/react'
+import { ReactFlowProvider, useStoreApi } from '@xyflow/react'
+import { useEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { GraphExplorerCanvas } from '../GraphExplorerCanvas'
@@ -48,6 +49,15 @@ vi.mock('../state/explorerStore', async (importOriginal) => {
 })
 /** The explorer store the board on screen reads. */
 const explorerOf = () => made.explorers.at(-1) as ExplorerStore
+
+/** How many times the board has asked React Flow to fit its view, from when it was last zeroed: each
+ *  `fitView` queues one, whichever instance asks. */
+const fits = { count: 0 }
+function FitCounter() {
+  const store = useStoreApi()
+  useEffect(() => store.subscribe((s, prev) => { if (s.fitViewQueued && !prev.fitViewQueued) fits.count++ }), [store])
+  return null
+}
 
 const shape = { ...DEFAULT_SHAPE, domains: 3 }
 let report: HarnessReport
@@ -112,6 +122,7 @@ async function mount(latency = 0) {
         } as never}>
           <ReactFlowProvider>
             <div style={{ width: 1400, height: 900 }}><GraphExplorerCanvas /></div>
+            <FitCounter />
           </ReactFlowProvider>
         </ProviderOverride>
       </QueryClientProvider>
@@ -131,6 +142,20 @@ afterEach(() => {
 })
 
 const cameraNow = () => document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform
+/** The camera once the board holds still. It frames itself when first drawn, and once more after its
+ *  lineage lands, gliding there: read mid-glide, the camera is neither where the board comes to rest
+ *  nor what a trace begun then gives back. */
+async function stillCamera(): Promise<string> {
+  await waitFor(() => expect((window as unknown as { __gxLineageSettled?: boolean }).__gxLineageSettled).toBe(true), { timeout: 8000 })
+  let last = cameraNow()
+  for (let i = 0; i < 15; i++) {
+    await act(async () => { await new Promise((r) => setTimeout(r, 400)) })
+    const now = cameraNow()
+    if (now === last) return now
+    last = now
+  }
+  return last
+}
 const chevronOf = (id: string) => nodeEl(id)!.querySelector<HTMLButtonElement>('.gx-chevron')!
 const drawnIds = () => [...document.querySelectorAll<HTMLElement>('.react-flow__node')].map((el) => el.dataset.id!).sort()
 const closures = () => report.trace!.filter((c) => c.method === 'traceClosure').length
@@ -162,13 +187,13 @@ describe('a trace on the board', () => {
     await waitFor(() => expect(nodeEl('d:0/s:0')).not.toBeNull())
     await settled()
     await act(async () => { useCanvasStore.getState().selectNode(FOCUS) })
+    const camera = await stillCamera()
     const explorer = explorerOf()
     const before = explorer.getState()
     let explorerWrites = 0
     const stopExplorer = explorer.subscribe(() => { explorerWrites++ })
     const { writes, stop } = storeWrites()
     const board = drawnIds()
-    const camera = cameraNow()
 
     await press('t')
     await waitFor(() => expect(document.querySelector(`[data-row-id="${FOCUS}"][data-trace-role="focus"]`)).not.toBeNull(), { timeout: 8000 })
@@ -218,6 +243,26 @@ describe('a trace on the board', () => {
     expect(writes).toEqual({ nodes: 0, edges: 0 })
     expect(explorerWrites).toBe(0)
     expect(explorer.getState()).toBe(before)
+  }, 40000)
+
+  it('has the camera from the press of T: a frame still due as the lineage lands comes neither in the trace nor after it', async () => {
+    await mount()
+    await act(async () => { useCanvasStore.getState().selectNode(FOCUS) })
+    // The board frames itself once more a moment after its lineage first lands. A trace begun in
+    // that moment has the camera: nothing frames the trace over its own aim, nor the board over the
+    // camera given back on the way out.
+    await waitFor(() => expect((window as unknown as { __gxLineageSettled?: boolean }).__gxLineageSettled).toBe(true), { timeout: 8000, interval: 5 })
+    const camera = cameraNow()
+    fits.count = 0
+    await press('t')
+    await waitFor(() => expect(document.querySelector(`[data-row-id="${FOCUS}"][data-trace-role="focus"]`)).not.toBeNull(), { timeout: 8000 })
+    await act(async () => { await new Promise((r) => setTimeout(r, 600)) })
+    expect(fits.count).toBe(0)
+    await leave()
+    await waitFor(() => expect(cameraNow()).toBe(camera), { timeout: 3000 })
+    await act(async () => { await new Promise((r) => setTimeout(r, 600)) })
+    expect(cameraNow()).toBe(camera)
+    expect(fits.count).toBe(0)
   }, 40000)
 
   it('locks the board from the press of T: nothing opens while the walk runs, and the trace offers nothing that edits or leaves it', async () => {
@@ -286,8 +331,8 @@ describe('the trace’s session', () => {
     await mount()
     await settled()
     await act(async () => { useCanvasStore.getState().selectNode(FOCUS) })
+    const camera = await stillCamera()
     const board = drawnIds()
-    const camera = cameraNow()
     const { writes, stop } = storeWrites()
     // Selected already (selecting it again would clear it): T traces it.
     await press('t')

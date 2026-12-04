@@ -1501,8 +1501,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       anchor.current = null
       pendingFrame.current = null
       following.current = null
-      // The reader has the camera now: the board is not framed again when its lineage lands.
+      // The reader has the camera now: the board is not framed again when its lineage lands — nor by
+      // a frame already due, which would land in the trace or over the camera given back after it.
       reframed.current = true
+      cameraTouched.current = true
       frameTrace.current = true
       then()
     })

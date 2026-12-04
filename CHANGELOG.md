@@ -400,6 +400,9 @@ Every new capability ships behind its own switch, off by default.
     nothing to show. The top of the board is filtered too, behind its own tile. Lines from what
     is left out end on that tile, as for a window: a filter hides cards, never flows. Hide offers no
     "✦ N matches" on its tiles, and only Highlight steps the board back around the matches.
+  - **A trace has the camera from the press of T:** the board frames itself once more a moment
+    after its lineage first lands. A trace begun in that moment no longer gets that frame, neither
+    over its own framing while it runs nor over the camera it gives back on the way out.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities
