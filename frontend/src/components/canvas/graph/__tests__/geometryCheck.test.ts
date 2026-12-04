@@ -44,12 +44,19 @@ function geoOf(vt: VisibleTree, layout: BoardLayout, nested: boolean): GeoNode[]
 }
 
 describe('every board the layout makes passes the gate', () => {
-  const t = boardTokens('comfortable')
+  // As the board draws them: plain, and with the Technical view's identifier lines — on its cards,
+  // and on a table's rows (below the name, or beside it at minimal).
+  const TOKENS = [
+    boardTokens('comfortable'),
+    boardTokens('comfortable', { idLine: true }),
+    boardTokens('compact', { idLine: true }),
+    boardTokens('minimal', { idLine: true }),
+  ]
   const EST = estate(4, 5)
   const containers = EST.nodes.filter((n) => (n.data.childCount ?? 0) > 0).map((n) => n.id)
 
   it('Islands, any open set, either direction', () => {
-    fc.assert(fc.property(fc.subarray(containers, { maxLength: 40 }), fc.constantFrom('LR' as const, 'TB' as const), (open, direction) => {
+    fc.assert(fc.property(fc.subarray(containers, { maxLength: 40 }), fc.constantFrom('LR' as const, 'TB' as const), fc.constantFrom(...TOKENS), (open, direction, t) => {
       const vt = tree(EST, { expanded: new Set(open) })
       const layout = layoutNested({ tree: vt, tokens: t, direction })
       expect(geometryCheck(geoOf(vt, layout, true), { nested: true }).problems).toEqual([])
@@ -57,7 +64,7 @@ describe('every board the layout makes passes the gate', () => {
   })
 
   it('Tree, any open set', () => {
-    fc.assert(fc.property(fc.subarray(containers, { maxLength: 40 }), (open) => {
+    fc.assert(fc.property(fc.subarray(containers, { maxLength: 40 }), fc.constantFrom(...TOKENS), (open, t) => {
       const vt = tree(EST, { expanded: new Set(open) })
       const layout = layoutTree({ tree: vt, tokens: t, direction: 'TB' })
       expect(geometryCheck(geoOf(vt, layout, false), { nested: false }).problems).toEqual([])

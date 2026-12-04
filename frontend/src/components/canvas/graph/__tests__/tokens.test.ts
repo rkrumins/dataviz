@@ -40,3 +40,23 @@ describe('card tokens', () => {
     for (const d of DENSITIES) expect(boardTokens(d, { idLine: true }).cardH - boardTokens(d).cardH).toBe(CARD_LINE.id + CARD_LINE.gap)
   })
 })
+
+describe('row tokens', () => {
+  it('gives a column’s identifier a line below its name — and beside it at minimal, where a row is one line', () => {
+    for (const d of DENSITIES) {
+      const plain = boardTokens(d)
+      const ids = boardTokens(d, { idLine: true })
+      expect(plain.rowId).toBeUndefined()
+      expect(boardTokens(d, { pathLine: true }).rowH).toBe(plain.rowH)
+      if (d === 'minimal') {
+        expect(ids.rowId).toBe('beside')
+        expect(ids.rowH).toBe(plain.rowH)
+      } else {
+        expect(ids.rowId).toBe('below')
+        expect(ids.rowH - plain.rowH).toBe(CARD_LINE.id + CARD_LINE.gap)
+        // The name's line (16) and the identifier's below it, with air above and below.
+        expect(16 + CARD_LINE.gap + CARD_LINE.id, d).toBeLessThanOrEqual(ids.rowH - 6)
+      }
+    }
+  })
+})

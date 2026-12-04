@@ -3,13 +3,13 @@
  * its facts line (tags, owner), "changed inside", and — in a table's card — a column's row with its
  * data type.
  */
-import { useMemo, useRef } from 'react'
+import { useMemo, useRef, type CSSProperties } from 'react'
 import { Binary, Braces, CalendarClock, ChevronRight, CircleDot, Hash, Loader2, ShieldAlert, ToggleLeft, Type, type LucideIcon } from 'lucide-react'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { PersonChip } from '@/components/ui/PersonChip'
 import { UserAvatar } from '@/components/ui/UserAvatar'
 import { useViewEntityType } from '@/hooks/useViewSchema'
-import { resolveEntityName } from '@/lib/entityDisplayName'
+import { resolveEntityName, technicalIdentity, type TechnicalIdentity } from '@/lib/entityDisplayName'
 import { generateColorFromType, generateIconFallback } from '@/lib/type-visuals'
 import { cn } from '@/lib/utils'
 import { useCanvasStore } from '@/store/canvas'
@@ -99,6 +99,10 @@ export function FactsLine({ facts, rules }: { facts: CardFacts | null; rules?: R
   )
 }
 
+/** An identifier truncates from its head, as on a card: identifiers from one source share a long
+ *  prefix, and the end is what tells two apart. */
+const ID_STYLE: CSSProperties = { direction: 'rtl', textAlign: 'left' }
+
 const FAMILY: Record<DataTypeFamily, { icon: LucideIcon; tone: string; says: string }> = {
   text: { icon: Type, tone: 'text-sky-500', says: 'Text' },
   number: { icon: Hash, tone: 'text-emerald-500', says: 'Number' },
@@ -109,13 +113,14 @@ const FAMILY: Record<DataTypeFamily, { icon: LucideIcon; tone: string; says: str
   other: { icon: CircleDot, tone: 'text-ink-muted', says: 'Other' },
 }
 
-/** One of a rows card's rows — a table's column: what kind of value it holds, its name, the
- *  display rules that tag it (dots), its type as its source names it, and whether it holds
- *  personal data. A row that is not a column (no data type) shows its entity type's icon instead;
- *  neither glyph while the reader hides entity icons (`icon`, its card's to read). The rules' look
- *  is its card's to read (`useRowRuleLooks`: one selector for all its rows); a change mark
- *  outranks it. */
-export function ColumnRow({ id, index, color, card, rule, icon = true }: { id: string; index: number; color: string; card: string; rule?: RuleLook; icon?: boolean }) {
+/** One of a rows card's rows — a table's column: what kind of value it holds, its name (and in the
+ *  Technical view, its identifier: `RowName`), the display rules that tag it (dots), its type as
+ *  its source names it, and whether it holds personal data. A row that is not a column (no data
+ *  type) shows its entity type's icon instead; neither glyph while the reader hides entity icons
+ *  (`icon`, its card's to read). The rules' look is its card's to read (`useRowRuleLooks`: one
+ *  selector for all its rows); a change mark outranks it. Its card passes the data source's
+ *  identifier property (`identity`), which a row would otherwise read from three stores. */
+export function ColumnRow({ id, index, color, card, rule, icon = true, identity }: { id: string; index: number; color: string; card: string; rule?: RuleLook; icon?: boolean; identity?: string }) {
   const node = useBoardEntity(id)
   const selected = useCanvasStore((s) => s.selectedNodeIds.includes(id))
   const match = useIsMatch(id)
@@ -127,6 +132,8 @@ export function ColumnRow({ id, index, color, card, rule, icon = true }: { id: s
   const typeId = String(node?.data?.type ?? '')
   const type = useViewEntityType(typeId)
   const name = resolveEntityName(node?.data, persona, id)
+  // Only where the tokens make room for it (the row's height is theirs).
+  const technical = t.rowId ? technicalIdentity(node?.data, persona, { identityProperty: identity, urn: id, name }) : undefined
   const data = node?.data as Record<string, unknown> | undefined
   const { raw, pii } = useMemo(() => ({ raw: columnType(data), pii: isPersonalData(data) }), [data])
   const family = FAMILY[dataTypeFamily(raw)]
@@ -151,7 +158,7 @@ export function ColumnRow({ id, index, color, card, rule, icon = true }: { id: s
       {icon && (raw
         ? <Icon className={cn('gx-row-glyph w-3.5 h-3.5 flex-shrink-0 opacity-85', family.tone)} aria-label={family.says} />
         : <DynamicIcon name={type?.visual?.icon ?? generateIconFallback(typeId)} className="gx-row-glyph w-3 h-3 flex-shrink-0 opacity-70" style={{ color: type?.visual?.color ?? color }} />)}
-      <span className="gx-row-name truncate min-w-0 flex-1" title={name}>{name}</span>
+      <RowName name={name} technical={technical} at={t.rowId} />
       {rule && rule.tags.length > 0 && <RuleChipRow tags={rule.tags} size="dot" max={3} className="gx-row-detail flex-shrink-0" />}
       {pii && <ShieldAlert className="gx-row-detail w-3 h-3 flex-shrink-0 text-rose-500" aria-label="Personal data" />}
       {raw && (
@@ -162,6 +169,24 @@ export function ColumnRow({ id, index, color, card, rule, icon = true }: { id: s
       <PortRails end={`${card}#${rowSlot(id)}`} />
       {!change?.startsWith('removed') && <LinkHandle id={id} />}
     </div>
+  )
+}
+
+/** A row's name — and while the Technical view shows IDs (`at`), its column's identifier: on a line
+ *  below the name, or beside it at minimal density, where a row is one line and the name takes its
+ *  width first (the identifier's zero basis, as in the Context View). A row whose identifier is its
+ *  name shows the name alone. */
+function RowName({ name, technical, at }: { name: string; technical?: TechnicalIdentity; at?: 'below' | 'beside' }) {
+  if (!at) return <span className="gx-row-name truncate min-w-0 flex-1" title={name}>{name}</span>
+  return (
+    <span className={cn('flex min-w-0 flex-1', at === 'below' ? 'flex-col justify-center gap-0.5' : 'items-baseline gap-1.5')}>
+      <span className="gx-row-name truncate min-w-0 leading-[16px]" title={name}>{name}</span>
+      {technical && (
+        <span className={cn('gx-row-id gx-row-detail truncate min-w-0 font-mono text-[10px] leading-[12px] text-ink-muted/75', at === 'beside' && 'flex-1 max-w-max')} style={ID_STYLE} title={`${technical.property}: ${technical.value}`}>
+          {technical.value}
+        </span>
+      )}
+    </span>
   )
 }
 

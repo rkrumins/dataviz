@@ -409,6 +409,10 @@ Every new capability ships behind its own switch, off by default.
     or a click away keeps the filter, as a chip on the card's type line; Esc or its × clears it. A
     filter lasts while the board is open, is never saved, and narrows the board, never a trace.
     Lines from the columns it leaves out end on the footer.
+  - **The Technical view's extras on the board:** with IDs shown, a table's columns show their
+    identifiers, as the Context View's rows do — on a line below the name, each row taller by it, or
+    beside the name at minimal density. A card's hover tools offer More, which opens its menu, as
+    the Graph canvas's toolbar does. The Business view has neither.
   - **A trace has the camera from the press of T:** the board frames itself once more a moment
     after its lineage first lands. A trace begun in that moment no longer gets that frame, neither
     over its own framing while it runs nor over the camera it gives back on the way out.

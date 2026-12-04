@@ -26,6 +26,10 @@ export interface BoardTokens {
   /** One row of a rows card, and its footer ("+N more"). */
   rowH: number
   rowsFooter: number
+  /** Where a row draws its column's identifier, while the Technical view shows IDs: on a line of
+   *  its own below the name (the row is taller by it), or beside the name at minimal density,
+   *  where a row keeps to one line. */
+  rowId?: 'below' | 'beside'
   /** The "+N more" tile. */
   moreH: number
   /** Between layers along the reading direction (room for lines to run). */
@@ -65,9 +69,12 @@ const HERO_EXTRA_W = 56
 export function boardTokens(density: CanvasDensity | undefined, opts: { idLine?: boolean; pathLine?: boolean } = {}): BoardTokens {
   const base = BY_DENSITY[density ?? 'comfortable'] ?? BY_DENSITY.comfortable
   const extra = (opts.idLine ? ID_LINE_H : 0) + (opts.pathLine ? PATH_LINE_H : 0)
+  const rowId = opts.idLine ? (base === BY_DENSITY.minimal ? 'beside' : 'below') : undefined
   return {
     ...base,
     cardH: base.cardH + extra,
+    rowH: base.rowH + (rowId === 'below' ? ID_LINE_H : 0),
+    ...(rowId ? { rowId } : {}),
     gapFlow: 120,
     gapComponent: 28,
     levelGap: 72,

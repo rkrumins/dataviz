@@ -73,6 +73,8 @@ function useEntityLook(id: string, node: LineageNode | undefined) {
   return {
     name,
     technical,
+    /** The data source's identifier property, for its rows to name theirs by. */
+    identityProperty,
     typeId,
     typeName: type?.name ?? typeId,
     color: type?.visual?.color ?? generateColorFromType(typeId),
@@ -245,11 +247,12 @@ function CardNote({ id, entity }: { id: string; entity: VisibleEntity }) {
 }
 
 /** The hover tools: focus inside it, search inside it, filter an open table's columns, trace its
- *  lineage, its details — in a trace, trace from it and its details (focusing or searching would
- *  leave the trace); in a draft the reader may write, its grip, and the link handle on its right
- *  edge. On a card they sit on its top edge (the card rises above its neighbours while pointed at:
- *  `.gx-n-card:hover`); in a frame's header, at its right end. Drawn while the pointer is on it
- *  (the board's focus store, which every move off a card clears). */
+ *  lineage, its details, and in the Technical view the rest of its menu — in a trace, trace from it,
+ *  its details and its menu (focusing or searching would leave the trace); in a draft the reader
+ *  may write, its grip, and the link handle on its right edge. On a card they sit on its top edge
+ *  (the card rises above its neighbours while pointed at: `.gx-n-card:hover`); in a frame's header,
+ *  at its right end. Drawn while the pointer is on it (the board's focus store, which every move off
+ *  a card clears). */
 const TOOL = 'nodrag nopan w-[22px] h-[22px] rounded-md flex items-center justify-center text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/10'
 const INLINE_TOOL = 'bg-canvas-elevated/90 shadow-sm'
 
@@ -341,9 +344,28 @@ function HoverTools({ id, name, deep, holds = deep, edge = true, editable = fals
         >
           <Info className="w-3.5 h-3.5" />
         </button>
+        <MoreTool id={id} name={name} className={cn(TOOL, !edge && INLINE_TOOL)} />
       </span>
       {editable && writable && <ConnectHandle id={id} />}
     </>
+  )
+}
+
+/** The rest of its menu, as a right-click opens it — in the Technical view, as on the Graph canvas.
+ *  (An island's or a section's header always offers it: `MenuButton`.) */
+function MoreTool({ id, name, className }: { id: string; name: string; className: string }) {
+  const actions = useBoardActions()
+  if (usePersonaMode() !== 'technical') return null
+  return (
+    <button
+      type="button"
+      className={className}
+      aria-label={`More for ${name}`}
+      title="More"
+      onClick={(e) => { e.stopPropagation(); actions.openMenu(id, e) }}
+    >
+      <Ellipsis className="w-3.5 h-3.5" />
+    </button>
   )
 }
 
@@ -740,7 +762,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
         <PortRails end={id} />
       </div>
       <div className="gx-rows-list">
-        {entity.rows.map((rowId, i) => <ColumnRow key={rowId} id={rowId} index={i} color={look.color} card={id} rule={rowRules[i]} icon={look.showsIcon} />)}
+        {entity.rows.map((rowId, i) => <ColumnRow key={rowId} id={rowId} index={i} color={look.color} card={id} rule={rowRules[i]} icon={look.showsIcon} identity={look.identityProperty} />)}
         {entity.rows.length === 0 && entity.loading && [0, 1, 2].map((i) => (
           <div key={i} className="flex items-center gap-2 px-3 border-t border-black/[0.045] dark:border-white/[0.05]" style={{ height: t.rowH }}>
             <span className="h-2 rounded-full bg-black/[0.07] dark:bg-white/[0.08] animate-pulse" style={{ width: `${55 - i * 12}%` }} />

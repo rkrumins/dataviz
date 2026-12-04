@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { anchorOf, DASH_BUDGET, dashFor, roundedPath, treeRoute } from '../lines/geometry'
+import { rowsCardHeight } from '../layout/board'
 import { boardTokens } from '../layout/tokens'
 import type { VisibleEntity } from '../model/types'
 import type { BoardNode } from '../toFlow'
@@ -15,6 +16,30 @@ function frame(over: Partial<VisibleEntity>): BoardNode {
   } as VisibleEntity
   return { id: 'f', position: { x: 0, y: 0 }, data: { kind: 'entity', entity, arrangement: 'nested', direction: 'LR' } } as BoardNode
 }
+
+describe('where a line meets a table’s column', () => {
+  const rows = ['t/c0', 't/c1', 't/c2', 't/c3', 't/c4']
+  const table = frame({ id: 't', display: 'rows', rows, childCount: 40, loadedChildren: 40, hiddenChildren: 35 })
+
+  it('at the middle of its row, as tall as the card lays it out — the Technical view’s identifier lines too', () => {
+    for (const tokens of [t, boardTokens('comfortable', { idLine: true }), boardTokens('compact', { idLine: true }), boardTokens('minimal', { idLine: true })]) {
+      const at = { x: 0, y: 0, w: tokens.cardW, h: rowsCardHeight(table.data.kind === 'entity' ? table.data.entity : (undefined as never), tokens) }
+      const ys = rows.map((id) => anchorOf({ node: 't', slot: `row:${id}` }, 'in', table, at, tokens).y)
+      const footer = anchorOf({ node: 't', slot: 'more' }, 'in', table, at, tokens).y
+      rows.forEach((_, i) => {
+        // Inside its own row's band, in its middle.
+        expect(ys[i]).toBe(tokens.cardH + i * tokens.rowH + tokens.rowH / 2)
+      })
+      // The last row ends where the footer begins, and the footer's own end sits in the footer.
+      expect(ys[rows.length - 1] + tokens.rowH / 2).toBeLessThanOrEqual(at.h - tokens.rowsFooter)
+      expect(footer).toBe(at.h - tokens.rowsFooter / 2)
+    }
+    // An identifier below the name moves each row down by an identifier line per row above it.
+    const plain = anchorOf({ node: 't', slot: 'row:t/c2' }, 'in', table, box, t).y
+    const ids = boardTokens('comfortable', { idLine: true })
+    expect(anchorOf({ node: 't', slot: 'row:t/c2' }, 'in', table, box, ids).y - plain).toBe((ids.cardH - t.cardH) + 2.5 * (ids.rowH - t.rowH))
+  })
+})
 
 describe('where a line meets an open container', () => {
   it('an island: at its tab', () => {
