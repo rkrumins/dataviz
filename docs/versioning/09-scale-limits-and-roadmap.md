@@ -340,6 +340,114 @@ ever had on `main`. After the first load and four round trips, each page's ends 
 seed was still running after 17 minutes. An end is now read from `main`'s heads
 ([04](04-projection-and-cache.md)), and the seeds before round trips 5 and 6 took 143 s and 158 s.
 
+### Faster landings and seeds, and what was left out
+
+A second pass in December 2026 looked for faster ways to write a full update to Postgres and land
+it in FalkorDB: bulk writes in either, overlapping one with the other, and the storage model. Each
+candidate was measured on the 100k + 100k graph of the round trips above, and kept only if it took
+at least 3% off its step and held at 500k. The harness now reports, for each step, the time per
+statement family, the worker's CPU time, the WAL and full-page images Postgres wrote, the blocks it
+read, and FalkorDB's own run time beside the time spent building each query's parameters (`Probes`,
+`bench_versioning.py`).
+
+Where a round trip's time goes now, with what was kept turned on. The columns overlap: CPU time
+includes decoding Postgres's answers, and a landing reads Postgres while it writes FalkorDB.
+
+| Step | Total | In Postgres | In FalkorDB | Worker CPU | WAL written |
+|------|------:|------:|------:|------:|------:|
+| Export | 38.7 s | 36.9 s | — | 6.2 s | 40 MB |
+| Import | 67.7 s | 41.1 s | — | 32.5 s | 1,490 MB |
+| Publish (its lock held throughout) | 25.8 s | 20.2 s | — | 7.4 s | 537 MB |
+| Landing in FalkorDB | 18.0 s | 12.8 s | 5.7 s | 11.4 s | — |
+| Seed of a new key | 24.9 s | 9.1 s | 12.5 s | 12.2 s | — |
+
+The import's statements spent 13.4 s writing versions, 5.5 s writing the draft's heads, 3.2 s
+recording each row's resolution and 3.0 s staging rows; its WAL held 246,000 full-page images. The
+publish spent 15.4 s copying the draft's versions to `main`, statements Postgres runs on its own.
+
+**Kept:**
+- **The next page is read while this one is written** (`GRAPHVER_PROJECTION_LOOKAHEAD`, on;
+  [04](04-projection-and-cache.md) §3). The landing took 18.0 s instead of 26.8 s and peaked at
+  459 MB instead of 540 MB; the seed took 24.9 s instead of 27.7 s. Export, import and publish don't
+  use it. A pass reading ahead takes a second connection from the pool's overflow.
+- **The deep verify reads FalkorDB 25,000 rows a page, not 5,000**
+  (`GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE`). Each page sorts the whole key again: pages of 5,000 took
+  14.6 s of a 41 s seed, and pages of 25,000 about 5 s. Pages of 50,000 took 4.3 s, but the seed
+  peaked at 364 MB instead of 252 MB.
+- **A seed or reconcile fingerprints what it writes from the hash Postgres stores.** It is no
+  faster, but a payload number that jsonb spells differently (`1e16`, `-0.0`) no longer has every
+  later reconcile rewrite its entity.
+
+**At 500k + 500k**, a seed of a new key and the landing of `main`'s last window (1,000,000 changes)
+again on it, run with reading ahead, without, then with it again, so that neither side always ran
+first:
+
+| Run | Seed of a new key | Landing |
+|---|---:|---:|
+| Reading ahead, first run | 169.8 s | 163.9 s |
+| Without | 128.5 s | 190.8 s |
+| Reading ahead, second run | 119.7 s | 148.8 s |
+
+The first run read from a colder cache: one count of the graph's live relationships took 48.2 s of
+its seed, against 4.4 s and 2.9 s in the other two (§10, Further work, item 9). In the second run
+the landing took 22% less than without and the seed 7% less. Reading ahead peaked 12–26 MB higher,
+at 236–287 MB, and the event loop's p99 lag stayed within 31 ms of the run without. FalkorDB matched
+Postgres after every run. A key of 1,000,000 entities is past the deep verify's ceiling of 500,000,
+so these seeds didn't run it.
+
+**Measured and left out:**
+
+| Candidate | Measured | Why it's out |
+|---|---|---|
+| orjson for every JSONB read | Keeping its types identical to `json`'s (text with a run of 19 or more digits goes to `json`) cost 3.87 µs a payload; `json.loads` takes 2.09 µs | Slower |
+| The import's Python hotspots | No function took 3% of the import on its own; decoding JSON took 5.8 s, over many call sites | Nothing big enough to cut |
+| `COPY` for version rows | 12.8% off those statements, which are a fifth of the import | Under the 25% set for it |
+| Encoding FalkorDB's parameters once, byte for byte as falkordb-py does | Building them took 1.47 s instead of 1.67 s; two seeds took 26.45 s and 27.18 s instead of 26.58 s and 27.38 s | Under 1% |
+| Reading a page's key counts ahead as well | Landing 18.6 s against 18.0 s | No gain |
+| A seed into an empty key skipping its FalkorDB reads | At most 2.1 s (6.6%) of a seed | It needs a guard for urns and relationship ends that more than one entity holds, and a field to resume by; `GRAPH.BULK` would replace it |
+
+**`GRAPH.BULK`, FalkorDB's bulk loader, for a brand-new key**, was tried in a scratch script and not
+built in. The key it loaded matched a seed's, node for node and property for property. A seed's
+writes and reads took 3.9 s and 2.0 s of FalkorDB's time. The bulk load took 0.4 s to send, in three
+calls, and 0.1 s to index, but 2.6 s to encode in plain Python: it would save about 2.8 s, 11%, of a
+24.9 s seed, under the 25% set for it. A load can't resume part-way: one that fails starts again.
+
+**Settings around it**, one round trip each on the same graph, back to back:
+
+| Setting | Import | Publish | Landing | Seed of a new key |
+|---|---:|---:|---:|---:|
+| The defaults | 72.7 s | 27.2 s | 19.0 s | 25.3 s |
+| Import windows of 20,000 rows (`IMPORT_COMMIT_WINDOW`) | 79.1 s | 28.1 s | 18.9 s | 25.4 s |
+| uvloop's event loop | 70.2 s | 26.8 s | 18.5 s | 24.7 s |
+| `synchronous_commit=off` | 73.4 s | 26.0 s | 19.1 s | 24.9 s |
+| `shared_buffers=2GB` | 73.7 s | 25.9 s | 20.3 s | 24.9 s |
+
+With the code and settings unchanged, round trips imported in 66–73 s and landed in 18.0–19.0 s,
+so only the larger window stands out: 9% slower, with its slowest window at 8.8 s instead of 5.4 s
+and 45 MB more memory. With 2 GB of shared buffers, the import and the seed read about a third as
+many blocks from outside them, at no gain in time: the machine's own file cache held those blocks.
+The 128 MB the harness runs with doesn't starve it at this size.
+
+**Storage changes, measured and not made.** Every version row is written to its table and eight
+indexes. Inserting 50,000 node versions into the 100k graph's partition of 4.3M rows wrote 332 MB of
+WAL, with 94,000 full-page images, and took 11.0 s the first time and 3.1 s once its pages were
+cached. The content-hash index wrote 45% of that WAL, the history index 15%, the table 14%, and the
+urn and qualified-name indexes 9% each. Over the eight round trips and the seeds behind these
+numbers, the content-hash, urn, qualified-name and `commit_seq` indexes of that partition were never
+read: their readers are the entity audit and payload lookups by hash, lookups by urn outside the
+import, and the snapshot's change log. Each option below was measured on a copy of 700,000 node
+versions, inserting 50,000 more after a checkpoint, as the median of three runs; all eight indexes
+took 1.63 s and 170 MB of WAL.
+
+| Option | Measured | Costs and risks | Recommendation |
+|---|---|---|---|
+| Carry `content_hash` in the history index (`INCLUDE`) and drop its own index | 1.05 s (−36%); 161 MB of WAL | The history index grows from 93 MB to 159 MB as the 122 MB hash index goes. The three readers by entity and hash (`_payloads_by_content_hash`, `entity_audit.py`) must find the version in the history index, not fetch every version of the entity | Worth doing, as a change of its own: build the index concurrently, move the readers, then drop the old index |
+| Then index urn and qualified name only on versions that set them | 0.66 s (−60%); 139 MB of WAL | A save or an import can rename, so every writer, the publish's copy too, must store whether a version sets them; older rows count as setting them; every reader adds the condition | Needs a design first |
+| Staged payloads in an `UNLOGGED` table | 100,000 payloads: 0.36–0.45 s instead of 0.55–0.66 s; no WAL instead of 85 MB | A crash or failover empties the table, and a missing staged payload reads as `{}` | Drop: 0.2 s of a 68 s import |
+| Row resolutions in an insert-only table | 100,000 resolutions: 0.33 s instead of 1.0 s; 41.5 MB of WAL instead of 79 MB; reading them back through a join costs 0.1–0.19 s more | A new table, and its sweep | Modest: 3.2 s of the import at 100k, 31 s at 500k. Worth doing with the import's next change |
+| lz4 compression of large payloads | No payload reaches 2 KB: nodes average 451 B, relationships 246 B | — | Doesn't apply |
+| Payloads stored once, by content hash | `main` repeats none: the 500k graph's 5.5M node versions have 5.5M distinct hashes. Narrow rows took 3% off the insert | Reading a payload through the join took 25–30% longer; every version row migrates; payloads left by removed drafts need a sweep | Drop |
+
 ### Measuring at your size
 
 CI runs the 1M + 1M graph end to end every week (`.github/workflows/versioning-scale.yml`, also on
@@ -683,6 +791,18 @@ not to the projector.) See [04](04-projection-and-cache.md).
   relies on FalkorDB string ordering matching Postgres `COLLATE "C"` — true for ASCII ids; non-ASCII
   ids could mis-align the diff (needs a keyset upgrade with a shared collation). The projector's own
   replay is keyed by `(label, urn)` and does not depend on it.
+- **An edit to an entity holding a number jsonb spells differently never lands.** Postgres keeps a
+  JSON number as `numeric`: `1e16` reads back as `10000000000000000` and `-0.0` as `0.0`. An edit
+  (`apply_ops`) checks the entity's head against the hash of the payload it read back, not the hash
+  the head stores, so every attempt misses: five `_StaleHead` retries, then it reports contention.
+  `test_jsonb_number_spellings.py` holds this as an expected failure. The fix would check against
+  the stored hash (`_current_values`, `_known_values`).
+- **FalkorDB clamps an integer past 64 bits.** `2**70`, and a float of 2^63 or more, which jsonb
+  gives back as an integer (`1.5e300`), are held as 9223372036854775807. On a relationship, a full
+  seed's field check (`_full_seed_content_error`) reports the difference, and the seed doesn't
+  publish the key: reads keep going to Postgres. That check runs on graphs of up to
+  `GRAPHVER_PROJECTION_VERIFY_DEEP_MAX_ENTITIES` (500,000). Sending such an integer as a double
+  would avoid it.
 
 **Closed since this chapter was written:** the standalone projection worker now carries the
 `on_rollups_stale` hook, so a full seed, a stale window or a heal-reseed queues the rollup rebuild on
@@ -777,6 +897,8 @@ give only their defaults. [Versioned Graph Settings](/guide/versioned-graph-sett
 | `GRAPHVER_PROJECTION_INPROCESS` | off | run the worker lanes inside viz-service, honoured only with `SYNODIC_ROLE=dev`; Compose, Kubernetes and Helm run the versioning worker lanes instead |
 | `GRAPHVER_PROJECTION_CONCURRENCY` | `8` | graphs projected per poll pass |
 | `GRAPHVER_PROJECTION_VERIFY` | on | post-projection count reconcile + bounded heal |
+| `GRAPHVER_PROJECTION_LOOKAHEAD` | on | a paged window's pass, a streamed reconcile and the deep verify read their next page while the one before it is written or compared; FalkorDB writes stay in order. The first two read on a second connection from the pool's overflow (`GRAPHVER_POOL_MAX_OVERFLOW`). At 100k + 100k a landing took 18.0 s instead of 26.8 s (§2) |
+| `GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE` | `25000` | rows a page of the full seed's deep verify reads from FalkorDB; each page sorts the whole key again, so smaller pages cost more sorts and larger ones more memory (§2) |
 | `GRAPHVER_REBUILD_TIMEOUT_SECS` | `900` | budget for an explicit operator rebuild |
 | `GRAPHVER_VERSIONED_WRITES` | on | write-through: every provider write → an audited commit, which the projector carries to FalkorDB. `0` opts out only data sources without version control; a versioned graph is always written through versioning |
 | `GRAPHVER_FALKOR_MAX_RESIDENT` / `_BUDGETS` | `0` (not acted on) | per-provider RAM-budget eviction, which Graph residency replaces |
@@ -1096,6 +1218,47 @@ are set for 100k + 100k. A missed target is reported but doesn't fail the run. T
      passed while statements at one row still time out.
    - *Done when* a pass whose every statement times out fails within about twice its time box,
      with a last error naming the statement.
+
+9. **A verify's count of live relationships reads the graph's whole relationship history.**
+   - *Measured.* Every pass's verify, and the drift report, compare FalkorDB's relationships with a
+     count of distinct (source, type, target) triples over the live heads' versions
+     (`pg_live_counts_projectable`, `reconcile.py`). At 100k + 100k Postgres probes each head's
+     version, about 0.5 s. At 500k + 500k it hashes the whole partition holding the graph's
+     relationship versions instead (4.6 GB: 5.5M versions, every branch's) and scans the heads'
+     partition: 10.3 s with part of it cached, and 48.2 s in a seed on a cold cache (§2, Faster
+     landings and seeds). It keeps that plan when its estimates are right: with the partitions named,
+     so their own statistics count, it took 7.9 s.
+   - *Where to start.*
+     - Probe each live head's version (`LATERAL`, as `digest.py` reads versions; `OFFSET 0` keeps
+       the planner from flattening it, as in `snapshot.py`): 4.1 s in the same cache state, reading
+       630,000 blocks from outside shared buffers instead of 996,000.
+     - Or count from the heads alone, which carry each relationship's ends and type: 1.0 s, and the
+       same 500,000 here. First prove the heads always hold what the count reads from the version.
+       A writer of this release sets them itself; the trigger that fills them for older writers
+       turns empty ends into NULLs and takes a missing type from the payload, where the count drops
+       a version that has no type.
+   - *Done when* the count reads no more than the live heads and one version each, so its cost
+     follows the live relationships, not their history.
+
+10. **A landing's first page of each kind reads past the graph's earlier versions.**
+    - *Measured.* A window lands 20,000 version rows a page: `… WHERE graph_id, branch_id,
+      commit_seq in the window AND id > :after ORDER BY id LIMIT 20000` (`_window_pages`,
+      `projection.py`). At 500k + 500k, for the window that wrote `main`'s last 500,000 node
+      versions, Postgres read the first page through the primary key `(graph_id, id)` in id order,
+      filtering as it went, as if the window's rows were spread through it. They are the newest, so
+      it passed the graph's 5,000,000 earlier versions first: 9.4 s for the node versions and 5.7 s
+      for the relationship versions, against 0.3–2.0 s for each second page. The landings above
+      spent 13–23 s reading node pages and 9–16 s reading relationship pages, 26 of each. Postgres
+      picks that plan once the partition's statistics know how big the window is, as they did here.
+      At 100k their estimate was one row, and it read the window through a `commit_seq` index and
+      sorted it.
+    - *Where to start.* Key the pages by `(commit_seq, id)` over an index on
+      `(graph_id, branch_id, commit_seq, id)`, which would replace `ix_nv_branch_changeset` and
+      `ix_ev_branch_changeset`, with the cursor holding both. That is an index change on the two
+      largest tables, so it goes with the storage changes (§2, Faster landings and seeds). Don't
+      start the first page at an id made from the window's commit time instead: version ids come
+      from the writers' clocks, and one that ran behind would put a row of the window before it.
+    - *Done when* every page of a window costs about the same, first or last, at 100k and 500k.
 
 ---
 
