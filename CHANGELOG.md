@@ -112,7 +112,8 @@ five times the changes.
   it builds the draft's change list and saves it for the web processes, which read it from
   Postgres. It also kept a copy, which nothing in the worker reads: for 200,000 changes, over
   100 MB taken from the jobs after it. Three 100k + 100k round trips in one process peaked at
-  744 MB instead of 879 MB.
+  744 MB instead of 879 MB. An import that publishes itself builds one only when its publish is
+  skipped and its draft waits for review.
 
 ### Upgrading
 

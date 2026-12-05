@@ -602,7 +602,8 @@ class ImportExportService:
           content;
         * ``skipped``, with ``reason``: more rows were refused than the import's ``maxRefusedRows``
           allows (none, by default), or the draft can't be published (it fell behind main while
-          the file was imported, …). The draft waits for review.
+          the file was imported, …). The draft waits for review, its change list built
+          (:meth:`_keep_review`).
 
         Within the budget, the draft is published without its refused rows, and ``refusedRows``, on
         whichever note it gets, says how many. Never raised: the import is complete whatever happens
@@ -633,6 +634,21 @@ class ImportExportService:
             logger.warning("import job %s did not publish itself: %s", job_id, exc)
             note = {"state": "skipped", "reason": _refusal(exc)}
         await self._note_publish(job_id, note)
+        if note["state"] == "skipped":
+            await self._keep_review(ws, ds, graph_id, branch_id)
+
+    async def _keep_review(self, ws, ds, graph_id: str, branch_id: str) -> None:
+        """The change list and tree of an import's draft that was to publish itself and waits for
+        review instead, built now and kept for whoever opens it, as an import that doesn't publish
+        itself keeps them (``ImportWorker._keep_change_list``). Never raised: built when first
+        opened instead."""
+        try:
+            ontology = (await self._ontology_resolver(ws, ds)
+                        if self._ontology_resolver is not None else None)
+            await self._svc.keep_change_sets(graph_id=graph_id, branch_id=branch_id,
+                                             containment_edge_types=(ontology or {}).get("containment") or [])
+        except Exception as exc:  # noqa: BLE001 — best effort
+            logger.warning("keeping the change list of draft %s failed: %s", branch_id, exc)
 
     async def _note_publish(self, import_job_id: str, note: Dict[str, Any], *,
                             keep: Tuple[str, ...] = ()) -> None:
@@ -1265,7 +1281,8 @@ class ImportExportService:
         the transfer lane's, which keeps a large squash alive while it says nothing until it lands;
         called without one, the job is taken here (:func:`.import_worker.lease_job`). The hook's
         answer is the job's summary, and a refusal fails the job; both through the fenced finish.
-        A refusal hands the draft back (``publishing`` → ``open``) once the job has failed. A busy
+        A refusal hands the draft back (``publishing`` → ``open``) once the job has failed, an
+        import's own draft with its change list built for its review (:meth:`_keep_review`). A busy
         graph is asked again first (:meth:`_publish_once`). An import's own publish that finds main
         moved pulls and publishes again first (:meth:`_pull_and_publish`).
 
@@ -1297,6 +1314,9 @@ class ImportExportService:
                              "could finish")
         if "error" in result:
             await self._svc.release_publishing(graph_id=job["graphId"], branch_id=job["branchId"])
+            if job.get("importJobId"):          # an import's own draft: it waits for review now
+                await self._keep_review(job["workspaceId"], job["dataSourceId"], job["graphId"],
+                                        job["branchId"])
         return result
 
     async def _publish_once(self, job: Dict[str, Any], lease: Lease) -> Dict[str, Any]:

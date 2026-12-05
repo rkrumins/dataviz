@@ -2071,9 +2071,12 @@ async def _analyze_staged() -> None:
     """Refresh the planner's statistics of ``import_rows`` once a job's rows are staged, before its
     first window reads them. Until then they describe the table without the job and take its rows
     for a handful, so a window's read of a few thousand of them can be planned as a read of all of
-    them. Best effort (it needs the table's owner), as :func:`_analyze_graph`."""
+    them. Best effort (it needs the table's owner), as :func:`_analyze_graph`. Another ANALYZE of
+    the table (another import's, an operator's) holds its lock for as long as that takes, so this
+    waits for it five seconds at most, then goes on with the statistics there are."""
     try:
         async with db.graphver_session() as s:
+            await s.execute(text("SET LOCAL lock_timeout = '5s'"))
             await s.execute(text(f"ANALYZE {ImportRowORM.__table__.fullname}"))
     except Exception as exc:                                     # noqa: BLE001 — best effort
         logger.warning("import: could not refresh the staged rows' statistics: %s", exc)
