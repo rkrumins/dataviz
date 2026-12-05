@@ -11,7 +11,7 @@
  * sections). A child two open containers would draw is drawn once, by the one that owns it, and
  * as an alias in the other.
  */
-import type { ContainmentIndex } from '@/lib/storeIndex'
+import { PassingNodes, type ContainmentIndex } from '@/lib/storeIndex'
 import type { LineageNode } from '@/store/canvas'
 import {
   TOP, aliasId, moreTileId, skeletonId,
@@ -91,22 +91,74 @@ function labelOf(node: LineageNode | undefined, id: string): string {
 /** Children in a stable order: by name, then id — never the order pages or a draft overlay landed
  *  them in, so a reload or a save never reshuffles a container. */
 export function stableOrder(ids: readonly string[], nodeIndex: ReadonlyMap<string, LineageNode>): string[] {
-  return [...ids].sort((a, b) => {
-    const byName = COLLATOR.compare(labelOf(nodeIndex.get(a), a), labelOf(nodeIndex.get(b), b))
-    return byName !== 0 ? byName : a < b ? -1 : a > b ? 1 : 0
-  })
+  return [...ids].sort(byName(nodeIndex))
+}
+
+const byName = (nodeIndex: ReadonlyMap<string, LineageNode>) => (a: string, b: string) => {
+  const name = COLLATOR.compare(labelOf(nodeIndex.get(a), a), labelOf(nodeIndex.get(b), b))
+  return name !== 0 ? name : a < b ? -1 : a > b ? 1 : 0
 }
 
 const NO_CHAIN: readonly string[] = []
 
 /** An open container's children in order, kept per list of loaded children (the containment
- *  index's, the same array until what it holds changes) while what is loaded and what it keeps are
- *  the same — opening, closing, Show more or a glide re-sort nothing (a container of 100,000 used
- *  to be sorted whole on every change of the board). */
-const SORTED = new WeakMap<readonly string[], { nodeIndex: ReadonlyMap<string, LineageNode>; kept: ReadonlySet<string> | undefined; found: ReadonlySet<string> | undefined; sorted: string[] }>()
+ *  index's, the same array until what it holds changes) while each child's node and what it keeps
+ *  are the same — opening, closing, Show more, a glide or a page landing elsewhere re-sort nothing
+ *  (a container of 100,000 used to be sorted whole on every change of the board), and a child's
+ *  name filled in re-sorts its container. */
+const SORTED = new WeakMap<readonly string[], {
+  nodeIndex: ReadonlyMap<string, LineageNode>
+  /** The node of each child in the list, when it was sorted. */
+  nodes: readonly (LineageNode | undefined)[]
+  kept: ReadonlySet<string> | undefined
+  found: ReadonlySet<string> | undefined
+  sorted: string[]
+}>()
+
+const sameNodes = (ids: readonly string[], nodes: readonly (LineageNode | undefined)[], nodeIndex: ReadonlyMap<string, LineageNode>) => {
+  for (let i = 0; i < ids.length; i++) if (nodeIndex.get(ids[i]) !== nodes[i]) return false
+  return true
+}
 /** The top of the board in order, per loaded graph (its nodes array, its containment, what is kept
  *  at the top). */
 const TOP_ORDER = new WeakMap<readonly LineageNode[], { containment: ContainmentIndex; kept: ReadonlySet<string> | undefined; order: string[] }>()
+/** The top of the board followed from one landing to the next — a landing's own entities, and
+ *  those it gave a parent or a loaded parent, are tested again, not every loaded one — and its
+ *  order as last sorted. */
+const TOP_PASSING = new PassingNodes()
+let topSorted: { ids: ReadonlySet<string>; order: string[] } | null = null
+
+/** `order` — the sorted `before` — with the ids a landing touched placed again: taken out, and
+ *  those at the top now put back where they sort. The same array when none was or is at the top. */
+function placedAgain(
+  order: string[],
+  { before, touched }: { before: ReadonlySet<string>; touched: ReadonlySet<string> },
+  ids: ReadonlySet<string>,
+  nodeIndex: ReadonlyMap<string, LineageNode>,
+): string[] {
+  const back = stableOrder([...touched].filter((id) => ids.has(id)), nodeIndex)
+  let out = false
+  for (const id of touched) if (before.has(id)) { out = true; break }
+  if (back.length === 0 && !out) return order
+  const rest = out ? order.filter((id) => !touched.has(id)) : order
+  const compare = byName(nodeIndex)
+  const placed: string[] = []
+  let i = 0
+  for (const id of back) {
+    // The first of the rest, from here on, that sorts after it.
+    let lo = i
+    let hi = rest.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (compare(rest[mid], id) < 0) lo = mid + 1
+      else hi = mid
+    }
+    for (; i < lo; i++) placed.push(rest[i])
+    placed.push(id)
+  }
+  for (; i < rest.length; i++) placed.push(rest[i])
+  return placed
+}
 
 /** An open container drawing what it holds inside it (not a rows card). */
 const isOpenFrame = (item: VisibleItem | undefined): item is VisibleEntity =>
@@ -207,9 +259,12 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     const keptHere = kept?.get(id)
     const foundHere = narrowed?.get(id)?.found
     const hit = SORTED.get(raw)
-    if (hit && hit.nodeIndex === nodeIndex && hit.kept === keptHere && hit.found === foundHere) return hit.sorted
+    if (hit && hit.kept === keptHere && hit.found === foundHere && (hit.nodeIndex === nodeIndex || sameNodes(raw, hit.nodes, nodeIndex))) {
+      hit.nodeIndex = nodeIndex
+      return hit.sorted
+    }
     const sorted = stableOrder(loaded, nodeIndex)
-    SORTED.set(raw, { nodeIndex, kept: keptHere, found: foundHere, sorted })
+    SORTED.set(raw, { nodeIndex, nodes: raw.map((k) => nodeIndex.get(k)), kept: keptHere, found: foundHere, sorted })
     return sorted
   }
 
@@ -424,13 +479,16 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     const hit = TOP_ORDER.get(nodes)
     if (hit && hit.containment === containment && hit.kept === keptTop) rootIds = hit.order
     else {
-      const top: string[] = []
-      for (const n of nodes) {
-        if (!isDrawable(n.id, n) || (isRevealOnly(n) && !keptTop?.has(n.id))) continue
+      const atTop = (n: LineageNode) => {
+        if (!isDrawable(n.id, n) || (isRevealOnly(n) && !keptTop?.has(n.id))) return false
         const parentEdge = containment.parentEdgeOf.get(n.id)
-        if (!parentEdge || !nodeIndex.has(parentEdge.source)) top.push(n.id)
+        return !parentEdge || !nodeIndex.has(parentEdge.source)
       }
-      rootIds = stableOrder(top, nodeIndex)
+      const { ids, since } = TOP_PASSING.of(nodes, containment, atTop, keptTop)
+      rootIds = since && topSorted?.ids === since.before
+        ? placedAgain(topSorted.order, since, ids, nodeIndex)
+        : stableOrder([...ids], nodeIndex)
+      topSorted = { ids, order: rootIds }
       TOP_ORDER.set(nodes, { containment, kept: keptTop, order: rootIds })
     }
   }

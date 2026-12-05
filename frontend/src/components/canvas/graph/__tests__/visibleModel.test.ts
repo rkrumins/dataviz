@@ -2,12 +2,15 @@
  * What the board shows: the top level first, an open container's window of children with a
  * "+N more" tile for the rest, leaf children as rows, skeletons while a first page loads.
  */
-import { describe, expect, it } from 'vitest'
+import fc from 'fast-check'
+import { describe, expect, it, vi } from 'vitest'
 
-import type { LineageNode } from '@/store/canvas'
+import { edgesDerived, nodeIndexOf, nodesDerived } from '@/lib/storeIndex'
+import type { LineageEdge, LineageNode } from '@/store/canvas'
 import { rowsCardHeight } from '../layout/board'
 import { boardTokens } from '../layout/tokens'
 import { TOP, moreTileId, skeletonId, type VisibleEntity } from '../model/types'
+import { stableOrder } from '../model/visibleModel'
 import { contains, estate, node, tree, type Estate } from './fixtures'
 
 const entity = (t: ReturnType<typeof tree>, id: string) => t.items.get(id) as VisibleEntity
@@ -365,5 +368,148 @@ describe('a column filter — Filter columns on a table', () => {
     expect(rowsCardHeight(table, tokens)).toBe(tokens.cardH + tokens.rowH + tokens.rowsFooter + 6)
     // Not narrowed, a table with nothing to list has no row for it.
     expect(rowsCardHeight({ ...table, narrowed: undefined }, tokens)).toBe(tokens.cardH + tokens.rowsFooter + 6)
+  })
+})
+
+/** A page landing as the store lands one: appended, some nodes filled in where they stand, and
+ *  told to the indexes. */
+const landed = (est: Estate, nodes: LineageNode[], edges: LineageEdge[], fill = new Map<number, LineageNode>()): Estate => {
+  const next = { nodes: est.nodes.concat(nodes), edges: est.edges.concat(edges) }
+  for (const [i, n] of fill) next.nodes[i] = n
+  nodesDerived(next.nodes, est.nodes, fill.keys())
+  edgesDerived(next.edges, est.edges)
+  return next
+}
+
+describe('a container’s order, kept from one change to the next', () => {
+  const opened = (est: Estate) => tree(est, { expanded: new Set(['d0']), windows: { d0: 36 } }).children.get('d0')
+
+  it('is not sorted again for a page landing elsewhere', () => {
+    const est = estate(2, 20)
+    const before = opened(est)
+    const compares = vi.spyOn(Intl.Collator.prototype, 'compare', 'get')
+    try {
+      const after = opened(landed(est, [node('d1.sX', 'system')], [contains('d1', 'd1.sX')]))
+      expect(after).toEqual(before)
+      // The two domains at the top are compared; d0's twenty systems are not.
+      expect(compares.mock.calls.length).toBeLessThan(5)
+    } finally {
+      compares.mockRestore()
+    }
+  })
+
+  it('follows a child’s name filled in', () => {
+    const est = estate(1, 20)
+    expect(opened(est)![0]).toBe('d0.s0')
+    const nodes = est.nodes.slice()
+    const at = nodes.findIndex((n) => n.id === 'd0.s0')
+    nodes[at] = node('d0.s0', 'system', 'zz last')
+    const kids = opened({ nodes, edges: est.edges })!
+    expect(kids[kids.length - 1]).toBe('d0.s0')
+  })
+})
+
+describe('the top of the board, followed from one landing to the next', () => {
+  const LABELS = [undefined, 'Alpha', 'alpha', 'beta', 'item 2', 'item 10', 'Émile', '']
+  const top = (id: string, label: string | undefined, urn: string, more: Record<string, unknown> = {}) =>
+    ({ id, type: 'gx', position: { x: 0, y: 0 }, data: { label, urn, type: 'domain', ...more } }) as unknown as LineageNode
+  /** A node filled in where it stands: its name (0), whether a reveal alone brought it (1), or
+   *  whether it is a ghost (2). */
+  const refill = (n: LineageNode, how: number, label: number) => ({
+    ...n,
+    data: how === 1 ? { ...n.data, viaReveal: !n.data?.viaReveal }
+      : how === 2 ? { ...n.data, type: n.data?.type === 'ghost' ? 'domain' : 'ghost' }
+        : { ...n.data, label: LABELS[label] },
+  }) as LineageNode
+
+  /** Every node tested with indexes built whole, and sorted: what the top of the board is. */
+  const reference = (v: Estate, kept: ReadonlySet<string>) => {
+    const index = new Map<string, LineageNode>()
+    for (const n of v.nodes) {
+      index.set(n.id, n)
+      const urn = n.data?.urn as string | undefined
+      if (urn && urn !== n.id && !index.has(urn)) index.set(urn, n)
+    }
+    const parentOf = new Map<string, string>()
+    for (const e of v.edges) if (!parentOf.has(e.target)) parentOf.set(e.target, e.source)
+    const ids = new Set<string>()
+    for (const n of v.nodes) {
+      if (n.id.startsWith('logical:') || n.data?.type === 'ghost' || (n.data?.viaReveal === true && !kept.has(n.id))) continue
+      const parent = parentOf.get(n.id)
+      if (parent === undefined || !index.has(parent)) ids.add(n.id)
+    }
+    return stableOrder([...ids], index)
+  }
+
+  const step = fc.oneof(
+    // A landing: entities (named alike, apart only by case or number, or not at all; some brought
+    // by a reveal alone, ghosts, logical groups; urns their own, shared, or an id still to come),
+    // containment to and from them, loaded parents, parents not loaded yet and aliases, and some
+    // entities filled in where they stand.
+    { weight: 6, arbitrary: fc.record({
+      kind: fc.constant('land' as const),
+      nodes: fc.array(fc.tuple(fc.nat(LABELS.length - 1), fc.nat(4), fc.nat(2)), { maxLength: 6 }),
+      edges: fc.array(fc.tuple(fc.nat(40), fc.nat(40)), { maxLength: 6 }),
+      fill: fc.array(fc.tuple(fc.nat(40), fc.nat(2), fc.nat(LABELS.length - 1)), { maxLength: 3 }),
+    }) },
+    // What a reveal keeps at the top changed; entities and containment removed; an older version
+    // drawn again; another board drawn in between.
+    { weight: 1, arbitrary: fc.record({ kind: fc.constant('keep' as const), at: fc.nat(40) }) },
+    { weight: 1, arbitrary: fc.record({ kind: fc.constant('rewrite' as const), at: fc.nat(40) }) },
+    { weight: 1, arbitrary: fc.record({ kind: fc.constant('older' as const), back: fc.nat(3) }) },
+    { weight: 1, arbitrary: fc.record({ kind: fc.constant('elsewhere' as const) }) },
+  )
+
+  it('is the top found and sorted whole, however the board got there', () => {
+    fc.assert(fc.property(fc.array(step, { minLength: 1, maxLength: 16 }), (steps) => {
+      let fresh = 0
+      let v: Estate = { nodes: [], edges: [] }
+      const versions = [v]
+      let kept: ReadonlySet<string> = new Set()
+      for (const s of steps) {
+        let drawn = v
+        if (s.kind === 'land') {
+          const fill = new Map<number, LineageNode>()
+          if (v.nodes.length > 0) for (const [i, how, label] of s.fill) fill.set(i % v.nodes.length, refill(v.nodes[i % v.nodes.length], how, label))
+          const added = s.nodes.map(([label, flag, urnKind]) => {
+            const id = `${flag === 3 ? 'logical:' : ''}t${fresh++}`
+            const urn = urnKind === 0 ? `t${fresh + 1}` : urnKind === 1 ? 'p0' : id
+            return top(id, LABELS[label], urn, flag === 1 ? { viaReveal: true } : flag === 2 ? { type: 'ghost' } : {})
+          })
+          const ends = ['x', 'p0', `t${fresh}`, `t${fresh + 1}`, ...v.nodes.map((n) => n.id), ...added.map((n) => n.id)]
+          const edges = s.edges.map(([a, b]) =>
+            ({ id: `c${fresh++}`, source: ends[a % ends.length], target: ends[b % ends.length], data: { edgeType: 'CONTAINS' } }) as LineageEdge)
+          drawn = v = landed(v, added, edges, fill)
+          versions.push(v)
+        } else if (s.kind === 'keep') {
+          kept = new Set(v.nodes.filter((_, i) => i % 3 === s.at % 3).map((n) => n.id))
+        } else if (s.kind === 'rewrite') {
+          drawn = v = { nodes: v.nodes.filter((_, i) => i !== s.at % Math.max(1, v.nodes.length)), edges: v.edges.filter((_, i) => i % 4 !== s.at % 4) }
+          versions.push(v)
+        } else if (s.kind === 'older') {
+          drawn = versions[Math.max(0, versions.length - 1 - s.back)]
+        } else {
+          tree(estate(2, 1))
+          continue
+        }
+        expect(tree(drawn, { kept: new Map([[TOP, kept]]) }).roots).toEqual(reference(drawn, kept))
+      }
+    }), { numRuns: 400 })
+  })
+
+  it('places a landing’s own entities in its order, comparing a handful of names', () => {
+    const est = estate(300, 1)
+    const before = tree(est).roots
+    expect(before).toHaveLength(300)
+    const next = landed(est, [node('d150x', 'domain'), node('d7.s9', 'system')], [contains('d7', 'd7.s9')])
+    const compares = vi.spyOn(Intl.Collator.prototype, 'compare', 'get')
+    let roots: readonly string[]
+    try {
+      roots = tree(next).roots
+      expect(compares.mock.calls.length).toBeLessThan(25)
+    } finally {
+      compares.mockRestore()
+    }
+    expect(roots).toEqual(stableOrder([...before, 'd150x'], nodeIndexOf(next.nodes)))
   })
 })

@@ -6,11 +6,15 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
-import { containmentIndexOf } from '@/lib/storeIndex'
+import { containmentIndexOf, edgesDerived } from '@/lib/storeIndex'
 import type { AggregatedEdgeInfo } from '@/providers/GraphDataProvider'
 import type { LineageEdge } from '@/store/canvas'
+import { normalizeEdgeType } from '@/store/schema'
 import { OrderMemory } from '../layout/orderMemory'
-import { boundaryStubs, endPlacer, fanSlots, foldIntoDecks, foldStubs, lineFrontier, LineMemory, linkTypesOf, presentLines, projectLines, siblingLinks, TOP, type BoardLine } from '../model/lines'
+import {
+  boundaryStubs, endPlacer, fanSlots, foldIntoDecks, foldStubs, lineFrontier, LineMemory, linkTypesOf, presentLines, projectLines,
+  RelationshipSplit, siblingLinks, TOP, type BoardLine,
+} from '../model/lines'
 import { moreTileId, type VisibleTree } from '../model/types'
 import { estate, node, tree, type Estate } from './fixtures'
 
@@ -524,5 +528,94 @@ describe('lines meeting a deck', () => {
   it('leaves the lines alone when nothing is folded', () => {
     const lines = [lineOf('a', 'b')]
     expect(foldIntoDecks(lines, new Map())).toBe(lines)
+  })
+})
+
+describe('lineage and links, split from the loaded relationships', () => {
+  const TYPES = ['CONTAINS', 'FLOWS_TO', 'USES', 'TRANSFORMS', 'uses']
+  const rel = (id: string, type: string) => ({ id, source: 'a', target: 'b', data: { edgeType: type } }) as LineageEdge
+  const contains = (t: string): boolean => t === 'CONTAINS'
+  /** Every relationship split again: what the board drew from. */
+  const whole = (edges: readonly LineageEdge[], isContainment: (t: string) => boolean, linkTypes: readonly string[]) => {
+    const linked = new Set(linkTypes)
+    const relationships: LineageEdge[] = []
+    const linkEdges: LineageEdge[] = []
+    for (const e of edges) {
+      const type = normalizeEdgeType(e)
+      if (isContainment(type)) continue
+      if (linked.has(type)) linkEdges.push(e)
+      else relationships.push(e)
+    }
+    return { relationships, linkEdges }
+  }
+  /** A landing's relationships, appended as the store appends them. */
+  const landed = (edges: LineageEdge[], more: LineageEdge[]) => {
+    containmentIndexOf(edges, ['CONTAINS'])
+    const next = edges.concat(more)
+    edgesDerived(next, edges)
+    return next
+  }
+
+  it('is every relationship split again, followed from one landing to the next', () => {
+    fc.assert(fc.property(fc.array(fc.record({
+      kind: fc.constantFrom('land', 'land', 'land', 'rewrite', 'containment', 'links'),
+      types: fc.array(fc.nat(TYPES.length - 1), { maxLength: 5 }),
+      ask: fc.nat(3),
+    }), { maxLength: 14 }), (steps) => {
+      const split = new RelationshipSplit()
+      let edges: LineageEdge[] = []
+      let isContainment: (t: string) => boolean = contains
+      let linkTypes: readonly string[] = ['USES']
+      let fresh = 0
+      let last: ReturnType<RelationshipSplit['of']> | null = null
+      // Nothing but containment since the last split.
+      let same = false
+      for (const s of steps) {
+        if (s.kind === 'land') {
+          const more = s.types.map((t) => rel(`r${fresh++}`, TYPES[t]))
+          if (more.some((e) => !isContainment(normalizeEdgeType(e)))) same = false
+          edges = landed(edges, more)
+        } else {
+          same = false
+          if (s.kind === 'rewrite') edges = edges.filter((_, i) => i % 3 !== 1)
+          else if (s.kind === 'containment') isContainment = isContainment === contains ? (t) => t === 'CONTAINS' || t === 'TRANSFORMS' : contains
+          else linkTypes = linkTypes.length === 1 ? ['USES', 'FLOWS_TO'] : ['USES']
+        }
+        if (s.ask === 0) continue
+        const got = split.of(edges, isContainment, linkTypes)
+        expect(got).toEqual(whole(edges, isContainment, linkTypes))
+        if (last && same) {
+          expect(got.relationships).toBe(last.relationships)
+          expect(got.linkEdges).toBe(last.linkEdges)
+        }
+        last = got
+        same = true
+      }
+    }), { numRuns: 300 })
+  })
+
+  it('splits only what a landing brought, and keeps its arrays when that was containment alone', () => {
+    const split = new RelationshipSplit()
+    let asked = 0
+    const isContainment = (t: string) => {
+      asked++
+      return t === 'CONTAINS'
+    }
+    const linkTypes = ['USES']
+    let edges = landed([], Array.from({ length: 1000 }, (_, i) => rel(`r${i}`, TYPES[i % 3])))
+    const first = split.of(edges, isContainment, linkTypes)
+    expect(asked).toBe(1000)
+    asked = 0
+    edges = landed(edges, [rel('c:new', 'CONTAINS')])
+    const second = split.of(edges, isContainment, linkTypes)
+    expect(asked).toBe(1)
+    expect(second.relationships).toBe(first.relationships)
+    expect(second.linkEdges).toBe(first.linkEdges)
+    asked = 0
+    edges = landed(edges, [rel('f:new', 'FLOWS_TO')])
+    const third = split.of(edges, isContainment, linkTypes)
+    expect(asked).toBe(1)
+    expect(third.relationships).toEqual([...first.relationships, edges[edges.length - 1]])
+    expect(third.linkEdges).toBe(first.linkEdges)
   })
 })

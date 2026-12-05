@@ -490,6 +490,16 @@ Every new capability ships behind its own switch, off by default.
     their way there (moving each card's frame, and sizing a card that grows or shrinks) and bends the
     lines and the Tree's branches that meet them, frame by frame, and nothing renders until it is
     over. A card taken in hand ends a glide; one that comes into view mid-glide joins it where it is.
+  - **A page costs what it brings, however much is loaded:** each page that landed cost what the
+    board held, not what it brought — the store copied its lists, the node and containment indexes
+    were built again whole (each child list included), and the board found its top level again
+    among everything loaded, sorted and counted it, and split every loaded relationship into lineage
+    and links. The indexes now follow the store from one version to the next, grown by what each
+    page adds (any other change still builds them whole), and the board asks only what a page
+    touched: its top level keeps its order with what landed put in place, and the top's count and
+    the lines' split follow each landing. At 100,000 loaded, a page of 100 costs 0.8 ms in the
+    store and its indexes (38–86 ms before, over two runs) and 13 ms for the board's visible tree
+    (18–31 ms before).
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

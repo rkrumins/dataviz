@@ -303,7 +303,8 @@ async function step(page, fixture, label, act) {
     toFlow: t('board.toFlow') && +t('board.toFlow').max.toFixed(1),
     rels: m.rels,
     cells: m.cells,
-    rebuilds: (m.probes?.counts?.['index.nodes'] ?? 0) + (m.probes?.counts?.['index.containment'] ?? 0),
+    // Indexes built whole (`lib/storeIndex.ts`): a landing derives them from what it adds.
+    rebuilds: m.probes?.counts?.['index.full'] ?? 0,
     indexes: +((t('index.nodes')?.total ?? 0) + (t('index.containment')?.total ?? 0)).toFixed(1),
     primed: m.probes?.counts?.['prime.rows'] ?? 0,
     // Containers whose room a landing took (the board's budget hands out room before pages land).
@@ -763,8 +764,9 @@ try {
       // 100,000 loaded as at 1,000 (≤ 12 ms).
       const landing = (label, row) => {
         const cost = { merge: row.merge?.total ?? 0, indexes: row.indexes ?? 0, visible: row.visible, lines: row.lines, layout: row.layout, toFlow: row.toFlow }
-        results[fixture].push({ label: `a page of 100 at ${label}`, held: row.held, ...cost })
-        console.log(`    a page of 100 at ${label} (${row.held.toLocaleString()} loaded): merge ${cost.merge} ms, indexes ${cost.indexes} ms · visible ${cost.visible}, lines ${cost.lines}, layout ${cost.layout}, toFlow ${cost.toFlow} ms`)
+        results[fixture].push({ label: `a page of 100 at ${label}`, held: row.held, ...cost, rebuilds: row.rebuilds })
+        console.log(`    a page of 100 at ${label} (${row.held.toLocaleString()} loaded): merge ${cost.merge} ms, indexes ${cost.indexes} ms (${row.rebuilds} built whole) · visible ${cost.visible}, lines ${cost.lines}, layout ${cost.layout}, toFlow ${cost.toFlow} ms`)
+        if (row.rebuilds > 0) fail(fixture, `a page of 100 at ${label} built ${row.rebuilds} index(es) whole — a landing derives them from what it adds`)
       }
       // The whole top level: the 300 domains are among its 1,300.
       for (let i = 1; i <= 10 && (await isDrawn(page, 'more:__top__')); i++) {

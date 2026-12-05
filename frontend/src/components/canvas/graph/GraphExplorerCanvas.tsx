@@ -34,7 +34,7 @@ import type { Edge, NodeMouseHandler, ReactFlowInstance } from '@xyflow/react'
 import { Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { isApplePlatform } from '@/lib/platform'
-import { childrenOf, containmentIndexOf, nodeIndexOf } from '@/lib/storeIndex'
+import { PassingNodes, childrenOf, containmentIndexOf, nodeIndexOf } from '@/lib/storeIndex'
 import { toCanvasEdge, toCanvasNode } from '@/lib/canvasNodeMapper'
 import { targetFromLine } from '@/lib/drawerEdgeTarget'
 import { generateColorFromType } from '@/lib/type-visuals'
@@ -128,7 +128,7 @@ import type { SiblingEdge } from './layout/order'
 import { OrderMemory } from './layout/orderMemory'
 import { boardTokens, frameChrome } from './layout/tokens'
 import {
-  boundaryStubs, fanSlots, FOLD, foldIntoDecks, foldStubs, LINEAGE_KEY, lineFrontier, LineMemory, linkTypesOf, portCounts, presentLines, siblingLinks, TOP,
+  boundaryStubs, fanSlots, FOLD, foldIntoDecks, foldStubs, LINEAGE_KEY, lineFrontier, LineMemory, linkTypesOf, portCounts, presentLines, RelationshipSplit, siblingLinks, TOP,
   type BoardLine, type PortCounts,
 } from './model/lines'
 import { crossings } from './model/figures'
@@ -438,11 +438,12 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const pagerHasMore = useMemo(() => hasMoreIn(exhaustedParents, childPaging), [exhaustedParents, childPaging])
 
   // ── What the board shows ───────────────────────────────────────
-  const topLevelCount = useMemo(() => {
-    let n = 0
-    for (const node of nodes) if (!containment.parentEdgeOf.has(node.id) && !isRevealOnly(node)) n++
-    return n
-  }, [nodes, containment])
+  // Followed from one landing to the next: a landing's own entities, and those it gave a parent,
+  // are counted again, not every loaded one.
+  const [topLevel] = useState(() => new PassingNodes())
+  const topLevelCount = useMemo(
+    () => topLevel.of(nodes, containment, (node) => !containment.parentEdgeOf.has(node.id) && !isRevealOnly(node)).ids.size,
+    [topLevel, nodes, containment])
   const scopeRootId = scope.length > 0 ? scope[scope.length - 1] : null
   // What the top of the board has not loaded: the top level's next pages, or — focused inside a
   // container — its children not loaded yet.
@@ -528,18 +529,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // ── Lineage ────────────────────────────────────────────────────
   const isContainment = useViewIsContainmentEdge()
   // Lineage (rolled up across levels) and links (the view's other types, drawn as loaded).
-  const { relationships, linkEdges } = useMemo(() => {
-    const linked = new Set(linkTypes)
-    const lineage: LineageEdge[] = []
-    const others: LineageEdge[] = []
-    for (const e of edges) {
-      const type = normalizeEdgeType(e)
-      if (isContainment(type)) continue
-      if (linked.has(type)) others.push(e)
-      else lineage.push(e)
-    }
-    return { relationships: lineage, linkEdges: others }
-  }, [edges, isContainment, linkTypes])
+  const [split] = useState(() => new RelationshipSplit())
+  const { relationships, linkEdges } = useMemo(() => split.of(edges, isContainment, linkTypes), [split, edges, isContainment, linkTypes])
   // Focused inside a container, the rest of the graph as loaded: the entities beside the scope and
   // beside each container above it (the top level's included).
   const boundary = useMemo(() => {

@@ -28,6 +28,7 @@
  * from it on the left, flows out to it on the right.
  */
 import type { TraceWire } from '@/hooks/lib/traceWireLedger'
+import { edgesAddedSince, edgesMark, type Mark } from '@/lib/storeIndex'
 import type { AggregatedEdgeInfo } from '@/providers/GraphDataProvider'
 import type { LineageEdge } from '@/store/canvas'
 import { normalizeEdgeType } from '@/store/schema'
@@ -533,6 +534,41 @@ export function linkTypesOf(
   const not = new Set([...lineage, ...containment, 'AGGREGATED'].map((t) => t.toUpperCase()))
   const pool = shown && shown.length > 0 ? shown : declared
   return [...new Set(pool.map((t) => t.toUpperCase()))].filter((t) => !not.has(t)).sort()
+}
+
+/**
+ * The loaded relationships the board draws: lineage (rolled up across levels) and links (the
+ * view's other types), less containment. A landing's relationships are split and added to the last
+ * split's (new arrays only for what gained any); anything else splits them all again.
+ */
+export class RelationshipSplit {
+  private last: {
+    mark: Mark
+    isContainment: (type: string) => boolean
+    linkTypes: readonly string[]
+    relationships: LineageEdge[]
+    linkEdges: LineageEdge[]
+  } | null = null
+
+  of(edges: readonly LineageEdge[], isContainment: (type: string) => boolean, linkTypes: readonly string[]) {
+    const last = this.last
+    const added = last && last.isContainment === isContainment && last.linkTypes === linkTypes
+      ? edgesAddedSince(last.mark, edges)
+      : null
+    const linked = new Set(linkTypes)
+    const lineage: LineageEdge[] = []
+    const others: LineageEdge[] = []
+    for (const e of added ?? edges) {
+      const type = normalizeEdgeType(e)
+      if (isContainment(type)) continue
+      if (linked.has(type)) others.push(e)
+      else lineage.push(e)
+    }
+    const relationships = !last || !added ? lineage : lineage.length > 0 ? last.relationships.concat(lineage) : last.relationships
+    const linkEdges = !last || !added ? others : others.length > 0 ? last.linkEdges.concat(others) : last.linkEdges
+    this.last = { mark: edgesMark(edges), isContainment, linkTypes, relationships, linkEdges }
+    return { relationships, linkEdges }
+  }
 }
 
 /** Parallel lines between the same two ends, spread apart: lineage in the middle, each link type
