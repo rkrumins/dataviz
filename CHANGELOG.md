@@ -158,6 +158,11 @@ five times the changes.
 - **`GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE`** (default `25000`) is the rows a page of the full
   seed's deep verify reads from FalkorDB. Larger pages sort the key fewer times and hold more in
   memory.
+- **Both can be set live.** A system administrator turns reading ahead off or on, and sets the
+  deep verify's page from 1,000 to 100,000 rows, for the platform in Admin → Versioned graphs →
+  Settings → Updates & loading (**Read ahead while writing**, **Items per check step**). The worker
+  uses a change on its next pass, with no restart. The two variables give only the defaults; a
+  page size outside 1,000 to 100,000 is held to the range.
 
 ### Known limitations
 

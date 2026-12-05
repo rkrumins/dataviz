@@ -885,8 +885,9 @@ hashes/partitions) are marked ⚠. The table is the load-bearing subset. The ver
 settings are left out: a system administrator sets them live, for the platform, a workspace or a
 graph, and their environment variables (`GRAPHVER_READ_MODE`, `GRAPHVER_READ_MAX_LAG`,
 `GRAPHVER_DRAFT_TTL_DAYS`, `GRAPHVER_DRAFT_RETENTION_DAYS`, `GRAPHVER_MAX_FORKS_PER_GRAPH`,
-`GRAPHVER_PURGE_GRACE_DAYS` and the pacing, build, residency, database-read and import ones)
-give only their defaults. [Versioned Graph Settings](/guide/versioned-graph-settings) explains each one.
+`GRAPHVER_PURGE_GRACE_DAYS`, `GRAPHVER_PROJECTION_LOOKAHEAD`, `GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE`
+and the pacing, build, residency, database-read and import ones) give only their defaults.
+[Versioned Graph Settings](/guide/versioned-graph-settings) explains each one.
 
 | Env var | Default | Purpose |
 |---------|---------|---------|
@@ -897,8 +898,6 @@ give only their defaults. [Versioned Graph Settings](/guide/versioned-graph-sett
 | `GRAPHVER_PROJECTION_INPROCESS` | off | run the worker lanes inside viz-service, honoured only with `SYNODIC_ROLE=dev`; Compose, Kubernetes and Helm run the versioning worker lanes instead |
 | `GRAPHVER_PROJECTION_CONCURRENCY` | `8` | graphs projected per poll pass |
 | `GRAPHVER_PROJECTION_VERIFY` | on | post-projection count reconcile + bounded heal |
-| `GRAPHVER_PROJECTION_LOOKAHEAD` | on | a paged window's pass, a streamed reconcile and the deep verify read their next page while the one before it is written or compared; FalkorDB writes stay in order. The first two read on a second connection from the pool's overflow (`GRAPHVER_POOL_MAX_OVERFLOW`). At 100k + 100k a landing took 18.0 s instead of 26.8 s (§2) |
-| `GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE` | `25000` | rows a page of the full seed's deep verify reads from FalkorDB; each page sorts the whole key again, so smaller pages cost more sorts and larger ones more memory (§2) |
 | `GRAPHVER_REBUILD_TIMEOUT_SECS` | `900` | budget for an explicit operator rebuild |
 | `GRAPHVER_VERSIONED_WRITES` | on | write-through: every provider write → an audited commit, which the projector carries to FalkorDB. `0` opts out only data sources without version control; a versioned graph is always written through versioning |
 | `GRAPHVER_FALKOR_MAX_RESIDENT` / `_BUDGETS` | `0` (not acted on) | per-provider RAM-budget eviction, which Graph residency replaces |

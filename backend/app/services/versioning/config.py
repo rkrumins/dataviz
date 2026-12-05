@@ -235,7 +235,9 @@ PROJECTION_VERIFY_DEEP_MAX_ENTITIES: int = int(os.getenv("GRAPHVER_PROJECTION_VE
 # Rows a page of that scan reads from FalkorDB. Each page sorts the whole graph again, so the page
 # sets how many times it is sorted: at 100k nodes and 100k relationships, pages of 5,000 took 14.6 s
 # of a 41 s full seed, pages of 50,000 took 4.3 s. A page's rows are held while it is merged.
-PROJECTION_VERIFY_SCAN_PAGE: int = max(1, int(os.getenv("GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE", "25000")))
+# The default of the versioned-graph setting updates.checkPageSize, which a system administrator
+# sets live and which holds it to 1,000-100,000; the scan reads the setting.
+PROJECTION_VERIFY_SCAN_PAGE: int = int(os.getenv("GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE", "25000"))
 # Largest restructure whose rollups the projector moves itself, by delta: a moved container's subtree
 # (and the lineage edges under it), and a reconcile's lineage-edge contributions. Past this the
 # aggregation batch job — which also writes only the difference — takes over. A publish window's own
@@ -269,7 +271,9 @@ PROJECTION_RECONCILE_STREAMED_ABOVE: int = int(os.getenv("GRAPHVER_PROJECTION_RE
 # page of FalkorDB too. Their writes, and every other FalkorDB read, stay in their order. The first
 # two hold a second graphver connection while they read ahead, taken from the pool's overflow
 # (GRAPHVER_POOL_MAX_OVERFLOW), which no lane's share of the pool counts on: past that many passes at
-# once, a pass reads each page when it needs it, as it does with this off.
+# once, a pass reads each page when it needs it, as it does with this off. The default of the
+# versioned-graph setting updates.readAhead, which a system administrator sets live; the passes
+# read the setting.
 PROJECTION_LOOKAHEAD: bool = os.getenv("GRAPHVER_PROJECTION_LOOKAHEAD", "1").lower() not in ("0", "false", "no")
 WORKER_HEALTH_PORT: int = _env_port("GRAPHVER_WORKER_HEALTH_PORT", 8092)
 PROJECTION_INPROCESS: bool = os.getenv("GRAPHVER_PROJECTION_INPROCESS", "").lower() in ("1", "true", "yes")

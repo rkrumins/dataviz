@@ -1,9 +1,12 @@
-"""Reading one page ahead (``config.PROJECTION_LOOKAHEAD``): the next page of a paged read is
-fetched while its caller works on the page before it."""
+"""Reading one page ahead (the versioned-graph setting ``updates.readAhead``, by default
+``GRAPHVER_PROJECTION_LOOKAHEAD``): the next page of a paged read is fetched while its caller works
+on the page before it."""
 import asyncio
 import contextlib
 import threading
 from typing import AsyncIterator, Iterator, TypeVar
+
+from backend.app.services.settings import effective
 
 from . import config
 
@@ -16,12 +19,13 @@ _reading = 0                      # passes of this process reading ahead on a se
 @contextlib.contextmanager
 def second_connection() -> Iterator[bool]:
     """Whether a pass may read ahead on a second graphver connection, for the ``with``: while
-    ``PROJECTION_LOOKAHEAD`` is on and fewer passes of this process than the pool's overflow
-    (``POOL_MAX_OVERFLOW``) are, which no lane's share of the pool counts on. A pass told no reads
-    each page when it needs it."""
+    ``updates.readAhead`` is on, as this process last read its settings, and fewer passes of this
+    process than the pool's overflow (``POOL_MAX_OVERFLOW``) are, which no lane's share of the pool
+    counts on. A pass told no reads each page when it needs it."""
     global _reading
+    wanted = effective.value("updates.readAhead")
     with _lock:
-        ok = config.PROJECTION_LOOKAHEAD and _reading < config.POOL_MAX_OVERFLOW
+        ok = wanted and _reading < config.POOL_MAX_OVERFLOW
         if ok:
             _reading += 1
     try:

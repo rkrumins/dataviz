@@ -9,15 +9,20 @@ Pins:
   cancelled and finished (its session closed) before the caller goes on, and the source is closed.
 - A second connection goes to at most ``POOL_MAX_OVERFLOW`` passes at once, and to none with
   ``PROJECTION_LOOKAHEAD`` off.
+- A system administrator's ``updates.readAhead`` and ``updates.checkPageSize`` are in force from
+  the process's next read of its settings, over ``PROJECTION_LOOKAHEAD`` and
+  ``PROJECTION_VERIFY_SCAN_PAGE``; with none saved, those are.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import types
 
 import pytest
 
-from backend.app.services.versioning import config, lookahead
+from backend.app.services.settings import effective
+from backend.app.services.versioning import config, lookahead, reconcile
 from backend.app.services.versioning.lookahead import ahead, second_connection
 
 
@@ -166,3 +171,48 @@ def test_no_second_connection_with_the_lookahead_off(monkeypatch):
     with second_connection() as ok:
         assert ok is False
     assert lookahead._reading == 0
+
+
+async def test_a_saved_read_ahead_wins_over_the_environment(settings_world, monkeypatch):
+    monkeypatch.setattr(config, "POOL_MAX_OVERFLOW", 2)
+    monkeypatch.setattr(config, "PROJECTION_LOOKAHEAD", True)
+    settings_world.set("updates.readAhead", "platform", "", False)
+    with second_connection() as ok:
+        assert ok is True                         # saved, but not read by this process yet
+    await effective.refresh()
+    with second_connection() as ok:
+        assert ok is False
+    monkeypatch.setattr(config, "PROJECTION_LOOKAHEAD", False)
+    settings_world.set("updates.readAhead", "platform", "", True)
+    await effective.refresh()
+    with second_connection() as ok:
+        assert ok is True
+    settings_world.set("updates.readAhead", "platform", "", None)      # unset: the environment's
+    await effective.refresh()
+    with second_connection() as ok:
+        assert ok is False
+    assert lookahead._reading == 0
+
+
+async def test_a_saved_check_page_size_is_each_steps_page(settings_world, monkeypatch):
+    """The full check's scan (``reconcile._scan_falkor``) reads ``updates.checkPageSize`` rows a
+    step, every row once, in order."""
+    asked = []
+
+    async def query(client, cypher, params=None):
+        asked.append((params["s"], params["l"]))
+        rows = range(params["s"], min(params["s"] + params["l"], 1_500))
+        return types.SimpleNamespace(result_set=[[i] for i in rows])
+
+    async def scan():
+        asked.clear()
+        scanner = reconcile.ProjectionReconciler(None, None)
+        assert [r async for r in scanner._scan_falkor(None, "SCAN")] == [[i] for i in range(1_500)]
+        return asked
+
+    monkeypatch.setattr(reconcile, "_bounded_query", query)
+    monkeypatch.setattr(config, "PROJECTION_VERIFY_SCAN_PAGE", 40_000)
+    assert await scan() == [(0, 40_000)]
+    settings_world.set("updates.checkPageSize", "platform", "", 1_000)
+    await effective.refresh()
+    assert await scan() == [(0, 1_000), (1_000, 1_000)]

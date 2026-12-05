@@ -298,7 +298,9 @@ a page at a time (`_apply_paged`), and so is a rebuild of a graph too large to h
   matching nothing. An end whose head on main is at or before that seq is read from the head's
   version, by id; only one main changed since, or one with no urn there, is read from the log,
   whose `DISTINCT ON` reads every version the node ever had on main.
-- **The next page is read while this one is written** (`GRAPHVER_PROJECTION_LOOKAHEAD`, on).
+- **The next page is read while this one is written** ([Read ahead while
+  writing](/guide/versioned-graph-settings#updates-readahead), on; a system administrator sets it
+  live, and `GRAPHVER_PROJECTION_LOOKAHEAD` is its default).
   Postgres reads and FalkorDB writes used to take turns, page after page.
   - **What is read ahead.** A paged window reads its next page one step early: the page's
     versions, what they move, retype or re-key, and their payloads from before the window. A
@@ -1131,10 +1133,12 @@ A full seed of a graph up to `GRAPHVER_PROJECTION_VERIFY_DEEP_MAX_ENTITIES` (500
 checks its fields the same way before it publishes (`_full_seed_content_error`, through
 `ProjectionReconciler.content_drift`).
 - **Paging.** The FalkorDB side pages with `SKIP`/`LIMIT`, so every page sorts the whole key again.
-  `GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE` (25,000 rows; 5,000 before) sets how many times. At
-  100k + 100k, pages of 5,000 took 14.6 s of a 41 s seed, and pages of 50,000 took 4.3 s.
-- **Reading ahead.** Each side's next page is read while one is merged
-  (`GRAPHVER_PROJECTION_LOOKAHEAD`), on the pass's own connection.
+  [Items per check step](/guide/versioned-graph-settings#updates-checkpagesize) sets how many
+  times: 25,000 rows (5,000 before) unless `GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE` says otherwise,
+  from 1,000 to 100,000, set live by a system administrator. At 100k + 100k, pages of 5,000 took
+  14.6 s of a 41 s seed, and pages of 50,000 took 4.3 s.
+- **Reading ahead.** Each side's next page is read while one is merged ([Read ahead while
+  writing](/guide/versioned-graph-settings#updates-readahead)), on the pass's own connection.
 
 > **Limitation (collation parity).** The sorted merge assumes FalkorDB's string `ORDER BY` matches
 > Postgres `COLLATE "C"` byte order (`reconcile.py:88-95`) — true for ASCII ids; non-ASCII ids could

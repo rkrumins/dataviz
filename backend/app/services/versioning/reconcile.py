@@ -47,6 +47,8 @@ def _bounded_query(client, cypher: str, params=None):
 
     return _q(client, cypher, params=params, timeout_ms=_READ_TIMEOUT_MS, read_only=True)
 
+from backend.app.services.settings import effective
+
 from . import config
 from .errors import AmbiguousSpelling
 from .lookahead import ahead
@@ -470,6 +472,7 @@ class ProjectionReconciler:
     ) -> DriftReport:
         started = time.monotonic()
         checked_at = datetime.now(timezone.utc).isoformat()
+        await effective.refresh()            # updates.readAhead, updates.checkPageSize as saved now
 
         # Watermark + PG-only counts first — cheap, and the guards below skip the FalkorDB scan
         # entirely when there is nothing to compare against.
@@ -629,7 +632,7 @@ class ProjectionReconciler:
         the committed urn, or the ``gv:<entity_id>`` fallback the projector keys manual nodes by.
         The head payload comes from the version row the ``entity_heads`` pointer names (join on
         ``head_version_id``) — never ``materialize_state``. O(batch) memory (two pages while the next
-        is read ahead, ``PROJECTION_LOOKAHEAD``), short session per page."""
+        is read ahead, ``updates.readAhead``), short session per page."""
         async def pages():
             cursor = ""
             while True:
@@ -655,7 +658,8 @@ class ProjectionReconciler:
                     return
                 cursor = rows[-1][0]
 
-        async with contextlib.aclosing(ahead(pages(), config.PROJECTION_LOOKAHEAD)) as read:
+        read_ahead = effective.value("updates.readAhead")
+        async with contextlib.aclosing(ahead(pages(), read_ahead)) as read:
             async for rows in read:
                 for eid, urn, etype, dname in rows:
                     yield {"entityId": eid, "urn": urn or f"gv:{eid}",
@@ -669,7 +673,7 @@ class ProjectionReconciler:
         written. Confidence/edgeType/properties are taken from the payload (not the denormalised
         columns) because ``_edge_item`` writes ``r.confidence = payload['confidence']`` and the
         payload's properties (natively within the name budget, the rest in ``r.properties``). Its
-        next page is read while this one is merged (``PROJECTION_LOOKAHEAD``)."""
+        next page is read while this one is merged (``updates.readAhead``)."""
         async def pages():
             cursor = ""
             while True:
@@ -692,7 +696,8 @@ class ProjectionReconciler:
                     return
                 cursor = rows[-1][0]
 
-        async with contextlib.aclosing(ahead(pages(), config.PROJECTION_LOOKAHEAD)) as read:
+        read_ahead = effective.value("updates.readAhead")
+        async with contextlib.aclosing(ahead(pages(), read_ahead)) as read:
             async for rows in read:
                 for eid, payload in rows:
                     p = payload or {}
@@ -702,10 +707,10 @@ class ProjectionReconciler:
 
     async def _scan_falkor(self, client, cypher: str):
         """Ascending stream of a FalkorDB scan's rows via SKIP/LIMIT paging (O(page) memory), a
-        page of ``PROJECTION_VERIFY_SCAN_PAGE`` rows: each page sorts the whole graph again. The
-        next page is read while this one is merged (``PROJECTION_LOOKAHEAD``)."""
+        page of ``updates.checkPageSize`` rows: each page sorts the whole graph again. The next
+        page is read while this one is merged (``updates.readAhead``)."""
         async def pages():
-            skip, page = 0, config.PROJECTION_VERIFY_SCAN_PAGE
+            skip, page = 0, effective.value("updates.checkPageSize")
             while True:
                 res = await _bounded_query(client, cypher, params={"s": skip, "l": page})
                 rows = getattr(res, "result_set", None) or []
@@ -714,7 +719,8 @@ class ProjectionReconciler:
                     return
                 skip += page
 
-        async with contextlib.aclosing(ahead(pages(), config.PROJECTION_LOOKAHEAD)) as read:
+        read_ahead = effective.value("updates.readAhead")
+        async with contextlib.aclosing(ahead(pages(), read_ahead)) as read:
             async for rows in read:
                 for row in rows:
                     yield row
