@@ -173,7 +173,10 @@ async def _view_replace(svc, ie, store) -> None:
 
 async def _resumed(svc, ie, store) -> None:
     """A worker dies part-way through a pass: the next one stages the rest of the pass whole (what
-    the first knew of the rows before is gone with it), and the import ends as the usual one."""
+    the first knew of the rows before is gone with it), and the import ends as the usual one. So
+    too when the next one reads a team key the first didn't (the ontology gained one, or the first
+    couldn't read it): it reads the keys the staged rows name, and a row staged slim has no payload
+    and names none."""
     lines = [*(_table(f"urn:{i}", f"N{i}" + ("!" if i == 6 else ""), f"q{i}") for i in range(12)),
              *(_link(f"urn:{i}", f"urn:{i + 1}") for i in range(11))]
     import_worker._in_memory_switch = _switch(False)
@@ -183,7 +186,8 @@ async def _resumed(svc, ie, store) -> None:
     want = await _outcome(svc, gid, ref_job["branch_id"], ref_job["job_id"])
 
     import_worker._in_memory_switch = _switch(True)
-    for prefix, nth in (("mparse", 2), ("eparse", 2)):
+    keyed = {"keys": {"Table": ["code"]}}            # no row carries it: nothing it decides changes
+    for prefix, nth, ontology in (("mparse", 2, None), ("eparse", 2, None), ("mparse", 2, keyed)):
         gid = await _graph(svc, _SEED)
         job = await _import_job(ie, store, gid, lines)
         first = ImportWorker(svc, store)
@@ -201,7 +205,8 @@ async def _resumed(svc, ie, store) -> None:
             await first.run(job["job_id"])
         row = await _row(job["job_id"])
         assert (row.status, row.last_cursor.partition(":")[0]) == ("running", prefix), row.__dict__
-        second = ImportWorker(svc, store)
+        assert ontology is None or await _slim(job["job_id"]), "the first run staged rows slim"
+        second = ImportWorker(svc, store, ontology=ontology)
         assert await second.run(job["job_id"]) == ref
         assert not second._deciding.get("node" if prefix == "mparse" else "edge"), "resumed: decides nothing"
         got = await _outcome(svc, gid, job["branch_id"], job["job_id"])

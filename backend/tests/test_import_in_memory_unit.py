@@ -41,3 +41,21 @@ async def test_a_switch_that_cannot_be_read_is_off(monkeypatch):
 
     monkeypatch.setattr(feature_flags.feature_flags, "is_enabled_self_session", broken)
     assert await import_worker._in_memory_switch() is False
+
+
+async def test_a_row_staged_slim_names_no_team_key():
+    """A row an in-memory import staged slim has no payload: staged as ``{}``, it reads back as
+    NULL. Resumed after its ontology gained a team key (or read it only then), the job reads the
+    keys its rows name, and such a row names none, as ``{}`` named none."""
+    from backend.app.services.versioning.import_export.import_worker import ImportWorker
+    from backend.app.services.versioning.import_export.resolve import KeyIndex
+
+    worker = ImportWorker(versioning=None, store=None)
+    worker._keys = KeyIndex({"Table": ["code"]})
+
+    async def staged():
+        yield "node", None
+        yield "edge", None
+
+    await worker._read_keys(None, staged())        # names nothing: the draft is never read
+    assert worker._keys.held == {}

@@ -1531,10 +1531,13 @@ class ImportWorker:
 
     async def _read_keys(self, snap, rows) -> None:
         """Fill the team keys with their holders: the values ``rows`` (``(kind, raw)``, as staged)
-        use, found in one pass over the draft's live nodes of the key types."""
+        use, found in one pass over the draft's live nodes of the key types. A row staged slim reads
+        back with no payload (``None``): it names no key, as the ``{}`` it was staged as."""
         keys = self._keys
         wanted: Dict[str, set] = {}
         async for kind, raw in rows:
+            if not raw:
+                continue
             if kind == "node":
                 pairs = keys.values(self._canon.get(str(raw.get("entityType") or "").lower(),
                                                     raw.get("entityType")), raw.get("properties"))
