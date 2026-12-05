@@ -382,10 +382,13 @@ async def ingest_versioned(
         idempotency_key=f"layered_lineage:{graph_name}:{schema.name}")
 
     if project:
+        from backend.app.services.projection_target import resolve_containment_edge_types
         from backend.app.services.versioning.projection import (
             FalkorProjector, make_falkor_graph_factory,
         )
-        await FalkorProjector(graph_client_factory=make_falkor_graph_factory()).project_graph(graph_id)
+        await FalkorProjector(graph_client_factory=make_falkor_graph_factory(),
+                              containment_resolver=resolve_containment_edge_types,
+                              ).project_graph(graph_id)
 
     return {
         "ontology_id": ontology_id,

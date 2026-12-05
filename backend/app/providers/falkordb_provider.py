@@ -10146,6 +10146,14 @@ class FalkorDBProvider(GraphDataProvider):
             logger.warning(f"clear_content_caches failed: {e}")
         finally:
             self._agg_meta_cached = None
+        # The board's stored helpers no longer follow the graph's relationships: readers count
+        # live until they are written whole again (``versioning/board_helpers.py``). A key with
+        # no stamp is left as it is. Marked before the bump, so readers read the stamp again.
+        try:
+            from backend.app.services.versioning.board_helpers import MARK_DIRTY
+            await self._query(MARK_DIRTY, op="helpers.dirty")
+        except Exception as e:
+            logger.warning(f"clear_content_caches: the board helpers' stamp not marked dirty: {e}")
         # A confirmed out-of-band change may have dropped and rewritten the graph: a new
         # id catalogue under the same name. Every process's handles must forget the old
         # one, not only this provider's (graph_generation). Never raises.

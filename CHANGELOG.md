@@ -186,6 +186,16 @@ Every new capability ships behind its own switch, off by default.
     merge, and staked on each graph with the platform's other names. A name's words are split the
     same way in Python and TypeScript (`order_items`, `orderItems` and `ORDER ITEMS` all hold
     `order` and `items`), held to one set of shared cases.
+  - **The projector keeps the board's helpers:** on a graph the platform owns, each statement
+    that adds or removes a containment relationship, or a node that holds one, keeps the counts
+    in that same statement: a relationship is counted where it is made (a re-sent one counts
+    nothing), each one deleted is counted once, a node's containment is released before it goes,
+    and a renamed, re-keyed or re-typed child moves its parents on a generation. Every node
+    written keeps its name's words. Which relationships contain is the graph's ontology's. A
+    customer's graph, and a pass that could not read its ontology, are written exactly as before.
+    A full replay, an owned graph written without the helpers, a statement held from before them
+    and a confirmed source change mark them doubtful, so readers will count live until they are
+    written whole again. Nothing reads them yet.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

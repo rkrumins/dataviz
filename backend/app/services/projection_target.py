@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from typing import Optional
+from typing import List, Optional
 
 from backend.app.db.engine import get_async_session
 from backend.app.db.repositories import data_source_repo
@@ -43,16 +43,7 @@ async def resolve_aggregation_edge_types(svc: GraphVersioningService, graph_id: 
         # wipe doesn't touch them. Incremental maintenance would write where nothing
         # reads; leave dedicated-mode rollups entirely to the aggregation job.
         dedicated = await _projection_mode(str(meta["data_source_id"])) == "dedicated"
-        from backend.app.ontology.adapters.sqlalchemy_repo import SQLAlchemyOntologyRepository
-        from backend.app.ontology.resolver import resolve_ontology
-        # The assigned ontology is read here, not through LocalOntologyService.resolve, which
-        # resolves a failed read as no ontology at all — no lineage — where it must be UNRESOLVED.
-        assigned = None
-        if meta.get("workspace_id"):
-            async with get_async_session() as s:
-                assigned = await SQLAlchemyOntologyRepository(s).get_for_data_source(
-                    meta.get("workspace_id"), str(meta["data_source_id"]))
-        resolved = resolve_ontology(system_default=None, assigned=assigned)
+        resolved = await _resolved_ontology(meta)
         cont = list(getattr(resolved, "containment_edge_types", None) or [])
         lin = list(getattr(resolved, "lineage_edge_types", None) or [])
         if not lin:
@@ -70,6 +61,38 @@ async def resolve_aggregation_edge_types(svc: GraphVersioningService, graph_id: 
 
         logger.warning("aggregation edge-type resolution for %s skipped: %s", graph_id, exc)
         return UNRESOLVED
+
+
+async def _resolved_ontology(meta: dict):
+    """The graph's data source's ontology, resolved from the ontology ASSIGNED to it — read here,
+    not through LocalOntologyService.resolve, which resolves a failed read as no ontology at all
+    (no lineage, no containment) where the caller must know it failed. Raises on a failed read."""
+    from backend.app.ontology.adapters.sqlalchemy_repo import SQLAlchemyOntologyRepository
+    from backend.app.ontology.resolver import resolve_ontology
+    assigned = None
+    if meta.get("workspace_id"):
+        async with get_async_session() as s:
+            assigned = await SQLAlchemyOntologyRepository(s).get_for_data_source(
+                meta.get("workspace_id"), str(meta["data_source_id"]))
+    return resolve_ontology(system_default=None, assigned=assigned)
+
+
+async def resolve_containment_edge_types(svc: GraphVersioningService,
+                                         graph_id: str) -> Optional[List[str]]:
+    """The graph's containment relationship types, as its ontology declares them: what the
+    projector keeps the board's helpers by (``versioning/board_helpers.py``), and the provider
+    reads containment by. Empty when the ontology declares none; None when they could not be
+    read, or the graph has no data source — its pass then writes without the helpers, and marks
+    them doubtful."""
+    try:
+        meta = await svc.get_graph(graph_id)
+        if not meta or not meta.get("data_source_id"):
+            return None
+        resolved = await _resolved_ontology(meta)
+        return list(getattr(resolved, "containment_edge_types", None) or [])
+    except Exception as exc:
+        logger.warning("containment edge-type resolution for %s failed: %s", graph_id, exc)
+        return None
 
 
 async def _projection_mode(data_source_id: str) -> str:
