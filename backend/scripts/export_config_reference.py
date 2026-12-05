@@ -304,6 +304,14 @@ NOTES: dict[str, tuple[str, str | None]] = {
         "The pause after each projector write statement while reads on the node are waiting, as a share of the time it took. A system administrator overrides it live: Admin → Versioned graphs → Settings → Updates & loading (`updates.readPressureRatio`).",
         None,
     ),
+    "GRAPHVER_PROJECTION_LOOKAHEAD": (
+        "Whether a paged window's pass, a streamed reconcile and a full seed's deep verify read their next page while the one before it is written or compared (`0` turns it off). Each of the first two holds a second graphver connection while it reads ahead, from the pool's overflow (`GRAPHVER_POOL_MAX_OVERFLOW`); past that many passes at once in a process, a pass reads each page when it needs it.",
+        None,
+    ),
+    "GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE": (
+        "Rows each page of a full seed's deep verify, and of an on-demand reconcile's, reads from FalkorDB, from 1,000 to 100,000. Each page sorts the whole key again, so larger pages finish the verify sooner and hold more rows in memory.",
+        None,
+    ),
     "GRAPHVER_READ_STATEMENT_TIMEOUT_MS": (
         "The most one read of a versioned graph from Postgres may take (while FalkorDB holds no version of it); past it the read answers 503 and is retried. A system administrator overrides it live: Admin → Versioned graphs → Settings → Database reads (`database.readTimeoutMs`).",
         None,
@@ -740,6 +748,9 @@ PROMOTED: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "IMPORT_REPLACE_GUARD": ("imports.replaceGuard", "Imports", ("platform", "workspace", "graph")),
     "IMPORT_MAX_REFUSED_ROWS": ("imports.maxRefusedRows", "Imports", ("platform", "workspace", "graph")),
     "GRAPHVER_MAX_MATCHING_PROPERTIES": ("imports.maxMatchingProperties", "Imports", ("platform",)),
+    "GRAPHVER_PROJECTION_LOOKAHEAD": ("updates.readAhead", "Updates & loading", ("platform",)),
+    "GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE": ("updates.checkPageSize", "Updates & loading",
+                                             ("platform",)),
 }
 
 

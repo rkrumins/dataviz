@@ -162,7 +162,7 @@ def _stub_reconcile(monkeypatch, proj, *, expected=({}, {}), actual=({}, {}, set
                 {k: ActualEdge(fp=fp) for k, fp in act_edges.items()},
                 set(parallel), list(unkeyed))
 
-    async def payloads(s, refs):
+    async def payloads(s, refs, hashes=None):
         return {r[2]: {"displayName": r[2]} for r in refs}
 
     async def apply(client, node_upserts, edge_upserts, node_deletes, edge_deletes, **_kw):

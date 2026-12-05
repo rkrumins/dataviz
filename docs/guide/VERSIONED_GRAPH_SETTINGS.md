@@ -189,6 +189,8 @@ How new data is written into the graph store without slowing reads.
 | [Pause after a write](#updates-pacingratio) | 25% | Platform |
 | [Pause while reads wait](#updates-readpressureratio) | 200% | Platform |
 | [Keep the previous copy for](#updates-retiregracesecs) | 15 minutes | Platform |
+| [Read ahead while writing](#updates-readahead) | On | Platform |
+| [Items per check step](#updates-checkpagesize) | 25,000 items | Platform |
 
 ### `updates-statementTargetMs`
 
@@ -390,6 +392,87 @@ When readers move to a new copy, after a new-version build or a move, the old co
 **Problems it answers:** Graph store memory stays high after a switch; Reads fail just after a switch or move.
 
 **Also searched as:** retire grace, old copy, previous copy, GRAPHVER_RETIRE_GRACE_SECS.
+
+### `updates-readAhead`
+
+**Read ahead while writing.** Whether a large update reads its next part from the database while it writes the current one into the graph store.
+
+*Asked as:* Should a large update read its next part while it writes this one?
+
+| Fact | Value |
+|---|---|
+| Key | `updates.readAhead` |
+| Kind | On or off |
+| Default | On · environment variable `GRAPHVER_PROJECTION_LOOKAHEAD` |
+| Set at | Platform (system administrators) |
+| Takes effect | Updates started after the change, once the worker reads its settings again, which it does within seconds. |
+
+Large updates, and copies built from the database, go into the graph store a part at a time. On, the worker reads the next part while it writes the current one, so the two overlap and the update lands sooner; the full check of a new copy reads ahead the same way. Writes keep their order, and what lands is the same either way. Each update reading ahead holds one more database connection, from the few spare ones each process has; when none is spare, an update reads each part when it needs it.
+
+**What it changes**
+
+| Dimension | Turning it on | Turning it off | Weight |
+|---|---|---|---|
+| Update speed | Better: Large updates land sooner: up to a third sooner in tests. | Worse: Each part is read only after the one before it is written. | High |
+| Database load | Worse: Each update reading ahead holds one more database connection. | Better: Each update holds one database connection at a time. | Low |
+| Memory | Worse: Each update holds one more part in memory. | Better: Each update holds one part at a time. | Low |
+
+**When to change it**
+
+- The database runs short of connections while large updates land: turn it off.
+- Large updates take too long to land: turn it on.
+
+**Recommended:** On. Large updates land up to a third sooner, for one more database connection and one more part in memory per update.
+
+**Risk:** Low. Off, large updates take longer and nothing else changes. On, each update reading ahead holds one more database connection.
+
+**Example:** A large update reads its next part from the database while it writes the current one into the graph store.
+
+**Evidence:** lookahead.ahead holds one page ahead of a paged window's pass (\_apply_paged), a streamed reconcile (\_reconcile_streamed) and the deep verify's streams (reconcile.\_stream_pg_nodes, \_stream_pg_edges, \_scan_falkor). lookahead.second_connection gives the first two a second graphver connection only while fewer passes of the process than GRAPHVER_POOL_MAX_OVERFLOW read ahead. Every FalkorDB write, every other FalkorDB read and each page's cursor stay in order. Measured (docs/versioning/09 §2): at 100k + 100k a landing took 18.0 s instead of 26.8 s and a seed 24.9 s instead of 27.7 s; at 500k + 500k a landing of 1,000,000 changes took 148.8 s instead of 190.8 s.
+
+**Problems it answers:** Updates take too long to land; The database runs short of connections.
+
+**Also searched as:** read ahead, lookahead, prefetch, overlap reads and writes, GRAPHVER_PROJECTION_LOOKAHEAD.
+
+### `updates-checkPageSize`
+
+**Items per check step.** How many items each step of a new copy's full check reads from the graph store.
+
+*Asked as:* How many items should each step of a new copy's full check read?
+
+| Fact | Value |
+|---|---|
+| Key | `updates.checkPageSize` |
+| Kind | A whole number, 1,000 to 100,000 items |
+| Default | 25,000 items · environment variable `GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE` |
+| Set at | Platform (system administrators) |
+| Takes effect | Checks started after the change, once the worker reads its settings again, which it does within seconds. |
+
+After a copy of a graph is built from the database in full, the worker checks every item in it against the database, for graphs of up to 500,000 items, and for any graph when an administrator asks for a check. It reads the copy a step at a time, and each step makes the graph store sort the whole copy again, so fewer, larger steps finish sooner. A step's items are held in memory while they are compared, and the next step's too while it is read ahead.
+
+**What it changes**
+
+| Dimension | Raising it | Lowering it | Weight |
+|---|---|---|---|
+| Update speed | Better: Fewer steps: a new copy's check finishes sooner. | Worse: More steps: a new copy's check takes longer. | Medium |
+| Memory | Worse: Each step holds more items in the worker's memory. | Better: Each step holds fewer items in memory. | Medium |
+
+**When to change it**
+
+- New copies of large graphs spend long in their full check: raise it.
+- The worker runs short of memory while it checks a new copy: lower it.
+
+**Recommended:** 25,000 items. On a graph of 200,000 items the check took about 5 s in steps of 25,000, against 14.6 s in steps of 5,000.
+
+**Risk:** Low. Large steps hold more items in the worker's memory at once; small ones make the check sort the whole copy many more times.
+
+**Example:** A new copy's full check reads it 25,000 items at a time.
+
+**Evidence:** reconcile.\_scan_falkor pages the deep verify of a full seed (keys of up to GRAPHVER_PROJECTION_VERIFY_DEEP_MAX_ENTITIES, 500,000) and of an on-demand reconcile with SKIP/LIMIT of this many rows; each page makes FalkorDB sort the whole key again, so the number of pages sets the verify's time. A page is held while it is merged, and the next while it is read ahead (updates.readAhead). Measured at 100k + 100k: pages of 5,000 took 14.6 s of a 41 s seed, pages of 25,000 about 5 s, pages of 50,000 4.3 s.
+
+**Problems it answers:** New copies take long to be ready; The worker runs short of memory.
+
+**Also searched as:** verify page, scan page, deep verify, check step, GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE.
 
 ## New-version builds
 

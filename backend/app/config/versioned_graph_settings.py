@@ -1100,6 +1100,122 @@ _UPDATES = (
             aliases=("retire grace", "old copy", "previous copy", "GRAPHVER_RETIRE_GRACE_SECS"),
         ),
     ),
+    Setting(
+        key="updates.readAhead",
+        category="updates",
+        label="Read ahead while writing",
+        kind="bool",
+        default=Default(True, "GRAPHVER_PROJECTION_LOOKAHEAD", "PROJECTION_LOOKAHEAD"),
+        scopes=_P,
+        takes_effect=("next_pass", "Updates started after the change, once the worker reads its "
+                                   "settings again, which it does within seconds."),
+        question="Should a large update read its next part while it writes this one?",
+        section="large",
+        guidance=Guidance(
+            summary=("Whether a large update reads its next part from the database while it writes "
+                     "the current one into the graph store."),
+            means=("Large updates, and copies built from the database, go into the graph store a "
+                   "part at a time. On, the worker reads the next part while it writes the current "
+                   "one, so the two overlap and the update lands sooner; the full check of a new "
+                   "copy reads ahead the same way. Writes keep their order, and what lands is the "
+                   "same either way. Each update reading ahead holds one more database connection, "
+                   "from the few spare ones each process has; when none is spare, an update reads "
+                   "each part when it needs it."),
+            effects=(
+                Effect("update_speed", "Large updates land sooner: up to a third sooner in tests.",
+                       "Each part is read only after the one before it is written.", "high",
+                       "better"),
+                Effect("database_load", "Each update reading ahead holds one more database "
+                                        "connection.",
+                       "Each update holds one database connection at a time.", "low", "worse"),
+                Effect("memory", "Each update holds one more part in memory.",
+                       "Each update holds one part at a time.", "low", "worse"),
+            ),
+            change_when=(
+                "The database runs short of connections while large updates land: turn it off.",
+                "Large updates take too long to land: turn it on.",
+            ),
+            recommended=Recommendation(
+                True, "Large updates land up to a third sooner, for one more database connection "
+                      "and one more part in memory per update."),
+            risk="low",
+            risk_note=("Off, large updates take longer and nothing else changes. On, each update "
+                       "reading ahead holds one more database connection."),
+            symptoms=("Updates take too long to land", "The database runs short of connections"),
+            example=lambda values, facts: (
+                "A large update reads its next part from the database while it writes the current "
+                "one into the graph store."
+                if _v(values, "updates.readAhead") else
+                "A large update reads each part from the database only after the one before it is "
+                "written."),
+            evidence=(
+                "lookahead.ahead holds one page ahead of a paged window's pass (_apply_paged), a "
+                "streamed reconcile (_reconcile_streamed) and the deep verify's streams "
+                "(reconcile._stream_pg_nodes, _stream_pg_edges, _scan_falkor). "
+                "lookahead.second_connection gives the first two a second graphver connection only "
+                "while fewer passes of the process than GRAPHVER_POOL_MAX_OVERFLOW read ahead. "
+                "Every FalkorDB write, every other FalkorDB read and each page's cursor stay in "
+                "order. Measured (docs/versioning/09 §2): at 100k + 100k a landing took 18.0 s "
+                "instead of 26.8 s and a seed 24.9 s instead of 27.7 s; at 500k + 500k a landing of "
+                "1,000,000 changes took 148.8 s instead of 190.8 s."),
+            aliases=("read ahead", "lookahead", "prefetch", "overlap reads and writes",
+                     "GRAPHVER_PROJECTION_LOOKAHEAD"),
+        ),
+    ),
+    Setting(
+        key="updates.checkPageSize",
+        category="updates",
+        label="Items per check step",
+        kind="count",
+        default=Default(25_000, "GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE", "PROJECTION_VERIFY_SCAN_PAGE"),
+        scopes=_P,
+        takes_effect=("next_pass", "Checks started after the change, once the worker reads its "
+                                   "settings again, which it does within seconds."),
+        question="How many items should each step of a new copy's full check read?",
+        section="large",
+        range=(1_000, 100_000),
+        unit="items",
+        guidance=Guidance(
+            summary=("How many items each step of a new copy's full check reads from the graph "
+                     "store."),
+            means=("After a copy of a graph is built from the database in full, the worker checks "
+                   "every item in it against the database, for graphs of up to 500,000 items, and "
+                   "for any graph when an administrator asks for a check. It reads the copy a step "
+                   "at a time, and each step makes the graph store sort the whole copy again, so "
+                   "fewer, larger steps finish sooner. A step's items are held in memory while they "
+                   "are compared, and the next step's too while it is read ahead."),
+            effects=(
+                Effect("update_speed", "Fewer steps: a new copy's check finishes sooner.",
+                       "More steps: a new copy's check takes longer.", "medium", "better"),
+                Effect("memory", "Each step holds more items in the worker's memory.",
+                       "Each step holds fewer items in memory.", "medium", "worse"),
+            ),
+            change_when=(
+                "New copies of large graphs spend long in their full check: raise it.",
+                "The worker runs short of memory while it checks a new copy: lower it.",
+            ),
+            recommended=Recommendation(
+                25_000, "On a graph of 200,000 items the check took about 5 s in steps of 25,000, "
+                        "against 14.6 s in steps of 5,000."),
+            risk="low",
+            risk_note=("Large steps hold more items in the worker's memory at once; small ones make "
+                       "the check sort the whole copy many more times."),
+            symptoms=("New copies take long to be ready", "The worker runs short of memory"),
+            example=lambda values, facts: (
+                f"A new copy's full check reads it "
+                f"{_v(values, 'updates.checkPageSize'):,} items at a time."),
+            evidence=(
+                "reconcile._scan_falkor pages the deep verify of a full seed (keys of up to "
+                "GRAPHVER_PROJECTION_VERIFY_DEEP_MAX_ENTITIES, 500,000) and of an on-demand "
+                "reconcile with SKIP/LIMIT of this many rows; each page makes FalkorDB sort the "
+                "whole key again, so the number of pages sets the verify's time. A page is held "
+                "while it is merged, and the next while it is read ahead (updates.readAhead). "
+                "Measured at 100k + 100k: pages of 5,000 took 14.6 s of a 41 s seed, pages of 25,000 "
+                "about 5 s, pages of 50,000 4.3 s."),
+            aliases=("verify page", "scan page", "deep verify", "check step",
+                     "GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE"),
+        ),
+    ),
 )
 
 # ---------------------------------------------------------------------------------------------
@@ -3325,7 +3441,8 @@ CATEGORIES: Tuple[Category, ...] = (
     Category(
         id="updates", label="Updates & loading", icon="activity", order=2,
         summary="How new data is written into the graph store without slowing reads.",
-        sections=(("pacing", "Pacing writes around reads"), ("switch", "After a switch or a move")),
+        sections=(("pacing", "Pacing writes around reads"), ("switch", "After a switch or a move"),
+                  ("large", "Large updates and copies")),
         posture=_posture_updates,
     ),
     Category(
