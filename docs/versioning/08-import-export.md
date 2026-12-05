@@ -207,6 +207,13 @@ or a resumable upload's parts read in order as one stream (`uploads.open_source`
 `kind` is neither `node` nor `edge` are skipped, never fatal. A JSON array or an Excel workbook larger
 than `IMPORT_WHOLE_FILE_MAX_BYTES` (100 MB) is refused, whatever the file was declared as.
 
+> **Upgrading and rolling back.** `import_rows.raw` stays NULL for every row staged this way, and a
+> row staged already resolved (§3f) has no payload at all, so its readers take NULL as `{}`. A
+> worker from a release before `20261206_1000_gv_import_payloads` can't read these rows: don't run
+> one beside this release while imports run. To go back to it, stop this release's versioning
+> workers, then downgrade to `20261205_1000_gv_heads_identity`, which copies the payloads back into
+> `raw` ([Migrations](/docs/migrations#the-heads-identity-and-the-staged-import-rows)).
+
 Before parsing a non-xlsx file, `_reject_binary` sniffs the first chunk for a ZIP (`PK\x03\x04`) or
 OLE (`\xd0\xcf\x11\xe0`) magic and fails fast with a friendly *"this is an Excel workbook — Save As
 CSV"* message — a very common mistake that would otherwise parse into garbage rows. xlsx is exempt

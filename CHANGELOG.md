@@ -127,8 +127,18 @@ five times the changes.
   threshold the versioning worker sets at start-up; `0` leaves Python's own.
 - **`20261206_1000_gv_import_payloads`** creates `graphver.import_row_payloads` and lets
   `import_rows.raw` be NULL, a catalog change. An import staged before it finishes as before. A
-  worker from before this release that takes over an import staged after it fails the import at
-  its next window instead of guessing at the rows; retry it once every worker runs this release.
+  worker from before this release can't read the rows of an import staged after it. If it takes
+  over such an import while windows remain, it fails the import at its next window. If it takes
+  it over after them, it reads the rows as empty: the import places none of its new nodes in its
+  view and reports none of its refused rows. Don't run older workers beside this release while
+  imports run.
+- **To roll back to the release before this one**, first stop this release's versioning workers
+  (each makes `import_rows.raw` nullable again as it starts), then run
+  `python -m backend.scripts.upgrade downgrade --revision 20261205_1000_gv_heads_identity`, then
+  start the older release. The downgrade copies the staged payloads back into `import_rows.raw`
+  and drops `import_row_payloads`, so imports in flight carry on under the older workers. It
+  keeps `20261205_1000_gv_heads_identity`: its trigger fills the heads' identity columns for the
+  older release's writes.
 - **Postgres's WAL settings matter for bulk imports.** With Postgres's defaults (no WAL
   compression, a checkpoint every 1 GB of WAL), the import and the publish of a 100k full update
   wrote 3.9 GB of WAL and forced eight checkpoints. With `wal_compression=lz4`, `max_wal_size=4GB`
