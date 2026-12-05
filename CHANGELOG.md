@@ -518,6 +518,13 @@ Every new capability ships behind its own switch, off by default.
     until it is opened, and a hover warms a closed card only while the board has room to draw it.
     Every other canvas reads every row, as before. At 100,000 loaded, loading what the board does
     not draw reads the lineage of none of it, and a page of 100 reads that of the 12 it draws.
+  - **Search counts what the board shows:** once a search finished, the match counts its answer
+    left out were read for every loaded container — on every page that landed, a walk through
+    everything loaded, and a count asked for each container in it, drawn or not. The board now asks
+    for the containers it draws or tests: the top level and the children of every open container
+    (those behind a "+N more" too — Show only tests them all), each once, and a container's children
+    when it opens. Every other canvas asks as before. Search also asks the data source whether it can
+    search, rather than which kind it is.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

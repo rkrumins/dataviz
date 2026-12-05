@@ -174,6 +174,10 @@ export interface ViewSearchSessionOptions {
     /** Warm a hit's spine without expanding anything, so the reveal that
      *  follows does not pay the round-trip. */
     prefetchHit: (urn: string, ancestorPath: AncestorRef[]) => Promise<void>
+    /** Which containers' match counts the canvas needs
+     *  (``useAdvancedSearch``'s ``containerUrns``). Unsaid, every loaded
+     *  container's. */
+    containerUrns?: () => readonly string[]
 }
 
 export interface ViewSearchSession {
@@ -282,9 +286,9 @@ export interface ViewSearchSession {
 
 
 export function useViewSearchSessionController(
-    { viewId, layers, assignments, placementSpec, curated, revealHit, prefetchHit }: ViewSearchSessionOptions,
+    { viewId, layers, assignments, placementSpec, curated, revealHit, prefetchHit, containerUrns }: ViewSearchSessionOptions,
 ): ViewSearchSession {
-    const advanced = useAdvancedSearch(viewId, { clearOnUnmount: false })
+    const advanced = useAdvancedSearch(viewId, { clearOnUnmount: false, containerUrns })
     const [quick, setQuickState] = useState<QuickQuery>(DEFAULT_QUICK)
     const [panelOpen, setPanelOpen] = useState(false)
     const [refineOpen, setRefineOpen] = useState(false)

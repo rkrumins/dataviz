@@ -37,8 +37,8 @@ vi.mock('@/services/telemetryService', () => ({ recordEvent: vi.fn() }))
 
 const searchAdvanced = vi.fn()
 const searchAncestorCounts = vi.fn()
-// `instanceof RemoteGraphProvider` gates every run, so the stub has to
-// carry the real prototype — the hook refuses to talk to anything else.
+// The live API's provider, its search calls stubbed. (The hook asks a
+// provider for the calls, not its class: see "any provider that searches".)
 let provider: RemoteGraphProvider
 
 const PREDICATE: Predicate = {
@@ -332,6 +332,51 @@ describe('useAdvancedSearch — exact counts for every loaded container', () => 
         expect(useSearchStore.getState().ancestorMatchCounts.get('B')).toBe(7)
     })
 
+    it('asks only the containers the canvas names, and a landing naming none new asks nothing', async () => {
+        useCanvasStore.setState({ nodes: [container('A'), container('B'), container('C')] })
+        searchAdvanced.mockResolvedValue(finished())
+        searchAncestorCounts.mockImplementation(async (body: { urns: string[] }) =>
+            counts(Object.fromEntries(body.urns.map((u) => [u, 3]))))
+        const named = () => ['B']
+
+        const { result } = renderHook(() => useAdvancedSearch('view-1', { containerUrns: named }))
+        await act(async () => {
+            await result.current.runPredicate(PREDICATE, OPTIONS)
+        })
+        await waitFor(() => expect(useSearchStore.getState().ancestorMatchCounts.get('B')).toBe(3))
+        expect(searchAncestorCounts).toHaveBeenCalledTimes(1)
+        expect(searchAncestorCounts.mock.calls[0][0].urns).toEqual(['B'])
+
+        act(() => {
+            useCanvasStore.setState({ nodes: [container('A'), container('B'), container('C'), container('D')] })
+        })
+        await new Promise((r) => setTimeout(r, 250))
+        expect(searchAncestorCounts).toHaveBeenCalledTimes(1)
+        expect(useSearchStore.getState().ancestorMatchCounts.has('C')).toBe(false)
+    })
+
+    it('asks the containers a new set names, with no landing', async () => {
+        useCanvasStore.setState({ nodes: [container('A'), container('B'), container('C')] })
+        searchAdvanced.mockResolvedValue(finished())
+        searchAncestorCounts.mockImplementation(async (body: { urns: string[] }) =>
+            counts(Object.fromEntries(body.urns.map((u) => [u, 3]))))
+
+        const { result, rerender } = renderHook(
+            ({ named }: { named: () => readonly string[] }) => useAdvancedSearch('view-1', { containerUrns: named }),
+            { initialProps: { named: () => ['B'] } },
+        )
+        await act(async () => {
+            await result.current.runPredicate(PREDICATE, OPTIONS)
+        })
+        await waitFor(() => expect(searchAncestorCounts).toHaveBeenCalledTimes(1))
+
+        // A container opened on children already loaded: the canvas names more.
+        rerender({ named: () => ['B', 'C'] })
+        await waitFor(() => expect(searchAncestorCounts).toHaveBeenCalledTimes(2))
+        expect(searchAncestorCounts.mock.calls[1][0].urns).toEqual(['C'])
+        await waitFor(() => expect(useSearchStore.getState().ancestorMatchCounts.get('C')).toBe(3))
+    })
+
     it('stops asking once the session has expired', async () => {
         useCanvasStore.setState({ nodes: [container('A'), container('B')] })
         searchAdvanced.mockResolvedValue(finished())
@@ -348,6 +393,34 @@ describe('useAdvancedSearch — exact counts for every loaded container', () => 
         await new Promise((r) => setTimeout(r, 250))
         expect(searchAncestorCounts).toHaveBeenCalledTimes(1)
         expect(useSearchStore.getState().ancestorMatchCounts.get('B')).toBeUndefined()
+    })
+})
+
+
+describe('useAdvancedSearch — any provider that searches', () => {
+    it('searches with a provider that answers the search calls, whatever its class', async () => {
+        provider = { searchAdvanced, searchAncestorCounts } as unknown as RemoteGraphProvider
+        searchAdvanced.mockResolvedValue(page({ hits: [HIT], aggregates: [[BUCKET]] }))
+
+        const { result } = renderHook(() => useAdvancedSearch('view-1'))
+        await act(async () => {
+            await result.current.runPredicate(PREDICATE, SEARCH_OPTIONS)
+        })
+
+        expect(searchAdvanced).toHaveBeenCalledTimes(1)
+        expect(result.current.view.kind).toBe('results')
+        expect(useSearchStore.getState().ancestorMatchCounts.get('A')).toBe(42)
+    })
+
+    it('runs nothing on a provider that cannot search, and says so', async () => {
+        provider = {} as unknown as RemoteGraphProvider
+
+        const { result } = renderHook(() => useAdvancedSearch('view-1'))
+        await act(async () => {
+            await result.current.runPredicate(PREDICATE, SEARCH_OPTIONS)
+        })
+
+        expect(result.current.view.kind).toBe('error')
     })
 })
 

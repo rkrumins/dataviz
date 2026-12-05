@@ -179,7 +179,7 @@ import type { LayerAssignmentEntry, ViewLayerConfig } from '@/types/schema'
 import { BoardMatches, BoardMatchesContext, hiddenMatches } from './state/boardMatches'
 import { ASK_MS, ColumnFilters, ColumnFiltersContext, FOUND_MAX } from './state/columnFilters'
 import { setScopeCondition, type ScopeCondition } from '@/components/canvas/search/panel/predicateComposition'
-import { RemoteGraphProvider } from '@/providers/RemoteGraphProvider'
+import { containerUrnOf, searchesAdvanced } from '@/hooks/useAdvancedSearch'
 import type { GraphNode } from '@/providers/GraphDataProvider'
 import { StructurePanel, type NavigatorSearch, type StructurePanelProps } from './navigator/StructurePanel'
 import { BoardFocus, BoardFocusContext } from './state/boardFocus'
@@ -441,9 +441,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // Followed from one landing to the next: a landing's own entities, and those it gave a parent,
   // are counted again, not every loaded one.
   const [topLevel] = useState(() => new PassingNodes())
-  const topLevelCount = useMemo(
-    () => topLevel.of(nodes, containment, (node) => !containment.parentEdgeOf.has(node.id) && !isRevealOnly(node)).ids.size,
+  const topLevelIds = useMemo(
+    () => topLevel.of(nodes, containment, (node) => !containment.parentEdgeOf.has(node.id) && !isRevealOnly(node)).ids,
     [topLevel, nodes, containment])
+  const topLevelCount = topLevelIds.size
   const scopeRootId = scope.length > 0 ? scope[scope.length - 1] : null
   // What the top of the board has not loaded: the top level's next pages, or — focused inside a
   // container — its children not loaded yet.
@@ -811,9 +812,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const connectApi = useRef<BoardConnectApi | null>(null)
 
   // What handlers read: always the latest, never a re-created callback.
-  const latest = useRef({ visible, layout, containment, nodeIndex, loadingNodes, pagerHasMore, loadChildren, cancelChildLoad, askFrontier })
+  const latest = useRef({ visible, layout, containment, nodeIndex, topLevelIds, loadingNodes, pagerHasMore, loadChildren, cancelChildLoad, askFrontier })
   useLayoutEffect(() => {
-    latest.current = { visible, layout, containment, nodeIndex, loadingNodes, pagerHasMore, loadChildren, cancelChildLoad, askFrontier }
+    latest.current = { visible, layout, containment, nodeIndex, topLevelIds, loadingNodes, pagerHasMore, loadChildren, cancelChildLoad, askFrontier }
   })
 
   // Ask about the board's lineage once it holds still: the roll-ups among its frontier (the pair
@@ -1720,9 +1721,24 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     setScopeMaxDepth(SEARCH_MAX_DEPTH)
     return () => setScopeMaxDepth(null)
   }, [])
+  // The containers whose match counts the board needs: the top of the board and the children of
+  // every open container, drawn or behind a window — Show only tests them all. Bounded by what is
+  // open, not by what is loaded. Opening or closing names a new set; a landing asks this one again.
+  const searchContainers = useCallback(() => {
+    const { containment: tree, nodeIndex: byId, topLevelIds: top } = latest.current
+    const urns = new Set<string>()
+    const add = (id: string) => {
+      const node = byId.get(id)
+      const urn = node && containerUrnOf(node)
+      if (urn) urns.add(urn)
+    }
+    for (const id of scopeRootId ? childrenOf(tree, scopeRootId) : top) add(id)
+    for (const id of expanded) for (const child of childrenOf(tree, id)) add(child)
+    return [...urns]
+  }, [expanded, scopeRootId])
   const search = useViewSearchSessionController({
     viewId: activeView?.id ?? '', layers: typeLayers, assignments: NO_ASSIGNMENTS, placementSpec: null, curated: false,
-    revealHit, prefetchHit,
+    revealHit, prefetchHit, containerUrns: searchContainers,
   })
   const searchRef = useRef<ViewSearchSession>(search)
   useEffect(() => { searchRef.current = search })
@@ -1737,7 +1753,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // (a private ask — the board's highlights stay the search's), and up to 24 kept beside its window.
   const showMatchesIn = useStableCallback(async (owner: string) => {
     const view = searchRef.current.advanced.view
-    if (view.kind !== 'results' || !(provider instanceof RemoteGraphProvider)) return
+    if (view.kind !== 'results' || !searchesAdvanced(provider)) return
     const scope: ScopeCondition = { kind: 'descendantOf', urns: [owner], maxDepth: 1 }
     const predicate = setScopeCondition(view.query.predicate, scope)
     if (!predicate) return
