@@ -85,6 +85,36 @@ describe('StructurePanel', () => {
     expect(list).toHaveAttribute('aria-activedescendant', 'gx-nav-urn:li:domain:zeta')
   })
 
+  it('lists an entity two open containers hold once, and in the other a row saying where — a way to it', () => {
+    // Payments Hub is Finance's first, and Sales holds it too.
+    const shared: Estate = {
+      nodes: est.nodes.map((n) => (n.id === SALES ? node(SALES, 'domain', 'Sales', 1) : n)),
+      edges: [...est.edges, contains(SALES, PAYMENTS)],
+    }
+    const expanded = new Set([FINANCE, SALES])
+    const base = props(shared)
+    useCanvasStore.setState({ selectedNodeIds: [] })
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    render(<StructurePanel {...base} input={{ ...base.input, expanded, visible: tree(shared, { expanded }) }} />)
+    const keyWarnings = errors.mock.calls.filter((c) => c.some((a) => String(a).includes('same key')))
+    errors.mockRestore()
+    expect(keyWarnings).toEqual([])
+    const rows = screen.getAllByRole('treeitem')
+    expect(rows.map((r) => r.getAttribute('data-row'))).toEqual([FINANCE, PAYMENTS, SALES, `alias:${SALES}:${PAYMENTS}`])
+    expect(rows[3]).toHaveAccessibleName('Payments Hub, listed under Finance')
+    // The keys reach it, and Enter goes to the entity's own row (and selects it on the board).
+    const list = screen.getByRole('tree')
+    act(() => { fireEvent.keyDown(list, { key: 'End' }) })
+    expect(list).toHaveAttribute('aria-activedescendant', `gx-nav-alias:${SALES}:${PAYMENTS}`)
+    act(() => { fireEvent.keyDown(list, { key: 'Enter' }) })
+    expect(list).toHaveAttribute('aria-activedescendant', `gx-nav-${PAYMENTS}`)
+    expect(useCanvasStore.getState().selectedNodeIds).toEqual([PAYMENTS])
+    // A click as well.
+    act(() => { useCanvasStore.setState({ selectedNodeIds: [] }) })
+    fireEvent.click(rows[3])
+    expect(useCanvasStore.getState().selectedNodeIds).toEqual([PAYMENTS])
+  })
+
   it('types into the search it was last given', () => {
     const first = vi.fn()
     const second = vi.fn()

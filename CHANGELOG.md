@@ -525,6 +525,13 @@ Every new capability ships behind its own switch, off by default.
     (those behind a "+N more" too — Show only tests them all), each once, and a container's children
     when it opens. Every other canvas asks as before. Search also asks the data source whether it can
     search, rather than which kind it is.
+  - **The navigator lists an entity two open containers hold once:** the structure navigator listed
+    such an entity under each of them — and, opened, everything below it, twice: rows with one key,
+    which React may drop or double as the list changes, and which the keys could not tell apart. It
+    is now listed once, with what it holds: where the board draws it (on the path of a focus inside),
+    or, in a search or where the board draws it nowhere, where the list first comes to it. In each
+    other container a row says where it is — "payments-hub-events · in Payments Hub ›" — and Enter or
+    a click goes to its row and selects it on the board.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

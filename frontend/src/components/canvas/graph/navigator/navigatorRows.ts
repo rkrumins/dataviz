@@ -46,7 +46,23 @@ export interface MoreRow {
   ancestors: readonly string[]
 }
 
-export type NavRow = EntityRow | MoreRow
+/** An entity a second container holds, where it is listed again: a row saying where its own row
+ *  is, with nothing below it. */
+export interface AliasRow {
+  kind: 'alias'
+  /** `alias:{parentId}:{entityId}` (`__top__` for the top level). */
+  id: string
+  /** The entity it stands for. */
+  of: string
+  /** Where that entity's own row is: the container it is listed under (null: the top level). */
+  owner: string | null
+  depth: number
+  posInSet: number
+  setSize: number
+  ancestors: readonly string[]
+}
+
+export type NavRow = EntityRow | MoreRow | AliasRow
 
 export interface NavigatorInput {
   nodes: readonly LineageNode[]
@@ -150,11 +166,32 @@ export function navigatorRows(input: NavigatorInput): Navigator {
   const rows: NavRow[] = []
   const visiting = new Set<string>()
 
+  // An entity two containers hold is listed once, with what it holds: where the board draws it (the
+  // scope's steps on its path) — in a search, or where the board draws it nowhere, where the list
+  // first comes to it. In each other place, a row says where it is.
+  const stepAt = new Map(scope.map((id, i) => [id, i] as const))
+  const rowIn = new Map<string, string | null>()
+  const ownerOf = (id: string): string | null | undefined => {
+    if (keep) return undefined
+    const step = stepAt.get(id)
+    if (step !== undefined) return step > 0 ? scope[step - 1] : undefined
+    const item = visible.items.get(id)
+    return item && item.kind !== 'alias' ? item.parentId ?? scopeRoot : undefined
+  }
+
   const visit = (ids: readonly string[], depth: number, ancestors: readonly string[], inScope: boolean) => {
     const listed = ids.filter((id) => (!keep || keep.has(id)) && listedHere(id))
     listed.forEach((id, i) => {
       const node = nodeIndex.get(id)
       if (!node || visiting.has(id)) return
+      const at = ancestors.length > 0 ? ancestors[ancestors.length - 1] : null
+      const listedIn = rowIn.get(id)
+      const owner = listedIn !== undefined ? listedIn : ownerOf(id)
+      if (owner !== undefined && owner !== at) {
+        rows.push({ kind: 'alias', id: `alias:${at ?? '__top__'}:${id}`, of: id, owner, depth, posInSet: i + 1, setSize: listed.length, ancestors })
+        return
+      }
+      rowIn.set(id, at)
       // A closed container is asked whether it holds any: only an open one's are put in order.
       const raw = containment.childrenOf.get(id) ?? NO_KIDS
       const c = node.data?.childCount

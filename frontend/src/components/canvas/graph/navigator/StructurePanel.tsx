@@ -33,7 +33,7 @@ import { useStepOf } from '../chrome/useStep'
 import { useStableCallback } from '../useStableCallback'
 import { pathClass, useBoardFocus, usePathLight } from '../state/boardFocus'
 import { useInView } from '../state/boardView'
-import { navigatorRows, SEARCH_MAX, type EntityRow, type MoreRow, type NavigatorInput } from './navigatorRows'
+import { navigatorRows, SEARCH_MAX, type AliasRow, type EntityRow, type MoreRow, type NavigatorInput } from './navigatorRows'
 import { TypesPanel } from './TypesPanel'
 import type { AncestorRef } from '@/types/search'
 import { formatPath } from '@/components/canvas/context-view/header/search/dropdownModel'
@@ -122,12 +122,14 @@ export const StructurePanel = memo(function StructurePanel({
   const rows = nav.rows
   // Past what is loaded: what the whole graph holds that matches.
   const found = search && deferredQuery.trim() ? search.found : NO_FOUND
-  const listRows = useMemo<Array<EntityRow | MoreRow | FoundRow>>(() => (found.length === 0 ? rows : [
+  const listRows = useMemo<Array<EntityRow | MoreRow | AliasRow | FoundRow>>(() => (found.length === 0 ? rows : [
     ...rows,
     { kind: 'found-head', id: '__found__' },
     ...found.map((hit): FoundRow => ({ kind: 'found', id: `found:${hit.urn}`, hit })),
   ]), [rows, found])
-  const entityIds = useMemo(() => rows.flatMap((r) => (r.kind === 'entity' ? [r.id] : [])), [rows])
+  // The tree's items, which the keys walk: the entities, and the rows standing for one listed
+  // elsewhere.
+  const itemIds = useMemo(() => rows.flatMap((r) => (r.kind === 'more' ? [] : [r.id])), [rows])
   const rowAt = useMemo(() => new Map(rows.map((r, i) => [r.id, i])), [rows])
   const selected = useMemo(() => new Set(selectedIds), [selectedIds])
 
@@ -184,23 +186,35 @@ export const StructurePanel = memo(function StructurePanel({
     actions.reveal(id)
   })
   const onKeyDown = useStableCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (entityIds.length === 0) return
-    const at = focusedId ? entityIds.indexOf(focusedId) : -1
-    const last = entityIds.length - 1
+    if (itemIds.length === 0) return
+    const at = focusedId ? itemIds.indexOf(focusedId) : -1
+    const last = itemIds.length - 1
     switch (e.key) {
-      case 'ArrowDown': e.preventDefault(); focusRow(entityIds[at < 0 ? 0 : Math.min(at + 1, last)]); return
-      case 'ArrowUp': e.preventDefault(); focusRow(entityIds[at < 0 ? 0 : Math.max(at - 1, 0)]); return
-      case 'Home': e.preventDefault(); focusRow(entityIds[0]); return
-      case 'End': e.preventDefault(); focusRow(entityIds[last]); return
+      case 'ArrowDown': e.preventDefault(); focusRow(itemIds[at < 0 ? 0 : Math.min(at + 1, last)]); return
+      case 'ArrowUp': e.preventDefault(); focusRow(itemIds[at < 0 ? 0 : Math.max(at - 1, 0)]); return
+      case 'Home': e.preventDefault(); focusRow(itemIds[0]); return
+      case 'End': e.preventDefault(); focusRow(itemIds[last]); return
     }
     if (at < 0 || e.target !== e.currentTarget) return
-    const row = rows[rowAt.get(entityIds[at])!] as EntityRow
+    const item = rows[rowAt.get(itemIds[at])!] as EntityRow | AliasRow
+    if (item.kind === 'alias') {
+      // It holds nothing here: → does nothing, ← goes to its container, and Enter goes to the
+      // entity — its own row here, and its card on the board.
+      switch (e.key) {
+        case 'ArrowRight': e.preventDefault(); return
+        case 'ArrowLeft': e.preventDefault(); focusRow(item.ancestors.at(-1)); return
+        case 'Enter': e.preventDefault(); e.stopPropagation(); focusRow(item.of); go(item.of, false); return
+        case ' ': e.preventDefault(); go(item.of, true); return
+      }
+      return
+    }
+    const row = item
     switch (e.key) {
       case 'ArrowRight':
         e.preventDefault()
         if (e.shiftKey) { if (row.isContainer) onOpenLevel(row.id) }
         else if (!row.open) { if (row.isContainer && row.place !== 'scope') actions.toggle(row.id) }
-        else if (entityIds[at + 1] && (rows[rowAt.get(entityIds[at + 1])!] as EntityRow).ancestors.at(-1) === row.id) focusRow(entityIds[at + 1])
+        else if (itemIds[at + 1] && (rows[rowAt.get(itemIds[at + 1])!] as EntityRow | AliasRow).ancestors.at(-1) === row.id) focusRow(itemIds[at + 1])
         return
       case 'ArrowLeft':
         e.preventDefault()
@@ -290,7 +304,7 @@ export const StructurePanel = memo(function StructurePanel({
           // Tabbed in (not clicked): the ring shows at once, on the row the keys left, else the
           // selection, else the first.
           if (e.target !== e.currentTarget || !isFocusVisible(e.currentTarget)) return
-          focusRow(focusedId && rowAt.has(focusedId) ? focusedId : [...selected].find((id) => rowAt.has(id)) ?? entityIds[0])
+          focusRow(focusedId && rowAt.has(focusedId) ? focusedId : [...selected].find((id) => rowAt.has(id)) ?? itemIds[0])
         }}
         onBlur={() => setKeyNav(false)}
         onPointerDown={() => setKeyNav(false)}
@@ -309,6 +323,8 @@ export const StructurePanel = memo(function StructurePanel({
                   </div>
                 ) : row.kind === 'found' ? (
                   <NavFoundRow hit={row.hit} query={deferredQuery} onGo={search!.onGo} onWarm={search!.onWarm} />
+                ) : row.kind === 'alias' ? (
+                  <NavAliasRow row={row} focused={keyNav && focusedId === row.id} onGo={go} onFocusRow={setFocusedId} />
                 ) : row.kind === 'entity' ? (
                   <NavEntityRow
                     row={row}
@@ -451,6 +467,56 @@ const NavEntityRow = memo(function NavEntityRow({ row, selected, focused, loadin
           {row.count.toLocaleString()}
         </span>
       )}
+    </div>
+  )
+})
+
+/** An entity listed again, a second container holding it: where its own row is (what it holds is
+ *  listed there). Pointed at, it lights the entity on the board; a click goes to it. */
+const NavAliasRow = memo(function NavAliasRow({ row, focused, onGo, onFocusRow }: {
+  row: AliasRow
+  focused: boolean
+  onGo: (id: string, add: boolean) => void
+  onFocusRow: (id: string) => void
+}) {
+  const listed = useContext(ListedNodes)
+  const { name, icon, color } = useStepOf(listed.get(row.of), row.of)
+  const owner = useStepOf(row.owner == null ? undefined : listed.get(row.owner), row.owner ?? '')
+  const focus = useBoardFocus()
+  const where = row.owner == null ? 'at the top level' : `under ${owner.name}`
+  return (
+    <div
+      id={`gx-nav-${row.id}`}
+      role="treeitem"
+      aria-level={row.depth + 1}
+      aria-posinset={row.posInSet}
+      aria-setsize={row.setSize}
+      aria-selected={false}
+      aria-label={`${name}, listed ${where}`}
+      data-row={row.id}
+      data-alias-of={row.of}
+      title={`${name} is in here too. It is listed ${where}, with what it holds.`}
+      className={cn(
+        'gx-nav-row group/nav relative h-full mx-1.5 rounded-lg flex items-center gap-1.5 pr-2 cursor-pointer select-none',
+        'hover:bg-black/[0.04] dark:hover:bg-white/[0.06]',
+        focused && 'ring-2 ring-inset ring-accent-lineage/45',
+      )}
+      style={{ paddingLeft: 6 + row.depth * INDENT }}
+      onPointerEnter={() => focus.show(row.of)}
+      onPointerLeave={() => focus.show(null)}
+      onClick={(e) => { onFocusRow(row.of); onGo(row.of, e.metaKey || e.ctrlKey || e.shiftKey) }}
+    >
+      <Rails ancestors={row.ancestors} />
+      <span className="w-5 flex-shrink-0" aria-hidden />
+      <span className="w-[18px] h-[18px] flex-shrink-0 rounded-[5px] flex items-center justify-center border border-dashed" style={{ borderColor: `${color}73` }}>
+        <DynamicIcon name={icon} className="w-3 h-3" style={{ color }} />
+      </span>
+      <span className="gx-nav-name flex-1 min-w-0 truncate text-[12.5px] text-ink-muted">{name}</span>
+      {/* Where its row is, before its name gives way: what this row is for. */}
+      <span className="flex-shrink-0 max-w-[55%] min-w-0 flex items-center gap-0.5 text-[11px] text-ink-muted/80">
+        <span className="truncate">{row.owner == null ? 'top level' : `in ${owner.name}`}</span>
+        <ChevronRight className="w-3 h-3 flex-shrink-0" aria-hidden />
+      </span>
     </div>
   )
 })

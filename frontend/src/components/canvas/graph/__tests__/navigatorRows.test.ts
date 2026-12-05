@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { containmentIndexOf, nodeIndexOf } from '@/lib/storeIndex'
 import type { LineageNode } from '@/store/canvas'
 import { stableOrder } from '../model/visibleModel'
-import { navigatorRows, type EntityRow, type NavigatorInput } from '../navigator/navigatorRows'
+import { navigatorRows, type EntityRow, type NavigatorInput, type NavRow } from '../navigator/navigatorRows'
 import { CAN_CONTAIN, contains, estate, landed, node, released, tree, type Estate } from './fixtures'
 import { navigatorRowsBefore } from './navigatorRowsBefore'
 
@@ -27,6 +27,40 @@ function input(est: Estate, over: Partial<NavigatorInput> & { windows?: Record<s
     nameOf: (id) => id,
     ...rest,
   }
+}
+
+/** The rows the navigator listed before R5.11, as it lists them since: an entity two containers hold
+ *  once, with what it holds — where the board draws it (the scope's steps on its path); in a search,
+ *  or where the board draws it nowhere, where the list first comes to it — and in each other place a
+ *  row saying where it is, with nothing below. */
+function oncePerEntity(rows: readonly NavRow[], inp: NavigatorInput): NavRow[] {
+  const searching = (inp.query ?? '').trim() !== ''
+  const scopeRoot = inp.scope.at(-1) ?? null
+  const preferred = (id: string): string | null | undefined => {
+    if (searching) return undefined
+    const step = inp.scope.indexOf(id)
+    if (step >= 0) return step > 0 ? inp.scope[step - 1] : undefined
+    const item = inp.visible.items.get(id)
+    return item && item.kind !== 'alias' ? item.parentId ?? scopeRoot : undefined
+  }
+  const rowIn = new Map<string, string | null>()
+  const out: NavRow[] = []
+  let below = Infinity
+  for (const r of rows) {
+    if (r.depth > below) continue
+    below = Infinity
+    if (r.kind !== 'entity') { out.push(r); continue }
+    const at = r.ancestors.at(-1) ?? null
+    const owner = rowIn.has(r.id) ? rowIn.get(r.id) : preferred(r.id)
+    if (owner !== undefined && owner !== at) {
+      out.push({ kind: 'alias', id: `alias:${at ?? '__top__'}:${r.id}`, of: r.id, owner, depth: r.depth, posInSet: r.posInSet, setSize: r.setSize, ancestors: r.ancestors })
+      below = r.depth
+      continue
+    }
+    rowIn.set(r.id, at)
+    out.push(r)
+  }
+  return out
 }
 
 const ids = (rows: ReturnType<typeof navigatorRows>['rows']) => rows.map((r) => r.id)
@@ -100,6 +134,107 @@ describe('the navigator’s rows', () => {
     }
     expect(cold).toBeLessThan(80) // 55,555 loaded: the first look, cold
     expect(warm).toBeLessThan(15)
+  })
+})
+
+describe('an entity two open containers hold', () => {
+  // d0.s1.a0 is also held by d0.s0. Its own edge comes first, so d0.s1 is the parent its index
+  // names, and the board draws it there, with an alias in d0.s0.
+  const EST = estate(2, 3)
+  const SHARED: Estate = { nodes: EST.nodes, edges: [...EST.edges, contains('d0.s0', 'd0.s1.a0')] }
+  const OPEN = new Set(['d0', 'd0.s0', 'd0.s1'])
+
+  it('is listed once, where the board draws it, and as a row saying so in the other', () => {
+    expect(tree(SHARED, { expanded: OPEN }).items.get('d0.s1.a0')?.parentId).toBe('d0.s1')
+    const { rows } = navigatorRows(input(SHARED, { expanded: OPEN }))
+    expect(ids(rows)).toEqual([
+      'd0', 'd0.s0', 'd0.s0.a0', 'd0.s0.a1', 'd0.s0.a2', 'alias:d0.s0:d0.s1.a0',
+      'd0.s1', 'd0.s1.a0', 'd0.s1.a1', 'd0.s1.a2', 'd0.s2', 'd1',
+    ])
+    expect(rows[5]).toEqual({
+      kind: 'alias', id: 'alias:d0.s0:d0.s1.a0', of: 'd0.s1.a0', owner: 'd0.s1',
+      depth: 2, posInSet: 4, setSize: 4, ancestors: ['d0', 'd0.s0'],
+    })
+    expect(entity(rows, 'd0.s1.a0').ancestors).toEqual(['d0', 'd0.s1'])
+  })
+
+  it('lists what it holds once, under its own row', () => {
+    const { rows } = navigatorRows(input(SHARED, { expanded: new Set([...OPEN, 'd0.s1.a0']) }))
+    const listed = ids(rows)
+    expect(new Set(listed).size).toBe(listed.length)
+    expect(listed.slice(5, 11)).toEqual(['alias:d0.s0:d0.s1.a0', 'd0.s1', 'd0.s1.a0', 'd0.s1.a0.t0', 'd0.s1.a0.t1', 'd0.s1.a0.t2'])
+  })
+
+  it('focused inside, is listed on the focus’s path', () => {
+    // The board draws none of the path, so it cannot say; d0.s0 comes first, and holds it too.
+    const { rows } = navigatorRows(input(SHARED, { expanded: OPEN, scope: ['d0', 'd0.s1', 'd0.s1.a0'], scopeRootId: 'd0.s1.a0' }))
+    expect(entity(rows, 'd0.s1.a0')).toMatchObject({ ancestors: ['d0', 'd0.s1'], place: 'scope', open: true })
+    expect(rows.find((r) => r.id === 'alias:d0.s0:d0.s1.a0')).toMatchObject({ kind: 'alias', owner: 'd0.s1' })
+    expect(entity(rows, 'd0.s1.a0.t0')).toMatchObject({ ancestors: ['d0', 'd0.s1', 'd0.s1.a0'], place: 'board' })
+  })
+
+  it('is listed where the list first comes to it when the board draws it nowhere', () => {
+    // d0.s1.a2 is last in both containers: windows of 2 leave it out of each.
+    const est = { nodes: EST.nodes, edges: [...EST.edges, contains('d0.s0', 'd0.s1.a2')] }
+    const windows = { 'd0.s0': 2, 'd0.s1': 2 }
+    expect(tree(est, { expanded: OPEN, windows }).items.has('d0.s1.a2')).toBe(false)
+    const { rows } = navigatorRows(input(est, { expanded: OPEN, windows }))
+    expect(entity(rows, 'd0.s1.a2')).toMatchObject({ ancestors: ['d0', 'd0.s0'], place: 'hidden' })
+    expect(rows.find((r) => r.id === 'alias:d0.s1:d0.s1.a2')).toMatchObject({ kind: 'alias', of: 'd0.s1.a2', owner: 'd0.s0' })
+  })
+
+  it('in a search, is listed where the list first comes to it — the board may draw none of what a search opens', () => {
+    // Every system of d0 matches, so the search opens d0.s0 and d0.s1 alike, and d0.s0 comes first.
+    const { rows } = navigatorRows(input(SHARED, { expanded: OPEN, query: 'd0.s' }))
+    const listed = ids(rows)
+    expect(new Set(listed).size).toBe(listed.length)
+    expect(entity(rows, 'd0.s1.a0')).toMatchObject({ ancestors: ['d0', 'd0.s0'], match: true })
+    expect(rows.find((r) => r.id === 'alias:d0.s1:d0.s1.a0')).toMatchObject({ kind: 'alias', owner: 'd0.s0' })
+  })
+
+  it('is listed at the top level where the board draws it there, and as a row saying so in a container', () => {
+    // x's first parent is not loaded, so x is top level — and d1, open, holds it too.
+    const est = { nodes: [...EST.nodes, node('x', 'system')], edges: [...EST.edges, contains('away', 'x'), contains('d1', 'x')] }
+    const open = new Set(['d1'])
+    expect(tree(est, { expanded: open }).items.get('x')?.parentId).toBeNull()
+    const { rows } = navigatorRows(input(est, { expanded: open }))
+    expect(entity(rows, 'x')).toMatchObject({ depth: 0, ancestors: [] })
+    expect(rows.find((r) => r.id === 'alias:d1:x')).toMatchObject({ kind: 'alias', of: 'x', owner: null, depth: 1 })
+  })
+
+  it('lists every entity once, its row where its other rows say, whatever holds what', () => {
+    fc.assert(fc.property(
+      fc.array(fc.tuple(fc.nat(60), fc.nat(60)), { maxLength: 12 }),
+      fc.array(fc.nat(60), { maxLength: 20 }),
+      fc.boolean(),
+      fc.option(fc.constantFrom('a', 'd0.s', 't1'), { nil: undefined }),
+      fc.dictionary(fc.nat(60).map(String), fc.integer({ min: 1, max: 3 }), { maxKeys: 6 }),
+      (extra, open, mostlyOpen, query, cuts) => {
+        const base = estate(2, 2)
+        const all = base.nodes.map((n) => n.id)
+        // More containment between them (at most one edge a pair: a doubled edge is another matter).
+        const pairs = new Set(base.edges.map((e) => `${e.source}>${e.target}`))
+        const edges = [...base.edges]
+        for (const [a, b] of extra) {
+          const [s, t] = [all[a % all.length], all[b % all.length]]
+          if (s === t || pairs.has(`${s}>${t}`)) continue
+          pairs.add(`${s}>${t}`)
+          edges.push(contains(s, t))
+        }
+        const picked = new Set(open.map((i) => all[i % all.length]))
+        const expanded = mostlyOpen ? new Set(all.filter((id) => !picked.has(id))) : picked
+        const windows = Object.fromEntries(Object.entries(cuts).map(([i, w]) => [all[Number(i) % all.length], w]))
+        const { rows } = navigatorRows(input({ nodes: base.nodes, edges }, { expanded, windows, query }))
+        const listed = ids(rows)
+        expect(new Set(listed).size).toBe(listed.length)
+        const rowOf = new Map(rows.flatMap((r) => (r.kind === 'entity' ? [[r.id, r] as const] : [])))
+        for (const r of rows) {
+          if (r.kind !== 'alias') continue
+          const real = rowOf.get(r.of)
+          expect(real, `${r.id} stands for a row that is listed`).toBeDefined()
+          expect(r.owner).toBe(real!.ancestors.at(-1) ?? null)
+        }
+      }), { numRuns: 300 })
   })
 })
 
@@ -188,7 +323,7 @@ describe('the navigator’s rows, kept from one landing to the next', () => {
           const picked = new Set(all.length === 0 ? [] : open.map((i) => all[i % all.length]))
           const expanded = mostlyOpen ? new Set(all.filter((id) => !picked.has(id))) : picked
           expect(navigatorRows(input(x, { expanded, query })).rows)
-            .toEqual(navigatorRowsBefore(input(x, { expanded, query })).rows)
+            .toEqual(oncePerEntity(navigatorRowsBefore(input(x, { expanded, query })).rows, input(x, { expanded, query })))
         }
         let made = 0
         let linked = 0
@@ -196,7 +331,7 @@ describe('the navigator’s rows, kept from one landing to the next', () => {
         const versions = [v]
         look(v)
         for (const s of steps) {
-          let drawn = v
+          let drawn: Estate
           if (s.kind === 'land') {
             const fill = new Map<number, LineageNode>()
             for (const [i, how, label] of s.fill) {
