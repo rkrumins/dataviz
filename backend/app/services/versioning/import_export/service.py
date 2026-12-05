@@ -554,7 +554,10 @@ class ImportExportService:
                                  "the view's contents has nothing it may delete. Nothing was imported.")
         ontology = None
         if self._ontology_resolver is not None:
-            ontology = await self._ontology_resolver(ws, ds)
+            # Read, never assumed: a fault is waited out, then fails the job, resumably. Taken for
+            # "no ontology", it would skip the type gate and the team keys.
+            ontology = await (lease.retry_transient(lambda: self._ontology_resolver(ws, ds))
+                              if lease is not None else self._ontology_resolver(ws, ds))
         node_identity = None
         if self._identity_resolver is not None:
             # Read, never guessed: a fault is waited out, then fails the job, resumably.
@@ -1580,8 +1583,12 @@ class ImportExportService:
         (types, fields, the types each relationship joins, team keys), and the property it
         identifies nodes by — ``(None, None)`` where either can't be read."""
         from backend.app.services.node_identity import identity_property
-        ontology = (await self._ontology_resolver(workspace_id, data_source_id)
-                    if self._ontology_resolver is not None else None)
+        try:                        # a template or schema without it says less
+            ontology = (await self._ontology_resolver(workspace_id, data_source_id)
+                        if self._ontology_resolver is not None else None)
+        except Exception as exc:  # noqa: BLE001 — best effort
+            logger.warning("the import contract of %s goes without its ontology: %s", data_source_id, exc)
+            ontology = None
         try:                        # a template or schema without it says less, and matches nothing
             identity = (await self._identity_resolver(workspace_id, data_source_id)
                         if self._identity_resolver is not None else None)

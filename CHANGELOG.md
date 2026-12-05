@@ -114,6 +114,11 @@ five times the changes.
   100 MB taken from the jobs after it. Three 100k + 100k round trips in one process peaked at
   744 MB instead of 879 MB. An import that publishes itself builds one only when its publish is
   skipped and its draft waits for review.
+- **An import no longer runs without its ontology when the ontology can't be read.** A failed read
+  was taken for "no ontology", so a management-database blip as an import started skipped the
+  type gate and the team keys. The read is now waited out, as the node identity's is, and an
+  outage that outlasts the wait fails the job, which can be resumed. The import template and
+  record schema go without the ontology instead.
 
 ### Upgrading
 

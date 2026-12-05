@@ -14,6 +14,7 @@ every attempt writes a file of its own, and its progress keeps the job's takeove
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import shutil
@@ -24,7 +25,7 @@ import pytest
 
 from backend.app.services.node_identity import ResolvedNodeIdentity
 from backend.app.services.storage.object_store import LocalFsObjectStore
-from backend.app.services.versioning import db as ver_db
+from backend.app.services.versioning import db as ver_db, job_lease
 from backend.app.services.versioning.import_export.resolve import FIXES
 from backend.app.services.versioning.import_export import (
     export_worker,
@@ -40,7 +41,7 @@ from backend.app.services.versioning.import_export.import_worker import (
     _window_after,
 )
 from backend.app.services.versioning.import_export.service import ImportExportService
-from backend.app.services.versioning.job_lease import QUEUED, Superseded
+from backend.app.services.versioning.job_lease import QUEUED, Lease, Superseded
 
 _NO_TALLIES = {"new": 0, "updated": 0, "unchanged": 0, "deleted": 0, "invalid": 0}
 
@@ -260,6 +261,93 @@ async def test_run_import_resolves_the_mapping_for_its_worker(monkeypatch):
     await ImportExportService(versioning=object(), store=object(),
                               identity_resolver=resolve).run_import("vjob_1")
     assert seen == {"scope": ("ws", "ds"), "node_identity": mapping}
+
+
+async def test_run_import_waits_out_an_ontology_read_that_fails_for_a_while(monkeypatch):
+    """The ontology an import gates its rows by is read, never assumed: a fault reading it is waited
+    out, as the node identity's is, and one that outlasts the wait fails the job, resumably, rather
+    than run it without the gate (or, with no ontology, on the in-memory path)."""
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(job_lease.asyncio, "sleep", lambda _d: real_sleep(0))
+    # Waits of 1 s and 2 s (not slept here), and the next, 4 s, would outlast the outage's budget.
+    monkeypatch.setattr(job_lease.config, "BOOTSTRAP_RETRY_BUDGET_SECS", 3)
+    calls, seen = [], []
+    types = {"node_types": ["Table"], "edge_types": ["FLOWS_TO"]}
+
+    async def flaky(ws, ds):
+        calls.append((ws, ds))
+        if len(calls) < 3:
+            raise ConnectionResetError("connection reset by peer")
+        return types
+
+    async def down(_ws, _ds):
+        calls.append("down")
+        raise ConnectionResetError("connection reset by peer")
+
+    class _Worker:
+        def __init__(self, svc, store, scope=None, ontology=None, facts=True, node_identity=None,
+                     auto_publish=False):
+            seen.append(ontology)
+
+        async def run(self, _job_id, lease=None):
+            return dict(_NO_TALLIES)
+
+    row = SimpleNamespace(workspace_id="ws", data_source_id="ds", scope_view_id=None,
+                          reconcile_mode="upsert", branch_id="br_1",
+                          graph_id="g1", auto_publish=False, import_settings=None)
+    monkeypatch.setattr(ver_db, "graphver_session", _sessions([], row))
+    monkeypatch.setattr(service_mod, "ImportWorker", _Worker)
+    lease = Lease(job_id="vjob_1", job_type="ingest", epoch=1, workspace_id="ws", graph_id="g1")
+    await ImportExportService(versioning=object(), store=object(),
+                              ontology_resolver=flaky).run_import("vjob_1", lease=lease)
+    assert calls == [("ws", "ds")] * 3 and seen == [types]
+
+    calls.clear()
+    with pytest.raises(ConnectionResetError):
+        await asyncio.wait_for(ImportExportService(versioning=object(), store=object(), ontology_resolver=down)
+                               .run_import("vjob_1", lease=lease), timeout=10)
+    assert len(calls) == 3 and seen == [types], "waited, then failed: no worker ran without the gate"
+
+
+async def test_the_ontology_read_raises_rather_than_say_there_are_no_types(monkeypatch):
+    """``None`` from the import's ontology read means the data source's ontology defines no types
+    (no gate); a read of the assigned ontology that fails says so, so the run waits it out
+    (above), where the ontology service's own resolve takes it for "none assigned"."""
+    from backend.app.api.v1.endpoints import versioning as versioning_ep
+    from backend.app.db import engine
+    from backend.app.ontology.adapters.sqlalchemy_repo import SQLAlchemyOntologyRepository
+
+    @contextlib.asynccontextmanager
+    async def session():
+        yield object()
+
+    async def unassigned(_self, _ws, _ds=None):
+        return None
+
+    async def unreachable(_self, _ws, _ds=None):
+        raise ConnectionResetError("connection reset by peer")
+
+    monkeypatch.setattr(engine, "get_async_session", session)
+    monkeypatch.setattr(SQLAlchemyOntologyRepository, "get_for_data_source", unassigned)
+    assert await versioning_ep._resolve_ontology_types("ws", "ds") is None
+    monkeypatch.setattr(SQLAlchemyOntologyRepository, "get_for_data_source", unreachable)
+    with pytest.raises(ConnectionResetError):
+        await versioning_ep._resolve_ontology_types("ws", "ds")
+
+
+async def test_an_import_template_without_its_ontology_says_less(caplog):
+    """The import template and record schema read the ontology best effort: one that can't be read
+    gives the template without its types, and the node identity property all the same."""
+    async def down(_ws, _ds):
+        raise ConnectionResetError("connection reset by peer")
+
+    async def identity(_ws, _ds):
+        return ResolvedNodeIdentity(identity_property="id", name_property="title")
+
+    ie = ImportExportService(versioning=object(), store=object(), ontology_resolver=down,
+                             identity_resolver=identity)
+    assert await ie.contract_context("ws", "ds") == (None, "id")
+    assert "ontology" in caplog.text
 
 
 def test_the_service_factory_wires_the_identity_resolver():

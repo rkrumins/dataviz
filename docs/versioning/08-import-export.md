@@ -153,7 +153,9 @@ superseded worker's failure changes nothing.
 The service is wired as a singleton (`get_import_export_service`, `versioning.py:1964-1972`) with two
 injected resolvers so the worker stays decoupled from the management DB: a **scope resolver**
 (view-scope for scoped export/replace) and an **ontology resolver** (live valid types for the
-per-row gate).
+per-row gate). An import reads the ontology as it reads the node identity: a fault is waited out
+(`Lease.retry_transient`), then fails the job, resumably, rather than run it without the gate. The
+import template and record schema go without it instead, saying less.
 
 ### 2a. Where the jobs run: the worker lanes
 
