@@ -608,7 +608,10 @@ flowchart TD
    other writer's entity from stale state. Closed by a CAS on the mutable head pointer: the `entity_heads` upsert
    advances an entity only if its `content_hash` is still the pre-image this commit read
    (`content_hash == prev`, empty-state/tombstone-aware so a legit delete→re-create resurrects while a
-   concurrent *live* create misses). A miss updates 0 rows → `_StaleHead` → `_retry_seq` re-runs against
+   concurrent *live* create misses). A head that missed is read back once: if its version, as jsonb gives it
+   back, still hashes to the pre-image, the commit read what it holds, only spelled differently (`1e16`
+   reads back as `10000000000000000`, `-0.0` as `0.0`), and it is swapped again at the hash it stores
+   (`test_jsonb_number_spellings.py`). A miss updates 0 rows → `_StaleHead` → `_retry_seq` re-runs against
    fresh state (auto-rebase; a genuine same-field clash then surfaces as `MergeConflict` via §3a). Because
    version rows are **append-only**, the head pointer is the *only* contended resource, so guarding just its
    transition makes same-branch concurrent writes **lose-free without serializing the graph** — two writers

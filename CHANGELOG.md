@@ -119,6 +119,12 @@ five times the changes.
   type gate and the team keys. The read is now waited out, as the node identity's is, and an
   outage that outlasts the wait fails the job, which can be resumed. The import template and
   record schema go without the ontology instead.
+- **An edit of an entity holding a number like `1e16` or `-0.0` now lands.** Postgres gives such
+  numbers back spelled differently (`10000000000000000`, `0.0`), so the hash of what an edit read
+  never matched the one the entity's head stored. A second edit of the entity, an import over a
+  draft's own edit of it, and a pull into a draft that had edited it were retried until they failed
+  with 503 `lock_busy`. A head that misses is now read back once: if it still holds what the edit
+  read, the edit lands, and if it changed meanwhile, the edit is retried as before.
 
 ### Upgrading
 
