@@ -164,6 +164,15 @@ Every new capability ships behind its own switch, off by default.
     FalkorDB (its Python port held to the harness's by a golden sample) and times the board's
     requests at 1, 4 and 8 readers with their plans, replies cut at the row cap and memory, plus
     the measurements the back end's scale work rests on (`--spikes`).
+  - **The back end measured as the board asks:** the FalkorDB benchmark now sends the board's own
+    requests — search as the board searches (pages of 1,000, the containers of every match and the
+    path to each, and the first search after a write, which pays to read every label again) and
+    child batches as the board batches them — and `--profile` keeps the plan of every statement
+    the board sends, with each step's own time, by request. Its spikes measure what the back end's
+    scale work rests on: the top level read from a stored count of parents, ancestor chains from
+    whole paths only, a type's pages in the order the database stores it, and five ways of
+    finding names by their words and word starts, each checked against the exact answer, with
+    what it costs to build and to hold.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

@@ -12,7 +12,8 @@ response cache bypassed, at 1, 4 and 8 concurrent readers (separate processes, a
 * ``children.300`` — a domain's first page (``/children-with-edges``, as the board asks it:
   100 rows, ``lineageScope=siblings``); ``children.100k.*`` — the 100,000-child folder
   ``r:0/f:0`` at its first page, at a deep cursor and at offset 50,000;
-* ``children.batch`` — ``/nodes/children-batch``: 50 parents × 100;
+* ``children.batch`` — ``/nodes/children-batch`` as ``loadChildrenBatch`` sends it: 50 parents ×
+  100, each at its own offset (a fifth of them at their second page, as after Show more);
 * ``chains.cold`` / ``chains.cached`` — ``/nodes/ancestor-chains`` for 1,000 urns down to depth
   30 (shared folders included): walked (the chain cache bypassed), and answered from the cache;
 * ``nodes.byurn`` — ``/nodes/query``: 1,000 nodes by urn with child counts;
@@ -21,21 +22,34 @@ response cache bypassed, at 1, 4 and 8 concurrent readers (separate processes, a
 * ``agg.lineage`` — ``/edges/aggregated`` among what the board draws closed (the domains, and
   folders of the domains opened: 150) — what it serves without the roll-up backfill, unless
   ``--aggregate`` runs the backfill first;
-* ``search.first`` / ``search.count`` / ``search.inside`` — ``/search/advanced`` as the canvas
-  sends it (a word in any text, 50 hits, ancestor paths, ``waitMs`` 800): its first answer, the
-  answer with the exact count, and the same word inside ``r:0/f:0``;
+* ``search.first`` / ``search.count`` / ``search.inside`` — ``/search/advanced`` as the board
+  sends it (``searchOptions.ts``: a word in any text, pages of 1,000, the ancestor facet, ancestor
+  paths, a candidate cap of 50,000; ``waitMs`` 800), in the scope the server stamps for a Graph
+  view the wizard made (the view's types, no roots, 64 deep): its first answer, the answer with
+  the exact count, and the same word inside ``r:0/f:0``. Each search runs on a data version of
+  its own, as the first search after a write does — it pays the engine's once-per-version read
+  of which labels keep raw properties; ``search.ancestors`` — ``/search/ancestor-counts`` for
+  500 containers from a complete search's tally;
 * ``types.counts`` — ``/introspection``; ``types.page`` / ``types.page.deep`` — ``/nodes/page``
   for one type, its first page (with its total) and a deep one.
 
 It reports p50 / p95 / max per request kind (a Markdown table; JSON with ``--out``), FalkorDB's
 memory (``INFO memory``, ``GRAPH.MEMORY USAGE``), the ``GRAPH.EXPLAIN`` plan of every distinct
 statement those reads send (``All Node Scan`` flagged), and every reply whose row count equals a
-positive ``RESULTSET_SIZE``.
+positive ``RESULTSET_SIZE``. Each reader runs the mix once untimed before its rounds, and reports
+its statements slower than ``--slow-ms`` and its urn→label cache misses by request kind, so a
+p95 far above its p50 has a cause. ``--profile`` adds ``GRAPH.PROFILE`` of every distinct
+statement (records and milliseconds per operator).
 
 ``--spikes`` measures what PS3 rests on: ``count(n:L)``; a full-text index on ``displayName``
 (build time, memory, word and word-prefix latency); an ``ID(n)`` range seek; an edge index as a
 plan's entry point; a Redis ``ZRANGEBYLEX`` page against FalkorDB's ``ORDER BY … LIMIT`` at the
-100,000-child folder (``GRAPH.PROFILE`` says whether it sorts the whole range). ``--replay
+100,000-child folder (``GRAPH.PROFILE`` says whether it sorts the whole range). And what R6
+builds on (``spike_words``, ``spike_roots``, ``spike_chains``, ``spike_type_pages``): ways to
+find names by their words and word starts — exactly, against a scan — with what each costs in
+memory and time; the parent count kept on every node, and roots and chains read from it; and a
+type's first page sorted live, by the type's size. These write helper properties into the
+graph, so they run last. ``--replay
 trace.json`` replays a harness provider trace (``__harness.report.trace``, the graph harness
 with ``?estate=scale&trace``), at its own pacing or as fast as it goes.
 
@@ -64,13 +78,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import bisect
 import contextvars
+import itertools
 import json
 import logging
 import math
 import multiprocessing as mp
 import os
 import random
+import re
 import shutil
 import socket
 import statistics
@@ -79,7 +96,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
@@ -108,7 +125,7 @@ TARGETS = {
     "top.first": (10, 30), "top.cursor": (10, 30), "top.type": (10, 30),
     "children.300": (8, 20), "children.100k.cursor": (12, 35), "children.100k.offset": (15, 45),
     "children.batch": (60, 150), "chains.cold": (30, 90),
-    "search.count": (150, 400), "search.inside": (80, 250),
+    "search.count": (150, 400), "search.inside": (80, 250), "search.ancestors": (30, 100),
     "types.counts": (5, 15), "types.page": (10, 30), "types.page.deep": (10, 30),
 }
 log = logging.getLogger("bench_board_scale")
@@ -218,6 +235,8 @@ class Sampler:
         self.second_parent: List[str] = []
         self.counts: Dict[str, int] = defaultdict(int)
         self.edges: Dict[str, int] = defaultdict(int)
+        #: Each depth-1 folder's child count: which can be asked a second page.
+        self.child_counts: Dict[str, int] = {}
 
     def _offer(self, pool: str, urn: str) -> None:
         self.seen[pool] += 1
@@ -243,6 +262,7 @@ class Sampler:
             self._offer("table", n.urn)
         if n.kind == "folder" and n.depth == 1 and n.child_count and n.urn not in (WIDE, "r:1/f:0"):
             self._offer("folder1", n.urn)
+            self.child_counts[n.urn] = n.child_count
 
     def edge(self, e: Edge) -> None:
         """An edge of a walk without primary edges: a ``CONTAINS`` is a second parent."""
@@ -391,22 +411,50 @@ async def connect(cfg: Dict[str, Any], p=None):
 class Recorder:
     """Every statement the provider sends (by its Cypher text): the request kinds and provider
     ops it served, how often, its largest reply, the parameters it was first sent with; and the
-    replies whose row count is exactly ``RESULTSET_SIZE`` (positive): cut there, silently."""
+    replies whose row count is exactly ``RESULTSET_SIZE`` (positive): cut there, silently. Also
+    the statements slower than ``slow_ms`` (when given), and by request kind the urns whose
+    label the urn→label cache did not give (one at a time, or in bulk) — each of which anchors a
+    read on every node."""
 
-    def __init__(self, p, resultset_size: int, keep_statements: bool):
+    SLOW_KEPT = 200
+
+    def __init__(self, p, resultset_size: int, keep_statements: bool, slow_ms: Optional[float] = None):
         self.statements: Dict[str, Dict[str, Any]] = {}
         self.capped: Dict[str, int] = defaultdict(int)
+        self.slow: List[Tuple[str, float, str]] = []
+        self.misses: Dict[str, int] = defaultdict(int)
         original = p._read_query
+        original_label = p._get_cached_label
+        original_bulk = p._resolve_urn_labels_bulk
+
+        async def cached_label(urn):
+            label = await original_label(urn)
+            if label is None:
+                self.misses[KIND.get()] += 1
+            return label
+
+        async def bulk_labels(urns):
+            labels = await original_bulk(urns)
+            self.misses[KIND.get()] += sum(1 for label in labels.values() if label is None)
+            return labels
+
+        p._get_cached_label = cached_label
+        p._resolve_urn_labels_bulk = bulk_labels
 
         async def read_query(graph_of, graph_key, cypher, params, t, op, *, kind):
+            started = time.perf_counter()
             res = await original(graph_of, graph_key, cypher, params, t, op, kind=kind)
+            ms = (time.perf_counter() - started) * 1000
+            if slow_ms is not None and ms >= slow_ms and len(self.slow) < self.SLOW_KEPT:
+                self.slow.append((KIND.get(), round(ms, 1), " ".join(cypher.split())[:200]))
             rows = len(getattr(res, "result_set", None) or [])
             if resultset_size > 0 and rows == resultset_size:
                 self.capped[KIND.get()] += 1
             if keep_statements:
                 rec = self.statements.setdefault(cypher, {
-                    "kinds": set(), "ops": set(), "calls": 0, "maxRows": 0, "params": params or {}})
-                rec["kinds"].add(KIND.get())
+                    "kinds": defaultdict(int), "ops": set(), "calls": 0, "maxRows": 0,
+                    "params": params or {}})
+                rec["kinds"][KIND.get()] += 1
                 rec["ops"].add(op or "")
                 rec["calls"] += 1
                 rec["maxRows"] = max(rec["maxRows"], rows)
@@ -417,32 +465,50 @@ class Recorder:
 
 # ── The requests ──────────────────────────────────────────────────────
 
-def _search_query(word: str, inside: Optional[str] = None, *, wait_ms: int = 800):
-    """As the canvas header search sends it (``buildQuickPredicate`` + ``useAdvancedSearch``)."""
+#: The board's search options (``frontend/src/components/canvas/search/searchOptions.ts``).
+BOARD_SEARCH_OPTIONS = {
+    "results": "both", "pageSize": 1000,
+    "aggregations": [{"by": "ancestor", "maxBuckets": 20000, "sampleHitsPerBucket": 0}],
+    "includeAncestorPath": True, "candidateCap": 50000, "softDeadlineMs": 45000}
+#: ``useAdvancedSearch``'s progressive wait (``PROGRESS_WAIT_MS``).
+PROGRESS_WAIT_MS = 800
+#: How deep the board's search reaches (``GraphExplorerCanvas.tsx`` ``SEARCH_MAX_DEPTH``).
+SEARCH_MAX_DEPTH = 64
+
+
+def _search_query(word: str, inside: Optional[str] = None, *, wait_ms: int = PROGRESS_WAIT_MS):
+    """As the board's header search sends it (``buildQuickPredicate``, ``requestPredicate``,
+    ``SEARCH_OPTIONS``), in the scope the server stamps on it (``_stamp_resolved_scope``) for a
+    Graph view the wizard made: its config names every type and no roots, and the board asks for
+    64 levels — so the view's search reads its types by ID band, and a search inside is rooted."""
     from backend.common.models.search import SearchQuery, SearchScope
 
     leaf = {"kind": "text", "target": "any", "value": word, "match": "substring"}
-    predicate = leaf if inside is None else {
-        "kind": "group", "op": "and", "children": [leaf, {"kind": "descendantOf", "urns": [inside]}]}
-    scope = SearchScope(view_id="bench", scope_mode="data_source")
+    children = [leaf] if inside is None else [leaf, {"kind": "descendantOf", "urns": [inside]}]
+    scope = SearchScope(view_id="bench", scope_mode="view", max_depth=SEARCH_MAX_DEPTH,
+                        entity_types=list(LABELS))
     return SearchQuery.model_validate({
-        "predicate": predicate, "scope": scope.model_dump(by_alias=True),
-        "options": {"results": "both", "pageSize": 50, "aggregations": [],
-                    "includeAncestorPath": True, "waitMs": wait_ms}})
+        "predicate": {"kind": "group", "op": "and", "children": children},
+        "scope": scope.model_dump(by_alias=True),
+        "options": {**BOARD_SEARCH_OPTIONS, "waitMs": wait_ms}})
 
 
-async def _search(p, inp: Dict[str, Any], *, until_complete: bool) -> int:
+async def _search(p, inp: Dict[str, Any], *, until_complete: bool, keep: Optional[dict] = None) -> int:
+    """One search, followed as the board follows it (its session named until it completes).
+    ``keep`` receives the session and scope hash it ran under."""
     from backend.app.providers.falkordb_search.engine import execute_session_search
     from backend.app.services.deep_search import SearchRunContext
 
     q = _search_query(inp["word"], inp.get("inside"))
-    # A session of its own (a scan from the start), on the data version every search shares — as
-    # between two writes, so what the engine reads once per version (the labels that keep raw
-    # properties: a scan of every node) is read once, not per search.
-    context = SearchRunContext(data_version="bench", scope_hash=uuid.uuid4().hex)
+    # A session of its own (a scan from the start), on a data version of its own: the first
+    # search after a write, which reads again what the engine reads once per version (the labels
+    # that keep raw properties: a scan of every node).
+    context = SearchRunContext(data_version=uuid.uuid4().hex, scope_hash=uuid.uuid4().hex)
     for _ in range(2000):
         page = await execute_session_search(p, q, context=context)
         if not until_complete or page.status == "complete":
+            if keep is not None:
+                keep.update(session=page.session_id, scope_hash=context.scope_hash)
             return int(page.total_count or 0) if until_complete else len(page.hits or [])
         q = q.model_copy(update={"options": q.options.model_copy(update={"session_id": page.session_id})})
     raise RuntimeError("the search never completed")
@@ -467,7 +533,7 @@ async def q_batch(p, inp):
     from backend.common.models.graph import ChildrenBatchParent
 
     res = await p.get_children_batch(
-        [ChildrenBatchParent(urn=u) for u in inp["parents"]], edge_types=[CONTAINS],
+        [ChildrenBatchParent(urn=u, offset=o) for u, o in inp["parents"]], edge_types=[CONTAINS],
         lineage_edge_types=[FLOWS_TO], limit=PAGE, include_lineage_edges=True,
         lineage_scope="siblings")
     return sum(len(r.children) for r in res.values())
@@ -526,6 +592,24 @@ async def q_search_count(p, inp):
     return await _search(p, inp, until_complete=True)
 
 
+async def q_search_ancestors(p, inp):
+    """The board's ``searchAncestorCounts`` after a complete search: timed alone."""
+    from backend.app.providers.falkordb_search.engine import read_ancestor_counts
+
+    ran: Dict[str, Any] = {}
+    token = KIND.set("search.ancestors.search")        # recorded apart from the timed read
+    try:
+        await _search(p, inp, until_complete=True, keep=ran)
+    finally:
+        KIND.reset(token)
+    started = time.perf_counter()
+    answer = await read_ancestor_counts(p, ran["session"], inp["urns"], scope_hash=ran["scope_hash"])
+    ms = (time.perf_counter() - started) * 1000
+    if answer["status"] != "complete":
+        raise RuntimeError(f"ancestor counts {answer['status']}")
+    return sum(1 for c in answer["counts"].values() if c["count"] > 0), ms
+
+
 async def q_type_counts(p, inp):
     return len((await p.get_schema_stats(bypass_cache=True)).entity_type_stats)
 
@@ -547,6 +631,7 @@ REQUESTS: Dict[str, Callable[[Any, Dict[str, Any]], Awaitable[Any]]] = {
     "nodes.byurn": q_nodes, "edges.between": q_between, "edges.prime": q_prime,
     "agg.lineage": q_aggregated,
     "search.first": q_search_first, "search.count": q_search_count, "search.inside": q_search_count,
+    "search.ancestors": q_search_ancestors,
     "types.counts": q_type_counts, "types.page": q_type_page, "types.page.deep": q_type_page,
 }
 
@@ -596,7 +681,12 @@ def build_inputs(estate: ScaleEstate, s: Sampler, sets: int, word: str) -> Dict[
         out["children.100k.offset"] = [{"urn": WIDE, "offset": min(50_000, len(wide) // 2)}]
         out["search.inside"] = [{"word": word, "inside": WIDE}]
     if s.pools["folder1"]:
-        out["children.batch"] = [{"parents": pick("folder1", 50)} for _ in range(sets)]
+        def batch() -> List[Tuple[str, int]]:
+            """50 parents at the offsets the board asks them at: a fifth at their second page,
+            as after Show more, where they have one."""
+            return [(u, PAGE if i % 5 == 0 and s.child_counts.get(u, 0) > PAGE else 0)
+                    for i, u in enumerate(pick("folder1", 50))]
+        out["children.batch"] = [{"parents": batch()} for _ in range(sets)]
 
     def mixed(n: int) -> List[str]:
         """``n`` urns across the estate's depths: the chains to the bottom, columns, and the
@@ -633,6 +723,8 @@ def build_inputs(estate: ScaleEstate, s: Sampler, sets: int, word: str) -> Dict[
                           for _ in range(sets)]
     out["search.first"] = [{"word": word}]
     out["search.count"] = [{"word": word}]
+    # The containers whose counts the board asks: what it draws closed, 500 of them.
+    out["search.ancestors"] = [{"word": word, "urns": every_domain + pick("folder1", 500 - len(every_domain))}]
     out["types.counts"] = [{}]
     out["types.page"] = [{"offset": 0}]
     out["types.page.deep"] = [{"offset": min(100_000, s.counts.get("table", 0) // 2)}]
@@ -644,7 +736,7 @@ async def keep_existing(p, inputs: Dict[str, List[Dict[str, Any]]]) -> Dict[str,
     wanted = set()
     for items in inputs.values():
         for inp in items:
-            wanted.update(inp.get("urns", []) + inp.get("parents", []))
+            wanted.update(inp.get("urns", []) + [u for u, _ in inp.get("parents", [])])
             if "urn" in inp:
                 wanted.add(inp["urn"])
     held = set()
@@ -657,9 +749,10 @@ async def keep_existing(p, inputs: Dict[str, List[Dict[str, Any]]]) -> Dict[str,
         kept = []
         for inp in items:
             inp = dict(inp)
-            for key in ("urns", "parents"):
-                if key in inp:
-                    inp[key] = [u for u in inp[key] if u in held]
+            if "urns" in inp:
+                inp["urns"] = [u for u in inp["urns"] if u in held]
+            if "parents" in inp:
+                inp["parents"] = [(u, o) for u, o in inp["parents"] if u in held]
             if ("urn" in inp and inp["urn"] not in held) or any(
                     key in inp and not inp[key] for key in ("urns", "parents")):
                 continue
@@ -680,7 +773,11 @@ def reader_entry(cfg: Dict[str, Any]) -> Dict[str, Any]:
 
 async def _reader(cfg: Dict[str, Any]) -> Dict[str, Any]:
     p = await connect(cfg)
-    rec = Recorder(p, cfg["resultset_size"], keep_statements=False)
+    # The mix once, untimed: a new process's first request of each kind pays for its
+    # connections and first uses, which no API worker that has served before pays.
+    for kind, items in cfg["inputs"].items():
+        await timed(kind, p, items[0])
+    rec = Recorder(p, cfg["resultset_size"], keep_statements=False, slow_ms=cfg["slow_ms"])
     rng = random.Random(cfg["reader"] * 7919 + 1)
     lat: Dict[str, List[float]] = defaultdict(list)
     rows: Dict[str, List[Any]] = defaultdict(list)
@@ -702,7 +799,8 @@ async def _reader(cfg: Dict[str, Any]) -> Dict[str, Any]:
         if time.monotonic() > deadline:
             break
     await p.close()
-    return {"lat": dict(lat), "rows": dict(rows), "errors": dict(errors), "capped": dict(rec.capped)}
+    return {"lat": dict(lat), "rows": dict(rows), "errors": dict(errors), "capped": dict(rec.capped),
+            "slow": rec.slow, "misses": dict(rec.misses)}
 
 
 def _pct(values: List[float], q: float) -> float:
@@ -720,13 +818,17 @@ async def run_level(cfg: Dict[str, Any], readers: int, rounds: int, seconds: flo
             **cfg, "reader": i, "readers": readers, "rounds": rounds, "seconds": seconds,
             "barrier": barrier}) for i in range(readers)])
         wall = time.perf_counter() - started
-    out: Dict[str, Any] = {"readers": readers, "seconds": round(wall, 1), "kinds": {}}
+    slow = sorted((s for r in results for s in r["slow"]), key=lambda s: -s[1])
+    out: Dict[str, Any] = {"readers": readers, "seconds": round(wall, 1), "kinds": {},
+                           "slowest": [{"kind": k, "ms": ms, "cypher": cy} for k, ms, cy in slow[:30]]}
     for kind in cfg["inputs"]:
         lat = [ms for r in results for ms in r["lat"].get(kind, [])]
         errs = [e for r in results for e in r["errors"].get(kind, [])]
         rows = [n for r in results for n in r["rows"].get(kind, [])]
         capped = sum(r["capped"].get(kind, 0) for r in results)
-        entry: Dict[str, Any] = {"n": len(lat), "errors": len(errs), "capped": capped}
+        entry: Dict[str, Any] = {"n": len(lat), "errors": len(errs), "capped": capped,
+                                 "labelMisses": sum(r["misses"].get(kind, 0) for r in results),
+                                 "slowStatements": sum(1 for s in slow if s[0] == kind)}
         if lat:
             entry.update(p50=round(statistics.median(lat), 1), p95=round(_pct(lat, 0.95), 1),
                          max=round(max(lat), 1),
@@ -748,10 +850,48 @@ async def explain_all(p, statements: Dict[str, Dict[str, Any]], resultset_size: 
             plan = [f"EXPLAIN failed: {type(exc).__name__}: {exc}"]
         plans.append({
             "kinds": sorted(rec["kinds"]), "ops": sorted(rec["ops"]), "calls": rec["calls"],
+            "callsByKind": dict(rec["kinds"]),
             "maxRows": rec["maxRows"], "atRowCap": 0 < resultset_size == rec["maxRows"],
             "allNodeScan": any("All Node Scan" in line for line in plan),
             "cypher": cypher if len(cypher) <= 2000 else cypher[:2000] + "…", "plan": plan})
     return plans
+
+
+def _operators(plan) -> List[Dict[str, Any]]:
+    """A profiled plan's operators, depth first: name, arguments, records and the operator's
+    own milliseconds (FalkorDB times each operator apart from its children)."""
+    out, stack = [], [(plan.structured_plan, 0)]
+    while stack:
+        op, depth = stack.pop()
+        out.append({"op": op.name.strip(), "args": (op.args or "").strip()[:200], "depth": depth,
+                    "records": op.records_produced, "ms": round(op.execution_time, 3)})
+        stack.extend((child, depth + 1) for child in reversed(op.children))
+    return out
+
+
+async def profile_all(p, statements: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """``GRAPH.PROFILE`` of every distinct statement, run once more with the parameters it was
+    first sent with; and per request kind, where its time goes: each operator's milliseconds
+    times the calls the kind made of that statement in its warm run."""
+    statements_out, by_kind = [], defaultdict(lambda: defaultdict(float))
+    for cypher, rec in statements.items():
+        entry: Dict[str, Any] = {"kinds": dict(rec["kinds"]),
+                                 "cypher": cypher if len(cypher) <= 2000 else cypher[:2000] + "…"}
+        try:
+            ops = _operators(await p._graph.profile(cypher, rec["params"]))
+        except Exception as exc:                               # noqa: BLE001 — recorded
+            entry["error"] = f"{type(exc).__name__}: {exc}"
+            statements_out.append(entry)
+            continue
+        entry.update(ms=round(sum(o["ms"] for o in ops), 2), ops=ops)
+        statements_out.append(entry)
+        for kind, calls in rec["kinds"].items():
+            for o in ops:
+                by_kind[kind][o["op"]] += o["ms"] * calls
+    kinds = {kind: {"ms": round(sum(ops.values()), 1),
+                    "top": [[op, round(ms, 1)] for op, ms in sorted(ops.items(), key=lambda x: -x[1])[:6]]}
+             for kind, ops in by_kind.items()}
+    return {"kinds": kinds, "statements": sorted(statements_out, key=lambda e: -e.get("ms", 0))}
 
 
 async def memory(client, graph: str) -> Dict[str, Any]:
@@ -936,18 +1076,515 @@ async def spike_sorted_children(p, cache, s: Sampler) -> Dict[str, Any]:
             "profile": prof.plan}
 
 
-async def spikes(p, client, cache, graph: str, s: Sampler) -> Dict[str, Any]:
+# ── R6 spikes: what the stored helpers are measured against ────────────
+
+async def _top_id(g) -> int:
+    return (await g.ro_query("MATCH (n) RETURN max(ID(n))")).result_set[0][0] or 0
+
+
+async def _urns_by_id(g, label: str, window: int = 8000) -> List[str]:
+    """``label``'s urns, read in internal-id windows (each reply under the row cap)."""
+    out: List[str] = []
+    for lo in range(0, await _top_id(g) + 1, window):
+        res = await g.ro_query(f"MATCH (n:{label}) WHERE ID(n) >= $lo AND ID(n) < $hi RETURN n.urn",
+                               {"lo": lo, "hi": lo + window})
+        out.extend(r[0] for r in res.result_set)
+    return out
+
+
+async def _write(g, label: str, sets: str, rows: List[list], batch: int = 5000) -> float:
+    """``SET sets`` on ``label``'s nodes by urn (``r[0]``; the rest of ``r`` the values), in
+    batches: seconds taken."""
+    started = time.perf_counter()
+    for i in range(0, len(rows), batch):
+        await g.query(f"UNWIND $rows AS r MATCH (n:{label} {{urn: r[0]}}) SET {sets}",
+                      {"rows": rows[i:i + batch]})
+    return time.perf_counter() - started
+
+
+async def spike_type_pages(p) -> Dict[str, Any]:
+    """Per type, by its size: the first page sorted live by name then urn (``/nodes/page``,
+    and the bare statement) — and a page after an internal-id cursor, in the label's scan
+    order and sorted by id: where a large type switches to stored order (R6.3)."""
+    from backend.common.models.graph import NodeQuery
+
+    g = p._graph
     out: Dict[str, Any] = {}
-    for name, run in (("countByLabel", lambda: spike_counts(p._graph)),
-                      ("fulltext", lambda: spike_fulltext(p._graph, client, graph)),
-                      ("idRangeSeek", lambda: spike_id_seek(p._graph)),
-                      ("edgeIndex", lambda: spike_edge_index(p._graph, client, graph)),
-                      ("sortedChildren", lambda: spike_sorted_children(p, cache, s))):
+    for label in LABELS:
+        lo, hi, n = (await g.ro_query(
+            f"MATCH (x:{label}) RETURN min(ID(x)), max(ID(x)), count(x)")).result_set[0]
+        after = {"after": (lo + hi) // 2}
+        provider_ms, _ = await _ms(lambda: p.get_nodes_page(NodeQuery(
+            entity_types=[label], limit=PAGE, offset=0, include_child_count=True)), 3)
+        by_name = f"MATCH (x:{label}) RETURN x.urn ORDER BY x.displayName, x.urn LIMIT {PAGE}"
+        by_name_ms, _ = await _ms(lambda: g.ro_query(by_name), 3)
+        scan = f"MATCH (x:{label}) WHERE ID(x) > $after RETURN ID(x) LIMIT {PAGE}"
+        scan_ms, rows = await _ms(lambda: g.ro_query(scan, after))
+        ids = [r[0] for r in rows.result_set]
+        by_id = f"MATCH (x:{label}) WHERE ID(x) > $after RETURN ID(x) ORDER BY ID(x) LIMIT {PAGE}"
+        by_id_ms, _ = await _ms(lambda: g.ro_query(by_id, after), 3)
+        out[label] = {
+            "entities": n, "providerFirstPageMs": provider_ms, "byNameMs": by_name_ms,
+            "afterIdMs": scan_ms, "afterIdInIdOrder": ids == sorted(ids) and min(ids, default=hi) > after["after"],
+            "afterIdSortedMs": by_id_ms,
+            "plans": {"byName": (await g.explain(by_name)).plan, "afterId": (await g.explain(scan, after)).plan,
+                      "afterIdSorted": (await g.explain(by_id, after)).plan}}
+    return out
+
+
+async def spike_roots(p, client, graph: str) -> Dict[str, Any]:
+    """The child and parent counts (``gxCc``, ``gxPc``) written on every node in internal-id
+    windows, as the backfill writes them (its throughput and memory); ``gxPc`` indexed; and the
+    top level read from it — its first page by name, a page after a name cursor, its count —
+    against the provider's count of the nodes nothing contains. Leaves ``gxPc`` for the chains
+    spike."""
+    g = p._graph
+    window = 10_000
+    top = await _top_id(g)
+    before = await memory(client, graph)
+    started = time.perf_counter()
+    for lo in range(0, top + 1, window):
+        await g.query("MATCH (n) WHERE ID(n) >= $lo AND ID(n) < $hi "
+                      f"OPTIONAL MATCH (n)-[:{CONTAINS}]->(c) WITH n, count(c) AS cc "
+                      f"OPTIONAL MATCH (n)<-[:{CONTAINS}]-(q) WITH n, cc, count(q) AS pc "
+                      "SET n.gxCc = cc, n.gxPc = pc", {"lo": lo, "hi": lo + window})
+    write_s = time.perf_counter() - started
+    written = await memory(client, graph)
+    started = time.perf_counter()
+    for label in LABELS:
+        await g.query(f"CREATE INDEX FOR (n:{label}) ON (n.gxPc)")
+    index_s = time.perf_counter() - started + await wait_for_indexes(g)
+    indexed = await memory(client, graph)
+
+    def union(extra: str = "") -> str:
+        return " UNION ".join(f"MATCH (n:{label}) WHERE n.gxPc = 0{extra} RETURN n" for label in LABELS)
+
+    first = f"CALL {{ {union()} }} WITH n ORDER BY n.displayName, n.urn LIMIT {TOP_PAGE} RETURN n.displayName, n.urn"
+    count = f"CALL {{ {union()} }} RETURN count(n)"
+    first_ms, page = await _ms(lambda: g.ro_query(first))
+    count_ms, counted = await _ms(lambda: g.ro_query(count))
+    rows = page.result_set
+    cursor = {"name": rows[len(rows) // 2][0], "urn": rows[len(rows) // 2][1]} if rows else {"name": "", "urn": ""}
+    # A name range beside ``gxPc = 0`` goes into the index scan with it (even after a WITH), where
+    # RediSearch unions every name in the range; read through an alias, it stays a filter.
+    pushed = (f"CALL {{ {union(' AND (n.displayName > $name OR (n.displayName = $name AND n.urn > $urn))')} }} "
+              f"WITH n ORDER BY n.displayName, n.urn LIMIT {TOP_PAGE} RETURN n.urn")
+    after = (f"CALL {{ {union()} }} WITH n, n.displayName AS name "
+             "WHERE name > $name OR (name = $name AND n.urn > $urn) "
+             f"WITH n, name ORDER BY name, n.urn LIMIT {TOP_PAGE} RETURN n.urn")
+    pushed_ms, _ = await _ms(lambda: g.ro_query(pushed, cursor), 1)
+    after_ms, _ = await _ms(lambda: g.ro_query(after, cursor))
+    live = await p.get_top_level_or_orphan_nodes(root_entity_types=ROOT_TYPES, entity_types=LABELS,
+                                                 limit=TOP_PAGE, include_child_count=True)
+    return {
+        "nodes": top + 1, "writeS": round(write_s, 1), "writePerS": round((top + 1) / write_s),
+        "usedMemoryMb": {"before": before["used_memory_mb"], "written": written["used_memory_mb"],
+                         "indexed": indexed["used_memory_mb"]},
+        "indexS": round(index_s, 1), "firstPageMs": first_ms, "afterCursorMs": after_ms,
+        "afterCursorPushedMs": pushed_ms, "countMs": count_ms,
+        "roots": counted.result_set[0][0], "providerRoots": live.total_count,
+        "firstPageEqualsProvider": [r[1] for r in rows] == [n.urn for n in live.nodes],
+        "plans": {"count": (await g.explain(count)).plan, "first": (await g.explain(first)).plan,
+                  "afterCursor": (await g.explain(after, cursor)).plan}}
+
+
+async def spike_chains(p, urn_sets: List[List[str]]) -> Dict[str, Any]:
+    """Ancestor chains from maximal upward paths only — those ending at a root (``gxPc = 0``)
+    or at the hop bound — against today's statement, which builds every prefix of every path,
+    on the same label buckets and ``urn_sets`` (1,000 urns each): time, and whether each chain
+    comes out the same. Equal-length routes may differ: each statement takes the engine's order
+    among them. A urn with parents and no maximal path (a cycle with no root) would fall back
+    to today's statement."""
+    g = p._graph
+    bound = p._containment_hop_bound()
+
+    def statement(label: str, maximal: bool) -> str:
+        where = f" WHERE a.gxPc = 0 OR length(path) = {bound}" if maximal else ""
+        return (f"MATCH (child:{label}) WHERE child.urn IN $urns "
+                f"OPTIONAL MATCH path = (child)<-[:{CONTAINS}*1..{bound}]-(a){where} "
+                "WITH child.urn AS u, child.gxPc AS pc, [x IN nodes(path)[1..] | x.urn] AS chain, "
+                "coalesce(length(path), 0) AS plen ORDER BY u, plen DESC "
+                "WITH u, pc, collect(chain) AS chains RETURN u, pc, coalesce(chains[0], [])")
+
+    out: Dict[str, Any] = {"bound": bound, "urns": sum(map(len, urn_sets))}
+    chains: Dict[str, Dict[str, List[str]]] = {"today": {}, "maximal": {}}
+    no_path = 0
+    for which in chains:
+        times = []
+        for urns in urn_sets:
+            buckets = await p._label_buckets(urns)
+
+            async def run() -> Dict[str, Any]:
+                got = {}
+                for label, bucket in buckets:
+                    res = await g.ro_query(statement(label, which == "maximal"), {"urns": bucket})
+                    got.update({r[0]: (r[1], list(r[2] or [])) for r in res.result_set})
+                return got
+
+            ms, got = await _ms(run, 3)
+            times.append(ms)
+            for u, (pc, chain) in got.items():
+                chains[which][u] = chain
+                if which == "maximal" and pc and not chain:
+                    no_path += 1
+        out[f"{which}Ms"] = round(statistics.median(times), 1)
+        label, bucket = max(await p._label_buckets(urn_sets[0]), key=lambda lb: len(lb[1]))
+        prof = await g.profile(statement(label, which == "maximal"), {"urns": bucket})
+        out[f"{which}Profile"] = {"label": label, "urns": len(bucket), "ops": _operators(prof)}
+    same = same_length = differ = 0
+    for u, chain in chains["today"].items():
+        other = chains["maximal"].get(u)
+        if other == chain:
+            same += 1
+        elif other is not None and len(other) == len(chain):
+            same_length += 1
+        else:
+            differ += 1
+    out.update(same=same, sameLengthOtherRoute=same_length, differ=differ, noMaximalPath=no_path,
+               atBound=sum(1 for c in chains["today"].values() if len(c) >= bound))
+    return out
+
+
+#: The words spike's vocabulary begins with words common in data names, most frequent first.
+_DATA_WORDS = list(dict.fromkeys("""
+id name date created updated at by customer order account amount status type code key value total
+count price product user event ledger entry payment invoice balance region country currency source
+system batch valid from to is active flag number desc category score risk band rate tax discount unit
+quantity channel session contract lead shipment return refund subscription position transaction
+address email phone first last city state zip postal street line start end time timestamp day month
+year week quarter fiscal period version hash ref parent child owner group team org dept cost center
+profit margin revenue sales budget forecast actual plan target metric dim fact stg raw src tgt tmp old
+new main primary secondary external internal legacy current previous next net gross""".split()))
+_SYLLABLES = [c + v for c in "bcdfghjklmnprstvwz" for v in "aeiou"]
+#: Word starts the prefix arrays hold, up to this long; a longer start is sought by its first
+#: ``_PRE_MAX`` letters and checked against ``gxAlt``.
+_PRE_MAX = 6
+
+
+def _split_words(text: str) -> List[str]:
+    """A name's words, lowercased: split at anything not a letter or digit, at camelCase
+    (``createdAt``, ``HTTPServer``) and between letters and digits. (ASCII: the spike's names
+    are.)"""
+    return [w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+", text)]
+
+
+def _vocabulary(size: int, rng: random.Random) -> Tuple[List[str], List[float]]:
+    """``size`` words — the common data words, then made-up ones of 2–4 syllables — and their
+    cumulative Zipf weights (rank ``r`` drawn ∝ 1 / r^1.05)."""
+    words, seen = list(_DATA_WORDS), set(_DATA_WORDS)
+    while len(words) < size:
+        w = "".join(rng.choice(_SYLLABLES) for _ in range(rng.choice((2, 2, 3, 3, 4))))
+        if rng.random() < 0.3:
+            w += rng.choice("nrstlx")
+        if w not in seen:
+            seen.add(w)
+            words.append(w)
+    return words, list(itertools.accumulate(1 / r ** 1.05 for r in range(1, size + 1)))
+
+
+def _data_name(rng: random.Random, vocab: List[str], cum: List[float]) -> str:
+    """A name as data names are written: 1–4 words in snake_case, camelCase or spaced title
+    case, sometimes with a number."""
+    ws = [vocab[bisect.bisect(cum, rng.random() * cum[-1])]
+          for _ in range(rng.choices((1, 2, 3, 4), (25, 40, 25, 10))[0])]
+    style = rng.random()
+    if style < 0.6:
+        name = "_".join(ws)
+    elif style < 0.85:
+        name = ws[0] + "".join(w.capitalize() for w in ws[1:])
+    else:
+        name = " ".join(w.capitalize() for w in ws)
+    return name + f"_{rng.randrange(1, 50)}" if rng.random() < 0.2 else name
+
+
+async def spike_words(p, client, graph: str, estate: ScaleEstate, s: Sampler) -> Dict[str, Any]:
+    """Ways to find names by their words and word starts, exactly, on the estate's largest
+    label (tables), with names from a realistic vocabulary (``_vocabulary``: the estate's own
+    ~70 words would never reach the full-text index's limit on how far a prefix expands):
+
+    * ``ftPrefix``: a full-text index on the name's words (``gxAlt``), each query word asked as
+      a prefix term. RediSearch expands a prefix to a bounded number of terms, so a start with
+      more words than that misses matches;
+    * ``ftVocabulary``: the same index, each start first expanded to its words through a
+      vocabulary (a ``_GVWord`` node per word, its range index read as a range), then asked as
+      a union of exact terms;
+    * ``arrayVocabulary``: the words as an array (``gxWords``) under a range index, which serves
+      an exact ``IN``, through the same vocabulary;
+    * ``prefixArray``: every word start up to ``_PRE_MAX`` letters as an array (``gxPre``) under
+      a range index: one exact ``IN`` per query word, a longer start checked on ``gxAlt``;
+    * ``cypher``: no index — each start tested on ``gxAlt`` (``(' ' + gxAlt) CONTAINS (' ' +
+      start)``), a scan of the label.
+
+    Each is held to the exact answer computed here, with its build time and memory. Then a
+    start inside the 100,000-child folder and inside a small one: the walk with the Cypher form,
+    against an index head clamped as the search engine clamps a range unit."""
+    g = p._graph
+    rng = random.Random(23)
+    vocab, cum = _vocabulary(60_000, rng)
+    urns = await _urns_by_id(g, "table")
+    names = [_data_name(rng, vocab, cum) for _ in urns]
+    words = [list(dict.fromkeys(_split_words(n))) for n in names]
+    holders: Dict[str, List[int]] = defaultdict(list)
+    for i, ws in enumerate(words):
+        for w in ws:
+            holders[w].append(i)
+    present = sorted(holders)
+    tokens = [set(re.split(r"[ \-./|?~:\t]+", n.lower())) for n in names]
+
+    def expand(start: str) -> List[str]:
+        return present[bisect.bisect_left(present, start):bisect.bisect_left(present, start + "\U0010ffff")]
+
+    def truth(query: List[str], among: Optional[set] = None) -> int:
+        found: Optional[set] = None
+        for start in query:
+            hit = {i for w in expand(start) for i in holders[w]}
+            found = hit if found is None else found & hit
+        return len(found & among if among is not None else found)
+
+    out: Dict[str, Any] = {
+        "tables": len(urns), "vocabulary": len(vocab), "distinctWords": len(present),
+        "wordsPerName": round(sum(map(len, words)) / len(words), 2), "names": names[:12],
+        # Names whose words the index's own tokens (split at spaces and . - / | ? ~ :) don't give.
+        "splittingAdds": round(sum(1 for ws, t in zip(words, tokens) if not set(ws) <= t) / len(words), 3)}
+    mem: Dict[str, float] = {"start": (await memory(client, graph))["used_memory_mb"]}
+    build: Dict[str, float] = {}
+
+    async def settled_mb() -> float:
+        """``used_memory`` once an index build's working memory is let go."""
+        await asyncio.sleep(2)
+        return (await memory(client, graph))["used_memory_mb"]
+
+    async def step(name: str, coro: Awaitable[Any]) -> None:
+        started = time.perf_counter()
+        await coro
+        build[name] = round(time.perf_counter() - started + await wait_for_indexes(g), 1)
+        mem[name] = await settled_mb()
+
+    await step("gxAlt", _write(g, "table", "n.gxAlt = r[1]", [[u, " ".join(ws)] for u, ws in zip(urns, words)]))
+    await step("fulltext", g.query("CALL db.idx.fulltext.createNodeIndex({label: 'table', stopwords: []}, "
+                                   "{field: 'gxAlt', nostem: true})"))
+
+    async def vocabulary() -> None:
+        for i in range(0, len(present), 5000):
+            await g.query("UNWIND $w AS w CREATE (:_GVWord {w: w})", {"w": present[i:i + 5000]})
+        await g.query("CREATE INDEX FOR (v:_GVWord) ON (v.w)")
+
+    await step("vocabulary", vocabulary())
+    await step("gxWords", _write(g, "table", "n.gxWords = r[1]", [[u, ws] for u, ws in zip(urns, words)]))
+    await step("gxWordsIndex", g.query("CREATE INDEX FOR (n:table) ON (n.gxWords)"))
+    pre = [sorted({w[:k] for w in ws for k in range(2, min(len(w), _PRE_MAX) + 1)}) for ws in words]
+    await step("gxPre", _write(g, "table", "n.gxPre = r[1]", [[u, x] for u, x in zip(urns, pre)]))
+    await step("gxPreIndex", g.query("CREATE INDEX FOR (n:table) ON (n.gxPre)"))
+    names_ = list(mem)
+    out["build"] = {"seconds": build, "usedMemoryMb": mem,
+                    "addedMb": {k: round(mem[k] - mem[names_[i - 1]], 1) for i, k in enumerate(names_) if i},
+                    "prefixesPerName": round(sum(map(len, pre)) / len(pre), 2)}
+
+    # The queries: per start length, the start with the most words and a median one; the start
+    # nearest to just past the full-text limit (~100 words); whole words, common to rare; two words.
+    width = {n: Counter(w[:n] for w in present if len(w) >= n) for n in (2, 3, 4)}
+    queries: Dict[str, List[str]] = {}
+    for n in (2, 3, 4):
+        ranked = sorted(width[n].items(), key=lambda kv: (-kv[1], kv[0]))
+        queries[f"widest{n}"] = [ranked[0][0]]
+        queries[f"median{n}"] = [ranked[len(ranked) // 2][0]]
+    queries["pastLimit"] = [min((pre_ for n in (3, 4) for pre_ in width[n]),
+                                key=lambda x: (abs(width[len(x)][x] - 130), x))]
+    by_use = sorted(present, key=lambda w: (-len(holders[w]), w))
+    queries.update(common=["customer"], mid=[by_use[500]], rare=[by_use[len(by_use) * 3 // 4]],
+                   twoCommon=["customer", "id"], twoMixed=[by_use[500], queries["widest3"][0]])
+
+    async def vocab_words(start: str) -> List[str]:
+        hi = start[:-1] + chr(ord(start[-1]) + 1)
+        res = await g.ro_query("MATCH (v:_GVWord) WHERE v.w >= $lo AND v.w < $hi RETURN v.w", {"lo": start, "hi": hi})
+        return [r[0] for r in res.result_set]
+
+    def ft_count(q: str):
+        return g.ro_query("CALL db.idx.fulltext.queryNodes('table', $q) YIELD node RETURN count(node)", {"q": q})
+
+    def ft_first(q: str):
+        return g.ro_query("CALL db.idx.fulltext.queryNodes('table', $q) YIELD node RETURN node.urn LIMIT 50", {"q": q})
+
+    async def union_query(query: List[str]) -> Optional[str]:
+        groups = [await vocab_words(w) for w in query]
+        return None if not all(groups) else " ".join("(" + "|".join(ws) + ")" for ws in groups)
+
+    def array_tail(groups: int) -> str:
+        """The further query words' tests, one flat parameter each (``$w1`` …): on 4.18 a filter
+        of nested quantifiers over a list parameter is placed after the count, and drops its
+        row."""
+        tests = " AND ".join(f"any(x IN n.gxWords WHERE x IN $w{i})" for i in range(1, groups))
+        return "WITH DISTINCT n " + (f"WHERE {tests} " if tests else "")
+    prefix_where = ("$head IN n.gxPre AND all(x IN $others WHERE x IN n.gxPre) "
+                    "AND all(x IN $long WHERE (' ' + n.gxAlt) CONTAINS (' ' + x))")
+
+    def prefix_params(query: List[str]) -> Dict[str, Any]:
+        return {"head": query[0][:_PRE_MAX], "others": [w[:_PRE_MAX] for w in query[1:]],
+                "long": [w for w in query if len(w) > _PRE_MAX]}
+
+    async def methods(query: List[str]) -> Dict[str, Tuple[Callable, Callable]]:
+        async def ft_vocab(first: bool):
+            q = await union_query(query)
+            if q is None:
+                return 0
+            res = await (ft_first(q) if first else ft_count(q))
+            return len(res.result_set) if first else res.result_set[0][0]
+
+        async def array_vocab(first: bool):
+            groups = [await vocab_words(w) for w in query]
+            if not all(groups):
+                return 0
+            cy = (f"UNWIND $w0 AS w MATCH (n:table) WHERE w IN n.gxWords {array_tail(len(groups))}"
+                  + ("RETURN n.urn LIMIT 50" if first else "RETURN count(n)"))
+            res = await g.ro_query(cy, {f"w{i}": ws for i, ws in enumerate(groups)})
+            return len(res.result_set) if first else res.result_set[0][0]
+
+        async def prefix_array(first: bool):
+            cy = f"MATCH (n:table) WHERE {prefix_where} " + ("RETURN n.urn LIMIT 50" if first else "RETURN count(n)")
+            res = await g.ro_query(cy, prefix_params(query))
+            return len(res.result_set) if first else res.result_set[0][0]
+
+        prefix_q = " ".join(f"{w}*" for w in query)
+
+        async def ft_prefix(first: bool):
+            res = await (ft_first(prefix_q) if first else ft_count(prefix_q))
+            return len(res.result_set) if first else res.result_set[0][0]
+
+        return {"ftPrefix": ft_prefix, "ftVocabulary": ft_vocab, "arrayVocabulary": array_vocab,
+                "prefixArray": prefix_array}
+
+    results: Dict[str, Any] = {}
+    for qname, query in queries.items():
+        entry: Dict[str, Any] = {"query": query, "words": [len(expand(w)) for w in query], "exact": truth(query)}
+        for mname, fn in (await methods(query)).items():
+            try:
+                count_ms, n = await _ms(lambda: fn(False), 3)
+                first_ms, _ = await _ms(lambda: fn(True), 3)
+                entry[mname] = {"count": n, "exact": n == entry["exact"], "countMs": count_ms, "firstMs": first_ms}
+            except Exception as exc:                           # noqa: BLE001 — recorded
+                entry[mname] = {"error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+        if qname in ("widest2", "rare", "twoMixed"):
+            cy = "MATCH (n:table) WHERE all(x IN $q WHERE (' ' + n.gxAlt) CONTAINS (' ' + x)) RETURN count(n)"
+            ms, res = await _ms(lambda: g.ro_query(cy, {"q": query}), 1)
+            entry["cypher"] = {"count": res.result_set[0][0], "exact": res.result_set[0][0] == entry["exact"], "countMs": ms}
+        results[qname] = entry
+        log.info("words %-10s %s", qname, json.dumps(entry, default=str)[:600])
+    out["queries"] = results
+    out["plans"] = {
+        "arrayVocabulary": (await g.explain(f"UNWIND $w0 AS w MATCH (n:table) WHERE w IN n.gxWords {array_tail(2)}"
+                                            "RETURN count(n)", {"w0": ["a"], "w1": ["b"]})).plan,
+        "prefixArray": (await g.explain(f"MATCH (n:table) WHERE {prefix_where} RETURN count(n)",
+                                        prefix_params(["customer", "id"]))).plan}
+
+    # Inside a folder: its tables, walked, against an index head and the engine's upward clamp.
+    index_of = {u: i for i, u in enumerate(urns)}
+
+    def subtree(root: str) -> Tuple[set, int]:
+        seen, stack, tables = {root}, [root], set()
+        while stack:
+            for c in estate.children_of(stack.pop()):
+                if c not in seen:
+                    seen.add(c)
+                    stack.append(c)
+                    if c in index_of:
+                        tables.add(index_of[c])
+        return tables, len(seen) - 1
+
+    small = min(s.pools["folder1"][:200], key=lambda u: abs(subtree(u)[1] - 300))
+    clamp = "WITH n MATCH (n)<-[:" + CONTAINS + "*0..64]-(_r) WHERE ID(_r) IN $roots RETURN count(DISTINCT n)"
+    inside: Dict[str, Any] = {}
+    for root in (WIDE, small):
+        tables, size = subtree(root)
+        rid = (await g.ro_query("MATCH (r:folder {urn: $u}) RETURN ID(r)", {"u": root})).result_set[0][0]
+        for qname in ("rare", "median3", "widest2"):
+            query = queries[qname]
+            entry = {"root": root, "descendants": size, "query": query, "exact": truth(query, tables)}
+            walk = (f"MATCH (r:folder {{urn: $root}})-[:{CONTAINS}*1..64]->(n:table) "
+                    "WHERE all(x IN $q WHERE (' ' + n.gxAlt) CONTAINS (' ' + x)) RETURN count(DISTINCT n)")
+            forms = {
+                "walkCypher": (walk, {"root": root, "q": query}),
+                "prefixArrayHead": (f"MATCH (n:table) WHERE {prefix_where} {clamp}",
+                                    {**prefix_params(query), "roots": [rid]}),
+                "ftVocabularyHead": ("CALL db.idx.fulltext.queryNodes('table', $ft) YIELD node "
+                                     f"WITH node AS n {clamp}", {"ft": await union_query(query) or "zzzz", "roots": [rid]}),
+            }
+            for fname, (cy, params) in forms.items():
+                try:
+                    ms, res = await _ms(lambda: g.ro_query(cy, params), 3)
+                    entry[fname] = {"count": res.result_set[0][0], "exact": res.result_set[0][0] == entry["exact"],
+                                    "ms": ms}
+                except Exception as exc:                       # noqa: BLE001 — recorded
+                    entry[fname] = {"error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+            inside[f"{'wide' if root == WIDE else 'small'}.{qname}"] = entry
+            log.info("words inside %s %s", root, json.dumps(entry, default=str)[:400])
+    out["inside"] = inside
+
+    # What each held, read again as it is taken down: dropping frees at once, with none of a
+    # build's working memory in the way.
+    freed: Dict[str, float] = {}
+
+    async def unset(prop: str) -> None:
+        for lo in range(0, await _top_id(g) + 1, 10_000):
+            await g.query(f"MATCH (n:table) WHERE ID(n) >= $lo AND ID(n) < $hi SET n.{prop} = NULL",
+                          {"lo": lo, "hi": lo + 10_000})
+
+    async def vocabulary_down() -> None:
+        await g.query("DROP INDEX FOR (v:_GVWord) ON (v.w)")
+        while (await g.query("MATCH (v:_GVWord) WITH v LIMIT 10000 DELETE v RETURN count(v)")).result_set[0][0]:
+            pass
+
+    for name, undo in (("gxPreIndex", lambda: g.query("DROP INDEX FOR (n:table) ON (n.gxPre)")),
+                       ("gxPre", lambda: unset("gxPre")),
+                       ("gxWordsIndex", lambda: g.query("DROP INDEX FOR (n:table) ON (n.gxWords)")),
+                       ("gxWords", lambda: unset("gxWords")),
+                       ("vocabulary", vocabulary_down),
+                       ("fulltext", lambda: g.query("CALL db.idx.fulltext.drop('table')")),
+                       ("gxAlt", lambda: unset("gxAlt"))):
+        before = await settled_mb()
+        await undo()
+        await wait_for_indexes(g)
+        freed[name] = round(before - await settled_mb(), 1)
+    out["build"]["freedMb"] = freed
+    return out
+
+
+async def drop_r6_helpers(g) -> None:
+    """What the R6 spikes added: their indexes, the helper properties, the vocabulary."""
+    for stmt in ("CALL db.idx.fulltext.drop('table')", "DROP INDEX FOR (n:table) ON (n.gxWords)",
+                 "DROP INDEX FOR (n:table) ON (n.gxPre)", "DROP INDEX FOR (v:_GVWord) ON (v.w)",
+                 *[f"DROP INDEX FOR (n:{label}) ON (n.gxPc)" for label in LABELS]):
         try:
-            out[name] = await run()
-        except Exception as exc:                               # noqa: BLE001 — one spike, not all
-            out[name] = {"error": f"{type(exc).__name__}: {exc}"}
-        log.info("spike %s: %s", name, json.dumps(out[name], default=str)[:400])
+            await g.query(stmt)
+        except Exception:                                      # noqa: BLE001 — not made
+            pass
+    for lo in range(0, await _top_id(g) + 1, 10_000):
+        await g.query("MATCH (n) WHERE ID(n) >= $lo AND ID(n) < $hi SET n.gxAlt = NULL, n.gxWords = NULL, "
+                      "n.gxPre = NULL, n.gxCc = NULL, n.gxPc = NULL", {"lo": lo, "hi": lo + 10_000})
+    while (await g.query("MATCH (v:_GVWord) WITH v LIMIT 10000 DELETE v RETURN count(v)")).result_set[0][0]:
+        pass
+
+
+async def spikes(p, client, cache, graph: str, s: Sampler, estate: ScaleEstate,
+                 inputs: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    chain_sets = [inp["urns"] for inp in inputs.get("chains.cold", [])[:3]]
+    try:
+        for name, run in (("countByLabel", lambda: spike_counts(p._graph)),
+                          ("fulltext", lambda: spike_fulltext(p._graph, client, graph)),
+                          ("idRangeSeek", lambda: spike_id_seek(p._graph)),
+                          ("edgeIndex", lambda: spike_edge_index(p._graph, client, graph)),
+                          ("sortedChildren", lambda: spike_sorted_children(p, cache, s)),
+                          ("typePages", lambda: spike_type_pages(p)),
+                          ("roots", lambda: spike_roots(p, client, graph)),
+                          ("chains", lambda: spike_chains(p, chain_sets)),
+                          ("words", lambda: spike_words(p, client, graph, estate, s))):
+            try:
+                out[name] = await run()
+            except Exception as exc:                           # noqa: BLE001 — one spike, not all
+                out[name] = {"error": f"{type(exc).__name__}: {exc}"}
+            log.info("spike %s: %s", name, json.dumps(out[name], default=str)[:400])
+    finally:
+        await drop_r6_helpers(p._graph)
     return out
 
 
@@ -1111,6 +1748,10 @@ async def main() -> None:
     args.add_argument("--batch", type=int, default=5000, help="Rows per seeding statement.")
     args.add_argument("--aggregate", action="store_true", help="Materialize the roll-ups (the aggregation backfill) first.")
     args.add_argument("--spikes", action="store_true")
+    args.add_argument("--slow-ms", type=float, default=100,
+                      help="Report each reader's statements slower than this (ms).")
+    args.add_argument("--profile", action="store_true",
+                      help="GRAPH.PROFILE every distinct statement the board's reads send.")
     args.add_argument("--replay", default=None, help="A harness provider trace (JSON) to replay.")
     args.add_argument("--replay-pace", choices=["original", "fast"], default="original")
     args.add_argument("--out", default=None, help="Write the report as JSON here.")
@@ -1158,7 +1799,7 @@ async def main() -> None:
                         version, PRODUCTION_FALKORDB)
 
         cfg = {"host": host, "port": port, "graph": opts.graph, "cache_url": cache_url,
-               "resultset_size": resultset_size or 0}
+               "resultset_size": resultset_size or 0, "slow_ms": opts.slow_ms}
         p = make_provider(cfg)
         label_key = p._urn_label_key()
         estate = ScaleEstate(roots=opts.roots)
@@ -1214,6 +1855,11 @@ async def main() -> None:
         report["warm"] = warm
         report["warmAtRowCap"] = dict(rec.capped)
         report["plans"] = await explain_all(p, rec.statements, resultset_size or 0)
+        if opts.profile:
+            report["profile"] = await profile_all(p, rec.statements)
+            for kind, where in sorted(report["profile"]["kinds"].items()):
+                log.info("profile %-22s %8.1f ms  %s", kind, where["ms"],
+                         ", ".join(f"{op} {ms:,.1f}" for op, ms in where["top"][:4]))
         if "agg.lineage" in inputs:
             res = await p.get_aggregated_edges_between(
                 source_urns=inputs["agg.lineage"][0]["urns"], target_urns=inputs["agg.lineage"][0]["urns"],
@@ -1246,7 +1892,7 @@ async def main() -> None:
 
         if opts.spikes:
             log.info("spikes")
-            report["spikes"] = await spikes(p, client, cache, opts.graph, sampler)
+            report["spikes"] = await spikes(p, client, cache, opts.graph, sampler, estate, inputs)
             save(report, opts.out)
         if opts.replay:
             log.info("replaying %s (%s pace)", opts.replay, opts.replay_pace)
