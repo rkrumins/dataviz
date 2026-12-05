@@ -499,6 +499,9 @@ export interface UseGraphHydrationResult {
     /** Next page of each named entity feed that has more (a column's end; a
      *  Hierarchy/Graph "more" control). */
     loadMoreFeeds: (feedKeys: string[]) => Promise<void>
+    /** With `primeWhenAsked`: reads the lineage of these rows, among those landed and not read yet,
+     *  once the loads under way settle. */
+    primeRows: (ids: Iterable<string>) => void
     /** Current phase of initial hydration (only meaningful when hydrate=true). */
     hydrationPhase: HydrationPhase
     /** Error message if hydration failed (e.g. provider unavailable/warming). */
@@ -537,6 +540,12 @@ interface UseGraphHydrationOptions {
      * exactly as before.
      */
     extraEdgeTypes?: readonly string[]
+    /**
+     * When true, a landed row's lineage to the rest of the canvas is read only once `primeRows`
+     * names it — the new Graph board names the rows it draws, so of a page of 100 whose window
+     * draws 12, the 12 are read. Without it every landed row is read once its loads settle.
+     */
+    primeWhenAsked?: boolean
 }
 
 // ─── Conversion Utilities (exported for reuse) ──────────────────────────────
@@ -786,7 +795,12 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
     // competing with the pages themselves for the browser's six connections.
     // Its flows land like a page does. A failure costs those rows their flows,
     // not the page.
-    const unprimedRef = useRef<{ generation: number; ids: string[]; running: boolean }>({ generation: -1, ids: [], running: false })
+    //
+    // With `primeWhenAsked` a landed row waits, by its graph's generation, until
+    // `primeRows` names it: the Graph board reads the lineage of what it draws,
+    // and of the rest of a page once Show more draws it.
+    const primeWhenAsked = options?.primeWhenAsked ?? false
+    const unprimedRef = useRef<{ generation: number; ids: string[]; waiting: Set<string>; running: boolean }>({ generation: -1, ids: [], waiting: new Set(), running: false })
     const primeTypes = pageEdgeTypes ?? lineageEdgeTypes
     const primeWithRef = useRef({ provider, lineageEdgeTypes: primeTypes, containmentEdgeTypes })
     useEffect(() => { primeWithRef.current = { provider, lineageEdgeTypes: primeTypes, containmentEdgeTypes } })
@@ -850,12 +864,25 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
             return next
         })
         const u = unprimedRef.current
-        if (u.generation !== generation) Object.assign(u, { generation, ids: [] })
-        for (const p of pages) for (const n of p.nodes) u.ids.push(n.id)
+        if (u.generation !== generation) Object.assign(u, { generation, ids: [], waiting: new Set() })
+        for (const p of pages) for (const n of p.nodes) {
+            if (primeWhenAsked) u.waiting.add(n.id)
+            else u.ids.push(n.id)
+        }
         if (queueRef.current.size() === 0) primeSettled()
         for (const resolve of l.waiters) resolve()
-    }, [primeSettled])
+    }, [primeSettled, primeWhenAsked])
     useEffect(() => { flushLandingsRef.current = flushLandings })
+
+    const primeRows = useCallback((ids: Iterable<string>) => {
+        const u = unprimedRef.current
+        // Rows still waiting from a graph since replaced are not read: the new graph's first
+        // landing drops them.
+        if (u.waiting.size === 0 || u.generation !== useCanvasStore.getState().graphGeneration) return
+        const before = u.ids.length
+        for (const id of ids) if (u.waiting.delete(id)) u.ids.push(id)
+        if (u.ids.length > before && queueRef.current.size() === 0) primeSettled()
+    }, [primeSettled])
 
     // Parents a batch is reading, each with its own stop (cancelChildLoad), the
     // batch's queue key, and when the batch has landed.
@@ -2341,5 +2368,6 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
         rootsHaveMore,
         exhaustedParents,
         loadMoreFeeds,
+        primeRows,
     }
 }

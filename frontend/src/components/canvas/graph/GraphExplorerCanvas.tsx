@@ -399,7 +399,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     activeView?.content?.visibleRelationshipTypes, relationshipTypes.map((r) => r.id), lineageTypes, containmentTypes,
   ).join('\u0000')
   const linkTypes = useMemo(() => (linkTypesKey ? linkTypesKey.split('\u0000') : []), [linkTypesKey])
-  const hydration = useGraphHydration({ extraEdgeTypes: linkTypes })
+  const hydration = useGraphHydration({ extraEdgeTypes: linkTypes, primeWhenAsked: true })
   const { cancelChildLoad, loadingNodes, failedNodes, exhaustedParents } = hydration
   // An entity staged in a draft (`urn:staged:…`) is not on the server: nothing is asked of it, and
   // a staged container opens to what was staged inside it.
@@ -522,6 +522,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     }
     if (taken > 0) probe.count('budget.taken', taken)
   }, [browseVisible, expanded, windows, scopeRootId, keptMap, boardFilter])
+  // The lineage of what the board draws, read once it is drawn: of a page whose window draws 12,
+  // the 12, and the rest as Show more draws them; of a page a hover warms, none.
+  const { primeRows } = hydration
+  useEffect(() => { primeRows(browseVisible.items.keys()) }, [browseVisible, primeRows])
   // In a trace, the trace's frame; the board's own is kept as it is, to come back to. What follows
   // from it (lines, layout, nodes) is the browse board's own wherever it would change the board.
   const visible = traceTree ?? browseVisible
@@ -1920,7 +1924,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     retry: (id) => { if (!tracingRef.current) void latest.current.loadChildren(id) },
     prefetch: (id) => {
       const L = latest.current
-      if (tracingRef.current || L.loadingNodes.size > 0 || childrenOf(L.containment, id).length > 0) return
+      // A hover warms a closed card's first page while nothing else loads and the board has room
+      // to draw it.
+      if (tracingRef.current || L.loadingNodes.size > 0 || (L.visible.budget?.room ?? 0) <= 0
+        || childrenOf(L.containment, id).length > 0) return
       void L.loadChildren(id)
     },
     focusInside: (id) => goTo([...pathTo(id), id], { diveInto: id }),

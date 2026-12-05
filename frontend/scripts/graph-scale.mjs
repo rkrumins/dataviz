@@ -761,18 +761,21 @@ try {
       // folders, through the loader Open level uses (`__gxLoad`, probe builds), without opening
       // them: what a long session holds once it has closed what it opened. r:3, r:4 and r:5 are
       // left for the presses. PS2: a page of 100 costs the same in the store and its indexes at
-      // 100,000 loaded as at 1,000 (≤ 12 ms).
-      const landing = (label, row) => {
+      // 100,000 loaded as at 1,000 (≤ 12 ms), and the lineage read is only of the rows it draws.
+      const landing = async (label, owner, row) => {
         const cost = { merge: row.merge?.total ?? 0, indexes: row.indexes ?? 0, visible: row.visible, lines: row.lines, layout: row.layout, toFlow: row.toFlow }
-        results[fixture].push({ label: `a page of 100 at ${label}`, held: row.held, ...cost, rebuilds: row.rebuilds })
-        console.log(`    a page of 100 at ${label} (${row.held.toLocaleString()} loaded): merge ${cost.merge} ms, indexes ${cost.indexes} ms (${row.rebuilds} built whole) · visible ${cost.visible}, lines ${cost.lines}, layout ${cost.layout}, toFlow ${cost.toFlow} ms`)
+        const drawn = await page.evaluate((id) => window.__rf.getNodes()
+          .filter((n) => n.parentId === id && !/^(more|alias|skeleton):/.test(n.id)).length, owner)
+        results[fixture].push({ label: `a page of 100 at ${label}`, held: row.held, ...cost, rebuilds: row.rebuilds, primed: row.primed, drawn })
+        console.log(`    a page of 100 at ${label} (${row.held.toLocaleString()} loaded): merge ${cost.merge} ms, indexes ${cost.indexes} ms (${row.rebuilds} built whole) · visible ${cost.visible}, lines ${cost.lines}, layout ${cost.layout}, toFlow ${cost.toFlow} ms · lineage read for ${row.primed} of its rows, ${drawn} drawn`)
         if (row.rebuilds > 0) fail(fixture, `a page of 100 at ${label} built ${row.rebuilds} index(es) whole — a landing derives them from what it adds`)
+        if (row.primed > drawn) fail(fixture, `a page of 100 at ${label} read the lineage of ${row.primed} rows, ${drawn} drawn — only what is drawn is read`)
       }
       // The whole top level: the 300 domains are among its 1,300.
       for (let i = 1; i <= 10 && (await isDrawn(page, 'more:__top__')); i++) {
         await step(page, fixture, `load more at the top #${i}`, () => pressIn(page, 'more:__top__', 'button.gx-more'))
       }
-      landing('1,000', await step(page, fixture, 'open r:3', () => pressIn(page, 'r:3', '.gx-chevron')))
+      await landing('1,000', 'r:3', await step(page, fixture, 'open r:3', () => pressIn(page, 'r:3', '.gx-chevron')))
       await step(page, fixture, 'close r:3', () => pressIn(page, 'r:3', '.gx-chevron'))
       const queue = await page.evaluate((spare) => {
         const h = window.__harness
@@ -782,15 +785,21 @@ try {
         return [...domains, ...folders]
       }, ['r:3', 'r:4', 'r:5'])
       let held = 0
+      // None of it is drawn: none of its lineage is read.
+      let primed = 0
       for (let k = 1; held < 100_000 && queue.length > 0; k++) {
         const batch = queue.splice(0, 50)
-        held = (await step(page, fixture, `load 50 first pages #${k}`, () => page.evaluate((ids) => window.__gxLoad(ids), batch))).held
+        const row = await step(page, fixture, `load 50 first pages #${k}`, () => page.evaluate((ids) => window.__gxLoad(ids), batch))
+        held = row.held
+        primed += row.primed
       }
       if (held < 100_000) throw new Error(`only ${held.toLocaleString()} loaded`)
       ok(`${held.toLocaleString()} loaded, through the board's own loader`)
+      if (primed > 0) fail(fixture, `loading ${held.toLocaleString()} the board does not draw read the lineage of ${primed.toLocaleString()} of them — only what is drawn is read`)
+      else ok('the lineage of none of it read: none of it is drawn')
       // At 100,000 loaded: a page of 100, as at 1,000; a Show more; a folder opened (its page) and
       // closed.
-      landing('100,000', await step(page, fixture, 'open r:4', () => pressIn(page, 'r:4', '.gx-chevron')))
+      await landing('100,000', 'r:4', await step(page, fixture, 'open r:4', () => pressIn(page, 'r:4', '.gx-chevron')))
       if (await isDrawn(page, 'more:r:4')) await step(page, fixture, 'show more in r:4', () => pressIn(page, 'more:r:4', 'button.gx-more'))
       const folder = await page.evaluate(() => window.__harness.childrenOf('r:4')
         .find((u) => window.__harness.estate.kindOf(u) === 'folder' && !!window.__rf.getInternalNode(u)))

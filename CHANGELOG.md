@@ -509,6 +509,15 @@ Every new capability ships behind its own switch, off by default.
     loaded, the navigator's share of an open falls from 42–55 ms to 24 ms at most. And a
     container's kept order no longer keeps alive the version of the store it was sorted in, as
     R5.7's sort cache did for each container opened and closed since.
+  - **The lineage read is of what is drawn:** each page's rows had their lineage to the rest of the
+    board read once the page landed — every row of every page, drawn or not: of a page of 100 whose
+    window draws 12, all 100, and of a page a hover warmed, all of it. At 100,000 loaded, the lineage
+    of 100,000 rows nobody saw, each read competing with the pages for the browser's connections.
+    The board now reads the lineage of the rows it draws, as it draws them: a page whose window draws
+    12 reads 12, and Show more reads the next ones as they appear; a page a hover warms reads none
+    until it is opened, and a hover warms a closed card only while the board has room to draw it.
+    Every other canvas reads every row, as before. At 100,000 loaded, loading what the board does
+    not draw reads the lineage of none of it, and a page of 100 reads that of the 12 it draws.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities
