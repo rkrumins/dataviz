@@ -23,6 +23,7 @@ is a ``main``-only, non-fork concern — matching the projector's own count sema
 """
 from __future__ import annotations
 
+import contextlib
 import inspect
 import json
 import logging
@@ -48,6 +49,7 @@ def _bounded_query(client, cypher: str, params=None):
 
 from . import config
 from .errors import AmbiguousSpelling
+from .lookahead import ahead
 from .models import (
     BranchORM,
     EdgeVersionORM,
@@ -626,32 +628,38 @@ class ProjectionReconciler:
         matches FalkorDB's lexicographic scan for the sorted-merge. ``urn`` is the FalkorDB KEY:
         the committed urn, or the ``gv:<entity_id>`` fallback the projector keys manual nodes by.
         The head payload comes from the version row the ``entity_heads`` pointer names (join on
-        ``head_version_id``) — never ``materialize_state``. O(batch) memory, short session per page."""
-        cursor = ""
-        while True:
-            async with self._session() as s:
-                rows = (await s.execute(
-                    select(
-                        EntityHeadORM.entity_id, NodeVersionORM.urn,
-                        NodeVersionORM.entity_type, NodeVersionORM.display_name,
-                    ).join(
-                        NodeVersionORM,
-                        (NodeVersionORM.graph_id == EntityHeadORM.graph_id)
-                        & (NodeVersionORM.id == EntityHeadORM.head_version_id),
-                    ).where(
-                        EntityHeadORM.graph_id == graph_id,
-                        EntityHeadORM.branch_id == branch_id,
-                        EntityHeadORM.entity_kind == "node",
-                        EntityHeadORM.is_tombstone.is_(False),
-                        EntityHeadORM.entity_id.collate("C") > cursor,
-                    ).order_by(EntityHeadORM.entity_id.collate("C")).limit(_PG_BATCH)
-                )).all()
-            for eid, urn, etype, dname in rows:
-                yield {"entityId": eid, "urn": urn or f"gv:{eid}",
-                       "entityType": etype, "displayName": dname}
-            if len(rows) < _PG_BATCH:
-                return
-            cursor = rows[-1][0]
+        ``head_version_id``) — never ``materialize_state``. O(batch) memory (two pages while the next
+        is read ahead, ``PROJECTION_LOOKAHEAD``), short session per page."""
+        async def pages():
+            cursor = ""
+            while True:
+                async with self._session() as s:
+                    rows = (await s.execute(
+                        select(
+                            EntityHeadORM.entity_id, NodeVersionORM.urn,
+                            NodeVersionORM.entity_type, NodeVersionORM.display_name,
+                        ).join(
+                            NodeVersionORM,
+                            (NodeVersionORM.graph_id == EntityHeadORM.graph_id)
+                            & (NodeVersionORM.id == EntityHeadORM.head_version_id),
+                        ).where(
+                            EntityHeadORM.graph_id == graph_id,
+                            EntityHeadORM.branch_id == branch_id,
+                            EntityHeadORM.entity_kind == "node",
+                            EntityHeadORM.is_tombstone.is_(False),
+                            EntityHeadORM.entity_id.collate("C") > cursor,
+                        ).order_by(EntityHeadORM.entity_id.collate("C")).limit(_PG_BATCH)
+                    )).all()
+                yield rows
+                if len(rows) < _PG_BATCH:
+                    return
+                cursor = rows[-1][0]
+
+        async with contextlib.aclosing(ahead(pages(), config.PROJECTION_LOOKAHEAD)) as read:
+            async for rows in read:
+                for eid, urn, etype, dname in rows:
+                    yield {"entityId": eid, "urn": urn or f"gv:{eid}",
+                           "entityType": etype, "displayName": dname}
 
     async def _stream_pg_edges(self, graph_id: str, branch_id: str):
         """Ascending (``COLLATE "C"``) stream of live ``main`` edges as
@@ -660,43 +668,56 @@ class ProjectionReconciler:
         the cache, so the deep check compares the cache against exactly what SHOULD have been
         written. Confidence/edgeType/properties are taken from the payload (not the denormalised
         columns) because ``_edge_item`` writes ``r.confidence = payload['confidence']`` and the
-        payload's properties (natively within the name budget, the rest in ``r.properties``)."""
-        cursor = ""
-        while True:
-            async with self._session() as s:
-                rows = (await s.execute(
-                    select(EntityHeadORM.entity_id, EdgeVersionORM.payload).join(
-                        EdgeVersionORM,
-                        (EdgeVersionORM.graph_id == EntityHeadORM.graph_id)
-                        & (EdgeVersionORM.id == EntityHeadORM.head_version_id),
-                    ).where(
-                        EntityHeadORM.graph_id == graph_id,
-                        EntityHeadORM.branch_id == branch_id,
-                        EntityHeadORM.entity_kind == "edge",
-                        EntityHeadORM.is_tombstone.is_(False),
-                        EntityHeadORM.entity_id.collate("C") > cursor,
-                    ).order_by(EntityHeadORM.entity_id.collate("C")).limit(_PG_BATCH)
-                )).all()
-            for eid, payload in rows:
-                p = payload or {}
-                yield {"entityId": eid, "edgeType": p.get("edgeType"),
-                       "confidence": p.get("confidence"), "properties": p.get("properties") or {}}
-            if len(rows) < _PG_BATCH:
-                return
-            cursor = rows[-1][0]
+        payload's properties (natively within the name budget, the rest in ``r.properties``). Its
+        next page is read while this one is merged (``PROJECTION_LOOKAHEAD``)."""
+        async def pages():
+            cursor = ""
+            while True:
+                async with self._session() as s:
+                    rows = (await s.execute(
+                        select(EntityHeadORM.entity_id, EdgeVersionORM.payload).join(
+                            EdgeVersionORM,
+                            (EdgeVersionORM.graph_id == EntityHeadORM.graph_id)
+                            & (EdgeVersionORM.id == EntityHeadORM.head_version_id),
+                        ).where(
+                            EntityHeadORM.graph_id == graph_id,
+                            EntityHeadORM.branch_id == branch_id,
+                            EntityHeadORM.entity_kind == "edge",
+                            EntityHeadORM.is_tombstone.is_(False),
+                            EntityHeadORM.entity_id.collate("C") > cursor,
+                        ).order_by(EntityHeadORM.entity_id.collate("C")).limit(_PG_BATCH)
+                    )).all()
+                yield rows
+                if len(rows) < _PG_BATCH:
+                    return
+                cursor = rows[-1][0]
+
+        async with contextlib.aclosing(ahead(pages(), config.PROJECTION_LOOKAHEAD)) as read:
+            async for rows in read:
+                for eid, payload in rows:
+                    p = payload or {}
+                    yield {"entityId": eid, "edgeType": p.get("edgeType"),
+                           "confidence": p.get("confidence"),
+                           "properties": p.get("properties") or {}}
 
     async def _scan_falkor(self, client, cypher: str):
         """Ascending stream of a FalkorDB scan's rows via SKIP/LIMIT paging (O(page) memory), a
-        page of ``PROJECTION_VERIFY_SCAN_PAGE`` rows: each page sorts the whole graph again."""
-        skip, page = 0, config.PROJECTION_VERIFY_SCAN_PAGE
-        while True:
-            res = await _bounded_query(client, cypher, params={"s": skip, "l": page})
-            rows = getattr(res, "result_set", None) or []
-            for row in rows:
-                yield row
-            if len(rows) < page:
-                return
-            skip += page
+        page of ``PROJECTION_VERIFY_SCAN_PAGE`` rows: each page sorts the whole graph again. The
+        next page is read while this one is merged (``PROJECTION_LOOKAHEAD``)."""
+        async def pages():
+            skip, page = 0, config.PROJECTION_VERIFY_SCAN_PAGE
+            while True:
+                res = await _bounded_query(client, cypher, params={"s": skip, "l": page})
+                rows = getattr(res, "result_set", None) or []
+                yield rows
+                if len(rows) < page:
+                    return
+                skip += page
+
+        async with contextlib.aclosing(ahead(pages(), config.PROJECTION_LOOKAHEAD)) as read:
+            async for rows in read:
+                for row in rows:
+                    yield row
 
     # ------------------------------------------------------------------ #
     # Diff levels — ONE ordered scan per entity type does coverage AND    #

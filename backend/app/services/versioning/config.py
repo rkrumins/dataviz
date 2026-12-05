@@ -264,6 +264,13 @@ PROJECTION_PAGE: int = int(os.getenv("GRAPHVER_PROJECTION_PAGE", "20000"))
 # 230 MB at any size, and hands the lineage summaries to the aggregation job when anything changed.
 PROJECTION_RECONCILE_STREAMED_ABOVE: int = int(os.getenv("GRAPHVER_PROJECTION_RECONCILE_STREAMED_ABOVE",
                                                          "100000"))
+# A paged window's pass, a streamed reconcile and the deep verify read their next page while the one
+# before it is written or compared: what a page's writes need from Postgres, and the verify's next
+# page of FalkorDB too. Its writes, and every other FalkorDB read, stay in their order. A pass reading
+# ahead holds a second graphver connection, taken from the pool's overflow
+# (GRAPHVER_POOL_MAX_OVERFLOW), which no lane's share of the pool counts on: past that many passes at
+# once, a pass reads each page when it needs it, as it does with this off.
+PROJECTION_LOOKAHEAD: bool = os.getenv("GRAPHVER_PROJECTION_LOOKAHEAD", "1").lower() not in ("0", "false", "no")
 WORKER_HEALTH_PORT: int = _env_port("GRAPHVER_WORKER_HEALTH_PORT", 8092)
 PROJECTION_INPROCESS: bool = os.getenv("GRAPHVER_PROJECTION_INPROCESS", "").lower() in ("1", "true", "yes")
 # Ceiling for an EXPLICIT operator rebuild run in-process (Data health → "Rebuild"):

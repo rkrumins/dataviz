@@ -116,6 +116,7 @@ tests/integration/test_projection_converges.py
 tests/integration/test_projection_endpoints_at_seq.py
 tests/integration/test_projection_fencing_e2e.py
 tests/integration/test_projection_liveness_e2e.py
+tests/integration/test_projection_lookahead_e2e.py
 tests/integration/test_projection_marker_live.py
 tests/integration/test_projection_merkle_diff.py
 tests/integration/test_projection_pending_retries_wedge.py

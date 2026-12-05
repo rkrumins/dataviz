@@ -19,6 +19,7 @@ First pass (`projected==0`) seeds the full live state; later passes apply only t
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import itertools
 import json
@@ -38,6 +39,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from . import build_policy, candidates, config, db, keymigrate, residency_policy, update_progress
 from .errors import AmbiguousSpelling, LockBusy
 from .falkor_indexes import ensure_urn_indexes
+from .lookahead import ahead, second_connection
 from .merkle import content_hash
 from .reconcile import (
     SPELLING,
@@ -5091,22 +5093,33 @@ class FalkorProjector:
 
         # ── What main holds: nodes, then relationships ──
         twice: Set[Tuple[str, str]] = set()             # nodes held twice: their edges rewritten
-        async with self._session() as s:
-            graph = await s.get(GraphORM, graph_id)
+
+        async def heads(hs, graph):
+            """Main's live heads, a page at a time: read in ``hs``, so on a second connection the
+            next page is read while this one is written (``ahead``)."""
             for kind in ("node", "edge"):
                 after = cursor.start(kind, steps) if cursor else ""
                 if after is None:
                     continue                             # a resumed pass had finished these
-                async for page in self._live_head_pages(s, graph, main_id, to_seq, kind,
+                async for page in self._live_head_pages(hs, graph, main_id, to_seq, kind,
                                                         after=after):
-                    written = await self._write_missing(client, s, graph, main_id, to_seq, kind,
-                                                        page, level_map, provider_id, owned, twice)
-                    done["writes"] += written
-                    done["structural"] |= kind == "edge" and bool(written)
-                    if progress:
-                        await progress(len(page))
-                    if cursor is not None:
-                        await cursor.page_done(kind, page[-1][0], done["writes"])
+                    yield kind, page
+
+        async with self._session() as s:
+            graph = await s.get(GraphORM, graph_id)
+            with second_connection() as spare:
+                async with (self._session() if spare else contextlib.nullcontext(s)) as hs, \
+                        contextlib.aclosing(ahead(heads(hs, graph), spare)) as read:
+                    async for kind, page in read:
+                        written = await self._write_missing(client, s, graph, main_id, to_seq,
+                                                            kind, page, level_map, provider_id,
+                                                            owned, twice)
+                        done["writes"] += written
+                        done["structural"] |= kind == "edge" and bool(written)
+                        if progress:
+                            await progress(len(page))
+                        if cursor is not None:
+                            await cursor.page_done(kind, page[-1][0], done["writes"])
         if done["kept"]:
             await self._sweep_tombstoned(client, graph_id, main_id, to_seq)
         logger.info("reconcile for %s at seq %d, a page at a time: %d write(s)", graph_id, to_seq,
@@ -5768,31 +5781,41 @@ class FalkorProjector:
             graph = await s.get(GraphORM, graph_id)
             total = await self._window_rows(s, graph, main_id, from_seq, to_seq)
         progress = self._progress_writer(graph_id, total, cursor) if total else None
-        for kind in ("node", "edge"):
-            after = cursor.start(kind, ("node", "edge")) if cursor else ""
-            if after is None:
-                continue                                 # a resumed pass had finished these
-            async for changes, starts, last_id, rows in self._window_pages(
-                    graph, main_id, from_seq, to_seq, kind, after=after,
-                    names=self._start_names(owned, skim)):
-                async with self._session() as s:         # a page's reads, closed before it lands
-                    moved, retypes, rekeys = await self._window_meta(s, graph, main_id, from_seq,
-                                                                     changes, starts=starts)
-                    prior, before = await self._before_window(
-                        s, graph, main_id, from_seq, to_seq, changes, owned=owned, skim=skim,
-                        starts=starts)
-                structural = structural or moved
-                await self._rekey_in_place(client, rekeys)
-                await self._relabel_in_place(client, retypes, levels=level_map)
-                dropped += await self._apply(client, *changes, level_map=level_map,
-                                             provider_id=provider_id, owned=owned,
-                                             prior=prior, before=before) or 0
-                written += sum(len(c) for c in changes)
-                if progress:
-                    await progress(rows)
-                if cursor is not None:
-                    await cursor.page_done(kind, last_id, written, structural=structural,
-                                           dropped=dropped)
+
+        async def pages():
+            """Each page of the window, with what its writes need read first: Postgres alone, so
+            it may be read while the page before it is written (``ahead``)."""
+            for kind in ("node", "edge"):
+                after = cursor.start(kind, ("node", "edge")) if cursor else ""
+                if after is None:
+                    continue                             # a resumed pass had finished these
+                async for changes, starts, last_id, rows in self._window_pages(
+                        graph, main_id, from_seq, to_seq, kind, after=after,
+                        names=self._start_names(owned, skim)):
+                    async with self._session() as s:     # a page's reads, closed before it lands
+                        meta = await self._window_meta(s, graph, main_id, from_seq, changes,
+                                                       starts=starts)
+                        props = await self._before_window(
+                            s, graph, main_id, from_seq, to_seq, changes, owned=owned, skim=skim,
+                            starts=starts)
+                    yield kind, changes, last_id, rows, meta, props
+
+        with second_connection() as spare:
+            async with contextlib.aclosing(ahead(pages(), spare)) as read:
+                async for kind, changes, last_id, rows, (moved, retypes, rekeys), (prior, before) \
+                        in read:
+                    structural = structural or moved
+                    await self._rekey_in_place(client, rekeys)
+                    await self._relabel_in_place(client, retypes, levels=level_map)
+                    dropped += await self._apply(client, *changes, level_map=level_map,
+                                                 provider_id=provider_id, owned=owned,
+                                                 prior=prior, before=before) or 0
+                    written += sum(len(c) for c in changes)
+                    if progress:
+                        await progress(rows)
+                    if cursor is not None:
+                        await cursor.page_done(kind, last_id, written, structural=structural,
+                                               dropped=dropped)
         return dropped, structural, written
 
     async def _apply(self, client, node_upserts, edge_upserts, node_deletes, edge_deletes,
