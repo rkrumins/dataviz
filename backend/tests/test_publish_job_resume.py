@@ -13,8 +13,10 @@ integration/test_versioning_publish_job.py.
 
 A queued publish holds its draft ``publishing``. A refusal that fails the job hands the draft back
 at once (``release_publishing``); a job that lands, or is no longer this worker's, leaves it alone.
-A busy graph is such a refusal: no route resumes a publish job, so it is published again. The job
-reads its data source's policy as it is when it runs: one tightened since it was queued holds.
+A busy graph is asked again, with backoff, while the job's lease holds, for up to its retry budget:
+several imports that publish themselves into one graph land one after another. Past the budget the
+refusal fails the job and hands the draft back. The job reads its data source's policy as it is when
+it runs: one tightened since it was queued holds.
 """
 from __future__ import annotations
 
@@ -35,7 +37,7 @@ from backend.app.services.versioning.service import NotUpToDate
 
 class _Versioning:
     """``merged`` answers each look at the draft in turn (None: not merged); ``publish`` is what the
-    publish does: return its commit, or raise."""
+    publish does: return its commit, or raise — a list, what each publish in turn does."""
 
     def __init__(self, merged, publish=None):
         self._merged, self._publish = list(merged), publish
@@ -50,9 +52,10 @@ class _Versioning:
 
     async def publish(self, **kwargs):
         self.published.append(kwargs)
-        if isinstance(self._publish, Exception):
-            raise self._publish
-        return self._publish
+        outcome = self._publish.pop(0) if isinstance(self._publish, list) else self._publish
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
 
     async def release_publishing(self, **kwargs):
         self.releases.append(kwargs)
@@ -74,10 +77,17 @@ _HEAD_COMMIT, _HEAD = "cmt_zombie", 13
 class _Lease:
     epoch = 2
 
-    def __init__(self, finishes=True):
-        self._finishes = finishes
+    def __init__(self, finishes=True, lost_after=None):
+        self._finishes, self._checks = finishes, lost_after
         self.finished = None
         self.released = self.failed = False
+
+    def check(self):
+        """Raises once the job is no longer this worker's: after ``lost_after`` checks."""
+        if self._checks is not None:
+            if self._checks <= 0:
+                raise Superseded("taken over")
+            self._checks -= 1
 
     async def finish(self, status="completed", **values):
         self.finished = (status, values)
@@ -299,14 +309,54 @@ async def test_a_publish_job_no_longer_this_workers_stops_quietly(monkeypatch, s
     assert not (lease.failed or lease.released), "the job's new owner finishes it"
 
 
-@pytest.mark.parametrize("busy,kind", [(LockBusy("graph g1 is busy"), "lock_busy"),
-                                       (ContentionExhausted("graph g1 is busy"), "lock_busy"),
-                                       (GroupsUnavailable(), "groups_unavailable")])
-async def test_a_publish_that_finds_the_graph_busy_fails_and_hands_back_the_draft(monkeypatch, set_off, busy,
-                                                                                  kind):
-    """A busy graph, or a group lookup that failed, is answered as the route answers it (503: publish
-    again). Nothing can resume a publish job, so the job is not failed as an outage, and the draft is
-    handed back."""
+_BUSY = [(LockBusy("graph g1 is busy"), "lock_busy"),
+         (ContentionExhausted("graph g1 is busy"), "lock_busy"),
+         (GroupsUnavailable(), "groups_unavailable")]
+
+
+@pytest.fixture
+def waits(monkeypatch):
+    """The waits between a busy publish's tries, recorded instead of slept."""
+    from backend.app.services.versioning.import_export import service as service_mod
+    slept = []
+
+    async def sleep(secs):
+        slept.append(secs)
+    monkeypatch.setattr(service_mod.asyncio, "sleep", sleep)
+    return slept
+
+
+@pytest.mark.parametrize("busy,kind", _BUSY)
+async def test_a_publish_that_finds_the_graph_busy_asks_again_and_lands(monkeypatch, set_off, waits,
+                                                                        busy, kind):
+    """A busy graph, or a group lookup that failed (503, ``retryable``), is asked again after 1 s,
+    then 2 s, …: the publish lands once the graph is free, and the draft is not handed back."""
+    svc = _Versioning(merged=[None] * 5, publish=[busy, busy, "cmt_new"])
+    lease = _Lease()
+    await _service(monkeypatch, svc).run_publish_safe("vjob_1", lease)
+    assert lease.finished == ("completed", {"summary": {"commitId": "cmt_new", "revisionId": 12,
+                                                        "outcome": "published"}})
+    assert len(svc.published) == 3 and waits == [1.0, 2.0]
+    assert svc.releases == [] and set_off == _SET_OFF
+
+
+async def test_a_publish_job_taken_over_while_it_waits_stops_quietly(monkeypatch, set_off, waits):
+    """Its lease is checked between tries: a job taken over meanwhile is its new owner's to end."""
+    svc = _Versioning(merged=[None] * 4, publish=[LockBusy("graph g1 is busy")] * 2)
+    lease = _Lease(lost_after=1)
+    await _service(monkeypatch, svc).run_publish_safe("vjob_1", lease)
+    assert len(svc.published) == 2 and lease.finished is None
+    assert not (lease.failed or lease.released) and svc.releases == []
+
+
+@pytest.mark.parametrize("busy,kind", _BUSY)
+async def test_a_publish_busy_past_its_budget_fails_and_hands_back_the_draft(monkeypatch, set_off, waits,
+                                                                             busy, kind):
+    """Busy for longer than ``BOOTSTRAP_RETRY_BUDGET_SECS``, the refusal is answered as the route
+    answers it (503: publish again). Nothing can resume a publish job, so the job is not failed as
+    an outage, and the draft is handed back."""
+    from backend.app.services.versioning import config
+    monkeypatch.setattr(config, "BOOTSTRAP_RETRY_BUDGET_SECS", 0)
     svc = _Versioning(merged=[None, None], publish=busy)
     lease = _Lease()
     await _service(monkeypatch, svc).run_publish_safe("vjob_1", lease)

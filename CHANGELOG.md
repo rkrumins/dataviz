@@ -9,6 +9,183 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — Round trips that cost what they change
+
+Exporting a versioned graph, changing a property on every node and relationship, and importing it
+back was slow, and slower every time. Each import window looked up the entities it named by reading
+every version of them ever written, on every branch. Each round trip added two more versions of
+every entity, and the landing in FalkorDB read every updated entity before writing it. Current
+state is now read from each branch's heads, under their own indexes, and the landing reads only
+what may have lost a property. On the harness's 4-CPU machine, at 100,000 nodes and 100,000
+relationships, a full-update round trip now takes the same time every cycle:
+
+| | Before (4th round trip) | Now (round trips 9 to 16) |
+|---|---:|---:|
+| Import | 216 s (159 s at the 2nd, growing each time) | 79–96 s |
+| Publish | 28 s | 29–34 s |
+| Landing in FalkorDB | 55 s | 28–36 s |
+
+At 500,000 nodes and 500,000 relationships a round trip changes 1,000,000 entities. On a container
+about a fifth slower than the one above, such a round trip imported in 432 s, published in 153 s
+and landed in 197 s: each step 4.9 to 6.7 times what a 100k round trip took on that container, for
+five times the changes.
+
+### Added
+
+- **Export only some entity types.** The Export dialog of a data source with version control lists
+  its entity types under "Only these types". Pick some, and the export holds only entities of those
+  types, with the relationships whose ends are both of them; the export tray names the types. An
+  export of a selection, or of a data source without version control, doesn't offer it.
+
+### Changed
+
+- **An import no longer slows down as the graph's history grows.**
+  - `entity_heads` now carries what each entity is: a node's urn, qualified name and type, and a
+    relationship's ends and type. Partial indexes cover those columns. An import finds nodes by urn
+    or qualified name, and relationships by the (source, target) pairs its rows name, through those
+    indexes. Bulk property jobs do the same.
+  - A read of a branch at a point in time takes each entity from its head when the head is at or
+    before that point. Otherwise it probes the log once for that entity. This covers drafts, main at
+    a draft's base, as-of reads and Merkle reads. A lookup now costs what its window names, not what
+    the graph's history holds.
+  - A window hands what it read to its write. It no longer reads every entity again to apply its
+    operations, unless the draft moved in between.
+  - A relationship row whose ends name live nodes by `entity_id` (an exported file sent back) costs
+    one lookup per end.
+  - Version rows, staged import rows, Merkle paths and import mentions are written as one
+    statement per batch, not one per row.
+- **Landing an update in FalkorDB reads nothing first unless a property was removed.**
+  - Every updated node and relationship used to be read before it was written, to find the
+    properties it had lost. Now only those whose history says they may have lost one are read. On
+    the 100k round trip this took the landing from 45 s to 33 s.
+  - On a key the platform owns, a read that times out even at its smallest width no longer leaves
+    a removed property behind. The write of each entity it missed also returns what the entity
+    still holds that it shouldn't, and those entities are written again with it removed. Other
+    writes don't check: checking every write made the 100k landing 13% slower.
+  - Each page's payloads are read once, and the native-key counts are taken in Postgres.
+- **A large publish reads the draft once, and holds the graph's lock about a third less.** A
+  publish of more than 200,000 changes goes through the draft a page at a time. It read every live
+  head three times, once for the nodes and once for each kind of relationship, and read each
+  entity's row on `main` twice, for the plan and for the gates. Now the node pass stages the
+  relationships it reads, with their rows on `main`, for the relationship passes, and one read of
+  `main` serves the plan and the gates. Each page's copies and their heads are written in one
+  statement. At 500,000 + 500,000 the publish, and its lock, took 146–153 s instead of 232 s: 108 s
+  in Postgres instead of 124 s, and 46 s of Python CPU instead of 112 s. Its memory still peaks
+  while it builds the Merkle tree: 934–939 MB at 1,000,000 changes, against 901–917 MB before.
+- **An import stages each row's payload once.** Each window rewrote its staged rows with their
+  resolution, and so copied each row's whole payload again, about a kilobyte, into the table and
+  the WAL. The payload now has a table of its own, `import_row_payloads`, written once, and the
+  rewrite copies a narrow row: on a 100k round trip it takes 2.5 s and writes 184 MB of WAL, against
+  13 s and 442 MB.
+- **An Excel import is read a page at a time, off the versioning worker's loop.** A large workbook
+  used to be parsed whole on the loop, stalling lease renewals and other jobs. It was also held
+  twice in memory.
+- **Imports into several drafts of one graph run side by side.** A window no longer updates the
+  graph's own row, so two drafts' imports no longer wait on each other.
+- **The versioning worker runs Python's garbage collector less often.** A job reads and writes rows
+  thousands at a time. With Python 3.13's young collection every 2,000 new objects, each batch
+  outlived two of them into the oldest generation, whose collections walk the worker's whole heap.
+  The worker now starts with a young threshold of 50,000 (`GRAPHVER_GC_YOUNG_THRESHOLD`). On
+  Python 3.13, a 100k + 100k round trip spent 8 s collecting instead of 47 s and took 168 s instead
+  of 207 s, at the same peak memory. Production images run Python 3.15, where this hasn't been
+  measured.
+- **Import and export tests now gate the merge.** The versioned-graph E2E job runs the import and
+  export files named in `backend/tests/ci-import-export-e2e-files.txt` first, and a failure there
+  fails the job. The rest of its list runs after them and stays informational.
+
+### Fixed
+
+- **A large import's batch writes cost what their batch holds, whatever Postgres plans.** Recording
+  a window's resolutions and swapping the draft's heads each join a batch of 5,000 to a table that
+  grows during the job.
+  - Planned with statistics taken as the job began, which say the job and its draft hold nothing,
+    each batch read every row written before it. In a 1M-row import, the heads' swap alone spent
+    22.5 s and read 2.1M blocks finding nothing.
+  - After five runs, Postgres may keep a generic plan that takes each batch for 10 rows. Under it,
+    recording the resolutions compares each batch with itself, 5,000 × 5,000 rows: 180 s of a 100k
+    import, where it now takes 2.5 s.
+  - Both writes are now upserts on the primary key, each row finding its own in the executor
+    whatever the plan. The reads probe one key per row, the check for an entity's earlier row is
+    planned for its values each time, and `import_rows` is analyzed once a job's rows are staged.
+    `test_batch_statements_bounded.py` runs each statement under the plans that trapped it and
+    bounds the rows it reads.
+- **A seed or rebuild of a large graph no longer slows down with its history.** It keys each
+  relationship by its ends as main had them at the pass's seq, and read each end from every version
+  it ever had on main. After a first load and four round trips on a 500k + 500k graph, each page's
+  ends took 24 s, and the seed was still running after 17 minutes. An end is now read from main's
+  heads, from the log only when main changed it since, and the seeds before the next two round
+  trips took 143 s and 158 s.
+- **A publish job that finds the graph busy waits its turn**, up to ten minutes with backoff,
+  instead of failing and handing its draft back. Several imports that publish themselves into one
+  graph now all land.
+- **The versioning worker no longer keeps each import's change list in memory.** After an import
+  it builds the draft's change list and saves it for the web processes, which read it from
+  Postgres. It also kept a copy, which nothing in the worker reads: for 200,000 changes, over
+  100 MB taken from the jobs after it. Three 100k + 100k round trips in one process peaked at
+  744 MB instead of 879 MB. An import that publishes itself builds one only when its publish is
+  skipped and its draft waits for review.
+- **An import no longer runs without its ontology when the ontology can't be read.** A failed read
+  was taken for "no ontology", so a management-database blip as an import started skipped the
+  type gate and the team keys. The read is now waited out, as the node identity's is, and an
+  outage that outlasts the wait fails the job, which can be resumed. The import template and
+  record schema go without the ontology instead.
+- **An edit of an entity holding a number like `1e16` or `-0.0` now lands.** Postgres gives such
+  numbers back spelled differently (`10000000000000000`, `0.0`), so the hash of what an edit read
+  never matched the one the entity's head stored. A second edit of the entity, an import over a
+  draft's own edit of it, and a pull into a draft that had edited it were retried until they failed
+  with 503 `lock_busy`. A head that misses is now read back once: if it still holds what the edit
+  read, the edit lands, and if it changed meanwhile, the edit is retried as before.
+- **Trying an export again after it failed to start no longer starts a second one.** When the
+  answer to starting an export was lost, the export may have started all the same. The dialog now
+  sends the same key when it tries again, and the server answers with the export it started.
+
+### Upgrading
+
+- **`20261205_1000_gv_heads_identity`** adds six nullable columns to `graphver.entity_heads`,
+  `graphs.heads_identity_at`, and a trigger that fills the columns for a writer that doesn't (a
+  rolling deploy). It also sets the heads partitions' fillfactor to 70. It builds no index itself.
+  The versioning worker builds the four partial indexes online, partition by partition, and fills
+  the columns of existing graphs' heads in the background. Until a graph is done, its imports look
+  entities up as before.
+- **`GRAPHVER_HEADS_INDEX_READS=0`** sends every read this release moved onto the heads back to
+  the version log: the lookups by key, and the reads of an entity by id as of a commit.
+- **`GRAPHVER_GC_YOUNG_THRESHOLD`** (default `50000`) is the young-generation garbage-collection
+  threshold the versioning worker sets at start-up; `0` leaves Python's own.
+- **`20261206_1000_gv_import_payloads`** creates `graphver.import_row_payloads` and lets
+  `import_rows.raw` be NULL, a catalog change. An import staged before it finishes as before. A
+  worker from before this release can't read the rows of an import staged after it. If it takes
+  over such an import while windows remain, it fails the import at its next window. If it takes
+  it over after them, it reads the rows as empty: the import places none of its new nodes in its
+  view and reports none of its refused rows. Don't run older workers beside this release while
+  imports run.
+- **To roll back to the release before this one**, first stop this release's versioning workers
+  (each makes `import_rows.raw` nullable again as it starts), then run
+  `python -m backend.scripts.upgrade downgrade --revision 20261205_1000_gv_heads_identity`, then
+  start the older release. The downgrade copies the staged payloads back into `import_rows.raw`
+  and drops `import_row_payloads`, so imports in flight carry on under the older workers. It
+  keeps `20261205_1000_gv_heads_identity`: its trigger fills the heads' identity columns for the
+  older release's writes.
+- **Postgres's WAL settings matter for bulk imports.** With Postgres's defaults (no WAL
+  compression, a checkpoint every 1 GB of WAL), the import and the publish of a 100k full update
+  wrote 3.9 GB of WAL and forced eight checkpoints. With `wal_compression=lz4`, `max_wal_size=4GB`
+  and `checkpoint_timeout=15min` they wrote 1.8 GB and forced none, and took 6% and 8% less time.
+  The `docker-compose.yml` Postgres and the scale workflow's now run with those settings; a
+  deployment's values are in `docs/INFRASTRUCTURE_LAUNCH_SCALE.md` §5.2.
+
+### Known limitations
+
+- **A publish still holds the graph's lock from start to finish**: 28–31 s for a full update of
+  100,000 + 100,000, and 146–153 s for one of 500,000 + 500,000. Other publishes and merges into
+  that graph wait. Saves into drafts and reads don't.
+- **A publish of 1,000,000 changes peaks at about 940 MB** in the versioning worker, while it
+  builds the commit's Merkle tree.
+- **An Excel file parses about nine times slower than NDJSON**: 200,000 rows take about 27 s,
+  against about 3 s for NDJSON and 5 s for CSV.
+- **A property an older projector left on a FalkorDB node or relationship stays there** through
+  updates that keep the entity's property names, since those updates no longer read the entity
+  first. It goes when the entity next loses a property, or with a rebuild seeded into a new key
+  (Rebuilds and moves too on).
+
 ## [Unreleased] — A place to start, people to ask, and data you can trust
 
 Before this, someone without a workspace had nowhere to try anything; a workspace was asked for by

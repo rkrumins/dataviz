@@ -6,7 +6,7 @@ import io
 
 import openpyxl
 
-from backend.app.services.versioning.import_export.formats import get_adapter
+from backend.app.services.versioning.import_export.formats import AT, get_adapter
 from backend.app.services.versioning.import_export.rowmodel import cell_text
 
 
@@ -102,3 +102,48 @@ def test_an_xlsx_round_trip_gives_every_property_back():
 
     parsed = asyncio.run(_go())
     assert [normalize(r, r["kind"])["properties"] for r in parsed] == [props, props]
+
+
+def test_a_workbook_is_read_a_page_at_a_time_off_the_event_loop(monkeypatch):
+    """An import reads a workbook ``size`` rows at a time (``parse_pages``), each page in a worker
+    thread: a sheet read whole on the loop held all its rows at once and stalled every other job of
+    the worker for as long as openpyxl took (about 25 s for 200,000 rows). The pages hold what
+    ``parse`` gives, the Nodes sheet's then the Edges sheet's, each row with its sheet's kind."""
+    import threading
+
+    from backend.app.services.versioning.import_export import xlsx_adapter
+
+    wb = openpyxl.Workbook()
+    nodes = wb.active
+    nodes.title = "Nodes"
+    nodes.append(["entity_id", "urn"])
+    for i in range(5):
+        nodes.append([f"n{i}", f"urn:{i}"])
+    edges = wb.create_sheet("Edges")
+    edges.append(["entity_id", "source_entity_id", "target_entity_id"])
+    for i in range(3):
+        edges.append([f"e{i}", f"n{i}", f"n{i + 1}"])
+    out = io.BytesIO()
+    wb.save(out)
+    blob = out.getvalue()
+
+    read_on = []
+    take = xlsx_adapter._take
+
+    def taking(records, size):
+        read_on.append(threading.current_thread() is threading.main_thread())
+        return take(records, size)
+    monkeypatch.setattr(xlsx_adapter, "_take", taking)
+
+    async def _go():
+        ad = get_adapter("xlsx")
+        pages = [page async for page in ad.parse_pages(_one(blob), 2, at=True)]
+        return pages, [r async for r in ad.parse(_one(blob), at=True)]
+
+    pages, whole = asyncio.run(_go())
+    assert [len(p) for p in pages] == [2, 2, 1, 2, 1], "each sheet in pages of 2"
+    assert [r["kind"] for p in pages for r in p] == ["node"] * 5 + ["edge"] * 3
+    assert [r["entity_id"] for p in pages for r in p] == [f"n{i}" for i in range(5)] + [f"e{i}" for i in range(3)]
+    assert pages[0][0][AT] == {"sheet": "Nodes", "row": 2}, "where each row is, as the sheet counts"
+    assert [r for p in pages for r in p] == whole
+    assert read_on and not any(read_on), "no page is read on the event loop's thread"

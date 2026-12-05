@@ -1409,16 +1409,25 @@ class BootstrapRunner:
             kind = "edges" if cursor.startswith("heads:edges") else "nodes"
             after = cursor.split(":", 2)[2] if cursor.count(":") >= 2 else ""
             table = "node_versions" if kind == "nodes" else "edge_versions"
+            # Each head carries what its version says the entity is (models.HEADS_IDENTITY_COLUMNS),
+            # taken from the row in Postgres, as every other writer sets it — and vouched for, so
+            # trg_heads_identity need not read each version row again.
+            identity = ("urn, qualified_name, entity_type, NULL, NULL, NULL" if kind == "nodes" else
+                        "NULL, NULL, NULL, NULLIF(source_entity_id, ''), NULLIF(target_entity_id, ''), "
+                        "coalesce(edge_type, payload ->> 'edge_type')")
+            await s.execute(text("SELECT set_config('graphver.heads_vouched', 'on', true)"))
             row = (await s.execute(text(
-                f'WITH page AS ('
-                f'  SELECT id, entity_id, content_hash FROM {_t(table)}'
+                f'WITH page (id, entity_id, content_hash, i1, i2, i3, i4, i5, i6) AS ('
+                f'  SELECT id, entity_id, content_hash, {identity} FROM {_t(table)}'
                 "   WHERE graph_id = :g AND commit_id = :c AND entity_id > :after"
                 "   ORDER BY entity_id LIMIT :w"
                 "), ins AS ("
                 f'  INSERT INTO {_t("entity_heads")} '
                 "    (graph_id, branch_id, entity_id, entity_kind, head_version_id,"
-                "     content_hash, is_tombstone, updated_at)"
-                "  SELECT :g, :b, entity_id, :kind, id, content_hash, false, :now FROM page"
+                "     content_hash, is_tombstone, updated_at, urn, qualified_name, entity_type,"
+                "     source_entity_id, target_entity_id, edge_type)"
+                "  SELECT :g, :b, entity_id, :kind, id, content_hash, false, :now,"
+                "         i1, i2, i3, i4, i5, i6 FROM page"
                 "  ON CONFLICT (graph_id, branch_id, entity_id) DO NOTHING"
                 ") SELECT count(*), max(entity_id) FROM page"
             ).bindparams(g=graph_id, c=commit.id, b=main_id, after=after,

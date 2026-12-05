@@ -115,6 +115,15 @@ class GraphORM(VersioningBase):
     lifecycle_state = Column(Text, nullable=False, default="live", server_default=text("'live'"))
     lifecycle_rev = Column(BigInteger, nullable=False, default=0, server_default=text("0"))
     lifecycle_changed_at = Column(Text, nullable=True)
+    # When every head pointer of the graph carried its version's identity (urn, qualified name,
+    # type, ends — ``EntityHeadORM``), so reads of current state find entities by them through the
+    # heads' indexes (heads_identity.py). A graph made since the columns exist has them from its
+    # first write; one made before is backfilled by the projection lane's sweep, then stamped.
+    # NULL: read through the version log, as before.
+    heads_identity_at = Column(Text, nullable=True, default=_now)
+    # Where that sweep stopped, while it has not finished: the last head it passed, as the JSON
+    # array [branch_id, entity_id], so a graph too large for one pass resumes there.
+    heads_identity_cursor = Column(Text, nullable=True)
 
     __table_args__ = _plain(
         UniqueConstraint("data_source_id", name="uq_graphs_data_source"),
@@ -847,7 +856,9 @@ class ImportRowORM(VersioningBase):
     job_id = Column(Text, nullable=False)
     row_index = Column(BigInteger, nullable=False)        # parse-order cursor
     kind = Column(Text, nullable=False)                   # node | edge
-    raw = Column(JSONB, nullable=False)                   # normalized (bulk_ingest) row shape
+    # The normalized (bulk_ingest) row, for a row staged before ``import_row_payloads``; NULL for
+    # one staged since, whose payload is there (``ImportRowPayloadORM``).
+    raw = Column(JSONB, nullable=True)
     match_key = Column(Text, nullable=True)               # urn | endpoint-triple | qualifiedName
     matched_entity_id = Column(Text, nullable=True)       # resolved at the resolve phase
     resolved_op = Column(Text, nullable=True)             # create|update|delete|unchanged|invalid
@@ -867,6 +878,26 @@ class ImportRowORM(VersioningBase):
         Index("ix_import_rows_kind_row", "job_id", "kind", "row_index"),
         Index("ix_import_rows_matched", "job_id", "matched_entity_id"),   # a replace's absence check
         CheckConstraint("kind IN ('node','edge')", name="ck_import_rows_kind"),
+    )
+
+
+class ImportRowPayloadORM(VersioningBase):
+    """A staged row's normalized file row (its ``raw``), beside it rather than in it: written once,
+    as the row is staged, and never changed. Each window rewrites its rows in ``import_rows`` with
+    their resolution, and a row holding its payload was copied whole by each rewrite — about a kilobyte,
+    in the table and its log, for every row of a file. Without it, the rewrite copies a narrow row.
+    An empty payload (a row an in-memory import staged already resolved, ``_slim_row``) has none. A
+    row staged before this table holds its payload itself (``import_rows.raw``), and the readers
+    read either. Transient, by job, and deleted with the rows (20261206_1000_gv_import_payloads)."""
+
+    __tablename__ = "import_row_payloads"
+
+    job_id = Column(Text, nullable=False)
+    row_index = Column(BigInteger, nullable=False)
+    raw = Column(JSONB, nullable=False)
+
+    __table_args__ = _plain(
+        PrimaryKeyConstraint("job_id", "row_index", name="pk_import_row_payloads"),
     )
 
 
@@ -1087,10 +1118,39 @@ class EdgeVersionORM(VersioningBase):
     )
 
 
+#: The head pointers' identity indexes: ``(name, columns, predicate)``. Each holds only live heads
+#: that have the key, so a node never sits in an edge's index nor a tombstone in either. Built with
+#: the table on a fresh store; on an existing one, online, a partition at a time
+#: (``heads_identity.build_indexes``).
+HEADS_IDENTITY_INDEXES = (
+    ("ix_heads_urn", ("graph_id", "branch_id", "urn"), "urn IS NOT NULL AND NOT is_tombstone"),
+    ("ix_heads_qname", ("graph_id", "branch_id", "qualified_name"),
+     "qualified_name IS NOT NULL AND NOT is_tombstone"),
+    ("ix_heads_ends", ("graph_id", "branch_id", "source_entity_id", "target_entity_id"),
+     "source_entity_id IS NOT NULL AND NOT is_tombstone"),
+    ("ix_heads_target", ("graph_id", "branch_id", "target_entity_id"),
+     "target_entity_id IS NOT NULL AND NOT is_tombstone"),
+)
+#: The identity columns a head pointer carries, in the order the writers bind them.
+HEADS_IDENTITY_COLUMNS = ("urn", "qualified_name", "entity_type", "source_entity_id",
+                          "target_entity_id", "edge_type")
+#: How full a page of ``entity_heads`` is filled (percent): the rest is room for its rows' next
+#: versions, so a commit moving them writes none of the table's indexes (``ensure_heads_fillfactor``).
+HEADS_FILLFACTOR = 70
+
+
 class EntityHeadORM(VersioningBase):
     """Mutable head pointer per (graph, branch, entity) — keeps version tables
     strictly append-only (plan §16.5 #4). A draft holds only its changed
-    entities and falls back to ``main`` for the rest."""
+    entities and falls back to ``main`` for the rest.
+
+    It also carries what its version row says the entity IS — a node's urn, qualified name and
+    type, an edge's ends and type, NULL where the row has none (a delete) — so a read of a branch's
+    current state finds entities by those keys through the heads' own indexes
+    (``HEADS_IDENTITY_INDEXES``) instead of every version of every entity that ever carried them.
+    Every writer sets them in the statement that moves the pointer; one that doesn't (a release
+    from before them, during a rolling deploy) has them filled from the version row by
+    ``trg_heads_identity`` (:func:`ensure_heads_identity`)."""
 
     __tablename__ = "entity_heads"
 
@@ -1102,12 +1162,19 @@ class EntityHeadORM(VersioningBase):
     content_hash = Column(Text, nullable=False)
     is_tombstone = Column(Boolean, nullable=False, default=False)
     updated_at = Column(Text, nullable=False, default=_now, onupdate=_now)
+    urn = Column(Text, nullable=True)                     # nodes
+    qualified_name = Column(Text, nullable=True)
+    entity_type = Column(Text, nullable=True)
+    source_entity_id = Column(Text, nullable=True)        # edges
+    target_entity_id = Column(Text, nullable=True)
+    edge_type = Column(Text, nullable=True)
 
     __table_args__ = _partitioned(
         PrimaryKeyConstraint(
             "graph_id", "branch_id", "entity_id", name="pk_entity_heads"
         ),
         Index("ix_heads_kind", "graph_id", "branch_id", "entity_kind"),
+        *(Index(name, *cols, postgresql_where=text(where)) for name, cols, where in HEADS_IDENTITY_INDEXES),
         CheckConstraint("entity_kind IN ('node','edge')", name="ck_heads_kind"),
     )
 
@@ -1314,6 +1381,19 @@ def _ensure_schema_upgrades(conn) -> None:
     # 20261203_1000_gv_ps_prop_names.
     _bounded_step(conn, "the property names column was not added",
                   lambda: ensure_ps_property_names_column(conn), required=True)
+    # 20261205_1000_gv_heads_identity. The heads' identity columns, the graphs' stamp and the trigger
+    # that fills them for a writer that doesn't (a release from before them). Required: every write
+    # of this release sets them. The heads are written by every commit: short tries. Their indexes
+    # are built online by the projection lane's sweep (heads_identity.py), never here.
+    _bounded_step(conn, "the heads' identity columns were not added",
+                  lambda: ensure_heads_identity(conn), required=True, tries=10)
+    # The same revision. Not required: the heads are only written more slowly without it.
+    _bounded_step(conn, "the heads' fillfactor was not set", lambda: ensure_heads_fillfactor(conn))
+    # 20261206_1000_gv_import_payloads. Required: this release stages every row with its ``raw``
+    # NULL (its payload in import_row_payloads, which create_all made above). A window holds the
+    # table for seconds: short tries.
+    _bounded_step(conn, "import_rows.raw was not made nullable",
+                  lambda: ensure_import_rows_raw_nullable(conn), required=True, tries=10)
 
 
 def _bounded_step(conn, failure: str, step, *, required: bool = False, tries: int = 1) -> None:
@@ -1577,6 +1657,141 @@ def ensure_ps_customer_key_columns(conn) -> None:
     ps = f'"{_SCHEMA}"."projection_state"'
     conn.execute(text(f"ALTER TABLE {ps} ADD COLUMN IF NOT EXISTS physical_types JSONB"))
     conn.execute(text(f"ALTER TABLE {ps} ADD COLUMN IF NOT EXISTS external_drift JSONB"))
+
+
+#: Fills a head pointer's identity columns from its version row, for a writer that didn't vouch for
+#: them (``graphver.heads_vouched``): a release from before the columns, during a rolling deploy or
+#: after a rollback. Every writer of this release sets the columns itself and vouches, so the
+#: trigger's ``WHEN`` keeps it from running for them at all. A head whose version row is in neither
+#: table gets NULLs, as an outer join would read it.
+_HEADS_IDENTITY_BODY = """
+DECLARE
+    r record;
+BEGIN
+    IF NEW.entity_kind = 'edge' THEN
+        SELECT NULLIF(v.source_entity_id, '') AS s, NULLIF(v.target_entity_id, '') AS t,
+               coalesce(v.edge_type, v.payload ->> 'edge_type') AS ty
+          INTO r FROM "{schema}".edge_versions v
+         WHERE v.graph_id = NEW.graph_id AND v.id = NEW.head_version_id;
+        IF FOUND THEN
+            NEW.urn := NULL; NEW.qualified_name := NULL; NEW.entity_type := NULL;
+            NEW.source_entity_id := r.s; NEW.target_entity_id := r.t; NEW.edge_type := r.ty;
+            RETURN NEW;
+        END IF;
+    END IF;
+    SELECT v.urn AS u, v.qualified_name AS q, v.entity_type AS et
+      INTO r FROM "{schema}".node_versions v
+     WHERE v.graph_id = NEW.graph_id AND v.id = NEW.head_version_id;
+    IF FOUND THEN
+        NEW.urn := r.u; NEW.qualified_name := r.q; NEW.entity_type := r.et;
+        NEW.source_entity_id := NULL; NEW.target_entity_id := NULL; NEW.edge_type := NULL;
+        RETURN NEW;
+    END IF;
+    IF NEW.entity_kind <> 'edge' THEN
+        SELECT NULLIF(v.source_entity_id, '') AS s, NULLIF(v.target_entity_id, '') AS t,
+               coalesce(v.edge_type, v.payload ->> 'edge_type') AS ty
+          INTO r FROM "{schema}".edge_versions v
+         WHERE v.graph_id = NEW.graph_id AND v.id = NEW.head_version_id;
+        IF FOUND THEN
+            NEW.urn := NULL; NEW.qualified_name := NULL; NEW.entity_type := NULL;
+            NEW.source_entity_id := r.s; NEW.target_entity_id := r.t; NEW.edge_type := r.ty;
+            RETURN NEW;
+        END IF;
+    END IF;
+    NEW.urn := NULL; NEW.qualified_name := NULL; NEW.entity_type := NULL;
+    NEW.source_entity_id := NULL; NEW.target_entity_id := NULL; NEW.edge_type := NULL;
+    RETURN NEW;
+END
+"""
+_HEADS_IDENTITY_FUNCTION = ('CREATE OR REPLACE FUNCTION "{schema}".gv_heads_identity() RETURNS trigger '
+                            "LANGUAGE plpgsql AS $fn${body}$fn$")
+_HEADS_IDENTITY_TRIGGER = """
+CREATE TRIGGER trg_heads_identity
+BEFORE INSERT OR UPDATE OF head_version_id ON "{schema}".entity_heads
+FOR EACH ROW
+WHEN (current_setting('graphver.heads_vouched', true) IS DISTINCT FROM 'on')
+EXECUTE FUNCTION "{schema}".gv_heads_identity()
+"""
+
+
+def ensure_heads_identity(conn) -> None:
+    """Add the head pointers' identity columns (``HEADS_IDENTITY_COLUMNS``), ``graphs.
+    heads_identity_at`` and ``heads_identity_cursor`` (where the backfill stopped), and the trigger
+    that fills the columns for a writer that doesn't set them.
+
+    The columns are nullable with no default, so nothing is rewritten. ``heads_identity_at`` is
+    added with no default first — every graph already there reads NULL, to be backfilled — and only
+    then given ``now()`` as its default, for the graphs made from here on, whose heads every write
+    keeps (this release's writers, or the trigger for an older one's). The function and the trigger
+    are created, or the function replaced when its body is not this release's. A no-op without the
+    tables, and once it is all there: creating the trigger locks ``entity_heads`` and every one of
+    its partitions against writes, and every worker start runs this. ``conn`` is a synchronous
+    connection."""
+    inspector = sa_inspect(conn)
+    if not inspector.has_table("entity_heads", schema=_SCHEMA):
+        return                            # create_schema_and_partitions builds it from the models
+    have = {c["name"] for c in inspector.get_columns("entity_heads", schema=_SCHEMA)}
+    missing = [c for c in HEADS_IDENTITY_COLUMNS if c not in have]
+    if missing:
+        conn.execute(text(f'ALTER TABLE "{_SCHEMA}"."entity_heads" '
+                          + ", ".join(f"ADD COLUMN IF NOT EXISTS {c} TEXT" for c in missing)))
+    if inspector.has_table("graphs", schema=_SCHEMA):
+        graph_cols = {c["name"]: c for c in inspector.get_columns("graphs", schema=_SCHEMA)}
+        stamp = graph_cols.get("heads_identity_at")
+        if stamp is None:
+            conn.execute(text(f'ALTER TABLE "{_SCHEMA}"."graphs" ADD COLUMN IF NOT EXISTS heads_identity_at TEXT'))
+        if "heads_identity_cursor" not in graph_cols:
+            conn.execute(text(f'ALTER TABLE "{_SCHEMA}"."graphs" ADD COLUMN IF NOT EXISTS '
+                              "heads_identity_cursor TEXT"))
+        if stamp is None or stamp.get("default") is None:
+            # Only after the column is there: the graphs already made read NULL (to be backfilled),
+            # and a store built from the models (create_all) has none yet.
+            conn.execute(text(f'ALTER TABLE "{_SCHEMA}"."graphs" ALTER COLUMN heads_identity_at '
+                              "SET DEFAULT (now()::text)"))
+    body = _HEADS_IDENTITY_BODY.format(schema=_SCHEMA)
+    current = conn.execute(text(
+        "SELECT p.prosrc FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+        "WHERE n.nspname = :s AND p.proname = 'gv_heads_identity'"), {"s": _SCHEMA}).scalar()
+    if current != body:
+        conn.execute(text(_HEADS_IDENTITY_FUNCTION.format(schema=_SCHEMA, body=body)))
+    if conn.execute(text("SELECT 1 FROM pg_trigger WHERE tgname = 'trg_heads_identity' "
+                         "AND tgrelid = CAST(:t AS regclass)"),
+                    {"t": f'"{_SCHEMA}"."entity_heads"'}).scalar() is None:
+        conn.execute(text(_HEADS_IDENTITY_TRIGGER.format(schema=_SCHEMA)))
+
+
+def ensure_heads_fillfactor(conn) -> None:
+    """Leave ``HEADS_FILLFACTOR`` percent of each ``entity_heads`` page to its rows when it is
+    filled, on every partition that doesn't yet: a commit moves the heads it writes in place, and
+    the room left lets the new row go on the old one's page, so the update writes no index entry
+    (a HOT update) — where a full page sends it to another, and every one of the heads' indexes
+    gains an entry for it. Pages filled before this keep what they hold until their rows move. A
+    catalog change only (``ALTER TABLE ... SET``, which takes no lock a read or write waits on), and
+    a no-op once every partition has it. ``conn`` is a synchronous connection."""
+    rows = conn.execute(text(
+        "SELECT c.relname FROM pg_class c JOIN pg_inherits i ON i.inhrelid = c.oid "
+        "JOIN pg_class p ON p.oid = i.inhparent JOIN pg_namespace n ON n.oid = p.relnamespace "
+        "WHERE n.nspname = :s AND p.relname = 'entity_heads' "
+        "AND NOT coalesce(c.reloptions, '{}'::text[]) @> ARRAY[:ff]"),
+        {"s": _SCHEMA, "ff": f"fillfactor={HEADS_FILLFACTOR}"}).scalars().all()
+    for name in rows:
+        conn.execute(text(f'ALTER TABLE "{_SCHEMA}"."{name}" SET (fillfactor = {HEADS_FILLFACTOR})'))
+
+
+def ensure_import_rows_raw_nullable(conn) -> None:
+    """Let ``import_rows.raw`` be NULL: a row is staged with its payload beside it, in
+    ``import_row_payloads`` (``ImportRowPayloadORM``). A catalog change only, and a no-op without
+    the table, or once the column allows it (an ALTER takes the table's ACCESS EXCLUSIVE lock even
+    when it changes nothing). ``conn`` is a synchronous connection (alembic's bind, or
+    ``run_sync``'s)."""
+    inspector = sa_inspect(conn)
+    if not inspector.has_table("import_rows", schema=_SCHEMA):
+        return                            # create_schema_and_partitions builds it from the models
+    raw = next((c for c in inspector.get_columns("import_rows", schema=_SCHEMA) if c["name"] == "raw"),
+               None)
+    if raw is None or raw["nullable"]:
+        return
+    conn.execute(text(f'ALTER TABLE "{_SCHEMA}"."import_rows" ALTER COLUMN raw DROP NOT NULL'))
 
 
 def ensure_ps_property_names_column(conn) -> None:

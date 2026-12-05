@@ -61,6 +61,41 @@ through the projector automatically.
   `:965`, fork-aware) — so every endpoint lookup is a per-label URN **index seek** instead of the
   pre-2026-07 unlabeled full-node-scan-per-row; then sets `id`, `confidence`, and a JSON-stringified
   `properties`.
+- **An update reads what the entity holds only when it may lose something.** `n += item.nativeProps`
+  only adds, so a property a version no longer has is nulled from a read of the node's (or
+  relationship's) keys (`_mark_removed_properties`, `_mark_removed_edge_properties`). That read is
+  made only for an entity some of whose names the key may hold are not written again natively
+  (`before`, from `_before_window`, read in SQL without a payload leaving Postgres):
+  - on a key the platform owns, every native name it had at the window's start and every one in a
+    version of the window, which a pass that stopped part-way may have written;
+  - on a customer's key, the names it had at the window's start, the only ones a pass removes (§7).
+
+  While statements are quarantined every update reads first, since a held statement may have
+  written anything. So a round trip that changes values and keeps every key (export, edit, import,
+  publish) is written without a read of FalkorDB before it; one that drops a property reads only
+  the entities that lost one. On the 100k full-update round trip the projection took 32.6 s and
+  35.7 s with this, 44.8 s with every update read first (FalkorDB 5.2 s in 78 statements against
+  14.3 s in 132).
+
+  A read that times out at its floor is skipped. On a key the platform owns, the entity it missed
+  is then written by a statement that also returns what the entity holds once written that the
+  platform doesn't own, the item doesn't write natively, and (for a node) isn't its identity source
+  (`_node_merge_cypher` / `_edge_merge_cypher` with `report`). It is written again with those
+  removed, so a failed read leaves nothing behind. Other writes don't check. Walking every written
+  entity's keys took the 100k round trip's landing from 33.7 s to 38.2 s.
+
+  So a leftover from before this release (an older projector's, or one a failed read left) stays
+  through updates that keep its entity's names. It goes at the entity's next read, when it drops a
+  property. It also goes with a rebuild seeded into a new key
+  ([Rebuilds and moves too](/guide/versioned-graph-settings#builds-forrebuilds) on). A rebuild in
+  place rewrites only what its fingerprints say changed. On a customer's key, anything beyond the
+  window-start names is theirs and stays (§7). `test_projection_skim_live.py` holds this against a
+  live FalkorDB.
+- **A page's payloads are read once, and leave Postgres only to be written.** The native key counts
+  the admission checks (`_admit_native_keys`) are counted in SQL (`_native_key_counts_sql`), and
+  `gvHash` is the version's stored `content_hash` (what the reconcile's fingerprints compare), not
+  one recomputed from the payload. A paged window holds a Postgres session while it reads a page,
+  never while the page's statements run in FalkorDB.
 - **Deletes** are label-anchored too, and none scans the graph:
   - `_delete_nodes_cypher`: label + urn, `DETACH DELETE`.
   - `_delete_edges_cypher`: typed + endpoint-anchored, with `r.id` matched inside the `(a)->(b)`
@@ -257,7 +292,9 @@ a page at a time (`_apply_paged`), and so is a rebuild of a graph too large to h
   relationship's ends are keyed as of the rebuild's seq too, where it checks the relationships the
   key holds and where it writes main's: keyed by what such a commit made of an end, one the key
   holds would be deleted, and one it lacks written against a node the rebuild did not write,
-  matching nothing.
+  matching nothing. An end whose head on main is at or before that seq is read from the head's
+  version, by id; only one main changed since, or one with no urn there, is read from the log,
+  whose `DISTINCT ON` reads every version the node ever had on main.
 - **Progress.** A paged window reports it too (`progress_done` / `progress_total`), in version
   rows.
 

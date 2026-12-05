@@ -120,7 +120,12 @@ stopped 4 times…"), so it can't take a fifth worker down with it.
   old owner still writing cannot interleave with it; the finish points `result_uri` at the file of
   the attempt that finished (`export_worker.py`).
 - **Publish** is safe to run again: a draft an earlier attempt already merged is not published
-  twice, and only what follows a publish runs again (`run_publish`).
+  twice, and only what follows a publish runs again (`run_publish`). A publish turned away because
+  the graph is busy (a refusal its hook marks `retryable`, such as **503 `lock_busy`** while
+  another publish, revert or repair holds main) is asked again, after 1 s doubling to
+  `GRAPHVER_BOOTSTRAP_RETRY_MAX_DELAY_SECS` (30), for up to `GRAPHVER_BOOTSTRAP_RETRY_BUDGET_SECS`
+  (600) and with its lease checked between tries (`_publish_once`), rather than failing and handing
+  the draft back: several imports into one graph publish one after another.
 - An import staged by a worker from before leases (rows in `import_rows` but no cursor) fails with
   "The job stopped before it finished… Start it again." instead: nothing records how far it got.
 
@@ -148,7 +153,9 @@ superseded worker's failure changes nothing.
 The service is wired as a singleton (`get_import_export_service`, `versioning.py:1964-1972`) with two
 injected resolvers so the worker stays decoupled from the management DB: a **scope resolver**
 (view-scope for scoped export/replace) and an **ontology resolver** (live valid types for the
-per-row gate).
+per-row gate). An import reads the ontology as it reads the node identity: a fault is waited out
+(`Lease.retry_transient`), then fails the job, resumably, rather than run it without the gate. The
+import template and record schema go without it instead, saying less.
 
 ### 2a. Where the jobs run: the worker lanes
 
@@ -195,11 +202,19 @@ store and database as the web tier, because the web tier stores an upload and a 
 ### 3a. Parse
 
 `_parse` streams the file through the format adapter's `parse`, calls `normalize(raw, kind)` per
-record, and stages the rows in `import_rows`, 2,000 at a time (`_PARSE_BATCH`, multi-row INSERTs):
+record, and stages the rows in `import_rows`, each with its payload beside it in
+`import_row_payloads`, 2,000 at a time (`_PARSE_BATCH`, one statement for both tables):
 **the whole file is never buffered** (except the formats read whole; see §7). The file is one object,
 or a resumable upload's parts read in order as one stream (`uploads.open_source`, §3d). Records whose
 `kind` is neither `node` nor `edge` are skipped, never fatal. A JSON array or an Excel workbook larger
 than `IMPORT_WHOLE_FILE_MAX_BYTES` (100 MB) is refused, whatever the file was declared as.
+
+> **Upgrading and rolling back.** `import_rows.raw` stays NULL for every row staged this way, and a
+> row staged already resolved (§3f) has no payload at all, so its readers take NULL as `{}`. A
+> worker from a release before `20261206_1000_gv_import_payloads` can't read these rows: don't run
+> one beside this release while imports run. To go back to it, stop this release's versioning
+> workers, then downgrade to `20261205_1000_gv_heads_identity`, which copies the payloads back into
+> `raw` ([Migrations](/docs/migrations#the-heads-identity-and-the-staged-import-rows)).
 
 Before parsing a non-xlsx file, `_reject_binary` sniffs the first chunk for a ZIP (`PK\x03\x04`) or
 OLE (`\xd0\xcf\x11\xe0`) magic and fails fast with a friendly *"this is an Excel workbook — Save As
@@ -216,6 +231,19 @@ live edges between its endpoints, and those entities' current payloads. The wind
 already applied, so it sees them too. Nothing loads the whole graph or the whole file, so memory
 stays flat: 200,000 rows into a draft of a 200,000-node graph peak at about 490 MB, where the
 whole-state importer (~4.4 KB per entity) reached 1.4 GB.
+
+**Each lookup costs what its window names, not what the graph's history holds.** The draft's state,
+and main's at the draft's base, are read from their branch's `entity_heads` by primary key, then the
+version rows by id; only an entity changed after the seq a layer is pinned at is probed in the log,
+one backward index probe each (`VersionLayer.lookup`). Nodes are found by urn and `qualifiedName`,
+and an edge row by the exact pair of ends it names (`edges_by_pairs`, one probe per pair), through
+the heads' identity indexes ([02 · Data model](02-data-model.md), `entity_heads`). These lookups
+used to read every version ever written of each id, urn or source, on every branch, and every
+round trip (export, edit every row, import, publish) adds two versions of each entity it changes,
+so each import of a graph took longer than the one before. A layer pinned behind its branch's head
+(main moved on since the draft's base) corrects what the heads say by what the branch changed since
+(`Snapshot._correction`); past `GRAPHVER_HEADS_CORRECTION_MAX` (50,000) changed entities, and on a
+graph whose heads are not yet backfilled, its keys are sought in the log as before.
 
 Each window goes through `resolve_rows` (`resolve.py`) — a **pure, deterministic** function (the id
 minter is injected) that returns `(ops, resolutions)`:
@@ -358,20 +386,41 @@ Each window's ops are applied to the draft before the next window is resolved, v
 `apply_ops(graph_id, ops, actor, branch_id=draft, message="import")`. Each window is one `edit` commit
 on the draft, with the message `import` — so a huge import becomes a sequence of ordinary commits, and the engine's
 referential-integrity, edge-integrity, cascade-delete, and ontology gates all apply. The resolutions
-are recorded on `import_rows` (`_persist_resolutions`, one `UPDATE … FROM unnest()` per 5,000 rows),
-and `job.summary` tallies `{new, updated, unchanged, deleted, invalid}`. A commit's entity heads are
-written in bulk too (`_write_deltas`: multi-row INSERTs for the versions, an `unnest()` UPDATE then
-INSERT for the heads, keeping the per-entity compare-and-swap), so an import writes about 1,500–2,500
-rows a second: six times the row-at-a-time rate.
+are recorded on `import_rows` (`_persist_resolutions`, one upsert per 5,000 rows), and `job.summary`
+tallies `{new, updated, unchanged, deleted, invalid}`. A commit's versions and entity heads are
+written in bulk too (`_write_deltas`: an `unnest()` INSERT per 5,000 versions, and one upsert per
+5,000 heads that keeps the per-entity compare-and-swap, `_CAS_HEADS`), so an import writes about
+2,300–2,800 rows a second on the scale harness's 4-CPU machine, at 200,000 rows or 1,000,000
+([09](09-scale-limits-and-roadmap.md) §2).
+
+**Plans that hold whatever the statistics say.** A window's statements carry their batch as arrays.
+Postgres plans a prepared statement for its values only five times, then may keep a generic plan
+that takes every array for 10 elements; and the statistics a job starts with take its staged rows,
+and its new draft's heads, for a handful. So each statement reads its batch and no more under any
+plan:
+- the resolutions and the heads' compare-and-swap are upserts on the primary key
+  (`INSERT … SELECT FROM unnest() ON CONFLICT … DO UPDATE`), driven by the batch: each row finds
+  its own in the executor, and no plan joins the batch to the job's or the draft's rows. As an
+  `UPDATE … FROM unnest()`, the generic plan rescanned the batch for each row it named, and the
+  resolutions took 180 s of a 100k import, against 2.5 s now;
+- a batch's payloads and edge pairs are read with one key probe each (`LATERAL … OFFSET 0`);
+- the first earlier row of each entity a window names (`_earlier`) is planned for its ids at each
+  run (`force_custom_plan`);
+- `import_rows` is analyzed once a job's rows are staged, before its first window
+  (`_analyze_staged`), so those plans see the job as it is.
+
+`test_batch_statements_bounded.py` runs each statement under its generic plan, and with nested
+loops off, and bounds the rows it handles.
 
 The versioning worker's hourly sweep (`GRAPHVER_DRAFT_SWEEP_SECS`) deletes the staged rows of
 imports that ended more than `IMPORT_STAGING_GC_DAYS` (3; `1` keeps them a day) ago, a batch at a
 time — completed, failed or cancelled alike — so they go within the hour after they are due. Until then a large import's rows take their
-space in Postgres: about 3.4 times the file's size, since each is a JSONB row too small for Postgres
-to compress, with two indexes. Measured with `bench_versioning` (100k nodes and 100k edges, a
-97.5 MB file): 335 MB of `import_rows`, 348 MB of versions and heads on the draft, and 1.06 GB of
-WAL for the one import. Deleted staged rows leave space that autovacuum reuses; the table doesn't
-give it back to the disk.
+space in Postgres: about 2.5 times the file's size, since each row's payload is a JSONB value too
+small for Postgres to compress. Measured with `bench_versioning` (a full update of 100k nodes and
+100k edges, a 106 MB file): 163 MB of `import_row_payloads`, 102 MB of `import_rows` and its
+indexes, 348 MB of versions and heads on the draft, and 2.2 GB of WAL for the import, 440 MB of it
+for the staged rows. Deleted staged rows leave space that autovacuum reuses; the tables don't give
+it back to the disk.
 
 ### 3d. Resumable uploads
 
@@ -715,7 +764,8 @@ Each window writes those no row of the job matched into `import_mentions(job_id,
 every node it links writes none; the in-memory path writes the decided rows' with them. The
 absence check (`_unmatched`) excludes both. So a refused row sent on with `maxRefusedRows` never makes
 the replace delete what it was about, and an edge row never loses its ends. The table is transient
-by job and deleted with `import_rows` (the staged-rows sweep, a restart, a graph purge).
+by job and deleted with `import_rows` and `import_row_payloads` (the staged-rows sweep, a restart,
+a graph purge).
 
 **`replaceScope=keyed`.** With a property identifier, `_scope_pages` filters each page of the
 scope to what holds the property, as the draft holds it: a node that does (the draft's own values,
@@ -869,6 +919,12 @@ can't shift into `_op`, `:34-40`), greyed **locked identity** columns (`_LOCKED`
 an `_op` dropdown data-validation (`:124-128`), and an **Instructions** sheet (`:139-161`). Adding a
 property is typing under a new `prop.<name>` header — nothing shifts.
 
+An import reads a workbook's bytes whole (a zip is read from its end; capped at
+`IMPORT_WHOLE_FILE_MAX_BYTES`), then its rows 2,000 at a time, each page read in a worker thread
+(`XlsxAdapter.parse_pages`): the sheet is never held as records, and the job's event loop (its lease
+renewals, the other jobs on the worker) never waits on openpyxl. openpyxl's cost per cell remains:
+200,000 rows parse in about 27 s, where NDJSON takes about 3 s and CSV about 5 s.
+
 ---
 
 ## 8. Export
@@ -987,7 +1043,10 @@ them into an `options` dict stored in `field_scope` (`service.py:208-221`) → `
 > `props` and `withPath` (its "Include where each entity sits" switch: off until the person turns it on, then remembered for their next export); opened on a canvas selection (the selection bar's **Export…**, or **Export with
 > children…** on an entity's context menu), it sends the selected ids in the body with
 > `withChildren=true` instead of `viewId`, so the file holds them and everything inside them, to
-> edit offline and import back. Row-scope by `types` remains API-only.
+> edit offline and import back. An export of the data source or a view also sends `types`, the
+> entity types picked under "Only these types" (none picked: every type). Each export it starts
+> carries an `idempotencyKey`: tried again after it failed to start, the same one, so a start whose
+> answer was lost doesn't start a second export (§3e); once one has started, the next gets a new key.
 
 **Lossless round-trip.** `denormalize_node`/`denormalize_edge`
 (`rowmodel.py:132-168`) spill scalar props to `prop.*` and nested to `properties_json`, mirroring the
@@ -1222,7 +1281,7 @@ tests/integration/test_s3_store_minio.py tests/test_object_store.py`.
   is read, so one request moves at the slower of the client's link and the bucket's.
 - **Nothing checks an upload's bytes beyond their count**: no checksum is taken. TLS carries them
   intact; a client resuming an upload must send the same file (the connector keys it by sha256).
-- **A 10 GB import takes hours**: about 1,500–2,500 rows a second (a 10 GB NDJSON file holds ~40M
+- **A 10 GB import takes hours**: about 2,300–2,800 rows a second (a 10 GB NDJSON file holds ~40M
   rows). It runs on the transfer lane; `get_job` reports its phase and the rows processed.
 - **A large import's staged rows take their space in Postgres** until they are swept (§3c).
 - **A 50 GB export takes hours to prepare**: one job writes about 10 MB a second as NDJSON, 3.5 as
@@ -1233,8 +1292,6 @@ tests/integration/test_s3_store_minio.py tests/test_object_store.py`.
 - **The S3/GCS store is optional and off by default** (§9): boto3 isn't in the default image.
   Presigned URLs serve package uploads and stored downloads, but not yet a data source's own import
   uploads (`…/imports/uploads`), whose parts still go through the API.
-- **Export by entity type is API-only** — the UI exports a view, the whole data source, or a
-  canvas selection with what is inside it, never `types`.
 - **An import that publishes itself (`autoPublish`) pulls main when main moved under it**:
   when its publish is queued (`_publish_own_draft`), a draft behind main is brought up to date
   (`rebase_draft`, the field-level three-way merge) and queued once it pulls clean; when the queued

@@ -130,12 +130,15 @@ def _projector(monkeypatch, *, ps=None, bootstrap_status=None, claim=(5, 2), fin
     async def main_branch_id(s, graph_id):
         return "main1"
 
-    async def compute(s, graph, main_id, from_seq, to_seq):
+    async def compute(s, graph, main_id, from_seq, to_seq, **_kw):
         seen["window"].append((from_seq, to_seq))
         return [], [], [], []
 
-    async def window_meta(s, graph, main_id, from_seq, changes):
+    async def window_meta(s, graph, main_id, from_seq, changes, **_kw):
         return False, [], []
+
+    async def before_window(*a, **k):
+        return None, None
 
     async def noop(*a, **k):
         return None
@@ -161,6 +164,7 @@ def _projector(monkeypatch, *, ps=None, bootstrap_status=None, claim=(5, 2), fin
     monkeypatch.setattr(proj._svc, "_main_branch_id", main_branch_id)
     monkeypatch.setattr(proj, "_compute_changes", compute)
     monkeypatch.setattr(proj, "_window_meta", window_meta)
+    monkeypatch.setattr(proj, "_before_window", before_window)
     monkeypatch.setattr(proj, "_relabel_in_place", noop)
     monkeypatch.setattr(proj, "_apply", noop)
     monkeypatch.setattr(proj, "_resolve_level_map", no_level_map)
@@ -595,13 +599,13 @@ def test_a_resumed_paged_window_knows_what_its_earlier_pages_did(monkeypatch):
     reports both, so it bumps the graph's generation and verifies, though its own pages did
     neither; and each of its pages' cursors carries them on, for a pass after it."""
     proj, _ps, client, _seen = _projector(monkeypatch)
-    pages = {"node": [(([("n2", "u2", {"entityType": "Dataset"})], [], [], []), "v2", 1)],
-             "edge": [(([], [], [], []), "v3", 1)]}
+    pages = {"node": [(([("n2", "u2", {"entityType": "Dataset"})], [], [], []), {}, "v2", 1)],
+             "edge": [(([], [], [], []), {}, "v3", 1)]}
 
     async def window_rows(*a):
         return 2
 
-    async def window_pages(s, graph, main_id, from_seq, to_seq, kind, after=""):
+    async def window_pages(graph, main_id, from_seq, to_seq, kind, after="", names=None):
         for page in pages[kind]:
             yield page
 
@@ -631,7 +635,7 @@ def test_a_full_replay_that_stops_at_a_page_stays_a_rebuild(monkeypatch):
         async def stop(*a, **k):
             raise projection._PassPartial(7)
 
-        async def paged(*a):
+        async def paged(*a, **_kw):
             return None                                      # a window too large to hold
 
         async def window_rows(s, graph, main_id, from_seq, to_seq, counted=counted):

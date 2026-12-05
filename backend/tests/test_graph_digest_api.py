@@ -692,7 +692,7 @@ async def test_the_projection_lane_tells_watchers_and_stops_when_asked(monkeypat
 
     monkeypatch.setattr(worker_module, "ensure_consumer_group", nothing)
     for name in ("_reclaim_pending", "_poll_loop", "_stream_loop", "_sweep_loop", "_liveness_loop",
-                 "_retire_loop", "_capacity_loop"):
+                 "_retire_loop", "_capacity_loop", "_heads_identity_loop"):
         monkeypatch.setattr(w, name, nothing)
     monkeypatch.setattr(digest, "tell_pending", tell)
     await asyncio.wait_for(w.run(), 5)

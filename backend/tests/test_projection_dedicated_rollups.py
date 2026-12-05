@@ -130,7 +130,7 @@ def run_window(monkeypatch, rows, *, before=None, resolver=_dedicated, on_rollup
     async def main_branch_id(s, graph_id):
         return "main"
 
-    async def no_changes(s, graph, main_id, from_seq, to_seq):
+    async def no_changes(s, graph, main_id, from_seq, to_seq, **_kw):
         return [], [], [], []
 
     async def verified(*a, **kw):

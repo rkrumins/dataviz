@@ -51,18 +51,18 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
-from sqlalchemy import (BigInteger, Text, and_, bindparam, delete, exists, false, func, insert,
-                        null, or_, select, text, tuple_)
-from sqlalchemy.dialects.postgresql import ARRAY
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import (BigInteger, Text, and_, any_, bindparam, delete, exists, false, func, null,
+                        or_, select, text, tuple_)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 
 from backend.app.services.view_placement import NodeFacts, suggest_placement
 
 from .. import config, db
 from ..ids import new_entity_id, uuid_urn
 from ..job_lease import QUEUED, Lease, Superseded
-from ..models import BranchORM, EdgeVersionORM, ImportMentionORM, ImportRowORM, JobORM, NodeVersionORM
-from ..service import OntologyViolation
+from ..models import (BranchORM, EdgeVersionORM, ImportMentionORM, ImportRowORM, ImportRowPayloadORM,
+                      JobORM, NodeVersionORM)
+from ..service import KnownState, OntologyViolation, _skeleton_of
 from . import identifier as identifiers
 from . import keys as matching
 from .formats import AT, get_adapter
@@ -81,15 +81,79 @@ _PERSIST_BATCH = 5000
 #: Keys of refused node rows a run keeps for the edges that name them (``end_refused``).
 _REFUSED_NAMES_MAX = 200_000
 # Record a batch of resolutions: each column one array parameter, so the statement never changes.
+# An upsert on the primary key, driven by the batch: each row finds its staged row by the key, in
+# the executor, so the statement reads the batch's rows and no others whatever the planner believes
+# the job holds. As an UPDATE joined to the unnest it was planned, and the generic plan a prepared
+# statement comes to after five runs takes the batch for 10 rows: it rescanned the batch for each
+# staged row it named, 5000 × 5000 a batch (180 s of a 100k import, against 2.5 s now). Every row is
+# staged before it is resolved, so none is inserted (``kind`` only completes the row offered): were
+# the job's rows gone (a retry, a purge), the window's checkpoint would fail, and this with it.
 _RESOLVE_ROWS = text(
-    f"UPDATE {ImportRowORM.__table__.fullname} AS r SET matched_entity_id = v.eid, resolved_op = v.op, "
-    "status = v.status, reasons = v.reasons::jsonb, code = v.code "
+    f"INSERT INTO {ImportRowORM.__table__.fullname} (job_id, row_index, kind, matched_entity_id, "
+    "resolved_op, status, reasons, code) "
+    "SELECT :job_id, v.row_index, :kind, v.eid, v.op, v.status, CAST(v.reasons AS jsonb), v.code "
     "FROM unnest(:idx, :eids, :ops, :statuses, :reasons, :codes) "
     "AS v(row_index, eid, op, status, reasons, code) "
-    "WHERE r.job_id = :job_id AND r.row_index = v.row_index",
+    "ON CONFLICT (job_id, row_index) DO UPDATE SET matched_entity_id = EXCLUDED.matched_entity_id, "
+    "resolved_op = EXCLUDED.resolved_op, status = EXCLUDED.status, reasons = EXCLUDED.reasons, "
+    "code = EXCLUDED.code",
 ).bindparams(bindparam("idx", type_=ARRAY(BigInteger)),
              *(bindparam(name, type_=ARRAY(Text))
                for name in ("eids", "ops", "statuses", "reasons", "codes")))
+# Stage a batch of rows: each column one array (unnest), one statement — an executemany sent one a
+# row. ``raw`` and ``reasons`` go as JSON text; a column a row doesn't set (a parsed row's
+# resolution, a row without reasons) stays NULL. Each row's payload goes beside it, in
+# ``import_row_payloads`` (none for an empty one), and its ``raw`` stays NULL: a window rewrites the
+# row with its resolution, and rewrites a narrow row so (``ImportRowPayloadORM``).
+_STAGE_ROWS = text(
+    "WITH v AS (SELECT * FROM unnest(CAST(:idx AS bigint[]), CAST(:kinds AS text[]), "
+    "CAST(:raws AS text[]), CAST(:eids AS text[]), CAST(:ops AS text[]), CAST(:statuses AS text[]), "
+    "CAST(:reasons AS text[]), CAST(:codes AS text[])) "
+    "AS v(row_index, kind, raw, eid, op, status, reasons, code)), "
+    f"p AS (INSERT INTO {ImportRowPayloadORM.__table__.fullname} (job_id, row_index, raw) "
+    "SELECT :job_id, v.row_index, CAST(v.raw AS jsonb) FROM v WHERE v.raw <> '{}') "
+    f"INSERT INTO {ImportRowORM.__table__.fullname} (job_id, row_index, kind, matched_entity_id, "
+    "resolved_op, status, reasons, code) SELECT :job_id, v.row_index, v.kind, v.eid, v.op, v.status, "
+    "CAST(v.reasons AS jsonb), v.code FROM v")
+# The payloads of a batch of staged rows, by row index: a probe of the primary key a row (LATERAL;
+# OFFSET 0 keeps the planner from flattening it back into a join). The key is the table's only
+# index, so no plan reads more than the batch's rows, whatever the planner thinks the job holds:
+# as ``= ANY(:idx)``, a generic plan could read the job's every payload and test each against the
+# whole batch.
+_PAYLOADS = text(
+    "SELECT i.row_index, p.raw FROM unnest(CAST(:idx AS bigint[])) AS i(row_index) CROSS JOIN LATERAL ("
+    f"SELECT p.raw FROM {ImportRowPayloadORM.__table__.fullname} AS p WHERE p.job_id = :job_id "
+    "AND p.row_index = i.row_index OFFSET 0) AS p")
+#: A staged row's payload, read beside it (:func:`_with_raw`): in ``import_row_payloads``, or in
+#: the row itself for one staged before that table; NULL for an empty one.
+_RAW = func.coalesce(ImportRowPayloadORM.raw, ImportRowORM.raw, type_=JSONB)
+# Keep the entities a batch of rows names (``mentions``) that no row of the job matched: one
+# statement a chunk, the ids as one array, never an IN list of them and a round trip back. The
+# check is one probe of ``ix_import_rows_matched`` an id: the job's first row at or after the id in
+# that index's order, which is the id's own row if one matched it. No other index gives that order,
+# so no plan reads more, whatever the planner believes the job holds. As an anti-join, the job's
+# rows could be hashed whole; as a probe for ``job_id`` and the id, planned with no statistics, an
+# index on ``job_id`` alone was as cheap, and read every earlier row of the job for each id.
+_KEEP_MENTIONS = text(
+    f"INSERT INTO {ImportMentionORM.__table__.fullname} (job_id, entity_id) "
+    "SELECT :job_id, m.id FROM unnest(CAST(:ids AS text[])) AS m(id) "
+    "WHERE NOT EXISTS (SELECT 1 FROM (SELECT r.job_id, r.matched_entity_id "
+    f"FROM {ImportRowORM.__table__.fullname} AS r WHERE (r.job_id, r.matched_entity_id) >= (:job_id, m.id) "
+    "ORDER BY r.job_id, r.matched_entity_id LIMIT 1) AS f "
+    "WHERE f.job_id = :job_id AND f.matched_entity_id = m.id) ON CONFLICT DO NOTHING")
+# The first row of the job before a window that resolved to each of a batch of entities, of the
+# window's kind and not refused (:meth:`ImportWorker._earlier`): the ids as one array, read through
+# ``ix_import_rows_matched``. Planned for its ids at each run (``_CUSTOM_PLANS``): the generic plan
+# a prepared statement comes to after five runs, taking the ids for 10, read every earlier row of
+# the kind and tested each against all 5000 ids in turn (82 s of a 100k import, against 1.1 s).
+_EARLIER = (select(ImportRowORM.matched_entity_id, func.min(ImportRowORM.row_index))
+            .where(ImportRowORM.job_id == bindparam("job_id"), ImportRowORM.kind == bindparam("kind"),
+                   ImportRowORM.row_index < bindparam("before"),
+                   ImportRowORM.matched_entity_id == any_(bindparam("ids", type_=ARRAY(Text))),
+                   ImportRowORM.resolved_op != "invalid")
+            .group_by(ImportRowORM.matched_entity_id))
+# Plan the rest of the transaction's statements for their values, each run (SET LOCAL).
+_CUSTOM_PLANS = text("SELECT set_config('plan_cache_mode', 'force_custom_plan', true)")
 # A node row's resolutions that leave it naming a node later rows may point at.
 _LANDED = ("create", "update", "unchanged")
 # What an import's summary tallies, per row by its resolution (``deleted`` also counts what a
@@ -384,19 +448,49 @@ def refused_digest(report: Optional[Dict[str, Any]], examples: int = 3,
 BY_URN = "by_urn"
 
 
+async def _stage_rows(s, job_id: str, rows: List[Dict[str, Any]]) -> None:
+    """Stage ``rows`` of the job — the parse's, or :func:`_whole_row`'s and ``_slim_row``'s shapes —
+    in ``s``, ``_PARSE_BATCH`` a statement (:data:`_STAGE_ROWS`)."""
+    for chunk in _chunks(rows, _PARSE_BATCH):
+        await s.execute(_STAGE_ROWS, {
+            "job_id": job_id, "idx": [r["row_index"] for r in chunk], "kinds": [r["kind"] for r in chunk],
+            "raws": [json.dumps(r["raw"]) for r in chunk],
+            "eids": [r.get("matched_entity_id") for r in chunk],
+            "ops": [r.get("resolved_op") for r in chunk], "statuses": [r.get("status") for r in chunk],
+            "reasons": [json.dumps(r["reasons"]) if r.get("reasons") else None for r in chunk],
+            "codes": [r.get("code") for r in chunk]})
+
+
+def _with_raw(stmt):
+    """``stmt``, a select of a job's staged rows that reads :data:`_RAW`, with each row's payload
+    joined beside it. For a read of the job's rows once a run; a window's or a page's own rows
+    read theirs by index (:func:`staged_payloads`)."""
+    return stmt.select_from(ImportRowORM).outerjoin(ImportRowPayloadORM, and_(
+        ImportRowPayloadORM.job_id == ImportRowORM.job_id,
+        ImportRowPayloadORM.row_index == ImportRowORM.row_index))
+
+
+async def staged_payloads(s, job_id: str, rows) -> Dict[int, Dict[str, Any]]:
+    """``{row_index: payload}`` for ``rows``, ``(row_index, raw)`` pairs of the job's staged rows
+    as ``import_rows`` holds them: a row's own ``raw`` when it holds one (staged before
+    ``import_row_payloads``), else the payload beside it, read for just those rows; ``{}`` for an
+    empty one."""
+    out = {idx: raw for idx, raw in rows if raw is not None}
+    rest = [idx for idx, raw in rows if raw is None]
+    for chunk in _chunks(rest, _PERSIST_BATCH):
+        out.update((await s.execute(_PAYLOADS, {"job_id": job_id, "idx": chunk})).all())
+    return {idx: out.get(idx) or {} for idx, _raw in rows}
+
+
 async def _persist_mentions(s, job_id: str, resolutions) -> None:
     """Record, in ``s`` (the window's transaction), the live entities the rows name besides what
     they matched (``mentions``: an edge's ends, what a refused row names by its keys) that no row
-    of this import matched: its replace keeps them (:meth:`ImportWorker._unmatched`). Those a row
-    matched are kept already, so a file that lists every node it links writes none."""
+    of this import matched: its replace keeps them (:meth:`ImportWorker._unmatched`), and nothing
+    else reads them, so only a replace writes them. Those a row matched are kept already, so a file
+    that lists every node it links writes none."""
     named = sorted({m for r in resolutions for m in r.get("mentions") or ()})
     for chunk in _chunks(named, _PERSIST_BATCH):
-        matched = set((await s.execute(select(ImportRowORM.matched_entity_id).where(
-            ImportRowORM.job_id == job_id, ImportRowORM.matched_entity_id.in_(chunk)))).scalars())
-        rest = [m for m in chunk if m not in matched]
-        if rest:
-            await s.execute(pg_insert(ImportMentionORM.__table__).values(
-                [{"job_id": job_id, "entity_id": m} for m in rest]).on_conflict_do_nothing())
+        await s.execute(_KEEP_MENTIONS, {"job_id": job_id, "ids": chunk})
 
 
 class IdentifierMatchedNothing(Exception):
@@ -582,9 +676,12 @@ def contract_import_root_assignments(
 
 class ImportWorker:
     def __init__(self, versioning, store, scope=None, ontology=None, facts: bool = True,
-                 node_identity=None) -> None:
+                 node_identity=None, auto_publish: bool = False) -> None:
         self._svc = versioning
         self._store = store
+        # An import that publishes itself (``autoPublish``): its draft merges as soon as it is
+        # done, so nobody opens its change list — none is built ahead (``_keep_change_list``).
+        self._auto_publish = auto_publish
         self._scope = scope          # view scope for scoped replace ({assigned_urns, ...}) | None
         self._ontology = ontology    # {node_types, edge_types} for the per-row gate | None
         # The data source's node-identity mapping (ResolvedNodeIdentity | None): each window's
@@ -700,7 +797,8 @@ class ImportWorker:
                                         summary={**summary, "replaceGuard": guard} if guard else summary):
             raise Superseded(f"import job {job_id} (epoch {self._lease.epoch}) was taken over "
                              "before it could finish")
-        await self._keep_change_list(graph_id, branch_id)
+        if not self._auto_publish:
+            await self._keep_change_list(graph_id, branch_id)
         return summary
 
     async def _keep_change_list(self, graph_id: str, branch_id: str) -> None:
@@ -926,18 +1024,13 @@ class ImportWorker:
         for _row, res in slim:
             summary[res["status"]] = int(summary.get(res["status"]) or 0) + 1
         processed += len(slim)
-        # Each row names only the columns it sets (an unset one stays NULL, as the parse leaves
-        # it), so they go in one INSERT per shape.
-        shapes: Dict[tuple, List[Dict[str, Any]]] = {}
-        for row in [self._slim_row(job_id, kind, row, res) for row, res in slim] + [
-                _whole_row(job_id, kind, row) for row in whole]:
-            shapes.setdefault(tuple(row), []).append(row)
+        staged = [self._slim_row(job_id, kind, row, res) for row, res in slim] + [
+            _whole_row(job_id, kind, row) for row in whole]
         self._lease.check()
         async with db.graphver_session() as s:
-            for group in shapes.values():
-                for chunk in _chunks(group, _PARSE_BATCH):
-                    await s.execute(insert(ImportRowORM.__table__), chunk)
-            await _persist_mentions(s, job_id, [res for _row, res in slim])
+            await _stage_rows(s, job_id, staged)
+            if self._reconcile_mode == "replace":     # only a replace reads them (_unmatched)
+                await _persist_mentions(s, job_id, [res for _row, res in slim])
             await self._lease.checkpoint(s, expect_cursor=self._cursor, last_cursor=cursor,
                                          processed=processed, summary=summary, **values)
         self._cursor = cursor
@@ -953,7 +1046,8 @@ class ImportWorker:
         seen = self._seen.get(kind)
         if seen is None or not self._deciding.get(kind):
             return [], rows
-        lookups = await (self._node_lookups if kind == "node" else self._edge_lookups)(snap, rows)
+        with snap.reading_once():
+            lookups = await (self._node_lookups if kind == "node" else self._edge_lookups)(snap, rows)
         lookups.update(created_from=self._created_from, keys=self._keys, earlier={})
         _ops, resolutions = await asyncio.to_thread(self.resolve, rows, lookups)
         by_index = {res["_row_index"]: res for res in resolutions}
@@ -1033,7 +1127,7 @@ class ImportWorker:
         self._lease.check()
         cursor = f"parse:{batch[-1]['row_index'] + 1}"
         async with db.graphver_session() as s:
-            await s.execute(insert(ImportRowORM.__table__), batch)
+            await _stage_rows(s, batch[0]["job_id"], batch)
             await self._lease.checkpoint(s, expect_cursor=self._cursor, last_cursor=cursor,
                                          total=batch[-1]["row_index"] + 1, current_phase="parse")
         self._cursor = cursor
@@ -1115,6 +1209,8 @@ class ImportWorker:
         if step == "eparse":                        # in memory, part-way through staging its edges
             await self._stage_edges(job_id, snap, graph_id, branch_id, after)
             return True
+        if pos.cursor in ("node:-1", "mnode:-1", "edge:-1") and (pos.total or 0) > _PERSIST_BATCH:
+            await _analyze_staged()                 # the rows the windows read next are all staged
         kind = "node" if step == "mnode" else step
         rows = await self._window(job_id, kind, after) if kind else []
         if not rows and kind == "node":             # the node windows are done: on to the edges
@@ -1128,7 +1224,9 @@ class ImportWorker:
         if not self._identity_read:                # once a run, before its first window
             await self._identity_state(job_id, snap, graph_id, branch_id)
             self._identity_read = True
-        lookups = await (self._node_lookups if kind == "node" else self._edge_lookups)(snap, rows)
+        token = await self._draft_token(branch_id, snap)          # before the lookups read the draft
+        with snap.reading_once():
+            lookups = await (self._node_lookups if kind == "node" else self._edge_lookups)(snap, rows)
         lookups.update(created_from=self._created_from, keys=self._keys,
                        earlier=await self._earlier(job_id, kind, rows[0]["_row_index"], lookups))
         ops, resolutions = await asyncio.to_thread(self.resolve, rows, lookups)  # pure Python
@@ -1144,14 +1242,16 @@ class ImportWorker:
             report = tally_refused(summary.get("refused"), resolutions, labels, where)
             if report:
                 summary["refused"] = report
-            await self._persist_resolutions(s, job_id, resolutions)
-            await _persist_mentions(s, job_id, resolutions)
+            await self._persist_resolutions(s, job_id, kind, resolutions)
+            if self._reconcile_mode == "replace":     # only a replace reads them (_unmatched)
+                await _persist_mentions(s, job_id, resolutions)
             await self._lease.checkpoint(
                 s, expect_cursor=pos.cursor, last_cursor=f"{step}:{rows[-1]['_row_index']}",
                 processed=processed, summary=summary, current_phase=f"{kind}s",
                 progress=min(99, processed * 100 // pos.total) if pos.total else 0)
 
-        await self._apply_window(graph_id, branch_id, actor, ops, resolutions, on_commit)
+        known = None if token is None else KnownState(token, lookups["texts"], lookups.get("skeletons") or {})
+        await self._apply_window(graph_id, branch_id, actor, ops, resolutions, on_commit, known)
         if kind == "node":
             self._remember_created(rows, ops, resolutions)
             self._remember_refused(rows, resolutions)
@@ -1389,16 +1489,16 @@ class ImportWorker:
         await self._read_refused(job_id)
         # Only the rows that leave a link: a file id that is not the node's own, or an identifier
         # value beside a urn — never a whole row, which a large job has millions of.
-        fid, urn = ImportRowORM.raw["entity_id"].astext, ImportRowORM.raw["urn"].astext
-        value = ImportRowORM.raw["properties"][ident].astext if ident else null()
+        fid, urn = _RAW["entity_id"].astext, _RAW["urn"].astext
+        value = _RAW["properties"][ident].astext if ident else null()
         links = or_(and_(fid != "", fid != ImportRowORM.matched_entity_id),
                     and_(urn.isnot(None), value.isnot(None)) if ident else false())
         async with db.graphver_session() as s:
-            landed = (await s.execute(
+            landed = (await s.execute(_with_raw(
                 select(fid, urn, value, ImportRowORM.matched_entity_id)
                 .where(ImportRowORM.job_id == job_id, ImportRowORM.kind == "node",
                        ImportRowORM.resolved_op.in_(_LANDED), links,
-                       ImportRowORM.matched_entity_id.is_not(None)))).all()   # not a delete of nothing
+                       ImportRowORM.matched_entity_id.is_not(None))))).all()  # not a delete of nothing
         for row_fid, row_urn, row_value, eid in landed:
             self._link(row_fid, row_urn, row_value, eid)
         onto = self._ontology or {}
@@ -1407,8 +1507,8 @@ class ImportWorker:
         if self._keys is None:
             return
         async with db.graphver_session() as s:
-            result = await s.stream(select(ImportRowORM.kind, ImportRowORM.raw)
-                                    .where(ImportRowORM.job_id == job_id))
+            result = await s.stream(_with_raw(select(ImportRowORM.kind, _RAW)
+                                              .where(ImportRowORM.job_id == job_id)))
             await self._read_keys(snap, result)
 
     async def validation_state(self, snap, graph_id: str, branch_id: str, rows) -> None:
@@ -1431,10 +1531,13 @@ class ImportWorker:
 
     async def _read_keys(self, snap, rows) -> None:
         """Fill the team keys with their holders: the values ``rows`` (``(kind, raw)``, as staged)
-        use, found in one pass over the draft's live nodes of the key types."""
+        use, found in one pass over the draft's live nodes of the key types. A row staged slim reads
+        back with no payload (``None``): it names no key, as the ``{}`` it was staged as."""
         keys = self._keys
         wanted: Dict[str, set] = {}
         async for kind, raw in rows:
+            if not raw:
+                continue
             if kind == "node":
                 pairs = keys.values(self._canon.get(str(raw.get("entityType") or "").lower(),
                                                     raw.get("entityType")), raw.get("properties"))
@@ -1489,11 +1592,11 @@ class ImportWorker:
     async def _read_refused(self, job_id: str) -> None:
         """A resumed run: the keys of the node rows earlier windows refused (:meth:`_note_refused`)."""
         async with db.graphver_session() as s:
-            rows = (await s.execute(
-                select(ImportRowORM.row_index, ImportRowORM.code, ImportRowORM.raw)
+            rows = (await s.execute(_with_raw(
+                select(ImportRowORM.row_index, ImportRowORM.code, _RAW)
                 .where(ImportRowORM.job_id == job_id, ImportRowORM.kind == "node",
                        ImportRowORM.resolved_op == "invalid")
-                .order_by(ImportRowORM.row_index).limit(_REFUSED_NAMES_MAX))).all()
+                .order_by(ImportRowORM.row_index).limit(_REFUSED_NAMES_MAX)))).all()
         for index, code, raw in rows:
             self._note_refused(raw or {}, index, code or "invalid_row")
 
@@ -1526,7 +1629,8 @@ class ImportWorker:
                 etype = self._canon.get(str(row.get("entityType") or "").lower(), row.get("entityType"))
                 self._keys.add(etype, row.get("properties"), eid, urn_of.get(eid))
 
-    async def _apply_window(self, graph_id, branch_id, actor, ops, resolutions, on_commit) -> None:
+    async def _apply_window(self, graph_id, branch_id, actor, ops, resolutions, on_commit,
+                            known: Optional[KnownState] = None) -> None:
         """Apply a window's ``ops`` with its ``on_commit`` (which commits alone when there are none).
 
         A row the write gate refuses (:class:`OntologyViolation` — a type a strict ontology does
@@ -1545,7 +1649,7 @@ class ImportWorker:
                 # A row's _op=delete takes what the node contains, as a delete on the canvas does.
                 await self._svc.apply_ops(graph_id=graph_id, ops=ops, actor=actor,
                                           branch_id=branch_id, message="import", on_commit=on_commit,
-                                          node_identity=self._node_identity,
+                                          node_identity=self._node_identity, known=known,
                                           containment_edge_types=(self._ontology or {}).get(
                                               "containment") or None)
                 return
@@ -1563,17 +1667,26 @@ class ImportWorker:
         whichever window it falls in. One indexed read of the job's resolved rows per chunk."""
         eids = (lookups.get("node_eids") or set()) if kind == "node" else (
             set((lookups.get("edge_to_eid") or {}).values()) | (lookups.get("edge_eids") or set()))
+        ids = sorted(e for e in eids if e)
         out: Dict[str, int] = {}
+        if not ids:
+            return out
         async with db.graphver_session() as s:
-            for chunk in _chunks(sorted(e for e in eids if e), _PERSIST_BATCH):
-                out.update((await s.execute(
-                    select(ImportRowORM.matched_entity_id, func.min(ImportRowORM.row_index))
-                    .where(ImportRowORM.job_id == job_id, ImportRowORM.kind == kind,
-                           ImportRowORM.row_index < before,
-                           ImportRowORM.matched_entity_id.in_(chunk),
-                           ImportRowORM.resolved_op != "invalid")
-                    .group_by(ImportRowORM.matched_entity_id))).all())
+            await s.execute(_CUSTOM_PLANS)
+            for chunk in _chunks(ids, _PERSIST_BATCH):
+                out.update((await s.execute(_EARLIER, {
+                    "job_id": job_id, "kind": kind, "before": before, "ids": chunk})).all())
         return out
+
+    async def _draft_token(self, branch_id: str, snap) -> Optional[Tuple[Optional[str], int]]:
+        """The draft's head, and the base ``snap`` reads main at, as they are before a window's
+        lookups: its write takes what they read while the draft still has both (:class:`KnownState`).
+        None for a snapshot of main."""
+        if not snap.is_draft:
+            return None
+        async with db.graphver_session() as s:
+            head = await s.scalar(select(BranchORM.head_commit_id).where(BranchORM.id == branch_id))
+        return head, snap.base_seq or 0
 
     async def _window(self, job_id: str, kind: str, after: int) -> List[Dict[str, Any]]:
         """The next ``IMPORT_COMMIT_WINDOW`` staged rows of ``kind`` after ``after``, in file order:
@@ -1586,7 +1699,8 @@ class ImportWorker:
                 .where(ImportRowORM.job_id == job_id, ImportRowORM.kind == kind,
                        ImportRowORM.row_index > after, ImportRowORM.resolved_op.is_(None))
                 .order_by(ImportRowORM.row_index).limit(config.IMPORT_COMMIT_WINDOW))).all()
-        return [{**raw, "_row_index": idx} for idx, raw in rows]
+            payloads = await staged_payloads(s, job_id, rows)
+        return [{**payloads[idx], "_row_index": idx} for idx, _raw in rows]
 
     async def _pointer_hits(self, snap, names, by_urn: Optional[Dict[str, str]] = None) -> Dict[str, str]:
         """``{name: node id}`` for the names rows point at nodes by: the live node that carries the
@@ -1612,7 +1726,9 @@ class ImportWorker:
         ident = self._identity_prop
         wanted = {n for r in rows for n in pointers(
             r.get("urn"), (r.get("properties") or {}).get(ident) if ident else None)}
-        by_id = await snap.lookup_live("node", {r["entity_id"] for r in rows if r.get("entity_id")})
+        # With their payloads, which ``_heads`` reads them for below: read once (reading_once).
+        by_id = await snap.lookup_live("node", {r["entity_id"] for r in rows if r.get("entity_id")},
+                                       payload=True)
         urn_to_eid = await self._pointer_hits(snap, wanted)
         qname_to_eid = await snap.nodes_by_qname(r.get("qualifiedName") for r in rows if not r.get("urn"))
         named = set(by_id) | set(urn_to_eid.values()) | {e for e in qname_to_eid.values() if e}
@@ -1628,9 +1744,9 @@ class ImportWorker:
         taken, restore = await self._svc.identities_taken(
             graph_id=self._graph_id, branch_id=self._branch_id,
             names=(wanted - set(urn_to_eid)) | own_ids)
-        current, hash_of = await _heads(snap, "node", named)
+        current, hash_of, texts = await _heads(snap, "node", named)
         return {"urn_to_eid": urn_to_eid, "qname_to_eid": qname_to_eid, "node_eids": named,
-                "current": current, "hash_of": hash_of,
+                "current": current, "hash_of": hash_of, "texts": texts,
                 "bases": await _bases(snap, "node", rows, hash_of), "taken": taken, "restore": restore}
 
     async def _prop_node_lookups(self, snap, rows) -> Dict[str, Any]:
@@ -1645,7 +1761,8 @@ class ImportWorker:
         values = {v for r in rows if (v := key_value((r.get("properties") or {}).get(self._prop)))}
         named_by_urn = {n for r in rows for n in pointers(r.get("urn"))}   # as given, and canonical
         urns = {u for r in rows if (u := key_value(r.get("urn"))) and not uuid_urn(u)}
-        by_id = await snap.lookup_live("node", {r["entity_id"] for r in rows if r.get("entity_id")})
+        by_id = await snap.lookup_live("node", {r["entity_id"] for r in rows if r.get("entity_id")},
+                                       payload=True)        # as _node_lookups' (read once)
         hits, dupes, restore = await self._prop_hits(snap, values)
         held = await snap.nodes_by_urn(named_by_urn) if named_by_urn else {}
         urn_hits = await self._pointer_hits(snap, named_by_urn, by_urn=held)
@@ -1654,10 +1771,11 @@ class ImportWorker:
         derived = {key_pointer_id(self._id_scope, self._prop, v)
                    for v in values - set(hits) - set(dupes) - set(restore)}
         taken = set(await snap.lookup_live("node", derived)) if derived else set()
-        current, hash_of = await _heads(snap, "node", named)
+        current, hash_of, texts = await _heads(snap, "node", named)
         lookups = {"urn_to_eid": hits, "dupes": dupes, "restore": restore, "taken": taken,
                    "urn_held": {u: e for u, e in held.items() if u in urns}, "urn_hits": urn_hits,
                    "qname_to_eid": {}, "node_eids": named, "current": current, "hash_of": hash_of,
+                   "texts": texts,
                    "bases": await _bases(snap, "node", rows, hash_of)}
         if self._urn_fallback:
             by_its_urn = {n for r in rows
@@ -1676,22 +1794,38 @@ class ImportWorker:
                                                     if r.get(f"{end}_entity_id")})
             hits, dupes, _restore = await self._prop_hits(snap, {
                 key_value((r.get(f"{end}Keys") or {}).get(self._prop)) for r in rows})
-            more = {self._created_from.get(r.get(f"{end}_entity_id") or "") for r in rows}
             # An end by its sourceUrn, as identifier=urn finds it: with ,urn what it is found by;
             # by the property alone what a refused row names, with the edge between, both kept.
             by_urn = await self._pointer_hits(snap, {n for r in rows for n in pointers(r.get(f"{end}Urn"))})
-            ends[end] = (by_id, hits, dupes, {e for e in more if e} | set(by_urn.values()), by_urn)
-        (src_ids, src_hits, src_dupes, src_more, src_urns), (tgt_ids, tgt_hits, tgt_dupes, tgt_more,
-                                                             tgt_urns) = (ends["source"], ends["target"])
-        edge_to_eid = await snap.edges_between(set(src_ids) | set(src_hits.values()) | src_more,
-                                               set(tgt_ids) | set(tgt_hits.values()) | tgt_more)
+            ends[end] = (by_id, hits, dupes, by_urn)
+        (src_ids, src_hits, src_dupes, src_urns), (tgt_ids, tgt_hits, tgt_dupes, tgt_urns) = (
+            ends["source"], ends["target"])
+        # Only the pairs the rows name: each row's every candidate end, crossed with its other end's.
+        maps = {"source": (src_ids, src_hits, src_urns), "target": (tgt_ids, tgt_hits, tgt_urns)}
+
+        def cands(r, end):
+            ids, hits, urns = maps[end]
+            fid = r.get(f"{end}_entity_id")
+            out = {fid} if fid and fid in ids else set()
+            if fid and fid in self._created_from:
+                out.add(self._created_from[fid])
+            value = key_value((r.get(f"{end}Keys") or {}).get(self._prop))
+            if value and value in hits:
+                out.add(hits[value])
+            out.update(urns[n] for n in pointers(r.get(f"{end}Urn")) if n in urns)
+            return out
+
         own = {r["entity_id"] for r in rows if r.get("entity_id")}
-        current, hash_of = await _heads(snap, "edge", set(edge_to_eid.values()) | own)
+        await snap.lookup_live("edge", own, payload=True)          # as _plain_edge_lookups'
+        edge_to_eid = await snap.edges_by_pairs(
+            (a, b) for r in rows for a in cands(r, "source") for b in cands(r, "target"))
+        current, hash_of, texts = await _heads(snap, "edge", set(edge_to_eid.values()) | own)
         return {"urn_to_eid": {**src_hits, **tgt_hits}, "dupes": {**src_dupes, **tgt_dupes},
                 "urn_hits": {**src_urns, **tgt_urns},
                 "qname_to_eid": {}, "node_eids": set(src_ids) | set(tgt_ids),
                 "edge_to_eid": edge_to_eid, "edge_eids": own & set(hash_of), "current": current,
-                "hash_of": hash_of, "bases": await _bases(snap, "edge", rows, hash_of)}
+                "hash_of": hash_of, "texts": texts, "skeletons": _end_skeletons(src_ids, tgt_ids),
+                "bases": await _bases(snap, "edge", rows, hash_of)}
 
     async def _edge_lookups(self, snap, rows) -> Dict[str, Any]:
         """What ``resolve_rows`` needs for these edge rows: the live nodes their endpoints name (by
@@ -1707,32 +1841,60 @@ class ImportWorker:
         """:meth:`_edge_lookups` by ``entity_id`` or ``urn``."""
         ends = {}
         ident = self._identity_prop
+        by_ids = {end: await snap.lookup_live("node", {r[f"{end}_entity_id"] for r in rows
+                                                        if r.get(f"{end}_entity_id")})
+                  for end in ("source", "target")}
+        found = set(by_ids["source"]) | set(by_ids["target"])
+
+        def unnamed(r, end) -> bool:
+            # An end its entity_id names (a live node, or one this job made) is that node, whatever
+            # else it carries (resolve's _named): only the others are sought by urn or name, so a
+            # file exported and sent back costs one lookup an end.
+            fid = r.get(f"{end}_entity_id")
+            return not (fid and (fid in found or fid in self._created_from))
+
         for end in ("source", "target"):
-            by_id = await snap.lookup_live("node", {r[f"{end}_entity_id"] for r in rows
-                                                    if r.get(f"{end}_entity_id")})
             by_qname = await snap.nodes_by_qname(r.get(f"{end}QualifiedName") for r in rows
-                                                 if not r.get(f"{end}Urn"))
+                                                 if not r.get(f"{end}Urn") and unnamed(r, end))
             # An end pointed at by its urn, or by the identifier property's value.
-            by_urn = await self._pointer_hits(snap, {n for r in rows for n in pointers(
+            by_urn = await self._pointer_hits(snap, {n for r in rows if unnamed(r, end) for n in pointers(
                 r.get(f"{end}Urn"), (r.get(f"{end}Keys") or {}).get(ident) if ident else None)})
-            # Ends named by the file's id of a node this job created, or by a team key: the
-            # edges already between them are found too (a second import updates, never doubles).
-            more = {self._created_from.get(r.get(f"{end}_entity_id") or "") for r in rows}
-            if self._keys is not None:
-                more |= {self._keys.end(r.get(f"{end}Keys") or {})[0] for r in rows}
-            ends[end] = (by_id, by_qname, by_urn, {e for e in more if e})
-        (src_ids, src_qnames, src_urns, src_more), (tgt_ids, tgt_qnames, tgt_urns, tgt_more) = (
-            ends["source"], ends["target"])
-        edge_to_eid = await snap.edges_between(
-            set(src_ids) | {e for e in src_qnames.values() if e} | set(src_urns.values()) | src_more,
-            set(tgt_ids) | {e for e in tgt_qnames.values() if e} | set(tgt_urns.values()) | tgt_more)
-        # And the edges rows name by their own id, as an export writes them: such a row updates
-        # that edge, and one whose ends differ from it is refused rather than made a second edge.
+            ends[end] = (by_ids[end], by_qname, by_urn)
+        (src_ids, src_qnames, src_urns), (tgt_ids, tgt_qnames, tgt_urns) = (ends["source"], ends["target"])
+        # Only the pairs the rows name: each row's every candidate end (by any key it carries, as
+        # resolve's _resolve_endpoint may find it), crossed with its other end's — one probe a pair,
+        # where the sets of every source and every target read each source's every edge.
+        maps = {"source": (src_ids, src_qnames, src_urns), "target": (tgt_ids, tgt_qnames, tgt_urns)}
+
+        def cands(r, end):
+            ids, qnames, urns = maps[end]
+            fid = r.get(f"{end}_entity_id")
+            out = {fid} if fid and fid in ids else set()
+            if fid and fid in self._created_from:
+                out.add(self._created_from[fid])
+            keyed = r.get(f"{end}Keys") or {}
+            out.update(urns[n] for n in pointers(r.get(f"{end}Urn"), keyed.get(ident) if ident else None)
+                       if n in urns)
+            if qnames.get(r.get(f"{end}QualifiedName")):
+                out.add(qnames[r[f"{end}QualifiedName"]])
+            if self._keys is not None and keyed:
+                named = {k: v for k, v in keyed.items() if k != ident}
+                out.update(e for e in (self._keys.end(keyed)[0], self._keys.end(named)[0] if named else None)
+                           if e)
+            return out
+
+        # The edges rows name by their own id, as an export writes them: such a row updates that
+        # edge, and one whose ends differ from it is refused rather than made a second edge. Read
+        # with their payloads first, so the pairs' lookup and ``_heads`` read them once.
         own = {r["entity_id"] for r in rows if r.get("entity_id")}
-        current, hash_of = await _heads(snap, "edge", set(edge_to_eid.values()) | own)
+        await snap.lookup_live("edge", own, payload=True)
+        edge_to_eid = await snap.edges_by_pairs(
+            (a, b) for r in rows for a in cands(r, "source") for b in cands(r, "target"))
+        current, hash_of, texts = await _heads(snap, "edge", set(edge_to_eid.values()) | own)
         return {"urn_to_eid": {**src_urns, **tgt_urns}, "qname_to_eid": {**src_qnames, **tgt_qnames},
                 "node_eids": set(src_ids) | set(tgt_ids), "edge_to_eid": edge_to_eid,
                 "edge_eids": own & set(hash_of), "current": current, "hash_of": hash_of,
+                "texts": texts, "skeletons": _end_skeletons(src_ids, tgt_ids),
                 "bases": await _bases(snap, "edge", rows, hash_of)}
 
     async def _derive_facts(self, job_id: str, graph_id: str, branch_id: str) -> None:
@@ -1745,12 +1907,11 @@ class ImportWorker:
         created edges."""
         created = (ImportRowORM.job_id == job_id, ImportRowORM.resolved_op == "create")
         async with db.graphver_session() as s:
-            nodes = (await s.execute(
-                select(ImportRowORM.matched_entity_id, ImportRowORM.raw["urn"].astext,
-                       ImportRowORM.raw["layerAssignment"], ImportRowORM.raw["entityType"].astext,
-                       ImportRowORM.raw["displayName"].astext, ImportRowORM.raw["tags"],
-                       ImportRowORM.raw["properties"])
-                .where(*created, ImportRowORM.kind == "node").order_by(ImportRowORM.row_index))).all()
+            nodes = (await s.execute(_with_raw(
+                select(ImportRowORM.matched_entity_id, _RAW["urn"].astext, _RAW["layerAssignment"],
+                       _RAW["entityType"].astext, _RAW["displayName"].astext, _RAW["tags"],
+                       _RAW["properties"])
+                .where(*created, ImportRowORM.kind == "node").order_by(ImportRowORM.row_index)))).all()
             # Each created node's projection key is the urn it was stored with — the file's urn
             # is only a pointer — read from the draft's versions, as the edges are below.
             stored: Dict[str, Optional[str]] = {}
@@ -1874,13 +2035,13 @@ class ImportWorker:
         return [eid for eid in eids if eid not in matched]
 
     @staticmethod
-    async def _persist_resolutions(s, job_id: str, resolutions) -> None:
-        """Record each row's resolution, in the window's transaction: one UPDATE per few thousand
-        rows, each column as one array (unnest), rather than a round trip per row (which took over
-        a third of an import)."""
+    async def _persist_resolutions(s, job_id: str, kind: str, resolutions) -> None:
+        """Record each row's resolution, in the window's transaction (its rows ``kind``'s): one
+        statement per few thousand rows (:data:`_RESOLVE_ROWS`), each column as one array (unnest),
+        rather than a round trip per row (which took over a third of an import)."""
         for chunk in _chunks(resolutions, _PERSIST_BATCH):
             await s.execute(_RESOLVE_ROWS, {
-                "job_id": job_id, "idx": [r["_row_index"] for r in chunk],
+                "job_id": job_id, "kind": kind, "idx": [r["_row_index"] for r in chunk],
                 "eids": [r["matched_entity_id"] for r in chunk],
                 "ops": [r["resolved_op"] for r in chunk], "statuses": [r["status"] for r in chunk],
                 "reasons": [json.dumps(r["reasons"]) if r["reasons"] else None for r in chunk],
@@ -1906,18 +2067,44 @@ async def _analyze_graph(graph_id: str) -> None:
         logger.warning("import into %s: could not refresh statistics: %s", graph_id, exc)
 
 
+async def _analyze_staged() -> None:
+    """Refresh the planner's statistics of ``import_rows`` once a job's rows are staged, before its
+    first window reads them. Until then they describe the table without the job and take its rows
+    for a handful, so a window's read of a few thousand of them can be planned as a read of all of
+    them. Best effort (it needs the table's owner), as :func:`_analyze_graph`. Another ANALYZE of
+    the table (another import's, an operator's) holds its lock for as long as that takes, so this
+    waits for it five seconds at most, then goes on with the statistics there are."""
+    try:
+        async with db.graphver_session() as s:
+            await s.execute(text("SET LOCAL lock_timeout = '5s'"))
+            await s.execute(text(f"ANALYZE {ImportRowORM.__table__.fullname}"))
+    except Exception as exc:                                     # noqa: BLE001 — best effort
+        logger.warning("import: could not refresh the staged rows' statistics: %s", exc)
+
+
 async def sweep_staged_rows(*, older_than_days: float, batch: int = 50_000) -> int:
     """Delete the staged rows of import jobs that finished more than ``older_than_days`` ago, a
     batch per transaction (a large import stages millions). Their preview sample goes with them;
-    the draft's changes, the review surface, stay. Returns how many rows went."""
+    the draft's changes, the review surface, stay. Returns how many rows went. A job is found by
+    its payloads too: a worker from before they had their own table sweeps only the rows."""
     cutoff = (datetime.now(timezone.utc) - timedelta(days=older_than_days)).isoformat()
     async with db.graphver_session() as s:
         jobs = (await s.execute(select(JobORM.id).where(
             JobORM.job_type == "ingest", JobORM.status.in_(("completed", "failed", "cancelled")),
             JobORM.completed_at < cutoff,
-            exists().where(ImportRowORM.job_id == JobORM.id)))).scalars().all()
+            or_(exists().where(ImportRowORM.job_id == JobORM.id),
+                exists().where(ImportRowPayloadORM.job_id == JobORM.id))))).scalars().all()
     removed = 0
     for job_id in jobs:
+        while True:              # the payloads first: a job is found again by the rows it still has
+            async with db.graphver_session() as s:
+                first = (select(ImportRowPayloadORM.row_index)
+                         .where(ImportRowPayloadORM.job_id == job_id).limit(batch))
+                gone = (await s.execute(delete(ImportRowPayloadORM).where(
+                    ImportRowPayloadORM.job_id == job_id,
+                    ImportRowPayloadORM.row_index.in_(first)))).rowcount
+            if gone < batch:
+                break
         while True:
             async with db.graphver_session() as s:
                 first = select(ImportRowORM.row_index).where(ImportRowORM.job_id == job_id).limit(batch)
@@ -1993,11 +2180,20 @@ def _normalize_page(page: List[Dict[str, Any]], native: bool = False) -> Tuple[L
     return out, skipped
 
 
-async def _heads(snap, kind: str, eids) -> Tuple[Dict[str, dict], Dict[str, str]]:
-    """The current payload of each live entity among ``eids``, and its content hash."""
+async def _heads(snap, kind: str, eids) -> Tuple[Dict[str, dict], Dict[str, str], Dict[str, str]]:
+    """The current payload of each live entity among ``eids``, its content hash, and the payload
+    as the JSON text read (what the window's write takes instead of reading it again)."""
     live = await snap.lookup_live(kind, set(eids), payload=True)
-    return ({eid: json.loads(w.payload) for eid, w in live.items() if w.payload is not None},
-            {eid: w.content_hash for eid, w in live.items() if w.payload is not None})
+    texts = {eid: w.payload for eid, w in live.items() if w.payload is not None}
+    return ({eid: json.loads(t) for eid, t in texts.items()},
+            {eid: live[eid].content_hash for eid in texts}, texts)
+
+
+def _end_skeletons(*found: Dict[str, Any]) -> Dict[str, Optional[dict]]:
+    """The live nodes a window read as its edges' ends (``{id: Winner}`` maps), as the write's
+    integrity check reads its ends (``service._skeleton_of``)."""
+    return {eid: _skeleton_of("node", "update", w.content_hash, w.urn, w.entity_type, None, None)
+            for ids in found for eid, w in ids.items()}
 
 
 async def _bases(snap, kind: str, rows, hash_of: Dict[str, str]) -> Dict[tuple, dict]:

@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 from array import array
 import contextlib
+import json
 import logging
 import random
 import sys
@@ -36,9 +37,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import (Any, Awaitable, Callable, Collection, Dict, Iterable, List, Mapping, NamedTuple,
                     Optional, Sequence, Set, Tuple)
 
-from sqlalchemy import (TIMESTAMP, Boolean, Text, TextClause, any_, bindparam, cast, insert, select, func,
+from sqlalchemy import (TIMESTAMP, Boolean, Text, TextClause, any_, bindparam, cast, select, func,
                         delete, null, literal, text, true, update, or_, tuple_, and_, case, union)
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, JSONPATH
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import aliased
@@ -76,6 +77,7 @@ from .ontology import (
     validate_entities, validate_entities_rich,
 )
 from .models import (
+    HEADS_IDENTITY_COLUMNS,
     BranchORM,
     BranchMemberORM,
     CommitORM,
@@ -160,6 +162,34 @@ def _heads_of(heads, rows: Dict[str, tuple]) -> Dict[str, _Head]:
                          not tomb and chash not in (_HASH_EMPTY, _HASH_NONE), urn,
                          sys.intern(typ) if typ else typ, name, qname, src, tgt, table)
     return out
+
+
+def _stage_values(edges: Mapping[str, _Head], at_base: Mapping[str, tuple]) -> Dict[str, list]:
+    """``_STAGE_EDGES``' arrays: a page's edge heads (one or more), and their version rows on
+    ``main`` at the base (:meth:`GraphVersioningService._skeleton_rows_at`'s)."""
+    hs, prev = list(edges.values()), [at_base.get(eid) for eid in edges]
+    cols = zip(*(p or (None,) * 7 for p in prev))
+    return {"news": [p is None or _planned_stored(*p) is None for p in prev], "eids": list(edges),
+            "kinds": [h.kind for h in hs], "vids": [h.version_id for h in hs],
+            "hashes": [h.content_hash for h in hs], "types": [h.type for h in hs],
+            "srcs": [h.src for h in hs], "tgts": [h.tgt for h in hs],
+            **dict(zip(("prev_kinds", "prev_ops", "prev_hashes", "prev_urns", "prev_types", "prev_srcs",
+                        "prev_tgts"), map(list, cols)))}
+
+
+def _staged_heads(page) -> Tuple[Dict[str, _Head], Dict[str, _Stored], Dict[str, Optional[dict]]]:
+    """A page of the paged squash's staged edges (``_STAGED_EDGES``) as its node pass resolved them:
+    each one's :class:`_Head`, as :func:`_heads_of` built it (a live head in the edge table), and
+    its version row on ``main`` at the base, where it had one, as the plan and the gates read it
+    (:func:`_plan_and_prior`)."""
+    heads: Dict[str, _Head] = {}
+    at_base: Dict[str, tuple] = {}
+    for eid, kind, vid, chash, typ, src, tgt, *prev in page:
+        heads[eid] = _Head(sys.intern(kind), vid, chash, True, None,
+                           sys.intern(typ) if typ else typ, None, None, src, tgt, "edge")
+        if prev[0] is not None:
+            at_base[eid] = tuple(prev)
+    return (heads, *_plan_and_prior(at_base))
 
 
 def _ends(values: Mapping[str, Any]) -> set:
@@ -327,34 +357,98 @@ class _SquashRow(NamedTuple):
 _HEAD_BATCH = 5000
 
 
+#: The arrays a batch of heads is written from: the pointer, then what its version says the entity
+#: is (``models.HEADS_IDENTITY_COLUMNS``: a node's urn, qualified name and type; an edge's ends and
+#: type), so the heads' identity indexes answer reads of current state (``heads_identity.py``).
+_HEAD_ARRAYS = ("eids", "vids", "hashes", "tombs", "kinds", "urns", "qnames", "etypes", "srcs", "tgts",
+                "rtypes")
+
+
 def _head_arrays():
-    return [bindparam(name, type_=ARRAY(Boolean if name == "tombs" else Text))
-            for name in ("eids", "vids", "hashes", "tombs", "kinds")]
+    return [bindparam(name, type_=ARRAY(Boolean if name == "tombs" else Text)) for name in _HEAD_ARRAYS]
 
 
-_INSERT_HEADS = (
+_INTO_HEADS = (
     f"INSERT INTO {EntityHeadORM.__table__.fullname} (graph_id, branch_id, entity_id, entity_kind, "
-    "head_version_id, content_hash, is_tombstone, updated_at) "
-    "SELECT :graph_id, :branch_id, v.entity_id, v.kind, v.vid, v.hash, v.tomb, :now "
-    "FROM unnest(:eids, :vids, :hashes, :tombs, :kinds) AS v(entity_id, vid, hash, tomb, kind) "
+    "head_version_id, content_hash, is_tombstone, updated_at, urn, qualified_name, entity_type, "
+    "source_entity_id, target_entity_id, edge_type) ")
+_INSERT_HEADS = (
+    _INTO_HEADS
+    + "SELECT :graph_id, :branch_id, v.entity_id, v.kind, v.vid, v.hash, v.tomb, :now, v.urn, v.qname, "
+    "v.etype, v.src, v.tgt, v.rtype "
+    "FROM unnest(:eids, :vids, :hashes, :tombs, :kinds, :urns, :qnames, :etypes, :srcs, :tgts, :rtypes) "
+    "AS v(entity_id, vid, hash, tomb, kind, urn, qname, etype, src, tgt, rtype) "
     "ON CONFLICT (graph_id, branch_id, entity_id) ")
-# Point every head at its new version, whatever it was.
-_UPSERT_HEADS = text(
-    _INSERT_HEADS + "DO UPDATE SET head_version_id = EXCLUDED.head_version_id, "
+_SET_IDENTITY = ("urn = EXCLUDED.urn, qualified_name = EXCLUDED.qualified_name, "
+                 "entity_type = EXCLUDED.entity_type, source_entity_id = EXCLUDED.source_entity_id, "
+                 "target_entity_id = EXCLUDED.target_entity_id, edge_type = EXCLUDED.edge_type")
+_ADVANCE_TO_EXCLUDED = (
+    "DO UPDATE SET head_version_id = EXCLUDED.head_version_id, "
     "content_hash = EXCLUDED.content_hash, is_tombstone = EXCLUDED.is_tombstone, "
-    "entity_kind = EXCLUDED.entity_kind, updated_at = EXCLUDED.updated_at").bindparams(*_head_arrays())
-# Add the heads of entities that have none on the branch yet; returns the ones added.
-_ADD_HEADS = text(_INSERT_HEADS + "DO NOTHING RETURNING entity_id").bindparams(*_head_arrays())
-# Advance the heads still at their pre-image (the CAS); returns the ones advanced. A head whose
-# payload is {} reads as absent, so the pre-image of "absent" (:absent) matches it too.
-_ADVANCE_HEADS = text(
-    f"UPDATE {EntityHeadORM.__table__.fullname} AS h SET head_version_id = v.vid, "
-    "content_hash = v.hash, is_tombstone = v.tomb, entity_kind = v.kind, updated_at = :now "
-    "FROM unnest(:eids, :vids, :hashes, :tombs, :kinds, :pres) AS v(entity_id, vid, hash, tomb, kind, pre) "
-    "WHERE h.graph_id = :graph_id AND h.branch_id = :branch_id AND h.entity_id = v.entity_id "
-    "AND (h.content_hash = v.pre OR (v.pre = :absent AND h.content_hash = :empty)) "
-    "RETURNING h.entity_id",
-).bindparams(*_head_arrays(), bindparam("pres", type_=ARRAY(Text)))
+    "entity_kind = EXCLUDED.entity_kind, updated_at = EXCLUDED.updated_at, " + _SET_IDENTITY)
+# Point every head at its new version, whatever it was.
+_UPSERT_HEADS = text(_INSERT_HEADS + _ADVANCE_TO_EXCLUDED).bindparams(*_head_arrays())
+# The compare-and-swap of a batch of heads, one upsert: a head still at its pre-image (``:pres``,
+# each entity's, one JSON object) advances, an entity with no head on the branch gets one, and one
+# whose head moved gets neither; returns the ones written. A head whose payload is {} reads as
+# absent, so the pre-image of "absent" (:absent) matches it too. Driven by the batch, each row
+# finding its head by the primary key in the executor, it reads the batch's heads and no others,
+# whatever the planner believes the branch holds. As an UPDATE joined to the unnest, then an
+# INSERT for the rest, it was planned: for a draft whose statistics (taken as the job began) said
+# it held nothing, a custom plan read the draft's every head for each batch, and the generic plan a
+# prepared statement comes to after five runs rescanned the batch for each head it named.
+_CAS_HEADS = text(
+    _INSERT_HEADS + _ADVANCE_TO_EXCLUDED
+    + f" WHERE {EntityHeadORM.__tablename__}.content_hash = (:pres ->> EXCLUDED.entity_id) "
+    f"OR ((:pres ->> EXCLUDED.entity_id) = :absent AND {EntityHeadORM.__tablename__}.content_hash "
+    "= :empty) RETURNING entity_id",
+).bindparams(*_head_arrays(), bindparam("pres", type_=JSONB))
+# Every head this transaction writes carries its identity, set by the statement that writes it:
+# ``trg_heads_identity`` need not read each one's version row (models.ensure_heads_identity).
+_VOUCH_HEADS = text("SELECT set_config('graphver.heads_vouched', 'on', true)")
+
+
+#: The columns a commit's version rows go as, an array each (unnest), ``_HEAD_BATCH`` rows a
+#: statement, as the bootstrap writes its windows: an executemany sent a statement a row, and
+#: encoding each row's parameters cost more than Postgres spent inserting it. Payloads go as JSON
+#: text, cast by the statement (a delete's as JSON ``null``, as the JSONB column stored it).
+_VERSION_ARRAYS = {
+    "node": ("id", "entity_id", "op", "content_hash", "prev_content_hash", "payload", "actor", "urn",
+             "entity_type", "display_name", "qualified_name"),
+    "edge": ("id", "entity_id", "op", "content_hash", "prev_content_hash", "payload", "actor",
+             "source_entity_id", "target_entity_id", "edge_type", "confidence", "discriminator"),
+}
+
+
+def _insert_versions_sql(kind: str) -> TextClause:
+    names = _VERSION_ARRAYS[kind]
+    table = (NodeVersionORM if kind == "node" else EdgeVersionORM).__table__.fullname
+    picked = ", ".join(f"CAST(v.{c} AS jsonb)" if c == "payload" else f"v.{c}" for c in names)
+    arrays = ", ".join(f"CAST(:{c} AS {'float8' if c == 'confidence' else 'text'}[])" for c in names)
+    return text(f"INSERT INTO {table} (graph_id, commit_id, commit_seq, branch_id, created_at, "
+                f"{', '.join(names)}) SELECT :graph_id, :commit_id, :commit_seq, :branch_id, "
+                f":created_at, {picked} FROM unnest({arrays}) AS v({', '.join(names)})")
+
+
+_INSERT_VERSIONS = {kind: _insert_versions_sql(kind) for kind in _VERSION_ARRAYS}
+
+
+def _version_arrays(kind: str, rows: Sequence[dict]) -> Dict[str, list]:
+    return {c: [json.dumps(r[c]) if c == "payload" else r[c] for r in rows] for c in _VERSION_ARRAYS[kind]}
+
+
+def _head_identity(kind: str, payload: Optional[Mapping]) -> Tuple[Optional[str], ...]:
+    """What a head pointer carries of its version (``_HEAD_ARRAYS``' last six): the columns the
+    version row is written with, from its payload — a node's urn, qualified name and type, an
+    edge's ends (``''`` read as none) and type (its payload's ``edge_type`` when it spells it so,
+    as ``_skeletons_at`` reads it). None everywhere for a delete."""
+    p = payload or {}
+    if kind == "edge":
+        return (None, None, None,
+                p.get("sourceEntityId") or p.get("source_entity_id") or None,
+                p.get("targetEntityId") or p.get("target_entity_id") or None,
+                p.get("edgeType") if p.get("edgeType") is not None else p.get("edge_type"))
+    return p.get("urn"), p.get("qualifiedName"), p.get("entityType"), None, None, None
 
 
 def _live_heads_sql(model, kind: str, join: str = "") -> str:
@@ -386,22 +480,60 @@ def _copy_versions_sql(model, columns: str) -> "TextClause":
     taken in Postgres, never read out — under the new ids ``:ids`` with ``:ops`` and ``:prevs`` (the
     narrow squash; a fork's merge copies from the fork). Each copy keeps its row's own ``actor`` —
     who made that change, not who published it (the commit names the publisher); ``:actor`` only
-    for a row that names nobody."""
+    for a row that names nobody. In the same statement each copy's entity's head on the branch is
+    pointed at it, with the copy's hash and the identity a head carries (:func:`_head_identity`'s,
+    as the copy holds it) — :data:`_UPSERT_HEADS`, without the copies read out and sent back.
+    Returns how many heads it wrote: one a copy, so fewer than ``:src`` names only where a source
+    row is missing."""
     table = model.__table__.fullname
+    kind = "node" if model is NodeVersionORM else "edge"
+    identity = ("urn, qualified_name, entity_type, NULL::text, NULL::text, NULL::text" if kind == "node"
+                else "NULL::text, NULL::text, NULL::text, NULLIF(source_entity_id, ''), "
+                     "NULLIF(target_entity_id, ''), coalesce(edge_type, payload ->> 'edge_type')")
     return text(
-        f"INSERT INTO {table} (graph_id, id, entity_id, commit_id, commit_seq, branch_id, op, "
-        f"content_hash, prev_content_hash, payload, actor, change_reason, created_at, {columns}) "
+        f"WITH copied AS (INSERT INTO {table} (graph_id, id, entity_id, commit_id, commit_seq, "
+        f"branch_id, op, content_hash, prev_content_hash, payload, actor, change_reason, created_at, "
+        f"{columns}) "
         "SELECT :graph_id, v.id, s.entity_id, :commit_id, :commit_seq, :branch_id, v.op, "
         f"s.content_hash, v.prev, s.payload, COALESCE(s.actor, :actor), NULL, :now, "
         f"{', '.join('s.' + c.strip() for c in columns.split(','))} "
         "FROM unnest(:src, :ids, :ops, :prevs) AS v(src, id, op, prev) "
-        f"JOIN {table} AS s ON s.graph_id = :src_graph AND s.id = v.src",
+        f"JOIN {table} AS s ON s.graph_id = :src_graph AND s.id = v.src "
+        f"RETURNING entity_id, id, content_hash, {identity}), "
+        f"headed AS ({_INTO_HEADS}SELECT :graph_id, :branch_id, c.entity_id, '{kind}', c.id, "
+        "c.content_hash, false, :now, c.urn, c.qname, c.etype, c.src, c.tgt, c.rtype "
+        "FROM copied AS c(entity_id, id, content_hash, urn, qname, etype, src, tgt, rtype) "
+        f"ON CONFLICT (graph_id, branch_id, entity_id) {_ADVANCE_TO_EXCLUDED} RETURNING 1) "
+        "SELECT count(*) FROM headed",
     ).bindparams(*(bindparam(name, type_=ARRAY(Text)) for name in ("src", "ids", "ops", "prevs")))
 
 
 _COPY_NODE_VERSIONS = _copy_versions_sql(NodeVersionORM, "urn, entity_type, display_name, qualified_name")
 _COPY_EDGE_VERSIONS = _copy_versions_sql(
     EdgeVersionORM, "source_entity_id, target_entity_id, edge_type, confidence, discriminator")
+#: The paged squash's edges, staged by its node pass for its two edge passes
+#: (:meth:`GraphVersioningService._squash_paged`): each live edge head of the draft as its version
+#: row resolved it, with its version row on ``main`` at the base as
+#: :meth:`GraphVersioningService._skeleton_rows_at` read it (``prev_*``; NULL where ``main`` had
+#: none), and ``is_new`` where ``main`` held no live value. Temporary, so it goes with the
+#: transaction, committed or not.
+_STAGED_COLUMNS = ("entity_id, kind, version_id, content_hash, edge_type, source_id, target_id, "
+                   "prev_kind, prev_op, prev_hash, prev_urn, prev_type, prev_src, prev_tgt")
+_STAGE_EDGES_TABLE = text(
+    "CREATE TEMP TABLE squash_edges (is_new boolean NOT NULL, entity_id text NOT NULL, kind text, "
+    "version_id text, content_hash text, edge_type text, source_id text, target_id text, "
+    "prev_kind text, prev_op text, prev_hash text, prev_urn text, prev_type text, prev_src text, "
+    "prev_tgt text, PRIMARY KEY (is_new, entity_id)) ON COMMIT DROP")
+_STAGE_EDGES = text(
+    f"INSERT INTO pg_temp.squash_edges (is_new, {_STAGED_COLUMNS}) SELECT * FROM unnest(:news, :eids, "
+    ":kinds, :vids, :hashes, :types, :srcs, :tgts, :prev_kinds, :prev_ops, :prev_hashes, :prev_urns, "
+    ":prev_types, :prev_srcs, :prev_tgts)",
+).bindparams(bindparam("news", type_=ARRAY(Boolean)), *(bindparam(name, type_=ARRAY(Text)) for name in (
+    "eids", "kinds", "vids", "hashes", "types", "srcs", "tgts", "prev_kinds", "prev_ops", "prev_hashes",
+    "prev_urns", "prev_types", "prev_srcs", "prev_tgts")))
+_STAGED_EDGES = text(
+    f"SELECT {_STAGED_COLUMNS} FROM pg_temp.squash_edges WHERE is_new = :new AND entity_id > :after "
+    "ORDER BY entity_id LIMIT :rows")
 # SET LOCAL lock_timeout with a bound value (set_config's third argument, is_local).
 _SET_LOCK_TIMEOUT = text("SELECT set_config('lock_timeout', :ms, true)")
 # SET LOCAL plan_cache_mode, the same way.
@@ -465,6 +597,21 @@ class ApplyResult:
     #: entity_id → the name the batch called it by, for each op a urn was resolved for
     #: (``from_client``): what the caller answers and refers to it as.
     names: Dict[str, str] = field(default_factory=dict)
+
+
+class KnownState(NamedTuple):
+    """What a writer of a draft read of it for a batch, for :meth:`GraphVersioningService.apply_ops`
+    to take instead of reading the same rows again (an import window's lookups). ``token``: the
+    draft's ``(head_commit_id, base_commit_seq)`` as it was BEFORE those reads. ``values``: each
+    live entity's payload, as JSON text (parsed afresh by every attempt, so none shares a value).
+    ``skeletons``: entities as :meth:`GraphVersioningService._current_skeletons` gives them.
+
+    Taken on a batch's first attempt only, and only while the draft, under its lock, still has
+    that head and base: every write to a draft's heads is a commit that moves its head, and main
+    at the draft's base never changes, so nothing has changed what was read."""
+    token: Tuple[Optional[str], int]
+    values: Mapping[str, str]
+    skeletons: Mapping[str, Optional[dict]]
 
 
 class OntologyViolation(RuntimeError):
@@ -2346,7 +2493,9 @@ class GraphVersioningService:
         if only is not None:
             kept = set(heads) - only
             heads = {eid: h for eid, h in heads.items() if eid in only}
-        main = await self._hashes_at(s, gid, main_id, list(heads), head_seq)
+        # What the plan reads of main (hashes) and the gates judge against (skeletons): one read.
+        main, prior_of = await asyncio.to_thread(_plan_and_prior, await self._skeleton_rows_at(
+            s, gid, main_id, list(heads), head_seq))
         live = {eid for eid, h in heads.items() if h.live and h.table}
         dead = {eid for eid in heads if eid not in live}          # the merged state's tombstones
 
@@ -2406,7 +2555,10 @@ class GraphVersioningService:
                 elif p and content_hash(p) != b.content_hash:
                     deltas.append(Delta(eid, "update", p, b.content_hash, content_hash(p)))
         if cascaded:
-            for eid, b in (await self._hashes_at(s, gid, main_id, cascaded, head_seq)).items():
+            held, cascaded_prior = _plan_and_prior(await self._skeleton_rows_at(
+                s, gid, main_id, cascaded, head_seq))
+            prior_of.update(cascaded_prior)
+            for eid, b in held.items():
                 deltas.append(Delta(eid, "delete", None, b.content_hash, _HASH_NONE))
         deltas += [Delta(r.entity_id, "delete", None, r.prev_content_hash, r.content_hash)
                    for r in rows if r.op == "delete"]
@@ -2421,7 +2573,7 @@ class GraphVersioningService:
         kind_by_entity.update({eid: heads[eid].table for eid in lane})
         kind_by_entity.update({eid: "edge" for eid in cascaded})
         written = await asyncio.to_thread(_written_values, copies, heads, deltas)
-        prior = await self._skeletons_at(s, gid, main_id, list(written), head_seq)
+        prior = {eid: prior_of[eid] for eid in written if eid in prior_of}
         strict = graph.ontology_enforcement == "strict"
         known: Optional[Dict[str, Optional[dict]]] = None
         if strict and ontology_rules is not None:     # the only gate that types the edges' ends
@@ -2450,7 +2602,7 @@ class GraphVersioningService:
                                               source=(gid, draft.id))
         if fields:
             raise FieldViolation(fields)
-        del written, prior, known, heads, main, live, ends, standing   # per change: not into the writes
+        del written, prior, prior_of, known, heads, main, live, ends, standing   # per change: not into the writes
 
         await self._copy_versions(s, gid, main_id, squash, copies, actor)
         await self._write_deltas(s, gid, main_id, squash, deltas, kind_by_entity, actor,
@@ -2484,7 +2636,11 @@ class GraphVersioningService:
         pages after it, the nodes' and the edges', are judged by their fields alone (an edge's ends
         still checked first), so the refusal counts every value to change (``FieldViolation``'s
         total and per-field counts), not only the first page's — and, raised once every page is
-        judged, it lands nothing of the pages written before it, which share its transaction."""
+        judged, it lands nothing of the pages written before it, which share its transaction.
+
+        Each of the draft's heads is resolved once, and its hash on ``main`` read once: the node
+        pass stages the edges it resolves, with their hashes on ``main``, for the edge passes
+        (``_STAGE_EDGES_TABLE``)."""
         gid, base = graph.id, graph.main_head_commit_seq
         strict = graph.ontology_enforcement == "strict"
         ontology = Ontology.from_spec(graph.ontology_spec) if strict else None
@@ -2544,14 +2700,15 @@ class GraphVersioningService:
 
         unique_seen: Dict[Tuple[str, str, str], set] = {}    # unique values the pages wrote
 
-        async def judge(heads, copies, deltas, kinds):
+        async def judge(heads, copies, deltas, kinds, prior_of: Mapping[str, Optional[dict]]):
             """The gates on what a page writes (:meth:`_squash_up_to_date`'s), against ``main`` as
-            the pages before it left it."""
+            the pages before it left it; ``prior_of``: the page's values on ``main`` at the base, as
+            :meth:`_skeletons_at` gives them (:func:`_plan_and_prior`)."""
             written = await asyncio.to_thread(_written_values, copies, heads, deltas)
             if not written:
                 return
             if not fields:
-                prior = await self._skeletons_at(s, gid, main_id, list(written), base)
+                prior = {eid: prior_of[eid] for eid in written if eid in prior_of}
                 if ontology is not None:
                     viol = validate_entities(
                         [(eid, kinds.get(eid, "node"), v) for eid, v in written.items() if v is not None],
@@ -2578,17 +2735,26 @@ class GraphVersioningService:
             kinds = {eid: heads[eid].kind for eid in heads}
             incident = await self._incident_live_edge_skeletons(s, gid, main_id, sorted(heads))
             mine = await self._heads_present(s, gid, draft.id, list(incident))
+            # An edge that once touched a deleted node but points elsewhere now stays.
             cascaded = sorted(eid for eid, v in incident.items()
-                              if eid not in mine and v.get("sourceEntityId"))
+                              if eid not in mine and v.get("sourceEntityId")
+                              and (v["sourceEntityId"] in heads or v.get("targetEntityId") in heads))
             for eid, b in (await self._hashes_at(s, gid, main_id, cascaded, base)).items():
                 deltas.append(Delta(eid, "delete", None, b.content_hash, _HASH_NONE))
                 kinds[eid] = "edge"
             await write([], deltas, kinds)
 
         # 2. The nodes it created or changed (and a head whose version row is missing: a delete).
+        # The page's edges are staged for 3 and 4, each with its version row on ``main`` at the base.
+        await s.execute(_STAGE_EDGES_TABLE)
         async for heads in self._head_pages(s, gid, draft.id, live=True):
+            at_base = await self._skeleton_rows_at(s, gid, main_id, list(heads), base)
+            edges = {eid: h for eid, h in heads.items() if h.table == "edge"}
+            if edges:
+                await s.execute(_STAGE_EDGES, _stage_values(edges, at_base))
             heads = {eid: h for eid, h in heads.items() if h.table != "edge"}
-            main = await self._hashes_at(s, gid, main_id, list(heads), base)
+            main, prior_of = await asyncio.to_thread(
+                _plan_and_prior, {eid: row for eid, row in at_base.items() if eid in heads})
             rows, slow = await asyncio.to_thread(_plan_squash, heads, main, (), reread)
             deltas = (await lane(heads, slow, main) if slow else []) + [
                 Delta(r.entity_id, "delete", None, r.prev_content_hash, r.content_hash)
@@ -2596,7 +2762,7 @@ class GraphVersioningService:
             copies = [r for r in rows if r.op != "delete"]
             kinds = {r.entity_id: r.kind for r in rows}
             kinds.update({eid: heads[eid].table for eid in slow})
-            await judge(heads, copies, deltas, kinds)
+            await judge(heads, copies, deltas, kinds, prior_of)
             await write(copies, deltas, kinds)
 
         # 3 and 4. Its edges: re-pointed or changed ones (and those on a node it deleted, which go),
@@ -2604,12 +2770,7 @@ class GraphVersioningService:
         # and judged by their fields too once a page is refused (relationship types have fields),
         # their ends still checked first, as the other squashes check them before any gate.
         for new in (False, True):
-            async for heads in self._head_pages(s, gid, draft.id, live=True):
-                heads = {eid: h for eid, h in heads.items() if h.table == "edge"}
-                main = await self._hashes_at(s, gid, main_id, list(heads), base)
-                heads = {eid: h for eid, h in heads.items() if (eid not in main) == new}
-                if not heads:
-                    continue
+            async for heads, main, prior_of in self._staged_edge_pages(s, new=new):
                 # Its ends as the squash leaves them: the draft's where it changed them, else main's.
                 ends = sorted({e for h in heads.values() for e in (h.src, h.tgt) if e})
                 drafted = await self._heads_live(s, gid, draft.id, ends)
@@ -2631,7 +2792,7 @@ class GraphVersioningService:
                 copies = [r for r in rows if r.op != "delete"]
                 kinds = {r.entity_id: r.kind for r in rows}
                 kinds.update({eid: heads[eid].table for eid in slow})
-                await judge(heads, copies, deltas, kinds)
+                await judge(heads, copies, deltas, kinds, prior_of)
                 await write(copies, deltas, kinds)
         if fields:                                    # every page judged, nodes' and edges'
             raise FieldViolation(fields)
@@ -2680,6 +2841,22 @@ class GraphVersioningService:
                 return
             after = page[-1][0]
 
+    async def _staged_edge_pages(self, s, *, new: bool):
+        """The edges :meth:`_squash_paged`'s node pass staged (``_STAGE_EDGES_TABLE``) that ``main``
+        held at the base, or (``new``) those it did not, ``SQUASH_PAGE`` at a time in id order: each
+        page as their heads and their values on ``main`` at the base, as the plan and the gates
+        read them (:func:`_staged_heads`)."""
+        conn = await s.connection()
+        after = ""
+        while True:
+            page = (await conn.execute(_STAGED_EDGES, {"new": new, "after": after,
+                                                       "rows": config.SQUASH_PAGE})).all()
+            if page:
+                yield await asyncio.to_thread(_staged_heads, page)
+            if len(page) < config.SQUASH_PAGE:
+                return
+            after = page[-1][0]
+
     async def _commit_entity_pages(self, s, graph_id: str, branch_id: str, seq: int):
         """The ids of the entities a commit wrote, ``SQUASH_PAGE`` at a time in id order."""
         conn = await s.connection()
@@ -2719,28 +2896,27 @@ class GraphVersioningService:
                              actor, src_graph_id: Optional[str] = None) -> None:
         """Write ``rows`` onto ``branch_id`` as copies of the version rows they name — payload,
         identity columns and content hash taken inside Postgres (``INSERT … SELECT``), a chunk of
-        ``_IN_LIST_MAX`` per statement — and point their heads at the copies. The rows are
-        ``src_graph_id``'s (a fork a merge copies from), else ``graph_id``'s."""
+        ``_IN_LIST_MAX`` per statement — and point their heads at the copies, in the same statement
+        (:func:`_copy_versions_sql`). The rows are ``src_graph_id``'s (a fork a merge copies from),
+        else ``graph_id``'s."""
+        if not rows:
+            return
         now = _now()
+        await s.execute(_VOUCH_HEADS)          # each head carries its identity: no trigger reads it
         for kind, stmt in (("node", _COPY_NODE_VERSIONS), ("edge", _COPY_EDGE_VERSIONS)):
             todo = [r for r in rows if r.kind == kind]
             for chunk in _chunks(todo, _IN_LIST_MAX):
-                new_ids = [prefixed_id("nv" if kind == "node" else "ev") for _ in chunk]
-                done = (await s.execute(stmt, {
+                headed = (await s.execute(stmt, {
                     "graph_id": graph_id, "src_graph": src_graph_id or graph_id,
                     "branch_id": branch_id, "commit_id": commit.id,
                     "commit_seq": commit.commit_seq, "actor": actor, "now": now,
-                    "src": [r.version_id for r in chunk], "ids": new_ids,
+                    "src": [r.version_id for r in chunk],
+                    "ids": [prefixed_id("nv" if kind == "node" else "ev") for _ in chunk],
                     "ops": [r.op for r in chunk], "prevs": [r.prev_content_hash for r in chunk],
-                })).rowcount
-                if done != len(chunk):
-                    raise RuntimeError(f"squash copied {done} of {len(chunk)} {kind} versions: a "
+                })).scalar_one()
+                if headed != len(chunk):
+                    raise RuntimeError(f"squash copied {headed} of {len(chunk)} {kind} versions: a "
                                        "source version row is missing")
-                heads = [{"entity_id": r.entity_id, "entity_kind": kind, "head_version_id": vid,
-                          "content_hash": r.content_hash, "is_tombstone": False}
-                         for r, vid in zip(chunk, new_ids)]
-                for i in range(0, len(heads), _HEAD_BATCH):
-                    await self._upsert_heads(s, graph_id, branch_id, heads[i:i + _HEAD_BATCH], False)
 
     async def _squash_fork(
         self, s, parent: GraphORM, fork: GraphORM, took: int, actor: str, message: str, *,
@@ -4464,7 +4640,7 @@ class GraphVersioningService:
         edges = await self._ids_of(s, self._cascade_queries(fork_id, fork_main, window))
         tomb = [eid for eid, p in view.items() if p is None]
         if tomb:
-            edges |= await self._incident_edge_ids(s, fork_id, fork_main, tomb)
+            edges |= await self._incident_edge_ids(s, fork_id, fork_main, tomb, as_of_seq=at)
         edges -= view.keys()
         if edges:
             view.update({eid: p for eid, p in (
@@ -5892,7 +6068,8 @@ class GraphVersioningService:
         parent_id = fork.fork_parent_graph_id
         parent_main = await self._main_branch_id(s, parent_id)
         tomb = [eid for eid, p in merged.items() if p is None]
-        need = set(await self._incident_edge_ids(s, parent_id, parent_main, tomb)) if tomb else set()
+        need = set(await self._incident_edge_ids(s, parent_id, parent_main, tomb,
+                                                 as_of_seq=base)) if tomb else set()
         for _round in range(2):              # the incident edges, then the ends of every live edge
             need -= merged.keys()
             if need:
@@ -7688,7 +7865,8 @@ class GraphVersioningService:
             if not frontier:
                 break
             cand = await self._incident_edge_ids(s, graph_id, branch_id, frontier,
-                                                 sides=("target",), edge_types=cupper)
+                                                 sides=("target",), edge_types=cupper,
+                                                 as_of_seq=as_of_seq)
             vals = await read(s, graph_id, branch_id, cand, as_of_seq)
             nxt: set = set()
             for eid, p in vals.items():
@@ -9253,7 +9431,8 @@ class GraphVersioningService:
     async def _parents_at(self, s, graph_id: str, branch_id: str, child_ids, cset, seq: Optional[int]) -> Dict[str, str]:
         """Each child's container at a state, from its live containment link's version-row
         columns: ``{child: parent}``. A child with none is left out."""
-        edges = await self._incident_edge_ids(s, graph_id, branch_id, child_ids, sides=("target",), edge_types=cset)
+        edges = await self._incident_edge_ids(s, graph_id, branch_id, child_ids, sides=("target",),
+                                              edge_types=cset, as_of_seq=seq)
         if not edges:
             return {}
         skel = await self._current_skeletons(s, graph_id, branch_id, edges, as_of_seq=seq)
@@ -9791,6 +9970,9 @@ class GraphVersioningService:
             index = await self._change_index(graph_id, origin, containment_edge_types, None)
             if index.too_large is None:
                 await self._change_tree(graph_id, origin, containment_edge_types, None)
+            # Kept for every process now; this one, the worker that made the change, opens none.
+            # Held here, a draft's list of 200k changes took over 100 MB from its next jobs.
+            _CHANGE_INDEXES.discard(index)
         except Exception:  # noqa: BLE001 — built when first opened instead
             logger.warning("keeping the change list of %s (%s) failed", graph_id,
                            branch_id or f"revision {seq}", exc_info=True)
@@ -12575,14 +12757,19 @@ class GraphVersioningService:
         for attempt in range(config.COMMIT_MAX_RETRIES):
             try:
                 return await fn()
-            except (IntegrityError, _StaleHead, LockBusy) as exc:
+            except (DBAPIError, _StaleHead, LockBusy) as exc:
                 if isinstance(exc, ContentionExhausted):   # an inner retry gave up: not again
                     raise
                 # Only a unique-key race is "the branch moved": any other integrity error (a
                 # check or a not-null) fails the same way every time, and re-running a large
-                # import window or publish for it only multiplies the work.
+                # import window or publish for it only multiplies the work. Of the other database
+                # errors, a deadlock, a serialization failure and a lock wait that ran out of its
+                # lock_timeout outside _bounded_lock (55P03) lost to a concurrent writer too.
                 state = getattr(getattr(exc, "orig", None), "sqlstate", None)
                 if isinstance(exc, IntegrityError) and state not in (None, "23505"):
+                    raise
+                if (isinstance(exc, DBAPIError) and not isinstance(exc, IntegrityError)
+                        and state not in _RETRYABLE_SQLSTATES):
                     raise
                 # IntegrityError = commit_seq collision; _StaleHead = per-entity head CAS miss;
                 # LockBusy = another writer still holds the lock. All mean "the branch moved (or is
@@ -12671,6 +12858,7 @@ class GraphVersioningService:
         node_identity: Optional[ResolvedNodeIdentity] = None,
         from_client: bool = False,
         exact_types: bool = False,
+        known: Optional[KnownState] = None,
     ) -> Optional[str]:
         """Apply create/update/delete ops as ONE audited commit (default on ``main``) —
         the 'versioned write' primitive behind provider write-through, so an ordinary
@@ -12714,12 +12902,15 @@ class GraphVersioningService:
         ``exact_types``: each property an update sends is written as sent, kind and all, where a
         save keeps a stored value sent back in a lossier form (``property_patch``) — a bulk
         property job's writes, which the server computed and whose kind is the one asked for.
+
+        ``known``: what the caller read of the draft for these ops (:class:`KnownState`), taken
+        instead of reading it again while the draft has not moved since.
         """
         result = await self.apply_ops_detailed(
             graph_id=graph_id, ops=ops, actor=actor, message=message, branch_id=branch_id,
             containment_edge_types=containment_edge_types, ontology_rules=ontology_rules,
             on_commit=on_commit, allow_main=allow_main, node_identity=node_identity,
-            from_client=from_client, exact_types=exact_types)
+            from_client=from_client, exact_types=exact_types, known=known)
         return result.commit_id
 
     async def apply_ops_detailed(
@@ -12734,6 +12925,7 @@ class GraphVersioningService:
         node_identity: Optional[ResolvedNodeIdentity] = None,
         from_client: bool = False,
         exact_types: bool = False,
+        known: Optional[KnownState] = None,
     ) -> ApplyResult:
         """:meth:`apply_ops`, answering with every addressed entity's value after the batch.
 
@@ -12745,15 +12937,18 @@ class GraphVersioningService:
         (:meth:`resolve_edges`), once the branch has been found writable by ``actor`` and a
         retry answered; an id that names only an item is refused (:class:`NotAnEdge`)."""
         assert not (idempotency_key and on_commit), "a replay would skip on_commit"
-        return await self._retry_seq(
-            f"apply_ops on {graph_id}/{branch_id or 'main'}",
-            lambda: self._apply_ops_once(
+        first = [known]                         # the first attempt's: a retry reads afresh
+
+        def attempt():
+            taken, first[0] = first[0], None
+            return self._apply_ops_once(
                 graph_id=graph_id, ops=ops, actor=actor, message=message,
                 branch_id=branch_id, containment_edge_types=containment_edge_types,
                 ontology_rules=ontology_rules, on_commit=on_commit, allow_main=allow_main,
                 idempotency_key=idempotency_key, aim_edges=aim_edges,
-                node_identity=node_identity, from_client=from_client, exact_types=exact_types),
-        )
+                node_identity=node_identity, from_client=from_client, exact_types=exact_types,
+                known=taken)
+        return await self._retry_seq(f"apply_ops on {graph_id}/{branch_id or 'main'}", attempt)
 
     async def _apply_ops_once(
         self, *, graph_id: str, ops: Sequence[Mapping], actor: str,
@@ -12767,6 +12962,7 @@ class GraphVersioningService:
         node_identity: Optional[ResolvedNodeIdentity] = None,
         from_client: bool = False,
         exact_types: bool = False,
+        known: Optional[KnownState] = None,
     ) -> ApplyResult:
         async with self._session() as s:
             await self._assert_not_bootstrapping(s, graph_id)
@@ -12827,6 +13023,9 @@ class GraphVersioningService:
             if bid != main_id:
                 self._require_open(branch)
                 await self._require_edit(s, branch, actor, ())
+            if known is not None and (bid == main_id or known.token != (
+                    branch.head_commit_id, branch.base_commit_seq or 0)):
+                known = None                    # the draft moved since it was read: read it again
             if aim_edges:
                 ops = await self._aimed(s, graph_id, bid, ops)
             names = {}
@@ -12854,7 +13053,7 @@ class GraphVersioningService:
             base_versions: Dict[str, str] = fold.base_versions   # entity_id → client's OCC token
 
             # Prior values of just the affected entities (bounded; base+overlay for a draft).
-            cur_vals = await self._current_values(s, graph_id, bid, list(new_vals))
+            cur_vals = await self._known_values(s, graph_id, bid, list(new_vals), known)
             if from_client:
                 # A create that holds a live entity's id would replace it whole (the fold reads a
                 # create as a full replace) or turn an edge into a node. A deleted one's is a
@@ -12950,7 +13149,11 @@ class GraphVersioningService:
             if unknown:
                 # Liveness, urn and type are all the endpoints are read for — never their payloads
                 # (an import edge window's endpoints are ~100k nodes).
-                cur_vals.update(await self._current_skeletons(s, graph_id, bid, unknown))
+                held = known.skeletons if known is not None else {}
+                cur_vals.update({e: None if held[e] is None else dict(held[e])
+                                 for e in unknown if e in held})
+                cur_vals.update(await self._current_skeletons(
+                    s, graph_id, bid, [e for e in unknown if e not in held]))
 
             def _live(eid) -> bool:
                 return (new_vals[eid] if eid in new_vals else cur_vals.get(eid)) is not None
@@ -13027,8 +13230,12 @@ class GraphVersioningService:
             branch.head_commit_id = commit.id
             commit.merkle_root = await self._commit_merkle(s, graph_id, bid, commit, deltas)
             commit.stats = _delta_stats(deltas)
-            graph.updated_at = _now()
             if branch.kind == "main":
+                # Only a write that moves main touches the graph's row (it holds the graph's lock).
+                # A draft's window never did need it, and updating that one row from every draft's
+                # transaction made concurrent imports into one graph's drafts wait on each other
+                # from the write to the commit; the draft's own row says when it changed.
+                graph.updated_at = _now()
                 graph.main_head_commit_seq = new_seq
                 main_activity.note(s, graph, commit)
                 ps = await s.get(ProjectionStateORM, graph_id)
@@ -13058,7 +13265,8 @@ class GraphVersioningService:
             ))
             head_rows.append(dict(graph_id=graph_id, branch_id=branch_id, entity_id=d.entity_id,
                                   entity_kind="node", head_version_id=vid, content_hash=d.content_hash,
-                                  is_tombstone=False, updated_at=now))
+                                  is_tombstone=False, updated_at=now,
+                                  **dict(zip(HEADS_IDENTITY_COLUMNS, _head_identity("node", p)))))
         edge_dicts: List[dict] = []
         for d in edge_deltas:
             vid = prefixed_id("ev"); p = d.payload or {}
@@ -13072,7 +13280,8 @@ class GraphVersioningService:
             ))
             head_rows.append(dict(graph_id=graph_id, branch_id=branch_id, entity_id=d.entity_id,
                                   entity_kind="edge", head_version_id=vid, content_hash=d.content_hash,
-                                  is_tombstone=False, updated_at=now))
+                                  is_tombstone=False, updated_at=now,
+                                  **dict(zip(HEADS_IDENTITY_COLUMNS, _head_identity("edge", p)))))
         # PostgreSQL caps bind parameters at 65535 PER statement. A multi-row INSERT
         # uses rows × columns params, so chunking purely by row count (e.g. 5000 rows ×
         # 17 edge columns = 85k) overflows it. Size each batch by the column count so a
@@ -13081,6 +13290,8 @@ class GraphVersioningService:
             await s.execute(pg_insert(NodeVersionORM).values(batch))
         for batch in _chunks(edge_dicts, _rows_per_insert(edge_dicts)):
             await s.execute(pg_insert(EdgeVersionORM).values(batch))
+        if head_rows:
+            await s.execute(_VOUCH_HEADS)         # every head below carries its identity
         for batch in _chunks(head_rows, _rows_per_insert(head_rows)):
             stmt = pg_insert(EntityHeadORM).values(batch)
             await s.execute(stmt.on_conflict_do_update(
@@ -13089,7 +13300,8 @@ class GraphVersioningService:
                       "content_hash": stmt.excluded.content_hash,
                       "is_tombstone": stmt.excluded.is_tombstone,
                       "entity_kind": stmt.excluded.entity_kind,
-                      "updated_at": stmt.excluded.updated_at},
+                      "updated_at": stmt.excluded.updated_at,
+                      **{c: getattr(stmt.excluded, c) for c in HEADS_IDENTITY_COLUMNS}},
             ))
 
     @staticmethod
@@ -13154,21 +13366,18 @@ class GraphVersioningService:
             if kind == "node":
                 vid = prefixed_id("nv")
                 node_rows.append(dict(
-                    graph_id=graph_id, id=vid, entity_id=d.entity_id, commit_id=commit.id,
-                    commit_seq=commit.commit_seq, branch_id=branch_id, op=d.op,
+                    id=vid, entity_id=d.entity_id, op=d.op,
                     content_hash=d.content_hash, prev_content_hash=d.prev_content_hash,
-                    payload=d.payload, actor=editors.get(d.entity_id) or actor, change_reason=None,
-                    created_at=now, urn=p.get("urn"), entity_type=p.get("entityType"),
+                    payload=d.payload, actor=editors.get(d.entity_id) or actor,
+                    urn=p.get("urn"), entity_type=p.get("entityType"),
                     display_name=p.get("displayName"), qualified_name=p.get("qualifiedName"),
                 ))
             else:
                 vid = prefixed_id("ev")
                 edge_rows.append(dict(
-                    graph_id=graph_id, id=vid, entity_id=d.entity_id, commit_id=commit.id,
-                    commit_seq=commit.commit_seq, branch_id=branch_id, op=d.op,
+                    id=vid, entity_id=d.entity_id, op=d.op,
                     content_hash=d.content_hash, prev_content_hash=d.prev_content_hash,
-                    payload=d.payload, actor=editors.get(d.entity_id) or actor, change_reason=None,
-                    created_at=now,
+                    payload=d.payload, actor=editors.get(d.entity_id) or actor,
                     source_entity_id=p.get("sourceEntityId") or p.get("source_entity_id") or "",
                     target_entity_id=p.get("targetEntityId") or p.get("target_entity_id") or "",
                     edge_type=p.get("edgeType"), confidence=p.get("confidence"),
@@ -13176,18 +13385,21 @@ class GraphVersioningService:
                 ))
             heads.append({"entity_id": d.entity_id, "entity_kind": kind, "head_version_id": vid,
                           "content_hash": d.content_hash, "is_tombstone": d.op == "delete",
-                          "pre_image": d.prev_content_hash or _HASH_NONE})
-        # The version rows, as batched multi-row INSERTs (executemany) rather than an ORM object
-        # each: a large commit (an import window) spent most of its time building them.
-        if node_rows:
-            await s.execute(insert(NodeVersionORM.__table__), node_rows)
-        if edge_rows:
-            await s.execute(insert(EdgeVersionORM.__table__), edge_rows)
+                          "pre_image": d.prev_content_hash or _HASH_NONE,
+                          "identity": _head_identity(kind, d.payload)})
+        # The version rows, an array a column and a statement a batch (``_VERSION_ARRAYS``).
+        for kind, rows in (("node", node_rows), ("edge", edge_rows)):
+            for chunk in _chunks(rows, _HEAD_BATCH):
+                await s.execute(_INSERT_VERSIONS[kind], {
+                    "graph_id": graph_id, "commit_id": commit.id, "commit_seq": commit.commit_seq,
+                    "branch_id": branch_id, "created_at": now, **_version_arrays(kind, chunk)})
         # Upsert the head pointers (keeps version tables append-only), a batch per statement.
         for i in range(0, len(heads), _HEAD_BATCH):
-            await self._upsert_heads(s, graph_id, branch_id, heads[i:i + _HEAD_BATCH], occ_guard)
+            await self._upsert_heads(s, graph_id, branch_id, heads[i:i + _HEAD_BATCH], occ_guard,
+                                     commit.commit_seq)
 
-    async def _upsert_heads(self, s, graph_id, branch_id, heads: List[dict], occ_guard: bool) -> None:
+    async def _upsert_heads(self, s, graph_id, branch_id, heads: List[dict], occ_guard: bool,
+                            seq: int) -> None:
         """Point each entity's head at its new version. ``deltas`` hold one change per entity
         (``net_delta``), so no statement names an entity twice.
 
@@ -13198,25 +13410,47 @@ class GraphVersioningService:
         contended resource, and this is its CAS. A create reads the entity as absent, so its
         pre-image is the empty-state hash (content_hash(None)) — which is exactly what a tombstone
         head stores, so a legit delete→re-create (resurrect) MATCHES, while a concurrent LIVE
-        create (different hash) correctly misses. Two statements a batch, not one per entity: an
-        UPDATE advances the heads still at their pre-image, then an INSERT adds the entities with
-        no head yet. An entity advanced by neither lost the race."""
-        arrays = {"eids": [h["entity_id"] for h in heads], "vids": [h["head_version_id"] for h in heads],
-                  "hashes": [h["content_hash"] for h in heads], "tombs": [h["is_tombstone"] for h in heads],
-                  "kinds": [h["entity_kind"] for h in heads]}
+        create (different hash) correctly misses. One statement a batch, not one per entity
+        (``_CAS_HEADS``): an upsert that advances the heads still at their pre-image and adds the
+        entities with no head yet.
+
+        A head it missed whose version (the newest on the branch before this commit, ``seq``)
+        hashes, as read back, to the pre-image still holds what this commit read: jsonb gives some
+        numbers back spelled differently from how they were written (``1e16`` as
+        ``10000000000000000``, ``-0.0`` as ``0.0``), so the hash of what a commit read can differ
+        from the one its head stores. Such a head is swapped again at the hash it stores; the
+        first swap locked it, so nothing moved it meanwhile. An entity written no way lost the
+        race."""
+        def arrays(hs: List[dict]) -> dict:
+            idents = [h.get("identity") or (None,) * 6 for h in hs]
+            return {"eids": [h["entity_id"] for h in hs], "vids": [h["head_version_id"] for h in hs],
+                    "hashes": [h["content_hash"] for h in hs], "tombs": [h["is_tombstone"] for h in hs],
+                    "kinds": [h["entity_kind"] for h in hs],
+                    **{name: [i[n] for i in idents] for n, name in enumerate(_HEAD_ARRAYS[5:])}}
         scalars = {"graph_id": graph_id, "branch_id": branch_id, "now": _now()}
+        await s.execute(_VOUCH_HEADS)
         if not occ_guard:
-            await s.execute(_UPSERT_HEADS, {**arrays, **scalars})
+            await s.execute(_UPSERT_HEADS, {**arrays(heads), **scalars})
             return
-        advanced = set((await s.execute(
-            _ADVANCE_HEADS, {**arrays, **scalars, "pres": [h["pre_image"] for h in heads],
-                             "absent": _HASH_NONE, "empty": _HASH_EMPTY})).scalars())
-        fresh = [i for i, h in enumerate(heads) if h["entity_id"] not in advanced]
-        if fresh:
-            rest = {k: [v[i] for i in fresh] for k, v in arrays.items()}
-            advanced.update((await s.execute(_ADD_HEADS, {**rest, **scalars})).scalars())
+        cas = {**scalars, "absent": _HASH_NONE, "empty": _HASH_EMPTY}
+        written = set((await s.execute(_CAS_HEADS, {
+            **arrays(heads), **cas, "pres": {h["entity_id"]: h["pre_image"] for h in heads}})).scalars())
+        missed = [h for h in heads if h["entity_id"] not in written]
+        if missed:
+            rows = await self._newest_rows(s.execute, graph_id, branch_id, [h["entity_id"] for h in missed],
+                                           seq - 1, lambda model, _kind: (model.op, model.payload,
+                                                                          model.content_hash))
+            stored = {}
+            for h in missed:
+                _kind, (op, payload, chash) = rows.get(h["entity_id"]) or (None, (None, None, None))
+                if chash and content_hash(None if op == "delete" else payload) == h["pre_image"]:
+                    stored[h["entity_id"]] = chash
+            again = [h for h in missed if h["entity_id"] in stored]
+            if again:
+                written |= set((await s.execute(_CAS_HEADS, {
+                    **arrays(again), **cas, "pres": stored})).scalars())
         for h in heads:
-            if h["entity_id"] not in advanced:
+            if h["entity_id"] not in written:
                 raise _StaleHead(h["entity_id"])
 
     async def _branch_contributors(self, s, graph_id, branch_id) -> List[str]:
@@ -13314,20 +13548,24 @@ class GraphVersioningService:
                 heads[eid] = None if op == "delete" else (kind, graph_id, vid, chash, *rest)
         return heads
 
-    async def _payloads_by_version(self, s, refs) -> Dict[str, dict]:
+    async def _payloads_by_version(self, s, refs,
+                                   hashes: Optional[Dict[str, str]] = None) -> Dict[str, dict]:
         """``version_id -> payload`` for ``refs`` = iterable of ``(kind, graph_id, version_id)``
-        — the second phase: only for what a reconcile must actually write."""
+        — the second phase: only for what a reconcile must actually write. ``hashes``, when
+        given, is filled with each version's stored ``content_hash``."""
         grouped: Dict[Tuple[str, str], List[str]] = {}
         for kind, gid, vid in refs:
             grouped.setdefault((kind, gid), []).append(vid)
         out: Dict[str, dict] = {}
         for (kind, gid), vids in grouped.items():
             model = NodeVersionORM if kind == "node" else EdgeVersionORM
+            stmt = select(model.id, model.payload, model.content_hash).where(
+                model.graph_id == gid, model.id == any_(bindparam("vids", type_=ARRAY(Text))))
             for chunk in _chunks(vids, _IN_LIST_MAX):
-                for vid, payload in (await s.execute(
-                    select(model.id, model.payload).where(model.graph_id == gid, model.id.in_(chunk))
-                )).all():
+                for vid, payload, chash in (await s.execute(stmt, {"vids": list(chunk)})).all():
                     out[vid] = payload
+                    if hashes is not None:
+                        hashes[vid] = chash
         return out
 
     async def _changed_in_window(self, s, graph_id, branch_id, from_seq, to_seq) -> set:
@@ -13388,22 +13626,123 @@ class GraphVersioningService:
             graph = await s.get(GraphORM, graph.fork_parent_graph_id)
         return layers
 
+    async def _newest_rows(self, execute, graph_id: str, branch_id: str, ids: Sequence[str], seq: int,
+                           columns: Callable[[Any, str], Sequence[Any]]) -> Dict[str, Tuple[str, tuple]]:
+        """Each of ``ids`` with a version row on ``branch_id`` at ``commit_seq <= seq``: its newest
+        such row's ``columns(model, kind)``, as ``{entity_id: (kind, row)}`` — what
+        :func:`_latest_versions` reads, at any depth of history.
+
+        A branch's head pointer names its newest version of every entity it ever wrote (a commit
+        moves the heads in the transaction that writes its versions). So an entity with no head on
+        the branch has no row there, and one whose head version is at or before ``seq`` is decided
+        by that version: a primary-key read of the heads, then of their version rows by id — never
+        a walk of the entity's history, which every earlier version of it and every other branch's
+        rows lengthen. Only an entity the branch changed after ``seq``, or a head whose version row
+        is not there, is probed in the log (:func:`_latest_versions`). The heads read is of a pointer
+        a later commit only moves past ``seq``, and the rest of rows that never change, so the answer
+        holds under READ COMMITTED whatever commits meanwhile.
+
+        Two statements, never one join of heads to versions: on a partition a large import has just
+        filled, the planner takes its stale estimate literally and loops over the graph's versions
+        once per head (:meth:`_head_index`). ``execute`` is the caller's (``s.execute``, or a plain
+        connection's). With ``GRAPHVER_HEADS_INDEX_READS`` off, the log decides every id."""
+        from . import heads_identity
+
+        out: Dict[str, Tuple[str, tuple]] = {}
+        id_list = list(dict.fromkeys(i for i in ids if i))
+        if not id_list:
+            return out
+        models = (("node", NodeVersionORM), ("edge", EdgeVersionORM))
+        if not heads_identity.reads_enabled():
+            for chunk in _chunks(id_list, _IN_LIST_MAX):
+                for kind, model in models:
+                    ids_ = [e for e in chunk if e not in out]
+                    if not ids_:
+                        break
+                    stmt = _latest_versions(model, columns(model, kind), graph_id, branch_id, seq)
+                    for eid, *row in (await execute(stmt, {"ids": ids_})).all():
+                        out[eid] = (kind, tuple(row))
+            return out
+        by_vid = {kind: select(model.id, model.commit_seq, *columns(model, kind)).where(
+                      model.graph_id == graph_id, model.id == any_(bindparam("vids", type_=ARRAY(Text))))
+                  for kind, model in models}
+        for chunk in _chunks(id_list, _IN_LIST_MAX):
+            heads = (await execute(_HEADS_BY_ID, {"graph_id": graph_id, "branch_id": branch_id,
+                                                   "ids": list(chunk)})).all()
+            if not heads:
+                continue
+            # Each head's version in its kind's table, then the other's (a head whose kind went stale).
+            pending = {vid: (eid, kind) for eid, kind, vid in heads}
+            found: Dict[str, Tuple[str, int, tuple]] = {}
+            for own in (True, False):
+                for kind, _model in models:
+                    vids = [vid for vid, (_e, k) in pending.items() if (k == kind) == own]
+                    if not vids:
+                        continue
+                    for vid, commit_seq, *row in (await execute(by_vid[kind], {"vids": vids})).all():
+                        eid, _k = pending.pop(vid)
+                        found[eid] = (kind, commit_seq, tuple(row))
+            probe: Dict[str, str] = {}
+            for eid, kind, _vid in heads:
+                got = found.get(eid)
+                if got is not None and got[1] <= seq:
+                    out[eid] = (got[0], got[2])
+                else:
+                    probe[eid] = kind
+            # Changed after ``seq`` (or a head without its row): the log decides, as it always did —
+            # in the head's kind's table, and in the other's only for what that one lacks.
+            for own in (True, False):
+                for kind, model in models:
+                    ids_ = [e for e, k in probe.items() if (k == kind) == own and e not in out]
+                    if not ids_:
+                        continue
+                    stmt = _latest_versions(model, columns(model, kind), graph_id, branch_id, seq)
+                    for eid, *row in (await execute(stmt, {"ids": ids_})).all():
+                        out[eid] = (kind, tuple(row))
+        return out
+
+    async def _window_starts(self, s, graph_id: str, branch_id: str, ids_by_kind: Dict[str, Sequence[str]],
+                             seq: int, columns: Callable[[Any, str], Sequence[Any]]
+                             ) -> Dict[Tuple[str, str], tuple]:
+        """:meth:`_newest_rows` of entities each known to have changed on ``branch_id`` after ``seq``
+        — a window's, as they were at its start — by kind (``ids_by_kind``), as ``{(kind,
+        entity_id): row}``. Their heads could only send them to the log, so it is probed straight
+        away, in their own kind's table only. A fork's ``main`` reads its parent's for what it has
+        no row of (:meth:`_layers`)."""
+        out: Dict[Tuple[str, str], tuple] = {}
+        if not any(ids_by_kind.values()):
+            return out
+        layers = await self._layers(s, graph_id, branch_id, seq)
+        gid, bid, at = layers[0]
+        for kind, model in (("node", NodeVersionORM), ("edge", EdgeVersionORM)):
+            stmt = _latest_versions(model, columns(model, kind), gid, bid, at)
+            for chunk in _chunks(list(dict.fromkeys(ids_by_kind.get(kind) or ())), _IN_LIST_MAX):
+                for eid, *row in (await s.execute(stmt, {"ids": list(chunk)})).all():
+                    out[(kind, eid)] = tuple(row)
+        rest = {(k, e) for k, ids in ids_by_kind.items() for e in ids if (k, e) not in out}
+        for gid, bid, at in layers[1:]:
+            if not rest:
+                break
+            rows = await self._newest_rows(s.execute, gid, bid, sorted({e for _k, e in rest}), at, columns)
+            for eid, (kind, row) in rows.items():
+                if (kind, eid) in rest:
+                    out[(kind, eid)] = row
+                    rest.discard((kind, eid))
+        return out
+
     async def _values_at(self, s, graph_id, branch_id, ids, seq) -> Dict[str, Optional[dict]]:
-        """Latest value (``commit_seq <= seq``) per entity in *ids* — O(ids), one index probe each
-        (:func:`_latest_versions`). Deleted → ``None``; absent ids omitted. A fork's
-        ``main`` reads its parent's for what it has no row of (:meth:`_layers`)."""
+        """Latest value (``commit_seq <= seq``) per entity in *ids* — O(ids), from the branch's
+        heads (:meth:`_newest_rows`). Deleted → ``None``; absent ids omitted. A fork's ``main``
+        reads its parent's for what it has no row of (:meth:`_layers`)."""
         out: Dict[str, Optional[dict]] = {}
         id_list = list(dict.fromkeys(ids))
         if not id_list:
             return out
         for gid, bid, at in await self._layers(s, graph_id, branch_id, seq):
-            for model in (NodeVersionORM, EdgeVersionORM):
-                # The ids go as one array, a chunk at a time: an IN list of thousands is compiled
-                # one bind at a time, and a cascade delete can touch tens of thousands.
-                stmt = _latest_versions(model, (model.op, model.payload), gid, bid, at)
-                for chunk in _chunks(id_list, _IN_LIST_MAX):
-                    for eid, op, payload in (await s.execute(stmt, {"ids": list(chunk)})).all():
-                        out[eid] = None if op == "delete" else payload
+            rows = await self._newest_rows(s.execute, gid, bid, id_list, at,
+                                           lambda model, _kind: (model.op, model.payload))
+            for eid, (_kind, (op, payload)) in rows.items():
+                out[eid] = None if op == "delete" else payload
             id_list = [i for i in id_list if i not in out]
             if not id_list:
                 break
@@ -13421,21 +13760,39 @@ class GraphVersioningService:
         # loop: the ids go as one array, not an IN list compiled one bind at a time, and the rows
         # come back plain, without the ORM's loading.
         conn = await s.connection()
+
+        def named(model, kind):
+            return (model.op, model.content_hash,
+                    *((model.urn, model.entity_type, null(), null(), model.display_name,
+                       model.qualified_name) if kind == "node"
+                      else (null(), model.edge_type, model.source_entity_id, model.target_entity_id,
+                            null(), null())))
+
         for gid, bid, at in await self._layers(s, graph_id, branch_id, seq):
-            seen: set = set()
-            for kind, model in (("node", NodeVersionORM), ("edge", EdgeVersionORM)):
-                named = ((model.urn, model.entity_type, null(), null(), model.display_name,
-                          model.qualified_name) if kind == "node"
-                         else (null(), model.edge_type, model.source_entity_id,
-                               model.target_entity_id, null(), null()))
-                stmt = _latest_versions(model, (model.op, model.content_hash, *named), gid, bid, at)
-                for chunk in _chunks(id_list, _IN_LIST_MAX):
-                    for eid, op, chash, urn, typ, src, tgt, name, qname in (
-                            await conn.execute(stmt, {"ids": list(chunk)})).all():
-                        seen.add(eid)
-                        if op != "delete" and chash not in (_HASH_EMPTY, _HASH_NONE):
-                            out[eid] = _Stored(kind, chash, urn, typ, src, tgt, name, qname)
-            id_list = [i for i in id_list if i not in seen]     # a fork's: on to its parent's
+            rows = await self._newest_rows(conn.execute, gid, bid, id_list, at, named)
+            for eid, (kind, (op, chash, urn, typ, src, tgt, name, qname)) in rows.items():
+                if op != "delete" and chash not in (_HASH_EMPTY, _HASH_NONE):
+                    out[eid] = _Stored(kind, chash, urn, typ, src, tgt, name, qname)
+            id_list = [i for i in id_list if i not in rows]     # a fork's: on to its parent's
+            if not id_list:
+                break
+        return out
+
+    async def _skeleton_rows_at(self, s, graph_id, branch_id, ids, seq) -> Dict[str, tuple]:
+        """Each of ``ids`` with a version row at ``seq``, as :meth:`_skeletons_at` reads it: the table
+        it is in and its :func:`_skeleton_columns` — ``(kind, op, hash, urn, type, source,
+        target)``. One read for what :meth:`_hashes_at` and :meth:`_skeletons_at` would each give
+        of the same ids (:func:`_plan_and_prior`). The rows come back plain, as ``_hashes_at``'s."""
+        out: Dict[str, tuple] = {}
+        id_list = list(dict.fromkeys(ids))
+        if not id_list:
+            return out
+        conn = await s.connection()
+        for gid, bid, at in await self._layers(s, graph_id, branch_id, seq):
+            rows = await self._newest_rows(conn.execute, gid, bid, id_list, at, _skeleton_columns)
+            for eid, (kind, row) in rows.items():
+                out[eid] = (kind, *row)
+            id_list = [i for i in id_list if i not in rows]     # a fork's: on to its parent's
             if not id_list:
                 break
         return out
@@ -13451,27 +13808,62 @@ class GraphVersioningService:
         if not id_list:
             return out
         for gid, bid, at in await self._layers(s, graph_id, branch_id, seq):
-            for kind, model in (("node", NodeVersionORM), ("edge", EdgeVersionORM)):
-                named = ((model.urn, model.entity_type, null(), null()) if kind == "node" else
-                         (null(), func.coalesce(model.edge_type, model.payload["edge_type"].astext),
-                          model.source_entity_id, model.target_entity_id))
-                stmt = _latest_versions(model, (model.op, model.content_hash, *named), gid, bid, at)
-                for chunk in _chunks(id_list, _IN_LIST_MAX):
-                    for eid, op, chash, urn, typ, src, tgt in (
-                            await s.execute(stmt, {"ids": list(chunk)})).all():
-                        if op == "delete" or chash == _HASH_NONE:    # a null payload reads as None too
-                            out[eid] = None
-                        elif chash == _HASH_EMPTY:
-                            out[eid] = {}
-                        elif kind == "node":
-                            out[eid] = {k: v for k, v in (("urn", urn), ("entityType", typ)) if v is not None}
-                        else:
-                            out[eid] = {k: v for k, v in (("edgeType", typ), ("sourceEntityId", src),
-                                                          ("targetEntityId", tgt)) if v}
+            rows = await self._newest_rows(s.execute, gid, bid, id_list, at, _skeleton_columns)
+            for eid, (kind, row) in rows.items():
+                out[eid] = _skeleton_of(kind, *row)
             id_list = [i for i in id_list if i not in out]      # a fork's: on to its parent's
             if not id_list:
                 break
         return out
+
+    async def _property_names_at(self, s, graph_id, branch_id, ids, seq, *, native: bool = False,
+                                 through: Optional[int] = None) -> Dict[str, Optional[Set[str]]]:
+        """Each of ``ids``' user property names — its payload's ``properties`` keys — at ``seq``, as
+        :meth:`_values_at` would give them, but read in SQL (``_PROPERTY_NAMES_PATH``): the names,
+        never the payload. Deleted → None; absent ids omitted. What a projection that rewrites an
+        entity may have to strip from what it held.
+
+        ``native``: only the names whose value FalkorDB stores as a property (a scalar, or a flat
+        list of scalars: ``_NATIVE_NAMES_PATH``, as ``_is_native_value`` has it). ``through``: also
+        the names of every version the branch itself wrote after ``seq`` up to ``through``."""
+        out: Dict[str, Optional[Set[str]]] = {}
+        id_list = list(dict.fromkeys(ids))
+        if not id_list:
+            return out
+
+        def named(model, _kind):
+            return (model.op, _property_names_column(model, native))
+
+        later = (await self._property_names_after(s, graph_id, branch_id, id_list, seq, through,
+                                                  native=native)
+                 if through is not None and through > seq else {})
+        for gid, bid, at in await self._layers(s, graph_id, branch_id, seq):
+            rows = await self._newest_rows(s.execute, gid, bid, id_list, at, named)
+            for eid, (_kind, (op, names)) in rows.items():
+                out[eid] = None if op == "delete" else set(names or ())
+            id_list = [i for i in id_list if i not in out]      # a fork's: on to its parent's
+            if not id_list:
+                break
+        for eid, names in later.items():
+            out[eid] = (out.get(eid) or set()) | names
+        return out
+
+    async def _property_names_after(self, s, graph_id, branch_id, ids, seq: int, through: int, *,
+                                    native: bool, kind: Optional[str] = None) -> Dict[str, Set[str]]:
+        """The property names (``native``: only those FalkorDB stores natively) of every version
+        ``branch_id`` wrote of each of ``ids`` after ``seq`` up to ``through``; an id with none is
+        left out. ``kind``: the ids are all of it, so only its table is read."""
+        later: Dict[str, Set[str]] = {}
+        for model in ((NodeVersionORM, EdgeVersionORM) if kind is None else
+                      (NodeVersionORM if kind == "node" else EdgeVersionORM,)):
+            stmt = select(model.entity_id, _property_names_column(model, native)).where(
+                model.graph_id == graph_id, model.branch_id == branch_id,
+                model.entity_id == any_(bindparam("ids", type_=ARRAY(Text))),
+                model.commit_seq > seq, model.commit_seq <= through)
+            for chunk in _chunks(list(ids), _IN_LIST_MAX):
+                for eid, names in (await s.execute(stmt, {"ids": list(chunk)})).all():
+                    later.setdefault(eid, set()).update(names or ())
+        return later
 
     async def _head_index(self, s, graph_id: str, branch_id: str) -> Dict[str, "_Head"]:
         """A branch's own heads without their payloads: a :class:`_Head` per entity it changed —
@@ -13577,9 +13969,19 @@ class GraphVersioningService:
         base_seq = branch.base_commit_seq or 0
         if as_of_seq is not None:
             base_seq = min(base_seq, as_of_seq)
-        out = await self._values_at(s, graph_id, main_id, ids, base_seq)
+        # The draft's own rows first, then main only for the ids the draft never wrote: an import's
+        # edge window names ends its node windows rewrote, and read them all from main too.
         overlay_seq = (1 << 62) if as_of_seq is None else as_of_seq
-        out.update(await self._values_at(s, graph_id, branch_id, ids, overlay_seq))
+        out = await self._values_at(s, graph_id, branch_id, ids, overlay_seq)
+        out.update(await self._values_at(s, graph_id, main_id, [i for i in ids if i not in out], base_seq))
+        return out
+
+    async def _known_values(self, s, graph_id: str, branch_id: str, ids,
+                            known: Optional[KnownState]) -> Dict[str, Optional[dict]]:
+        """:meth:`_current_values` of ``ids``, taking each ``known`` holds as it was read."""
+        held = known.values if known is not None else {}
+        out = {e: json.loads(held[e]) for e in ids if e in held}
+        out.update(await self._current_values(s, graph_id, branch_id, [e for e in ids if e not in out]))
         return out
 
     async def _current_skeletons(
@@ -13599,9 +14001,9 @@ class GraphVersioningService:
         base_seq = branch.base_commit_seq or 0
         if as_of_seq is not None:
             base_seq = min(base_seq, as_of_seq)
-        out = await self._skeletons_at(s, graph_id, main_id, ids, base_seq)
         overlay_seq = (1 << 62) if as_of_seq is None else as_of_seq
-        out.update(await self._skeletons_at(s, graph_id, branch_id, ids, overlay_seq))
+        out = await self._skeletons_at(s, graph_id, branch_id, ids, overlay_seq)
+        out.update(await self._skeletons_at(s, graph_id, main_id, [i for i in ids if i not in out], base_seq))
         return out
 
     async def _current_urns(
@@ -13666,16 +14068,25 @@ class GraphVersioningService:
 
     async def _incident_edge_ids(
         self, s, graph_id: str, branch_id: str, node_ids, *, sides=("source", "target"),
-        edge_types: Optional[Collection[str]] = None,
+        edge_types: Optional[Collection[str]] = None, as_of_seq: Optional[int] = None,
     ) -> set:
         """Ids of every edge that ever touched *node_ids* on the branch's own layers — ``main`` and,
         for a draft, the draft, and for a fork's ``main`` its parent's (the rows
         :meth:`_current_values` composes) — via ix_ev_source/ix_ev_target. ``edge_types``
         (upper-case) narrows to those types, keeping rows whose type column is unset so a
-        payload-only spelling is still judged."""
+        payload-only spelling is still judged.
+
+        ``as_of_seq``: the state the caller reads the candidates at. Every caller that reads them
+        anywhere but at the branch's head must pass it: at the head, the edges whose head touches
+        *node_ids* answer (:meth:`_incident_from_heads`), and an edge that touched them only
+        earlier is not among those."""
         ids = list(node_ids)
         if not ids:
             return set()
+        heads = await self._incident_from_heads(s, graph_id, branch_id, ids, sides, edge_types,
+                                                as_of_seq)
+        if heads is not None:
+            return heads
         main_id = await self._main_branch_id(s, graph_id)
         layers = [(graph_id, [main_id] if branch_id == main_id else [main_id, branch_id])]
         layers += [(gid, [bid]) for gid, bid, _at in (await self._layers(s, graph_id, main_id, 0))[1:]]
@@ -13692,6 +14103,50 @@ class GraphVersioningService:
                 for chunk in _chunks(ids, _IN_LIST_MAX):   # one array a chunk (see _values_at)
                     cand.update((await s.execute(stmt.distinct(), {"ids": list(chunk)})).scalars().all())
         return cand
+
+    async def _incident_from_heads(self, s, graph_id: str, branch_id: str, ids: List[str],
+                                   sides: Sequence[str], edge_types: Optional[Collection[str]],
+                                   as_of_seq: Optional[int] = None) -> Optional[set]:
+        """:meth:`_incident_edge_ids` through the heads' identity (heads_identity.py): the edges
+        whose head on ``main`` — and on the draft, for one — has an end among ``ids``, whatever
+        their history. Only when every layer read is at its head: ``main`` of a graph that is no
+        fork, or a draft based on ``main``'s head — read again after the heads, so a commit landing
+        meanwhile sends the read to the log instead. None otherwise (the log answers)."""
+        from . import heads_identity
+
+        graph = await s.get(GraphORM, graph_id)
+        if graph is None or graph.fork_parent_graph_id:
+            return None
+        main_id = await self._main_branch_id(s, graph_id)
+        head = graph.main_head_commit_seq
+        if as_of_seq is not None and (as_of_seq < head or branch_id != main_id):
+            return None                                  # read as of an earlier commit: the log
+        branches = [main_id]
+        if branch_id != main_id:
+            draft = await s.get(BranchORM, branch_id)
+            if draft is None or (draft.base_commit_seq or 0) != head:
+                return None
+            branches.append(branch_id)
+        if not await heads_identity.usable(s, [graph_id]):
+            return None
+        conn = await s.connection()
+        typed = edge_types is not None
+        cand: set = set()
+        for side in sides:
+            col = "source_entity_id" if side == "source" else "target_entity_id"
+            stmt = text(
+                f"SELECT entity_id FROM {EntityHeadORM.__table__.fullname} WHERE graph_id = :g "
+                f"AND branch_id = ANY(:bids) AND {col} = ANY(:ids) AND {col} IS NOT NULL "
+                "AND NOT is_tombstone"
+                + (" AND (upper(edge_type) = ANY(:types) OR edge_type IS NULL)" if typed else "")
+            ).bindparams(bindparam("bids", type_=ARRAY(Text)), bindparam("ids", type_=ARRAY(Text)),
+                         *([bindparam("types", type_=ARRAY(Text))] if typed else []))
+            for chunk in _chunks(ids, _IN_LIST_MAX):
+                cand.update((await conn.execute(stmt, {
+                    "g": graph_id, "bids": branches, "ids": list(chunk),
+                    **({"types": list(edge_types)} if typed else {})})).scalars())
+        now = (await conn.execute(select(GraphORM.main_head_commit_seq).where(GraphORM.id == graph_id))).scalar()
+        return cand if now == head else None
 
     async def _some_incident_edge_ids(
         self, s, graph_id: str, branch_id: str, node_ids, *, side: str = "source",
@@ -13734,7 +14189,7 @@ class GraphVersioningService:
     ) -> Dict[str, dict]:
         """Currently-live edges on a branch incident to any of *node_ids* — bounded by
         node degree via ix_ev_source/ix_ev_target. Returns {edge_entity_id: payload}."""
-        cand = await self._incident_edge_ids(s, graph_id, branch_id, node_ids)
+        cand = await self._incident_edge_ids(s, graph_id, branch_id, node_ids, as_of_seq=as_of_seq)
         vals = await self._current_values(s, graph_id, branch_id, cand, as_of_seq)
         return {eid: p for eid, p in vals.items() if p is not None}
 
@@ -14791,6 +15246,82 @@ _PG_MAX_BIND_PARAMS = 32000
 # Max ids in a single ``... IN (:ids)`` predicate (the list dominates the param count;
 # a handful of fixed predicates add the rest) — keeps a cascade's bounded reads safe.
 _IN_LIST_MAX = 20000
+#: Database errors a write lost to a concurrent writer, which re-running it settles
+#: (:meth:`GraphVersioningService._retry_seq`): a deadlock, a serialization failure, a lock wait past
+#: its lock_timeout.
+_RETRYABLE_SQLSTATES = frozenset({"40P01", "40001", "55P03"})
+
+
+#: A branch's head pointers for the ids bound as ``ids`` (:meth:`GraphVersioningService._newest_rows`).
+_HEADS_BY_ID = select(EntityHeadORM.entity_id, EntityHeadORM.entity_kind, EntityHeadORM.head_version_id).where(
+    EntityHeadORM.graph_id == bindparam("graph_id"), EntityHeadORM.branch_id == bindparam("branch_id"),
+    EntityHeadORM.entity_id == any_(bindparam("ids", type_=ARRAY(Text))))
+
+
+#: A payload's user property names, as a JSON array: its ``properties`` keys, none when they are
+#: not an object, NULL when it holds none (:meth:`GraphVersioningService._property_names_at`).
+_PROPERTY_NAMES_PATH = 'strict $ ? (@.type() == "object").keyvalue().key'
+#: The names of those whose value is native to FalkorDB: a string, number or boolean, or an array
+#: of only those (empty included) — ``falkordb_provider._is_native_value``.
+_NATIVE_NAMES_PATH = (
+    'strict $ ? (@.type() == "object").keyvalue() ? (@.value.type() == "string" '
+    '|| @.value.type() == "number" || @.value.type() == "boolean" || (@.value.type() == "array" '
+    '&& !exists(@.value[*] ? (!(@.type() == "string" || @.type() == "number" '
+    '|| @.type() == "boolean"))))).key')
+
+
+def _skeleton_columns(model, kind: str) -> tuple:
+    """The columns :func:`_skeleton_of` reads of a version row: its op and stored hash, a node's
+    urn and type, an edge's type and ends — never its payload, but for an edge's type that only
+    its payload has."""
+    return (model.op, model.content_hash,
+            *((model.urn, model.entity_type, null(), null()) if kind == "node" else
+              (null(), func.coalesce(model.edge_type, model.payload["edge_type"].astext),
+               model.source_entity_id, model.target_entity_id)))
+
+
+def _skeleton_of(kind: str, op, chash, urn, typ, src, tgt) -> Optional[dict]:
+    """An entity as :meth:`GraphVersioningService._skeletons_at` gives it, from its version row's
+    :func:`_skeleton_columns`: a node as ``{urn, entityType}``, an edge as ``{edgeType,
+    sourceEntityId, targetEntityId}``, an empty payload as ``{}``; None for a delete or a null
+    payload."""
+    if op == "delete" or chash == _HASH_NONE:
+        return None
+    if chash == _HASH_EMPTY:
+        return {}
+    if kind == "node":
+        return {k: v for k, v in (("urn", urn), ("entityType", typ)) if v is not None}
+    return {k: v for k, v in (("edgeType", typ), ("sourceEntityId", src), ("targetEntityId", tgt)) if v}
+
+
+def _planned_stored(kind: str, op, chash, *_identity) -> Optional[_Stored]:
+    """An entity's :class:`_Stored` as far as a squash's plan reads it (:func:`_plan_squash`: its
+    kind and hash), from its version row's :func:`_skeleton_columns`; None where
+    :meth:`GraphVersioningService._hashes_at` gives none (a delete, an empty or a null payload)."""
+    if op == "delete" or chash in (_HASH_EMPTY, _HASH_NONE):
+        return None
+    return _Stored(kind, chash, None, None)
+
+
+def _plan_and_prior(rows: Mapping[str, tuple]) -> Tuple[Dict[str, _Stored], Dict[str, Optional[dict]]]:
+    """Entities' version rows at a seq (:meth:`GraphVersioningService._skeleton_rows_at`) as the
+    two reads a squash makes of them: what ``_hashes_at`` gives as far as its plan reads it
+    (:func:`_planned_stored`), and what ``_skeletons_at`` gives, the values its gates judge against
+    (:func:`_skeleton_of`) — pure CPU, run in a thread."""
+    plan = {}
+    for eid, row in rows.items():
+        st = _planned_stored(*row)
+        if st is not None:
+            plan[eid] = st
+    return plan, {eid: _skeleton_of(*row) for eid, row in rows.items()}
+
+
+def _property_names_column(model, native: bool):
+    """A version row's user property names, as a JSON array, read in SQL
+    (:meth:`GraphVersioningService._property_names_at`): with ``native``, only those whose value
+    FalkorDB stores as a property."""
+    path = cast(literal(_NATIVE_NAMES_PATH if native else _PROPERTY_NAMES_PATH), JSONPATH)
+    return func.jsonb_path_query_array(model.payload["properties"], path, type_=JSONB)
 
 
 def _latest_versions(model, columns: Sequence[Any], graph_id: str, branch_id: str, seq: int):
