@@ -20,7 +20,7 @@ and only by a projector given the graph's containment types (``containment_resol
 else every statement is as it was.
 
 Which relationships contain is the ontology's (``projection_target.resolve_containment_edge_types``),
-matched without case in the key's own spelling (``reconcile.spelling_key``). The types are written
+matched without case in the key's own spelling (:func:`spelling_key`). The types are written
 into each statement's text, never passed as a parameter: a quarantined statement is replayed from
 its text and its one list parameter alone (``FalkorProjector._quarantine``).
 
@@ -44,8 +44,6 @@ from typing import Iterable, Optional, Tuple
 
 from backend.common.derived_artifacts import HELPER_META_LABEL
 
-from .reconcile import spelling_key
-
 #: Bumped when what the helpers mean, or how they are written, changes: a stamp of another
 #: version is not trusted, and the backfill writes them again.
 HELPERS_VERSION = 1
@@ -57,6 +55,14 @@ MARK_DIRTY = f"MATCH (m:{HELPER_META_LABEL}) SET m.gxDirty = true, m.gxAt = time
 #: The key's stamp, read whole (:class:`Stamp`).
 STAMP_READ = (f"MATCH (m:{HELPER_META_LABEL}) RETURN m.gxVersion, m.gxDigest, m.gxReady, "
               "m.gxDirty, m.gxCursor, m.gxEpoch LIMIT 1")
+
+
+def spelling_key(t: str) -> str:
+    """A type as a key's spellings are recorded under, any casing of it the same type:
+    ``reconcile.spelling_key``'s rule (the provider's label sanitizing, upper-cased), written here
+    so this module imports nothing of the projector's or the provider's, which both read it. A
+    test holds the two equal."""
+    return "".join(c if c.isalnum() or c == "_" else "_" for c in str(t)).upper()
 
 
 @dataclass(frozen=True)

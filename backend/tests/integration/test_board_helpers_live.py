@@ -274,7 +274,8 @@ class _Key:
         delete = self.proj._hub_safe_delete(self.g, f"MATCH (n:{label} {{urn: $u}})",
                                             P._delete_nodes_cypher(label, H), "urns")
         self._drop_nodes([eid])
-        assert await delete(node["urn"], TimeoutError("a hub"))
+        deleted = await delete(node["urn"], TimeoutError("a hub"))
+        assert deleted
 
     async def parallel_copy(self):
         keys = [k for k in self.edges if k[0] != FLOWS]

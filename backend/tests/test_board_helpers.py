@@ -17,9 +17,10 @@ import pytest
 
 from backend.app.services.versioning import config
 from backend.app.services.versioning import projection as P
+from backend.app.services.versioning import reconcile
 from backend.app.services.versioning.board_helpers import (
     EDGE_CREATED, EDGE_DELETED, HELPERS, HELPERS_VERSION, MARK_DIRTY, NODE_CREATED, Helpers,
-    hub_page_deleted, loose_deleted, node_released, parents_moved,
+    hub_page_deleted, loose_deleted, node_released, parents_moved, spelling_key,
 )
 
 H = Helpers.of(["CONTAINS", "has_schema", "contains"])
@@ -35,6 +36,12 @@ def test_containment_types_are_matched_without_case_in_the_keys_spelling():
     assert H.contains("has-schema")             # an owned key spells it with an underscore
     assert not H.contains("FLOWS_TO")
     assert H.types == T
+
+
+@pytest.mark.parametrize("t", ["contains", "HAS_COLUMN", "has-column", "Has Column", "`CONTAINS`",
+                               "a.b/c", "Ünïcode_ß", "数据", "", "123", None])
+def test_the_spelling_key_is_reconciles(t):
+    assert spelling_key(t) == reconcile.spelling_key(t)
 
 
 def test_the_digest_follows_the_types_and_the_version():
