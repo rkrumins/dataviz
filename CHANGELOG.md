@@ -122,7 +122,8 @@ five times the changes.
   The versioning worker builds the four partial indexes online, partition by partition, and fills
   the columns of existing graphs' heads in the background. Until a graph is done, its imports look
   entities up as before.
-- **`GRAPHVER_HEADS_INDEX_READS=0`** turns the new lookups off.
+- **`GRAPHVER_HEADS_INDEX_READS=0`** sends every read this release moved onto the heads back to
+  the version log: the lookups by key, and the reads of an entity by id as of a commit.
 - **`GRAPHVER_GC_YOUNG_THRESHOLD`** (default `50000`) is the young-generation garbage-collection
   threshold the versioning worker sets at start-up; `0` leaves Python's own.
 - **`20261206_1000_gv_import_payloads`** creates `graphver.import_row_payloads` and lets

@@ -243,7 +243,10 @@ class VersionLayer:
         is probed in the log, one backward index probe each (:func:`_latest_versions`) — where a
         ``DISTINCT ON`` sorted every version each entity ever had, on every branch, payloads
         included. Two statements, never one join: on a partition a large import has just filled,
-        the planner's stale estimate loops over the versions once per head."""
+        the planner's stale estimate loops over the versions once per head. With
+        ``GRAPHVER_HEADS_INDEX_READS`` off, every id is probed in the log."""
+        from .. import heads_identity
+
         model = _model(kind)
         columns = _columns(model, kind, payload)
         by_vid = select(*columns, model.commit_seq).where(model.graph_id == self.graph_id, model.id == _VIDS)
@@ -253,6 +256,11 @@ class VersionLayer:
         if not ids:
             return out
         async with _session() as s:
+            if not heads_identity.reads_enabled():
+                for chunk in _chunks(ids, _LOOKUP_CHUNK):
+                    for r in (await s.execute(probe_stmt, {"ids": list(chunk)})).all():
+                        out[r[0]] = _winner(kind, self.graph_id, r)
+                return out
             for chunk in _chunks(ids, _LOOKUP_CHUNK):
                 heads = (await s.execute(_HEADS, {"graph_id": self.graph_id, "branch_id": self.branch_id,
                                                   "ids": list(chunk)})).all()

@@ -13620,12 +13620,24 @@ class GraphVersioningService:
         Two statements, never one join of heads to versions: on a partition a large import has just
         filled, the planner takes its stale estimate literally and loops over the graph's versions
         once per head (:meth:`_head_index`). ``execute`` is the caller's (``s.execute``, or a plain
-        connection's)."""
+        connection's). With ``GRAPHVER_HEADS_INDEX_READS`` off, the log decides every id."""
+        from . import heads_identity
+
         out: Dict[str, Tuple[str, tuple]] = {}
         id_list = list(dict.fromkeys(i for i in ids if i))
         if not id_list:
             return out
         models = (("node", NodeVersionORM), ("edge", EdgeVersionORM))
+        if not heads_identity.reads_enabled():
+            for chunk in _chunks(id_list, _IN_LIST_MAX):
+                for kind, model in models:
+                    ids_ = [e for e in chunk if e not in out]
+                    if not ids_:
+                        break
+                    stmt = _latest_versions(model, columns(model, kind), graph_id, branch_id, seq)
+                    for eid, *row in (await execute(stmt, {"ids": ids_})).all():
+                        out[eid] = (kind, tuple(row))
+            return out
         by_vid = {kind: select(model.id, model.commit_seq, *columns(model, kind)).where(
                       model.graph_id == graph_id, model.id == any_(bindparam("vids", type_=ARRAY(Text))))
                   for kind, model in models}

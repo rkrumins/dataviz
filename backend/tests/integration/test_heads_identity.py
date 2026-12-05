@@ -157,7 +157,9 @@ def test_a_writer_from_before_the_columns_has_its_heads_filled_by_the_trigger():
     _run(case)
 
 
-def test_a_graph_made_before_the_columns_is_backfilled_then_read_through_its_heads():
+def test_a_graph_made_before_the_columns_is_backfilled_then_read_through_its_heads(monkeypatch):
+    monkeypatch.setenv("GRAPHVER_HEADS_INDEX_READS", "1")       # read through them, whatever runs this
+
     async def case(svc):
         gid = (await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws1",
                                       actor="alice"))["graph_id"]
