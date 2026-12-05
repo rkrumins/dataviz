@@ -25,11 +25,14 @@ export interface EstateShape {
   /** One nested container in this many is huge: this many tables. */
   hugeEvery: number
   hugeTables: number
+  /** 1: each system after a domain's first also holds the first application of the system before
+   *  it, which then has two parents. */
+  shared: number
 }
 
 export const DEFAULT_SHAPE: EstateShape = {
   domains: 12, systems: 8, applications: 6, containers: 5, nested: 4, tables: 40, columns: 25,
-  hugeEvery: 13, hugeTables: 1200,
+  hugeEvery: 13, hugeTables: 1200, shared: 0,
 }
 
 const DOMAINS = ['Finance', 'Sales', 'Marketing', 'Risk', 'Operations', 'People', 'Product', 'Supply Chain', 'Customer', 'Data Platform', 'Security', 'Legal', 'Treasury', 'Procurement', 'Analytics', 'Compliance']
@@ -68,7 +71,7 @@ export function parentOf(urn: string): string | null {
 export function childCountOf(urn: string, shape: EstateShape): number {
   switch (levelOf(urn)) {
     case 'domain': return shape.systems
-    case 'system': return shape.applications
+    case 'system': return shape.applications + (heldToo(urn, shape) ? 1 : 0)
     case 'application': return shape.containers
     case 'container': return shape.nested
     case 'nested': return hash(urn) % shape.hugeEvery === 0 ? shape.hugeTables : shape.tables
@@ -161,6 +164,24 @@ export function nodeOf(urn: string, shape: EstateShape): GraphNode {
   } as unknown as GraphNode
 }
 
+/** What a system holds besides its own (`shared`): the first application of the system before it
+ *  in its domain. */
+function heldToo(urn: string, shape: EstateShape): string | null {
+  if (!shape.shared || levelOf(urn) !== 'system') return null
+  const [d, s] = parse(urn)
+  return s > 0 ? `d:${d}/s:${s - 1}/a:0` : null
+}
+
+/** Every container holding an entity, its own first (`shared`: a first application is also held by
+ *  the next system in its domain). */
+function parentsOf(urn: string, shape: EstateShape): string[] {
+  const p = parentOf(urn)
+  if (!p) return []
+  if (!shape.shared || levelOf(urn) !== 'application' || !urn.endsWith('/a:0')) return [p]
+  const [d, s] = parse(urn)
+  return s + 1 < shape.systems ? [p, `d:${d}/s:${s + 1}`] : [p]
+}
+
 const childLists = new WeakMap<EstateShape, Map<string, string[]>>()
 /** A container's children, in the server's order (by name, then id) — sorted once per container. */
 export function childrenOf(urn: string, shape: EstateShape): string[] {
@@ -168,9 +189,11 @@ export function childrenOf(urn: string, shape: EstateShape): string[] {
   if (!lists) childLists.set(shape, (lists = new Map()))
   const known = lists.get(urn)
   if (known) return known
-  const n = childCountOf(urn, shape)
+  const held = heldToo(urn, shape)
+  const n = childCountOf(urn, shape) - (held ? 1 : 0)
   const prefix = PREFIX[LEVELS[urn.split('/').length]]
   const ids = Array.from({ length: n }, (_, i) => `${urn}/${prefix}:${i}`)
+  if (held) ids.push(held)
   const sorted = ids.sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true }) || (a < b ? -1 : 1))
   lists.set(urn, sorted)
   return sorted
@@ -453,6 +476,7 @@ export function defaultEstate(shape: EstateShape): EstateModel {
     topLevel: () => topLevel(shape),
     childrenOf: (urn) => childrenOf(urn, shape),
     parentOf,
+    ...(shape.shared ? { parentsOf: (urn: string) => parentsOf(urn, shape) } : {}),
     nameOf,
     nodeOf: (urn) => nodeOf(urn, shape),
     dropCaches: () => { childLists.delete(shape); reverseLinks.delete(shape) },

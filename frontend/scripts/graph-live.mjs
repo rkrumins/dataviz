@@ -809,6 +809,29 @@ async function walk(page, { view }) {
     await list.waitFor({ state: 'hidden', timeout: 5000 }).then(() => ok('Esc closes the list'), () => fail('Esc did not close the keys’ list'))
   })
 
+  // ── Open level, the board's own: a level at a time, over the server's batch of first pages. The
+  // seed's 586 entities are fewer than a checkpoint's 2,000, so it never pauses here (the harness's
+  // `pause` screenshot does). ──
+  await attempt(page, 'Open level, twice', async () => {
+    await closeAll()
+    const button = page.getByRole('button', { name: /Open level/ }).first()
+    let before = new Set(await drawnIds(page))
+    for (const level of [1, 2]) {
+      await press(page, button)
+      await page.getByText(new RegExp(`^Opened level ${level} |^Everything inside`)).first().waitFor({ timeout: 60_000 })
+        .catch(() => { throw new Error(`Open level ${level}: the run never said it was done`) })
+      await settledAndSound(page, `Open level ${level}`)
+      await fit(page)
+      const now = await drawnIds(page)
+      const fresh = now.filter((id) => !before.has(id))
+      if (!fresh.length) throw new Error(`Open level ${level} drew nothing new`)
+      ok(`Open level ${level}: ${fresh.length} more cards drawn (${now.length} in all)`)
+      before = new Set(now)
+    }
+    await page.screenshot({ path: `${OUT}/graph-live-open-level.png` })
+    await closeAll()
+  })
+
   // ── An edit in a draft: made, saved, reloaded, discarded ──
   // In the seed's Snowflake platform: SILVER and GOLD hold datasets; TRANSFORMS links two of them.
   const draft = { silver: null, gold: null, renamed: null, original: null, added: null, partner: null }

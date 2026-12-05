@@ -532,6 +532,14 @@ Every new capability ships behind its own switch, off by default.
     or, in a search or where the board draws it nowhere, where the list first comes to it. In each
     other container a row says where it is — "payments-hub-events · in Payments Hub ›" — and Enter or
     a click goes to its row and selects it on the board.
+  - **The board at scale, checked in a browser:** five more of the graph harness's screenshots —
+    `alias` (and `alias:dark`): an application two systems hold, drawn once and as "Shown in …" in the
+    other system, in Islands and Tree, once in Flow, and listed once in the navigator; `pause`: Open
+    level stopped at its checkpoint of 2,000, Open level still to hand, and Load 2,000 more opening
+    the rest; `map` (and `map:dark`): the board's own map, its frame following the camera and a click
+    on a card there going to it. The harness's estate takes `shared=1`, under which each system after
+    a domain's first also holds the first application of the one before it. The real-stack walk opens
+    the board two levels with Open level.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

@@ -107,7 +107,7 @@ const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
     'focus:dark', 'arrange', 'restore', 'where', 'where:tree', 'where:flow', 'where:dark', 'reveal', 'search', 'search:dark', 'types', 'types:dark',
     'navigator', 'navigator:dark', 'navigator:business', 'morph', 'overview', 'overview:tree', 'overview:flow', 'overview:dark', 'trace', 'trace:dark',
     'edit', 'edit:dark', 'grip', 'connect', 'review', 'rules', 'rules:dark', 'status', 'empty', 'empty:failed', 'filter', 'isolate',
-    'shortcuts']
+    'shortcuts', 'alias', 'alias:dark', 'pause', 'map', 'map:dark']
 /** The board's Edge density per fixture (Display › Lines); the rest keep its default, Adaptive. */
 const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto', flow: 'auto', 'flow-columns': 'auto', hover: 'stubs' }
 
@@ -379,6 +379,10 @@ try {
       ...(name === 'empty' ? { domains: '0', blank: '1', ...(flags.includes('failed') ? { load: 'unavailable' } : {}) } : {}),
       // Tables wider than their first page (100 columns).
       ...(name === 'filter' ? { columns: '150' } : {}),
+      // An application two systems hold: each system's first is also held by the next one.
+      ...(name === 'alias' ? { shared: '1', domains: '3', applications: '4' } : {}),
+      // Domains whose first pages make 2,000 entities by the 20th: Open level's checkpoint.
+      ...(name === 'pause' ? { domains: '22', systems: '100', applications: '1' } : {}),
     })
     await page.goto(`http://localhost:${PORT}/graph-harness.html?${query}`)
     await page.waitForSelector(name === 'empty' ? '[data-testid="graph-board"]' : '.react-flow__node', { timeout: 30_000 })
@@ -1555,7 +1559,140 @@ try {
         .then(() => ok('⌘0 frames the board as Fit does'), async () => fail(spec, `⌘0 left the camera at ${JSON.stringify(await page.evaluate(() => window.__rf.getViewport()))}, not ${JSON.stringify(fitted)}`))
     }
 
-    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'search', 'types', 'navigator', 'morph', 'overview', 'trace', 'edit', 'grip', 'connect', 'empty', 'filter', 'isolate', 'shortcuts'].includes(name)) {
+    if (name === 'alias') {
+      // An application two systems hold: opened in its own system first, it is drawn there, and as
+      // an alias in the other, which says where the card is — in Islands and in Tree, as a closed
+      // card. Flow draws no alias: the card appears once, with its path.
+      const shared = 'd:0/s:0/a:0'
+      const alias = `alias:d:0/s:1:${shared}`
+      await openDomains(page, ['d:0', 'd:0/s:0', 'd:0/s:1'], spec)
+      const drawn = () => page.evaluate(({ shared, alias }) => ({
+        cards: window.__rf.getNodes().filter((n) => n.id === shared).length,
+        in: window.__rf.getInternalNode(shared)?.parentId ?? null,
+        alias: !!window.__rf.getInternalNode(alias),
+      }), { shared, alias })
+      const both = () => page.evaluate(() => window.__rf.fitView({ nodes: [{ id: 'd:0/s:0' }, { id: 'd:0/s:1' }], padding: 0.08 }))
+      let now = await drawn()
+      if (now.cards !== 1 || now.in !== 'd:0/s:0' || !now.alias) fail(spec, `${shared}: drawn ${now.cards}× (in ${now.in}); its alias in d:0/s:1 ${now.alias ? 'drawn' : 'not drawn'}`)
+      else ok(`${shared} is drawn once, in d:0/s:0, and as an alias in d:0/s:1`)
+      // The navigator lists it once too, and in d:0/s:1 a row saying where it is.
+      const says = (await page.locator(`[role="treeitem"][data-row="${CSS_ESCAPE(alias)}"]`).first().innerText({ timeout: 5000 }).catch(() => '')).replace(/\s+/g, ' ').trim()
+      const rows = await page.locator(`[role="treeitem"][data-row="${CSS_ESCAPE(shared)}"]`).count()
+      if (rows !== 1 || !/in Payments Hub/.test(says)) fail(spec, `the navigator lists ${shared} ${rows}×, and in d:0/s:1 says “${says}”`)
+      else ok(`the navigator lists it once, and in d:0/s:1 a row: “${says}”`)
+      // Read where a reader would: up close (off screen, the board draws none of it).
+      await centreOn(page, alias, 1)
+      await page.waitForTimeout(300)
+      const card = (await page.locator(`.react-flow__node[data-id="${CSS_ESCAPE(alias)}"]`).innerText({ timeout: 5000 }).catch(() => '')).replace(/\s+/g, ' ').trim()
+      if (!/Shown in/.test(card)) fail(spec, `the alias says “${card}”, not where its card is`)
+      else ok(`the alias says where its card is: “${card}”`)
+      checkGeometry(spec, await geometry(page))
+      await page.getByRole('radio', { name: 'Tree' }).click()
+      await page.waitForTimeout(800)
+      now = await drawn()
+      if (now.cards !== 1 || !now.alias) fail(spec, `in Tree: ${shared} drawn ${now.cards}×; its alias ${now.alias ? 'drawn' : 'not drawn'}`)
+      else ok('in Tree too: the card once, and its alias in the other system')
+      await checkTree(page, spec)
+      checkGeometry(spec, await geometry(page), { nested: false })
+      await both()
+      await page.mouse.move(5, 995)
+      await page.waitForTimeout(400)
+      await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-tree.png` })
+      await page.getByRole('radio', { name: 'Flow' }).click()
+      await page.waitForTimeout(800)
+      now = await drawn()
+      if (now.cards !== 1 || now.alias) fail(spec, `in Flow: ${shared} drawn ${now.cards}×, ${now.alias ? 'and an alias' : 'no alias'}`)
+      else ok('Flow draws the card once, and no alias')
+      // Islands again, for the board's own picture.
+      await page.getByRole('radio', { name: 'Islands' }).click()
+      await page.waitForTimeout(800)
+      await both()
+      await page.waitForTimeout(400)
+    }
+
+    if (name === 'pause') {
+      // 22 domains of 100 systems: Open level opens the 20 nearest — 2,000 entities, its checkpoint
+      // — and asks before the rest. Paused, the board is not busy (Open level would start afresh),
+      // and the notice's Load 2,000 more goes on: the other 2 open.
+      await settled(page)
+      const opened = () => page.evaluate(() => window.__rf.getNodes().filter((n) => /^d:\d+$/.test(n.id) && n.data?.entity?.expanded).length)
+      const level = page.getByRole('button', { name: /Open level/ }).first()
+      await press(page, level)
+      await page.getByText(/^Paused opening/).first().waitFor({ timeout: 30_000 })
+        .then(() => ok('Open level stops at its checkpoint and asks'), () => fail(spec, 'Open level never paused'))
+      await settled(page)
+      const first = await opened()
+      if (first !== 20) fail(spec, `${first} domains open at the checkpoint, not 20`)
+      else ok('20 domains open at the checkpoint (2,000 loaded), 2 waiting')
+      if (!(await level.isEnabled())) fail(spec, 'Open level is disabled while the run is paused')
+      else ok('paused, Open level can be pressed again')
+      // Its 2,000 entities land at once: one task longer than the dev build's budget — said here,
+      // and the budget holds for the rest. graph-scale times that landing on the production build,
+      // against PS2's targets (scale-fanout's "open level").
+      const landing = await page.evaluate(() => window.__longest)
+      console.log(`  · the landing of 2,000: a ${landing.toFixed(0)} ms task (dev build)`)
+      await page.evaluate(() => { window.__longest = 0 })
+      await page.evaluate(() => window.__rf.fitView({ padding: 0.04 }))
+      await page.mouse.move(5, 995)
+      await page.waitForTimeout(400)
+      await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-paused.png` })
+      await page.getByRole('button', { name: 'Load 2,000 more' }).first().click()
+      await page.waitForFunction(() => window.__rf.getNodes().filter((n) => /^d:\d+$/.test(n.id) && n.data?.entity?.expanded).length === 22, null, { timeout: 30_000 })
+        .then(() => ok('Load 2,000 more opens the other 2'), async () => fail(spec, `after Load 2,000 more, ${await opened()} of 22 domains open`))
+      await settled(page)
+      // And its 200 land on a board drawing 2,000: said too.
+      const more = await page.evaluate(() => window.__longest)
+      console.log(`  · the landing of 200 more, with 2,000 drawn: a ${more.toFixed(0)} ms task (dev build)`)
+      await page.evaluate(() => { window.__longest = 0 })
+      checkGeometry(spec, await geometry(page))
+      await page.evaluate(() => window.__rf.fitView({ padding: 0.04 }))
+      await page.waitForTimeout(400)
+    }
+
+    if (name === 'map') {
+      // The board's own map: its boxes, and the camera's frame, which follows the camera; a click
+      // on a card there goes to the card.
+      await openDomains(page, ['d:0', 'd:1'], spec)
+      await page.evaluate(() => window.__rf.fitView({ padding: 0.04 }))
+      await page.waitForTimeout(400)
+      const read = () => page.evaluate(() => {
+        const svg = document.querySelector('svg.gx-map')
+        return {
+          boxes: [...(svg?.querySelectorAll('path:not(.gx-map__mask)') ?? [])].filter((p) => (p.getAttribute('d') ?? '').length > 2).length,
+          frame: svg?.querySelector('.gx-map__mask')?.getAttribute('d') ?? '',
+        }
+      })
+      const before = await read()
+      if (!before.boxes) fail(spec, 'the map draws none of the board')
+      else ok(`the map draws the board (${before.boxes} paths)`)
+      await centreOn(page, 'd:1', 1.2)
+      await page.waitForTimeout(300)
+      if ((await read()).frame === before.frame) fail(spec, 'the camera moved, and the map’s frame did not')
+      else ok('the map’s frame follows the camera')
+      // d:0's header, where it is on the map: pressed, the board goes to d:0.
+      const at = await page.evaluate(() => {
+        const svg = document.querySelector('svg.gx-map')
+        const [bx, by, bw] = svg.getAttribute('viewBox').split(' ').map(Number)
+        const r = svg.getBoundingClientRect()
+        const k = bw / r.width
+        const n = window.__rf.getInternalNode('d:0')
+        return { x: r.left + (n.internals.positionAbsolute.x + (n.measured?.width ?? n.width) / 2 - bx) / k, y: r.top + (n.internals.positionAbsolute.y + 20 - by) / k }
+      })
+      await page.mouse.click(at.x, at.y)
+      await page.waitForTimeout(700)
+      const centred = await page.evaluate(() => {
+        const r = document.querySelector('.react-flow__node[data-id="d:0"]')?.getBoundingClientRect()
+        const b = document.querySelector('[data-testid="graph-board"]')?.getBoundingClientRect()
+        return !!r && !!b && Math.abs(r.x + r.width / 2 - (b.x + b.width / 2)) < b.width / 6 && Math.abs(r.y + r.height / 2 - (b.y + b.height / 2)) < b.height / 6
+      })
+      if (!centred) fail(spec, 'pressing d:0 on the map did not bring the board to it')
+      else ok('pressing a card on the map brings the board to it')
+      await page.mouse.move(5, 995)
+      await page.waitForTimeout(300)
+      await page.locator('section[aria-label="Map of the board"]').first().screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-close.png` })
+    }
+
+    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'search', 'types', 'navigator', 'morph', 'overview', 'trace', 'edit', 'grip', 'connect', 'empty', 'filter', 'isolate', 'shortcuts', 'alias', 'pause', 'map'].includes(name)) {
       // Tree: the whole board; Islands: the opened domain (Flow frames itself: it draws no domain).
       await page.evaluate((tree) => window.__rf.fitView(tree ? { padding: 0.04 } : { nodes: [{ id: 'd:0' }], padding: 0.04 }), name === 'tree')
       await page.waitForTimeout(400)

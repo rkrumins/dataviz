@@ -64,6 +64,7 @@ const shape: EstateShape = {
   columns: num('columns', DEFAULT_SHAPE.columns),
   hugeEvery: num('hugeEvery', DEFAULT_SHAPE.hugeEvery),
   hugeTables: num('hugeTables', DEFAULT_SHAPE.hugeTables),
+  shared: num('shared', DEFAULT_SHAPE.shared),
 }
 const LATENCY = num('latency', 80)
 const dark = params.get('theme') === 'dark'
