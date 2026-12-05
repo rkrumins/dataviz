@@ -173,6 +173,11 @@ Every new capability ships behind its own switch, off by default.
     whole paths only, a type's pages in the order the database stores it, and five ways of
     finding names by their words and word starts, each checked against the exact answer, with
     what it costs to build and to hold.
+  - **The benchmark's small reads, as production pays them:** before a query the provider reads
+    its graph's generation off the job-bus Redis, at most every two seconds and for at most a
+    quarter of one. The benchmark ran with no bus, so that read waited out its bound, and every
+    read after two quiet seconds paid 250 ms that production never pays: a 300-child page read
+    270 ms instead of 13. The benchmark's cache Redis now stands in for the bus.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

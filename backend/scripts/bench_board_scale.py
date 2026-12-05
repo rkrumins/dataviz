@@ -387,6 +387,11 @@ def make_provider(cfg: Dict[str, Any]):
     ``CONTAINS`` containment, ``FLOWS_TO`` lineage, levels per type."""
     from backend.app.providers.falkordb_provider import FalkorDBProvider
 
+    # Before a query the provider reads its graph's generation off the job-bus Redis: one GET
+    # at most every 2 s, bounded at 0.25 s (``graph_generation.py``). With no bus that read
+    # waits out its bound, and every read after two quiet seconds paid 250 ms that production
+    # never pays. The cache Redis stands in for the bus (readers inherit it).
+    os.environ.setdefault("REDIS_URL", cfg["cache_url"])
     p = FalkorDBProvider(host=cfg["host"], port=cfg["port"], graph_name=cfg["graph"],
                          auth_enabled=False, cache_redis_url=cfg["cache_url"], auto_reconcile=False)
     p.set_containment_edge_types([CONTAINS], from_ontology=True)
