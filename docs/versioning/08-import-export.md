@@ -1292,8 +1292,6 @@ tests/integration/test_s3_store_minio.py tests/test_object_store.py`.
 - **The S3/GCS store is optional and off by default** (§9): boto3 isn't in the default image.
   Presigned URLs serve package uploads and stored downloads, but not yet a data source's own import
   uploads (`…/imports/uploads`), whose parts still go through the API.
-- **Export by entity type is API-only** — the UI exports a view, the whole data source, or a
-  canvas selection with what is inside it, never `types`.
 - **An import that publishes itself (`autoPublish`) pulls main when main moved under it**:
   when its publish is queued (`_publish_own_draft`), a draft behind main is brought up to date
   (`rebase_draft`, the field-level three-way merge) and queued once it pulls clean; when the queued

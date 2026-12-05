@@ -747,14 +747,6 @@ See [08](08-import-export.md) for detail; the load-bearing ones:
   finds the entities the view places and their containment descendants, and keeps their ids while
   it streams — about 100 bytes each, so about 1 GB for a view of 10 million entities, inside the
   transfer worker's 4 GiB. A whole data source's export keeps nothing.
-- **Row-scoped export is API-only — not surfaced in the UI.** The backend export options (`props`,
-  row-scope `ids`/`types`, view-scope, branch-vs-published, as-of) are wired consistently end-to-end
-  (`create_export` → `create_export_job` packs an `options` dict → `ExportWorker`). The **ExportDialog
-  / client service send only `format`, `viewId`, `branchId`, and `props`**, so row-scoped export
-  (`ids`/`types`) and as-of export (`asOfSeq`) are reachable over HTTP but not exposed in the UI — a
-  small frontend follow-up. (An
-  earlier static-analysis pass suspected a `TypeError` in this plumbing; it is **not** present in the
-  current tree — the three layers' kwargs align.)
 
 ## 9. Operational tunables
 
