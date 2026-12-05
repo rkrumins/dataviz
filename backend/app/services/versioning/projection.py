@@ -4929,16 +4929,21 @@ class FalkorProjector:
         edge_keys = list(dict.fromkeys([*diff.edge_upserts, *(
             k for k in edges if k in parallel
             or (k[0], k[1]) in duplicated or (k[3], k[4]) in duplicated)]))
+        stored: Dict[str, str] = {}
         async with self._session() as s:
             payload_of = await self._svc._payloads_by_version(
-                s, [nodes[k].ref for k in node_keys] + [edges[k].ref for k in edge_keys])
+                s, [nodes[k].ref for k in node_keys] + [edges[k].ref for k in edge_keys],
+                hashes=stored)
         node_upserts = [(nodes[k].entity_id, k[1], payload_of[nodes[k].ref[2]]) for k in node_keys]
         edge_upserts = [(edges[k].entity_id, k[1], k[4], payload_of[edges[k].ref[2]], k[0], k[3])
                         for k in edge_keys]
         await self._apply(client, node_upserts, edge_upserts,
                           [(u, l) for (l, u) in diff.node_deletes], [],
                           progress=progress, level_map=level_map, provider_id=provider_id,
-                          owned=owned, prior=None if owned else {})
+                          owned=owned, prior=None if owned else {}, hashes={
+                              x.entity_id: stored[x.ref[2]] for x in
+                              [*(nodes[k] for k in node_keys), *(edges[k] for k in edge_keys)]
+                              if x.ref[2] in stored})
         await self._delete_edges_by_key(client, diff.edge_deletes, progress)
         if kept:
             await self._sweep_tombstoned(client, graph_id, main_id, to_seq)
@@ -5276,16 +5281,19 @@ class FalkorProjector:
             writes += len(twice)
         if not todo:
             return 0
-        payload_of = await self._svc._payloads_by_version(s, [wanted[k][1] for k in todo])
+        stored: Dict[str, str] = {}
+        payload_of = await self._svc._payloads_by_version(s, [wanted[k][1] for k in todo],
+                                                          hashes=stored)
+        hashes = {wanted[k][0]: stored[wanted[k][1][2]] for k in todo if wanted[k][1][2] in stored}
         if kind == "node":
             await self._apply(client, [(wanted[k][0], k[1], payload_of[wanted[k][1][2]]) for k in todo],
                               [], [], [], level_map=level_map, provider_id=provider_id,
-                              owned=owned, prior=None if owned else {})
+                              owned=owned, prior=None if owned else {}, hashes=hashes)
         else:
             await self._apply(client, [], [(wanted[k][0], k[1], k[4], payload_of[wanted[k][1][2]],
                                              k[0], k[3]) for k in todo], [], [],
                               level_map=level_map, provider_id=provider_id, owned=owned,
-                              prior=None if owned else {})
+                              prior=None if owned else {}, hashes=hashes)
         return writes
 
     async def _held_fingerprints(self, client, kind: str, keys) -> Dict[tuple, List[object]]:
@@ -5791,7 +5799,8 @@ class FalkorProjector:
                      progress=None, level_map: Optional[Dict[str, int]] = None,
                      provider_id: Optional[str] = None, known_empty: bool = False,
                      owned: bool = True, prior: Optional[Dict[str, Set[str]]] = None,
-                     before: Optional[Dict[str, Set[str]]] = None) -> int:
+                     before: Optional[Dict[str, Set[str]]] = None,
+                     hashes: Optional[Dict[str, str]] = None) -> int:
         """Apply one pass: nodes in (grouped by label), edges in (grouped by
         type + endpoint labels — the per-label URN indexes drive every node
         match), edges out, nodes out.
@@ -5814,8 +5823,11 @@ class FalkorProjector:
         property names each upserted entity may hold (:meth:`_before_window`), so only one that
         may lose one is read from FalkorDB first. On a key the platform owns, an entity whose read
         failed is written by a statement that also reports what it still holds that it shouldn't,
-        and written again with that removed. Returns how many edges did not land: an endpoint that
-        isn't there matches nothing."""
+        and written again with that removed. ``hashes``: the content hash each upsert's version
+        row stores, by entity id, for a payload given as read; its fingerprint is taken from it,
+        as the reconcile's own is, not from the payload as jsonb gives it back (a number such as
+        ``1e16`` or ``-0.0`` reads back spelled differently, and so hashes differently). Returns
+        how many edges did not land: an endpoint that isn't there matches nothing."""
         await self._ensure_urn_indexes(client, provider_id, [
             *(p.get("entityType") or "Entity" for _e, _u, p in node_upserts),
             *(lbl for *_rest, slb, tlb in edge_upserts for lbl in (slb, tlb)),
@@ -5855,6 +5867,7 @@ class FalkorProjector:
                     "common first: %s",
                     len(demoted), len(native_keys), budget, demoted[:5],
                 )
+        held = hashes or {}
         by_label: Dict[str, list] = {}
         for up in node_upserts:
             by_label.setdefault(spelled_label(up[2].get("entityType")), []).append(up)
@@ -5893,7 +5906,7 @@ class FalkorProjector:
                     # up-to-date node from one it must rewrite: from the hash its version row
                     # stores, as the reconcile's own is.
                     item["gvHash"] = _node_fingerprint(
-                        label, stored.get(i) or content_hash(p),
+                        label, stored.get(i) or held.get(eid) or content_hash(p),
                         (level_map or {}).get(p.get("entityType")))
                     chunk.append(item)
                 missed: Set[str] = set()
@@ -5936,7 +5949,8 @@ class FalkorProjector:
                 rows, stored = await self._loaded(batch, 3)
                 for i, (eid, su, tu, p, _slb, _tlb) in enumerate(rows):
                     item = _edge_item(eid, su, tu, p, native_keys)
-                    item["gvHash"] = _edge_fingerprint(rel, stored.get(i) or content_hash(p))
+                    item["gvHash"] = _edge_fingerprint(
+                        rel, stored.get(i) or held.get(eid) or content_hash(p))
                     item["rel"] = rel                    # for its quarantine key; the cypher has it
                     chunk.append(item)
                 missed = set()
