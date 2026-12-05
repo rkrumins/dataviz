@@ -30,6 +30,13 @@ about a fifth slower than the one above, such a round trip imported in 432 s, pu
 and landed in 197 s: each step 4.9 to 6.7 times what a 100k round trip took on that container, for
 five times the changes.
 
+### Added
+
+- **Export only some entity types.** The Export dialog of a data source with version control lists
+  its entity types under "Only these types". Pick some, and the export holds only entities of those
+  types, with the relationships whose ends are both of them; the export tray names the types. An
+  export of a selection, or of a data source without version control, doesn't offer it.
+
 ### Changed
 
 - **An import no longer slows down as the graph's history grows.**
@@ -125,6 +132,9 @@ five times the changes.
   draft's own edit of it, and a pull into a draft that had edited it were retried until they failed
   with 503 `lock_busy`. A head that misses is now read back once: if it still holds what the edit
   read, the edit lands, and if it changed meanwhile, the edit is retried as before.
+- **Trying an export again after it failed to start no longer starts a second one.** When the
+  answer to starting an export was lost, the export may have started all the same. The dialog now
+  sends the same key when it tries again, and the server answers with the export it started.
 
 ### Upgrading
 
