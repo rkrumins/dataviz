@@ -1,8 +1,10 @@
 /**
  * A small synthetic estate for the board's pure tests: nodes and containment edges as the canvas
- * store holds them, and the ontology's `canContain`.
+ * store holds them, and the ontology's `canContain` — and whether a version of it is let go.
  */
-import { containmentIndexOf, nodeIndexOf } from '@/lib/storeIndex'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
+import { containmentIndexOf, edgesDerived, nodeIndexOf, nodesDerived } from '@/lib/storeIndex'
 import type { LineageEdge, LineageNode } from '@/store/canvas'
 import { buildVisibleTree, type VisibleModelInput } from '../model/visibleModel'
 
@@ -45,6 +47,16 @@ export function estate(domains: number, fan: number): Estate {
   return { nodes, edges }
 }
 
+/** A page landing as the store lands one: appended, some nodes filled in where they stand, and
+ *  told to the indexes. */
+export function landed(est: Estate, nodes: LineageNode[], edges: LineageEdge[], fill = new Map<number, LineageNode>()): Estate {
+  const next = { nodes: est.nodes.concat(nodes), edges: est.edges.concat(edges) }
+  for (const [i, n] of fill) next.nodes[i] = n
+  nodesDerived(next.nodes, est.nodes, fill.keys())
+  edgesDerived(next.edges, est.edges)
+  return next
+}
+
 export function input(est: Estate, over: Partial<VisibleModelInput> = {}): VisibleModelInput {
   return {
     nodes: est.nodes,
@@ -64,3 +76,16 @@ export function input(est: Estate, over: Partial<VisibleModelInput> = {}): Visib
 }
 
 export const tree = (est: Estate, over: Partial<VisibleModelInput> = {}) => buildVisibleTree(input(est, over))
+
+/** Whether nothing holds what `ref` points at any more, once collected in full (the tests run in
+ *  Node, which collects on demand when asked to expose it). */
+export async function released(ref: WeakRef<object>): Promise<boolean> {
+  setFlagsFromString('--expose-gc')
+  const gc = runInNewContext('gc') as () => void
+  // A WeakRef keeps its target until the task that made or read it ends: collect after each.
+  for (let i = 0; i < 4 && ref.deref() !== undefined; i++) {
+    await new Promise((done) => setTimeout(done, 0))
+    gc()
+  }
+  return ref.deref() === undefined
+}

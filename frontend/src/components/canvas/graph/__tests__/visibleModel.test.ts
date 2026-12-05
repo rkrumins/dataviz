@@ -5,13 +5,13 @@
 import fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
 
-import { edgesDerived, nodeIndexOf, nodesDerived } from '@/lib/storeIndex'
+import { nodeIndexOf } from '@/lib/storeIndex'
 import type { LineageEdge, LineageNode } from '@/store/canvas'
 import { rowsCardHeight } from '../layout/board'
 import { boardTokens } from '../layout/tokens'
 import { TOP, moreTileId, skeletonId, type VisibleEntity } from '../model/types'
 import { stableOrder } from '../model/visibleModel'
-import { contains, estate, node, tree, type Estate } from './fixtures'
+import { contains, estate, landed, node, released, tree, type Estate } from './fixtures'
 
 const entity = (t: ReturnType<typeof tree>, id: string) => t.items.get(id) as VisibleEntity
 
@@ -371,16 +371,6 @@ describe('a column filter — Filter columns on a table', () => {
   })
 })
 
-/** A page landing as the store lands one: appended, some nodes filled in where they stand, and
- *  told to the indexes. */
-const landed = (est: Estate, nodes: LineageNode[], edges: LineageEdge[], fill = new Map<number, LineageNode>()): Estate => {
-  const next = { nodes: est.nodes.concat(nodes), edges: est.edges.concat(edges) }
-  for (const [i, n] of fill) next.nodes[i] = n
-  nodesDerived(next.nodes, est.nodes, fill.keys())
-  edgesDerived(next.edges, est.edges)
-  return next
-}
-
 describe('a container’s order, kept from one change to the next', () => {
   const opened = (est: Estate) => tree(est, { expanded: new Set(['d0']), windows: { d0: 36 } }).children.get('d0')
 
@@ -406,6 +396,19 @@ describe('a container’s order, kept from one change to the next', () => {
     nodes[at] = node('d0.s0', 'system', 'zz last')
     const kids = opened({ nodes, edges: est.edges })!
     expect(kids[kids.length - 1]).toBe('d0.s0')
+  })
+
+  it('keeps no version of the store alive once pages have landed since', async () => {
+    // d0 is opened once, then closed: its order is kept for when it opens again, but not the store
+    // it was sorted in.
+    let v = estate(3, 3)
+    opened(v)
+    const first = new WeakRef(v.nodes)
+    for (let i = 0; i < 5; i++) {
+      v = landed(v, [node(`x${i}`, 'domain')], [])
+      tree(v)
+    }
+    expect(await released(first)).toBe(true)
   })
 })
 

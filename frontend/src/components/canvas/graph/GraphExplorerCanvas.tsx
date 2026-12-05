@@ -531,21 +531,23 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // Lineage (rolled up across levels) and links (the view's other types, drawn as loaded).
   const [split] = useState(() => new RelationshipSplit())
   const { relationships, linkEdges } = useMemo(() => split.of(edges, isContainment, linkTypes), [split, edges, isContainment, linkTypes])
+  // The top level as loaded, whatever it holds — followed from one landing to the next.
+  const [unplaced] = useState(() => new PassingNodes())
   // Focused inside a container, the rest of the graph as loaded: the entities beside the scope and
   // beside each container above it (the top level's included).
   const boundary = useMemo(() => {
     if (scope.length === 0) return NO_IDS
     const inPath = new Set(scope)
     const out: string[] = []
-    const add = (ids: readonly string[]) => {
+    const add = (ids: Iterable<string>) => {
       for (const id of ids) if (!inPath.has(id) && isDrawable(id, nodeIndex.get(id))) out.push(id)
     }
     // Nearest first — the siblings of each container on the path, innermost out — then the top
     // level, so a full top level never crowds out what lies right beside the scope.
     for (const id of [...scope.slice(0, -1)].reverse()) add(childrenOf(containment, id))
-    add(nodes.filter((n) => !containment.parentEdgeOf.has(n.id)).map((n) => n.id))
+    add(unplaced.of(nodes, containment, (n) => !containment.parentEdgeOf.has(n.id)).ids)
     return [...new Set(out)].slice(0, MAX_BOUNDARY)
-  }, [scope, nodes, containment, nodeIndex])
+  }, [unplaced, scope, nodes, containment, nodeIndex])
   const frontier = useMemo(() => ({ ...lineFrontier(browseVisible), boundary }), [browseVisible, boundary])
   // What the server is asked about: never an entity staged in a draft, which it does not hold.
   const askFrontier = useMemo(() => ({
@@ -634,16 +636,18 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // A trace's lines are its wires, where their ends are drawn.
   const projection = trace.lines ?? browseProjection
   // The top level arrives without relationships (its pages carry entities alone): the links between
-  // its loaded entities are read once, when it holds still. Pages below bring their own.
+  // its loaded entities are read once, when it holds still. Pages below bring their own. Followed
+  // from one landing to the next, as the count above.
+  const [topLinked] = useState(() => new PassingNodes())
   const topIds = useMemo(
-    () => nodes.filter((n) => !containment.parentEdgeOf.has(n.id) && isDrawable(n.id, n) && !isTempUrn(n.id)).map((n) => n.id),
-    [nodes, containment])
-  const topKey = topIds.join('\u0000')
+    () => topLinked.of(nodes, containment, (n) => !containment.parentEdgeOf.has(n.id) && isDrawable(n.id, n) && !isTempUrn(n.id)).ids,
+    [topLinked, nodes, containment])
+  const topKey = useMemo(() => [...topIds].join('\u0000'), [topIds])
   useEffect(() => {
-    if (!provider || linkTypes.length === 0 || topIds.length < 2 || tracing) return
+    if (!provider || linkTypes.length === 0 || topIds.size < 2 || tracing) return
     let cancelled = false
     const timer = setTimeout(() => {
-      provider.getEdgesBetween(topIds.slice(0, TOP_LINKS_MAX), linkTypes, TOP_LINKS_LIMIT)
+      provider.getEdgesBetween([...topIds].slice(0, TOP_LINKS_MAX), linkTypes, TOP_LINKS_LIMIT)
         .then((found) => { if (!cancelled && found.length > 0) useCanvasStore.getState().addGraph([], found.map(toCanvasEdge)) })
         .catch((e) => console.warn('[graph] links between the top level could not be read', e))
     }, LINEAGE_SETTLE_MS)

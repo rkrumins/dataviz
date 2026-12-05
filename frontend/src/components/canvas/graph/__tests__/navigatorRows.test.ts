@@ -3,10 +3,14 @@
  * children whatever its window, a row for what it has not loaded, where each is on the board — and
  * a search keeping its matches and the containers above them.
  */
-import { describe, expect, it } from 'vitest'
+import fc from 'fast-check'
+import { describe, expect, it, vi } from 'vitest'
 import { containmentIndexOf, nodeIndexOf } from '@/lib/storeIndex'
+import type { LineageNode } from '@/store/canvas'
+import { stableOrder } from '../model/visibleModel'
 import { navigatorRows, type EntityRow, type NavigatorInput } from '../navigator/navigatorRows'
-import { CAN_CONTAIN, estate, tree, type Estate } from './fixtures'
+import { CAN_CONTAIN, contains, estate, landed, node, released, tree, type Estate } from './fixtures'
+import { navigatorRowsBefore } from './navigatorRowsBefore'
 
 function input(est: Estate, over: Partial<NavigatorInput> & { windows?: Record<string, number>; scopeRootId?: string } = {}): NavigatorInput {
   const expanded = over.expanded ?? new Set<string>()
@@ -96,5 +100,131 @@ describe('the navigator’s rows', () => {
     }
     expect(cold).toBeLessThan(80) // 55,555 loaded: the first look, cold
     expect(warm).toBeLessThan(15)
+  })
+})
+
+describe('the navigator’s rows, kept from one landing to the next', () => {
+  const OPEN = new Set(['d0'])
+  /** The rows, and how many names were compared to list them — what the board draws worked out
+   *  first, so only the navigator's own work is counted. */
+  const compared = (at: NavigatorInput) => {
+    const compares = vi.spyOn(Intl.Collator.prototype, 'compare', 'get')
+    try {
+      return { rows: ids(navigatorRows(at).rows), compares: compares.mock.calls.length }
+    } finally {
+      compares.mockRestore()
+    }
+  }
+
+  it('puts nothing in order again for a page landing in a closed container', () => {
+    const est = estate(2, 6)
+    const before = ids(navigatorRows(input(est, { expanded: OPEN })).rows)
+    const after = compared(input(landed(est, [node('d1.sX', 'system')], [contains('d1', 'd1.sX')]), { expanded: OPEN }))
+    expect(after.rows).toEqual(before)
+    // Not the two domains, not d0's six systems, not d1's seven (it is closed).
+    expect(after.compares).toBe(0)
+  })
+
+  it('puts an open container’s children in order again when a name is filled in', () => {
+    const est = estate(1, 6)
+    expect(ids(navigatorRows(input(est, { expanded: OPEN })).rows)).toEqual(['d0', 'd0.s0', 'd0.s1', 'd0.s2', 'd0.s3', 'd0.s4', 'd0.s5'])
+    const at = est.nodes.findIndex((n) => n.id === 'd0.s0')
+    const renamed = landed(est, [], [], new Map([[at, node('d0.s0', 'system', 'zz last', 6)]]))
+    expect(ids(navigatorRows(input(renamed, { expanded: OPEN })).rows)).toEqual(['d0', 'd0.s1', 'd0.s2', 'd0.s3', 'd0.s4', 'd0.s5', 'd0.s0'])
+  })
+
+  it('places a landing’s own entities at the top in order, comparing a handful of names', () => {
+    const est = estate(300, 1)
+    const before = ids(navigatorRows(input(est)).rows)
+    expect(before).toHaveLength(300)
+    const next = landed(est, [node('d150x', 'domain'), node('d7.s9', 'system')], [contains('d7', 'd7.s9')])
+    const after = compared(input(next))
+    expect(after.compares).toBeLessThan(25)
+    expect(after.rows).toEqual(stableOrder([...before, 'd150x'], nodeIndexOf(next.nodes)))
+  })
+
+  it('keep no version of the store alive once pages have landed since', async () => {
+    // d0 is opened in the navigator alone (the board draws it closed), then closed: its children's
+    // order is kept for when it opens again, but not the store they were sorted in.
+    let v = estate(3, 3)
+    navigatorRows({ ...input(v), expanded: OPEN })
+    const first = new WeakRef(v.nodes)
+    for (let i = 0; i < 5; i++) {
+      v = landed(v, [node(`x${i}`, 'domain')], [])
+      navigatorRows(input(v))
+    }
+    expect(await released(first)).toBe(true)
+  })
+
+  it('are what the navigator listed before it followed landings, however the board got there', () => {
+    const LABELS = ['Alpha', 'alpha', 'beta', 'item 2', 'item 10', 'Émile', '']
+    const TYPES = ['domain', 'system', 'application', 'table', 'column', 'ghost']
+    // A landing: entities (named alike, apart only by case or number, or not at all; some ghosts),
+    // containment between any of them, to parents not loaded yet and to some never loaded, and
+    // entities filled in where they stand (a name, brought by a reveal alone or not, a ghost or not).
+    // Between landings: a store rewritten (not a landing), an older version drawn again, and another
+    // board looked at.
+    const step = fc.oneof(
+      fc.record({
+        kind: fc.constant('land' as const),
+        nodes: fc.array(fc.tuple(fc.nat(LABELS.length - 1), fc.nat(TYPES.length - 1)), { maxLength: 5 }),
+        edges: fc.array(fc.tuple(fc.nat(80), fc.nat(80)), { maxLength: 5 }),
+        fill: fc.array(fc.tuple(fc.nat(80), fc.nat(2), fc.nat(LABELS.length - 1)), { maxLength: 3 }),
+      }),
+      fc.record({ kind: fc.constant('rewrite' as const), at: fc.nat(80) }),
+      fc.record({ kind: fc.constant('older' as const), back: fc.nat(3) }),
+      fc.record({ kind: fc.constant('elsewhere' as const) }),
+    )
+    fc.assert(fc.property(
+      fc.array(step, { minLength: 1, maxLength: 12 }),
+      fc.array(fc.nat(80), { maxLength: 12 }),
+      fc.boolean(),
+      fc.option(fc.constantFrom('a', 'item', 'd0'), { nil: undefined }),
+      (steps, open, mostlyOpen, query) => {
+        // Each version is looked at as it lands, as the board looks at the store's — what is open
+        // picked again each time: a few containers, or all but a few.
+        const look = (x: Estate) => {
+          const all = x.nodes.map((n) => n.id)
+          const picked = new Set(all.length === 0 ? [] : open.map((i) => all[i % all.length]))
+          const expanded = mostlyOpen ? new Set(all.filter((id) => !picked.has(id))) : picked
+          expect(navigatorRows(input(x, { expanded, query })).rows)
+            .toEqual(navigatorRowsBefore(input(x, { expanded, query })).rows)
+        }
+        let made = 0
+        let linked = 0
+        let v = estate(2, 2)
+        const versions = [v]
+        look(v)
+        for (const s of steps) {
+          let drawn = v
+          if (s.kind === 'land') {
+            const fill = new Map<number, LineageNode>()
+            for (const [i, how, label] of s.fill) {
+              const at = i % v.nodes.length
+              const n = v.nodes[at]
+              fill.set(at, {
+                ...n,
+                data: how === 0 ? { ...n.data, label: LABELS[label] }
+                  : how === 1 ? { ...n.data, viaReveal: !n.data?.viaReveal }
+                    : { ...n.data, type: n.data?.type === 'ghost' ? 'system' : 'ghost' },
+              } as LineageNode)
+            }
+            const added = s.nodes.map(([label, type]) => node(`n${made++}`, TYPES[type], LABELS[label]))
+            const ends = [...v.nodes.map((n) => n.id), ...added.map((n) => n.id), `n${made}`, `n${made + 1}`, 'x']
+            const edges = s.edges.map(([a, b]) => ({ ...contains(ends[a % ends.length], ends[b % ends.length]), id: `e${linked++}` }))
+            drawn = v = landed(v, added, edges, fill)
+            versions.push(v)
+          } else if (s.kind === 'rewrite') {
+            drawn = v = { nodes: v.nodes.filter((_, i) => i !== s.at % v.nodes.length), edges: v.edges.filter((_, i) => i % 4 !== s.at % 4) }
+            versions.push(v)
+          } else if (s.kind === 'older') {
+            drawn = versions[Math.max(0, versions.length - 1 - s.back)]
+          } else {
+            look(estate(1, 2))
+            continue
+          }
+          look(drawn)
+        }
+      }), { numRuns: 200 })
   })
 })

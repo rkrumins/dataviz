@@ -9,7 +9,7 @@
 import type { ContainmentIndex } from '@/lib/storeIndex'
 import type { LineageNode } from '@/store/canvas'
 import type { VisibleTree } from '../model/types'
-import { isDrawable, isRevealOnly, stableOrder } from '../model/visibleModel'
+import { PassingInOrder, isDrawable, isRevealOnly, sameNodes, serialOf, stableOrder } from '../model/visibleModel'
 
 /** Where a row's entity is: drawn on the board; behind its open container's "+N more"; a container
  *  the board is focused inside; outside what the board is focused inside. */
@@ -78,35 +78,38 @@ export const SEARCH_MAX = 500
 const NO_ANCESTORS: readonly string[] = []
 const NO_KIDS: readonly string[] = []
 
-// What is loaded changes far less often than what is open: a container's drawable children in
-// order, and the top level, are kept per loaded graph (per node index and containment index — both
-// new objects when anything loads), so opening, closing or panning reuses them.
-const kidsCache = new WeakMap<ReadonlyMap<string, LineageNode>, WeakMap<readonly string[], readonly string[]>>()
-const rootsCache = new WeakMap<ReadonlyMap<string, LineageNode>, WeakMap<ContainmentIndex, readonly string[]>>()
+// What is loaded changes far less often than what is open, and a landing changes little of it. A
+// container's drawable children are put in order only while it is open, and kept per list of
+// loaded children (the containment index's, the same array until what it holds changes) while each
+// child's node is the same; the top level is followed from one landing to the next. Opening,
+// closing, panning or a page landing elsewhere sorts nothing again.
+const KIDS = new WeakMap<readonly string[], {
+  /** The node index it was last read with (`serialOf`). */
+  serial: number
+  /** The node of each child in the list, when it was sorted. */
+  nodes: readonly (LineageNode | undefined)[]
+  kids: readonly string[]
+}>()
+const TOP_LEVEL = new PassingInOrder()
 
-function sortedKids(id: string, containment: ContainmentIndex, nodeIndex: ReadonlyMap<string, LineageNode>): readonly string[] {
-  const raw = containment.childrenOf.get(id)
-  if (!raw || raw.length === 0) return NO_KIDS
-  let byIndex = kidsCache.get(nodeIndex)
-  if (!byIndex) kidsCache.set(nodeIndex, (byIndex = new WeakMap()))
-  let kids = byIndex.get(raw)
-  if (!kids) byIndex.set(raw, (kids = stableOrder(raw.filter((k) => isDrawable(k, nodeIndex.get(k))), nodeIndex)))
+function sortedKids(raw: readonly string[], nodeIndex: ReadonlyMap<string, LineageNode>, serial: number): readonly string[] {
+  if (raw.length === 0) return NO_KIDS
+  const hit = KIDS.get(raw)
+  if (hit && (hit.serial === serial || sameNodes(raw, hit.nodes, nodeIndex))) {
+    hit.serial = serial
+    return hit.kids
+  }
+  const kids = stableOrder(raw.filter((k) => isDrawable(k, nodeIndex.get(k))), nodeIndex)
+  KIDS.set(raw, { serial, nodes: raw.map((k) => nodeIndex.get(k)), kids })
   return kids
 }
 
 function topLevel(nodes: readonly LineageNode[], containment: ContainmentIndex, nodeIndex: ReadonlyMap<string, LineageNode>): readonly string[] {
-  let byContainment = rootsCache.get(nodeIndex)
-  if (!byContainment) rootsCache.set(nodeIndex, (byContainment = new WeakMap()))
-  let roots = byContainment.get(containment)
-  if (!roots) {
-    const top = nodes.filter((n) => {
-      if (!isDrawable(n.id, n)) return false
-      const p = containment.parentEdgeOf.get(n.id)?.source
-      return !p || !nodeIndex.has(p)
-    }).map((n) => n.id)
-    byContainment.set(containment, (roots = stableOrder(top, nodeIndex)))
-  }
-  return roots
+  return TOP_LEVEL.of(nodes, containment, nodeIndex, (n) => {
+    if (!isDrawable(n.id, n)) return false
+    const p = containment.parentEdgeOf.get(n.id)?.source
+    return !p || !nodeIndex.has(p)
+  })
 }
 
 export function navigatorRows(input: NavigatorInput): Navigator {
@@ -119,6 +122,8 @@ export function navigatorRows(input: NavigatorInput): Navigator {
   // What only a reveal brought (a search hit warmed up, the way to one) is listed once the board
   // draws it — so warming a hit up never shifts the list.
   const listedHere = (id: string) => !isRevealOnly(nodeIndex.get(id)) || visible.items.has(id)
+  const drawable = (id: string) => isDrawable(id, nodeIndex.get(id))
+  const serial = serialOf(nodeIndex)
 
   // Search: what matches, and every container above it — opened.
   let keep: Set<string> | null = null
@@ -150,11 +155,12 @@ export function navigatorRows(input: NavigatorInput): Navigator {
     listed.forEach((id, i) => {
       const node = nodeIndex.get(id)
       if (!node || visiting.has(id)) return
-      const all = sortedKids(id, containment, nodeIndex)
+      // A closed container is asked whether it holds any: only an open one's are put in order.
+      const raw = containment.childrenOf.get(id) ?? NO_KIDS
       const c = node.data?.childCount
       const count = typeof c === 'number' && Number.isFinite(c) ? c : null
-      const isContainer = all.length > 0 || (count == null ? canContain(String(node.data?.type ?? '')).length > 0 : count > 0)
-      const open = isContainer && (keep ? all.some((k) => keep!.has(k)) : expanded.has(id) || steps.has(id))
+      const isContainer = raw.some(drawable) || (count == null ? canContain(String(node.data?.type ?? '')).length > 0 : count > 0)
+      const open = isContainer && (keep ? raw.some((k) => keep!.has(k) && drawable(k)) : expanded.has(id) || steps.has(id))
       const place: RowPlace = steps.has(id) ? 'scope'
         : visible.items.has(id) ? 'board'
         : inScope ? 'hidden' : 'outside'
@@ -163,6 +169,7 @@ export function navigatorRows(input: NavigatorInput): Navigator {
         posInSet: i + 1, setSize: listed.length, ancestors, match: matched?.has(id) ?? false,
       })
       if (!open) return
+      const all = sortedKids(raw, nodeIndex, serial)
       const kids = all.some((k) => !listedHere(k)) ? all.filter(listedHere) : all
       visiting.add(id)
       const below = ancestors.length === 0 ? [id] : [...ancestors, id]

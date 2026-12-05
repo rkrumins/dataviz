@@ -500,6 +500,15 @@ Every new capability ships behind its own switch, off by default.
     the lines' split follow each landing. At 100,000 loaded, a page of 100 costs 0.8 ms in the
     store and its indexes (38–86 ms before, over two runs) and 13 ms for the board's visible tree
     (18–31 ms before).
+  - **The navigator follows landings too:** the structure navigator found its top level again among
+    everything loaded on every landing and sorted it, and put in order the children of every
+    container it listed, open or closed. It now asks a closed container only whether it holds any,
+    keeps an open one's order until its children or their names change, and follows its top level
+    from one landing to the next, as the board does; the board's list of its top level (for the
+    links between them) and the edge of a focus inside follow landings the same way. At 100,000
+    loaded, the navigator's share of an open falls from 42–55 ms to 24 ms at most. And a
+    container's kept order no longer keeps alive the version of the store it was sorted in, as
+    R5.7's sort cache did for each container opened and closed since.
   - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
     on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
     count and its "+N more" only ever about its children on the lineage; the 200 top-level entities

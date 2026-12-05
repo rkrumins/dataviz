@@ -107,7 +107,8 @@ const NO_CHAIN: readonly string[] = []
  *  (a container of 100,000 used to be sorted whole on every change of the board), and a child's
  *  name filled in re-sorts its container. */
 const SORTED = new WeakMap<readonly string[], {
-  nodeIndex: ReadonlyMap<string, LineageNode>
+  /** The node index it was last read with (`serialOf`). */
+  serial: number
   /** The node of each child in the list, when it was sorted. */
   nodes: readonly (LineageNode | undefined)[]
   kept: ReadonlySet<string> | undefined
@@ -115,18 +116,24 @@ const SORTED = new WeakMap<readonly string[], {
   sorted: string[]
 }>()
 
-const sameNodes = (ids: readonly string[], nodes: readonly (LineageNode | undefined)[], nodeIndex: ReadonlyMap<string, LineageNode>) => {
+/** Whether each id's node is still the one remembered for it. */
+export const sameNodes = (ids: readonly string[], nodes: readonly (LineageNode | undefined)[], nodeIndex: ReadonlyMap<string, LineageNode>) => {
   for (let i = 0; i < ids.length; i++) if (nodeIndex.get(ids[i]) !== nodes[i]) return false
   return true
+}
+/** A number for each node index, never given twice: how a cache knows an index again without
+ *  keeping it — an index keeps its version's nodes alive, and a container closed long ago would
+ *  keep the version it was last drawn in. */
+const SERIALS = new WeakMap<ReadonlyMap<string, LineageNode>, number>()
+let lastSerial = 0
+export function serialOf(nodeIndex: ReadonlyMap<string, LineageNode>): number {
+  let serial = SERIALS.get(nodeIndex)
+  if (serial === undefined) SERIALS.set(nodeIndex, (serial = ++lastSerial))
+  return serial
 }
 /** The top of the board in order, per loaded graph (its nodes array, its containment, what is kept
  *  at the top). */
 const TOP_ORDER = new WeakMap<readonly LineageNode[], { containment: ContainmentIndex; kept: ReadonlySet<string> | undefined; order: string[] }>()
-/** The top of the board followed from one landing to the next — a landing's own entities, and
- *  those it gave a parent or a loaded parent, are tested again, not every loaded one — and its
- *  order as last sorted. */
-const TOP_PASSING = new PassingNodes()
-let topSorted: { ids: ReadonlySet<string>; order: string[] } | null = null
 
 /** `order` — the sorted `before` — with the ids a landing touched placed again: taken out, and
  *  those at the top now put back where they sort. The same array when none was or is at the top. */
@@ -159,6 +166,35 @@ function placedAgain(
   for (; i < rest.length; i++) placed.push(rest[i])
   return placed
 }
+
+/**
+ * The entities that pass a test, in order (`stableOrder`), followed from one landing to the next: a
+ * landing's own entities, and those it gave a parent or a loaded parent, are tested and placed
+ * again — not every loaded one tested and sorted. `also` is anything else the test reads.
+ */
+export class PassingInOrder {
+  private readonly passing = new PassingNodes()
+  private sorted: { ids: ReadonlySet<string>; order: string[] } | null = null
+
+  of(
+    nodes: readonly LineageNode[],
+    containment: ContainmentIndex,
+    nodeIndex: ReadonlyMap<string, LineageNode>,
+    test: (node: LineageNode) => boolean,
+    also: unknown = null,
+  ): string[] {
+    const { ids, since } = this.passing.of(nodes, containment, test, also)
+    const last = this.sorted
+    const order = since && last?.ids === since.before
+      ? placedAgain(last.order, since, ids, nodeIndex)
+      : stableOrder([...ids], nodeIndex)
+    this.sorted = { ids, order }
+    return order
+  }
+}
+
+/** The top of the board, followed from one landing to the next. */
+const TOP_PASSING = new PassingInOrder()
 
 /** An open container drawing what it holds inside it (not a rows card). */
 const isOpenFrame = (item: VisibleItem | undefined): item is VisibleEntity =>
@@ -244,6 +280,7 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
   } = input
   const items = new Map<string, VisibleItem>()
   const children = new Map<string, string[]>()
+  const serial = serialOf(nodeIndex)
 
   const kidsOf = (id: string): string[] => {
     const keptHere = kept?.get(id)
@@ -259,12 +296,12 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     const keptHere = kept?.get(id)
     const foundHere = narrowed?.get(id)?.found
     const hit = SORTED.get(raw)
-    if (hit && hit.kept === keptHere && hit.found === foundHere && (hit.nodeIndex === nodeIndex || sameNodes(raw, hit.nodes, nodeIndex))) {
-      hit.nodeIndex = nodeIndex
+    if (hit && hit.kept === keptHere && hit.found === foundHere && (hit.serial === serial || sameNodes(raw, hit.nodes, nodeIndex))) {
+      hit.serial = serial
       return hit.sorted
     }
     const sorted = stableOrder(loaded, nodeIndex)
-    SORTED.set(raw, { nodeIndex, nodes: raw.map((k) => nodeIndex.get(k)), kept: keptHere, found: foundHere, sorted })
+    SORTED.set(raw, { serial, nodes: raw.map((k) => nodeIndex.get(k)), kept: keptHere, found: foundHere, sorted })
     return sorted
   }
 
@@ -484,11 +521,7 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
         const parentEdge = containment.parentEdgeOf.get(n.id)
         return !parentEdge || !nodeIndex.has(parentEdge.source)
       }
-      const { ids, since } = TOP_PASSING.of(nodes, containment, atTop, keptTop)
-      rootIds = since && topSorted?.ids === since.before
-        ? placedAgain(topSorted.order, since, ids, nodeIndex)
-        : stableOrder([...ids], nodeIndex)
-      topSorted = { ids, order: rootIds }
+      rootIds = TOP_PASSING.of(nodes, containment, nodeIndex, atTop, keptTop)
       TOP_ORDER.set(nodes, { containment, kept: keptTop, order: rootIds })
     }
   }
