@@ -9,9 +9,9 @@
 #     provider endpoints, aggregation/insights consumers). Green as of the
 #     falkordb-redis-connectivity hardening branch; keep it green.
 #   * live-engine — informational. Provider-level suites against a real FalkorDB.
-#   * versioning-e2e — informational. The GRAPHVER_E2E versioned-graph suite
-#     against real Postgres + FalkorDB + Redis; promote it to required once it
-#     has a green track record.
+#   * versioning-e2e — the GRAPHVER_E2E versioned-graph suite against real
+#     Postgres + FalkorDB + Redis. Its import and export files gate; the rest
+#     is informational until it has a green track record.
 #   * full-suite — informational (continue-on-error). Surfaces the remaining
 #     repo-wide test debt (golden scenarios, RBAC, ontology, nav) without
 #     blocking merges; promote it to required once that debt is paid down.
@@ -247,13 +247,15 @@ jobs:
     # marked xfail(strict=True) with its finding id, so the fix turns it red
     # until the marker goes.
     #
-    # Informational until it has a track record, like live-engine.
-    name: Versioned graph against Postgres + FalkorDB (informational)
+    # The import and export files (tests/ci-import-export-e2e-files.txt) run
+    # first, and their failure fails the job: they gate. The rest of the list
+    # runs after them and stays informational until it has a track record,
+    # like live-engine.
+    name: Versioned graph against Postgres + FalkorDB (import and export required)
     runs-on: ubuntu-latest
     permissions:
       contents: read
     timeout-minutes: 60
-    continue-on-error: true
     services:
       postgres:
         image: postgres:16.14-alpine
@@ -324,10 +326,21 @@ jobs:
         run: |
           python -m backend.scripts.upgrade upgrade
           python -c "import asyncio; from backend.app.services.versioning import models; asyncio.run(models.create_schema_and_partitions())"
-      - name: Run the versioned-graph suite
+      - name: Run the import and export files (required)
         working-directory: backend
         run: |
-          python -m pytest -q -ra $(grep -vE '^\s*(#|$)' tests/ci-versioning-e2e-files.txt)
+          python -m pytest -q -ra $(grep -vE '^\s*(#|$)' tests/ci-import-export-e2e-files.txt)
+      - name: Run the rest of the versioned-graph suite (informational)
+        # Also after the import and export files fail, so their failure never
+        # hides the rest's results. Its own timeout keeps a hang here from
+        # timing the job out.
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 40
+        working-directory: backend
+        run: |
+          python -m pytest -q -ra $(grep -vE '^\s*(#|$)' tests/ci-versioning-e2e-files.txt \
+            | grep -vxF -f tests/ci-import-export-e2e-files.txt)
 
   full-suite:
     name: Full backend suite (informational)

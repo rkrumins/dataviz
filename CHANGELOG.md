@@ -89,6 +89,9 @@ five times the changes.
   Python 3.13, a 100k + 100k round trip spent 8 s collecting instead of 47 s and took 168 s instead
   of 207 s, at the same peak memory. Production images run Python 3.15, where this hasn't been
   measured.
+- **Import and export tests now gate the merge.** The versioned-graph E2E job runs the import and
+  export files named in `backend/tests/ci-import-export-e2e-files.txt` first, and a failure there
+  fails the job. The rest of its list runs after them and stays informational.
 
 ### Fixed
 
