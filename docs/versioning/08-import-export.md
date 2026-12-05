@@ -1043,7 +1043,10 @@ them into an `options` dict stored in `field_scope` (`service.py:208-221`) → `
 > `props` and `withPath` (its "Include where each entity sits" switch: off until the person turns it on, then remembered for their next export); opened on a canvas selection (the selection bar's **Export…**, or **Export with
 > children…** on an entity's context menu), it sends the selected ids in the body with
 > `withChildren=true` instead of `viewId`, so the file holds them and everything inside them, to
-> edit offline and import back. Row-scope by `types` remains API-only.
+> edit offline and import back. An export of the data source or a view also sends `types`, the
+> entity types picked under "Only these types" (none picked: every type). Each export it starts
+> carries an `idempotencyKey`: tried again after it failed to start, the same one, so a start whose
+> answer was lost doesn't start a second export (§3e); once one has started, the next gets a new key.
 
 **Lossless round-trip.** `denormalize_node`/`denormalize_edge`
 (`rowmodel.py:132-168`) spill scalar props to `prop.*` and nested to `properties_json`, mirroring the
