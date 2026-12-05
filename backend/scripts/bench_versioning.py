@@ -264,6 +264,37 @@ class CountingStore:
         return counted()
 
 
+def _family(statement: str) -> str:
+    """A statement's family: its opening words, the table and columns named, without its bind
+    values — what sums the cost of one kind of statement over every batch that sent it."""
+    return " ".join(statement.split())[:90]
+
+
+async def _server_counters() -> Optional[Dict[str, float]]:
+    """Postgres' cumulative counters this run's delta is taken from: WAL written (MB) and its full
+    page images, and the database's blocks read from outside shared buffers and found in them. Best
+    effort: None when they can't be read."""
+    import asyncpg
+
+    from backend.app.services.versioning import config
+    url = config.graphver_db_url().replace("+asyncpg", "")
+    try:
+        conn = await asyncpg.connect(url)
+    except Exception:
+        return None
+    try:
+        wal = await conn.fetchrow("SELECT wal_bytes, wal_fpi, wal_records FROM pg_stat_wal")
+        blk = await conn.fetchrow("SELECT blks_read, blks_hit FROM pg_stat_database "
+                                  "WHERE datname = current_database()")
+        return {"wal_mb": float(wal["wal_bytes"]) / 2 ** 20, "wal_fpi": float(wal["wal_fpi"]),
+                "wal_records": float(wal["wal_records"]), "blks_read": float(blk["blks_read"]),
+                "blks_hit": float(blk["blks_hit"])}
+    except Exception:
+        return None
+    finally:
+        await conn.close()
+
+
 class Probes:
     """What one run measures. Installed by :func:`probing` for the run's measured part and
     removed after, so runs (and tests) never see each other's patches or counts."""
@@ -288,6 +319,13 @@ class Probes:
         self.slowest: List[Tuple[float, str, str]] = []
         self.sql_secs = 0.0                 # every statement's time, summed over the connections
         self.paused = 0.0                   # the projector's pauses between writes (``_pace``)
+        self.cpu_started = time.process_time()      # this process's CPU, every thread's
+        self.cpu_ended: Optional[float] = None
+        self.families: Dict[str, List[float]] = {}  # statement family -> [count, secs]
+        self.falkor_header = 0.0            # building a query's CYPHER parameter header, in Python
+        self.falkor_server = 0.0            # what FalkorDB reports it spent running the queries
+        self.server_at: Optional[Dict[str, float]] = None   # Postgres' counters (``_server_counters``)
+        self.server_end: Optional[Dict[str, float]] = None
         # One bound method each: what ``event.remove`` matches.
         self._sql, self._sql_done = self._on_sql, self._after_sql
 
@@ -312,6 +350,9 @@ class Probes:
         """Keep the slowest statements (their opening words, the phase they ran in)."""
         secs = time.monotonic() - conn.info.pop("bench_sql_at", time.monotonic())
         self.sql_secs += secs
+        family = self.families.setdefault(_family(statement), [0, 0.0])
+        family[0] += 1
+        family[1] += secs
         if len(self.slowest) < 5 or secs > self.slowest[-1][0]:
             self.slowest.append((secs, self.phase, " ".join(statement.split())[:160]))
             self.slowest.sort(key=lambda row: -row[0])
@@ -324,6 +365,7 @@ class Probes:
 
     def install(self) -> None:
         from falkordb.asyncio.graph import AsyncGraph
+        from falkordb.graph import Graph
         from sqlalchemy import event
         from sqlalchemy.engine import Engine
 
@@ -342,12 +384,29 @@ class Probes:
             async def _query(graph, q, *args, **kwargs):
                 t = time.monotonic()
                 try:
-                    return await original(graph, q, *args, **kwargs)
+                    res = await original(graph, q, *args, **kwargs)
+                    # Its "internal execution time" statistic, read from the raw lines: the
+                    # projector's connections answer bytes, which ``run_time_ms`` can't parse.
+                    for stat in getattr(res, "_raw_stats", None) or ():
+                        line = stat.decode() if isinstance(stat, bytes) else str(stat)
+                        if "internal execution time" in line:
+                            with contextlib.suppress(ValueError, IndexError):
+                                probes.falkor_server += float(line.split(": ")[1].split(" ")[0]) / 1000
+                    return res
                 finally:
                     entry = probes.falkor.setdefault(" ".join(q.split())[:72], [0, 0.0])
                     entry[0] += 1
                     entry[1] += time.monotonic() - t
             return _query
+
+        def header(original):
+            def _build_params_header(graph, params):
+                t = time.monotonic()
+                try:
+                    return original(graph, params)
+                finally:
+                    probes.falkor_header += time.monotonic() - t
+            return _build_params_header
 
         def paced(original):
             async def _sleep(secs, *args, **kwargs):
@@ -447,6 +506,7 @@ class Probes:
             return staticmethod(_lock_graph)
 
         self._patch(AsyncGraph, "_query", falkor)
+        self._patch(Graph, "_build_params_header", header)
         self._patch(projection, "_sleep", paced)
         self._patch(Lease, "checkpoint", checkpoint)
         self._patch(ImportWorker, "_next_window", import_window)
@@ -532,6 +592,13 @@ class Probes:
                                  for label, ns in self.window_statements.items()},
             "fieldChecks": {"n": len(self.field_checks), "secs": round(sum(self.field_checks), 2),
                             "maxSecs": round(max(self.field_checks), 2)} if self.field_checks else None,
+            "cpuSecs": round((self.cpu_ended or time.process_time()) - self.cpu_started, 2),
+            "families": [{"sql": sql, "n": int(n), "secs": round(t, 2)} for sql, (n, t) in
+                         sorted(self.families.items(), key=lambda kv: -kv[1][1])[:12]],
+            "falkorSplit": {"headerSecs": round(self.falkor_header, 2),
+                            "serverSecs": round(self.falkor_server, 2)},
+            "server": ({k: round(self.server_end[k] - self.server_at[k], 1) for k in self.server_at}
+                       if self.server_at and self.server_end else None),
         }
 
 
@@ -539,12 +606,14 @@ class Probes:
 async def probing(store: Optional[CountingStore] = None) -> AsyncIterator[Probes]:
     """Measure the block: the probes installed, the loop ticking, and everything restored after."""
     probes = Probes(store)
+    probes.server_at = await _server_counters()
     probes.install()
     ticker = asyncio.create_task(probes.tick())
     try:
         yield probes
     finally:
         probes.ended = time.monotonic()
+        probes.cpu_ended = time.process_time()
         probes.rss_peak = max(probes.rss_peak, _rss_mb())
         if store is not None:
             probes._store_end = store.counters()
@@ -552,6 +621,7 @@ async def probing(store: Optional[CountingStore] = None) -> AsyncIterator[Probes
         with contextlib.suppress(asyncio.CancelledError):
             await ticker
         probes.uninstall()
+        probes.server_end = await _server_counters()
 
 
 def _metrics(summary: Dict[str, Any]) -> Dict[str, Any]:
@@ -580,6 +650,11 @@ def _metrics(summary: Dict[str, Any]) -> Dict[str, Any]:
         **({"window_statements_max": max(w["max"] for w in summary["windowStatements"].values())}
            if summary["windowStatements"] else {}),
         **({"field_check_s": summary["fieldChecks"]["secs"]} if summary["fieldChecks"] else {}),
+        "cpu_s": summary.get("cpuSecs"),
+        "falkor_header_s": (summary.get("falkorSplit") or {}).get("headerSecs"),
+        "falkor_server_s": (summary.get("falkorSplit") or {}).get("serverSecs"),
+        **({f"pg_{k}": v for k, v in summary["server"].items()} if summary.get("server") else {}),
+        "families": summary.get("families"),
     }
 
 
@@ -1546,7 +1621,8 @@ async def run_roundtrip(*, graph_id: str, store: CountingStore, cycles: int = 3,
             ps.status, ps.last_error, ps.failed_attempts, ps.next_retry_at = "idle", None, 0, None
         async with probing() as probes:
             out, passes = await _project_to_head(projector, graph_id)
-        seeded = {**_metrics(probes.summary()), "passes": passes, "projected": out.get("projected")}
+        seeded = {**_metrics(probes.summary()), "passes": passes, "projected": out.get("projected"),
+                  "falkorTop": probes.summary()["falkor"]["top"][:8]}
     client = await _client(factory, name)
     rows: List[Dict[str, Any]] = []
     status, error = "completed", None
