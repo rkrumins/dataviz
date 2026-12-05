@@ -286,6 +286,30 @@ export interface ViewLayoutConfig {
 
   // Projection/Aggregation configuration
   projection?: ViewProjectionConfig;
+
+  /** The view's default arrangement on the new Graph canvas (`graphExplorerEnabled`), written
+   *  only through PUT /views/{id}/arrangement. */
+  graphArrangement?: GraphArrangement;
+}
+
+/**
+ * A Graph view's arrangement on the new Graph canvas: how its containment is drawn, what is open,
+ * where the reader is drilled into, how many of each container's children show, the cards moved
+ * by hand (per arrangement, keyed `parent>child`, relative to what holds them; `__top__` for the
+ * top of the board) and the camera. A view's default lives in its layout; each reader's own in
+ * their browser — the same shape (backend: `GraphArrangement`).
+ */
+export interface GraphArrangement {
+  v: 1;
+  /** Islands (`nested`), Tree or Flow; directions and pins belong to the first two. */
+  arrangement: 'nested' | 'tree' | 'flow';
+  directions?: Partial<Record<'nested' | 'tree', 'LR' | 'TB'>>;
+  expanded: string[];
+  scope: string[];
+  windows: Record<string, number>;
+  pins?: Partial<Record<'nested' | 'tree', Record<string, { x: number; y: number }>>>;
+  viewport?: { x: number; y: number; zoom: number };
+  savedAt?: string;
 }
 
 /**

@@ -676,6 +676,13 @@ NOTES: dict[str, tuple[str, str | None]] = {
         "has covered yet. `0` turns the check off.",
         None,
     ),
+    "GRAPHVER_HELPERS_SCAN_SECS": (
+        "How often, in seconds, the versioning worker looks for graphs whose FalkorDB key holds "
+        "board helpers (child and parent counts, a name's words) that readers may not trust yet, "
+        "and writes them whole: one key at a time, a window of nodes at a time, pausing so reads "
+        "come first. Only keys the platform owns. `0` turns it off.",
+        None,
+    ),
     "GRAPHVER_OVERLAY_CACHE_ENTRIES": (
         "Entries the overlay deltas of drafts' and forks' reads may hold together in each process; "
         "the least recently read go first, and the newest is kept whatever its size. An entry holds "

@@ -6,6 +6,8 @@ import { opensDetailsOnSelect } from './detailsOnSelect'
 import { gatheringNodeUpdates, registerNodeUpdateWriter } from './nodeUpdateBatch'
 import { filterIncomingEdges, overlayOnReplace } from './stagedOverlay'
 import { toCanvasEdge, toCanvasNode } from '@/lib/canvasNodeMapper'
+import { probe } from '@/lib/probes'
+import { edgesDerived, heldEdgeIdsOf, heldNodeIdsOf, nodePositionOf, nodesDerived } from '@/lib/storeIndex'
 import type { GraphEdge, GraphNode } from '@/providers/GraphDataProvider'
 
 export interface LineageNode extends Node {
@@ -187,8 +189,9 @@ interface CanvasState {
   // Nodes and Edges
   nodes: LineageNode[]
   edges: LineageEdge[]
-  _nodeIndex: Set<string>
-  _edgeIndex: Set<string>
+  /** The ids `nodes` and `edges` hold (`lib/storeIndex.ts` `heldNodeIdsOf`, `heldEdgeIdsOf`). */
+  _nodeIndex: ReadonlySet<string>
+  _edgeIndex: ReadonlySet<string>
   /** Bumped by every setGraph. A page fetched before a new graph was set belongs
    *  to the OLD graph: a pager compares it and drops the page instead of landing
    *  it on the new graph and adopting a position it never earned. */
@@ -498,6 +501,12 @@ const withVersion: (
 function mergeGraph(
   state: CanvasState, newNodes: LineageNode[], newEdges: LineageEdge[],
 ): Pick<CanvasState, 'nodes' | 'edges' | '_nodeIndex' | '_edgeIndex'> | null {
+  return probe.time('store.merge', () => mergeGraphNow(state, newNodes, newEdges))
+}
+
+function mergeGraphNow(
+  state: CanvasState, newNodes: LineageNode[], newEdges: LineageEdge[],
+): Pick<CanvasState, 'nodes' | 'edges' | '_nodeIndex' | '_edgeIndex'> | null {
   // Unique against the store AND within the batch: a page read from two sides
   // (lineage out of and into it) brings an edge inside the page twice.
   const batchNodes = new Set<string>()
@@ -514,18 +523,29 @@ function mergeGraph(
   // A page never brings back a relationship the user's pending edits removed (see stagedOverlay).
   const uniqueEdges = filterIncomingEdges(newEdges, useStagedChangesStore.getState().changes)
     .filter((e) => !state._edgeIndex.has(e.id) && !batchEdges.has(e.id) && !!batchEdges.add(e.id))
-  const enriched = dupes.size > 0 ? enrichAll(state.nodes, dupes) : null
-  if (uniqueNodes.length === 0 && uniqueEdges.length === 0 && !enriched) return null
-  const nodeIndex = uniqueNodes.length > 0 ? new Set(state._nodeIndex) : state._nodeIndex
-  const edgeIndex = uniqueEdges.length > 0 ? new Set(state._edgeIndex) : state._edgeIndex
-  batchNodes.forEach((id) => nodeIndex.add(id))
-  batchEdges.forEach((id) => edgeIndex.add(id))
+  const filled = dupes.size > 0 ? enrichAll(state.nodes, dupes) : null
+  if (uniqueNodes.length === 0 && uniqueEdges.length === 0 && !filled) return null
+  // An array nothing was added to or filled in stays the same array: everything indexed by it
+  // (`lib/storeIndex.ts`) holds, and what reads only nodes does not re-render for an edge.
+  const nodes = nodesAfter(state.nodes, filled, uniqueNodes)
+  const edges = uniqueEdges.length > 0 ? state.edges.concat(uniqueEdges) : state.edges
+  if (edges !== state.edges) edgesDerived(edges, state.edges)
   return {
-    nodes: [...(enriched ?? state.nodes), ...uniqueNodes],
-    edges: [...state.edges, ...uniqueEdges],
-    _nodeIndex: nodeIndex,
-    _edgeIndex: edgeIndex,
+    nodes,
+    edges,
+    _nodeIndex: uniqueNodes.length > 0 ? heldNodeIdsOf(nodes) : state._nodeIndex,
+    _edgeIndex: edges !== state.edges ? heldEdgeIdsOf(edges) : state._edgeIndex,
   }
+}
+
+/** `nodes` with the filled-in nodes where they stand and `added` after them — the same array when
+ *  neither — told to the indexes as made from `nodes`, so they grow by what changed. */
+function nodesAfter(nodes: LineageNode[], filled: Map<number, LineageNode> | null, added: LineageNode[]): LineageNode[] {
+  if (!filled && added.length === 0) return nodes
+  const next = added.length > 0 ? nodes.concat(added) : nodes.slice()
+  if (filled) for (const [i, n] of filled) next[i] = n
+  nodesDerived(next, nodes, filled?.keys())
+  return next
 }
 
 /** A drawer move held while the drawer has unsaved edits: every store call that moved it in one
@@ -638,19 +658,18 @@ export const useCanvasStore = create<CanvasState>()(
           if (existingIds.has(n.id)) dupes.set(n.id, n)
           else uniqueNodes.push(n)
         }
-        const enriched = dupes.size > 0 ? enrichAll(state.nodes, dupes) : null
-        if (uniqueNodes.length === 0 && !enriched) return state
-        const nextIndex = uniqueNodes.length > 0 ? new Set(existingIds) : existingIds
-        uniqueNodes.forEach((n) => nextIndex.add(n.id))
-        return { nodes: [...(enriched ?? state.nodes), ...uniqueNodes], _nodeIndex: nextIndex }
+        const filled = dupes.size > 0 ? enrichAll(state.nodes, dupes) : null
+        if (uniqueNodes.length === 0 && !filled) return state
+        const nodes = nodesAfter(state.nodes, filled, uniqueNodes)
+        return { nodes, _nodeIndex: uniqueNodes.length > 0 ? heldNodeIdsOf(nodes) : existingIds }
       }),
       addEdges: (newEdges) => set((state) => {
         const existingIds = state._edgeIndex
         const uniqueEdges = newEdges.filter((e) => !existingIds.has(e.id))
         if (uniqueEdges.length === 0) return state // No-op: prevent unnecessary re-render
-        const nextIndex = new Set(existingIds)
-        uniqueEdges.forEach((e) => nextIndex.add(e.id))
-        return { edges: [...state.edges, ...uniqueEdges], _edgeIndex: nextIndex }
+        const edges = state.edges.concat(uniqueEdges)
+        edgesDerived(edges, state.edges)
+        return { edges, _edgeIndex: heldEdgeIdsOf(edges) }
       }),
       setGraph: (serverNodes, serverEdges) => set((state) => {
         // The server's view ⊕ the user's pending edits — a reload never wipes unsaved work.
@@ -1045,47 +1064,41 @@ export const useCanvasStore = create<CanvasState>()(
         set({ ...(nodesChanged ? { nodes } : {}), ...(edgesChanged ? { edges } : {}) })
       },
       removeNode: (id) => set((state) => {
-        const nextNodeIndex = new Set(state._nodeIndex)
-        nextNodeIndex.delete(id)
+        const nodes = state.nodes.filter((n) => n.id !== id)
         const remainingEdges = state.edges.filter((e) => e.source !== id && e.target !== id)
-        const nextEdgeIndex = new Set(remainingEdges.map((e) => e.id))
         return {
-          nodes: state.nodes.filter((n) => n.id !== id),
+          nodes,
           edges: remainingEdges,
-          _nodeIndex: nextNodeIndex,
-          _edgeIndex: nextEdgeIndex,
+          _nodeIndex: heldNodeIdsOf(nodes),
+          _edgeIndex: heldEdgeIdsOf(remainingEdges),
         }
       }),
       removeNodes: (ids) => set((state) => {
         if (ids.length === 0) return state
         const idSet = new Set(ids)
-        const nextNodeIndex = new Set(state._nodeIndex)
-        ids.forEach(id => nextNodeIndex.delete(id))
+        const nodes = state.nodes.filter((n) => !idSet.has(n.id))
         const remainingEdges = state.edges.filter((e) => !idSet.has(e.source) && !idSet.has(e.target))
-        const nextEdgeIndex = new Set(remainingEdges.map((e) => e.id))
         return {
-          nodes: state.nodes.filter((n) => !idSet.has(n.id)),
+          nodes,
           edges: remainingEdges,
-          _nodeIndex: nextNodeIndex,
-          _edgeIndex: nextEdgeIndex,
+          _nodeIndex: heldNodeIdsOf(nodes),
+          _edgeIndex: heldEdgeIdsOf(remainingEdges),
         }
       }),
       removeEdge: (id) => set((state) => {
-        const nextEdgeIndex = new Set(state._edgeIndex)
-        nextEdgeIndex.delete(id)
+        const edges = state.edges.filter((e) => e.id !== id)
         return {
-          edges: state.edges.filter((e) => e.id !== id),
-          _edgeIndex: nextEdgeIndex,
+          edges,
+          _edgeIndex: heldEdgeIdsOf(edges),
         }
       }),
       removeEdges: (ids) => set((state) => {
         if (ids.length === 0) return state
         const idSet = new Set(ids)
-        const nextEdgeIndex = new Set(state._edgeIndex)
-        ids.forEach(id => nextEdgeIndex.delete(id))
+        const edges = state.edges.filter((e) => !idSet.has(e.id))
         return {
-          edges: state.edges.filter((e) => !idSet.has(e.id)),
-          _edgeIndex: nextEdgeIndex,
+          edges,
+          _edgeIndex: heldEdgeIdsOf(edges),
         }
       }),
       removeEdgesByNodeIds: (nodeIds, preserveEdgeIds) => set((state) => {
@@ -1100,7 +1113,6 @@ export const useCanvasStore = create<CanvasState>()(
         for (const n of state.nodes) {
           if (n.data?.isPending === 'create') pendingNodeIds.add(n.id)
         }
-        const nextEdgeIndex = new Set(state._edgeIndex)
         const remainingEdges: LineageEdge[] = []
         for (const e of state.edges) {
           const touchesSubtree = nodeIdSet.has(e.source) || nodeIdSet.has(e.target)
@@ -1114,14 +1126,10 @@ export const useCanvasStore = create<CanvasState>()(
             e.data?.isPending === 'create' ||
             pendingNodeIds.has(e.source) ||
             pendingNodeIds.has(e.target)
-          if (touchesSubtree && !isPreserved && !isUnsaved) {
-            nextEdgeIndex.delete(e.id)
-          } else {
-            remainingEdges.push(e)
-          }
+          if (!touchesSubtree || isPreserved || isUnsaved) remainingEdges.push(e)
         }
         if (remainingEdges.length === state.edges.length) return state
-        return { edges: remainingEdges, _edgeIndex: nextEdgeIndex }
+        return { edges: remainingEdges, _edgeIndex: heldEdgeIdsOf(remainingEdges) }
       }),
     })
     }),
@@ -1170,24 +1178,23 @@ function enrichNode(existing: LineageNode, incoming: LineageNode): LineageNode {
 }
 
 /**
- * One pass over the held nodes, filling whatever the incoming duplicates can
- * complete. Returns null when nothing changed — the caller then keeps the
- * existing array and React re-renders nothing. O(nodes + dupes), the same
- * order as the copy the caller was doing anyway.
+ * Fill whatever the incoming duplicates can complete, each found by its
+ * position: the filled-in nodes by position, or null when nothing changed —
+ * the caller then keeps the existing array and React re-renders nothing.
  */
 function enrichAll(
   nodes: LineageNode[],
   dupes: Map<string, LineageNode>,
-): LineageNode[] | null {
-  let changed = false
-  const next = nodes.map((n) => {
-    const incoming = dupes.get(n.id)
-    if (!incoming) return n
-    const merged = enrichNode(n, incoming)
-    if (merged !== n) changed = true
-    return merged
-  })
-  return changed ? next : null
+): Map<number, LineageNode> | null {
+  let filled: Map<number, LineageNode> | null = null
+  for (const [id, incoming] of dupes) {
+    const i = nodePositionOf(nodes, id)
+    if (i === undefined || nodes[i]?.id !== id) continue
+    const merged = enrichNode(nodes[i], incoming)
+    if (merged === nodes[i]) continue
+    ;(filled ??= new Map()).set(i, merged)
+  }
+  return filled
 }
 
 /** Record a drawer move. A move from the middle of the trail drops whatever

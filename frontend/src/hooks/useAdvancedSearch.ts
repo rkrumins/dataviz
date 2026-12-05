@@ -32,10 +32,11 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import type { GraphDataProvider } from '@/providers/GraphDataProvider'
 import { useGraphProvider } from '@/providers/GraphProviderContext'
-import { RemoteGraphProvider } from '@/providers/RemoteGraphProvider'
+import type { RemoteGraphProvider } from '@/providers/RemoteGraphProvider'
 import { rememberUrnLabels } from '@/lib/urnLabels'
-import { useCanvasStore } from '@/store/canvas'
+import { useCanvasStore, type LineageNode } from '@/store/canvas'
 import {
     DEFAULT_DRAFT_OPTIONS,
     useSearchStore,
@@ -305,17 +306,35 @@ function withContainers(
     }
 }
 
+/** A node's urn when it is a container — it has children, expanded or
+ *  not — else null. */
+export function containerUrnOf(n: LineageNode): string | null {
+    const d = n.data
+    const children = d?.childCount || d?._collapsedChildCount || d?.childIds?.length || 0
+    const urn = d?.urn ?? n.id
+    return children > 0 && urn ? urn : null
+}
+
 /** The containers the canvas has loaded — nodes with children, expanded
  *  or not. */
 function loadedContainerUrns(): string[] {
     const urns = new Set<string>()
     for (const n of useCanvasStore.getState().nodes) {
-        const d = n.data
-        const children = d?.childCount || d?._collapsedChildCount || d?.childIds?.length || 0
-        const urn = d?.urn ?? n.id
-        if (children > 0 && urn) urns.add(urn)
+        const urn = containerUrnOf(n)
+        if (urn) urns.add(urn)
     }
     return [...urns]
+}
+
+/** What a provider answers search with: the live API does, and so may any
+ *  other provider that implements the calls — asked of the provider, not of
+ *  its class. */
+type SearchesAdvanced = GraphDataProvider & Pick<RemoteGraphProvider, 'searchAdvanced'>
+export function searchesAdvanced(p: GraphDataProvider): p is SearchesAdvanced {
+    return typeof (p as Partial<RemoteGraphProvider>).searchAdvanced === 'function'
+}
+function countsAncestors(p: GraphDataProvider): p is GraphDataProvider & Pick<RemoteGraphProvider, 'searchAncestorCounts'> {
+    return typeof (p as Partial<RemoteGraphProvider>).searchAncestorCounts === 'function'
 }
 
 
@@ -348,7 +367,7 @@ type Continued = { page: SearchResultPage } | { interrupted: string }
  * the server could not finish, or a refused request, throws at once.
  */
 async function continueSession(
-    provider: RemoteGraphProvider,
+    provider: SearchesAdvanced,
     query: SearchQuery,
     last: SearchResultPage,
     signal: AbortSignal,
@@ -527,10 +546,14 @@ function failureReason(e: unknown): string {
  *   it owns the highlights, so closing it takes them away. A caller
  *   whose search outlives its own mount — the header box, whose results
  *   stay on the canvas until the query is cleared — passes false.
+ * @param options.containerUrns - Which containers' match counts the canvas
+ *   needs: those it draws or tests. Unsaid, every loaded container's. A new
+ *   function says the set changed (a container opened on children already
+ *   loaded); a landing asks it again, as it does the loaded ones.
  */
 export function useAdvancedSearch(
     viewId: string,
-    options?: { clearOnUnmount?: boolean },
+    options?: { clearOnUnmount?: boolean; containerUrns?: () => readonly string[] },
 ): UseAdvancedSearchResult {
     const provider = useGraphProvider()
     const [view, setView] = useState<PanelView>({ kind: 'idle' })
@@ -554,20 +577,22 @@ export function useAdvancedSearch(
         if (clearOnUnmountRef.current) useSearchStore.getState().clear()
     }, [])
 
-    // Exact badges for every loaded container, not only the fullest ones
-    // the ``ancestor`` facet lists: once a search has finished with a full
-    // facet, the containers it left out are read from the search's session
-    // — each once, and later-loaded ones as they arrive — and added to the
-    // facet, so every publish (and every later page) carries them. What was
-    // read is kept per session: a later page is built from the result as
-    // it rendered, which may not have them yet.
+    // Exact badges for every loaded container — or every one the canvas
+    // names — not only the fullest ones the ``ancestor`` facet lists: once a
+    // search has finished with a full facet, the containers it left out are
+    // read from the search's session — each once, and later-loaded ones as
+    // they arrive — and added to the facet, so every publish (and every
+    // later page) carries them. What was read is kept per session: a later
+    // page is built from the result as it rendered, which may not have them
+    // yet.
+    const containerUrns = options?.containerUrns
     const containersAsked = useRef<{
         sessionId: string
         urns: Set<string>
         found: Map<string, SearchAggregateBucket>
     } | null>(null)
     useEffect(() => {
-        if (view.kind !== 'results' || !(provider instanceof RemoteGraphProvider)) return
+        if (view.kind !== 'results' || !countsAncestors(provider)) return
         const { query, result } = view
         const index = fullAncestorFacet(query, result)
         const sessionId = result.sessionId
@@ -585,7 +610,7 @@ export function useAdvancedSearch(
         const fill = async () => {
             const facet = result.aggregates?.[index] ?? []
             const listed = new Set(facet.map((b) => b.ancestorUrn))
-            const pending = loadedContainerUrns().filter((u) => !listed.has(u) && !asked.has(u))
+            const pending = (containerUrns?.() ?? loadedContainerUrns()).filter((u) => !listed.has(u) && !asked.has(u))
             for (let i = 0; i < pending.length; i += ANCESTOR_URNS_PER_REQUEST) {
                 const batch = pending.slice(i, i + ANCESTOR_URNS_PER_REQUEST)
                 try {
@@ -639,7 +664,7 @@ export function useAdvancedSearch(
             clearTimeout(timer)
             controller.abort()
         }
-    }, [view, provider, viewId])
+    }, [view, provider, viewId, containerUrns])
 
     const resetTemplate = useCallback(() => {
         abortRef.current?.abort()
@@ -752,7 +777,7 @@ export function useAdvancedSearch(
                 if (controller.signal.aborted) return
             }
             const next = await continueSession(
-                provider as RemoteGraphProvider, progressive(query), result, controller.signal)
+                provider as SearchesAdvanced, progressive(query), result, controller.signal)
             if (controller.signal.aborted) return
             if ('interrupted' in next) {
                 show(result, { kind: 'interrupted', reason: next.interrupted })
@@ -781,7 +806,7 @@ export function useAdvancedSearch(
             source: origin.source, studio: origin.studio, resumed: false,
         }
         lastRun.current = run
-        if (!(provider instanceof RemoteGraphProvider)) {
+        if (!searchesAdvanced(provider)) {
             setView({
                 kind: 'error', query,
                 message:
@@ -825,7 +850,7 @@ export function useAdvancedSearch(
     // Follow a stopped or interrupted search again, from its session.
     const resume = useCallback(async () => {
         if (view.kind !== 'results' || !view.halted || !lastRun.current
-            || !(provider instanceof RemoteGraphProvider)) return
+            || !searchesAdvanced(provider)) return
         abortRef.current?.abort()
         const controller = new AbortController()
         abortRef.current = controller
@@ -918,7 +943,7 @@ export function useAdvancedSearch(
         if (view.kind !== 'results') return
         const cursor = view.result.cursor
         if (!cursor) return
-        if (!(provider instanceof RemoteGraphProvider)) return
+        if (!searchesAdvanced(provider)) return
         if (isLoadingMore) return
 
         setIsLoadingMore(true)

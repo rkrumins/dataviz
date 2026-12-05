@@ -1,0 +1,269 @@
+"""The board's helpers written whole by the keeper's backfill, against a live FalkorDB (R6.2).
+
+A scratch key is written without the helpers, as a seed or a load writes one: nodes of three
+labels, some holding stale helpers, some names not text; containment of two types (one spelled in
+lower case), lineage, parallel copies, self-loops, a shared child and a cycle. Then
+``backfill_key`` writes it whole in small windows, and every node's ``gxCc`` and ``gxPc`` must
+equal a recount, each hold a generation and its name's words, and the stamp be ready, with the
+parent count's index made — also:
+- when it is stopped part-way and run again (it goes on from its cursor);
+- when the projector's passes, keeping the helpers, write the key between its windows;
+- when a pass that keeps none writes between them (it marks the stamp dirty: from the first id
+  again);
+- when a node is written behind the projector's back with no mark (the last check finds it).
+
+Run:  RUN_FALKOR_LIVE=1 FALKORDB_HOST=localhost FALKORDB_PORT=6379 \\
+      python -m pytest tests/integration/test_board_helpers_backfill_live.py -q
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import random
+import uuid
+
+import pytest
+
+from backend.app.services.versioning import helpers_keeper as hk
+from backend.app.services.versioning import projection as P
+from backend.app.services.versioning.board_helpers import (
+    HELPERS, MARK_DIRTY, STAMP_READ, Helpers, Stamp,
+)
+from backend.common.derived_artifacts import HELPER_META_LABEL
+
+pytestmark = [
+    pytest.mark.skipif(
+        os.getenv("RUN_FALKOR_LIVE") != "1",
+        reason="Set RUN_FALKOR_LIVE=1 (with FalkorDB reachable) to run the helpers' backfill.",
+    ),
+]
+
+SEED = int(os.getenv("HELPERS_BACKFILL_SEED") or random.randrange(1, 10**9))
+CONTAINS, SCHEMA, FLOWS = "CONTAINS", "has_schema", "FLOWS_TO"
+H = Helpers.of([CONTAINS, SCHEMA])
+LABELS = ("Domain", "System", "Table")
+NAMES = ("ledger_entries", "Orders", "customerAccounts", "HTTPLogs2", "dim_date", "x", "", "Café")
+NODES = 1200
+WIDTH = 500                       # the narrowest a window is: several windows on a small key
+
+
+def _db():
+    from falkordb.asyncio import FalkorDB
+
+    return FalkorDB(host=os.getenv("FALKORDB_HOST", "localhost"),
+                    port=int(os.getenv("FALKORDB_PORT", "6379")))
+
+
+class _Spy:
+    """The key, with each window's first id noted."""
+
+    def __init__(self, g):
+        self.g, self.name, self.windows = g, g.name, []
+
+    async def query(self, cypher, params=None, timeout=None):
+        if cypher.startswith("MATCH (n) WHERE ID(n) >= $lo"):
+            self.windows.append(params["lo"])
+        return await self.g.query(cypher, params, timeout=timeout)
+
+    async def ro_query(self, cypher, params=None, timeout=None):
+        return await self.g.ro_query(cypher, params, timeout=timeout)
+
+
+async def _rows(g, cypher, params=None):
+    return (await g.query(cypher, params or {})).result_set
+
+
+async def _raw_key(g, rng):
+    """A key written without the helpers. Returns the internal ids of its nodes."""
+    for label in LABELS:
+        rows = [{"u": f"urn:{label}:{i}", "d": rng.choice(NAMES)} for i in range(NODES // 3)]
+        await _rows(g, f"UNWIND $rows AS r CREATE (:{label} {{urn: r.u, displayName: r.d}})",
+                    {"rows": rows})
+    ids = [r[0] for r in await _rows(g, "MATCH (n) RETURN id(n) ORDER BY id(n)")]
+    # Stale helpers on some, a name that is not text on others: written right by the backfill.
+    await _rows(g, "MATCH (n) WHERE id(n) % 7 = 0 SET n.gxCc = 99, n.gxPc = -1, n.gxAlt = 'stale'")
+    await _rows(g, "MATCH (n) WHERE id(n) % 11 = 0 SET n.gxGen = 5")
+    await _rows(g, "MATCH (n) WHERE id(n) % 13 = 0 SET n.displayName = 42")
+    for rel in (CONTAINS, SCHEMA, FLOWS):
+        pairs = [{"a": rng.choice(ids), "b": rng.choice(ids)} for _ in range(NODES // 2)]
+        pairs += pairs[:5]                                          # parallel copies
+        pairs += [{"a": i, "b": i} for i in rng.sample(ids, 3)]     # self-loops
+        await _rows(g, f"UNWIND $p AS p MATCH (a), (b) WHERE id(a) = p.a AND id(b) = p.b "
+                       f"CREATE (a)-[:{rel}]->(b)", {"p": pairs})
+    a, b, c = rng.sample(ids, 3)                                    # a cycle
+    await _rows(g, f"UNWIND $p AS p MATCH (x), (y) WHERE id(x) = p[0] AND id(y) = p[1] "
+                   f"CREATE (x)-[:{CONTAINS}]->(y)", {"p": [[a, b], [b, c], [c, a]]})
+    return ids
+
+
+async def _check(g, helpers=H):
+    """Every node's counts equal a recount; each holds a generation and its name's words; the
+    stamp is ready for ``helpers``; the parent count's index is made."""
+    t = helpers.types
+    rows = await _rows(
+        g, f"MATCH (n) WHERE NOT n:{HELPER_META_LABEL} "
+           f"OPTIONAL MATCH (n)-[o]->() WHERE toUpper(type(o)) IN {t} "
+           "WITH n, count(o) AS cc "
+           f"OPTIONAL MATCH ()-[i]->(n) WHERE toUpper(type(i)) IN {t} "
+           "RETURN id(n), n.displayName, n.gxCc, n.gxPc, n.gxGen, n.gxAlt, cc, count(i)")
+    assert rows, "an empty key proves nothing"
+    for nid, name, gcc, gpc, gen, alt, cc, pc in rows:
+        assert (gcc, gpc) == (cc, pc), (SEED, nid, gcc, gpc, cc, pc)
+        assert isinstance(gen, int), (SEED, nid, gen)
+        assert alt == hk.words_of(name), (SEED, nid, name, alt)
+    stamp = Stamp.of_rows(await _rows(g, STAMP_READ))
+    assert stamp is not None and stamp.trusts(helpers) and stamp.epoch, (SEED, stamp)
+    indexed = await _rows(g, "CALL db.indexes()")
+    for label in LABELS:
+        assert any(label in map(str, row) and "gxPc" in str(row) for row in indexed), \
+            (label, indexed)
+
+
+def _key():
+    return _db().select_graph(f"gvt_helpers_bf_{uuid.uuid4().hex[:8]}")
+
+
+def _run(body):
+    async def go():
+        g = _key()
+        try:
+            await body(g, random.Random(SEED))
+        finally:
+            await g.delete()
+    asyncio.run(go())
+
+
+def _hold(between):
+    """A hold that runs ``between(n)`` before its ``n``-th step: what writes the key between two
+    of the keeper's steps, outside them, as a pass holding the lock in between would."""
+    steps = {"n": 0}
+
+    @contextlib.asynccontextmanager
+    async def hold():
+        steps["n"] += 1
+        await between(steps["n"])
+        yield
+
+    return hold
+
+
+def test_a_key_written_without_them_is_written_whole():
+    async def body(g, rng):
+        await _raw_key(g, rng)
+        spy = _Spy(g)
+        assert await hk.backfill_key(spy, H, width=WIDTH) == "ready"
+        assert spy.windows[:3] == [0, WIDTH, 2 * WIDTH]
+        await _check(g)
+        # Trusted now: a second run writes nothing.
+        spy.windows.clear()
+        assert await hk.backfill_key(spy, H, width=WIDTH) == "ready"
+        assert spy.windows == []
+    _run(body)
+
+
+def test_stopped_part_way_it_goes_on_from_its_cursor():
+    async def body(g, rng):
+        await _raw_key(g, rng)
+        spy = _Spy(g)
+
+        async def stop_at_the_third(n):
+            if n == 3:
+                raise hk.Stop("stopping")
+
+        with pytest.raises(hk.Stop):
+            await hk.backfill_key(spy, H, hold=_hold(stop_at_the_third), width=WIDTH)
+        assert spy.windows == [0, WIDTH]
+        assert Stamp.of_rows(await _rows(g, STAMP_READ)).cursor == 2 * WIDTH
+        spy.windows.clear()
+        assert await hk.backfill_key(spy, H, width=WIDTH) == "ready"
+        assert spy.windows[0] == 2 * WIDTH
+        await _check(g)
+    _run(body)
+
+
+def test_passes_that_keep_the_helpers_may_write_between_its_windows():
+    async def body(g, rng):
+        ids = await _raw_key(g, rng)
+        proj = P.FalkorProjector(lambda *a, **k: g)
+        made = []
+
+        async def a_pass(n):
+            """Nodes made, containment made and deleted, a node deleted: through the projector's
+            own statements, keeping the helpers, as a pass between two windows would."""
+            HELPERS.set(H)
+            eid = f"p{n}"
+            made.append(eid)
+            ups = [(eid, f"urn:p:{eid}", {"entityType": "Table", "displayName": "new_table"})]
+            await proj._apply(g, ups, [], [], [], owned=True)
+            parent = rng.choice(made)
+            await proj._apply(g, [], [(f"r{n}", f"urn:p:{parent}", f"urn:p:{eid}",
+                                       {"edgeType": CONTAINS}, "Table", "Table")], [], [],
+                              owned=True)
+            if len(made) > 3 and n % 2:
+                gone = made.pop(0)
+                await proj._apply(g, [], [], [(f"urn:p:{gone}", "Table")], [], owned=True)
+            HELPERS.set(None)
+
+        assert ids
+        assert await hk.backfill_key(g, H, hold=_hold(a_pass), width=WIDTH) == "ready"
+        await _check(g)
+    _run(body)
+
+
+def test_a_pass_that_keeps_none_marks_them_dirty_and_it_starts_again():
+    async def body(g, rng):
+        await _raw_key(g, rng)
+        spy = _Spy(g)
+        proj = P.FalkorProjector(lambda *a, **k: g)
+
+        async def an_uncounted_pass(n):
+            if n == 3:
+                HELPERS.set(None)
+                await _rows(g, MARK_DIRTY)                 # as _doubt_helpers, before it writes
+                await proj._apply(g, [("u1", "urn:u1", {"entityType": "Table",
+                                                       "displayName": "uncounted"})],
+                                  [], [], [], owned=True)
+                kids = await _rows(g, "MATCH (n:Table) WHERE n.urn <> 'urn:u1' "
+                                      "RETURN n.urn LIMIT 3")
+                await proj._apply(g, [], [(f"ur{i}", "urn:u1", u, {"edgeType": CONTAINS},
+                                           "Table", "Table") for i, (u,) in enumerate(kids)],
+                                  [], [], owned=True)
+
+        assert await hk.backfill_key(spy, H, hold=_hold(an_uncounted_pass), width=WIDTH) \
+            == "ready"
+        assert spy.windows[:2] == [0, WIDTH] and spy.windows[2] == 0       # from the first id
+        await _check(g)
+    _run(body)
+
+
+def test_a_node_written_behind_its_back_with_no_mark_is_found_and_it_starts_again():
+    async def body(g, rng):
+        ids = await _raw_key(g, rng)
+        spy = _Spy(g)
+
+        async def behind_its_back(n):
+            """A script deletes a node the windows passed and makes one, which takes its id: below
+            the cursor, with no counts, and nothing marked."""
+            if n == 3:
+                await _rows(g, "MATCH (n) WHERE id(n) = $i DETACH DELETE n", {"i": ids[3]})
+                made = await _rows(g, "CREATE (n:Table {urn: 'urn:raw', displayName: "
+                                      "'raw_table'}) RETURN id(n)")
+                assert made[0][0] < 2 * WIDTH, "FalkorDB gives a new node a deleted node's id"
+
+        assert await hk.backfill_key(spy, H, hold=_hold(behind_its_back), width=WIDTH) \
+            == "ready"
+        assert spy.windows.count(0) == 2
+        await _check(g)
+    _run(body)
+
+
+def test_helpers_of_other_types_are_not_trusted_and_are_written_again():
+    async def body(g, rng):
+        await _raw_key(g, rng)
+        assert await hk.backfill_key(g, H, width=WIDTH) == "ready"
+        other = Helpers.of([CONTAINS])
+        assert not Stamp.of_rows(await _rows(g, STAMP_READ)).trusts(other)
+        assert await hk.backfill_key(g, other, width=WIDTH) == "ready"
+        await _check(g, other)
+    _run(body)

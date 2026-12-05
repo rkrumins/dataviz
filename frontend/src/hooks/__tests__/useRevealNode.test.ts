@@ -138,6 +138,31 @@ describe('useRevealNode — fast path (target already in store)', () => {
     expect(focus).toHaveBeenCalledWith(TARGET)
   })
 
+  it('opens each ancestor once and ends, on a containment cycle', async () => {
+    useCanvasStore.setState({
+      nodes: [makeLineageNode(TARGET), makeLineageNode(PARENT), makeLineageNode(GRANDPARENT)],
+    })
+    // The grandparent is contained by the target: a loop the walk must not go round forever.
+    const parentMap = new Map<string, string>([
+      [TARGET, PARENT],
+      [PARENT, GRANDPARENT],
+      [GRANDPARENT, TARGET],
+    ])
+    const setExpandedNodes = vi.fn()
+    const focus = vi.fn()
+    const { result } = renderHook(() =>
+      useRevealNode({ parentMap, setExpandedNodes, loadChildren: vi.fn(), focus, provider: makeProviderStub() }),
+    )
+
+    await act(async () => {
+      await result.current(TARGET)
+    })
+
+    const updater = setExpandedNodes.mock.calls[0][0] as (prev: Set<string>) => Set<string>
+    expect([...updater(new Set())].sort()).toEqual([PARENT, GRANDPARENT].sort())
+    expect(focus).toHaveBeenCalledWith(TARGET)
+  })
+
   it('skips setExpandedNodes when chain is already fully expanded', async () => {
     useCanvasStore.setState({
       nodes: [makeLineageNode(TARGET), makeLineageNode(PARENT)],

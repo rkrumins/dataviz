@@ -36,6 +36,7 @@ import { useGraphProvider } from '@/providers/GraphProviderContext'
 import { normalizeEdgeType } from '@/store/schema'
 import { ensureDraftOpen } from '@/features/versioning/model/ensureDraftOpen'
 import { generateId } from '@/lib/utils'
+import { isTempUrn } from '@/components/canvas/context-view/assignmentMutations'
 import {
   planDuplicate,
   type DuplicateSourceNode,
@@ -252,7 +253,8 @@ export function useDuplicateSubtree(opts?: UseDuplicateSubtreeOptions): UseDupli
     const boundaryCapped = { incoming: false, outgoing: false }
     const boundaryRead = !!prepOpts?.boundary && !tooBig
     if (boundaryRead) {
-      const urns = subtreeIds.map((id) => (nodeById.get(id)?.data.urn as string) ?? id)
+      // Only what the server holds: an entity staged in this draft has no relationships there yet.
+      const urns = subtreeIds.map((id) => (nodeById.get(id)?.data.urn as string) ?? id).filter((urn) => !isTempUrn(urn))
       const readSide = async (side: 'incoming' | 'outgoing') => {
         let crossing = 0
         for (let i = 0; i < urns.length; i += EDGE_READ_CHUNK) {

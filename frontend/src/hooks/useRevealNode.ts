@@ -120,8 +120,11 @@ export function useRevealNode(
     // updater to read whatever's current).
     const liveParentMap = optsRef.current.parentMap
     const ancestorIds: string[] = []
+    // Never round a containment cycle: each ancestor once.
+    const seen = new Set([nodeId])
     let cursor: string | undefined = liveParentMap.get(nodeId)
-    while (cursor) {
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor)
       ancestorIds.push(cursor)
       cursor = liveParentMap.get(cursor)
     }

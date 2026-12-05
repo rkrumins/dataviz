@@ -1,0 +1,332 @@
+{
+  "about": "Budgets for backend/scripts/bench_board_scale.py (the Graph board's reads on the scale estate, FalkorDB, warm, response cache bypassed). Targets are the PS3 exit's p50 / p95 in ms at 5M entities, one reader; 8 readers' p95 within 3x one reader's. Gates: no reply at the row cap, no All Node Scan in a board statement, helpers add at most 25% memory. The baseline is PS0's run at --roots 10 (731,822 entities, 841,319 relationships), FalkorDB 4.18.3 (falkordblite 0.10.0), 4 vCPU shared: [p50, p95(, errors)] per reader count. The full 5M baseline follows.",
+  "phase": "PS0",
+  "targets": {
+    "top.first": [
+      10,
+      30
+    ],
+    "top.cursor": [
+      10,
+      30
+    ],
+    "top.type": [
+      10,
+      30
+    ],
+    "children.300": [
+      8,
+      20
+    ],
+    "children.100k.cursor": [
+      12,
+      35
+    ],
+    "children.100k.offset": [
+      15,
+      45
+    ],
+    "children.batch": [
+      60,
+      150
+    ],
+    "chains.cold": [
+      30,
+      90
+    ],
+    "search.count": [
+      150,
+      400
+    ],
+    "search.inside": [
+      80,
+      250
+    ],
+    "types.counts": [
+      5,
+      15
+    ],
+    "types.page": [
+      10,
+      30
+    ],
+    "types.page.deep": [
+      10,
+      30
+    ]
+  },
+  "gates": {
+    "repliesAtRowCap": 0,
+    "allNodeScansInBoardStatements": 0,
+    "helperMemoryGrowth": 0.25,
+    "concurrency8vs1P95": 3
+  },
+  "baseline": {
+    "estate": {
+      "domain": 10,
+      "table": 573324,
+      "folder": 25708,
+      "column": 132780
+    },
+    "relationships": {
+      "CONTAINS": 730813,
+      "FLOWS_TO": 110506
+    },
+    "falkordb": "4.18.3",
+    "seedSeconds": 30.6,
+    "byReaders": {
+      "1": {
+        "top.first": [
+          6629,
+          6982
+        ],
+        "top.cursor": [
+          2794,
+          3287
+        ],
+        "top.type": [
+          5292,
+          5496
+        ],
+        "children.300": [
+          16,
+          264
+        ],
+        "children.100k.first": [
+          93,
+          335
+        ],
+        "children.100k.cursor": [
+          69,
+          94
+        ],
+        "children.100k.offset": [
+          178,
+          255
+        ],
+        "search.inside": [
+          1642,
+          2195
+        ],
+        "children.batch": [
+          509,
+          907
+        ],
+        "chains.cold": [
+          129,
+          303
+        ],
+        "chains.cached": [
+          10,
+          12
+        ],
+        "nodes.byurn": [
+          54,
+          357
+        ],
+        "edges.between": [
+          24,
+          265
+        ],
+        "edges.prime": [
+          5,
+          256
+        ],
+        "agg.lineage": [
+          39,
+          284
+        ],
+        "search.first": [
+          993,
+          1013
+        ],
+        "search.count": [
+          1597,
+          2106
+        ],
+        "types.counts": [
+          2090,
+          2695
+        ],
+        "types.page": [
+          529,
+          576
+        ],
+        "types.page.deep": [
+          941,
+          1001
+        ]
+      },
+      "4": {
+        "top.first": [
+          8345,
+          9522,
+          9
+        ],
+        "top.cursor": [
+          3568,
+          4385
+        ],
+        "top.type": [
+          6978,
+          7927
+        ],
+        "children.300": [
+          42,
+          416
+        ],
+        "children.100k.first": [
+          100,
+          477
+        ],
+        "children.100k.cursor": [
+          217,
+          632
+        ],
+        "children.100k.offset": [
+          315,
+          748
+        ],
+        "search.inside": [
+          2595,
+          3700
+        ],
+        "children.batch": [
+          711,
+          1036
+        ],
+        "chains.cold": [
+          201,
+          468
+        ],
+        "chains.cached": [
+          10,
+          17
+        ],
+        "nodes.byurn": [
+          67,
+          389
+        ],
+        "edges.between": [
+          54,
+          283
+        ],
+        "edges.prime": [
+          6,
+          274
+        ],
+        "agg.lineage": [
+          100,
+          549
+        ],
+        "search.first": [
+          1146,
+          1437
+        ],
+        "search.count": [
+          2518,
+          3626
+        ],
+        "types.counts": [
+          2711,
+          3726
+        ],
+        "types.page": [
+          471,
+          1043
+        ],
+        "types.page.deep": [
+          1139,
+          1592
+        ]
+      },
+      "8": {
+        "top.first": [
+          8605,
+          11535,
+          7
+        ],
+        "top.cursor": [
+          3708,
+          5372
+        ],
+        "top.type": [
+          6631,
+          9541,
+          1
+        ],
+        "children.300": [
+          537,
+          1946
+        ],
+        "children.100k.first": [
+          718,
+          1614
+        ],
+        "children.100k.cursor": [
+          692,
+          2428
+        ],
+        "children.100k.offset": [
+          903,
+          2293
+        ],
+        "search.inside": [
+          8748,
+          14444,
+          5
+        ],
+        "children.batch": [
+          1282,
+          2851
+        ],
+        "chains.cold": [
+          1161,
+          2825
+        ],
+        "chains.cached": [
+          10,
+          22
+        ],
+        "nodes.byurn": [
+          462,
+          1471
+        ],
+        "edges.between": [
+          392,
+          995
+        ],
+        "edges.prime": [
+          242,
+          841
+        ],
+        "agg.lineage": [
+          773,
+          2361
+        ],
+        "search.first": [
+          1621,
+          3152,
+          4
+        ],
+        "search.count": [
+          8740,
+          16212,
+          6
+        ],
+        "types.counts": [
+          3927,
+          7104
+        ],
+        "types.page": [
+          1229,
+          2594
+        ],
+        "types.page.deep": [
+          1231,
+          2792
+        ]
+      }
+    }
+  }
+}

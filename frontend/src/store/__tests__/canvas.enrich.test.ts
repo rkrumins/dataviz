@@ -86,3 +86,34 @@ describe('a lean node is completed, not dropped', () => {
     expect(get('c1')!.data.childCount).toBe(3)
   })
 })
+
+describe('a landing keeps what it did not change', () => {
+  const edge = (id: string, source: string, target: string) =>
+    ({ id, source, target, data: { edgeType: 'CONTAINS' } }) as never
+
+  it('keeps the nodes array when only edges land, and the edges array when only nodes do', () => {
+    s().addGraph([node('a', { label: 'A' }), node('b', { label: 'B' })], [])
+    const nodes = s().nodes
+    s().addGraph([node('a', { label: 'A' })], [edge('a>b', 'a', 'b')])
+    expect(s().nodes).toBe(nodes)          // an edges-only landing rebuilds no node index
+    expect(s().edges).toHaveLength(1)
+    const edges = s().edges
+    s().addGraph([node('c', { label: 'C' })], [edge('a>b', 'a', 'b')])
+    expect(s().edges).toBe(edges)
+    expect(s().nodes).toHaveLength(3)
+  })
+
+  it('fills in a re-delivered node by its place, the others kept as they were', () => {
+    s().addGraph([node('a', { label: 'A' }), node('b', { childCount: null }), node('c', { label: 'C' })], [])
+    const [a, , c] = s().nodes
+    s().addGraph([node('b', { childCount: 4 })], [])
+    expect(s().nodes.map((n) => n.id)).toEqual(['a', 'b', 'c'])
+    expect(s().nodes[1].data.childCount).toBe(4)
+    expect(s().nodes[0]).toBe(a)
+    expect(s().nodes[2]).toBe(c)
+    // A second fill, through the same positions.
+    s().addGraph([node('c', { description: 'filled' })], [])
+    expect(s().nodes[2].data.description).toBe('filled')
+    expect(s().nodes[1].data.childCount).toBe(4)
+  })
+})

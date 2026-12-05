@@ -7,7 +7,7 @@
  * API scope: /api/v1/views (top-level, cross-workspace)
  */
 import type { ViewVisibility } from '@/lib/viewVisibility'
-import type { LayerAssignmentEntry, ViewConfiguration, ViewLayerConfig } from '@/types/schema'
+import type { GraphArrangement, LayerAssignmentEntry, ViewConfiguration, ViewLayerConfig } from '@/types/schema'
 import { authFetch } from './apiClient'
 import type { Classification, TrustStatus } from './dataSourceMetadataService'
 import { queryClient } from '@/lib/queryClient'
@@ -718,6 +718,23 @@ export async function updateViewLayout(
         void queryClient.invalidateQueries({ queryKey: [VIEW_VERSION_STATUS_QUERY_KEY, viewId] })
         void queryClient.invalidateQueries({ queryKey: [VIEW_VERSIONS_QUERY_KEY, viewId] })
     }
+    return view
+}
+
+/**
+ * Set a Graph view's default arrangement on the new Graph canvas — what a reader who has not
+ * arranged it themselves first sees — or clear it (`null`). Written on the published view; a
+ * change since its latest version, as any edit of its design.
+ */
+export async function updateViewArrangement(viewId: string, arrangement: GraphArrangement | null): Promise<View> {
+    const view = await apiFetch<View>(`/api/v1/views/${viewId}/arrangement`, {
+        method: 'PUT',
+        body: JSON.stringify({ arrangement }),
+    })
+    void queryClient.invalidateQueries({ queryKey: ['view', viewId] })
+    void queryClient.invalidateQueries({ queryKey: [VIEW_VERSION_STATUS_QUERY_KEY, viewId] })
+    void queryClient.invalidateQueries({ queryKey: [VIEW_VERSIONS_QUERY_KEY, viewId] })
+    void queryClient.invalidateQueries({ queryKey: ['view-activity', viewId] })
     return view
 }
 

@@ -542,7 +542,7 @@ part of the tree. Breaking a rule is a `400` naming where (`$.children[2]`,
 | `scopeMode` | `view` | `view`: the View's roots and everything below them. `visible`: only `visibleUrns`. `data_source`: the whole data source, past the View's boundary |
 | `visibleUrns` | — | Up to 20,000; required for `visible` |
 | `rootUrns` | — | Narrow to these containers. Up to 5,000 (`DEEP_SEARCH_SCOPE_ROOT_URNS_CAP`). URNs outside the View are dropped (`X-Search-Dropped-URNs`); when all are, the answer is empty |
-| `maxDepth` | 12 | 1–20, and never deeper than the View's own |
+| `maxDepth` | 12 | 1–64. Never deeper than the View's own, nor than 20 — except on a Graph view, where a depth the request asks for holds, up to 64 (the Graph board drills as deep as the data goes) |
 | `entityTypes` | — | Up to 512, each one the View shows (else `400`) |
 | `layerAssignment` | — | Accepted, not applied |
 

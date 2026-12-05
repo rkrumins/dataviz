@@ -1,0 +1,351 @@
+"""The board's stored helpers (R6.1b): which relationships contain, the shape of every statement
+the projector sends with them, the shape it sends without, and how a pass decides.
+
+Without helpers each builder gives exactly the statement it gave before them: a customer's key,
+and an owned key whose containment types could not be read, are written as they always were.
+The "as before" texts below pin that. That the statements keep the counts against a real FalkorDB
+is the live churn test's (``tests/integration/test_board_helpers_live.py``)."""
+from __future__ import annotations
+
+import ast
+import asyncio
+import logging
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from backend.app.services.versioning import config
+from backend.app.services.versioning import projection as P
+from backend.app.services.versioning import reconcile
+from backend.app.services.versioning.board_helpers import (
+    EDGE_CREATED, EDGE_DELETED, HELPERS, HELPERS_VERSION, MARK_DIRTY, NODE_CREATED, Helpers,
+    hub_page_deleted, loose_deleted, node_released, parents_moved, spelling_key,
+)
+
+H = Helpers.of(["CONTAINS", "has_schema", "contains"])
+T = "['CONTAINS', 'HAS_SCHEMA']"
+RELEASE = "SET a.gxCc = a.gxCc - 1, a.gxGen = a.gxGen + 1, b.gxPc = b.gxPc - 1"
+
+
+# --- Which relationships contain -------------------------------------------------------------- #
+
+def test_containment_types_are_matched_without_case_in_the_keys_spelling():
+    assert H.containment == ("CONTAINS", "HAS_SCHEMA")
+    assert H.contains("CONTAINS") and H.contains("`contains`") and H.contains("Has_Schema")
+    assert H.contains("has-schema")             # an owned key spells it with an underscore
+    assert not H.contains("FLOWS_TO")
+    assert H.types == T
+
+
+@pytest.mark.parametrize("t", ["contains", "HAS_COLUMN", "has-column", "Has Column", "`CONTAINS`",
+                               "a.b/c", "Ünïcode_ß", "数据", "", "123", None])
+def test_the_spelling_key_is_reconciles(t):
+    assert spelling_key(t) == reconcile.spelling_key(t)
+
+
+def test_the_digest_follows_the_types_and_the_version():
+    assert H.digest == Helpers.of(["has_schema", "CONTAINS"]).digest
+    assert H.digest != Helpers.of(["CONTAINS"]).digest
+    assert len(H.digest) == 16 and HELPERS_VERSION == 1
+
+
+# --- Without helpers: every statement as before ----------------------------------------------- #
+
+_NODE_SET = (
+    "SET n += item.gone SET n.entityId = item.entityId, n.displayName = item.displayName, "
+    "n.qualifiedName = item.qualifiedName, n.description = item.description, n.tags = item.tags, "
+    "n.layerAssignment = item.layerAssignment, n.childCount = item.childCount, "
+    "n.sourceSystem = item.sourceSystem, n.lastSyncedAt = item.lastSyncedAt, "
+    "n.propertiesRaw = item.propertiesRaw, n.level = coalesce(item.level, n.level), "
+    "n.searchableText = item.searchableText, n.gvHash = item.gvHash, ")
+_EDGE_SET = ("SET r += item.gone SET r.id = item.eid, r.confidence = item.conf, "
+             "r.properties = item.props, r.gvHash = item.gvHash SET r += item.nativeProps "
+             "RETURN count(DISTINCT item.eid)")
+_BETWEEN = ("MATCH (a:Domain {urn: item.src}) MATCH (b:Table {urn: item.tgt}) "
+            "WITH item, a, b MATCH (a)-[r:CONTAINS]->(b) ")
+
+AS_BEFORE = {
+    "node merge": (lambda h: P._node_merge_cypher("Table", h),
+                   "UNWIND $batch AS item MERGE (n:Table {urn: item.urn}) " + _NODE_SET
+                   + "n += item.nativeProps REMOVE n.properties"),
+    "edge merge": (lambda h: P._edge_merge_cypher("CONTAINS", "Domain", "Table", helpers=h),
+                   "UNWIND $batch AS item MATCH (a:Domain {urn: item.src}) "
+                   "MATCH (b:Table {urn: item.tgt}) MERGE (a)-[r:CONTAINS]->(b) " + _EDGE_SET),
+    "edge delete by id": (lambda h: P._delete_edge_ids_cypher("`CONTAINS`", "Domain", "Table", h),
+                          "UNWIND $batch AS it MATCH (a:Domain {urn: it.src}) "
+                          "MATCH (b:Table {urn: it.tgt}) WITH it, a, b "
+                          "MATCH (a)-[r:`CONTAINS`]->(b) WHERE id(r) = it.rid DELETE r"),
+    "edge delete by key": (lambda h: P._delete_edges_by_key_cypher("CONTAINS", "Domain", "Table", h),
+                           "UNWIND $batch AS item " + _BETWEEN + "DELETE r"),
+    "edge delete": (lambda h: P._delete_edges_cypher("CONTAINS", "Domain", "Table", h),
+                    "UNWIND $batch AS item " + _BETWEEN
+                    + "WHERE toString(r.id) IN [item.eid, item.pid] DELETE r"),
+    "loose edge delete": (lambda h: P._delete_loose_edges_cypher(h),
+                          "UNWIND $ids AS i MATCH ()-[r]->() WHERE id(r) = i DELETE r"),
+    "node delete": (lambda h: P._delete_nodes_cypher("Table", h),
+                    "UNWIND $urns AS u MATCH (n:Table {urn: u}) DETACH DELETE n"),
+    "node delete by id": (lambda h: P._delete_nodes_by_id_cypher(h),
+                          "UNWIND $ids AS i MATCH (n) WHERE id(n) = i DETACH DELETE n"),
+    "node delete by pair": (lambda h: P._delete_nodes_by_pair_cypher("Table", h),
+                            "UNWIND $pairs AS p MATCH (n:Table {urn: p.urn}) "
+                            "WHERE n.entityId = p.eid DETACH DELETE n"),
+}
+
+
+@pytest.mark.parametrize("name", AS_BEFORE)
+def test_without_helpers_every_statement_is_as_before(name):
+    build, before = AS_BEFORE[name]
+    assert build(None) == before
+
+
+@pytest.mark.parametrize("build", [
+    lambda h: P._edge_merge_cypher("FLOWS_TO", "Table", "Table", helpers=h),
+    lambda h: P._delete_edges_cypher("FLOWS_TO", "Table", "Table", h),
+    lambda h: P._delete_edges_by_key_cypher("FLOWS_TO", "Table", "Table", h),
+    lambda h: P._delete_edge_ids_cypher("`FLOWS_TO`", "Table", "Table", h),
+])
+def test_a_relationship_that_does_not_contain_is_written_as_before(build):
+    assert build(H) == build(None)
+
+
+@pytest.mark.parametrize("build", [
+    lambda h: P._delete_loose_edges_cypher(h),
+    lambda h: P._delete_nodes_cypher("Table", h),
+    lambda h: P._delete_nodes_by_id_cypher(h),
+    lambda h: P._delete_nodes_by_pair_cypher("Table", h),
+    lambda h: P._edge_merge_cypher("CONTAINS", "Domain", "Table", helpers=h),
+])
+def test_with_no_containment_types_nothing_is_counted(build):
+    assert build(Helpers.of([])) == build(None)
+
+
+# --- With helpers ----------------------------------------------------------------------------- #
+
+def test_the_node_merge_starts_counts_keeps_words_and_moves_parents_on_a_rename():
+    kept = P._node_merge_cypher("Table", H)
+    assert kept == ("UNWIND $batch AS item MERGE (n:Table {urn: item.urn}) " + NODE_CREATED
+                    + "WITH n, item, n.displayName AS was " + _NODE_SET
+                    + "n.gxAlt = item.gxAlt, n += item.nativeProps REMOVE n.properties"
+                    + " WITH n, was WHERE coalesce(was, '') <> coalesce(n.displayName, '') "
+                    + parents_moved(H))
+    assert NODE_CREATED == ("ON CREATE SET n.gxCc = 0, n.gxPc = 0, "
+                            "n.gxGen = toInteger(rand() * 1000000000) ")
+    assert parents_moved(H) == (f"MATCH (gp)-[gr]->(n) WHERE toUpper(type(gr)) IN {T} "
+                                "SET gp.gxGen = gp.gxGen + 1")
+
+
+def test_with_no_containment_types_a_node_still_starts_its_counts_and_keeps_its_words():
+    kept = P._node_merge_cypher("Table", Helpers.of([]))
+    assert NODE_CREATED in kept and "n.gxAlt = item.gxAlt, " in kept
+    assert " AS was " not in kept and "gxGen + 1" not in kept
+
+
+def test_a_containment_merge_counts_only_the_relationship_it_makes():
+    kept = P._edge_merge_cypher("CONTAINS", "Domain", "Table", helpers=H)
+    assert kept == ("UNWIND $batch AS item MATCH (a:Domain {urn: item.src}) "
+                    "MATCH (b:Table {urn: item.tgt}) MERGE (a)-[r:CONTAINS]->(b) " + EDGE_CREATED
+                    + _EDGE_SET)
+    assert EDGE_CREATED == ("ON CREATE SET a.gxCc = a.gxCc + 1, a.gxGen = a.gxGen + 1, "
+                            "b.gxPc = b.gxPc + 1 ")
+    # What ``count_landed`` reads is still the statement's one return.
+    assert kept.endswith("RETURN count(DISTINCT item.eid)")
+    # Another containment type, spelled as an owned key spells it.
+    assert EDGE_CREATED in P._edge_merge_cypher("HAS_SCHEMA", "Table", "Schema", helpers=H)
+
+
+@pytest.mark.parametrize("name", ["edge delete by id", "edge delete by key", "edge delete"])
+def test_a_containment_delete_takes_each_relationship_once_then_counts_it(name):
+    build, before = AS_BEFORE[name]
+    assert build(H) == before.removesuffix("DELETE r") + EDGE_DELETED
+    assert EDGE_DELETED == f"WITH DISTINCT a, r, b DELETE r {RELEASE}"
+
+
+def test_a_loose_delete_counts_only_the_relationships_that_contain():
+    assert P._delete_loose_edges_cypher(H) == (
+        "UNWIND $ids AS i MATCH (a)-[r]->(b) WHERE id(r) = i " + loose_deleted(H))
+    assert loose_deleted(H) == (
+        f"WITH DISTINCT a, r, b, toUpper(type(r)) IN {T} AS c DELETE r "
+        f"FOREACH (_ IN CASE WHEN c THEN [1] ELSE [] END | {RELEASE})")
+
+
+@pytest.mark.parametrize("name", ["node delete", "node delete by id", "node delete by pair"])
+def test_a_node_delete_releases_its_containment_first(name):
+    build, before = AS_BEFORE[name]
+    assert build(H) == before.removesuffix("DETACH DELETE n") + node_released(H) + "DETACH DELETE n"
+    # Two comprehensions with names of their own: sharing them, FalkorDB returned the second empty.
+    assert node_released(H) == (
+        f"WITH n, [(gp)-[gr]->(n) WHERE toUpper(type(gr)) IN {T} | gp] AS gps, "
+        f"[(n)-[gs]->(gc) WHERE toUpper(type(gs)) IN {T} | gc] AS gcs "
+        "FOREACH (x IN gps | SET x.gxCc = x.gxCc - 1, x.gxGen = x.gxGen + 1) "
+        "FOREACH (y IN gcs | SET y.gxPc = y.gxPc - 1) ")
+
+
+def test_a_hubs_page_counts_each_relationship_that_contains():
+    assert hub_page_deleted(H) == (
+        "MATCH (n)-[r]-() WITH DISTINCT r LIMIT $k "
+        f"WITH r, startNode(r) AS a, endNode(r) AS b, toUpper(type(r)) IN {T} AS c "
+        f"DELETE r FOREACH (_ IN CASE WHEN c THEN [1] ELSE [] END | {RELEASE})")
+
+
+# --- The pass ------------------------------------------------------------------------------- #
+
+class _Client:
+    """A FalkorDB graph handle that records what it is sent."""
+
+    def __init__(self):
+        self.sent = []
+
+    async def query(self, cypher, params=None, timeout=None):
+        self.sent.append((cypher, params))
+        return SimpleNamespace(result_set=[])
+
+
+def _projector(resolver=None, session=None):
+    return P.FalkorProjector(lambda *a, **k: None, session_factory=session,
+                             containment_resolver=resolver)
+
+
+def _run(make):
+    """Runs a coroutine in a context of its own, so a helper set inside it ends with it."""
+    return asyncio.run(make())
+
+
+async def _types(svc, graph_id):
+    return ["contains", "HAS_SCHEMA"]
+
+
+async def _none(svc, graph_id):
+    return None
+
+
+async def _empty(svc, graph_id):
+    return []
+
+
+async def _fails(svc, graph_id):
+    raise RuntimeError("ontology service down")
+
+
+def test_a_pass_keeps_the_helpers_of_the_types_its_resolver_reads(caplog):
+    async def resolve(resolver):
+        return await _projector(resolver)._resolve_helpers("g1")
+
+    assert _run(lambda: resolve(None)) is None                    # a projector the app did not build
+    assert _run(lambda: resolve(_types)) == H
+    assert _run(lambda: resolve(_empty)) == Helpers(())          # kept, nothing counted
+    assert _run(lambda: resolve(_none)) is None                  # could not be read
+    with caplog.at_level(logging.WARNING):
+        assert _run(lambda: resolve(_fails)) is None
+    assert "without the board's helpers" in caplog.text
+
+
+@pytest.mark.parametrize("resolver, helpers, whole, dirty", [
+    (None, None, False, False),          # a projector the app did not build touches no stamp
+    (None, None, True, False),
+    (_types, None, False, True),         # an owned key written without them
+    (_types, H, False, False),           # a window that keeps them
+    (_types, H, True, True),             # a full replay rewrites the key whole
+])
+def test_a_pass_that_cannot_keep_the_helpers_marks_them_dirty(resolver, helpers, whole, dirty):
+    client = _Client()
+
+    async def doubt():
+        HELPERS.set(helpers)
+        await _projector(resolver)._doubt_helpers(client, whole=whole)
+
+    _run(doubt)
+    assert client.sent == ([(MARK_DIRTY, None)] if dirty else [])
+
+
+class _Session:
+    """What ``_quarantine`` and ``_retry_quarantined`` ask of a session: rows read, rows written."""
+
+    def __init__(self, rows=()):
+        self.rows, self.written = list(rows), []
+
+    def __call__(self):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def execute(self, stmt, rows=None):
+        if rows is not None:
+            self.written.extend(rows)
+        found = self.rows
+        return SimpleNamespace(first=lambda: None,
+                               scalars=lambda: SimpleNamespace(all=lambda: found))
+
+
+@pytest.mark.parametrize("helpers", [H, None])
+def test_a_held_statement_carries_the_helpers_its_text_keeps(monkeypatch, helpers):
+    monkeypatch.setattr(config, "PROJECTION_QUARANTINE", True)
+    session = _Session()
+    batch = [{"urn": "u1", "displayName": "ledger_entries"}, {"urn": "u2", "displayName": "a"}]
+
+    async def hold():
+        HELPERS.set(helpers)
+        P._PASS_HELD.set(P._Held("g1"))
+        return await _projector(_types, session)._quarantine(
+            "node_merge", "UNWIND $batch AS item …", {"batch": batch}, "timed out")
+
+    assert _run(hold)
+    assert [row["params"] for row in session.written] == [
+        {"batch": [item], **({"gxv": H.digest} if helpers else {})} for item in batch]
+
+
+def _held(key, gxv=...):
+    params = {"batch": [{"urn": key}]}
+    if gxv is not ...:
+        params["gxv"] = gxv
+    return SimpleNamespace(statement="node_merge", entity_kind="node", entity_key=key,
+                           cypher=f"HELD {key}", params=params, attempts=1)
+
+
+@pytest.mark.parametrize("helpers, dirty_before", [
+    (H, "HELD old"),        # the first row held by a pass that kept none marks it, once
+    (None, None),           # a pass that keeps none marked it as it began (_doubt_helpers)
+])
+def test_replaying_a_statement_held_with_other_helpers_marks_them_dirty_once(helpers,
+                                                                             dirty_before):
+    rows = [_held("same", H.digest), _held("old"), _held("other", Helpers.of(["CONTAINS"]).digest)]
+    client = _Client()
+
+    async def retry():
+        HELPERS.set(helpers)
+        await _projector(_types, _Session(rows))._retry_quarantined(client, "g1", full_seed=False)
+
+    _run(retry)
+    sent = [cypher for cypher, _ in client.sent]
+    expected = ["HELD same", "HELD old", "HELD other"]
+    if dirty_before:
+        expected.insert(expected.index(dirty_before), MARK_DIRTY)
+    assert sent == expected
+    # The held text is sent with its own parameters, its helpers' digest among them (unused).
+    assert client.sent[0][1] == rows[0].params
+
+
+# --- Every projector the app builds keeps them ----------------------------------------------- #
+
+def test_every_projector_the_app_builds_is_given_the_containment_types():
+    """A projector built without ``containment_resolver`` writes an owned key without the
+    helpers and never marks their stamp dirty: only the hourly drift check would find it."""
+    backend = Path(__file__).resolve().parents[1]
+    sources = [*backend.joinpath("app").rglob("*.py"),
+               backend / "scripts" / "layered_lineage_schema.py"]
+    built = []
+    for path in sources:
+        text = path.read_text()
+        if "FalkorProjector(" not in text:
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Call) and getattr(
+                    node.func, "id", getattr(node.func, "attr", None)) == "FalkorProjector":
+                built.append((str(path.relative_to(backend)), node.lineno,
+                              {kw.arg for kw in node.keywords}))
+    assert len(built) >= 4, built       # the worker (two ways in), the API, the schema script
+    assert [(p, line) for p, line, kws in built if "containment_resolver" not in kws] == []

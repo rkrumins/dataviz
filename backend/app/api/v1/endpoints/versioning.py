@@ -220,7 +220,7 @@ def _get_projector():
         from backend.app.services.versioning.projection import FalkorProjector
         from backend.app.services.projection_target import (
             make_rollup_rebuild_hook, after_projection,
-            resolve_aggregation_edge_types,
+            resolve_aggregation_edge_types, resolve_containment_edge_types,
         )
 
         def _agg_service():
@@ -239,7 +239,8 @@ def _get_projector():
         _projector = FalkorProjector(
             factory, edge_types_resolver=resolve_aggregation_edge_types,
             on_rollups_stale=make_rollup_rebuild_hook(_agg_service),
-            on_projected=after_projection)
+            on_projected=after_projection,
+            containment_resolver=resolve_containment_edge_types)
     return _projector
 
 

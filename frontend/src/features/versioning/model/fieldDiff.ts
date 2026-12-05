@@ -56,6 +56,7 @@ const NOISE = new Set([
   'id', 'urn', 'entityId', 'entity_id', 'kind', 'version', 'discriminator',
   'childCount', 'lastSyncedAt', 'searchableText', 'level', 'levelDigest', 'gvHash',
   'urnSource', 'nameSource', 'propertiesRaw', 'createdAt', 'updatedAt', 'created_at', 'updated_at',
+  'gxCc', 'gxPc', 'gxGen', 'gxAlt',
 ])
 
 /** What a stored or canvas top-level field is called, if it is one the drawer names. */

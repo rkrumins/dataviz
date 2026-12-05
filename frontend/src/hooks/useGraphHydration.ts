@@ -1,9 +1,12 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import { CREATED_ROOTS_LOADED, useCanvasStore, type ChildPageLanding, type ChildPageState, type LineageEdge, type LineageNode, type TypeFeedState } from '@/store/canvas'
-import { featureEnabled } from '@/store/features'
+import { featureEnabled, useFeature } from '@/store/features'
+import { EXPLORER_TOP_LEVEL_PAGE, GRAPH_EXPLORER_FEATURE, opensGraphCanvas, useExplorerTopLevelFeed } from '@/store/graphExplorer'
 import type { ViewFeedPage } from '@/types/searchView'
 import { httpStatusOf } from '@/services/graphRequestFailure'
+import { probe } from '@/lib/probes'
 import { primeLineageFor } from '@/lib/primeLineageFor'
+import { childrenOf, containmentIndexOf, nodeIndexOf } from '@/lib/storeIndex'
 import { useGraphProvider, useGraphProviderContext } from '@/providers/GraphProviderContext'
 import { useViewExecutionContext } from '@/providers/ViewExecutionContext'
 import {
@@ -128,8 +131,11 @@ function childPagerAt(
     parentId: string, direction: 'asc' | 'desc', containmentEdgeTypes: string[],
 ): { parentNode: LineageNode; childCount: number; at: ChildPageState } | null {
     const { nodes, edges, _nodeIndex, childPaging } = useCanvasStore.getState()
-    const parentNode = nodes.find(n => n.id === parentId)
-    if (!parentNode) return null
+    // Read through the indexes built once per array (`lib/storeIndex.ts`): asked once per page of
+    // every parent, a scan of the whole store each time grew with everything loaded.
+    const held = nodeIndexOf(nodes)
+    const parentNode = held.get(parentId)
+    if (!parentNode || parentNode.id !== parentId) return null
     const nodeData = parentNode.data as { childCount?: number | null; metadata?: { childCount?: number | null } }
     // UNKNOWN IS NOT ZERO.
     //
@@ -148,26 +154,23 @@ function childPagerAt(
     const resumable = !!live && live.direction === direction && live.childCount === childCount
         && (live.lastUrn === null || _nodeIndex.has(live.lastUrn))
     if (resumable) return live.hasMore ? { parentNode, childCount, at: live } : null
-    const existingNodeIds = new Set(nodes.map(n => n.id))
-    // Optimistic, unsaved children aren't part of the backend's `childCount` and have no
-    // server page — counting them would trip the "all loaded" short-circuit.
-    // Tally only SAVED children here.
-    const pendingNodeIds = new Set(
-        nodes.filter(n => n.data?.isPending === 'create').map(n => n.id),
-    )
-    // A child primed out of band by a search reveal (`useRevealSearchHit`)
-    // is not "loaded" by any page — same rule as optimistic children.
-    const revealedNodeIds = new Set(
-        nodes.filter(n => n.data?.viaReveal).map(n => n.id),
-    )
-    // Count loaded SAVED children via containment edges (ontology-driven)
-    const currentChildrenCount = edges.filter(e => {
-        if (e.source !== parentId) return false
-        if (!existingNodeIds.has(e.target)) return false
-        if (e.data?.isPending === 'create' || pendingNodeIds.has(e.target)) return false
-        if (revealedNodeIds.has(e.target)) return false
-        return isContainmentEdgeType(normalizeEdgeType(e), containmentEdgeTypes)
-    }).length
+    // Count loaded SAVED children via containment edges (ontology-driven). Optimistic, unsaved
+    // children aren't part of the backend's `childCount` and have no server page — counting them
+    // would trip the "all loaded" short-circuit; nor is a child primed out of band by a search
+    // reveal (`viaReveal`), which no page loaded.
+    const containment = containmentIndexOf(edges, containmentEdgeTypes)
+    let currentChildrenCount = 0
+    for (const kid of childrenOf(containment, parentId)) {
+        const child = held.get(kid)
+        if (!child || child.id !== kid) continue
+        if (child.data?.isPending === 'create' || child.data?.viaReveal) continue
+        // The edge placing it here, when it is the one the index kept; a child with a second parent
+        // is looked for among this parent's edges.
+        const placing = containment.parentEdgeOf.get(kid)
+        const edge = placing?.source === parentId ? placing : edges.find((e) => e.source === parentId && e.target === kid)
+        if (edge?.data?.isPending === 'create') continue
+        currentChildrenCount += 1
+    }
     // If we have all children, don't refetch
     if (currentChildrenCount >= childCount && childCount > 0) return null
     return { parentNode, childCount, at: { offset: 0, hasMore: true, direction, lastUrn: null, childCount } }
@@ -496,6 +499,9 @@ export interface UseGraphHydrationResult {
     /** Next page of each named entity feed that has more (a column's end; a
      *  Hierarchy/Graph "more" control). */
     loadMoreFeeds: (feedKeys: string[]) => Promise<void>
+    /** With `primeWhenAsked`: reads the lineage of these rows, among those landed and not read yet,
+     *  once the loads under way settle. */
+    primeRows: (ids: Iterable<string>) => void
     /** Current phase of initial hydration (only meaningful when hydrate=true). */
     hydrationPhase: HydrationPhase
     /** Error message if hydration failed (e.g. provider unavailable/warming). */
@@ -528,6 +534,18 @@ interface UseGraphHydrationOptions {
      * only use loadChildren.
      */
     hydrate?: boolean
+    /**
+     * Relationship types to load with every child page and its priming beside the view's lineage
+     * — the new Graph board's other relationship types. None by default: every other caller asks
+     * exactly as before.
+     */
+    extraEdgeTypes?: readonly string[]
+    /**
+     * When true, a landed row's lineage to the rest of the canvas is read only once `primeRows`
+     * names it — the new Graph board names the rows it draws, so of a page of 100 whose window
+     * draws 12, the 12 are read. Without it every landed row is read once its loads settle.
+     */
+    primeWhenAsked?: boolean
 }
 
 // ─── Conversion Utilities (exported for reuse) ──────────────────────────────
@@ -610,6 +628,16 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
     }, [providerWsId, providerDsId])
     const containmentEdgeTypes = useViewContainmentEdgeTypes()
     const lineageEdgeTypes = useViewLineageEdgeTypes()
+    // By value: a new array of the same types asks the same.
+    const extraKey = (options?.extraEdgeTypes ?? []).join('\u0000')
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the types' joined names
+    const extraEdgeTypes = useMemo(() => [...(options?.extraEdgeTypes ?? [])], [extraKey])
+    /** What a child page and its priming ask for beside containment: the view's lineage and the
+     *  extra types. Untyped, as before, when the view declares no lineage (everything comes). */
+    const pageEdgeTypes = useMemo(() => {
+        const lineage = lineageOnly(lineageEdgeTypes)
+        return lineage.length > 0 ? [...lineage, ...extraEdgeTypes] : undefined
+    }, [lineageEdgeTypes, extraEdgeTypes])
     const rootEntityTypes = useViewRootEntityTypes()
     const schemaEntityTypes = useViewEntityTypes()
     const isSchemaReady = useViewSchemaIsReady()
@@ -671,6 +699,9 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
     // update swaps in its new members (useRefreshOnOpen bumps the nonce).
     const subsetKey = activeView?.search ? `|subset:${JSON.stringify(activeView.search)}#${subsetNonce}`
         : activeView?.membership ? `|members#${subsetNonce}` : ''
+    // The new Graph canvas (preview) starts from the top level alone; read reactively, so switching
+    // it re-runs the load for an open view.
+    const graphExplorerOn = useFeature(GRAPH_EXPLORER_FEATURE)
     const lastSubsetNonceRef = useRef(0)
     // The view a subset feed's next page is asked for, read when the page is
     // fetched (after commit), so it is set in an effect, not during render.
@@ -764,9 +795,15 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
     // competing with the pages themselves for the browser's six connections.
     // Its flows land like a page does. A failure costs those rows their flows,
     // not the page.
-    const unprimedRef = useRef<{ generation: number; ids: string[]; running: boolean }>({ generation: -1, ids: [], running: false })
-    const primeWithRef = useRef({ provider, lineageEdgeTypes, containmentEdgeTypes })
-    useEffect(() => { primeWithRef.current = { provider, lineageEdgeTypes, containmentEdgeTypes } })
+    //
+    // With `primeWhenAsked` a landed row waits, by its graph's generation, until
+    // `primeRows` names it: the Graph board reads the lineage of what it draws,
+    // and of the rest of a page once Show more draws it.
+    const primeWhenAsked = options?.primeWhenAsked ?? false
+    const unprimedRef = useRef<{ generation: number; ids: string[]; waiting: Set<string>; running: boolean }>({ generation: -1, ids: [], waiting: new Set(), running: false })
+    const primeTypes = pageEdgeTypes ?? lineageEdgeTypes
+    const primeWithRef = useRef({ provider, lineageEdgeTypes: primeTypes, containmentEdgeTypes })
+    useEffect(() => { primeWithRef.current = { provider, lineageEdgeTypes: primeTypes, containmentEdgeTypes } })
     const primeSettled = useCallback(() => {
         const u = unprimedRef.current
         if (u.running || u.ids.length === 0) return
@@ -782,6 +819,7 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
                     let left = chunks.length
                     await mapWithConcurrency(chunks, PRIME_CONCURRENCY, async (rows) => {
                         try {
+                            probe.count('prime.rows', rows.length)
                             const { edges, partial } = await primeLineageFor(from, rows, lineage, containment)
                             landingRef.current.flows.push({ edges, rows: new Set(rows), generation, partial })
                         } catch (e) {
@@ -826,12 +864,25 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
             return next
         })
         const u = unprimedRef.current
-        if (u.generation !== generation) Object.assign(u, { generation, ids: [] })
-        for (const p of pages) for (const n of p.nodes) u.ids.push(n.id)
+        if (u.generation !== generation) Object.assign(u, { generation, ids: [], waiting: new Set() })
+        for (const p of pages) for (const n of p.nodes) {
+            if (primeWhenAsked) u.waiting.add(n.id)
+            else u.ids.push(n.id)
+        }
         if (queueRef.current.size() === 0) primeSettled()
         for (const resolve of l.waiters) resolve()
-    }, [primeSettled])
+    }, [primeSettled, primeWhenAsked])
     useEffect(() => { flushLandingsRef.current = flushLandings })
+
+    const primeRows = useCallback((ids: Iterable<string>) => {
+        const u = unprimedRef.current
+        // Rows still waiting from a graph since replaced are not read: the new graph's first
+        // landing drops them.
+        if (u.waiting.size === 0 || u.generation !== useCanvasStore.getState().graphGeneration) return
+        const before = u.ids.length
+        for (const id of ids) if (u.waiting.delete(id)) u.ids.push(id)
+        if (u.ids.length > before && queueRef.current.size() === 0) primeSettled()
+    }, [primeSettled])
 
     // Parents a batch is reading, each with its own stop (cancelChildLoad), the
     // batch's queue key, and when the batch has landed.
@@ -873,7 +924,8 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
         // scope changes the provider, which changes providerVersion.
         // A subset view also re-reads its layers when its search changes or someone asks
         // for answers on the current data (subsetRefreshNonce).
-        const initKey = `${providerVersion}:${activeView?.id ?? 'default'}:${layoutType}${subsetKey}`
+        const isExplorerView = graphExplorerOn && opensGraphCanvas(layoutType)
+        const initKey = `${providerVersion}:${activeView?.id ?? 'default'}:${layoutType}${subsetKey}${isExplorerView ? '|explorer' : ''}`
 
         if (initializedKeyRef.current === initKey) return
         initializedKeyRef.current = initKey
@@ -1374,6 +1426,27 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
                         markPartial(worstHydrationFailure(batchErrors), batchErrors)
                         return
                     }
+                } else if (isExplorerView) {
+                    // ── The new Graph canvas (preview) ──────────────────
+                    // The top level alone — every entity nothing contains, of any
+                    // type, with its child count — and nothing beneath it: the canvas
+                    // opens containers as the reader asks, and pages on from here.
+                    setHydrationPhase('roots')
+                    const page = containmentEdgeTypes.length > 0
+                        ? await provider.getTopLevelNodes({ limit: EXPLORER_TOP_LEVEL_PAGE, includeChildCount: true })
+                        // No containment declared: nothing contains anything, so every entity
+                        // is top level (the structural read refuses an ontology without it).
+                        : await provider.getNodesPage({ entityTypes: schemaEntityTypes.map(et => et.id), limit: EXPLORER_TOP_LEVEL_PAGE })
+                            .then(p => ({ nodes: p.nodes, hasMore: p.hasMore, nextCursor: null, totalCount: p.totalCount ?? null }))
+                    if (controller.signal.aborted) return
+                    writeGraph(page.nodes.map(n => toCanvasNode(n)), [])
+                    useExplorerTopLevelFeed.getState().set({
+                        viewId: activeView?.id ?? null,
+                        cursor: page.nextCursor ?? null,
+                        hasMore: page.hasMore && page.nextCursor != null,
+                        total: page.totalCount ?? null,
+                        loading: false,
+                    })
                 } else {
                     // ── Hierarchy / Graph view ──────────────────────────
                     // Mirrors old App.tsx behavior: load roots, then first-level
@@ -1571,7 +1644,7 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
             }
         }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [enableHydration, provider, providerVersion, activeView?.id, activeView?.layout.type, rootTypesKey, schemaTypesKey, isSchemaReady, committedDeltaKey, retryEpoch, subsetKey, atRevision])
+    }, [enableHydration, provider, providerVersion, activeView?.id, activeView?.layout.type, rootTypesKey, schemaTypesKey, isSchemaReady, committedDeltaKey, retryEpoch, subsetKey, atRevision, graphExplorerOn])
 
     // Explicit, user-triggered retry (the overlay's "Retry" button, or when a
     // background tab is brought back to the foreground). Re-arms a fresh round
@@ -2064,7 +2137,6 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
             try {
                 const urn = (parentNode.data.urn as string) || parentId
                 const fetchTypes = containmentEdgeTypes.length > 0 ? containmentEdgeTypes : undefined
-                const lineage = lineageOnly(lineageEdgeTypes)
                 let added = 0
 
                 // One call makes progress or proves there is none. A page whose
@@ -2083,7 +2155,7 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
                     // Single round-trip: children + containment edges + lineage edges
                     const result = await provider.getChildrenWithEdges(urn, {
                         edgeTypes: fetchTypes,
-                        lineageEdgeTypes: lineage.length > 0 ? lineage : undefined,
+                        lineageEdgeTypes: pageEdgeTypes,
                         limit: CHILDREN_PAGE_SIZE,
                         // By POSITION, the next one taken from the server: works on
                         // every provider and every naming scheme (no name-based
@@ -2156,7 +2228,7 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
         // with the same key (the task never ran), and when the load aborted
         // or failed — in every one of those cases there is nothing to report.
         return summary
-    }, [provider, containmentEdgeTypes, lineageEdgeTypes, rootEntityTypes, schemaEntityTypes, isSchemaReady, loadingNodes, submitRootPage, markLoading, scheduleLanding, flushLandings])
+    }, [provider, containmentEdgeTypes, pageEdgeTypes, rootEntityTypes, schemaEntityTypes, isSchemaReady, loadingNodes, submitRootPage, markLoading, scheduleLanding, flushLandings])
 
     // ─── loadChildrenBatch ──────────────────────────────────────────────
 
@@ -2201,10 +2273,9 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
                     setFailedNodes(prev => asked.some(id => prev.has(id)) ? new Set([...prev].filter(id => !asked.includes(id))) : prev)
                     markLoading(asked)
                     try {
-                        const lineage = lineageOnly(lineageEdgeTypes)
                         const pages = await provider.getChildrenBatch!(asks.map(a => ({ urn: a.urn, offset: a.at.offset })), {
                             edgeTypes: containmentEdgeTypes.length > 0 ? containmentEdgeTypes : undefined,
-                            lineageEdgeTypes: lineage.length > 0 ? lineage : undefined,
+                            lineageEdgeTypes: pageEdgeTypes,
                             limit: CHILDREN_PAGE_SIZE,
                             includeLineageEdges: true,
                             lineageScope: 'siblings',
@@ -2244,7 +2315,7 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
             }
         }))
         await Promise.all(alone.map(id => loadChildren(id, options)))
-    }, [provider, containmentEdgeTypes, lineageEdgeTypes, loadingNodes, loadChildren, markLoading, scheduleLanding, flushLandings])
+    }, [provider, containmentEdgeTypes, pageEdgeTypes, loadingNodes, loadChildren, markLoading, scheduleLanding, flushLandings])
 
     /**
      * Cancel a queued or in-flight load for `parentId`. Aborts the
@@ -2297,5 +2368,6 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
         rootsHaveMore,
         exhaustedParents,
         loadMoreFeeds,
+        primeRows,
     }
 }

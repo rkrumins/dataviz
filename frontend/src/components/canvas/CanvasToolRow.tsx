@@ -11,7 +11,7 @@
  * and Export. Each canvas brings what is its own: its name and extras on the left, its search, its
  * Display menu, and its trace.
  */
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { cn } from '@/lib/utils'
 import { usePermission } from '@/store/auth'
@@ -33,7 +33,7 @@ import { useCanvasEditGate } from '@/features/versioning/canvas/useDraftSave'
 import { DraftSaveControls } from '@/features/versioning/canvas/DraftSaveControls'
 import { ImportDialog } from '@/features/import-export/ImportDialog'
 import { ExportDialog } from '@/features/import-export/ExportDialog'
-import { CanvasTools, EditEntry } from './context-view/header/ViewerActions'
+import { CanvasTools, EditEntry, type CanvasToolsProps } from './context-view/header/ViewerActions'
 import { ToolbarFoldProvider, useToolbarFold } from './context-view/header/toolbarFold'
 import { StartEditingDialog } from './context-view/StartEditingDialog'
 import { LineageLens } from './context-view/LineageLens'
@@ -57,6 +57,22 @@ export interface CanvasToolRowProps {
   traceActive: boolean
   onStartTrace: (nodeId: string) => void
   onExitTrace: () => void
+  /** A canvas whose trace starts from the whole selection (up to the trace's cap) and whose depth
+   *  sits beside Trace while it runs. In place of `onStartTrace`. */
+  trace?: {
+    seedCount: number
+    onStart: () => void
+    depth?: CanvasToolsProps['traceDepth']
+    /** The traces run in this view, newest first: the launcher under Trace picks one up again. */
+    history?: {
+      entries: NonNullable<CanvasToolsProps['traceHistory']>
+      onResume: NonNullable<CanvasToolsProps['onResumeTraceHistory']>
+      onClear: NonNullable<CanvasToolsProps['onClearTraceHistory']>
+      linkFor?: CanvasToolsProps['onCopyTraceHistoryLink']
+    }
+    /** The traces this reader kept in this view, in the same launcher. */
+    saved?: CanvasToolsProps['savedTraces']
+  }
   /** Plain clicks add to the selection. */
   multiSelectArmed: boolean
   onToggleMultiSelect: () => void
@@ -65,12 +81,22 @@ export interface CanvasToolRowProps {
   onTogglePropertyManager?: () => void
   /** Shows an entity on the canvas, for the Focus Lens. */
   onRevealOnCanvas: (nodeId: string) => void
+  /** The Focus Lens's ways back to a canvas that offers them: trace from an entity in it, and show
+   *  what was walked in it on the canvas (the focus last). */
+  lens?: { onTrace?: (nodeId: string) => void; onShowPath?: (nodeIds: string[]) => void }
+  /** Opens the Focus Lens on an entity from outside the row — a key, a card's menu. */
+  lensRef?: Ref<LensOpener>
+}
+
+/** Opens the tool row's Focus Lens on an entity. */
+export interface LensOpener {
+  open: (nodeId: string) => void
 }
 
 export function CanvasToolRow({
   lead, search, display, children, showLineageFlow, onToggleLineageFlow, traceActive, onStartTrace,
-  onExitTrace, multiSelectArmed, onToggleMultiSelect, propertyManagerOpen, onTogglePropertyManager,
-  onRevealOnCanvas,
+  onExitTrace, trace, multiSelectArmed, onToggleMultiSelect, propertyManagerOpen, onTogglePropertyManager,
+  onRevealOnCanvas, lens, lensRef,
 }: CanvasToolRowProps) {
   const selectedNodeIds = useCanvasStore((s) => s.selectedNodeIds)
   // Trace and the Lens each walk from one entity on these canvases.
@@ -115,6 +141,7 @@ export function CanvasToolRow({
   // The Focus Lens, over the canvas: one entity's connections, walked hop by hop.
   const provider = useGraphProviderIfAvailable()
   const [lensHistory, setLensHistory] = useState<LensHistory>(EMPTY_LENS_HISTORY)
+  useImperativeHandle(lensRef, () => ({ open: (nodeId: string) => setLensHistory({ entries: [nodeId], cursor: 0 }) }), [])
   const lensFocal = lensFocalOf(lensHistory)
   const [lensFullWalk, setLensFullWalk] = useState(false)
   const lensDepth = usePreferencesStore((s) => s.lensInitialDepth)
@@ -150,9 +177,16 @@ export function CanvasToolRow({
                 onToggleLineageFlow={onToggleLineageFlow}
                 display={display}
                 traceActive={traceActive}
-                canTrace={!!single}
+                canTrace={trace ? trace.seedCount > 0 : !!single}
+                traceSeedCount={trace?.seedCount}
+                traceDepth={trace?.depth}
+                traceHistory={trace?.history?.entries}
+                onResumeTraceHistory={trace?.history?.onResume}
+                onClearTraceHistory={trace?.history?.onClear}
+                onCopyTraceHistoryLink={trace?.history?.linkFor}
+                savedTraces={trace?.saved}
                 canOpenLens={!!single}
-                onStartTrace={() => { if (single) onStartTrace(single) }}
+                onStartTrace={() => { if (trace) trace.onStart(); else if (single) onStartTrace(single) }}
                 onExitTrace={onExitTrace}
                 lineageReady={lineageReady}
                 multiSelectArmed={multiSelectArmed}
@@ -193,6 +227,8 @@ export function CanvasToolRow({
         onJumpTo={(index) => setLensHistory((h) => lensJump(h, index))}
         onClose={() => setLensHistory(EMPTY_LENS_HISTORY)}
         onRevealOnCanvas={onRevealOnCanvas}
+        onShowPathOnCanvas={lens?.onShowPath}
+        onTrace={lens?.onTrace}
         onOpenDetails={(nodeId) => useCanvasStore.getState().openNodeDrawer(nodeId)}
         fullWalkEnabled={lensFullWalk}
         walkProgress={lensFocal ? lensWalk.walkProgressFor(lensFocal) : null}

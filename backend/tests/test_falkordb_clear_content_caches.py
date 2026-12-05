@@ -115,3 +115,28 @@ def test_records_that_the_graph_changed_for_every_process(bumps):
         _run(p.clear_content_caches())
 
         assert bumps == [("g", "source changed")]
+
+
+def test_marks_the_board_helpers_stamp_dirty_before_the_bump(bumps):
+    """The board's helpers (``versioning/board_helpers.py``) no longer follow a graph changed out
+    of band: its stamp goes dirty, so readers count live, and before the bump that makes every
+    process read it again. A failed write is swallowed, as the rest."""
+    from backend.app.services.versioning.board_helpers import MARK_DIRTY
+
+    for fails in (False, True):
+        bumps.clear()
+        sent = []
+        p = FalkorDBProvider(host="x", graph_name="g")
+        p._redis = None
+        p._ensure_connected = _noop_connect
+
+        async def _query(cypher, params=None, *, timeout=None, op=None, fails=fails):
+            sent.append((cypher, list(bumps)))
+            if fails:
+                raise ConnectionError("graph unreachable")
+        p._query = _query
+
+        _run(p.clear_content_caches())
+
+        assert sent == [(MARK_DIRTY, [])]
+        assert bumps == [("g", "source changed")]

@@ -1,0 +1,1058 @@
+/*
+ * The new Graph canvas's board. Level of detail is CSS only: `data-lod` on the board (near, mid,
+ * far) decides how much each card says, and `--gx-inv-zoom` (1 / zoom, written straight to the
+ * DOM) lets far-zoom titles read like map labels. Zooming never re-renders a card, never opens or
+ * closes anything, and never moves anything.
+ */
+
+.gx-board .react-flow__node {
+  /* React Flow's own selection outline: the board draws its own. */
+  outline: none;
+}
+
+/* ── Cards ───────────────────────────────────────────────────── */
+
+/* A card: an elevated surface on the board, a hairline edge and a soft layered shadow that
+   deepens under the pointer — and, as the Context View's rows carry their layer's colour, a bar of
+   its type's colour down its left edge, so a level reads at a glance. Hover and selection wash it
+   from the left (background images, over the surface). No transitions: a hover lights many cards
+   at once. */
+.gx-board .gx-card {
+  background-color: var(--nx-bg-elevated);
+  border-color: rgb(15 23 42 / 0.09);
+  border-left: 3px solid color-mix(in srgb, var(--gx-type) 62%, transparent);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.05), 0 4px 10px -6px rgb(15 23 42 / 0.1);
+}
+.gx-board .gx-card:hover {
+  background-image: linear-gradient(to right, rgb(var(--nx-accent-lineage-rgb) / 0.06), transparent 70%);
+}
+.dark .gx-board .gx-card:hover {
+  background-image: linear-gradient(to right, rgb(var(--nx-accent-lineage-rgb) / 0.12), transparent 70%);
+}
+.dark .gx-board .gx-card {
+  border-color: rgb(255 255 255 / 0.08);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 6px 14px -8px rgb(0 0 0 / 0.6);
+}
+/* Frosted (the reader's Display menu): translucent, without the blur `.nx-row-card` gives the
+   Context View's cards (`globals.css`) — a blur re-samples what lies under every card on each frame,
+   and the board can draw 4,000 of them. */
+[data-frosted-cards] .gx-board .gx-card {
+  background-color: color-mix(in srgb, var(--nx-bg-elevated) 72%, transparent);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.gx-board .gx-card:hover {
+  border-color: rgb(15 23 42 / 0.15);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.06), 0 14px 30px -14px rgb(15 23 42 / 0.32);
+}
+.dark .gx-board .gx-card:hover {
+  border-color: rgb(255 255 255 / 0.16);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.45), 0 16px 32px -14px rgb(0 0 0 / 0.75);
+}
+/* The pointed card rises above its neighbours, so the hover tools on its top edge are never
+   under the card above. Inline z-index is React Flow's: only !important outranks it. */
+.gx-board .react-flow__node.gx-n-card:hover {
+  z-index: 31 !important;
+}
+/* A table's last column, when nothing follows it, rounds with the card. */
+.gx-board .gx-rows-list > .gx-row:last-child {
+  border-bottom-left-radius: 13px;
+  border-bottom-right-radius: 13px;
+}
+
+/* Lineage ports as knobs at the mid-height of what they belong to — a card, a row, a header —
+   where its lines meet it. (The Context View's full-height rails stay as they are.) */
+.gx-board .nx-lineage-port {
+  top: 50%;
+  bottom: auto;
+  height: 18px;
+  width: 5px;
+  transform: translateY(-50%);
+}
+.gx-board .gx-row .nx-lineage-port {
+  height: 12px;
+  width: 4px;
+}
+.gx-board .nx-lineage-port-left {
+  left: -3px;
+}
+.gx-board .nx-lineage-port-right {
+  right: -3px;
+}
+
+/* ── Islands: regions, panels and sections ─────────────────────── */
+
+/* Islands reads as an outline: each open container is headed like a summary card, what it holds
+   closed sits below its header, and what is open in it below that, as wide as it. The first level
+   is a region tinted in its type's colour; the second a raised panel on it; from the third down, a
+   section — a rail in its type's colour down its left side and the faintest wash, so deep levels
+   read like an outline's indents, never as boxes in boxes. */
+.gx-board .gx-island {
+  border-radius: 22px;
+  border: 1px solid color-mix(in srgb, var(--gx-type) 24%, transparent);
+  background: color-mix(in srgb, var(--gx-type) 7%, var(--nx-bg-canvas));
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 28px 56px -36px color-mix(in srgb, var(--gx-type) 55%, rgb(15 23 42 / 0.45));
+}
+.gx-board .gx-island[data-island-level='2'] {
+  border-radius: 18px;
+  border-color: rgb(15 23 42 / 0.08);
+  background: color-mix(in srgb, var(--gx-type) 2.5%, var(--nx-bg-elevated));
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.05), 0 16px 34px -22px rgb(15 23 42 / 0.3);
+}
+.dark .gx-board .gx-island {
+  border-color: color-mix(in srgb, var(--gx-type) 30%, transparent);
+  background: color-mix(in srgb, var(--gx-type) 11%, var(--nx-bg-canvas));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 28px 56px -32px rgb(0 0 0 / 0.85);
+}
+.dark .gx-board .gx-island[data-island-level='2'] {
+  border-color: rgb(255 255 255 / 0.08);
+  background: color-mix(in srgb, var(--gx-type) 6%, var(--nx-bg-elevated));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 18px 36px -22px rgb(0 0 0 / 0.8);
+}
+/* Its header: a wash of its type's colour from the left over a hairline, a bar of the colour down
+   its left edge (as a card's), its name larger. */
+.gx-board .gx-island__head {
+  border-radius: 21px 21px 0 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--gx-type) 16%, transparent);
+  background-image: linear-gradient(100deg, color-mix(in srgb, var(--gx-type) 16%, transparent), color-mix(in srgb, var(--gx-type) 4%, transparent) 55%, transparent 85%);
+}
+.gx-board .gx-island[data-island-level='2'] > .gx-island__head {
+  border-radius: 17px 17px 0 0;
+  border-bottom-color: color-mix(in srgb, var(--gx-type) 13%, transparent);
+  background-image: linear-gradient(100deg, color-mix(in srgb, var(--gx-type) 12%, transparent), transparent 65%);
+}
+.gx-board .gx-island__head::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 12px;
+  bottom: 12px;
+  width: 4px;
+  border-radius: 0 4px 4px 0;
+  background: color-mix(in srgb, var(--gx-type) 78%, transparent);
+  transition: background-color 160ms ease;
+}
+.gx-board .gx-island[data-island-level='2'] > .gx-island__head::before {
+  width: 3px;
+}
+.gx-board .gx-island__title {
+  font-size: 16px;
+  line-height: 20px;
+}
+.gx-board .gx-island[data-island-level='2'] .gx-island__title {
+  font-size: 14.5px;
+  line-height: 19px;
+}
+/* An open container's name in a deep shade of its type's colour, as the Context View names its
+   layers. */
+.gx-board :is(.gx-island__title, .gx-section__title) .gx-names > .gx-name {
+  color: color-mix(in srgb, var(--gx-type) 52%, var(--nx-text-primary));
+}
+/* A section: the rail, the faintest wash, its header row washed a little more. Its tools show when
+   its header is pointed at (an island's always do). */
+.gx-board .gx-section {
+  border-radius: 14px;
+  border-left: 3px solid color-mix(in srgb, var(--gx-type) 58%, transparent);
+  background: color-mix(in srgb, var(--gx-type) 4%, transparent);
+}
+.dark .gx-board .gx-section {
+  background: color-mix(in srgb, var(--gx-type) 7%, transparent);
+}
+.gx-board .gx-section__head {
+  border-radius: 0 13px 0 0;
+  background-image: linear-gradient(90deg, color-mix(in srgb, var(--gx-type) 12%, transparent), transparent 70%);
+}
+.gx-board .gx-section__head .gx-head-tools {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.gx-board .gx-section__head:hover .gx-head-tools,
+.gx-board .gx-section__head:focus-within .gx-head-tools {
+  opacity: 1;
+}
+
+/* A card or frame the reader picked: a ring and a wash in the accent, never in the type's colour. */
+.gx-board .gx-card.gx-selected {
+  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.75);
+  border-left-color: rgb(var(--nx-accent-lineage-rgb));
+  background-image: linear-gradient(to right, rgb(var(--nx-accent-lineage-rgb) / 0.14), rgb(var(--nx-accent-lineage-rgb) / 0.05) 55%, transparent);
+  box-shadow: 0 0 0 3px rgb(var(--nx-accent-lineage-rgb) / 0.18), 0 12px 26px -12px rgb(var(--nx-accent-lineage-rgb) / 0.5);
+}
+.gx-board .gx-frame.gx-selected {
+  box-shadow: 0 0 0 3px rgb(var(--nx-accent-lineage-rgb) / 0.14);
+}
+.gx-board .gx-card.gx-open {
+  border-color: color-mix(in srgb, var(--gx-type) 40%, transparent);
+}
+
+/* ── Changes in a draft ─────────────────────────────────────────── */
+
+/* What the draft changed wears the canvases' colours — new in green, edited in orange, deleted in
+   rose and struck through: a ring once saved on the draft, with a dashed halo over it while it
+   waits for Review & Save (the Context View's language, in the board's own rules: its cards'
+   shadows would hide the shared ring classes). Both keep their width at every zoom; a card keeps
+   its change's colour on its bar when selected, and a trace's roles read over it. */
+.gx-board [data-gx-change^='added'] {
+  --gx-change: 16 185 129;
+}
+.gx-board [data-gx-change^='modified'] {
+  --gx-change: 249 115 22;
+}
+.gx-board [data-gx-change^='removed'] {
+  --gx-change: 244 63 94;
+}
+.gx-board .gx-card[data-gx-change]:not(.gx-selected) {
+  border-color: rgb(var(--gx-change) / 0.7);
+  box-shadow: 0 0 0 calc(2px * var(--gx-inv-zoom, 1)) rgb(var(--gx-change) / 0.6), 0 0 18px -2px rgb(var(--gx-change) / 0.45);
+}
+.gx-board .gx-island[data-gx-change]:not(.gx-selected) {
+  box-shadow: 0 0 0 calc(2px * var(--gx-inv-zoom, 1)) rgb(var(--gx-change) / 0.55), 0 18px 40px -24px rgb(var(--gx-change) / 0.55);
+}
+.gx-board :is(.gx-card, .gx-section)[data-gx-change] {
+  border-left-color: rgb(var(--gx-change));
+}
+.gx-board .gx-island[data-gx-change] > .gx-island__head::before {
+  background: rgb(var(--gx-change));
+}
+.gx-board :is(.gx-card, .gx-frame)[data-gx-change$=':staged']:not(.gx-match) {
+  outline: calc(2px * var(--gx-inv-zoom, 1)) dashed rgb(var(--gx-change) / 0.8);
+  outline-offset: calc(3px * var(--gx-inv-zoom, 1));
+}
+.gx-board .gx-row[data-gx-change] {
+  background: rgb(var(--gx-change) / 0.1);
+  box-shadow: inset 3px 0 0 rgb(var(--gx-change));
+}
+.gx-board .gx-row[data-gx-change$=':staged']:not(.gx-match) {
+  outline: 1px dashed rgb(var(--gx-change) / 0.7);
+  outline-offset: -2px;
+}
+.gx-board [data-gx-change^='removed'] :is(.gx-name, .gx-row-name) {
+  text-decoration: line-through;
+  text-decoration-color: rgb(var(--gx-change) / 0.85);
+}
+.gx-board .gx-card[data-gx-change^='removed'] {
+  opacity: 0.72;
+}
+.gx-board .gx-row[data-gx-change^='removed'] {
+  opacity: 0.6;
+}
+/* "Changed inside": a closed container — or a "+N more", or a table's hidden columns — holding a
+   change it doesn't show, on its bottom edge (the match badge and the tools sit on the top one). */
+.gx-board .gx-changed-inside {
+  position: absolute;
+  left: 14px;
+  bottom: -9px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 18px;
+  padding: 0 8px 0 6px;
+  border-radius: 9999px;
+  border: 1px solid rgb(249 115 22 / 0.45);
+  background: var(--nx-bg-elevated);
+  box-shadow: 0 4px 10px -6px rgb(249 115 22 / 0.6);
+  color: rgb(194 65 12);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+  transform-origin: left bottom;
+}
+.dark .gx-board .gx-changed-inside {
+  border-color: rgb(249 115 22 / 0.5);
+  color: rgb(253 186 116);
+}
+.gx-board .gx-changed-inside__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: rgb(249 115 22);
+}
+.gx-board:is([data-lod='mid'], [data-lod='far']) .gx-changed-inside {
+  transform: scale(min(2.2, max(1, var(--gx-inv-zoom, 1) * 0.8)));
+}
+
+/* ── Search ─────────────────────────────────────────────────────── */
+
+/* A match: an amber outline (the Context View's match colour) that keeps its width at every zoom;
+   a container with matches below it carries "✦ N" — on a closed card's top edge, in an open one's
+   header. While a search stands, what neither matches nor holds a match steps back (one board
+   attribute: no card renders for it); the reader's selection never does. */
+.gx-board .gx-card.gx-match {
+  outline: calc(2px * var(--gx-inv-zoom, 1)) solid rgb(245 158 11 / 0.85);
+  outline-offset: 2px;
+}
+.gx-board .gx-row.gx-match {
+  background: rgb(245 158 11 / 0.14);
+  box-shadow: inset 3px 0 0 rgb(245 158 11);
+}
+.gx-board .gx-match-corner {
+  position: absolute;
+  top: -10px;
+  left: 14px;
+  z-index: 3;
+}
+.gx-board[data-gx-search='on'] .gx-card:not(.gx-match, .gx-has-match, .gx-selected),
+.gx-board[data-gx-search='on'] .gx-frame:not(.gx-match, .gx-has-match, .gx-selected) > .gx-frame__header,
+.gx-board[data-gx-search='on'] .gx-more:not(.gx-more--matches) {
+  opacity: 0.42;
+}
+.gx-board[data-gx-search='on'] .gx-has-match .gx-row:not(.gx-match) {
+  opacity: 0.55;
+}
+/* The lines step back with the cards (a line lit by the pointer still answers). */
+.gx-board[data-gx-search='on'] .gx-lines .gx-line:not(.gx-lit) {
+  opacity: 0.32;
+}
+
+/* ── Trace ──────────────────────────────────────────────────────── */
+
+/* In a trace each card wears its part in the lineage on its left bar, as the Context View tints
+   the rows the flow runs through: what was traced in the accent, with a ring; upstream in the
+   lineage's incoming colour, downstream in its outgoing one, both ways in both. A container the
+   flow only passes through (a host) steps back: it is never the answer. The reader's selection
+   still reads over all of them. */
+.gx-board .gx-card[data-trace-role='focus']:not(.gx-selected) {
+  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.6);
+  border-left-color: rgb(var(--nx-accent-lineage-rgb));
+  background-image: linear-gradient(to right, rgb(var(--nx-accent-lineage-rgb) / 0.1), transparent 65%);
+  box-shadow: 0 0 0 3px rgb(var(--nx-accent-lineage-rgb) / 0.16), 0 12px 26px -12px rgb(var(--nx-accent-lineage-rgb) / 0.45);
+}
+.gx-board .gx-card[data-trace-role='up']:not(.gx-selected) {
+  border-left-color: rgb(var(--nx-lineage-in-rgb));
+  background-image: linear-gradient(to right, rgb(var(--nx-lineage-in-rgb) / 0.07), transparent 60%);
+}
+.gx-board .gx-card[data-trace-role='down']:not(.gx-selected) {
+  border-left-color: rgb(var(--nx-lineage-out-rgb));
+  background-image: linear-gradient(to right, rgb(var(--nx-lineage-out-rgb) / 0.07), transparent 60%);
+}
+.gx-board .gx-card[data-trace-role='both']:not(.gx-selected) {
+  border-left-color: rgb(var(--nx-lineage-in-rgb));
+  background-image: linear-gradient(to right, rgb(var(--nx-lineage-in-rgb) / 0.07), rgb(var(--nx-lineage-out-rgb) / 0.07) 45%, transparent 80%);
+}
+.gx-board .gx-card[data-trace-role='host']:not(.gx-selected) {
+  border-left-color: rgb(148 163 184 / 0.55);
+}
+.gx-board .gx-card[data-trace-role='host'] > .gx-icon,
+.gx-board .gx-card[data-trace-role='host'] > .gx-text,
+.gx-board .gx-card[data-trace-role='host'] > .gx-rows-head > .gx-icon,
+.gx-board .gx-card[data-trace-role='host'] > .gx-rows-head > .gx-text {
+  opacity: 0.78;
+}
+/* A table's columns on the lineage: a bar in their direction's colour. */
+.gx-board .gx-row[data-trace-role='focus'] {
+  box-shadow: inset 3px 0 0 rgb(var(--nx-accent-lineage-rgb));
+  background: rgb(var(--nx-accent-lineage-rgb) / 0.08);
+}
+.gx-board .gx-row[data-trace-role='up'] {
+  box-shadow: inset 3px 0 0 rgb(var(--nx-lineage-in-rgb) / 0.8);
+}
+.gx-board .gx-row[data-trace-role='down'] {
+  box-shadow: inset 3px 0 0 rgb(var(--nx-lineage-out-rgb) / 0.8);
+}
+.gx-board .gx-row[data-trace-role='both'] {
+  box-shadow: inset 3px 0 0 rgb(var(--nx-lineage-in-rgb) / 0.8), inset 6px 0 0 rgb(var(--nx-lineage-out-rgb) / 0.6);
+}
+
+/* ── Where the reader is ───────────────────────────────────────── */
+
+/* What the reader points at (or a step of the board's chrome they point at, or else what they
+   selected) is HERE; every container above it is ON THE PATH. Islands ring their tab and warm
+   their edge, sections draw their rule in the accent, Tree's open cards their edge, a path chip
+   or a tab's merged level its name — so the containers around a card read at a glance, at every
+   zoom. Few things light at once: these ease in and out. */
+.gx-board .gx-island,
+.gx-board .gx-section {
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.gx-board .gx-island.gx-on-path {
+  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.38);
+}
+/* Here (pointed at, or a step of the chrome under the pointer): the island answers whole, with a
+   ring in the accent. */
+.gx-board .gx-island.gx-here {
+  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.6);
+  box-shadow: 0 0 0 2px rgb(var(--nx-accent-lineage-rgb) / 0.3);
+}
+/* Its header's bar and name, and a section's rail, take the accent. */
+.gx-board .gx-island:is(.gx-on-path, .gx-here) > .gx-island__head::before {
+  background: rgb(var(--nx-accent-lineage-rgb));
+}
+.gx-board :is(.gx-island, .gx-section):is(.gx-on-path, .gx-here) > .gx-frame__header .gx-names > .gx-name {
+  color: rgb(var(--nx-accent-lineage-rgb));
+}
+.gx-board .gx-section:is(.gx-on-path, .gx-here) {
+  border-left-color: rgb(var(--nx-accent-lineage-rgb) / 0.85);
+}
+.gx-board .gx-section.gx-here {
+  box-shadow: 0 0 0 2px rgb(var(--nx-accent-lineage-rgb) / 0.25);
+}
+.gx-board .gx-card.gx-on-path {
+  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.55);
+}
+/* Here, from the chrome (a trail step, a navigator row): the card answers with a ring. */
+.gx-board .gx-card.gx-here:not(.gx-selected) {
+  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.6);
+  box-shadow: 0 0 0 2px rgb(var(--nx-accent-lineage-rgb) / 0.22), 0 10px 24px -12px rgb(var(--nx-accent-lineage-rgb) / 0.45);
+}
+/* Flow: the cards a container holds, wherever their columns put them. */
+.gx-board .gx-card.gx-inside:not(.gx-selected) {
+  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.5);
+  box-shadow: 0 0 0 2px rgb(var(--nx-accent-lineage-rgb) / 0.16);
+}
+.gx-board .gx-step.gx-on-path,
+.gx-board .gx-step.gx-here {
+  color: rgb(var(--nx-accent-lineage-rgb));
+}
+.gx-board[data-lod='mid'] .gx-card:is(.gx-here, .gx-inside):not(.gx-selected),
+.gx-board[data-lod='far'] .gx-card:is(.gx-here, .gx-inside):not(.gx-selected) {
+  box-shadow: 0 0 0 calc(2px * var(--gx-inv-zoom, 1)) rgb(var(--nx-accent-lineage-rgb) / 0.4);
+}
+/* Zoomed out, the rings keep their width on screen, so the islands around where the reader is
+   still read — like a map's highlighted region. */
+.gx-board[data-lod='mid'] :is(.gx-island, .gx-section).gx-on-path,
+.gx-board[data-lod='far'] :is(.gx-island, .gx-section).gx-on-path {
+  box-shadow: 0 0 0 calc(1.25px * var(--gx-inv-zoom, 1)) rgb(var(--nx-accent-lineage-rgb) / 0.4);
+}
+.gx-board[data-lod='mid'] :is(.gx-island, .gx-section).gx-here,
+.gx-board[data-lod='far'] :is(.gx-island, .gx-section).gx-here {
+  box-shadow: 0 0 0 calc(2.5px * var(--gx-inv-zoom, 1)) rgb(var(--nx-accent-lineage-rgb) / 0.5);
+}
+
+/* The structure navigator: where the reader is on the board lights its row, and the rows of the
+   containers above it name themselves in the accent — the board and the list say the same. */
+.gx-navigator .gx-nav-row.gx-here:not([aria-selected='true']) {
+  background: rgb(var(--nx-accent-lineage-rgb) / 0.08);
+}
+.gx-navigator .gx-nav-row:is(.gx-here, .gx-on-path) .gx-nav-name {
+  color: rgb(var(--nx-accent-lineage-rgb));
+}
+
+/* ── The tree's summary cards and decks ────────────────────────── */
+
+/* An open entity in the Tree: the card its branches grow from. Its words sit on a wash of its
+   type's colour; its figures (what it holds, its lineage in and out, its owner) below a hairline. */
+.gx-board .gx-summary {
+  border-left-width: 4px;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.06), 0 10px 28px -14px color-mix(in srgb, var(--gx-type) 55%, transparent);
+}
+.dark .gx-board .gx-summary {
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.45), 0 12px 30px -14px color-mix(in srgb, var(--gx-type) 50%, transparent);
+}
+.gx-board .gx-summary__head {
+  background-image: linear-gradient(120deg, color-mix(in srgb, var(--gx-type) 16%, transparent), color-mix(in srgb, var(--gx-type) 3%, transparent) 70%);
+}
+.gx-board .gx-summary__head .gx-name {
+  font-size: 15px;
+  line-height: 19px;
+}
+.gx-board .gx-summary__figures {
+  border-top: 1px solid color-mix(in srgb, var(--gx-type) 18%, transparent);
+}
+
+/* A deck: the closed cards a row folds away — a small stack of cards. */
+.gx-board .gx-deck {
+  background-color: var(--nx-bg-elevated);
+  border-color: rgb(15 23 42 / 0.1);
+  box-shadow:
+    0 1px 2px rgb(15 23 42 / 0.05),
+    5px 5px 0 -1px var(--nx-bg-elevated), 5px 5px 0 0 rgb(15 23 42 / 0.09),
+    10px 10px 0 -1px var(--nx-bg-elevated), 10px 10px 0 0 rgb(15 23 42 / 0.06);
+  transition: transform 140ms ease, box-shadow 140ms ease;
+}
+/* Not a tile with nothing to show (`:where` keeps the dark theme's rules after this one winning). */
+.gx-board .gx-deck:hover:where(:enabled) {
+  transform: translateY(-1px);
+  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.35);
+  box-shadow:
+    0 8px 20px -10px rgb(15 23 42 / 0.3),
+    5px 5px 0 -1px var(--nx-bg-elevated), 5px 5px 0 0 rgb(var(--nx-accent-lineage-rgb) / 0.18),
+    10px 10px 0 -1px var(--nx-bg-elevated), 10px 10px 0 0 rgb(var(--nx-accent-lineage-rgb) / 0.1);
+}
+.dark .gx-board .gx-deck {
+  border-color: rgb(255 255 255 / 0.1);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.4),
+    5px 5px 0 -1px var(--nx-bg-elevated), 5px 5px 0 0 rgb(255 255 255 / 0.08),
+    10px 10px 0 -1px var(--nx-bg-elevated), 10px 10px 0 0 rgb(255 255 255 / 0.05);
+}
+/* A container's "+N more": the same small stack — what it does not draw, one click from showing. */
+.gx-board .gx-more {
+  background-color: var(--nx-bg-elevated);
+  border-color: rgb(15 23 42 / 0.1);
+  box-shadow:
+    0 1px 2px rgb(15 23 42 / 0.05),
+    4px 4px 0 -1px var(--nx-bg-elevated), 4px 4px 0 0 rgb(15 23 42 / 0.09),
+    8px 8px 0 -1px var(--nx-bg-elevated), 8px 8px 0 0 rgb(15 23 42 / 0.06);
+  transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+}
+.gx-board .gx-more:hover:where(:enabled) {
+  transform: translateY(-1px);
+  border-color: rgb(var(--nx-accent-lineage-rgb) / 0.35);
+  box-shadow:
+    0 8px 20px -10px rgb(15 23 42 / 0.3),
+    4px 4px 0 -1px var(--nx-bg-elevated), 4px 4px 0 0 rgb(var(--nx-accent-lineage-rgb) / 0.18),
+    8px 8px 0 -1px var(--nx-bg-elevated), 8px 8px 0 0 rgb(var(--nx-accent-lineage-rgb) / 0.1);
+}
+.dark .gx-board .gx-more {
+  border-color: rgb(255 255 255 / 0.1);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.4),
+    4px 4px 0 -1px var(--nx-bg-elevated), 4px 4px 0 0 rgb(255 255 255 / 0.08),
+    8px 8px 0 -1px var(--nx-bg-elevated), 8px 8px 0 0 rgb(255 255 255 / 0.05);
+}
+
+/* ── Flow's column headers ─────────────────────────────────────── */
+
+/* Over each column, as the Context View heads its layers: where it stands in the lineage and how
+   many cards it holds — a glass pill with an accent of its own along its top. */
+.gx-board .gx-flow-head {
+  pointer-events: none;
+  background: color-mix(in srgb, var(--nx-bg-elevated) 88%, transparent);
+  border: 1px solid rgb(15 23 42 / 0.08);
+  box-shadow: inset 0 2px 0 color-mix(in srgb, var(--gx-head) 70%, transparent), 0 6px 16px -10px rgb(15 23 42 / 0.25);
+}
+.dark .gx-board .gx-flow-head {
+  border-color: rgb(255 255 255 / 0.08);
+  box-shadow: inset 0 2px 0 color-mix(in srgb, var(--gx-head) 70%, transparent), 0 8px 18px -10px rgb(0 0 0 / 0.6);
+}
+.gx-board[data-lod='mid'] .gx-flow-head__label,
+.gx-board[data-lod='far'] .gx-flow-head__label {
+  font-size: calc(12.5px * min(2.4, max(1, var(--gx-inv-zoom, 1) * 0.85)));
+}
+.gx-board[data-lod='far'] .gx-flow-head__count {
+  display: none;
+}
+
+/* ── The board from far away ───────────────────────────────────── */
+
+/* Zoomed out past the map's line, the board is read by a few blocks (chrome/OverviewLayer.tsx):
+   each a tinted region over what it stands for, its label a chip that keeps about 13px on screen —
+   sized from the inverse zoom, written outside React. */
+.gx-board .gx-map-block {
+  position: absolute;
+  left: 0;
+  top: 0;
+  padding: 0;
+  text-align: left;
+  cursor: zoom-in;
+  /* React Flow's viewport takes no pointer: the map's blocks do. */
+  pointer-events: auto;
+  border-radius: calc(18px * var(--gx-inv-zoom, 1));
+  border: calc(2px * var(--gx-inv-zoom, 1)) solid color-mix(in srgb, var(--gx-type) 55%, transparent);
+  background: color-mix(in srgb, var(--gx-type) 9%, transparent);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.gx-board .gx-map-block:hover {
+  background: color-mix(in srgb, var(--gx-type) 17%, transparent);
+  border-color: var(--gx-type);
+}
+.gx-board .gx-map-block__label {
+  position: absolute;
+  left: calc(8px * var(--gx-inv-zoom, 1));
+  top: calc(8px * var(--gx-inv-zoom, 1));
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0.15em;
+  max-width: 14em;
+  padding: 0.32em 0.65em;
+  border-radius: 0.75em;
+  font-size: calc(12px * var(--gx-inv-zoom, 1));
+  background: color-mix(in srgb, var(--nx-bg-elevated) 94%, transparent);
+  box-shadow: 0 0.4em 1.2em -0.5em rgb(15 23 42 / 0.4), inset 0 0 0 0.08em color-mix(in srgb, var(--gx-type) 35%, transparent);
+}
+.gx-board .gx-map-block__title {
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+  min-width: 0;
+  font-weight: 700;
+  color: var(--nx-text-primary);
+}
+.gx-board .gx-map-block__glyph {
+  width: 1.45em;
+  height: 1.45em;
+  border-radius: 0.45em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.gx-board .gx-map-block__name {
+  min-width: 0;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gx-board .gx-map-block__count {
+  flex-shrink: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--nx-text-muted);
+}
+/* What it holds and what crosses its edge: when pointed at. */
+.gx-board .gx-map-block__figures {
+  display: none;
+  font-size: 0.85em;
+  color: var(--nx-text-secondary);
+  white-space: nowrap;
+}
+.gx-board .gx-map-block:hover .gx-map-block__figures {
+  display: block;
+}
+.gx-board .gx-map-block:hover .gx-map-block__label {
+  z-index: 1;
+}
+/* While the map reads, the board's own words step back. */
+.gx-board[data-map] .gx-far-title,
+.gx-board[data-map] .gx-card .gx-name,
+.gx-board[data-map] .gx-flow-head {
+  opacity: 0.2;
+}
+
+/* ── The tree's structure ─────────────────────────────────────── */
+
+/* One SVG in the viewport (lines/StructureLayer.tsx): under the lineage lines and the cards. */
+.gx-board .gx-structure {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+/* A branch: from an open card's foot to the head of each card in the row below, shading from its
+   type's colour to the child's (a gradient per branch). Fuller into an open child — the way the
+   reader went — lighter into a closed one, dotted into a deck. As wide on screen at every zoom:
+   far out, the tree's shape is what there is to read. */
+.gx-board .gx-branch {
+  fill: none;
+  stroke-width: 1.75px;
+  opacity: 0.55;
+  vector-effect: non-scaling-stroke;
+  stroke-linecap: round;
+}
+.gx-board .gx-branch--branch {
+  stroke-width: 2.75px;
+  opacity: 0.9;
+}
+.gx-board .gx-branch--deck {
+  stroke-dasharray: 1 6;
+  stroke-width: 2px;
+  opacity: 0.6;
+}
+.dark .gx-board .gx-branch {
+  opacity: 0.6;
+}
+.dark .gx-board .gx-branch--branch {
+  opacity: 0.95;
+}
+/* The route down to where the reader is, and the lines of what hangs below it: a soft band in the
+   accent under the structure line drawn darker — a highlighter over the tree, never mistaken for
+   a lineage line running through the same gaps. */
+.gx-board .gx-structure__glow,
+.gx-board .gx-structure__lit {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.gx-board .gx-structure__glow {
+  stroke: rgb(var(--nx-accent-lineage-rgb) / 0.2);
+  stroke-width: 9px;
+}
+.gx-board .gx-structure__lit {
+  stroke: rgb(71 85 105);
+  stroke-width: 2px;
+}
+.dark .gx-board .gx-structure__glow {
+  stroke: rgb(var(--nx-accent-lineage-rgb) / 0.3);
+}
+.dark .gx-board .gx-structure__lit {
+  stroke: rgb(203 213 225);
+}
+/* Every other depth's lane, faintly. */
+.gx-board .gx-lane-band {
+  fill: rgb(15 23 42 / 0.022);
+}
+.dark .gx-board .gx-lane-band {
+  fill: rgb(255 255 255 / 0.025);
+}
+
+/* A soft vignette over the dot grid, under everything on it (React Flow's background is at -1;
+   this comes after it). */
+.gx-board .gx-vignette {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(130% 95% at 50% 42%, transparent 58%, rgb(15 23 42 / 0.055) 100%);
+}
+.dark .gx-board .gx-vignette {
+  background: radial-gradient(130% 95% at 50% 42%, transparent 50%, rgb(0 0 0 / 0.38) 100%);
+}
+
+/* A card picked up by hand lifts off the board. */
+.gx-board .react-flow__node.dragging .gx-card,
+.gx-board .react-flow__node.dragging .gx-frame {
+  box-shadow: 0 22px 44px -14px rgb(0 0 0 / 0.35), 0 0 0 2px rgb(var(--nx-accent-lineage-rgb) / 0.35);
+  cursor: grabbing;
+}
+.gx-board .react-flow__node.dragging {
+  transition: none;
+}
+
+/* An entity carried by its grip (edit/useGripMove.ts): lines are seen through, the pointer says
+   it holds something, and where a drop would land wears the drop surfaces' language (dropKind.ts)
+   — a solid accent ring where it moves the data, a muted dashed one where it can't go (the chip
+   under the pointer says why). The top level, or the container the board is focused inside, rings
+   the whole board. */
+.gx-board[data-gx-gesture] .gx-line__hit {
+  pointer-events: none;
+}
+.gx-board[data-gx-gesture='grip'],
+.gx-board[data-gx-gesture='grip'] * {
+  cursor: grabbing !important;
+}
+/* A link being drawn (edit/BoardConnect.tsx): lines are seen through as above, the pointer aims,
+   and the connection's own reminder takes the selection trail's place at the board's top. */
+.gx-board[data-gx-gesture='connect'],
+.gx-board[data-gx-gesture='connect'] * {
+  cursor: crosshair !important;
+}
+.gx-board[data-gx-gesture='connect'] .gx-trail {
+  display: none;
+}
+.gx-board .react-flow__node[data-gx-drop='data'] > * {
+  outline: calc(2px * var(--gx-inv-zoom, 1)) solid rgb(var(--nx-accent-lineage-rgb));
+  outline-offset: calc(3px * var(--gx-inv-zoom, 1));
+  box-shadow: 0 0 0 calc(7px * var(--gx-inv-zoom, 1)) rgb(var(--nx-accent-lineage-rgb) / 0.16);
+}
+.gx-board .react-flow__node[data-gx-drop='blocked'] > * {
+  outline: calc(2px * var(--gx-inv-zoom, 1)) dashed rgb(148 163 184 / 0.85);
+  outline-offset: calc(3px * var(--gx-inv-zoom, 1));
+}
+.gx-board[data-gx-drop]::after {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  z-index: 5;
+  border-radius: 16px;
+  pointer-events: none;
+}
+.gx-board[data-gx-drop='data']::after {
+  box-shadow: inset 0 0 0 2px rgb(var(--nx-accent-lineage-rgb) / 0.8), inset 0 0 48px rgb(var(--nx-accent-lineage-rgb) / 0.12);
+}
+.gx-board[data-gx-drop='blocked']::after {
+  outline: 2px dashed rgb(148 163 184 / 0.7);
+  outline-offset: -2px;
+}
+
+/* Arriving cards ease in; nothing else animates on its own. On the card, never on React Flow's
+   node wrapper: the wrapper's transform IS its position. */
+.gx-board .gx-card,
+.gx-board .gx-frame,
+.gx-board .gx-more,
+.gx-board .gx-skeleton,
+.gx-board .gx-alias {
+  animation: gx-enter 180ms ease-out;
+}
+@keyframes gx-enter {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+/* ── Lineage ─────────────────────────────────────────────────── */
+
+/* One SVG in the viewport (lines/LineLayer.tsx): above the open frames, below the cards. */
+.gx-board .gx-lines {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+/* What a pointer finds a line by: a wide stroke that is never painted. Painted (transparent), it
+   was most of what the board drew — a 12px stroke per line, rasterised on every repaint and
+   measured again whenever lines moved; `pointer-events: stroke` hits it whatever its visibility. */
+.gx-board .gx-line__hit {
+  visibility: hidden;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+/* A line crossing an open container's header, or a card's or a header's controls, yields them the
+   pointer (GraphBoard's `yieldTo`): while the pointer is on what it crosses, no line is hit. */
+.gx-board[data-gx-yield] .gx-line__hit {
+  pointer-events: none;
+}
+/* A moving line: dashes marching from its source to its target. */
+.gx-board .gx-line__flow {
+  stroke-dasharray: 2 10;
+  stroke-linecap: round;
+  animation: gx-flow 900ms linear infinite;
+}
+@keyframes gx-flow {
+  to { stroke-dashoffset: -12; }
+}
+
+/* Pointing at an entity or a line lights its lineage; the other lines step back. Lines only:
+   dimming every card would restyle the whole board on each hover. At once, never faded: a
+   transition is an event per line — at a thousand lines drawn, every hover sent thousands. */
+.gx-board .gx-lines[data-gx-focus] .gx-line:not(.gx-lit) {
+  opacity: 0.08;
+}
+/* The spotlight (as the Context View's): while a hover lights an entity's lineage, every card it
+   does not reach steps back — but never where the reader is (the containers around it stay). One
+   attribute on the board, written outside React: no card re-renders for it. */
+.gx-board[data-gx-spot] :is(.gx-card, .gx-deck, .gx-more, .gx-stub, .gx-alias):not(.gx-lit, .gx-here, .gx-on-path, .gx-inside) {
+  opacity: 0.38;
+}
+.gx-board[data-gx-spot] .gx-card.gx-lit:not(.gx-lit-self) {
+  background-image: linear-gradient(to right, rgb(var(--nx-accent-lineage-rgb) / 0.06), transparent 70%);
+}
+/* At the far end of a lit line: upstream in the incoming colour, downstream in the outgoing. */
+.gx-board .gx-card.gx-lit-in {
+  box-shadow: 0 0 0 2px rgb(var(--nx-lineage-in-rgb) / 0.55), 0 6px 16px -8px rgb(var(--nx-lineage-in-rgb) / 0.5);
+}
+.gx-board .gx-card.gx-lit-out {
+  box-shadow: 0 0 0 2px rgb(var(--nx-lineage-out-rgb) / 0.55), 0 6px 16px -8px rgb(var(--nx-lineage-out-rgb) / 0.5);
+}
+.gx-board .gx-row.gx-lit-in {
+  background: rgb(var(--nx-lineage-in-rgb) / 0.12);
+}
+.gx-board .gx-row.gx-lit-out {
+  background: rgb(var(--nx-lineage-out-rgb) / 0.12);
+}
+.gx-board .gx-row.gx-lit-self {
+  background: rgb(var(--nx-accent-lineage-rgb) / 0.1);
+}
+.gx-board[data-lod='far'] .gx-line__count {
+  display: none;
+}
+
+/* Far-zoom frame title: hidden until the board is far out. */
+.gx-board .gx-far-title {
+  display: none;
+}
+
+/* ── Level of detail ─────────────────────────────────────────── */
+
+/* Mid — where a deep board sits: a card says its name, at a size that reads (about 11px on
+   screen, `--gx-inv-zoom`), and the rest steps back. */
+.gx-board[data-lod='mid'] .gx-detail,
+.gx-board[data-lod='mid'] .gx-path,
+.gx-board[data-lod='mid'] .gx-actions,
+.gx-board[data-lod='mid'] .gx-tab-tool,
+.gx-board[data-lod='mid'] .gx-meta,
+.gx-board[data-lod='mid'] .gx-facts,
+.gx-board[data-lod='mid'] .gx-pill-count,
+.gx-board[data-lod='mid'] .gx-row-detail {
+  display: none;
+}
+.gx-board[data-lod='mid'] .gx-card .gx-name {
+  font-size: calc(13.5px * min(2.25, max(1, var(--gx-inv-zoom, 1) * 0.815)));
+  line-height: 1.1;
+  -webkit-line-clamp: var(--gx-title-lines, 2);
+}
+.gx-board[data-lod='mid'] .gx-frame__header .gx-name,
+.gx-board[data-lod='mid'] .gx-frame__header .gx-step {
+  font-size: calc(13px * min(2.4, max(1, var(--gx-inv-zoom, 1) * 0.85)));
+  line-height: 1.1;
+}
+.gx-board[data-lod='mid'] .gx-island[data-island-level='1'] > .gx-frame__header :is(.gx-name, .gx-step) {
+  font-size: calc(16px * min(2.2, max(1, var(--gx-inv-zoom, 1) * 0.8)));
+}
+/* An open container's flows keep reading at mid zoom, as a summary card's do. */
+.gx-board[data-lod='mid'] .gx-head-figures .gx-figure {
+  font-size: calc(11.5px * min(2, max(1, var(--gx-inv-zoom, 1) * 0.8)));
+}
+
+.gx-board[data-lod='mid'] .gx-tile-label {
+  font-size: calc(12px * min(2.2, max(1, var(--gx-inv-zoom, 1) * 0.9)));
+  line-height: 1.1;
+}
+/* A summary card's figures keep reading at mid zoom (its owner and tags step back with the
+   facts); far out, the card is its name. */
+.gx-board[data-lod='mid'] .gx-summary__figures .gx-figure {
+  font-size: calc(11.5px * min(2, max(1, var(--gx-inv-zoom, 1) * 0.8)));
+}
+.gx-board[data-lod='mid'] .gx-summary__figures .gx-figure svg {
+  width: 1.15em;
+  height: 1.15em;
+}
+.gx-board[data-lod='far'] .gx-summary__figures {
+  visibility: hidden;
+}
+.gx-board[data-lod='mid'] .gx-row-name {
+  font-size: calc(12px * min(2, max(1, var(--gx-inv-zoom, 1) * 0.75)));
+  line-height: 1;
+}
+
+/* A rows card keeps its rows at every zoom — far out, as a striped texture rather than an empty
+   card its height. */
+.gx-board[data-lod='far'] .gx-row > * {
+  visibility: hidden;
+}
+.gx-board[data-lod='far'] .gx-row {
+  border-top-color: color-mix(in srgb, var(--gx-type) 30%, transparent);
+}
+
+/* Far: coloured blocks and titles that read like map labels. */
+.gx-board[data-lod='far'] .gx-detail,
+.gx-board[data-lod='far'] .gx-path,
+.gx-board[data-lod='far'] .gx-actions,
+.gx-board[data-lod='far'] .gx-facts,
+.gx-board[data-lod='far'] .gx-meta,
+.gx-board[data-lod='far'] .gx-chevron,
+.gx-board[data-lod='far'] .gx-icon {
+  display: none;
+}
+.gx-board[data-lod='far'] .gx-card {
+  background: color-mix(in srgb, var(--gx-type) 22%, var(--nx-bg-canvas));
+  border-color: color-mix(in srgb, var(--gx-type) 45%, transparent);
+}
+.gx-board[data-lod='far'] .gx-card .gx-name {
+  font-size: calc(13px * min(3, max(1, var(--gx-inv-zoom, 1) * 0.62)));
+  line-height: 1.1;
+  font-weight: 600;
+}
+.gx-board[data-lod='far'] .gx-frame__header {
+  visibility: hidden;
+}
+.gx-board[data-lod='far'] .gx-far-title {
+  display: block;
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: color-mix(in srgb, var(--gx-type) 65%, var(--nx-text-primary));
+  font-size: calc(14px * min(7, max(1, var(--gx-inv-zoom, 1) * 0.85)));
+  line-height: 1.1;
+}
+
+/* ── Display rules ───────────────────────────────────────────── */
+
+/* What a view's display rules paint (nodes/useRuleLook.ts): a tint in the rule's colour — as the
+   Context View's rows (`globals.css`, `.nx-row-card[data-rule-fill]`), on the board's own surface —
+   and a frame. A tint is a background COLOUR, so hover, selection and a trace's washes (background
+   images) still paint over it; at far zoom a painted card is a block in the rule's colour rather
+   than its type's. These come after the level-of-detail rules, and outrank them where both apply. */
+.gx-board .gx-card[data-gx-rule-fill] {
+  background-color: color-mix(in srgb, var(--gx-rule-fill) 14%, var(--nx-bg-elevated));
+}
+.dark .gx-board .gx-card[data-gx-rule-fill] {
+  background-color: color-mix(in srgb, var(--gx-rule-fill) 20%, var(--nx-bg-elevated));
+}
+[data-frosted-cards] .gx-board .gx-card[data-gx-rule-fill] {
+  background-color: color-mix(in srgb, var(--gx-rule-fill) 16%, color-mix(in srgb, var(--nx-bg-elevated) 72%, transparent));
+}
+.gx-board .gx-island[data-gx-rule-fill] {
+  background: color-mix(in srgb, var(--gx-rule-fill) 10%, var(--nx-bg-canvas));
+}
+.gx-board .gx-island[data-island-level='2'][data-gx-rule-fill] {
+  background: color-mix(in srgb, var(--gx-rule-fill) 8%, var(--nx-bg-elevated));
+}
+.dark .gx-board .gx-island[data-gx-rule-fill] {
+  background: color-mix(in srgb, var(--gx-rule-fill) 16%, var(--nx-bg-canvas));
+}
+.dark .gx-board .gx-island[data-island-level='2'][data-gx-rule-fill] {
+  background: color-mix(in srgb, var(--gx-rule-fill) 12%, var(--nx-bg-elevated));
+}
+.gx-board .gx-section[data-gx-rule-fill] {
+  background: color-mix(in srgb, var(--gx-rule-fill) 8%, transparent);
+}
+.dark .gx-board .gx-section[data-gx-rule-fill] {
+  background: color-mix(in srgb, var(--gx-rule-fill) 12%, transparent);
+}
+.gx-board[data-lod='far'] .gx-card[data-gx-rule-fill] {
+  background: color-mix(in srgb, var(--gx-rule-fill) 30%, var(--nx-bg-canvas));
+  border-color: color-mix(in srgb, var(--gx-rule-fill) 55%, transparent);
+}
+/* A column's row: the tint as a background IMAGE, so the row's own background — its selection,
+   a search match, where a lit line meets it — still reads under it; a frame inside the row. */
+.gx-board .gx-row[data-gx-rule-fill] {
+  background-image: linear-gradient(color-mix(in srgb, var(--gx-rule-fill) 14%, transparent), color-mix(in srgb, var(--gx-rule-fill) 14%, transparent));
+}
+.dark .gx-board .gx-row[data-gx-rule-fill] {
+  background-image: linear-gradient(color-mix(in srgb, var(--gx-rule-fill) 20%, transparent), color-mix(in srgb, var(--gx-rule-fill) 20%, transparent));
+}
+.gx-board .gx-row[data-gx-rule-frame] {
+  outline: 2px solid var(--gx-rule-frame);
+  outline-offset: -2px;
+}
+.gx-board .gx-row[data-gx-rule-frame='dashed'] {
+  outline-style: dashed;
+}
+/* A card's frame: its own element over the card's edge (the outline is a change's, a search's or
+   a drop's), as wide on screen at every zoom as a change's ring. */
+.gx-board .gx-rule-frame {
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  border: calc(2px * var(--gx-inv-zoom, 1)) solid var(--gx-rule-frame);
+  pointer-events: none;
+}
+.gx-board [data-gx-rule-frame='dashed'] > .gx-rule-frame {
+  border-style: dashed;
+}
+.gx-board :is(.gx-card, .gx-section) > .gx-rule-frame {
+  left: -3px;
+}
+/* An open container's chips step back with its other details; a lit line's rule dots, with its
+   count, far out. */
+.gx-board:is([data-lod='mid'], [data-lod='far']) .gx-rule-chips,
+.gx-board[data-lod='far'] .gx-line__rules {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gx-board .gx-card,
+  .gx-board .gx-frame,
+  .gx-board .gx-more,
+  .gx-board .gx-skeleton,
+  .gx-board .gx-alias {
+    animation: none;
+  }
+  .gx-board .gx-line__flow {
+    display: none;
+  }
+}
+:root.reduce-motion .gx-board .gx-card,
+:root.reduce-motion .gx-board .gx-frame,
+:root.reduce-motion .gx-board .gx-more,
+:root.reduce-motion .gx-board .gx-skeleton,
+:root.reduce-motion .gx-board .gx-alias {
+  animation: none;
+}
+:root.reduce-motion .gx-board .gx-line__flow {
+  display: none;
+}
+
+/* ── The map ───────────────────────────────────────────────────── */
+
+/* The board in miniature (chrome/BoardMap.tsx): one path per colour, drawn from the layout, and the
+   camera's frame over it — what lies outside it shaded, its edge in the accent. */
+.gx-map {
+  display: block;
+  cursor: grab;
+  touch-action: none;
+}
+.gx-map:active {
+  cursor: grabbing;
+}
+.gx-map__mask {
+  fill: rgb(15 23 42 / 0.08);
+  stroke: rgb(var(--nx-accent-lineage-rgb));
+  stroke-width: 2;
+}
+.dark .gx-map__mask {
+  fill: rgb(2 6 23 / 0.5);
+}

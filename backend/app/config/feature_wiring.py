@@ -1075,6 +1075,24 @@ FEATURE_WIRING: dict[str, FeatureWiring] = {
         ),
         depends_on=("versioningEnabled",),
     ),
+    "graphExplorerEnabled": FeatureWiring(
+        key="graphExplorerEnabled",
+        posture="capability",
+        # Preview: it decides which canvas a Graph view opens on, and that canvas
+        # alone saves a view's default arrangement.
+        stage="experimental",
+        server_gates=(
+            "PUT /views/{view_id}/arrangement — a Graph view's default arrangement on the new "
+            "Graph canvas",
+        ),
+        ui_surfaces=(
+            "The rebuilt Graph canvas for Graph views: top level first, entities opened in place",
+            "Its Arrange menu: save the board as the view's default, go back to it, clear it",
+        ),
+        still_allowed=(
+            "Every Graph view, on the current Graph canvas",
+        ),
+    ),
 }
 
 

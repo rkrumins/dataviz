@@ -58,7 +58,6 @@ import { canShareNarrow, decodeNarrowShare, narrowLink } from '@/features/narrow
 import { useNarrowStore, type NarrowDraft } from '@/features/narrow/narrowStore'
 import { narrowErrorText } from '@/features/narrow/useNarrowResolve'
 import { SaveAsView } from '@/features/search-views/SaveAsView'
-import { SubsetIssueBanner } from '@/features/search-views/SubsetIssueBanner'
 import { UpdateSubsetSearchDialog } from '@/features/search-views/UpdateSubsetSearchDialog'
 import { getSearchStatus, putSearch, SEARCH_VIEW_QUERY_KEY } from '@/services/searchViewsApi'
 import type { SearchViewStatus } from '@/types/searchView'
@@ -68,9 +67,8 @@ import type { MemberOps, MembershipExpand, MembershipSpec } from '@/types/member
 import type { Predicate, SearchQuery } from '@/types/search'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useBranchStore, useEffectiveBranchId, useGraphId } from '@/store/branchStore'
-import { Link, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { usePermission, useAuthStore } from '@/store/auth'
-import { graphStoreLimitsPath } from '@/components/admin/shared/aggregationKnobs'
 import { canvasScopeWorkspaceId } from '@/lib/canvasScope'
 import { remapIdSet, useDraftSave, useStagedUndoShortcuts } from '@/features/versioning/canvas/useDraftSave'
 import { VERSIONING_KEYS, useResolveGraph } from '@/features/versioning/hooks/useVersioning'
@@ -151,7 +149,8 @@ import { useConnectionVisibility } from '@/store/connectionVisibility'
 import { useBandReservation, useViewportReservation } from './useBandReservation'
 
 import { buildTraceLaneIndex, isReverseTraceWire } from '@/hooks/lib/traceWireDirection'
-import { useUnifiedTrace, type UseUnifiedTraceResult, type TraceResult } from '@/hooks/useUnifiedTrace'
+import { useUnifiedTrace, type UseUnifiedTraceResult } from '@/hooks/useUnifiedTrace'
+import { nativeDockTrace } from '@/hooks/lib/nativeDockTrace'
 import { useEdgeDetailPanel, useEdgeTypeFilters } from '@/hooks/useEdgeFilters'
 import { getEdgeTypeDefinition, getEdgeTypeFromSchema, type EdgeTypeDefinition } from '@/utils/edgeTypeUtils'
 
@@ -189,6 +188,7 @@ import { LayerColumn } from './LayerColumn'
 import { SORT_MODE_LABELS } from './LayerSortMenu'
 import { CanvasStatusChips } from './CanvasStatusChips'
 import { CanvasStatusStack } from './CanvasStatusStack'
+import { CanvasDataBanners } from './CanvasDataBanners'
 import { selectableIdsInLayer } from './layerSelection'
 import { isPausedOn, nextLevel, outermost, pausedMenuActions, useExpandBelow, type ExpandTree } from './useExpandBelow'
 import { CHILDREN_PAGE_SIZE } from '@/config/pagination'
@@ -231,6 +231,7 @@ import {
   type TraceHistoryEntryRecord,
 } from '@/hooks/lib/traceHistoryStack'
 import { FULL_WALK_INITIAL_DEPTH } from '@/hooks/useLensWalk'
+import { openingTraceDepth } from '@/hooks/lib/traceDepth'
 import { useResolvedNames } from '@/hooks/useResolvedNames'
 import { buildTraceShareLink, decodeTraceShare } from '@/hooks/lib/traceShareCodec'
 import type { TraceShareSummary } from '@/components/canvas/trace/TraceSharePopover'
@@ -264,15 +265,6 @@ const EMPTY_TRACE_NODES: ReadonlySet<string> = new Set<string>()
 /** "Nothing hidden" for the edge projection while the OVERLAY draws: a
  *  trace's hidden types are its own, ephemeral set — never browse's. */
 const EMPTY_TYPE_SET: ReadonlySet<string> = new Set<string>()
-
-/** The hops a new trace opens on: the reader's default (preferences), within the hops the walk
- *  holds. */
-function openingTraceDepth(): { up: number; down: number } {
-  const depth = usePreferencesStore.getState().defaultTraceDepth
-    ?? usePreferencesStore.getInitialState().defaultTraceDepth
-  const within = (n: number) => (Number.isFinite(n) ? Math.max(0, Math.min(FULL_WALK_INITIAL_DEPTH, Math.round(n))) : 1)
-  return { up: within(depth.up), down: within(depth.down) }
-}
 
 /**
  * ONE ontology lookup for the Flows panel's rows, the overlay's colour
@@ -396,8 +388,7 @@ import { resetAllCircuitBreakers } from '@/services/circuitBreaker'
 import { deleteView, getView, updateView, updateViewLayout, viewToViewConfig } from '@/services/viewApiService'
 import { useSourceChangedRefresh } from '@/hooks/useSourceChangedRefresh'
 import { useFailoverRetry } from '@/hooks/useFailoverRetry'
-import { StaleDataBanner } from '@/components/insights/StaleDataBanner'
-import { useProjectionCatchUp, catchUpMessage } from '@/hooks/useProjectionCatchUp'
+import { useProjectionCatchUp } from '@/hooks/useProjectionCatchUp'
 import { SearchMapPanel } from '../search/SearchMapPanel'
 import {
     ViewRowSearchContext,
@@ -3583,90 +3574,32 @@ export function ContextViewCanvas({
 
   const dockTrace = useMemo<UseUnifiedTraceResult>(() => {
     if (!traceActive || !traceModel || !tracedNodeId) return trace
-    const result: TraceResult = {
+    return nativeDockTrace({
+      base: trace,
       focusId: tracedNodeId,
-      // What the WALK brought back — the dock's truncation notice asks
-      // "how big is this trace", not "how much is on screen".
-      traceNodes: new Set(traceModel.nodes.map(n => n.urn)),
-      upstreamNodes: new Set(traceModel.upstreamUrns),
-      downstreamNodes: new Set(traceModel.downstreamUrns),
-      traceEdges: new Set(traceModel.lineageEdges.map(e => e.id ?? `${e.sourceUrn}>${e.targetUrn}`)),
-      lineageResult: null,
-      isInherited: false,
-      // Partiality is DERIVED from the model (what is still owed), never a
-      // budget park — there is no budget. The dock's truncation notice
-      // therefore only speaks for a walk that genuinely lost something
-      // (a failed step) or is parked at the memory checkpoint. NOT the
-      // model's own `truncated`: that is true whenever anything is still
-      // owed, so the strip said "a step failed at the data source" all
-      // through every normal walk.
-      truncated: tracePhase === 'checkpoint' || tracePhase === 'error',
-      truncationReason: canvasTrace.progress?.phase === 'checkpoint'
-        ? 'checkpoint'
-        : (canvasTrace.progress?.phase === 'error' ? (canvasTrace.progress.error ?? 'timeout') : (traceModel.truncationReason ?? undefined)),
-    }
-    return {
-      ...trace,
-      isTracing: true,
-      focusId: tracedNodeId,
-      result,
-      error: canvasTrace.walkEntry?.status === 'error' ? canvasTrace.walkEntry.error : null,
-      isLoading: canvasTrace.walkEntry?.status === 'loading'
-        || canvasTrace.progress?.phase === 'seeding' || canvasTrace.progress?.phase === 'walking',
+      model: traceModel,
+      walk: canvasTrace,
       upstreamCount: traceParticipants.upstream.length,
       downstreamCount: traceParticipants.downstream.length,
       showUpstream: traceShowUpstream,
       showDownstream: traceShowDownstream,
       setShowUpstream: (show) => { setTraceShowUpstream(show); recordTraceView({ showUpstream: show }) },
       setShowDownstream: (show) => { setTraceShowDownstream(show); recordTraceView({ showDownstream: show }) },
-      // Depth is a VIEW limit on the walked flow: it re-projects instantly,
-      // it is clamped to the walk's own ceiling (one depth rule), and it
-      // NEVER reaches the legacy hook — `trace.setConfig` would queue a
-      // refetch of a flow this session already holds in full. Every other
-      // field on TraceConfig parameterises that same request, which is why
-      // the dock withdraws those controls in `nativeMode`; a stray one must
-      // die here rather than quietly become a network call.
-      config: { ...trace.config, upstreamDepth: traceDepthUp, downstreamDepth: traceDepthDown },
-      setConfig: (cfg) => {
-        const depthUp = cfg.upstreamDepth === undefined
-          ? undefined : Math.min(cfg.upstreamDepth, FULL_WALK_INITIAL_DEPTH)
-        const depthDown = cfg.downstreamDepth === undefined
-          ? undefined : Math.min(cfg.downstreamDepth, FULL_WALK_INITIAL_DEPTH)
-        if (depthUp === undefined && depthDown === undefined) return
+      depthUp: traceDepthUp,
+      depthDown: traceDepthDown,
+      setDepths: (depthUp, depthDown) => {
         if (depthUp !== undefined) setTraceDepthUp(depthUp)
         if (depthDown !== undefined) setTraceDepthDown(depthDown)
         recordTraceView({ depthUp, depthDown })
       },
-      // History — the dock's Recent popover + back/forward, fed from the
-      // per-view stack (newest first for the list).
-      traceHistory: dockHistoryEntries,
-      jumpToHistoryEntry: async (entry) => {
+      history: dockHistoryEntries,
+      jumpToHistoryEntry: (entry) => {
         const idx = traceHistory.entries.findIndex(e => e.urn === entry.focusUrn && e.timestamp === entry.timestamp)
         if (idx >= 0) traceHistoryGo(traceHistoryJump(traceHistory, idx))
       },
-      clearTraceHistory: () => setTraceHistory(emptyTraceHistory()),
-      statistics: {
-        ...trace.statistics,
-        totalNodes: traceModel.nodes.length,
-        totalEdges: traceModel.lineageEdges.length,
-        upstreamCount: traceParticipants.upstream.length,
-        downstreamCount: traceParticipants.downstream.length,
-      },
-      // RETRACE IS NOT A VIEW ACTION. Direction and depth are scope on a flow
-      // already in hand, so the "apply" the dock fires after one of them has
-      // nothing to do and must stay a no-op — re-walking on every arrow is
-      // exactly the refetch storm the native engine exists to end. What
-      // retrace still MEANS is "this walk did not finish": re-kick a failed
-      // initial fetch, or grant the budget / clear the failures for a walk
-      // that stopped short of exhaustion.
-      retrace: async () => {
-        if (canvasTrace.walkEntry?.status === 'error') { canvasTrace.retryWalk(); return }
-        const phase = canvasTrace.progress?.phase
-        if (phase === 'checkpoint') canvasTrace.continuePastCheckpoint()
-        else if (phase === 'error') canvasTrace.retryWalk()
-      },
-    }
-  }, [traceActive, traceModel, tracedNodeId, trace, canvasTrace, tracePhase, traceParticipants, traceShowUpstream, traceShowDownstream, traceDepthUp, traceDepthDown, dockHistoryEntries, traceHistory, traceHistoryGo, recordTraceView])
+      clearHistory: () => setTraceHistory(emptyTraceHistory()),
+    })
+  }, [traceActive, traceModel, tracedNodeId, trace, canvasTrace, traceParticipants, traceShowUpstream, traceShowDownstream, traceDepthUp, traceDepthDown, dockHistoryEntries, traceHistory, traceHistoryGo, recordTraceView])
 
   // Auto-collapse the dock when trace exits so a stale open state doesn't
   // immediately reappear next time the user starts a trace.
@@ -4833,18 +4766,10 @@ export function ContextViewCanvas({
   // the rebuild completes so the "recomputing" banner self-clears. See
   // hooks/useSourceChangedRefresh.
   useSourceChangedRefresh(dataSourceId, aggregationStaleReason)
-  // A loss under the graph store's per-query pressure has its own banner
-  // (below) and is never an integrity reason: the projector is not behind.
-  const readPressure = aggregationStaleReason === 'query_memory' || aggregationStaleReason === 'timeout'
-    ? aggregationStaleReason : null
-  const isSystemAdmin = usePermission('system:admin')
 
   // The graph store node holding this graph is being replaced (a pod
-  // rotation, a promotion). Unlike every other stale reason this one clears
-  // itself in seconds, so the board keeps the rollups it has, says what is
-  // happening, and asks again on its own — no Retry button, and none of the
-  // 30s "Circuit open" wall this used to be.
-  const reconnecting = aggregationStaleReason === 'failing_over'
+  // rotation, a promotion): the board keeps the rollups it has, says so
+  // (CanvasDataBanners), and asks again on its own.
   useFailoverRetry(aggregationStaleReason, provider?.scopeKey)
 
   // Connections-still-catching-up: when the rollup layer answers SHORT, ask
@@ -4857,17 +4782,6 @@ export function ContextViewCanvas({
   const projectionCatchUp = useProjectionCatchUp(dataSourceId, aggregationStaleReason)
   // A load that came back short, said in this canvas's own status stack.
   const providerPill = useCanvasProviderPill()
-  // The summaries — the connections between collapsed items — the answer
-  // lacks, when the source is not simply behind (the banner above says that
-  // better): 'missing' when the source has none, or only ones an older
-  // version built; 'partial' when a read could not finish them (a branch's
-  // derived roll-ups hit their scope or hop bound, or part of the read
-  // failed). Neither is a cap the reader can narrow their way out of.
-  const summariesGap = projectionCatchUp.catchingUp ? null
-    : aggregationStaleReason === 'unmaterialized' || aggregationStaleReason === 'legacy_cells' ? 'missing'
-      : aggregationStaleReason === 'derive_scope_cap' || aggregationStaleReason === 'derive_hop_bound'
-        || aggregationStaleReason === 'degraded' ? 'partial'
-        : null
 
   // A node can become expanded WITHOUT going through the toggle handler that
   // loads its first page — the per-view expanded-state restore above replays a
@@ -8759,170 +8673,26 @@ export function ContextViewCanvas({
             )}
           </>}
         >
-        {/* Connections-still-catching-up banner — THE EXPLANATION THAT WAS
-            MISSING. When a source's read cache trails its published history,
-            main reads fall back to the version log and the connections
-            between items largely stop being drawn. Before this, that looked
-            exactly like a correct, nearly-empty answer: cards on the board,
-            no wires, nothing said. It sits ABOVE the truncation banner and
-            suppresses that banner's "narrow the selection" advice, which is
-            wrong here — narrowing the selection cannot recover connections
-            the source is not serving yet. Plain language only: no
-            "projection", "watermark", "commit seq" or "rollup" on the board.
-            In normal flow inside [data-canvas-body], like every banner here,
-            so the columns are pushed down rather than covered — it reserves
-            no floating band and needs no --*-height. */}
-        {projectionCatchUp.catchingUp && (
-          <div
-            data-canvas-interactive
-            data-testid="lineage-catching-up"
-            role="status"
-            className="mx-4 mt-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/40 text-amber-700 dark:text-amber-400 text-xs flex items-start gap-2"
-          >
-            <span className="font-medium shrink-0">Connections are still catching up.</span>
-            <span>{catchUpMessage(projectionCatchUp.commitsBehind)}</span>
-          </div>
-        )}
-        {/* Summaries banner — ONE, and plain: the lines between collapsed
-            items come from summaries the source builds, and without them a
-            collapsed item shows no line and nothing says why. Opening an
-            item is what the reader can do; building them is the source's
-            job, so there is no button. */}
-        {summariesGap && (
-          <div
-            data-canvas-interactive
-            data-testid="canvas-summaries-banner"
-            role="status"
-            className="mx-4 mt-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/40 text-amber-700 dark:text-amber-400 text-xs flex items-center gap-2"
-          >
-            {summariesGap === 'missing'
-              ? 'Connections between collapsed items haven’t been summarised for this source yet — open an item to see the connections inside it.'
-              : 'Some connections between collapsed items could not be summarised — open an item to see them.'}
-          </div>
-        )}
-        {/* Aggregation truncation banner — backend signal that the visible
-            edge set was capped. The "computing" and "last computed Xh ago"
-            banners were removed: the materialization-triggered flag was
-            sticky after first paint and the staleness banner fired even
-            for fresh aggregations. Trust the data already on canvas. Only
-            for a cap on the answer's size: an answer short for a reason the
-            banners above name is not helped by narrowing. */}
-        {((aggregationTruncated && !projectionCatchUp.catchingUp && !readPressure && !summariesGap) || edgesTruncated) && (
-          <div
-            data-canvas-interactive
-            className="mx-4 mt-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/40 text-amber-700 text-xs flex items-center gap-2"
-          >
-            <span className="font-medium">Showing the largest relationships — narrow the selection to see more.</span>
-          </div>
-        )}
-        {/* Read-pressure banner — the graph store refused part of this read
-            at its per-query memory ceiling or time limit, after the read
-            narrowed its pages and batches as far as it goes. What it could
-            read is on the canvas; the fix is the selection, or the node's
-            limits, which a system administrator can adjust in place. */}
-        {readPressure && (
-          <div
-            data-canvas-interactive
-            data-testid="canvas-read-pressure-banner"
-            className="mx-4 mt-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/40 text-amber-700 text-xs flex items-center gap-2"
-          >
-            <span className="font-medium">
-              {readPressure === 'query_memory'
-                ? 'The graph store refused part of this read at its per-query memory limit'
-                : 'The graph store timed out on part of this read'}
-              {' — showing what it could read after narrowing.'}
-            </span>
-            <span>
-              {readPressure === 'query_memory'
-                ? 'Narrow the selection, or raise the per-query limit on the store.'
-                : 'Narrow the selection, or raise the query time cap on the store.'}
-            </span>
-            {isSystemAdmin && aggregationDegradedDetail?.endpoint && (
-              <Link
-                to={graphStoreLimitsPath(aggregationDegradedDetail.endpoint)}
-                data-testid="canvas-read-pressure-link"
-                className="ml-auto px-2 py-0.5 rounded-md border border-amber-500/40 font-semibold hover:bg-amber-500/10 transition-colors whitespace-nowrap"
-              >
-                Adjust graph store limits
-              </Link>
-            )}
-          </div>
-        )}
-        {/* Reconnecting banner — the node holding this graph is restarting or
-            failing over. Everything on screen is the last good answer and a
-            fresh one is already on its way. */}
-        {reconnecting && (
-          <div
-            data-canvas-interactive
-            data-testid="canvas-provider-reconnecting-banner"
-            className="mx-4 mt-2 px-3 py-2 rounded-md bg-blue-500/10 border border-blue-500/40 text-blue-700 text-xs flex items-center gap-2"
-          >
-            <span className="font-medium">
-              Reconnecting to the graph store — the node holding this graph is restarting.
-            </span>
-            <span>Showing the last answer; retrying automatically.</span>
-          </div>
-        )}
-        {/* Served from the last-known-good copy. The header already arrives —
-            ``X-Cache-Status: stale-fallback`` into useCacheStalenessStore —
-            but nothing on the canvas subscribed to it, so a saved graph the
-            backend keeps for a DAY was drawn with no indication at all. The
-            pill says how long there has been no fresh answer; the copy is
-            careful that this is the outage's age, not the drawing's. */}
-        {!reconnecting && (
-          <StaleDataBanner
-            workspaceId={scopeWsId ?? undefined}
-            dataSourceId={dataSourceId ?? undefined}
-            subject="this canvas"
-            className="mx-4 mt-2"
-          />
-        )}
-        {/* Stale-source banner — a source-data change queued/ran a rebuild; the
-            canvas keeps serving the previous rollup (stale-while-revalidate)
-            and self-clears when the rebuild's epoch flip triggers a refetch. */}
-        {aggregationStaleReason === 'source_changed' && (
-          <div
-            data-canvas-interactive
-            className="mx-4 mt-2 px-3 py-2 rounded-md bg-blue-500/10 border border-blue-500/40 text-blue-700 text-xs flex items-center gap-2"
-          >
-            <span className="font-medium">Source data changed — lineage is being recomputed. Showing the previous rollup.</span>
-          </div>
-        )}
-        {/* Edge-fetch integrity banner — an edge query failed and was
-            swallowed to keep nodes rendering; the canvas may be missing
-            relationships. That fetch is the RAW one, structural edges
-            included, so the banner uses the covering word rather than
-            "flows". Retry refetches the edges among what is loaded, and
-            the roll-ups still missing only when those are what failed —
-            which is only once their own retries have run out. */}
-        {(edgeFetchFailures > 0 || aggregationError) && (
-          <div
-            data-canvas-interactive
-            className="mx-4 mt-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/40 text-amber-700 text-xs flex items-center gap-2"
-          >
-            <span className="font-medium">Some relationships could not be loaded — the canvas may be incomplete.</span>
-            <button
-              className="ml-auto px-2 py-0.5 rounded-md border border-amber-500/40 font-semibold hover:bg-amber-500/10 transition-colors"
-              onClick={() => {
-                if (aggregationError) void retryAggregated()
-                if (edgeFetchFailures > 0) void retryEdges()
-              }}
-            >
-              Retry
-            </button>
-          </div>
-        )}
-        {/* Warning: missing ontology configuration */}
-        {schema && containmentEdgeTypes.length === 0 && edges.length > 0 && (
-          <div className="mx-4 mt-2 px-3 py-2 rounded-md bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-400 text-xs flex items-center gap-2">
-            <span className="font-medium">No containment types configured.</span>
-            <span className="text-amber-600 dark:text-amber-500">Hierarchy is disabled — all nodes appear flat. Configure your ontology to enable parent-child nesting.</span>
-          </div>
-        )}
-        {/* A subset view whose matches can't be listed says why, above its columns. */}
-        <SubsetIssueBanner issue={subsetView ? (searchViewsOn ? subsetIssue : 'off')
-          // A view that follows another shows that view's layers: none at all means it is gone.
-          : followsBase && sortedLayers.length === 0 ? 'base_missing' : null} />
+        {/* What the data came back as: short, behind, stale or failed — the
+            same banners the Graph board shows (CanvasDataBanners). */}
+        <CanvasDataBanners
+          aggregationTruncated={aggregationTruncated}
+          aggregationStaleReason={aggregationStaleReason}
+          aggregationDegradedDetail={aggregationDegradedDetail}
+          aggregationError={aggregationError}
+          retryAggregated={retryAggregated}
+          projectionCatchUp={projectionCatchUp}
+          edgeFetchFailures={edgeFetchFailures}
+          edgesTruncated={edgesTruncated}
+          retryEdges={retryEdges}
+          scopeWsId={scopeWsId}
+          dataSourceId={dataSourceId}
+          noContainmentTypes={!!schema && containmentEdgeTypes.length === 0 && edges.length > 0}
+          // A subset view whose matches can't be listed says why, above its columns.
+          subsetIssue={subsetView ? (searchViewsOn ? subsetIssue : 'off')
+            // A view that follows another shows that view's layers: none at all means it is gone.
+            : followsBase && sortedLayers.length === 0 ? 'base_missing' : null}
+        />
         </CanvasStatusStack>
 
         {/* Bulk import — uploads a file onto the current draft (server-side), then

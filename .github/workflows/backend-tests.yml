@@ -233,6 +233,22 @@ jobs:
           python -m pytest tests/integration/test_member_sets_live.py \
             tests/integration/test_member_views_live.py -q
 
+      # The board's stored helpers (child and parent counts, a parent's generation, a name's
+      # words), kept by the projector's own statements: random windows through every write and
+      # delete path, each followed by a recount. Then written whole by the keeper's backfill —
+      # stopped part-way, written between its windows with and without the helpers — and
+      # recounted.
+      - name: The board's stored helpers follow every write, and are written whole
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        env:
+          RUN_FALKOR_LIVE: "1"
+          FALKORDB_HOST: localhost
+          FALKORDB_PORT: "6379"
+        run: |
+          python -m pytest tests/integration/test_board_helpers_live.py \
+            tests/integration/test_board_helpers_backfill_live.py -q
+
   versioning-e2e:
     # The versioned graph against real Postgres, FalkorDB and Redis.
     #
