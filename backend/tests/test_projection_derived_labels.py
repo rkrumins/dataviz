@@ -34,6 +34,7 @@ _NODES = [
     ["_AggMeta"],                       # aggregation run stamp
     ["_Projection"],                    # dedicated-projection scaffolding
     ["_GVProjMeta"],                    # projector pass marker (seq, epoch)
+    ["_GVHelperMeta"],                  # the board helpers' stamp
 ]
 _EDGES = ["FLOWS_TO", "FLOWS_TO", "AGGREGATED", "AGGREGATED"]
 

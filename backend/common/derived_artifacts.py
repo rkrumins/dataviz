@@ -35,10 +35,15 @@ from __future__ import annotations
 from typing import Dict, Iterable, Mapping
 
 
+#: The stamp of the board's stored helpers (``versioning/board_helpers.py``): one node in each key
+#: whose helpers the projector keeps, saying whether readers may trust them.
+HELPER_META_LABEL = "_GVHelperMeta"
+
 #: In-graph bookkeeping NODES: the projector's rollup watermark, the
 #: aggregation pipeline's run stamp, the dedicated-projection scaffolding,
-#: the writers' property-name reserve, and the projector's pass marker
-#: (``_GVProjMeta {seq, epoch}``, the last write of every publishing pass).
+#: the writers' property-name reserve, the projector's pass marker
+#: (``_GVProjMeta {seq, epoch}``, the last write of every publishing pass),
+#: and the board helpers' stamp.
 #:
 #: ``_PropReserve`` is the carrier the writers create, stamp with every
 #: platform-owned property name and delete again in the next statement (see
@@ -51,7 +56,19 @@ from typing import Dict, Iterable, Mapping
 #: exclude it, count or no count, and this list is what they all filter on —
 #: which is the whole reason the two incidents above happened.
 DERIVED_LABELS: tuple = ("_GVRollupMeta", "_AggMeta", "_Projection", "_PropReserve",
-                         "_GVProjMeta")
+                         "_GVProjMeta", HELPER_META_LABEL)
+
+#: The board's stored helpers, which the projector keeps on the entity nodes of a key it owns:
+#: child and parent counts, a parent's generation, and the name's split words. Reserved node keys
+#: (``falkordb_provider._RESERVED_NODE_KEYS`` spells them out, as a literal the front end's parity
+#: test reads; a test holds the two together), never a person's data.
+HELPER_NODE_KEYS: tuple = ("gxCc", "gxPc", "gxGen", "gxAlt")
+
+#: The properties of the helpers' stamp: their version, the digest of the containment types they
+#: count, the epoch each readiness starts, whether they are ready, whether something made them
+#: doubtful, and when the stamp last changed.
+HELPER_META_ATTRIBUTE_NAMES: tuple = ("gxVersion", "gxDigest", "gxEpoch", "gxReady", "gxDirty",
+                                      "gxAt")
 
 #: Derived RELATIONSHIP types — materialised rollups, not ingested lineage.
 #:

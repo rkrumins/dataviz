@@ -178,6 +178,14 @@ Every new capability ships behind its own switch, off by default.
     quarter of one. The benchmark ran with no bus, so that read waited out its bound, and every
     read after two quiet seconds paid 250 ms that production never pays: a 300-child page read
     270 ms instead of 13. The benchmark's cache Redis now stands in for the bus.
+  - **Names for the board's stored helpers, and a name's words:** a graph's nodes will carry their
+    child and parent counts, a parent's generation and the words of their name (`gxCc`, `gxPc`,
+    `gxGen`, `gxAlt`), with a `_GVHelperMeta` stamp saying whether readers may trust them. The
+    names are reserved before anything writes them: never shown as properties or in a change's
+    rows, never stripped by a write, left out of a source graph's history copy and of an identity
+    merge, and staked on each graph with the platform's other names. A name's words are split the
+    same way in Python and TypeScript (`order_items`, `orderItems` and `ORDER ITEMS` all hold
+    `order` and `items`), held to one set of shared cases.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a
