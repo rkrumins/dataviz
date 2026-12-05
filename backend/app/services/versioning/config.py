@@ -266,8 +266,8 @@ PROJECTION_RECONCILE_STREAMED_ABOVE: int = int(os.getenv("GRAPHVER_PROJECTION_RE
                                                          "100000"))
 # A paged window's pass, a streamed reconcile and the deep verify read their next page while the one
 # before it is written or compared: what a page's writes need from Postgres, and the verify's next
-# page of FalkorDB too. Its writes, and every other FalkorDB read, stay in their order. A pass reading
-# ahead holds a second graphver connection, taken from the pool's overflow
+# page of FalkorDB too. Their writes, and every other FalkorDB read, stay in their order. The first
+# two hold a second graphver connection while they read ahead, taken from the pool's overflow
 # (GRAPHVER_POOL_MAX_OVERFLOW), which no lane's share of the pool counts on: past that many passes at
 # once, a pass reads each page when it needs it, as it does with this off.
 PROJECTION_LOOKAHEAD: bool = os.getenv("GRAPHVER_PROJECTION_LOOKAHEAD", "1").lower() not in ("0", "false", "no")
