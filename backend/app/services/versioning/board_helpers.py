@@ -54,6 +54,10 @@ HELPERS_VERSION = 1
 #: written whole again. A key with no stamp is left as it is.
 MARK_DIRTY = f"MATCH (m:{HELPER_META_LABEL}) SET m.gxDirty = true, m.gxAt = timestamp()"
 
+#: The key's stamp, read whole (:class:`Stamp`).
+STAMP_READ = (f"MATCH (m:{HELPER_META_LABEL}) RETURN m.gxVersion, m.gxDigest, m.gxReady, "
+              "m.gxDirty, m.gxCursor, m.gxEpoch LIMIT 1")
+
 
 @dataclass(frozen=True)
 class Helpers:
@@ -83,6 +87,41 @@ class Helpers:
         statement carries them (``gxv``)."""
         text = f"{HELPERS_VERSION}:" + ",".join(self.containment)
         return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+@dataclass(frozen=True)
+class Stamp:
+    """A key's stamp (``_GVHelperMeta``), as :data:`STAMP_READ` reads it. ``cursor`` is where a
+    backfill under way goes on from (``helpers_keeper``); ``epoch`` is new each time the stamp is
+    made ready."""
+
+    version: Optional[int]
+    digest: Optional[str]
+    ready: bool
+    dirty: bool
+    cursor: Optional[int]
+    epoch: Optional[str]
+
+    @classmethod
+    def of_rows(cls, rows) -> Optional["Stamp"]:
+        """None for a key with no stamp. A flag that is not set reads as the cautious side: not
+        ready, dirty."""
+        if not rows or not rows[0]:
+            return None
+        version, digest, ready, dirty, cursor, epoch = (list(rows[0]) + [None] * 6)[:6]
+        return cls(version=None if version is None else int(version),
+                   digest=None if digest is None else str(digest),
+                   ready=ready is True, dirty=dirty is not False,
+                   cursor=None if cursor is None else int(cursor),
+                   epoch=None if epoch is None else str(epoch))
+
+    def kept_by(self, helpers: Helpers) -> bool:
+        """Whether it is these helpers' stamp: this version, these containment types."""
+        return self.version == HELPERS_VERSION and self.digest == helpers.digest
+
+    def trusts(self, helpers: Helpers) -> bool:
+        """Whether readers may trust the helpers it stamps, for these containment types."""
+        return self.kept_by(helpers) and self.ready and not self.dirty
 
 
 #: The helpers the current pass keeps; None while it keeps none (a customer's key, a projector

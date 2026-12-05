@@ -182,6 +182,11 @@ PROJECTION_WAIT_MS: int = int(os.getenv("GRAPHVER_PROJECTION_WAIT_MS", "2000"))
 # watermark to 0, a marker behind it to the marker's seq, and the poll reseeds. A key no summaries
 # build has stamped gets its first one asked for. 0 turns it off.
 LIVENESS_SECS: int = int(os.getenv("GRAPHVER_LIVENESS_SECS", "60"))
+# Every HELPERS_SCAN_SECS the projection lane looks over the keys the platform owns for board
+# helpers readers may not trust yet (a key seeded, rebuilt, loaded or moved; containment types
+# changed; a write that kept none) and writes them whole, one key at a time (``helpers_keeper``).
+# 0 turns it off.
+HELPERS_SCAN_SECS: int = int(os.getenv("GRAPHVER_HELPERS_SCAN_SECS", "120"))
 # How many versions behind main's head a read of main may be served from the FalkorDB key while
 # the projection catches up or rebuilds in place (``serving_seq``): the version the key last
 # published, complete with its lineage summaries, and the view says the graph is being updated.

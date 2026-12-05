@@ -196,6 +196,18 @@ Every new capability ships behind its own switch, off by default.
     A full replay, an owned graph written without the helpers, a statement held from before them
     and a confirmed source change mark them doubtful, so readers will count live until they are
     written whole again. Nothing reads them yet.
+  - **The board's helpers written whole, and trusted:** the projection lane looks over the keys
+    the platform owns every two minutes (`GRAPHVER_HELPERS_SCAN_SECS`; 0 turns it off), on one
+    worker at a time, and writes the helpers of each one readers may not trust yet: a key seeded,
+    rebuilt, adopted, loaded or moved, one whose ontology's containment changed, and one written
+    without them. It goes a window of node ids at a time, each under the graph's own projection
+    lock and only while no version waits to be projected, pausing as long as each window took so
+    reads come first; a restart goes on where it stopped. Past the last node it checks every node
+    holds its counts, makes the parent count's index, and marks the key ready in one statement,
+    only while nothing has marked it doubtful since. A customer's graph, a fork's, one in the
+    trash, one being built beside its key and one whose version control is still being enabled
+    are never written. `python -m backend.scripts.backfill_board_helpers --graph-id …` does one
+    graph now. Nothing reads them yet.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

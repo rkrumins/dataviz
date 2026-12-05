@@ -66,9 +66,9 @@ HELPER_NODE_KEYS: tuple = ("gxCc", "gxPc", "gxGen", "gxAlt")
 
 #: The properties of the helpers' stamp: their version, the digest of the containment types they
 #: count, the epoch each readiness starts, whether they are ready, whether something made them
-#: doubtful, and when the stamp last changed.
+#: doubtful, when the stamp last changed, and where a backfill under way goes on from.
 HELPER_META_ATTRIBUTE_NAMES: tuple = ("gxVersion", "gxDigest", "gxEpoch", "gxReady", "gxDirty",
-                                      "gxAt")
+                                      "gxAt", "gxCursor")
 
 #: Derived RELATIONSHIP types — materialised rollups, not ingested lineage.
 #:
