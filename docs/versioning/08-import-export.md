@@ -153,7 +153,9 @@ superseded worker's failure changes nothing.
 The service is wired as a singleton (`get_import_export_service`, `versioning.py:1964-1972`) with two
 injected resolvers so the worker stays decoupled from the management DB: a **scope resolver**
 (view-scope for scoped export/replace) and an **ontology resolver** (live valid types for the
-per-row gate).
+per-row gate). An import reads the ontology as it reads the node identity: a fault is waited out
+(`Lease.retry_transient`), then fails the job, resumably, rather than run it without the gate. The
+import template and record schema go without it instead, saying less.
 
 ### 2a. Where the jobs run: the worker lanes
 
@@ -206,6 +208,13 @@ record, and stages the rows in `import_rows`, each with its payload beside it in
 or a resumable upload's parts read in order as one stream (`uploads.open_source`, §3d). Records whose
 `kind` is neither `node` nor `edge` are skipped, never fatal. A JSON array or an Excel workbook larger
 than `IMPORT_WHOLE_FILE_MAX_BYTES` (100 MB) is refused, whatever the file was declared as.
+
+> **Upgrading and rolling back.** `import_rows.raw` stays NULL for every row staged this way, and a
+> row staged already resolved (§3f) has no payload at all, so its readers take NULL as `{}`. A
+> worker from a release before `20261206_1000_gv_import_payloads` can't read these rows: don't run
+> one beside this release while imports run. To go back to it, stop this release's versioning
+> workers, then downgrade to `20261205_1000_gv_heads_identity`, which copies the payloads back into
+> `raw` ([Migrations](/docs/migrations#the-heads-identity-and-the-staged-import-rows)).
 
 Before parsing a non-xlsx file, `_reject_binary` sniffs the first chunk for a ZIP (`PK\x03\x04`) or
 OLE (`\xd0\xcf\x11\xe0`) magic and fails fast with a friendly *"this is an Excel workbook — Save As
@@ -1034,7 +1043,10 @@ them into an `options` dict stored in `field_scope` (`service.py:208-221`) → `
 > `props` and `withPath` (its "Include where each entity sits" switch: off until the person turns it on, then remembered for their next export); opened on a canvas selection (the selection bar's **Export…**, or **Export with
 > children…** on an entity's context menu), it sends the selected ids in the body with
 > `withChildren=true` instead of `viewId`, so the file holds them and everything inside them, to
-> edit offline and import back. Row-scope by `types` remains API-only.
+> edit offline and import back. An export of the data source or a view also sends `types`, the
+> entity types picked under "Only these types" (none picked: every type). Each export it starts
+> carries an `idempotencyKey`: tried again after it failed to start, the same one, so a start whose
+> answer was lost doesn't start a second export (§3e); once one has started, the next gets a new key.
 
 **Lossless round-trip.** `denormalize_node`/`denormalize_edge`
 (`rowmodel.py:132-168`) spill scalar props to `prop.*` and nested to `properties_json`, mirroring the

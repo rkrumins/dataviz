@@ -354,7 +354,8 @@ turns the join into a scan per head). Reading "state as of seq K" (`_newest_rows
 from its head when the head version's `commit_seq ≤ K`, and probes the log only for an entity
 changed after K: one backward `LIMIT 1` probe of `ix_nv_entity_hist` per id (`_latest_versions`), so
 neither read grows with the entity's history (the reconstruction is detailed in
-[03](03-branching-commits-merge.md)).
+[03](03-branching-commits-merge.md)). With `GRAPHVER_HEADS_INDEX_READS=0`, "state as of seq K" probes
+the log for every id.
 
 ---
 

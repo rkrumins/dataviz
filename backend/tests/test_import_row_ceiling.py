@@ -5,7 +5,8 @@ The ceiling is read where an import is made and kept on its job (``import_settin
 its other limits are; a job made without one runs under the platform's. Past it, the file's read
 stops before any window — the plain parse and the in-memory one alike — and the job fails
 ``too_many_rows``, naming the limit (``summary.failure.limit``), as any failed job reports: nothing
-built on its draft, nothing published. Other workspaces keep the platform's.
+built on its draft, nothing published. Other workspaces keep the platform's. An Excel workbook,
+read a page at a time, stops at the ceiling as a NDJSON file does.
 
 The store, the lease and the version store are faked at their boundaries, as in
 test_import_resume.py and test_import_job_liveness.py.
@@ -27,6 +28,7 @@ from backend.app.services.versioning import config
 from backend.app.services.versioning import db as ver_db
 from backend.app.services.versioning.import_export import import_worker
 from backend.app.services.versioning.import_export import service as service_mod
+from backend.app.services.versioning.import_export.formats import get_adapter
 from backend.app.services.versioning.import_export.import_worker import ImportWorker, TooManyRows, _Position
 from backend.app.services.versioning.import_export.service import ImportExportService
 from backend.app.services.versioning.job_lease import Lease
@@ -87,15 +89,22 @@ def _at(worker, cursor):
 
 
 @contextlib.asynccontextmanager
-async def _file(rows: int):
-    """An ndjson file of ``rows`` nodes in a local store."""
+async def _file(rows: int, fmt: str = "ndjson"):
+    """A file of ``rows`` nodes in a local store: NDJSON, or an Excel workbook (``xlsx``)."""
     root = tempfile.mkdtemp(prefix="import-ceiling-")
     try:
         store = LocalFsObjectStore(root)
+        records = [{"kind": "node", "urn": f"urn:{i}", "entityType": "T"} for i in range(rows)]
 
         async def body():
-            yield "".join(json.dumps({"kind": "node", "urn": f"urn:{i}", "entityType": "T"}) + "\n"
-                          for i in range(rows)).encode()
+            if fmt == "xlsx":
+                async def each():
+                    for r in records:
+                        yield r
+                async for chunk in get_adapter("xlsx").write(each(), columns=["kind", "urn", "entityType"]):
+                    yield chunk
+            else:
+                yield "".join(json.dumps(r) + "\n" for r in records).encode()
         await store.put_stream("source", body())
         yield store
     finally:
@@ -112,41 +121,44 @@ def _checkpoints(log):
 
 # ── The worker ──────────────────────────────────────────────────────────
 
-async def test_a_file_past_the_platforms_ceiling_stops_while_it_is_read(monkeypatch):
+@pytest.mark.parametrize("fmt", ["ndjson", "xlsx"])
+async def test_a_file_past_the_platforms_ceiling_stops_while_it_is_read(monkeypatch, fmt):
     log = []
     monkeypatch.setattr(ver_db, "graphver_session", _sessions(log))
     monkeypatch.setattr(import_worker, "_PARSE_BATCH", 2)
     monkeypatch.setattr(config, "IMPORT_MAX_ROWS", 5)
-    async with _file(7) as store:
+    async with _file(7, fmt) as store:
         worker = ImportWorker(versioning=None, store=store)
         worker._lease = _Lease(log)
         _at(worker, None)
         with pytest.raises(TooManyRows) as stopped:
-            await worker._stage("vjob_1", "source", "ndjson")
+            await worker._stage("vjob_1", "source", fmt)
     assert stopped.value.limit == 5
     assert str(stopped.value).startswith("too_many_rows: ") and "more than 5 rows" in str(stopped.value)
     assert _staged(log) == [[0, 1], [2, 3]], "stopped at the page that went past it"
     assert "node:-1" not in [c["last_cursor"] for c in _checkpoints(log)], "never on to its windows"
 
 
+@pytest.mark.parametrize("fmt", ["ndjson", "xlsx"])
 @pytest.mark.parametrize("ceiling", [7, 0], ids=["at-the-ceiling", "no-ceiling"])
-async def test_a_file_within_the_ceiling_or_with_none_is_read_whole(monkeypatch, ceiling):
+async def test_a_file_within_the_ceiling_or_with_none_is_read_whole(monkeypatch, ceiling, fmt):
     log = []
     monkeypatch.setattr(ver_db, "graphver_session", _sessions(log))
-    async with _file(7) as store:
+    async with _file(7, fmt) as store:
         worker = ImportWorker(versioning=None, store=store)
         worker._lease = _Lease(log)
         worker._max_rows = ceiling
         _at(worker, None)
-        await worker._stage("vjob_1", "source", "ndjson")
+        await worker._stage("vjob_1", "source", fmt)
     assert _staged(log) == [list(range(7))]
     assert _checkpoints(log)[-1]["last_cursor"] == "node:-1"
 
 
-async def test_the_in_memory_read_stops_at_the_ceiling_too():
-    async with _file(7) as store:
+@pytest.mark.parametrize("fmt", ["ndjson", "xlsx"])
+async def test_the_in_memory_read_stops_at_the_ceiling_too(fmt):
+    async with _file(7, fmt) as store:
         worker = ImportWorker(versioning=None, store=store)
-        worker._source, worker._max_rows = ("source", "ndjson"), 5
+        worker._source, worker._max_rows = ("source", fmt), 5
         _at(worker, "mparse:0")
         decided = []
 

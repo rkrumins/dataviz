@@ -9,7 +9,9 @@ is noted on the import itself (``published``, with the commit and revision). The
 imported into two drafts at once: the first publishes; the second, pulling main, finds it holds
 its changes, and ends ``unchanged`` — main's head and commits as they were. A delta that deletes
 what an earlier run deleted, beside a real change, still publishes itself: the delete is done
-already, not refused.
+already, not refused. An import whose publish is skipped — a row refused, or a field another
+draft published differently first — leaves its draft for review with its change list built, as an
+import that doesn't publish itself does; one that publishes builds none.
 """
 import asyncio
 import json
@@ -21,7 +23,7 @@ from sqlalchemy import func, select
 
 from backend.app.services.storage.object_store import storage_key
 from backend.app.services.versioning import db, models
-from backend.app.services.versioning.models import CommitORM, GraphORM
+from backend.app.services.versioning.models import ChangeSetORM, CommitORM, GraphORM
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(
     not os.getenv("GRAPHVER_E2E"), reason="set GRAPHVER_E2E=1 + a live Postgres to run")]
@@ -129,6 +131,32 @@ async def _run(monkeypatch) -> None:
     assert (summary["updated"], summary["unchanged"], summary["invalid"]) == (1, 1, 0), summary
     await published(summary)
     assert await names() == (["ledger", "orders v2", "revenue"], 1)
+
+    async def kept(branch):
+        """Whether the draft's change list is built and kept, for whoever opens its review."""
+        async with db.graphver_session() as s:
+            return bool(await s.scalar(select(func.count()).select_from(ChangeSetORM).where(
+                ChangeSetORM.graph_id == gid, ChangeSetORM.origin == f"draft:{branch}")))
+
+    assert not await kept(_draft), "a draft that published itself: nothing to review"
+    # A row refused (none may be, by default): the publish is skipped at once.
+    held, summary = await imported([
+        {"kind": "node", "urn": "urn:t:held", "entityType": "Table", "displayName": "held"},
+        {"kind": "edge", "edgeType": "FLOWS_TO", "sourceUrn": "urn:t:nowhere", "targetUrn": "urn:t:held"}])
+    assert summary["publish"]["state"] == "skipped" and summary["invalid"] == 1, summary
+    assert await kept(held), "the draft waits for review with its change list"
+    # Two drafts give orders different names; the first publishes, and the second's publish job,
+    # pulling main, finds the conflict: skipped once the job has run.
+    ours, theirs = ({"kind": "node", "urn": "urn:t:orders", "entityType": "Table", "displayName": name}
+                    for name in ("orders A", "orders B"))
+    _first, first = await imported([ours])
+    first_job = imported.last
+    second_draft, second = await imported([theirs])
+    second_job = imported.last
+    await published(first, first_job)
+    assert "error" in await ie.run_publish(second["publish"]["jobId"])
+    assert (await ie.get_job(second_job))["summary"]["publish"]["state"] == "skipped"
+    assert await kept(second_draft), "the draft waits for review with its change list"
 
 
 def test_an_import_publishes_itself_onto_main(monkeypatch):

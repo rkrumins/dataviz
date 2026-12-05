@@ -7,6 +7,7 @@ apart). Both must leave the same draft, the same tallies and progress, and every
 resolved the same way. The cases are those a decision made before the windows could get wrong:
 
 * a full snapshot sent again with a few nodes changed, one left out, two added (a replace);
+* a replace whose edge rows name ends that have no node row: the ends stay;
 * rows naming one entity twice, unchanged then changed, and changed then unchanged;
 * a new node taking the qualifiedName an existing one is found by;
 * an edge whose end the same file deletes, and edges listed before the nodes they name;
@@ -118,6 +119,17 @@ async def _snapshot(svc, ie, store) -> None:
     assert await _slim(job["job_id"]) >= 16
 
 
+async def _ends_without_rows(svc, ie, store) -> None:
+    """A replace whose edge rows name ends with no node row of their own: the edge rows name them,
+    so they stay, and only what the file names nowhere is deleted."""
+    lines = [_table("urn:0", "N0", "q0"), _link("urn:4", "urn:5"), _link("urn:5", "urn:6")]
+    _worker, job = await _same(svc, ie, store, _SEED, lines, mode="replace")
+    gid = (await _row(job["job_id"])).graph_id
+    nodes, edges, _rows, _progress = await _outcome(svc, gid, job["branch_id"], job["job_id"])
+    assert set(nodes) == {"urn:0", "urn:4", "urn:5", "urn:6"}, sorted(nodes)
+    assert set(edges) == {("urn:4", "urn:5", "LINEAGE"), ("urn:5", "urn:6", "LINEAGE")}, sorted(edges)
+
+
 async def _twice(svc, ie, store) -> None:
     """A row naming an entity a row before it named is left to its window, whichever way round."""
     for lines in (
@@ -173,7 +185,10 @@ async def _view_replace(svc, ie, store) -> None:
 
 async def _resumed(svc, ie, store) -> None:
     """A worker dies part-way through a pass: the next one stages the rest of the pass whole (what
-    the first knew of the rows before is gone with it), and the import ends as the usual one."""
+    the first knew of the rows before is gone with it), and the import ends as the usual one. So
+    too when the next one reads a team key the first didn't (the ontology gained one, or the first
+    couldn't read it): it reads the keys the staged rows name, and a row staged slim has no payload
+    and names none."""
     lines = [*(_table(f"urn:{i}", f"N{i}" + ("!" if i == 6 else ""), f"q{i}") for i in range(12)),
              *(_link(f"urn:{i}", f"urn:{i + 1}") for i in range(11))]
     import_worker._in_memory_switch = _switch(False)
@@ -183,7 +198,8 @@ async def _resumed(svc, ie, store) -> None:
     want = await _outcome(svc, gid, ref_job["branch_id"], ref_job["job_id"])
 
     import_worker._in_memory_switch = _switch(True)
-    for prefix, nth in (("mparse", 2), ("eparse", 2)):
+    keyed = {"keys": {"Table": ["code"]}}            # no row carries it: nothing it decides changes
+    for prefix, nth, ontology in (("mparse", 2, None), ("eparse", 2, None), ("mparse", 2, keyed)):
         gid = await _graph(svc, _SEED)
         job = await _import_job(ie, store, gid, lines)
         first = ImportWorker(svc, store)
@@ -201,7 +217,8 @@ async def _resumed(svc, ie, store) -> None:
             await first.run(job["job_id"])
         row = await _row(job["job_id"])
         assert (row.status, row.last_cursor.partition(":")[0]) == ("running", prefix), row.__dict__
-        second = ImportWorker(svc, store)
+        assert ontology is None or await _slim(job["job_id"]), "the first run staged rows slim"
+        second = ImportWorker(svc, store, ontology=ontology)
         assert await second.run(job["job_id"]) == ref
         assert not second._deciding.get("node" if prefix == "mparse" else "edge"), "resumed: decides nothing"
         got = await _outcome(svc, gid, job["branch_id"], job["job_id"])
@@ -240,8 +257,8 @@ async def _run() -> None:
     try:
         store = LocalFsObjectStore(root)
         ie = ImportExportService(versioning=svc, store=store)
-        for case in (_snapshot, _twice, _taken_qname, _gone_end, _edges_first, _view_replace,
-                     _resumed, _mostly_new, _empty_graph):
+        for case in (_snapshot, _ends_without_rows, _twice, _taken_qname, _gone_end, _edges_first,
+                     _view_replace, _resumed, _mostly_new, _empty_graph):
             await case(svc, ie, store)
     finally:
         import_worker._in_memory_switch = switch

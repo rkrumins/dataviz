@@ -22,17 +22,23 @@ files that span several windows:
   its window lands; a violation naming an entity the window does not write fails the window;
 * a window still running when its job is taken over rolls back whole at its checkpoint — what
   ``apply_ops(on_commit=...)`` gives it: the hook runs inside the batch's transaction, whether the
-  batch commits a change or turns out to change nothing, and what it raises rolls the batch back.
+  batch commits a change or turns out to change nothing, and what it raises rolls the batch back;
+* refreshing the staged rows' statistics before the first window waits at most five seconds for
+  its lock, which another ANALYZE of the table holds for as long as that takes;
+* a change another writer makes to the draft between a window's lookups and its write is kept: the
+  write finds the draft moved since the read (``KnownState``'s token) and reads it again.
 """
 import asyncio
 import json
+import logging
 import os
 import shutil
 import tempfile
+import time
 
 import pytest
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 
 from backend.app.services.storage.object_store import LocalFsObjectStore, storage_key
 from backend.app.services.versioning import config, db, job_lease, models
@@ -170,7 +176,7 @@ async def _view_replace(svc, ie, store) -> None:
 async def _sweep(svc, ie, store) -> None:
     """A finished import's staged rows are swept once it is STAGING_GC_DAYS old, a batch at a time;
     a recent one's and a running one's stay."""
-    from sqlalchemy import delete, func, select, update
+    from sqlalchemy import delete, func, select, text, update
 
     from backend.app.services.versioning import db
     from backend.app.services.versioning.import_export.import_worker import sweep_staged_rows
@@ -514,6 +520,28 @@ async def _zombie(svc, ie, store) -> None:
     assert await _state(svc, gid, job["branch_id"]) == await _state(svc, gid, ref_branch)
 
 
+async def _moved_under_a_window(svc, ie, store) -> None:
+    gid = await _graph(svc, [_node("ent_K", "urn:K", "k", "K")])
+    draft = await svc.open_draft(graph_id=gid, owner="u")
+    job = await _import_job(ie, store, gid, [
+        {"kind": "node", "urn": "urn:K", "entityType": "Table", "displayName": "renamed"}], branch_id=draft)
+    worker = ImportWorker(svc, store)
+    earlier, moved = worker._earlier, []
+
+    async def racing(job_id, kind, before, lookups):
+        out = await earlier(job_id, kind, before, lookups)      # after the window's lookups
+        if not moved:
+            moved.append(await svc.apply_ops(graph_id=gid, branch_id=draft, actor="u", ops=[
+                {"op": "update", "entity_kind": "node", "entity_id": "ent_K",
+                 "payload": {"description": "theirs"}}]))
+        return out
+    worker._earlier = racing
+    summary = await worker.run(job["job_id"])
+    assert moved and summary["updated"] == 1, summary
+    k = await svc.entity_value(graph_id=gid, branch_id=draft, entity_id="ent_K")
+    assert k["displayName"] == "renamed" and k["description"] == "theirs", k
+
+
 async def _run() -> None:
     await models.create_schema_and_partitions()
     svc = GraphVersioningService()
@@ -530,6 +558,7 @@ async def _run() -> None:
         await _gate_quarantine(svc, ie, store)
         await _resume(svc, ie, store)
         await _zombie(svc, ie, store)
+        await _moved_under_a_window(svc, ie, store)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -542,3 +571,25 @@ def test_import_windows_e2e(monkeypatch):
     monkeypatch.setattr(import_worker, "_PARSE_BATCH", 2)    # a parse commit every two rows
     monkeypatch.setattr(uploads, "PART_BYTES", 100)          # rows straddle the parts
     asyncio.run(_run())
+
+
+def test_the_staged_rows_statistics_wait_a_few_seconds_at_most(caplog):
+    """Another session's ANALYZE of ``import_rows`` (another import's, an operator's) holds its
+    lock for as long as it takes; the refresh before an import's first window gives up after five
+    seconds, says so, and the import goes on with the statistics it has."""
+    async def run():
+        await models.create_schema_and_partitions()
+        try:
+            async with db.get_engine().connect() as holder:
+                await holder.execute(text(f"LOCK TABLE {ImportRowORM.__table__.fullname} "
+                                          "IN SHARE UPDATE EXCLUSIVE MODE"))
+                started = time.monotonic()
+                await asyncio.wait_for(import_worker._analyze_staged(), timeout=30)
+                waited = time.monotonic() - started
+                await holder.rollback()
+            assert 4 < waited < 10, f"waited {waited:.1f}s for the lock"
+        finally:
+            await db.dispose_engine()
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(run())
+    assert "could not refresh the staged rows' statistics" in caplog.text

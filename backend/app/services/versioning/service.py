@@ -13395,9 +13395,11 @@ class GraphVersioningService:
                     "branch_id": branch_id, "created_at": now, **_version_arrays(kind, chunk)})
         # Upsert the head pointers (keeps version tables append-only), a batch per statement.
         for i in range(0, len(heads), _HEAD_BATCH):
-            await self._upsert_heads(s, graph_id, branch_id, heads[i:i + _HEAD_BATCH], occ_guard)
+            await self._upsert_heads(s, graph_id, branch_id, heads[i:i + _HEAD_BATCH], occ_guard,
+                                     commit.commit_seq)
 
-    async def _upsert_heads(self, s, graph_id, branch_id, heads: List[dict], occ_guard: bool) -> None:
+    async def _upsert_heads(self, s, graph_id, branch_id, heads: List[dict], occ_guard: bool,
+                            seq: int) -> None:
         """Point each entity's head at its new version. ``deltas`` hold one change per entity
         (``net_delta``), so no statement names an entity twice.
 
@@ -13410,20 +13412,43 @@ class GraphVersioningService:
         head stores, so a legit delete→re-create (resurrect) MATCHES, while a concurrent LIVE
         create (different hash) correctly misses. One statement a batch, not one per entity
         (``_CAS_HEADS``): an upsert that advances the heads still at their pre-image and adds the
-        entities with no head yet. An entity it wrote neither way lost the race."""
-        idents = [h.get("identity") or (None,) * 6 for h in heads]
-        arrays = {"eids": [h["entity_id"] for h in heads], "vids": [h["head_version_id"] for h in heads],
-                  "hashes": [h["content_hash"] for h in heads], "tombs": [h["is_tombstone"] for h in heads],
-                  "kinds": [h["entity_kind"] for h in heads],
-                  **{name: [i[n] for i in idents] for n, name in enumerate(_HEAD_ARRAYS[5:])}}
+        entities with no head yet.
+
+        A head it missed whose version (the newest on the branch before this commit, ``seq``)
+        hashes, as read back, to the pre-image still holds what this commit read: jsonb gives some
+        numbers back spelled differently from how they were written (``1e16`` as
+        ``10000000000000000``, ``-0.0`` as ``0.0``), so the hash of what a commit read can differ
+        from the one its head stores. Such a head is swapped again at the hash it stores; the
+        first swap locked it, so nothing moved it meanwhile. An entity written no way lost the
+        race."""
+        def arrays(hs: List[dict]) -> dict:
+            idents = [h.get("identity") or (None,) * 6 for h in hs]
+            return {"eids": [h["entity_id"] for h in hs], "vids": [h["head_version_id"] for h in hs],
+                    "hashes": [h["content_hash"] for h in hs], "tombs": [h["is_tombstone"] for h in hs],
+                    "kinds": [h["entity_kind"] for h in hs],
+                    **{name: [i[n] for i in idents] for n, name in enumerate(_HEAD_ARRAYS[5:])}}
         scalars = {"graph_id": graph_id, "branch_id": branch_id, "now": _now()}
         await s.execute(_VOUCH_HEADS)
         if not occ_guard:
-            await s.execute(_UPSERT_HEADS, {**arrays, **scalars})
+            await s.execute(_UPSERT_HEADS, {**arrays(heads), **scalars})
             return
+        cas = {**scalars, "absent": _HASH_NONE, "empty": _HASH_EMPTY}
         written = set((await s.execute(_CAS_HEADS, {
-            **arrays, **scalars, "pres": {h["entity_id"]: h["pre_image"] for h in heads},
-            "absent": _HASH_NONE, "empty": _HASH_EMPTY})).scalars())
+            **arrays(heads), **cas, "pres": {h["entity_id"]: h["pre_image"] for h in heads}})).scalars())
+        missed = [h for h in heads if h["entity_id"] not in written]
+        if missed:
+            rows = await self._newest_rows(s.execute, graph_id, branch_id, [h["entity_id"] for h in missed],
+                                           seq - 1, lambda model, _kind: (model.op, model.payload,
+                                                                          model.content_hash))
+            stored = {}
+            for h in missed:
+                _kind, (op, payload, chash) = rows.get(h["entity_id"]) or (None, (None, None, None))
+                if chash and content_hash(None if op == "delete" else payload) == h["pre_image"]:
+                    stored[h["entity_id"]] = chash
+            again = [h for h in missed if h["entity_id"] in stored]
+            if again:
+                written |= set((await s.execute(_CAS_HEADS, {
+                    **arrays(again), **cas, "pres": stored})).scalars())
         for h in heads:
             if h["entity_id"] not in written:
                 raise _StaleHead(h["entity_id"])
@@ -13620,12 +13645,24 @@ class GraphVersioningService:
         Two statements, never one join of heads to versions: on a partition a large import has just
         filled, the planner takes its stale estimate literally and loops over the graph's versions
         once per head (:meth:`_head_index`). ``execute`` is the caller's (``s.execute``, or a plain
-        connection's)."""
+        connection's). With ``GRAPHVER_HEADS_INDEX_READS`` off, the log decides every id."""
+        from . import heads_identity
+
         out: Dict[str, Tuple[str, tuple]] = {}
         id_list = list(dict.fromkeys(i for i in ids if i))
         if not id_list:
             return out
         models = (("node", NodeVersionORM), ("edge", EdgeVersionORM))
+        if not heads_identity.reads_enabled():
+            for chunk in _chunks(id_list, _IN_LIST_MAX):
+                for kind, model in models:
+                    ids_ = [e for e in chunk if e not in out]
+                    if not ids_:
+                        break
+                    stmt = _latest_versions(model, columns(model, kind), graph_id, branch_id, seq)
+                    for eid, *row in (await execute(stmt, {"ids": ids_})).all():
+                        out[eid] = (kind, tuple(row))
+            return out
         by_vid = {kind: select(model.id, model.commit_seq, *columns(model, kind)).where(
                       model.graph_id == graph_id, model.id == any_(bindparam("vids", type_=ARRAY(Text))))
                   for kind, model in models}

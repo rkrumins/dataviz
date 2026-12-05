@@ -693,8 +693,10 @@ export interface ExportPlan {
 /** Which data an export reads. A version-controlled data source exports from its versioned graph
  *  (`graphId`): published, a draft (`branchId`), Published as it was at a past revision
  *  (`asOfSeq`), one view's entities (`viewId`), or chosen entities (`ids`: entity ids, URNs, or
- *  `gv:<entity id>` as the canvas names them), with everything inside them when `withChildren`.
- *  One without version control (`graphId` null) exports its whole live graph, a cold copy. */
+ *  `gv:<entity id>` as the canvas names them), with everything inside them when `withChildren`;
+ *  and only entities of some types (`types`, entity type ids), with the relationships whose ends
+ *  both are. One without version control (`graphId` null) exports its whole live graph, a cold
+ *  copy. */
 export interface ExportTarget {
   wsId: string
   dataSourceId: string
@@ -704,6 +706,7 @@ export interface ExportTarget {
   asOfSeq?: number
   ids?: string[]
   withChildren?: boolean
+  types?: string[]
 }
 
 function exportQuery(target: ExportTarget, format: ImportFormat, extra: Record<string, string | undefined> = {}): string {
@@ -713,6 +716,7 @@ function exportQuery(target: ExportTarget, format: ImportFormat, extra: Record<s
   if (target.graphId && target.branchId) q.set('branchId', target.branchId)
   else if (target.graphId && target.asOfSeq != null) q.set('asOfSeq', String(target.asOfSeq))
   if (target.graphId && target.ids?.length && target.withChildren) q.set('withChildren', 'true')
+  if (target.graphId && target.types?.length) q.set('types', target.types.join(','))
   for (const [k, v] of Object.entries(extra)) if (v) q.set(k, v)
   return q.toString()
 }
@@ -761,11 +765,13 @@ function fileQuery(opts: ExportFileOptions): Record<string, string | undefined> 
 
 /** Have the server prepare an export of a data source with version control: its workers write
  *  the file, then `downloadExportUrl` downloads it, a download the browser can resume. Follow it
- *  with `getExport`. */
+ *  with `getExport`. Sent again with the same `idempotencyKey`, it answers with the job the first
+ *  one started rather than start another. */
 export function createExport(
-  target: ExportTarget, format: ImportFormat, opts: ExportFileOptions = {},
+  target: ExportTarget, format: ImportFormat, opts: ExportFileOptions = {}, idempotencyKey?: string,
 ): Promise<CreateExportResult> {
-  return authFetch<CreateExportResult>(`${exportBase(target)}?${exportQuery(target, format, fileQuery(opts))}`,
+  return authFetch<CreateExportResult>(
+    `${exportBase(target)}?${exportQuery(target, format, { ...fileQuery(opts), idempotencyKey })}`,
     { method: 'POST', ...selectionBody(target) })
 }
 

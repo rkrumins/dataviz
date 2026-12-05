@@ -791,12 +791,6 @@ not to the projector.) See [04](04-projection-and-cache.md).
   relies on FalkorDB string ordering matching Postgres `COLLATE "C"` — true for ASCII ids; non-ASCII
   ids could mis-align the diff (needs a keyset upgrade with a shared collation). The projector's own
   replay is keyed by `(label, urn)` and does not depend on it.
-- **An edit to an entity holding a number jsonb spells differently never lands.** Postgres keeps a
-  JSON number as `numeric`: `1e16` reads back as `10000000000000000` and `-0.0` as `0.0`. An edit
-  (`apply_ops`) checks the entity's head against the hash of the payload it read back, not the hash
-  the head stores, so every attempt misses: five `_StaleHead` retries, then it reports contention.
-  `test_jsonb_number_spellings.py` holds this as an expected failure. The fix would check against
-  the stored hash (`_current_values`, `_known_values`).
 - **FalkorDB clamps an integer past 64 bits.** `2**70`, and a float of 2^63 or more, which jsonb
   gives back as an integer (`1.5e300`), are held as 9223372036854775807. On a relationship, a full
   seed's field check (`_full_seed_content_error`) reports the difference, and the seed doesn't
@@ -907,7 +901,7 @@ and the pacing, build, residency, database-read and import ones) give only their
 | `GRAPHVER_FORK_REWIND_MAX` / `_WARN` | `200000` / `50000` | entities a fork's patch set may classify before its reads go to Postgres / parent changes not taken in that recommend an update ([17](17-forks-and-residency.md) §2, §7) |
 | `GRAPHVER_OVERLAY_CACHE_ENTRIES` | `400000` | entries the overlay deltas a process keeps for drafts' and forks' reads hold together: about 1.2 KB each (0.74 KB a draft's, 0.87 KB a fork's, measured, before allocator slack and the chains a rollup read keeps), so under 512 MB a process; an evicted delta is built again on its next read, 2 to 6 s at 50,000 to 145,000 entries |
 | `GRAPHVER_GC_YOUNG_THRESHOLD` | `50000` | allocations between the cyclic garbage collector's young collections in a versioning-worker process (Python's own is 2,000). At 2,000, each batch of rows a job reads outlives two young collections into the oldest generation, whose collections walk the whole heap: on Python 3.13 they took 47 s of a 100k + 100k round trip's 207 s, against 8 s of 168 s at 50,000. `0` leaves Python's own |
-| `GRAPHVER_HEADS_INDEX_READS` | on | current state found by key through the heads' identity columns ([02](02-data-model.md)): an import's nodes by urn or qualified name and relationships by their ends, a node's incident relationships, the landing's relationship ends; `0` sends every one of these to the version log, as before |
+| `GRAPHVER_HEADS_INDEX_READS` | on | current state found by key through the heads' identity columns ([02](02-data-model.md)): an import's nodes by urn or qualified name and relationships by their ends, a node's incident relationships, the landing's relationship ends; and an entity read by id as of a commit, through its branch's head; `0` sends every one of these to the version log, as before |
 | `GRAPHVER_HEADS_CORRECTION_MAX` | `50000` | entities a branch may have changed since a pinned layer's seq for that layer's identity lookups to correct the heads; past it they read the log |
 | `GRAPHVER_SET_FIELDS` | `tags` | payload fields merged as unordered sets in 3-way merge |
 | `IMPORT_COMMIT_WINDOW` / `INLINE_IMPORT_MAX` | `10000` / `5000` | import windowing / inline-vs-async threshold |

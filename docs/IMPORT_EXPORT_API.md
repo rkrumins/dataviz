@@ -198,11 +198,11 @@ What the export holds:
 | `branchId` | A draft as it stands, main and the draft's changes together, so you can export your draft, edit it and import it back into the same draft |
 | `asOfSeq` | The graph as it was at a past revision |
 | `viewId` | Only a view's entities: what it places, with their containment descendants. An edge only when both its ends are in |
-| `ids`, `types` | Comma-separated entity ids or urns, and entity types: only those. An edge only when both its ends are kept |
+| `ids`, `types` | Comma-separated entity ids or urns, and entity types: only those. An edge only when both its ends are kept. The Export dialog sends `types` when the person picks some under "Only these types", offered for an export of the data source or a view |
 | `withChildren` | With `ids`: everything inside those entities too, down the ontology's containment, at every level |
 | `withPath` | `true`: each node also says where it sits, its parent and path (the informational columns below). Off unless asked, so a file reads as it always has to whatever consumes it. One containment read for every thousand nodes. The Export dialog asks for it only while its "Include where each entity sits" switch is on: off until the person turns it on, then remembered for their next export |
 | `props` | Comma-separated property names to add as empty `prop.<name>` columns to fill |
-| `filename`, `idempotencyKey` | The download's name (no extension); a key that makes the request safe to send again |
+| `filename`, `idempotencyKey` | The download's name (no extension); a key that makes the request safe to send again. The Export dialog sends one key per export: tried again after it failed to start, it sends the same key, so a start whose answer was lost doesn't start a second export. Once one has started, the next gets a new key |
 
 `GET …/exports/plan`, with the same parameters, says first how many nodes and edges the file
 would hold, and whether an Excel sheet can hold them (1,048,575 rows). `GET …/exports/stream`

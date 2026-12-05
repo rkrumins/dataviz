@@ -30,6 +30,13 @@ about a fifth slower than the one above, such a round trip imported in 432 s, pu
 and landed in 197 s: each step 4.9 to 6.7 times what a 100k round trip took on that container, for
 five times the changes.
 
+### Added
+
+- **Export only some entity types.** The Export dialog of a data source with version control lists
+  its entity types under "Only these types". Pick some, and the export holds only entities of those
+  types, with the relationships whose ends are both of them; the export tray names the types. An
+  export of a selection, or of a data source without version control, doesn't offer it.
+
 ### Changed
 
 - **An import no longer slows down as the graph's history grows.**
@@ -93,6 +100,9 @@ five times the changes.
 - **A full seed's deep verify reads FalkorDB 25,000 rows a page, not 5,000.** Each page sorts the
   whole key again: at 100k + 100k the verify took about 5 s of the seed instead of 14.6 s
   (`GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE`).
+- **Import and export tests now gate the merge.** The versioned-graph E2E job runs the import and
+  export files named in `backend/tests/ci-import-export-e2e-files.txt` first, and a failure there
+  fails the job. The rest of its list runs after them and stays informational.
 
 ### Fixed
 
@@ -123,12 +133,27 @@ five times the changes.
   it builds the draft's change list and saves it for the web processes, which read it from
   Postgres. It also kept a copy, which nothing in the worker reads: for 200,000 changes, over
   100 MB taken from the jobs after it. Three 100k + 100k round trips in one process peaked at
-  744 MB instead of 879 MB.
+  744 MB instead of 879 MB. An import that publishes itself builds one only when its publish is
+  skipped and its draft waits for review.
+- **An import no longer runs without its ontology when the ontology can't be read.** A failed read
+  was taken for "no ontology", so a management-database blip as an import started skipped the
+  type gate and the team keys. The read is now waited out, as the node identity's is, and an
+  outage that outlasts the wait fails the job, which can be resumed. The import template and
+  record schema go without the ontology instead.
 - **A reconcile no longer rewrites an entity whose payload holds a number jsonb spells
   differently.** Postgres keeps a JSON number as `numeric`, so `1e16` reads back as
   `10000000000000000` and `-0.0` as `0.0`. A seed or rebuild fingerprinted what it wrote from the
   payload it read back, while every later reconcile compared against the hash Postgres stores, so
   each one wrote such an entity again. Both now use the stored hash.
+- **An edit of an entity holding a number like `1e16` or `-0.0` now lands.** Postgres gives such
+  numbers back spelled differently (`10000000000000000`, `0.0`), so the hash of what an edit read
+  never matched the one the entity's head stored. A second edit of the entity, an import over a
+  draft's own edit of it, and a pull into a draft that had edited it were retried until they failed
+  with 503 `lock_busy`. A head that misses is now read back once: if it still holds what the edit
+  read, the edit lands, and if it changed meanwhile, the edit is retried as before.
+- **Trying an export again after it failed to start no longer starts a second one.** When the
+  answer to starting an export was lost, the export may have started all the same. The dialog now
+  sends the same key when it tries again, and the server answers with the export it started.
 
 ### Upgrading
 
@@ -138,13 +163,24 @@ five times the changes.
   The versioning worker builds the four partial indexes online, partition by partition, and fills
   the columns of existing graphs' heads in the background. Until a graph is done, its imports look
   entities up as before.
-- **`GRAPHVER_HEADS_INDEX_READS=0`** turns the new lookups off.
+- **`GRAPHVER_HEADS_INDEX_READS=0`** sends every read this release moved onto the heads back to
+  the version log: the lookups by key, and the reads of an entity by id as of a commit.
 - **`GRAPHVER_GC_YOUNG_THRESHOLD`** (default `50000`) is the young-generation garbage-collection
   threshold the versioning worker sets at start-up; `0` leaves Python's own.
 - **`20261206_1000_gv_import_payloads`** creates `graphver.import_row_payloads` and lets
   `import_rows.raw` be NULL, a catalog change. An import staged before it finishes as before. A
-  worker from before this release that takes over an import staged after it fails the import at
-  its next window instead of guessing at the rows; retry it once every worker runs this release.
+  worker from before this release can't read the rows of an import staged after it. If it takes
+  over such an import while windows remain, it fails the import at its next window. If it takes
+  it over after them, it reads the rows as empty: the import places none of its new nodes in its
+  view and reports none of its refused rows. Don't run older workers beside this release while
+  imports run.
+- **To roll back to the release before this one**, first stop this release's versioning workers
+  (each makes `import_rows.raw` nullable again as it starts), then run
+  `python -m backend.scripts.upgrade downgrade --revision 20261205_1000_gv_heads_identity`, then
+  start the older release. The downgrade copies the staged payloads back into `import_rows.raw`
+  and drops `import_row_payloads`, so imports in flight carry on under the older workers. It
+  keeps `20261205_1000_gv_heads_identity`: its trigger fills the heads' identity columns for the
+  older release's writes.
 - **Postgres's WAL settings matter for bulk imports.** With Postgres's defaults (no WAL
   compression, a checkpoint every 1 GB of WAL), the import and the publish of a 100k full update
   wrote 3.9 GB of WAL and forced eight checkpoints. With `wal_compression=lz4`, `max_wal_size=4GB`
@@ -177,9 +213,6 @@ five times the changes.
   updates that keep the entity's property names, since those updates no longer read the entity
   first. It goes when the entity next loses a property, or with a rebuild seeded into a new key
   (Rebuilds and moves too on).
-- **An edit to an entity whose payload holds a number jsonb spells differently never lands.** An
-  edit checks the entity's head against the hash of the payload it read back, not the hash the
-  head stores, so for `1e16` or `-0.0` every attempt misses and the edit reports contention.
 - **FalkorDB clamps an integer past 64 bits** to 9223372036854775807, and jsonb gives a float of
   2^63 or more back as an integer. On a relationship, a full seed's field check then reports the
   difference and the seed doesn't publish the key; reads keep going to Postgres.
