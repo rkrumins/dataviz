@@ -686,16 +686,17 @@ class ProjectionReconciler:
             cursor = rows[-1][0]
 
     async def _scan_falkor(self, client, cypher: str):
-        """Ascending stream of a FalkorDB scan's rows via SKIP/LIMIT paging (O(batch) memory)."""
-        skip = 0
+        """Ascending stream of a FalkorDB scan's rows via SKIP/LIMIT paging (O(page) memory), a
+        page of ``PROJECTION_VERIFY_SCAN_PAGE`` rows: each page sorts the whole graph again."""
+        skip, page = 0, config.PROJECTION_VERIFY_SCAN_PAGE
         while True:
-            res = await _bounded_query(client, cypher, params={"s": skip, "l": _PG_BATCH})
+            res = await _bounded_query(client, cypher, params={"s": skip, "l": page})
             rows = getattr(res, "result_set", None) or []
             for row in rows:
                 yield row
-            if len(rows) < _PG_BATCH:
+            if len(rows) < page:
                 return
-            skip += _PG_BATCH
+            skip += page
 
     # ------------------------------------------------------------------ #
     # Diff levels — ONE ordered scan per entity type does coverage AND    #

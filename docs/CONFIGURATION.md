@@ -740,6 +740,7 @@ Drafts and commits, projection into the graph store, and import and export.
 | `GRAPHVER_PROJECTION_VERIFY_DEEP` | `1` | `backend/app/services/versioning/config.py` |
 | `GRAPHVER_PROJECTION_VERIFY_DEEP_MAX_ENTITIES` | `500000` | `backend/app/services/versioning/config.py` |
 | `GRAPHVER_PROJECTION_VERIFY_INTERVAL_SECS` | `300` | `backend/app/services/versioning/config.py` |
+| `GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE` | `25000` | `backend/app/services/versioning/config.py` |
 | `GRAPHVER_PROJECTION_WAIT_MS` | `2000` | `backend/app/services/versioning/config.py` |
 | `GRAPHVER_PROPERTY_JOB_MAX_TARGETS` | `5000000` | `backend/app/services/versioning/config.py` |
 | `GRAPHVER_PROPERTY_JOB_WINDOW` | `10000` | `backend/app/services/versioning/config.py` |

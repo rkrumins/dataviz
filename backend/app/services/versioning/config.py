@@ -232,6 +232,10 @@ PROJECTION_VERIFY_DEEP: bool = os.getenv("GRAPHVER_PROJECTION_VERIFY_DEEP", "1")
 # is skipped on the automatic rebuild (count verify still runs); the on-demand reconcile ("Check sync")
 # can still deep-diff any size when an operator explicitly asks. 0 disables the ceiling.
 PROJECTION_VERIFY_DEEP_MAX_ENTITIES: int = int(os.getenv("GRAPHVER_PROJECTION_VERIFY_DEEP_MAX_ENTITIES", "500000"))
+# Rows a page of that scan reads from FalkorDB. Each page sorts the whole graph again, so the page
+# sets how many times it is sorted: at 100k nodes and 100k relationships, pages of 5,000 took 14.6 s
+# of a 41 s full seed, pages of 50,000 took 4.3 s. A page's rows are held while it is merged.
+PROJECTION_VERIFY_SCAN_PAGE: int = max(1, int(os.getenv("GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE", "25000")))
 # Largest restructure whose rollups the projector moves itself, by delta: a moved container's subtree
 # (and the lineage edges under it), and a reconcile's lineage-edge contributions. Past this the
 # aggregation batch job — which also writes only the difference — takes over. A publish window's own
