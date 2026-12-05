@@ -7,16 +7,21 @@ head whose identity disagrees with its version would make an import miss the nod
 create it again. These hold every way a head is written to that: the commit path (``_write_deltas``:
 saves, imports, cascades, retypes, re-pointed edges), the narrow squash's copies, a bulk seed, a
 writer from before the columns (the trigger), and a graph made before them (the backfill, which
-resumes where a pass stopped).
+resumes where a pass stopped). Until its backfill, such a graph is read from the log: an import into
+it finds what its rows name as it always did.
 """
 import json
 import os
+import shutil
+import tempfile
 from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import text
 
+from backend.app.services.storage.object_store import LocalFsObjectStore
 from backend.app.services.versioning import db, heads_identity
+from backend.app.services.versioning.import_export.service import ImportExportService
 from backend.app.services.versioning.models import GraphORM
 from backend.tests.integration.test_fork_overlay_delta import _d, _run
 
@@ -191,6 +196,50 @@ def test_a_graph_made_before_the_columns_is_backfilled_then_read_through_its_hea
         heads = await _heads(gid, draft)
         assert heads["N3"].urn == "urn:N3b" and heads["E7"].is_tombstone
         assert (await _heads(gid, main))["E5"].target_entity_id == "N6"
+    _run(case)
+
+
+def test_an_import_into_a_graph_not_backfilled_yet_finds_what_its_rows_name(monkeypatch):
+    monkeypatch.setenv("GRAPHVER_HEADS_INDEX_READS", "1")
+
+    async def case(svc):
+        gid = (await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws1",
+                                      actor="alice"))["graph_id"]
+        await svc.apply_ops(graph_id=gid, actor="alice", message="seed", ops=[
+            *(_n(f"N{i}", qname=f"db.n{i}") for i in range(5)),
+            *(_e(f"E{i}", f"N{i}", f"N{i + 1}") for i in range(4))])
+        # As a graph made before the columns: no identity, no stamp.
+        async with db.graphver_session() as s:
+            await s.execute(text("UPDATE graphver.entity_heads SET urn = NULL, qualified_name = NULL, "
+                                 "entity_type = NULL, source_entity_id = NULL, target_entity_id = NULL, "
+                                 "edge_type = NULL WHERE graph_id = :g"), {"g": gid})
+            await s.execute(text("UPDATE graphver.graphs SET heads_identity_at = NULL WHERE id = :g"),
+                            {"g": gid})
+        async with db.graphver_session() as s:
+            assert not await heads_identity.usable(s, [gid])
+        lines = [{"kind": "node", "urn": "urn:N1", "entityType": "Table", "displayName": "one"},
+                 {"kind": "node", "entityType": "Table", "qualifiedName": "db.n2", "displayName": "two"},
+                 {"kind": "edge", "edgeType": "FLOWS_TO", "sourceUrn": "urn:N0", "targetUrn": "urn:N1"},
+                 {"kind": "edge", "edgeType": "FLOWS_TO", "sourceUrn": "urn:N4", "targetUrn": "urn:N0"}]
+        root = tempfile.mkdtemp(prefix="heads-unfilled-")
+        try:
+            store = LocalFsObjectStore(root)
+            ie = ImportExportService(versioning=svc, store=store)
+
+            async def body():
+                yield "".join(json.dumps(line) + "\n" for line in lines).encode()
+            await store.put_stream("rows.ndjson", body())
+            job = await ie.create_import_job(workspace_id="ws1", data_source_id=gid, graph_id=gid,
+                                             actor="alice", import_format="ndjson", source_uri="rows.ndjson")
+            summary = await ie.run_import(job["job_id"])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+        assert {k: summary[k] for k in ("new", "updated", "unchanged", "invalid")} == {
+            "new": 1, "updated": 2, "unchanged": 1, "invalid": 0}, summary
+        state = await svc.materialize_state(graph_id=gid, branch_id=job["branch_id"])
+        assert sorted(state["nodes"]) == [f"N{i}" for i in range(5)], sorted(state["nodes"])
+        assert (state["nodes"]["N1"]["displayName"], state["nodes"]["N2"]["displayName"]) == ("one", "two")
+        assert len(state["edges"]) == 5, state["edges"]
     _run(case)
 
 

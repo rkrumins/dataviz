@@ -24,7 +24,9 @@ files that span several windows:
   ``apply_ops(on_commit=...)`` gives it: the hook runs inside the batch's transaction, whether the
   batch commits a change or turns out to change nothing, and what it raises rolls the batch back;
 * refreshing the staged rows' statistics before the first window waits at most five seconds for
-  its lock, which another ANALYZE of the table holds for as long as that takes.
+  its lock, which another ANALYZE of the table holds for as long as that takes;
+* a change another writer makes to the draft between a window's lookups and its write is kept: the
+  write finds the draft moved since the read (``KnownState``'s token) and reads it again.
 """
 import asyncio
 import json
@@ -518,6 +520,28 @@ async def _zombie(svc, ie, store) -> None:
     assert await _state(svc, gid, job["branch_id"]) == await _state(svc, gid, ref_branch)
 
 
+async def _moved_under_a_window(svc, ie, store) -> None:
+    gid = await _graph(svc, [_node("ent_K", "urn:K", "k", "K")])
+    draft = await svc.open_draft(graph_id=gid, owner="u")
+    job = await _import_job(ie, store, gid, [
+        {"kind": "node", "urn": "urn:K", "entityType": "Table", "displayName": "renamed"}], branch_id=draft)
+    worker = ImportWorker(svc, store)
+    earlier, moved = worker._earlier, []
+
+    async def racing(job_id, kind, before, lookups):
+        out = await earlier(job_id, kind, before, lookups)      # after the window's lookups
+        if not moved:
+            moved.append(await svc.apply_ops(graph_id=gid, branch_id=draft, actor="u", ops=[
+                {"op": "update", "entity_kind": "node", "entity_id": "ent_K",
+                 "payload": {"description": "theirs"}}]))
+        return out
+    worker._earlier = racing
+    summary = await worker.run(job["job_id"])
+    assert moved and summary["updated"] == 1, summary
+    k = await svc.entity_value(graph_id=gid, branch_id=draft, entity_id="ent_K")
+    assert k["displayName"] == "renamed" and k["description"] == "theirs", k
+
+
 async def _run() -> None:
     await models.create_schema_and_partitions()
     svc = GraphVersioningService()
@@ -534,6 +558,7 @@ async def _run() -> None:
         await _gate_quarantine(svc, ie, store)
         await _resume(svc, ie, store)
         await _zombie(svc, ie, store)
+        await _moved_under_a_window(svc, ie, store)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
