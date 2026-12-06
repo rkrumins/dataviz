@@ -1032,6 +1032,16 @@ class ReadRouteModel(_ApiModel):
     drafts: Literal["overlay"] = "overlay"
 
 
+class HelpersModel(_ApiModel):
+    """The board's stored helpers on a graph's key (child and parent counts, a name's words)."""
+    # Whether reads of the key take them: its stamp of this version, ready and clean for the
+    # ontology's containment types, and GRAPH_HELPERS_READS on (``board_helpers.helpers_ready``).
+    # Never on a key that is not the platform's, nor when the key could not be read.
+    ready: bool = False
+    # The helpers' version the stamp records; null with no stamp.
+    version: Optional[int] = None
+
+
 class WatermarkModel(_ApiModel):
     committed: int       # main_head_commit_seq
     projected: int       # projection_state.projected_commit_seq
@@ -1121,6 +1131,9 @@ class WatermarkModel(_ApiModel):
     # How far the update in flight is and the time it has left (GET …/watermark), null while none
     # is (``update_progress``). A fork's is its root's.
     progress: Optional["UpdateProgressModel"] = None
+    # The board's stored helpers on the key (GET …/watermark): whether reads take them now. Null
+    # for a fork, which reads its root's (see the root's watermark), and elsewhere.
+    helpers: Optional[HelpersModel] = None
 
 
 class BuildModel(_ApiModel):
@@ -3113,7 +3126,48 @@ async def get_watermark(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     wm["progress"] = await update_progress.for_watermark(graph_id, wm)
+    wm["helpers"] = await _helpers_state(svc, graph_id, wm)
     return await _watermark_model(session, wm)
+
+
+#: How long the watermark waits for a key's helper stamp and its graph's containment types
+#: before it answers without them.
+_HELPERS_READ_S = 1.0
+
+
+async def _helpers_state(svc: GraphVersioningService, graph_id: str,
+                         wm: dict) -> Optional[Dict[str, Any]]:
+    """The board's helpers on the graph's key as its reads take them (``helpers_ready``), from
+    the key's stamp (read-only: a key that is not there is never made) and the ontology's
+    containment types. Not ready on a key that is not the platform's (only its own are kept, and
+    it is never read), or when either could not be read in time. None for a fork."""
+    if wm.get("reads_through"):
+        return None
+    off = {"ready": False, "version": None}
+    name = wm.get("falkor_graph_name")
+    if not (wm.get("owns_falkor_graph") and name):
+        return off
+    factory = get_falkor_read_factory()
+    if factory is None:
+        return off
+    from backend.app.services import projection_target
+    from backend.app.services.versioning.board_helpers import helpers_ready
+    from backend.app.services.versioning.helpers_keeper import read_stamp
+
+    async def read():
+        client = factory(name, wm.get("falkor_provider"))
+        if inspect.isawaitable(client):
+            client = await client
+        return (await read_stamp(client),
+                await projection_target.resolve_containment_edge_types(svc, graph_id))
+
+    try:
+        stamp, types = await asyncio.wait_for(read(), timeout=_HELPERS_READ_S)
+    except Exception as exc:                             # an answer without them, never a failure
+        logger.debug("watermark of %s: board helpers not read: %s", graph_id, exc)
+        return off
+    return {"ready": types is not None and helpers_ready(stamp, types),
+            "version": None if stamp is None else stamp.version}
 
 
 @router.get("/graphs/{graph_id}/branches/{branch_id}/freshness", response_model=BranchFreshnessModel)
@@ -3193,7 +3247,9 @@ async def _watermark_model(session: AsyncSession, wm: dict) -> WatermarkModel:
                           candidate=(BuildModel(**wm["candidate"]) if wm.get("candidate")
                                      else None),
                           progress=(UpdateProgressModel(**wm["progress"]) if wm.get("progress")
-                                    else None))
+                                    else None),
+                          helpers=(HelpersModel(**wm["helpers"]) if wm.get("helpers")
+                                   else None))
 
 
 def _revision_model(rev: Optional[dict]) -> Optional[RevisionModel]:

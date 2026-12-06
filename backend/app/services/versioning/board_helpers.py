@@ -26,7 +26,9 @@ its text and its one list parameter alone (``FalkorProjector._quarantine``).
 
 The stamp, one ``_GVHelperMeta`` node per key, says whether readers may trust them: present, of
 this version, for these containment types (:attr:`Helpers.digest`), ready and not dirty. A pass
-that writes a key without keeping them marks it dirty (:data:`MARK_DIRTY`).
+that writes a key without keeping them marks it dirty (:data:`MARK_DIRTY`), and so does one that
+keeps other ones than the stamp's (:data:`DOUBT_OTHER`). Readers take them by one rule,
+:func:`helpers_ready`.
 
 The statements' forms were proven on FalkorDB 4.18 against a recount: re-sent rows, a shared
 child, a self-loop, parallel copies, a parent with null counts, a repeated id, a node deleted with
@@ -38,6 +40,7 @@ came back empty).
 from __future__ import annotations
 
 import hashlib
+import os
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Iterable, Optional, Tuple
@@ -48,9 +51,19 @@ from backend.common.derived_artifacts import HELPER_META_LABEL
 #: version is not trusted, and the backfill writes them again.
 HELPERS_VERSION = 1
 
+#: Both marks below return whether the stamp was one readers trusted until then (ready and
+#: clean): they are told when it was (:func:`turned`).
+_MARK = ("WITH m, m.gxReady = true AND m.gxDirty = false AS was "
+         "SET m.gxDirty = true, m.gxAt = timestamp() RETURN was")
+
 #: Marks the key's stamp dirty, if it has one: readers then count live until the helpers are
 #: written whole again. A key with no stamp is left as it is.
-MARK_DIRTY = f"MATCH (m:{HELPER_META_LABEL}) SET m.gxDirty = true, m.gxAt = timestamp()"
+MARK_DIRTY = f"MATCH (m:{HELPER_META_LABEL}) {_MARK}"
+
+#: Marks it dirty unless it is the stamp of the helpers whose digest is ``$d``: a pass that keeps
+#: other ones than the stamp's (the ontology's containment changed since it was made) would leave
+#: counts of no one set of types.
+DOUBT_OTHER = f"MATCH (m:{HELPER_META_LABEL}) WHERE coalesce(m.gxDigest, '') <> $d {_MARK}"
 
 #: The key's stamp, read whole (:class:`Stamp`).
 STAMP_READ = (f"MATCH (m:{HELPER_META_LABEL}) RETURN m.gxVersion, m.gxDigest, m.gxReady, "
@@ -128,6 +141,27 @@ class Stamp:
     def trusts(self, helpers: Helpers) -> bool:
         """Whether readers may trust the helpers it stamps, for these containment types."""
         return self.kept_by(helpers) and self.ready and not self.dirty
+
+
+def turned(res) -> bool:
+    """Whether a mark (:data:`MARK_DIRTY`, :data:`DOUBT_OTHER`) turned a stamp readers trusted,
+    so they must be told (the graph's generation)."""
+    return any(row and row[0] is True for row in getattr(res, "result_set", None) or [])
+
+
+def reads_on() -> bool:
+    """The operator's switch: ``GRAPH_HELPERS_READS=0`` sends every read live whatever the stamps
+    say, without a deploy (set it and restart). On by default."""
+    return os.getenv("GRAPH_HELPERS_READS", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def helpers_ready(stamp: Optional[Stamp], types: Iterable[str]) -> bool:
+    """Readers' one rule: a read takes counts, roots and words from the helpers only while the
+    key's stamp trusts them for the containment types the read counts by (``types``, folded as
+    :meth:`Helpers.of` folds them: present, of this version, for those types, ready and clean), and
+    helper reads are on (:func:`reads_on`). Anything else reads live, as before. Ownership needs no
+    check here: only keys the platform owns are ever stamped."""
+    return reads_on() and stamp is not None and stamp.trusts(Helpers.of(types))
 
 
 #: The helpers the current pass keeps; None while it keeps none (a customer's key, a projector

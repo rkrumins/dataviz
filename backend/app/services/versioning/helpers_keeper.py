@@ -39,12 +39,21 @@ step sees it and starts again. A write behind the projector's back marks it too
 
 Nothing here reads a key it could make: every read is read-only and refuses a missing key, which
 ends the backfill as ``gone``.
+
+**Drift** (the amended ruling's check). Once an hour, a key whose helpers readers trust is checked
+against a recount (:func:`check_key`): a thousand of its nodes drawn at random — each one's counts,
+generation and name's words — then that every node holds its counts. A difference means something
+wrote the key behind the projector's back without saying so: the stamp is marked dirty (readers
+count live at once), readers are told (the graph's generation, and every cached read of its data
+source, which may hold a page built on them), the drift is counted
+(``graphver_helpers_drift_total``), and the key is written whole again.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import logging
+import random
 import time
 import uuid
 from typing import AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
@@ -58,7 +67,7 @@ from backend.common.derived_artifacts import (
 from backend.common.name_words import words_field
 
 from . import config, db
-from .board_helpers import HELPERS_VERSION, MARK_DIRTY, STAMP_READ, Helpers, Stamp
+from .board_helpers import HELPERS_VERSION, MARK_DIRTY, STAMP_READ, Helpers, Stamp, turned
 from .falkor_indexes import ensure_indexes, wait_for_indexes
 from .models import GraphORM, ProjectionStateORM
 from .projection import _READ_TIMEOUT_MS, _q
@@ -87,6 +96,10 @@ _INDEX_WAIT_S = 120.0
 _ATTEMPTS = 3
 #: One keeper at a time across the workers.
 _LEADER = "gvhelpers"
+#: How often a key whose helpers readers trust is checked against a recount (the amended ruling's
+#: drift check), and how many of its nodes, drawn at random, each check reads.
+_DRIFT_EVERY_S = 3600.0
+_DRIFT_SAMPLE = 1000
 #: What the keeper waits with (tests replace it).
 _sleep = asyncio.sleep
 
@@ -102,9 +115,14 @@ _STAMP_READY = (f"MATCH (m:{_M}) WHERE m.gxVersion = $v AND m.gxDigest = $d "
                 "SET m.gxReady = true, m.gxEpoch = $e, m.gxCursor = null, m.gxAt = timestamp() "
                 "RETURN count(m)")
 _MAX_ID = "MATCH (n) RETURN max(ID(n))"
-#: Nodes the helpers do not cover: what keeps a key from being ready.
-_UNKEPT = (f"MATCH (n) WHERE {not_derived_clause('n')} "
+#: Nodes the helpers do not cover, in one window of ids (``$lo`` to ``$hi``, a seek): what keeps
+#: a key from being ready, read a window at a time (:func:`_unkept`).
+_UNKEPT = (f"MATCH (n) WHERE ID(n) >= $lo AND ID(n) < $hi AND {not_derived_clause('n')} "
            "AND (n.gxCc IS NULL OR n.gxPc IS NULL OR n.gxGen IS NULL) RETURN count(n)")
+#: Node ids per read of :data:`_UNKEPT`. On FalkorDB 4.18 a window costs about 40 ms, where a key
+#: of a million nodes read whole took 1.5 s: the hour's check and each backfill's end would hold a
+#: read that long, and the projector's writes would wait behind it.
+_CHECK_WINDOW = 25_000
 _LABELS = "CALL db.labels()"
 _WORDS = "UNWIND $rows AS r MATCH (n) WHERE ID(n) = r.i SET n.gxAlt = r.w"
 
@@ -125,6 +143,30 @@ def words_of(name) -> Optional[str]:
     """What a node's ``gxAlt`` holds for the name the key has: the projector's words of it
     (``words_field``); none for a node with no name, or one that is not text."""
     return words_field(name) if isinstance(name, str) else None
+
+
+def drift_cypher(helpers: Helpers) -> str:
+    """Nodes drawn by id (``$ids``, a seek each): each one's helpers beside a recount, and its
+    name — what the drift check compares."""
+    t = helpers.types
+    return (f"UNWIND $ids AS k MATCH (n) WHERE ID(n) = k AND {not_derived_clause('n')} "
+            "RETURN ID(n), n.gxCc, n.gxPc, n.gxGen, n.gxAlt, n.displayName, "
+            f"size([(n)-[o]->() WHERE toUpper(type(o)) IN {t} | 1]), "
+            f"size([()-[i]->(n) WHERE toUpper(type(i)) IN {t} | 1])")
+
+
+def _what_drifted(row) -> Optional[str]:
+    """What is wrong with one node's helpers, from a row of :func:`drift_cypher`; None when they
+    are right."""
+    node_id, cc, pc, gen, alt, name, live_cc, live_pc = (list(row) + [None] * 8)[:8]
+    if (cc, pc) != (live_cc, live_pc):
+        return (f"node {node_id} holds {cc} children and {pc} parents, a recount {live_cc} and "
+                f"{live_pc}")
+    if gen is None:
+        return f"node {node_id} holds no generation"
+    if alt != words_of(name):
+        return f"node {node_id} holds other words than its name's"
+    return None
 
 
 class Stop(Exception):
@@ -184,6 +226,19 @@ async def _window(client, cypher: str, lo: int, width: int) -> Tuple[int, int]:
     if rows:
         await _q(client, _WORDS, {"rows": rows})
     return lo + width, width
+
+
+async def _unkept(client, top: int) -> int:
+    """How many nodes up to id ``top`` hold no helpers: read a window of ids at a time, with a
+    pause as long as each took between them, so reads of the key come first."""
+    unkept = 0
+    for lo in range(0, top + 1, _CHECK_WINDOW):
+        took = time.monotonic()
+        unkept += int(_first(await _ro(client, _UNKEPT, {"lo": lo, "hi": lo + _CHECK_WINDOW}))
+                      or 0)
+        if lo + _CHECK_WINDOW <= top:
+            await _sleep(time.monotonic() - took)
+    return unkept
 
 
 @contextlib.asynccontextmanager
@@ -255,7 +310,7 @@ async def backfill_key(client, helpers: Helpers, *,
             continue
         # Past the last id: every node must hold its counts. One that does not was written behind
         # the projector's back with no mark; marked now, the next step starts again.
-        unkept = int(_first(await _ro(client, _UNKEPT)) or 0)
+        unkept = await _unkept(client, top)
         if unkept:
             logger.warning("board helpers on %s: %d node(s) without them after the last window",
                            _name(client), unkept)
@@ -273,6 +328,24 @@ async def backfill_key(client, helpers: Helpers, *,
         if made:
             return "ready"
         # Marked dirty, or made ready by another, since the last step: the next one sees which.
+
+
+async def check_key(client, helpers: Helpers, *, sample: int = _DRIFT_SAMPLE) -> Optional[str]:
+    """The drift check: ``sample`` of the key's nodes drawn at random, each one's counts against
+    a recount, its generation and its name's words; then that every node holds its counts and
+    generation. Returns what it found wrong, or None. Read-only, and it takes no lock: each
+    statement sees the key as one write left it, and every write keeps the helpers or marks the
+    stamp before it writes."""
+    top = await _top(client)
+    if top >= 0:
+        ids = random.sample(range(top + 1), min(sample, top + 1))
+        res = await _ro(client, drift_cypher(helpers), {"ids": ids})
+        for row in getattr(res, "result_set", None) or []:
+            found = _what_drifted(row)
+            if found:
+                return found
+    unkept = await _unkept(client, top)
+    return f"{unkept} node(s) hold none" if unkept else None
 
 
 def _name(client) -> str:
@@ -300,6 +373,7 @@ class HelpersKeeper:
     def __init__(self, projector, *, stopping: Callable[[], bool] = lambda: False):
         self._proj = projector
         self._stopping = stopping
+        self._checked: Dict[str, float] = {}             # graph id -> last drift check
 
     def _lock_scope(self):
         """A session for a session-level advisory lock: a connection of its own, as the
@@ -335,10 +409,12 @@ class HelpersKeeper:
 
     async def keep(self, graph_id: str, name: Optional[str] = None,
                    provider: Optional[str] = None) -> str:
-        """Write the graph's helpers whole if readers may not trust them. ``trusted``, nothing to
-        do; ``ready``, written whole; or why not: ``not owned`` (the keeper does not write this
-        graph's key), ``unresolved`` (its containment types could not be read), ``busy``,
-        ``gone``, ``stopping``, ``changed`` or ``unsettled``."""
+        """Write the graph's helpers whole if readers may not trust them, or if they do but the
+        helpers no longer hold up against a recount (:func:`check_key`, once every
+        ``_DRIFT_EVERY_S``). ``trusted``, nothing to do; ``ready``, written whole; or why not:
+        ``not owned`` (the keeper does not write this graph's key), ``unresolved`` (its containment
+        types could not be read), ``busy``, ``gone``, ``stopping``, ``changed`` or
+        ``unsettled``."""
         if name is None:
             live = await self._live(graph_id)
             if live is None:
@@ -352,7 +428,21 @@ class HelpersKeeper:
         try:
             stamp = await read_stamp(client)
             if stamp is not None and stamp.trusts(helpers):
-                return "trusted"
+                if time.monotonic() - self._checked.get(graph_id, float("-inf")) < _DRIFT_EVERY_S:
+                    return "trusted"
+                drift = await check_key(client, helpers)
+                if drift is None:
+                    self._checked[graph_id] = time.monotonic()
+                    return "trusted"
+                # Not marked (the lock busy, the key gone): the next look checks again.
+                async with self._lock_scope() as lock_s:
+                    async with self._hold(lock_s, graph_id, name, provider):
+                        # Still the stamp checked: a mark made since told readers itself.
+                        marked = (await read_stamp(client) == stamp
+                                  and turned(await _q(client, MARK_DIRTY)))
+                if marked:
+                    await self._drifted(graph_id, name, drift)
+                started = time.monotonic()
             logger.info("board helpers on %s (%s): writing them whole", graph_id, name)
             async with self._lock_scope() as lock_s:
                 outcome = await backfill_key(
@@ -364,10 +454,37 @@ class HelpersKeeper:
         logger.info("board helpers on %s (%s): %s after %.1fs", graph_id, name, outcome,
                     time.monotonic() - started)
         if outcome == "ready":
+            self._checked[graph_id] = time.monotonic()
             # Readers read the stamp once per graph generation.
             from backend.app.providers.graph_generation import bump_graph_generation
             await bump_graph_generation(name, reason="board helpers ready")
         return outcome
+
+    async def _drifted(self, graph_id: str, name: str, drift: str) -> None:
+        """Helpers that no longer hold up, the stamp marked: readers told — the graph's generation,
+        and every cached read of its data source, which may hold a page built on them — and the
+        drift counted."""
+        logger.warning("board helpers on %s (%s) do not hold up against a recount (%s): reads "
+                       "count live until they are written whole again", graph_id, name, drift)
+        from backend.app.jobs.metrics import increment
+        from backend.app.providers.graph_generation import bump_graph_generation
+        increment("graphver_helpers_drift_total")
+        await bump_graph_generation(name, reason="board helpers drifted")
+        await self._drop_cached_reads(graph_id)
+
+    async def _drop_cached_reads(self, graph_id: str) -> None:
+        """Every cached read of the graph's data source, on every branch, computed again: its
+        content generation, which is not branch-scoped (``graph_cache``). Never raises."""
+        try:
+            async with self._proj._session() as s:
+                row = (await s.execute(select(GraphORM.workspace_id, GraphORM.data_source_id)
+                                       .where(GraphORM.id == graph_id))).first()
+            if row is not None and row[0]:
+                from backend.app.services.graph_cache import CacheScope, get_graph_cache
+                await get_graph_cache().bump_generation(
+                    CacheScope(str(row[0]), str(row[1] or ""), ""))
+        except Exception as exc:
+            logger.warning("board helpers on %s: cached reads not dropped: %s", graph_id, exc)
 
     async def _owned(self) -> List[Tuple[str, str, Optional[str]]]:
         async with self._proj._session() as s:

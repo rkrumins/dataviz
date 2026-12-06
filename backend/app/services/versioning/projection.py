@@ -38,8 +38,8 @@ from . import build_policy, candidates, config, db, keymigrate, residency_policy
 from .errors import AmbiguousSpelling, LockBusy
 from .falkor_indexes import ensure_urn_indexes
 from .board_helpers import (
-    EDGE_CREATED, EDGE_DELETED, HELPERS, MARK_DIRTY, NODE_CREATED, Helpers, counting, counts_rel,
-    hub_page_deleted, loose_deleted, node_released, parents_moved,
+    DOUBT_OTHER, EDGE_CREATED, EDGE_DELETED, HELPERS, MARK_DIRTY, NODE_CREATED, Helpers, counting,
+    counts_rel, hub_page_deleted, loose_deleted, node_released, parents_moved, turned,
 )
 from .merkle import content_hash
 from .reconcile import (
@@ -1366,13 +1366,30 @@ class FalkorProjector:
             return None
         return None if types is None else Helpers.of(types)
 
-    async def _doubt_helpers(self, client, *, whole: bool = False) -> None:
+    async def _doubt_helpers(self, client, *, whole: bool = False,
+                             name: Optional[str] = None) -> None:
         """Before a pass writes an owned key: one that keeps no helpers (``HELPERS``), or
         rewrites the key ``whole``, marks the key's stamp dirty — readers count live until the
-        helpers are written whole again. A projector given no containment types touches no
-        stamp."""
-        if self._containment_resolver is not None and (whole or HELPERS.get() is None):
-            await _q(client, MARK_DIRTY)
+        helpers are written whole again — and so does one that keeps other helpers than the
+        stamp's: the ontology's containment changed since it was made. Readers who trusted it are
+        told (:meth:`_tell_readers`). A projector given no containment types touches no stamp."""
+        if self._containment_resolver is None:
+            return
+        helpers = HELPERS.get()
+        if whole or helpers is None:
+            res = await _q(client, MARK_DIRTY)
+        else:
+            res = await _q(client, DOUBT_OTHER, {"d": helpers.digest})
+        await self._tell_readers(res, name)
+
+    @staticmethod
+    async def _tell_readers(res, name: Optional[str]) -> None:
+        """A mark that turned a stamp readers trusted (``turned``) tells them through the graph's
+        generation, which they read the stamp again by. ``name``: the key they read; none for a key
+        built beside it, which no one reads before the switch (and the switch tells them)."""
+        if name is not None and turned(res):
+            from backend.app.providers.graph_generation import bump_graph_generation
+            await bump_graph_generation(name, reason="board helpers doubted")
 
     @staticmethod
     def default_graph_name(graph_id: str) -> str:
@@ -1587,7 +1604,8 @@ class FalkorProjector:
                         .values(quarantine_next_at=retry_at if left else None)
                         .execution_options(synchronize_session=False))
 
-    async def _retry_quarantined(self, client, graph_id: str, *, full_seed: bool) -> bool:
+    async def _retry_quarantined(self, client, graph_id: str, *, full_seed: bool,
+                                 name: Optional[str] = None) -> bool:
         """Before a pass writes: retry the graph's quarantined statements, oldest first, so its
         own writes land after them. One that lands leaves the table; one that still times out
         stays, counted, and so does an edge merge held for an end node the key lacked, untried
@@ -1595,7 +1613,8 @@ class FalkorProjector:
         full seed that starts over rewrites every entity itself, so its graph's rows are
         cleared instead, and the summaries are owed the job in the same transaction
         (:func:`_owe_summaries`): True when there were any. What is still held is the pass's
-        (``_PASS_HELD``)."""
+        (``_PASS_HELD``). Replaying one held with other helpers than the pass's marks the stamp
+        dirty first, and tells readers who trusted it (``name``, the key they read)."""
         held = _PASS_HELD.get()
         async with self._session() as s:
             if full_seed:
@@ -1621,7 +1640,7 @@ class FalkorProjector:
             if helpers is not None and not doubted and row.params.get("gxv") != helpers.digest:
                 # Held by a pass that kept no helpers, or other ones: replayed, it leaves this
                 # pass's doubtful.
-                await _q(client, MARK_DIRTY)
+                await self._tell_readers(await _q(client, MARK_DIRTY), name)
                 doubted = True
             try:
                 await _q(client, row.cypher, params=row.params)
@@ -2140,7 +2159,7 @@ class FalkorProjector:
                 # replay rewrites it whole, and a pass that keeps none leaves them stale: either
                 # marks them doubtful first.
                 HELPERS.set(await self._resolve_helpers(graph_id))
-                await self._doubt_helpers(client, whole=from_seq <= 0)
+                await self._doubt_helpers(client, whole=from_seq <= 0, name=name)
             # What earlier passes quarantined goes first, so this pass's own writes land after it. A
             # full replay that resumes writes nothing again where its earlier passes were, so it
             # retries what they held, as a window does, rather than clearing it.
@@ -2149,7 +2168,7 @@ class FalkorProjector:
             if quarantine_next_at is not None:
                 cleared = await self._retry_quarantined(
                     client, graph_id,
-                    full_seed=from_seq <= 0 and not _resumes(found, from_seq, to_seq))
+                    full_seed=from_seq <= 0 and not _resumes(found, from_seq, to_seq), name=name)
             async with self._session() as s:
                 graph = await s.get(GraphORM, graph_id)
                 main_id = await self._svc._main_branch_id(s, graph_id)

@@ -8,8 +8,9 @@ after a manual repair, or to see a backfill through.
 Usage:
     python -m backend.scripts.backfill_board_helpers --graph-id <graph id>
 
-Prints what became of it: ``trusted`` (nothing to do), ``ready``, or why not (``not owned``: a
-customer's graph, whose key keeps no helpers; ``unresolved``: its ontology could not be read;
+Prints what became of it: ``trusted`` (they held up against a recount: nothing to do),
+``ready`` (written whole), or why not (``not owned``: a customer's graph, whose key keeps no
+helpers; ``unresolved``: its ontology could not be read;
 ``busy``, ``gone``, ``changed`` or ``unsettled``). Exits 1 unless the helpers are ready.
 """
 from __future__ import annotations

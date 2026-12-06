@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import dataclasses
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,8 +20,9 @@ from backend.app.services.versioning import config
 from backend.app.services.versioning import projection as P
 from backend.app.services.versioning import reconcile
 from backend.app.services.versioning.board_helpers import (
-    EDGE_CREATED, EDGE_DELETED, HELPERS, HELPERS_VERSION, MARK_DIRTY, NODE_CREATED, Helpers,
-    hub_page_deleted, loose_deleted, node_released, parents_moved, spelling_key,
+    DOUBT_OTHER, EDGE_CREATED, EDGE_DELETED, HELPERS, HELPERS_VERSION, MARK_DIRTY, NODE_CREATED,
+    Helpers, Stamp, helpers_ready, hub_page_deleted, loose_deleted, node_released, parents_moved,
+    spelling_key, turned,
 )
 
 H = Helpers.of(["CONTAINS", "has_schema", "contains"])
@@ -191,14 +193,16 @@ def test_a_hubs_page_counts_each_relationship_that_contains():
 # --- The pass ------------------------------------------------------------------------------- #
 
 class _Client:
-    """A FalkorDB graph handle that records what it is sent."""
+    """A FalkorDB graph handle that records what it is sent. A mark answers whether it turned a
+    stamp readers trusted (``was``); with None, the key has no stamp, and it answers nothing."""
 
-    def __init__(self):
-        self.sent = []
+    def __init__(self, was=None):
+        self.sent, self.was = [], was
 
     async def query(self, cypher, params=None, timeout=None):
         self.sent.append((cypher, params))
-        return SimpleNamespace(result_set=[])
+        marked = cypher in (MARK_DIRTY, DOUBT_OTHER) and self.was is not None
+        return SimpleNamespace(result_set=[[self.was]] if marked else [])
 
 
 def _projector(resolver=None, session=None):
@@ -240,14 +244,16 @@ def test_a_pass_keeps_the_helpers_of_the_types_its_resolver_reads(caplog):
     assert "without the board's helpers" in caplog.text
 
 
-@pytest.mark.parametrize("resolver, helpers, whole, dirty", [
-    (None, None, False, False),          # a projector the app did not build touches no stamp
-    (None, None, True, False),
-    (_types, None, False, True),         # an owned key written without them
-    (_types, H, False, False),           # a window that keeps them
-    (_types, H, True, True),             # a full replay rewrites the key whole
+@pytest.mark.parametrize("resolver, helpers, whole, sent", [
+    (None, None, False, []),            # a projector the app did not build touches no stamp
+    (None, None, True, []),
+    (_types, None, False, [(MARK_DIRTY, None)]),          # an owned key written without them
+    # A window that keeps them doubts only a stamp of other ones: the ontology's containment
+    # changed since it was made.
+    (_types, H, False, [(DOUBT_OTHER, {"d": H.digest})]),
+    (_types, H, True, [(MARK_DIRTY, None)]),              # a full replay rewrites the key whole
 ])
-def test_a_pass_that_cannot_keep_the_helpers_marks_them_dirty(resolver, helpers, whole, dirty):
+def test_a_pass_that_cannot_keep_the_helpers_marks_them_dirty(resolver, helpers, whole, sent):
     client = _Client()
 
     async def doubt():
@@ -255,7 +261,73 @@ def test_a_pass_that_cannot_keep_the_helpers_marks_them_dirty(resolver, helpers,
         await _projector(resolver)._doubt_helpers(client, whole=whole)
 
     _run(doubt)
-    assert client.sent == ([(MARK_DIRTY, None)] if dirty else [])
+    assert client.sent == sent
+
+
+@pytest.fixture
+def bumps(monkeypatch):
+    from backend.app.providers import graph_generation
+    seen = []
+
+    async def bump(name, *, reason, redis_client=None):
+        seen.append((name, reason))
+
+    monkeypatch.setattr(graph_generation, "bump_graph_generation", bump)
+    return seen
+
+
+@pytest.mark.parametrize("whole, helpers", [(True, H), (False, None), (False, H)],
+                         ids=["whole", "without them", "other ones"])
+@pytest.mark.parametrize("was", [True, False, None], ids=["trusted", "doubted", "no stamp"])
+def test_a_mark_that_turns_a_stamp_readers_trusted_tells_them(bumps, whole, helpers, was):
+    """Readers read the stamp once per graph generation: one they trusted, once marked, moves
+    it. A stamp already doubted, or none, needs nothing; nor a key built beside the live one (no
+    name), which no one reads before the switch — and the switch moves it."""
+    async def doubt(name):
+        HELPERS.set(helpers)
+        await _projector(_types)._doubt_helpers(_Client(was), whole=whole, name=name)
+
+    _run(lambda: doubt(None))
+    assert bumps == []
+    _run(lambda: doubt("k1"))
+    assert bumps == ([("k1", "board helpers doubted")] if was else [])
+
+
+def test_turned_reads_what_a_mark_returns():
+    assert turned(SimpleNamespace(result_set=[[True]]))
+    assert not turned(SimpleNamespace(result_set=[[False]]))     # already doubted
+    assert not turned(SimpleNamespace(result_set=[]))            # no stamp
+    assert not turned(SimpleNamespace(result_set=[[None]]))
+    assert not turned(None)
+
+
+_TRUSTED = Stamp(version=HELPERS_VERSION, digest=H.digest, ready=True, dirty=False, cursor=None,
+                 epoch="e1")
+
+
+@pytest.mark.parametrize("stamp, types, ready", [
+    (_TRUSTED, ["contains", "HAS_SCHEMA"], True),
+    (_TRUSTED, ["HAS_SCHEMA", "has-schema", "Contains"], True),   # folded as Helpers.of folds them
+    (_TRUSTED, ["CONTAINS"], False),                              # counts by other types
+    (_TRUSTED, [], False),
+    (dataclasses.replace(_TRUSTED, dirty=True), ["contains", "has_schema"], False),
+    (dataclasses.replace(_TRUSTED, ready=False, cursor=40), ["contains", "has_schema"], False),
+    (dataclasses.replace(_TRUSTED, version=HELPERS_VERSION + 1), ["contains", "has_schema"],
+     False),
+    (None, ["contains", "has_schema"], False),                     # a key with no stamp
+], ids=["trusted", "folded", "other types", "no types", "dirty", "being written",
+        "another version", "no stamp"])
+def test_readers_take_the_helpers_only_from_a_stamp_that_trusts_them_for_their_types(
+        monkeypatch, stamp, types, ready):
+    monkeypatch.delenv("GRAPH_HELPERS_READS", raising=False)
+    assert helpers_ready(stamp, types) is ready
+
+
+@pytest.mark.parametrize("value, on", [("0", False), ("false", False), (" Off ", False),
+                                       ("no", False), ("1", True), ("true", True), ("", True)])
+def test_the_operators_switch_sends_every_read_live(monkeypatch, value, on):
+    monkeypatch.setenv("GRAPH_HELPERS_READS", value)
+    assert helpers_ready(_TRUSTED, ["contains", "has_schema"]) is on
 
 
 class _Session:
@@ -311,13 +383,14 @@ def _held(key, gxv=...):
     (None, None),           # a pass that keeps none marked it as it began (_doubt_helpers)
 ])
 def test_replaying_a_statement_held_with_other_helpers_marks_them_dirty_once(helpers,
-                                                                             dirty_before):
+                                                                             dirty_before, bumps):
     rows = [_held("same", H.digest), _held("old"), _held("other", Helpers.of(["CONTAINS"]).digest)]
-    client = _Client()
+    client = _Client(was=True)
 
     async def retry():
         HELPERS.set(helpers)
-        await _projector(_types, _Session(rows))._retry_quarantined(client, "g1", full_seed=False)
+        await _projector(_types, _Session(rows))._retry_quarantined(client, "g1", full_seed=False,
+                                                                    name="k1")
 
     _run(retry)
     sent = [cypher for cypher, _ in client.sent]
@@ -327,6 +400,8 @@ def test_replaying_a_statement_held_with_other_helpers_marks_them_dirty_once(hel
     assert sent == expected
     # The held text is sent with its own parameters, its helpers' digest among them (unused).
     assert client.sent[0][1] == rows[0].params
+    # The mark turned a stamp readers trusted: they are told.
+    assert bumps == ([("k1", "board helpers doubted")] if dirty_before else [])
 
 
 # --- Every projector the app builds keeps them ----------------------------------------------- #

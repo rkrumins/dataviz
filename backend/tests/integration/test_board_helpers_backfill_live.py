@@ -12,6 +12,10 @@ parent count's index made — also:
   again);
 - when a node is written behind the projector's back with no mark (the last check finds it).
 
+And the hourly drift check (``check_key``): what a script changes behind the projector's back on a
+trusted key, it finds, drawing its nodes by id; and the marks say whether they turned a stamp
+readers trusted.
+
 Run:  RUN_FALKOR_LIVE=1 FALKORDB_HOST=localhost FALKORDB_PORT=6379 \\
       python -m pytest tests/integration/test_board_helpers_backfill_live.py -q
 """
@@ -28,7 +32,7 @@ import pytest
 from backend.app.services.versioning import helpers_keeper as hk
 from backend.app.services.versioning import projection as P
 from backend.app.services.versioning.board_helpers import (
-    HELPERS, MARK_DIRTY, STAMP_READ, Helpers, Stamp,
+    DOUBT_OTHER, HELPERS, MARK_DIRTY, STAMP_READ, Helpers, Stamp, turned,
 )
 from backend.common.derived_artifacts import HELPER_META_LABEL
 
@@ -266,4 +270,72 @@ def test_helpers_of_other_types_are_not_trusted_and_are_written_again():
         assert not Stamp.of_rows(await _rows(g, STAMP_READ)).trusts(other)
         assert await hk.backfill_key(g, other, width=WIDTH) == "ready"
         await _check(g, other)
+    _run(body)
+
+
+# --- The drift check (R6.2b) ------------------------------------------------------------------- #
+
+EVERY = 10 * NODES                # a sample past the largest id: every node drawn
+
+
+async def _trusted_key(g, rng):
+    ids = await _raw_key(g, rng)
+    assert await hk.backfill_key(g, H, width=WIDTH) == "ready"
+    assert await hk.check_key(g, H, sample=EVERY) is None           # it holds up
+    return ids
+
+
+@pytest.mark.parametrize("change, found", [
+    ("MATCH (a), (b) WHERE id(a) = $i AND id(b) = $j CREATE (a)-[:CONTAINS]->(b)", "a recount"),
+    ("MATCH (a), (b) WHERE id(a) = $i AND id(b) = $j CREATE (a)-[:has_schema]->(b)", "a recount"),
+    ("MATCH (n) WHERE id(n) = $i SET n.gxPc = n.gxPc + 1", "a recount"),
+    ("MATCH (n) WHERE id(n) = $i SET n.gxGen = NULL", "holds no generation"),
+    ("MATCH (n) WHERE id(n) = $i SET n.displayName = 'renamed_behind_its_back'",
+     "holds other words than its name's"),
+], ids=["a child", "a child of the other type", "a count", "a generation", "a name"])
+def test_a_change_behind_the_projectors_back_is_drift(change, found):
+    async def body(g, rng):
+        ids = await _trusted_key(g, rng)
+        await _rows(g, change, {"i": ids[10], "j": ids[11]})
+        drift = await hk.check_key(g, H, sample=EVERY)
+        assert drift is not None and found in drift, (SEED, drift)
+    _run(body)
+
+
+def test_lineage_behind_its_back_is_no_drift():
+    async def body(g, rng):
+        ids = await _trusted_key(g, rng)
+        await _rows(g, f"MATCH (a), (b) WHERE id(a) = $i AND id(b) = $j CREATE (a)-[:{FLOWS}]->(b)",
+                    {"i": ids[10], "j": ids[11]})
+        assert await hk.check_key(g, H, sample=EVERY) is None
+    _run(body)
+
+
+def test_a_node_made_behind_its_back_is_drift_and_the_check_seeks_what_it_draws():
+    async def body(g, rng):
+        await _trusted_key(g, rng)
+        await _rows(g, "CREATE (:Table {urn: 'urn:raw', displayName: 'raw_table'})")
+        assert await hk.check_key(g, H, sample=0) == "1 node(s) hold none"
+        plan = " | ".join(line.strip() for line in
+                          (await g.explain(hk.drift_cypher(H), {"ids": [1, 2, 3]})).plan)
+        assert "NodeByIdSeek" in plan and "All Node Scan" not in plan, plan
+        plan = " | ".join(line.strip() for line in
+                          (await g.explain(hk._UNKEPT, {"lo": 0, "hi": 10})).plan)
+        assert "NodeByIdSeek" in plan and "All Node Scan" not in plan, plan
+    _run(body)
+
+
+def test_a_mark_says_whether_it_turned_a_stamp_readers_trusted():
+    async def body(g, rng):
+        assert await _rows(g, MARK_DIRTY) == []                     # no stamp: nothing marked
+        await _trusted_key(g, rng)
+        assert turned(await g.query(MARK_DIRTY))                    # trusted until then
+        assert await _rows(g, MARK_DIRTY) == [[False]]              # already doubted
+        assert Stamp.of_rows(await _rows(g, STAMP_READ)).dirty
+        assert await hk.backfill_key(g, H, width=WIDTH) == "ready"
+        # A pass keeping these helpers leaves their stamp; one keeping other ones doubts it.
+        assert await _rows(g, DOUBT_OTHER, {"d": H.digest}) == []
+        assert Stamp.of_rows(await _rows(g, STAMP_READ)).trusts(H)
+        assert await _rows(g, DOUBT_OTHER, {"d": Helpers.of([CONTAINS]).digest}) == [[True]]
+        assert not Stamp.of_rows(await _rows(g, STAMP_READ)).trusts(H)
     _run(body)

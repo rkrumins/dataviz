@@ -8,6 +8,7 @@ tests prove the windows' counts against a recount on FalkorDB
 """
 import asyncio
 import contextlib
+import logging
 import re
 from types import SimpleNamespace
 
@@ -28,15 +29,20 @@ class _Res:
 
 
 class _Key:
-    """A key as the keeper sees it: nodes by id with their names and words, a stamp, scripted
-    answers for its largest id and for the nodes without helpers, and a hook run before each
-    statement (a pass between two windows)."""
+    """A key as the keeper sees it: nodes by id with their names and words, the helpers they
+    hold (``held``: id -> children, parents, generation; 0, 0, 1 by default) and a recount
+    (``live``: id -> children, parents; 0, 0), a stamp, scripted answers for its largest id and
+    for the nodes without helpers, and a hook run before each statement (a pass between two
+    windows)."""
 
     def __init__(self, ids=(), names=None, words=None, stamp=None, unkept=(0,), tops=None,
-                 labels=("Dataset",)):
+                 labels=("Dataset",), held=None, live=None):
         self.ids = sorted(ids)
         self.names = dict(names or {})
         self.words = dict(words or {})
+        self.held = dict(held or {})
+        self.live = dict(live or {})
+        self.drawn = []                 # the ids each drift check drew
         self.stamp = None if stamp is None else {"cursor": None, "epoch": None, **stamp}
         self.unkept = list(unkept)
         self.tops = None if tops is None else list(tops)
@@ -75,8 +81,11 @@ class _Key:
         elif cypher == hk._STAMP_CURSOR:
             s["cursor"] = p["c"]
         elif cypher == MARK_DIRTY:
-            if s is not None:
-                s["dirty"] = True
+            if s is None:
+                return _Res([])
+            was = s["ready"] is True and s["dirty"] is False
+            s["dirty"] = True
+            return _Res([[was]])
         elif cypher == hk._STAMP_READY:
             ok = (s is not None and s["v"] == p["v"] and s["d"] == p["d"]
                   and s["dirty"] is False and s["ready"] is False)
@@ -97,6 +106,10 @@ class _Key:
         elif cypher == "CALL db.indexes()":
             return _Res([[lbl, ["gxPc"], ["RANGE"], "english", [], "NODE", "OPERATIONAL"]
                          for lbl in self.labels])
+        elif cypher.startswith("UNWIND $ids AS k"):
+            self.drawn.append(list(p["ids"]))
+            return _Res([[i, *self.held.get(i, (0, 0, 1)), self.words.get(i), self.names.get(i),
+                          *self.live.get(i, (0, 0))] for i in p["ids"] if i in self.ids])
         elif cypher.startswith("MATCH (n) WHERE ID(n) >= $lo"):
             if self.fail:
                 raise self.fail.pop(0)
@@ -407,6 +420,12 @@ def _keeper(proj, live=("k1", None, False), owned=(), stopping=lambda: False):
 
     keeper._live = _live
     keeper._owned = _owned
+    keeper.dropped = []
+
+    async def _drop_cached_reads(graph_id):
+        keeper.dropped.append(graph_id)
+
+    keeper._drop_cached_reads = _drop_cached_reads
     return keeper
 
 
@@ -435,10 +454,187 @@ def test_a_key_is_written_whole_under_the_projection_lock_and_readers_told(bumps
         "gvproj:g1")
 
 
-def test_a_trusted_key_is_not_written_and_takes_no_lock(bumps):
-    locks, key = _Locks(), _Key(ids=[1], stamp=_stamp(ready=True, epoch="e"))
-    assert _run(_keeper(_Projector(locks, key)).keep("g1", "k1")) == "trusted"
-    assert locks.log == [] and key.tried == ["ro"] and bumps == []
+_NAMES = {1: "ledger_entries", 2: None}
+_WORDS = {1: hk.words_of("ledger_entries")}
+
+
+def test_a_trusted_key_is_checked_against_a_recount_once_an_hour(bumps):
+    locks = _Locks()
+    key = _Key(ids=[1, 2], names=_NAMES, words=_WORDS, stamp=_stamp(ready=True, epoch="e"))
+    keeper = _keeper(_Projector(locks, key))
+    assert _run(keeper.keep("g1", "k1")) == "trusted"
+    assert [sorted(ids) for ids in key.drawn] == [[0, 1, 2]]       # every id up to the largest
+    assert set(key.tried) == {"ro"} and locks.log == [] and bumps == []
+    assert _run(keeper.keep("g1", "k1")) == "trusted"
+    assert len(key.drawn) == 1                                      # not again within the hour
+    keeper._checked["g1"] -= hk._DRIFT_EVERY_S
+    assert _run(keeper.keep("g1", "k1")) == "trusted"
+    assert len(key.drawn) == 2 and set(key.tried) == {"ro"}
+    assert key.stamp["epoch"] == "e" and keeper.dropped == []
+
+
+@pytest.fixture
+def counted(monkeypatch):
+    from backend.app.jobs import metrics
+    seen = []
+    monkeypatch.setattr(metrics, "increment", lambda name, value=1.0, **labels: seen.append(name))
+    return seen
+
+
+@pytest.mark.parametrize("drift, found", [
+    ({"held": {1: (2, 0, 1)}, "live": {1: (3, 0)}},
+     "node 1 holds 2 children and 0 parents, a recount 3 and 0"),
+    ({"held": {2: (0, 1, 1)}}, "node 2 holds 0 children and 1 parents, a recount 0 and 0"),
+    ({"held": {1: (0, 0, None)}}, "node 1 holds no generation"),
+    ({"words": {1: "stale"}}, "node 1 holds other words than its name's"),
+    ({"words": {**_WORDS, 2: "words"}}, "node 2 holds other words than its name's"),
+    ({"unkept": (4, 0)}, "4 node(s) hold none"),
+], ids=["children", "parents", "generation", "words", "words of no name", "nodes without them"])
+def test_helpers_that_do_not_hold_up_are_marked_readers_told_and_written_whole(
+        bumps, counted, caplog, drift, found):
+    locks = _Locks()
+    key = _Key(ids=[1, 2], names=_NAMES, stamp=_stamp(ready=True, epoch="e"),
+               **{"words": _WORDS, **drift})
+
+    def marked_under_the_lock(k, cypher):
+        if cypher == MARK_DIRTY:
+            assert locks.held.get("gvproj:g1") not in (None, "someone else")
+
+    key.before = marked_under_the_lock
+    keeper = _keeper(_Projector(locks, key))
+    with caplog.at_level(logging.WARNING, logger=hk.logger.name):
+        assert _run(keeper.keep("g1", "k1")) == "ready"
+    assert found in caplog.text and "do not hold up against a recount" in caplog.text
+    assert counted == ["graphver_helpers_drift_total"]
+    assert bumps == [("k1", "board helpers drifted"), ("k1", "board helpers ready")]
+    assert keeper.dropped == ["g1"]
+    writes = key.writes()
+    assert writes[:2] == [MARK_DIRTY, hk._STAMP_START]          # marked, then from the first id
+    assert key.stamp["ready"] is True and key.stamp["dirty"] is False
+    assert key.stamp["epoch"] not in ("e", None)
+    assert locks.held == {}
+    # Made ready: trusted, and not checked again within the hour.
+    drawn = len(key.drawn)
+    assert _run(keeper.keep("g1", "k1")) == "trusted"
+    assert len(key.drawn) == drawn
+
+
+def test_drift_on_a_stamp_marked_since_the_check_is_left_to_that_mark(bumps, counted):
+    """A pass that marked the stamp between the check and the lock told readers itself: the
+    keeper writes the helpers whole, and counts no drift of its own."""
+    key = _Key(ids=[1], held={1: (5, 0, 1)}, stamp=_stamp(ready=True, epoch="e"))
+    due = []
+
+    def a_pass_marks_it(k, cypher):
+        if cypher.startswith("UNWIND $ids"):
+            due.append(True)
+        elif cypher == STAMP_READ and due:
+            due.clear()
+            k.stamp["dirty"] = True
+
+    key.before = a_pass_marks_it
+    keeper = _keeper(_Projector(_Locks(), key))
+    assert _run(keeper.keep("g1", "k1")) == "ready"
+    assert MARK_DIRTY not in key.writes()
+    assert counted == [] and keeper.dropped == []
+    assert bumps == [("k1", "board helpers ready")]
+
+
+def test_drift_found_while_the_lock_is_busy_is_checked_again_at_the_next_look(monkeypatch,
+                                                                              bumps, counted):
+    monkeypatch.setattr(hk, "_LOCK_WAIT_S", 0.0)
+    locks = _Locks("gvproj:g1")
+    key = _Key(ids=[1], held={1: (5, 0, 1)}, stamp=_stamp(ready=True, epoch="e"))
+    keeper = _keeper(_Projector(locks, key))
+    assert _run(keeper.keep("g1", "k1")) == "busy"
+    assert _run(keeper.keep("g1", "k1")) == "busy"
+    assert len(key.drawn) == 2                                      # not left for an hour
+    assert "w" not in key.tried and key.stamp["dirty"] is False
+    assert bumps == [] and counted == [] and keeper.dropped == []
+
+
+def test_the_drift_check_draws_its_sample_from_every_id_and_only_reads():
+    key = _Key(ids=range(0, 50, 5), unkept=(0,))
+    assert _run(hk.check_key(key, H, sample=4)) is None
+    assert len(key.drawn) == 1 and len(set(key.drawn[0])) == 4
+    assert all(0 <= i <= 45 for i in key.drawn[0])
+    assert set(key.tried) == {"ro"}
+    assert [c for _, c, _ in key.sent][-1] == hk._UNKEPT
+
+
+def test_the_drift_check_of_an_empty_key_draws_nothing():
+    key = _Key(ids=[], unkept=(0,))
+    assert _run(hk.check_key(key, H)) is None
+    assert key.drawn == []
+
+
+def test_nodes_without_helpers_are_counted_a_window_of_ids_at_a_time(slept, monkeypatch):
+    """A large key read whole would hold its read for seconds: the count goes a window of ids at
+    a time up to the largest, pausing between windows, and adds them up."""
+    monkeypatch.setattr(hk, "_CHECK_WINDOW", 10)
+    key = _Key(ids=[0, 9, 10, 25], unkept=[1, 0, 2])
+    assert _run(hk._unkept(key, 25)) == 3
+    assert [(p["lo"], p["hi"]) for _, c, p in key.sent if c == hk._UNKEPT] == [
+        (0, 10), (10, 20), (20, 30)]
+    assert len(slept) == 2 and set(key.tried) == {"ro"}
+    assert _run(hk._unkept(_Key(ids=[]), -1)) == 0                  # an empty key reads nothing
+
+
+def test_a_key_dropped_before_the_check_is_gone():
+    key = _Key(ids=[1], stamp=_stamp(ready=True, epoch="e"))
+    key.exists = False
+    with pytest.raises(hk.Stop, match="gone"):
+        _run(hk.check_key(key, H))
+
+
+def test_the_drift_statement():
+    assert hk.drift_cypher(Helpers.of(["contains", "HAS_COLUMN"])) == (
+        "UNWIND $ids AS k MATCH (n) WHERE ID(n) = k AND NOT '_GVRollupMeta' IN labels(n) "
+        "AND NOT '_AggMeta' IN labels(n) AND NOT '_Projection' IN labels(n) "
+        "AND NOT '_PropReserve' IN labels(n) AND NOT '_GVProjMeta' IN labels(n) "
+        "AND NOT '_GVHelperMeta' IN labels(n) "
+        "RETURN ID(n), n.gxCc, n.gxPc, n.gxGen, n.gxAlt, n.displayName, "
+        "size([(n)-[o]->() WHERE toUpper(type(o)) IN ['CONTAINS', 'HAS_COLUMN'] | 1]), "
+        "size([()-[i]->(n) WHERE toUpper(type(i)) IN ['CONTAINS', 'HAS_COLUMN'] | 1])")
+
+
+def _rows_projector(row=None, fails=None):
+    """A projector whose session answers one graph row (workspace, data source)."""
+    async def execute(stmt):
+        if fails is not None:
+            raise fails
+        return SimpleNamespace(first=lambda: row)
+
+    @contextlib.asynccontextmanager
+    async def session():
+        yield SimpleNamespace(execute=execute)
+
+    return SimpleNamespace(_session=session)
+
+
+@pytest.mark.parametrize("row, scope", [
+    (("ws1", "ds1"), ("ws1", "ds1", "")),
+    (("ws1", None), ("ws1", "", "")),
+    (None, None),                                       # the graph is gone
+], ids=["a data source", "none", "no graph"])
+def test_drift_drops_every_cached_read_of_the_graphs_data_source(monkeypatch, row, scope):
+    from backend.app.services import graph_cache
+    bumped = []
+
+    class _Cache:
+        async def bump_generation(self, s):
+            bumped.append((s.workspace_id, s.data_source_id, s.branch_id))
+
+    monkeypatch.setattr(graph_cache, "get_graph_cache", lambda: _Cache())
+    _run(hk.HelpersKeeper(_rows_projector(row))._drop_cached_reads("g1"))
+    assert bumped == ([scope] if scope else [])
+
+
+def test_cached_reads_that_cannot_be_dropped_never_fail_the_keeper(monkeypatch, caplog):
+    with caplog.at_level(logging.WARNING, logger=hk.logger.name):
+        _run(hk.HelpersKeeper(_rows_projector(fails=RuntimeError("db down")))
+             ._drop_cached_reads("g1"))
+    assert "cached reads not dropped" in caplog.text
 
 
 def test_a_graph_the_keeper_may_not_write_is_left():

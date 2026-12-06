@@ -208,6 +208,19 @@ Every new capability ships behind its own switch, off by default.
     trash, one being built beside its key and one whose version control is still being enabled
     are never written. `python -m backend.scripts.backfill_board_helpers --graph-id …` does one
     graph now. Nothing reads them yet.
+  - **The board's helpers doubted at once, checked hourly, and one rule for readers:** once an
+    hour the projection lane checks each key whose helpers readers trust against a recount: a
+    thousand of its nodes drawn at random (each one's counts, generation and name's words), then
+    that every node holds its counts. A difference means something wrote the key behind the
+    projector's back without saying so: the key is marked doubtful, its readers and every cached
+    read of its data source are told at once, the drift is counted (`graphver_helpers_drift_total`,
+    which should stay at 0) and the helpers are written whole again. A pass that keeps other
+    helpers than the stamp's (the ontology's containment changed) doubts them too, and any mark
+    that turns a stamp readers trusted tells them. Readers will take the helpers by one rule: only
+    from a stamp that trusts them for the containment types they count by, and never while
+    `GRAPH_HELPERS_READS=0`, which sends every read live without a deploy. The watermark
+    (`GET …/watermark`) says whether a graph's reads take them (`helpers: {ready, version}`).
+    Nothing reads them yet.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a
