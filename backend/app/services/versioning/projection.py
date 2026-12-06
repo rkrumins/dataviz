@@ -38,9 +38,9 @@ from . import build_policy, candidates, config, db, keymigrate, residency_policy
 from .errors import AmbiguousSpelling, LockBusy
 from .falkor_indexes import ensure_urn_indexes
 from .board_helpers import (
-    DOUBT_OTHER, EDGE_CREATED, HELPERS, MARK_DIRTY, NODE_CREATED, Helpers, counting, counts_rel,
-    edge_deleted, edge_fresh, hub_page_deleted, loose_deleted, node_released, parents_moved,
-    turned,
+    DOUBT_OTHER, EDGE_CREATED, HELPERS, MARK_DIRTY, NODE_CREATED, STAMP_HELD_S, Helpers, counting,
+    counts_rel, edge_deleted, edge_fresh, hub_page_deleted, loose_deleted, node_released,
+    parents_moved, turned,
 )
 from .merkle import content_hash
 from .reconcile import (
@@ -238,6 +238,10 @@ def _floor_backoff_s(attempt: int) -> float:
 #: What the ladder waits and times with (tests replace them).
 _sleep = asyncio.sleep
 _clock = time.monotonic
+
+#: Cached reads to drop again later (``FalkorProjector.tell_readers``), held until they run: the
+#: loop keeps only a weak reference to a task.
+_LATER: Set["asyncio.Future"] = set()
 
 #: A chunk slower than the statement target is halved no narrower than this: fifty rows that take
 #: the target are not split further for being slow, only for failing.
@@ -1368,8 +1372,8 @@ class FalkorProjector:
             return None
         return None if types is None else Helpers.of(types)
 
-    async def _doubt_helpers(self, client, *, whole: bool = False,
-                             name: Optional[str] = None) -> None:
+    async def _doubt_helpers(self, client, *, whole: bool = False, name: Optional[str] = None,
+                             graph_id: Optional[str] = None) -> None:
         """Before a pass writes an owned key: one that keeps no helpers (``HELPERS``), or
         rewrites the key ``whole``, marks the key's stamp dirty — readers count live until the
         helpers are written whole again — and so does one that keeps other helpers than the
@@ -1382,16 +1386,44 @@ class FalkorProjector:
             res = await _q(client, MARK_DIRTY)
         else:
             res = await _q(client, DOUBT_OTHER, {"d": helpers.digest})
-        await self._tell_readers(res, name)
+        await self._tell_readers(res, name, graph_id)
 
-    @staticmethod
-    async def _tell_readers(res, name: Optional[str]) -> None:
-        """A mark that turned a stamp readers trusted (``turned``) tells them through the graph's
-        generation, which they read the stamp again by. ``name``: the key they read; none for a key
-        built beside it, which no one reads before the switch (and the switch tells them)."""
+    async def _tell_readers(self, res, name: Optional[str], graph_id: Optional[str]) -> None:
+        """A mark that turned a stamp readers trusted (``turned``) tells them
+        (:meth:`tell_readers`). ``name``: the key they read; none for a key built beside it, which
+        no one reads before the switch (and the switch tells them)."""
         if name is not None and turned(res):
-            from backend.app.providers.graph_generation import bump_graph_generation
-            await bump_graph_generation(name, reason="board helpers doubted")
+            await self.tell_readers(name, graph_id, reason="board helpers doubted")
+
+    async def tell_readers(self, name: str, graph_id: str, *, reason: str) -> None:
+        """Readers of the key ``name`` told that its board helpers are doubted: the graph's
+        generation, which they read the stamp again by, and every cached read of its data source,
+        which may hold a page built on them — now, and again once ``STAMP_HELD_S`` has passed: a
+        reader that had not heard has read the stamp again by then, so a page it began on the old
+        one is not served from the cache after the second drop. Never raises."""
+        from backend.app.providers.graph_generation import bump_graph_generation
+        await bump_graph_generation(name, reason=reason)
+        await self.drop_cached_reads(graph_id)
+        later = asyncio.ensure_future(self.drop_cached_reads(graph_id, after=STAMP_HELD_S + 1.0))
+        _LATER.add(later)
+        later.add_done_callback(_LATER.discard)
+
+    async def drop_cached_reads(self, graph_id: str, *, after: float = 0.0) -> None:
+        """Every cached read of the graph's data source, on every branch, computed again — its
+        content generation, which is not branch-scoped (``graph_cache``) — ``after`` seconds from
+        now. Never raises."""
+        try:
+            if after:
+                await _sleep(after)
+            async with self._session() as s:
+                row = (await s.execute(select(GraphORM.workspace_id, GraphORM.data_source_id)
+                                       .where(GraphORM.id == graph_id))).first()
+            if row is not None and row[0]:
+                from backend.app.services.graph_cache import CacheScope, get_graph_cache
+                await get_graph_cache().bump_generation(
+                    CacheScope(str(row[0]), str(row[1] or ""), ""))
+        except Exception as exc:
+            logger.warning("board helpers on %s: cached reads not dropped: %s", graph_id, exc)
 
     @staticmethod
     def default_graph_name(graph_id: str) -> str:
@@ -1642,7 +1674,7 @@ class FalkorProjector:
             if helpers is not None and not doubted and row.params.get("gxv") != helpers.digest:
                 # Held by a pass that kept no helpers, or other ones: replayed, it leaves this
                 # pass's doubtful.
-                await self._tell_readers(await _q(client, MARK_DIRTY), name)
+                await self._tell_readers(await _q(client, MARK_DIRTY), name, graph_id)
                 doubted = True
             try:
                 await _q(client, row.cypher, params=row.params)
@@ -2161,7 +2193,8 @@ class FalkorProjector:
                 # replay rewrites it whole, and a pass that keeps none leaves them stale: either
                 # marks them doubtful first.
                 HELPERS.set(await self._resolve_helpers(graph_id))
-                await self._doubt_helpers(client, whole=from_seq <= 0, name=name)
+                await self._doubt_helpers(client, whole=from_seq <= 0, name=name,
+                                          graph_id=graph_id)
             # What earlier passes quarantined goes first, so this pass's own writes land after it. A
             # full replay that resumes writes nothing again where its earlier passes were, so it
             # retries what they held, as a window does, rather than clearing it.

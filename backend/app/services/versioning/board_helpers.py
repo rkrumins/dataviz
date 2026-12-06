@@ -76,6 +76,11 @@ DOUBT_OTHER = f"MATCH (m:{HELPER_META_LABEL}) WHERE coalesce(m.gxDigest, '') <> 
 STAMP_READ = (f"MATCH (m:{HELPER_META_LABEL}) RETURN m.gxVersion, m.gxDigest, m.gxReady, "
               "m.gxDirty, m.gxCursor, m.gxEpoch LIMIT 1")
 
+#: How long a reader holds a stamp, from when its read began, though the graph's generation did
+#: not move: a doubt whose bump it did not hear (the job bus unread) reaches it this soon. Readers
+#: are told a doubt again once it has passed (``FalkorProjector.tell_readers``).
+STAMP_HELD_S = 10.0
+
 
 def spelling_key(t: str) -> str:
     """A type as a key's spellings are recorded under, any casing of it the same type:

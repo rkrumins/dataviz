@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import dataclasses
 import logging
 from pathlib import Path
@@ -20,9 +21,9 @@ from backend.app.services.versioning import config
 from backend.app.services.versioning import projection as P
 from backend.app.services.versioning import reconcile
 from backend.app.services.versioning.board_helpers import (
-    DOUBT_OTHER, EDGE_CREATED, HELPERS, HELPERS_VERSION, MARK_DIRTY, NODE_CREATED, Helpers, Stamp,
-    edge_deleted, edge_fresh, helpers_ready, hub_page_deleted, loose_deleted, node_released,
-    parents_moved, spelling_key, turned,
+    DOUBT_OTHER, EDGE_CREATED, HELPERS, HELPERS_VERSION, MARK_DIRTY, NODE_CREATED, STAMP_HELD_S,
+    Helpers, Stamp, edge_deleted, edge_fresh, helpers_ready, hub_page_deleted, loose_deleted,
+    node_released, parents_moved, spelling_key, turned,
 )
 
 H = Helpers.of(["CONTAINS", "has_schema", "contains"])
@@ -295,21 +296,101 @@ def bumps(monkeypatch):
     return seen
 
 
+@pytest.fixture
+def told(monkeypatch):
+    seen = []
+
+    async def tell(self, name, graph_id, *, reason):
+        seen.append((name, graph_id, reason))
+
+    monkeypatch.setattr(P.FalkorProjector, "tell_readers", tell)
+    return seen
+
+
 @pytest.mark.parametrize("whole, helpers", [(True, H), (False, None), (False, H)],
                          ids=["whole", "without them", "other ones"])
 @pytest.mark.parametrize("was", [True, False, None], ids=["trusted", "doubted", "no stamp"])
-def test_a_mark_that_turns_a_stamp_readers_trusted_tells_them(bumps, whole, helpers, was):
-    """Readers read the stamp once per graph generation: one they trusted, once marked, moves
-    it. A stamp already doubted, or none, needs nothing; nor a key built beside the live one (no
-    name), which no one reads before the switch — and the switch moves it."""
+def test_a_mark_that_turns_a_stamp_readers_trusted_tells_them(told, whole, helpers, was):
+    """A stamp readers trusted, once marked, is doubted: they are told (``tell_readers``). A stamp
+    already doubted, or none, needs nothing; nor a key built beside the live one (no name), which
+    no one reads before the switch — and the switch moves its generation."""
     async def doubt(name):
         HELPERS.set(helpers)
-        await _projector(_types)._doubt_helpers(_Client(was), whole=whole, name=name)
+        await _projector(_types)._doubt_helpers(_Client(was), whole=whole, name=name,
+                                                graph_id="g1")
 
     _run(lambda: doubt(None))
-    assert bumps == []
+    assert told == []
     _run(lambda: doubt("k1"))
-    assert bumps == ([("k1", "board helpers doubted")] if was else [])
+    assert told == ([("k1", "g1", "board helpers doubted")] if was else [])
+
+
+def _rows_session(row=None, fails=None):
+    """A session factory whose reads answer one graph row (workspace, data source)."""
+    async def execute(stmt):
+        if fails is not None:
+            raise fails
+        return SimpleNamespace(first=lambda: row)
+
+    @contextlib.asynccontextmanager
+    async def session():
+        yield SimpleNamespace(execute=execute)
+
+    return session
+
+
+@pytest.fixture
+def cache(monkeypatch):
+    from backend.app.services import graph_cache
+    dropped = []
+
+    class _Cache:
+        async def bump_generation(self, scope):
+            dropped.append((scope.workspace_id, scope.data_source_id, scope.branch_id))
+
+    monkeypatch.setattr(graph_cache, "get_graph_cache", lambda: _Cache())
+    return dropped
+
+
+def test_readers_are_told_now_and_again_once_a_stamp_they_held_has_been_read_again(
+        monkeypatch, bumps, cache):
+    """The graph's generation moves and every cached read of its data source is dropped — now,
+    and again once STAMP_HELD_S has passed: a reader that had not heard (the job bus unread) has
+    read the stamp again by then, so a page it began on the old one is not served after that."""
+    slept = []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(P, "_sleep", sleep)
+
+    async def tell():
+        await _projector(session=_rows_session(("ws1", "ds1"))).tell_readers(
+            "k1", "g1", reason="board helpers drifted")
+        assert cache == [("ws1", "ds1", "")] and slept == []            # now
+        await asyncio.gather(*P._LATER)                                 # and later
+
+    _run(tell)
+    assert bumps == [("k1", "board helpers drifted")]
+    assert cache == [("ws1", "ds1", "")] * 2 and slept == [STAMP_HELD_S + 1.0]
+    assert not P._LATER
+
+
+@pytest.mark.parametrize("row, scope", [
+    (("ws1", "ds1"), ("ws1", "ds1", "")),
+    (("ws1", None), ("ws1", "", "")),
+    (None, None),                                       # the graph is gone
+], ids=["a data source", "none", "no graph"])
+def test_every_cached_read_of_the_graphs_data_source_is_dropped(cache, row, scope):
+    _run(lambda: _projector(session=_rows_session(row)).drop_cached_reads("g1"))
+    assert cache == ([scope] if scope else [])
+
+
+def test_cached_reads_that_cannot_be_dropped_fail_nothing(caplog):
+    with caplog.at_level(logging.WARNING, logger=P.logger.name):
+        _run(lambda: _projector(session=_rows_session(fails=RuntimeError("db down")))
+             .drop_cached_reads("g1"))
+    assert "cached reads not dropped" in caplog.text
 
 
 def test_turned_reads_what_a_mark_returns():
@@ -402,7 +483,7 @@ def _held(key, gxv=...):
     (None, None),           # a pass that keeps none marked it as it began (_doubt_helpers)
 ])
 def test_replaying_a_statement_held_with_other_helpers_marks_them_dirty_once(helpers,
-                                                                             dirty_before, bumps):
+                                                                             dirty_before, told):
     rows = [_held("same", H.digest), _held("old"), _held("other", Helpers.of(["CONTAINS"]).digest)]
     client = _Client(was=True)
 
@@ -420,7 +501,7 @@ def test_replaying_a_statement_held_with_other_helpers_marks_them_dirty_once(hel
     # The held text is sent with its own parameters, its helpers' digest among them (unused).
     assert client.sent[0][1] == rows[0].params
     # The mark turned a stamp readers trusted: they are told.
-    assert bumps == ([("k1", "board helpers doubted")] if dirty_before else [])
+    assert told == ([("k1", "g1", "board helpers doubted")] if dirty_before else [])
 
 
 # --- Every projector the app builds keeps them ----------------------------------------------- #

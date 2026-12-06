@@ -468,29 +468,13 @@ class HelpersKeeper:
 
     async def _drifted(self, graph_id: str, name: str, drift: str) -> None:
         """Helpers that no longer hold up, the stamp marked: readers told — the graph's generation,
-        and every cached read of its data source, which may hold a page built on them — and the
-        drift counted."""
+        and every cached read of its data source, which may hold a page built on them
+        (``FalkorProjector.tell_readers``) — and the drift counted."""
         logger.warning("board helpers on %s (%s) do not hold up against a recount (%s): reads "
                        "count live until they are written whole again", graph_id, name, drift)
         from backend.app.jobs.metrics import increment
-        from backend.app.providers.graph_generation import bump_graph_generation
         increment("graphver_helpers_drift_total")
-        await bump_graph_generation(name, reason="board helpers drifted")
-        await self._drop_cached_reads(graph_id)
-
-    async def _drop_cached_reads(self, graph_id: str) -> None:
-        """Every cached read of the graph's data source, on every branch, computed again: its
-        content generation, which is not branch-scoped (``graph_cache``). Never raises."""
-        try:
-            async with self._proj._session() as s:
-                row = (await s.execute(select(GraphORM.workspace_id, GraphORM.data_source_id)
-                                       .where(GraphORM.id == graph_id))).first()
-            if row is not None and row[0]:
-                from backend.app.services.graph_cache import CacheScope, get_graph_cache
-                await get_graph_cache().bump_generation(
-                    CacheScope(str(row[0]), str(row[1] or ""), ""))
-        except Exception as exc:
-            logger.warning("board helpers on %s: cached reads not dropped: %s", graph_id, exc)
+        await self._proj.tell_readers(name, graph_id, reason="board helpers drifted")
 
     async def _owned(self) -> List[Tuple[str, str, Optional[str]]]:
         async with self._proj._session() as s:

@@ -230,6 +230,17 @@ Every new capability ships behind its own switch, off by default.
     statement reads how many join them before it writes. The backfill and the hourly check
     recount the same way. The helpers' version moves to 2, so a key written under the first
     meaning is written whole again before readers trust it. Nothing reads them yet.
+  - **Child counts read, not counted, where the board's helpers are trusted:** every read that
+    says how many children a container has — the top level, a container's page, the board's
+    batches, an entity's details, a type's page and a trace's entities — took each count by
+    walking that child's own children, row by row. On a graph whose helpers readers may trust,
+    each count is now the stored one; anywhere else, and the moment the helpers are doubted, it is
+    counted as before. A doubt also drops the graph's cached reads twice — at once, and again
+    eleven seconds later, by when every reader has read it — so no cached page outlives it. Each
+    read answers what it answered, except where a container holds the same child more than once
+    (a parallel copy, both spellings of a containment type): its page and its children list
+    (`GET /nodes/{urn}/children`) could count that child's own children more than once, where
+    the stored count, like the top level and an entity's details, takes each child once.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

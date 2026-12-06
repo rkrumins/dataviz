@@ -14,6 +14,7 @@ import re
 import pytest
 
 from backend.app.providers.falkordb_provider import FalkorDBProvider
+from backend.app.services.versioning.board_helpers import STAMP_READ
 from backend.common.models.graph import EdgeQuery
 
 
@@ -33,7 +34,8 @@ def _make_provider(label_map=None):
     p.recorded = []
 
     async def _ro(cypher, params=None, timeout=None, op=None):
-        p.recorded.append(cypher)
+        if cypher != STAMP_READ:        # the board helpers' stamp is no read's own shape
+            p.recorded.append(cypher)
         return _FakeResult()
 
     p._ro_query = _ro

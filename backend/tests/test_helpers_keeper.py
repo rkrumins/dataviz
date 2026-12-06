@@ -393,7 +393,10 @@ class _Projector:
     def __init__(self, locks, key=None, helpers=H, resolver=True):
         self._containment_resolver = (lambda svc, gid: None) if resolver else None
         self.helpers, self.key, self.locks = helpers, key, locks
-        self.clients = []
+        self.clients, self.told = [], []
+
+    async def tell_readers(self, name, graph_id, *, reason):
+        self.told.append((name, graph_id, reason))
 
     @contextlib.asynccontextmanager
     async def _session_cm(self):
@@ -422,12 +425,6 @@ def _keeper(proj, live=("k1", None, False), owned=(), stopping=lambda: False):
 
     keeper._live = _live
     keeper._owned = _owned
-    keeper.dropped = []
-
-    async def _drop_cached_reads(graph_id):
-        keeper.dropped.append(graph_id)
-
-    keeper._drop_cached_reads = _drop_cached_reads
     return keeper
 
 
@@ -463,7 +460,8 @@ _WORDS = {1: hk.words_of("ledger_entries")}
 def test_a_trusted_key_is_checked_against_a_recount_once_an_hour(bumps):
     locks = _Locks()
     key = _Key(ids=[1, 2], names=_NAMES, words=_WORDS, stamp=_stamp(ready=True, epoch="e"))
-    keeper = _keeper(_Projector(locks, key))
+    proj = _Projector(locks, key)
+    keeper = _keeper(proj)
     assert _run(keeper.keep("g1", "k1")) == "trusted"
     assert [sorted(ids) for ids in key.drawn] == [[0, 1, 2]]       # every id up to the largest
     assert set(key.tried) == {"ro"} and locks.log == [] and bumps == []
@@ -472,7 +470,7 @@ def test_a_trusted_key_is_checked_against_a_recount_once_an_hour(bumps):
     keeper._checked["g1"] -= hk._DRIFT_EVERY_S
     assert _run(keeper.keep("g1", "k1")) == "trusted"
     assert len(key.drawn) == 2 and set(key.tried) == {"ro"}
-    assert key.stamp["epoch"] == "e" and keeper.dropped == []
+    assert key.stamp["epoch"] == "e" and proj.told == []
 
 
 @pytest.fixture
@@ -503,13 +501,14 @@ def test_helpers_that_do_not_hold_up_are_marked_readers_told_and_written_whole(
             assert locks.held.get("gvproj:g1") not in (None, "someone else")
 
     key.before = marked_under_the_lock
-    keeper = _keeper(_Projector(locks, key))
+    proj = _Projector(locks, key)
+    keeper = _keeper(proj)
     with caplog.at_level(logging.WARNING, logger=hk.logger.name):
         assert _run(keeper.keep("g1", "k1")) == "ready"
     assert found in caplog.text and "do not hold up against a recount" in caplog.text
     assert counted == ["graphver_helpers_drift_total"]
-    assert bumps == [("k1", "board helpers drifted"), ("k1", "board helpers ready")]
-    assert keeper.dropped == ["g1"]
+    assert proj.told == [("k1", "g1", "board helpers drifted")]
+    assert bumps == [("k1", "board helpers ready")]
     writes = key.writes()
     assert writes[:2] == [MARK_DIRTY, hk._STAMP_START]          # marked, then from the first id
     assert key.stamp["ready"] is True and key.stamp["dirty"] is False
@@ -535,10 +534,11 @@ def test_drift_on_a_stamp_marked_since_the_check_is_left_to_that_mark(bumps, cou
             k.stamp["dirty"] = True
 
     key.before = a_pass_marks_it
-    keeper = _keeper(_Projector(_Locks(), key))
+    proj = _Projector(_Locks(), key)
+    keeper = _keeper(proj)
     assert _run(keeper.keep("g1", "k1")) == "ready"
     assert MARK_DIRTY not in key.writes()
-    assert counted == [] and keeper.dropped == []
+    assert counted == [] and proj.told == []
     assert bumps == [("k1", "board helpers ready")]
 
 
@@ -547,12 +547,13 @@ def test_drift_found_while_the_lock_is_busy_is_checked_again_at_the_next_look(mo
     monkeypatch.setattr(hk, "_LOCK_WAIT_S", 0.0)
     locks = _Locks("gvproj:g1")
     key = _Key(ids=[1], held={1: (5, 0, 1)}, stamp=_stamp(ready=True, epoch="e"))
-    keeper = _keeper(_Projector(locks, key))
+    proj = _Projector(locks, key)
+    keeper = _keeper(proj)
     assert _run(keeper.keep("g1", "k1")) == "busy"
     assert _run(keeper.keep("g1", "k1")) == "busy"
     assert len(key.drawn) == 2                                      # not left for an hour
     assert "w" not in key.tried and key.stamp["dirty"] is False
-    assert bumps == [] and counted == [] and keeper.dropped == []
+    assert bumps == [] and counted == [] and proj.told == []
 
 
 def test_the_drift_check_draws_its_sample_from_every_id_and_only_reads():
@@ -600,45 +601,6 @@ def test_the_drift_statement():
         "OPTIONAL MATCH (y)-[i]->(n) WHERE toUpper(type(i)) IN ['CONTAINS', 'HAS_COLUMN'] "
         "WITH n, cc, count(DISTINCT y) AS pc "
         "RETURN ID(n), n.gxCc, n.gxPc, n.gxGen, n.gxAlt, n.displayName, cc, pc")
-
-
-def _rows_projector(row=None, fails=None):
-    """A projector whose session answers one graph row (workspace, data source)."""
-    async def execute(stmt):
-        if fails is not None:
-            raise fails
-        return SimpleNamespace(first=lambda: row)
-
-    @contextlib.asynccontextmanager
-    async def session():
-        yield SimpleNamespace(execute=execute)
-
-    return SimpleNamespace(_session=session)
-
-
-@pytest.mark.parametrize("row, scope", [
-    (("ws1", "ds1"), ("ws1", "ds1", "")),
-    (("ws1", None), ("ws1", "", "")),
-    (None, None),                                       # the graph is gone
-], ids=["a data source", "none", "no graph"])
-def test_drift_drops_every_cached_read_of_the_graphs_data_source(monkeypatch, row, scope):
-    from backend.app.services import graph_cache
-    bumped = []
-
-    class _Cache:
-        async def bump_generation(self, s):
-            bumped.append((s.workspace_id, s.data_source_id, s.branch_id))
-
-    monkeypatch.setattr(graph_cache, "get_graph_cache", lambda: _Cache())
-    _run(hk.HelpersKeeper(_rows_projector(row))._drop_cached_reads("g1"))
-    assert bumped == ([scope] if scope else [])
-
-
-def test_cached_reads_that_cannot_be_dropped_never_fail_the_keeper(monkeypatch, caplog):
-    with caplog.at_level(logging.WARNING, logger=hk.logger.name):
-        _run(hk.HelpersKeeper(_rows_projector(fails=RuntimeError("db down")))
-             ._drop_cached_reads("g1"))
-    assert "cached reads not dropped" in caplog.text
 
 
 def test_a_graph_the_keeper_may_not_write_is_left():

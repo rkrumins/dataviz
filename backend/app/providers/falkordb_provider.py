@@ -256,6 +256,14 @@ def _keyset_sort_key(node: Any) -> Tuple[bool, str, str]:
     return (name is None, name or "", getattr(node, "urn", "") or "")
 
 
+def _stored_count(var: str) -> str:
+    """A node's child count as the board helpers store it: ``gxCc``, its children (each node a
+    containment relationship reaches from it, once), kept in the same statement as each of those
+    relationships (``board_helpers``). Read only where ``FalkorDBProvider._stored_counts`` lets a
+    read take it."""
+    return f"{var}.gxCc"
+
+
 def _keyset_sort(nodes: List[Any], sort_direction: str) -> List[Any]:
     """Defensive re-sort matching the Cypher keyset order for the direction.
 
@@ -4891,6 +4899,9 @@ class FalkorDBProvider(GraphDataProvider):
         self._casing_maps_cache = None
         self._property_key_count_cache = None
         self._save_indices_ensured = False
+        # The board helpers' stamp: read again, and a read of it under way not kept.
+        self._helpers_stamp_memo = None
+        self._helpers_stamp_era = getattr(self, "_helpers_stamp_era", 0) + 1
         # The shared content caches keyed by what moved: urn → label (a stale label
         # anchors a lookup on the OLD label and finds nothing — the node reads as
         # missing) and ancestor chains (a moved container). Shared across processes;
@@ -6320,6 +6331,63 @@ class FalkorDBProvider(GraphDataProvider):
             "depend on containment classification."
         )
 
+    #: How long a stamp is held, from when its read began, without a moved generation
+    #: (``_refresh_if_graph_rebuilt``, which forgets it at once): ``board_helpers.STAMP_HELD_S``,
+    #: after which readers are told a doubt again (a test holds them equal). One read of one node.
+    _HELPERS_STAMP_TTL_S = 10.0
+
+    async def _helpers_stamp(self):
+        """The key's board-helpers stamp (``board_helpers.STAMP_READ``), or None: read once per
+        graph generation and again ``_HELPERS_STAMP_TTL_S`` after its read began, one read at a
+        time. A read that fails keeps what an earlier one read in this generation (a moved
+        generation forgets it, so it never outlives a doubt that was heard), else None: the reads
+        it decides count live."""
+        from backend.app.services.versioning.board_helpers import STAMP_READ, Stamp
+
+        memo = getattr(self, "_helpers_stamp_memo", None)
+        now = time.monotonic()
+        if memo is not None and now - memo[1] < self._HELPERS_STAMP_TTL_S:
+            return memo[0]
+        era = getattr(self, "_helpers_stamp_era", 0)
+        flight = getattr(self, "_helpers_stamp_flight", None)
+        if flight is None or flight[0] != era or flight[1].done():
+
+            async def _read():
+                began = time.monotonic()
+                try:
+                    res = await self._ro_query(STAMP_READ, op="helpers.stamp")
+                except Exception as exc:                 # noqa: BLE001 — counted live instead
+                    logger.debug("board helpers' stamp on %s not read: %s", self._graph_name, exc)
+                    held = getattr(self, "_helpers_stamp_memo", None)
+                    return held[0] if held is not None else None
+                try:
+                    stamp = Stamp.of_rows(getattr(res, "result_set", None))
+                except (TypeError, ValueError) as exc:  # a stamp no keeper wrote: not trusted
+                    logger.warning("board helpers' stamp on %s not understood; its counts are read "
+                                   "live: %s", self._graph_name, exc)
+                    stamp = None
+                if getattr(self, "_helpers_stamp_era", 0) == era:   # not forgotten meanwhile
+                    self._helpers_stamp_memo = (stamp, began)
+                return stamp
+
+            flight = self._helpers_stamp_flight = (era, asyncio.ensure_future(_read()))
+        return await asyncio.shield(flight[1])
+
+    async def _stored_counts(self, types) -> bool:
+        """Whether a read that counts children by the relationship types ``types`` (the source's
+        spellings, as it matches them) takes each count from the board helpers' ``gxCc``: the
+        key's stamp trusts them for these types (``board_helpers.helpers_ready``). Otherwise it
+        counts them, as before: the operator's switch is off, the key has no stamp (a customer's
+        key, one written by a loader, or before the keeper), the stamp is doubted or of other
+        types, or it could not be read."""
+        from backend.app.services.versioning.board_helpers import helpers_ready, reads_on
+
+        types = [t for t in (types or []) if t]
+        if not types or not reads_on():
+            return False
+        await self._refresh_if_graph_rebuilt()
+        return helpers_ready(await self._helpers_stamp(), types)
+
     def _get_lineage_edge_types(self) -> Set[str]:
         """Return the authoritative lineage edge type set.
 
@@ -6673,15 +6741,17 @@ class FalkorDBProvider(GraphDataProvider):
             # to the bare form — childCount reports unknown, never stale.
             _ct_types = []
         ct = "|".join(_sanitize_label(t) for t in _ct_types if t)
-        count_clause = (
-            f" OPTIONAL MATCH (n)-[:{ct}]->(child) RETURN n, count(child) as childCount"
-            if ct else " RETURN n"
-        )
+        if ct and await self._stored_counts(_ct_types):
+            count_clause = f" RETURN n, {_stored_count('n')} as childCount"
+        elif ct:
+            count_clause = f" OPTIONAL MATCH (n)-[:{ct}]->(child) RETURN n, count(child) as childCount"
+        else:
+            count_clause = " RETURN n"
 
         def _from_row(row) -> Optional[GraphNode]:
             if ct and isinstance(row, (list, tuple)) and len(row) >= 2:
                 node = self._extract_node_from_result([row[0]])
-                if node is not None:
+                if node is not None and row[1] is not None:
                     node.child_count = int(row[1])
                     if node.properties is not None:
                         node.properties['childCount'] = int(row[1])
@@ -6789,15 +6859,19 @@ class FalkorDBProvider(GraphDataProvider):
         if query.urns:
             extra_conditions = [c for c in conditions if c not in urn_conds]
             containment_rel_types = ""
+            stored = False
             if include_child_count:
                 containment = list(self._get_containment_edge_types())
                 containment_rel_types = "|".join(
                     _sanitize_label(t) for t in containment)
+                stored = bool(containment_rel_types) and await self._stored_counts(containment)
 
             def _urn_cypher(label: str) -> str:
                 anchor = f"(n:{label})" if label else "(n)"
                 where = " AND ".join([_ident_match(ident, "n", "urnList"), *extra_conditions])
                 base = f"MATCH {anchor} WHERE {where}"
+                if include_child_count and stored:
+                    return f"{base} RETURN n, {_stored_count('n')} as childCount"
                 if include_child_count and containment_rel_types:
                     return (f"{base} WITH n "
                             f"OPTIONAL MATCH (n)-[:{containment_rel_types}]->(child) "
@@ -6884,10 +6958,12 @@ class FalkorDBProvider(GraphDataProvider):
                     # count(): the aggregation reorders the page's rows, and a
                     # caller that trims a page (get_nodes_page probes one row past
                     # it) would drop an arbitrary row instead of the last one.
+                    count = (_stored_count("n") if await self._stored_counts(containment)
+                             else f"size([(n)-[:{containment_rel_types}]->(child) | 1])")
                     cypher = (
                         f"CALL {{ {inner} }} "
                         f"WITH n ORDER BY n.displayName, {n_of}, id(n) SKIP $skip LIMIT $limit "
-                        f"RETURN n, size([(n)-[:{containment_rel_types}]->(child) | 1]) as childCount"
+                        f"RETURN n, {count} as childCount"
                     )
                 else:
                     cypher = (
@@ -6911,7 +6987,9 @@ class FalkorDBProvider(GraphDataProvider):
                 containment = list(self._get_containment_edge_types())
                 containment_rel_types = "|".join([_sanitize_label(t) for t in containment])
                 clauses.append("WITH n SKIP $skip LIMIT $limit")
-                if containment_rel_types:
+                if containment_rel_types and await self._stored_counts(containment):
+                    clauses.append(f"RETURN n, {_stored_count('n')} as childCount")
+                elif containment_rel_types:
                     clauses.append(f"OPTIONAL MATCH (n)-[:{containment_rel_types}]->(child)")
                     clauses.append("RETURN n, count(child) as childCount")
                 else:
@@ -7690,6 +7768,12 @@ class FalkorDBProvider(GraphDataProvider):
 
         # Use SKIP only when no cursor is provided (first page)
         skip_clause = "" if cursor else " SKIP $skip"
+        # Each child's count: stored, or counted. DISTINCT keeps a child matched twice (two
+        # containment relationships to it) one row, as the count's grouping does.
+        count_tail = (f"RETURN DISTINCT c, {_stored_count('c')} as childCount"
+                      if await self._stored_counts(rel_list) else
+                      "OPTIONAL MATCH (c)-[rc]->(gc) WHERE type(rc) IN $relTypes "
+                      "RETURN c, count(gc) as childCount")
 
         if len(rel_list) == 1:
             rel = _sanitize_label(rel_list[0])
@@ -7697,16 +7781,14 @@ class FalkorDBProvider(GraphDataProvider):
                 f"MATCH (p)-[r:{rel}]->(c) "
                 f"WHERE {_ident_match(ident, 'p', 'parent', '=')} {search_where}{cursor_where}"
                 f"WITH c{order_suffix}{skip_clause} LIMIT $lim "
-                f"OPTIONAL MATCH (c)-[rc]->(gc) WHERE type(rc) IN $relTypes "
-                f"RETURN c, count(gc) as childCount"
+                f"{count_tail}"
             )
         else:
             cypher = (
                 f"MATCH (p)-[r]->(c) "
                 f"WHERE {_ident_match(ident, 'p', 'parent', '=')} AND type(r) IN $relTypes {search_where}{cursor_where}"
                 f"WITH c{order_suffix}{skip_clause} LIMIT $lim "
-                f"OPTIONAL MATCH (c)-[rc]->(gc) WHERE type(rc) IN $relTypes "
-                f"RETURN c, count(gc) as childCount"
+                f"{count_tail}"
             )
 
         from ..config.resilience import FALKORDB_CHILDREN_QUERY_TIMEOUT_SECS
@@ -7825,12 +7907,16 @@ class FalkorDBProvider(GraphDataProvider):
         rel_alt = "|".join(_sanitize_label(t) for t in rel_list)
         parent_label = await self._get_cached_label(parent_urn)
         p_anchor = f"(p:{_sanitize_label(parent_label)})" if parent_label else "(p)"
+        # Each child's count: stored, or counted. DISTINCT keeps rows the count's grouping would
+        # merge (the same child by equal relationships) one row.
+        count_head = (f"RETURN DISTINCT c, {_stored_count('c')} as childCount"
+                      if await self._stored_counts(rel_list) else
+                      f"OPTIONAL MATCH (c)-[rc:{rel_alt}]->(gc) RETURN c, count(gc) as childCount")
         cypher = (
             f"MATCH {p_anchor}-[r:{rel_alt}]->(c) "
             f"WHERE {_ident_match(ident, 'p', 'parent', '=')} {search_where}{cursor_where}"
             f"WITH p, r, c{order_suffix}{skip_clause} LIMIT $lim "
-            f"OPTIONAL MATCH (c)-[rc:{rel_alt}]->(gc) "
-            f"RETURN c, count(gc) as childCount, {p_of} as parentUrn, type(r) as relType, properties(r) as rprops"
+            f"{count_head}, {p_of} as parentUrn, type(r) as relType, properties(r) as rprops"
         )
 
         from ..config.resilience import FALKORDB_CHILDREN_QUERY_TIMEOUT_SECS
@@ -8025,6 +8111,9 @@ class FalkorDBProvider(GraphDataProvider):
         from ..config.resilience import FALKORDB_CHILDREN_QUERY_TIMEOUT_SECS
         rows_of: Dict[str, list] = {urn: [] for urn in asks}
         alone: List[ChildrenBatchParent] = []
+        count_head = (f"RETURN c, {_stored_count('c')} AS childCount"
+                      if await self._stored_counts(rel_list) else
+                      f"OPTIONAL MATCH (c)-[:{rel_alt}]->(gc) RETURN c, count(gc) AS childCount")
         # The source's identity, as the single read matches, orders and returns it.
         ident = self._identity_property()
         c_of = _ident_of(ident, "c")
@@ -8046,8 +8135,7 @@ class FalkorDBProvider(GraphDataProvider):
                 "WITH q, page[q.skip..q.skip + $lim] AS page "
                 "UNWIND range(0, size(page) - 1) AS i "
                 "WITH q, i, page[i][0] AS c, page[i][1] AS relType, page[i][2] AS rprops "
-                f"OPTIONAL MATCH (c)-[:{rel_alt}]->(gc) "
-                "RETURN c, count(gc) AS childCount, q.urn AS parentUrn, relType, rprops, i",
+                f"{count_head}, q.urn AS parentUrn, relType, rprops, i",
                 params={"parents": bucket, "window": window, "lim": limit + 1},
                 timeout=FALKORDB_CHILDREN_QUERY_TIMEOUT_SECS,
                 op="children.batch",
@@ -8062,6 +8150,7 @@ class FalkorDBProvider(GraphDataProvider):
             if urn in alone_urns:
                 continue
             # The count(gc) aggregation reorders rows: back to the order they were cut in.
+            # (Stored counts aggregate nothing; the sort costs a page.)
             rows.sort(key=lambda row: row[5])
             pages[urn] = self._children_page(rows, limit, "displayName", sort_direction)
 
@@ -8388,7 +8477,13 @@ class FalkorDBProvider(GraphDataProvider):
 
         # ── Page query ────────────────────────────────────────────────────
         dir_kw = "DESC" if sort_direction == "desc" else "ASC"
-        if include_child_count and containment_rel_types:
+        if include_child_count and containment_rel_types and await self._stored_counts(containment):
+            page_cypher = (
+                _build_match(page_filters)
+                + f" WITH n ORDER BY n.displayName {dir_kw}, {n_of} {dir_kw} LIMIT $limit"
+                + f" RETURN n, {_stored_count('n')} as childCount"
+            )
+        elif include_child_count and containment_rel_types:
             page_cypher = (
                 _build_match(page_filters)
                 + f" WITH n ORDER BY n.displayName {dir_kw}, {n_of} {dir_kw} LIMIT $limit"
@@ -14808,10 +14903,13 @@ class FalkorDBProvider(GraphDataProvider):
         ctypes_for_count = [_sanitize_label(t) for t in _ct_for_count if t]
         ct_alt_count = "|".join(ctypes_for_count)
         seek = _ident_match(self._identity_property(), "n", "urns")
+        stored = bool(ct_alt_count) and await self._stored_counts(_ct_for_count)
 
         async def _fetch(label: str, bucket: List[str]) -> list:
             anchor = f"(n:{label})" if label else "(n)"
-            if ct_alt_count:
+            if stored:
+                cy = f"MATCH {anchor} WHERE {seek} RETURN n, {_stored_count('n')} as childCount"
+            elif ct_alt_count:
                 cy = (
                     f"MATCH {anchor} WHERE {seek} "
                     f"OPTIONAL MATCH (n)-[:{ct_alt_count}]->(child) "

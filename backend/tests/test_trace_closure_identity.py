@@ -32,6 +32,7 @@ import pytest
 from backend.app.providers.falkordb_provider import FalkorDBProvider
 from backend.app.services.context_engine import ContextEngine
 from backend.app.services.node_identity import ResolvedNodeIdentity
+from backend.app.services.versioning.board_helpers import STAMP_READ
 from backend.common.models.graph import TraceClosureRequest, TraceClosureResult, TraceFocus
 from backend.tests.test_falkordb_trace_structural import _Result, _TraceFake, _make_provider, _run
 from backend.tests.test_resolved_ontology_cache import (  # noqa: F401 — fixtures
@@ -57,6 +58,8 @@ def _recording_provider(ident=None):
         return None
 
     async def ro(cypher, params=None, timeout=None, **kw):
+        if cypher == STAMP_READ:        # the board helpers' stamp: none here, so every count is live
+            return _Result([])
         rec.append(cypher)
         if "db.labels()" in cypher:
             return _Result([["Col"]])

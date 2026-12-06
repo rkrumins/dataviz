@@ -21,6 +21,7 @@ import re
 import pytest
 
 from backend.app.providers.falkordb_provider import AggRunMeta, FalkorDBProvider, _encode_keyset_cursor
+from backend.app.services.versioning.board_helpers import STAMP_READ
 from backend.common.models.graph import ChildrenBatchParent, EdgeQuery, NodeQuery
 from backend.tests.test_falkordb_trace_structural import _Result, _run
 
@@ -48,6 +49,8 @@ def _recording_provider(ident=None, projection_mode=None):
     p._scan_top = _top
 
     async def ro(cypher, params=None, timeout=None, **kw):
+        if cypher == STAMP_READ:        # the board helpers' stamp: none here, so every count is live
+            return _Result([])
         rec.append(cypher)
         if "db.labels()" in cypher:
             return _Result([["Col"]])
