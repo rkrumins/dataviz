@@ -57,6 +57,7 @@ from .index_policy import edge_index_ddl
 from backend.common.interfaces.provider import ProviderConfigurationError, children_batch_by_query
 from backend.common.derived_artifacts import (
     DERIVED_EDGE_TYPES, HELPER_META_ATTRIBUTE_NAMES, is_derived_edge_type, is_derived_label,
+    not_derived_clause,
 )
 from backend.common.moments import from_cell
 from backend.common.providers.identity import (
@@ -6388,6 +6389,15 @@ class FalkorDBProvider(GraphDataProvider):
         await self._refresh_if_graph_rebuilt()
         return helpers_ready(await self._helpers_stamp(), types)
 
+    async def _root_labels(self) -> List[str]:
+        """Every label the key holds but the platform's own (``DERIVED_LABELS``), quoted: where a
+        top level found by the stored parent count looks when the read names no entity types. A
+        key with helpers holds no node without a label (the projector writes ``Entity`` for an
+        entity with no type), and every node it holds has the count."""
+        res = await self._ro_query("CALL db.labels() YIELD label RETURN label", op="toplevel.labels")
+        return sorted("`" + str(r[0]).replace("`", "``") + "`" for r in (res.result_set or [])
+                      if r and r[0] and not is_derived_label(str(r[0])))
+
     def _get_lineage_edge_types(self) -> Set[str]:
         """Return the authoritative lineage edge type set.
 
@@ -8396,6 +8406,10 @@ class FalkorDBProvider(GraphDataProvider):
         # "flat graph, every node is top-level".
         containment = self._get_containment_edge_types()
         containment_rel_types = "|".join([_sanitize_label(t) for t in sorted(containment)])
+        # Where the board helpers are trusted for these containment types, the top level is every
+        # node whose stored parent count is 0, label by label through that count's index, and each
+        # count the stored one; anywhere else both are read live, as below.
+        stored = bool(containment_rel_types) and await self._stored_counts(containment)
         # Align entity-type labels/roots to the source's observed spellings (labels are
         # case-sensitive too), so root classification and the label-union filter match.
         root_entity_types = self._alias_entity_types(root_entity_types)
@@ -8446,6 +8460,11 @@ class FalkorDBProvider(GraphDataProvider):
             safe_types = [_sanitize_label(str(t)) for t in entity_types if str(t)]
             if not safe_types:
                 use_label_union = False
+        if not use_label_union:
+            # Every node is a candidate, but never the platform's own bookkeeping (a stamp, a
+            # projection's meta): it has no parent and no urn, so it took a place in the count
+            # and, past the last named entity, in a page it could not be shown on.
+            filter_fragments.append(not_derived_clause("n"))
 
         # Page-query cursor: keyset over (displayName, urn) for stability under
         # writes. The urn tiebreaker is what makes the key UNIQUE — without it a
@@ -8479,14 +8498,27 @@ class FalkorDBProvider(GraphDataProvider):
                 return "CALL { " + " UNION ".join(branches) + " }"
             return f"MATCH (n){where_clause}"
 
+        # The stored top level: each label's nodes with no parent, sought in the parent count's
+        # index, then the search and the cursor on the name and identity taken as values — a range
+        # beside the index's equality would be pushed into the index scan and walk it (R6.0).
+        root_labels = (safe_types if use_label_union else await self._root_labels()) if stored else []
+        alias_search = (["(toLower(toString(name)) CONTAINS $search OR toLower(toString(u)) CONTAINS $search)"]
+                        if search_query else [])
+
+        def _roots(filters: List[str]) -> str:
+            where_clause = (" WHERE " + " AND ".join(filters)) if filters else ""
+            return "CALL { " + " UNION ".join(
+                f"MATCH (n:{label}) WHERE n.gxPc = 0 WITH n, n.displayName AS name, {n_of} AS u"
+                f"{where_clause} RETURN n" for label in root_labels) + " }"
+
         # ── Page query ────────────────────────────────────────────────────
         dir_kw = "DESC" if sort_direction == "desc" else "ASC"
-        if include_child_count and containment_rel_types and await self._stored_counts(containment):
+        if stored:
             page_cypher = (
-                _build_match(filter_fragments, alias_cursor)
+                _roots(alias_search + alias_cursor)
                 + f" WITH n ORDER BY n.displayName {dir_kw}, {n_of} {dir_kw} LIMIT $limit"
-                + f" RETURN n, {_stored_count('n')} as childCount"
-            )
+                + f" RETURN n, {_stored_count('n') if include_child_count else '0'} as childCount"
+            ) if root_labels else None
         elif include_child_count and containment_rel_types:
             page_cypher = (
                 _build_match(filter_fragments, alias_cursor)
@@ -8512,6 +8544,8 @@ class FalkorDBProvider(GraphDataProvider):
         params["limit"] = int(limit) + 1
 
         async def _read_page():
+            if page_cypher is None:
+                return None                     # a key with no label holds no top level
             try:
                 return await self._ro_query(page_cypher, params=params, timeout=t, op="toplevel.page")
             except asyncio.TimeoutError as e:
@@ -8587,7 +8621,9 @@ class FalkorDBProvider(GraphDataProvider):
             if "search" in params:
                 count_params["search"] = params["search"]
 
-            if use_label_union:
+            if stored:
+                count_cypher = (_roots(alias_search) + " RETURN count(n) as total") if root_labels else None
+            elif use_label_union:
                 where_clause = (" WHERE " + " AND ".join(filter_fragments)) if filter_fragments else ""
                 count_branches = [
                     f"MATCH (n:{label}){where_clause} RETURN n"
@@ -8600,7 +8636,8 @@ class FalkorDBProvider(GraphDataProvider):
 
             total_count: Optional[int] = 0
             try:
-                count_result = await self._ro_query(count_cypher, params=count_params, timeout=ct, op="toplevel.count")
+                count_result = (await self._ro_query(count_cypher, params=count_params, timeout=ct, op="toplevel.count")
+                                if count_cypher is not None else None)
                 if count_result and count_result.result_set:
                     first = count_result.result_set[0]
                     total_count = int(first[0] if isinstance(first, (list, tuple)) else first)

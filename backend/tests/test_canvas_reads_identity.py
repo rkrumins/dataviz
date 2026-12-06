@@ -437,6 +437,14 @@ _GOLDEN_CONFORMING.update({'nodes.descendants_labeled': ['MATCH (root:Tbl)-[:HAS
                                'labels(desc)[0] IN $entityTypes RETURN DISTINCT desc SKIP $skip '
                                'LIMIT $lim']})
 
+#: With no label named, the top level leaves the platform's own nodes out (R6.3b).
+_NOT_DERIVED = ("NOT '_GVRollupMeta' IN labels(n) AND NOT '_AggMeta' IN labels(n) AND NOT '_Projection' "
+                "IN labels(n) AND NOT '_PropReserve' IN labels(n) AND NOT '_GVProjMeta' IN labels(n) AND "
+                "NOT '_GVHelperMeta' IN labels(n)")
+for _name in ("nodes.top", "nodes.top_roots", "nodes.top_search_cursor"):
+    _GOLDEN_CONFORMING[_name] = [q.replace("NOT (n)<-[:HAS]-()", f"NOT (n)<-[:HAS]-() AND {_NOT_DERIVED}")
+                                 for q in _GOLDEN_CONFORMING[_name]]
+
 #: A page at a cursor compares the name and identity taken as values, never the node's own name: a
 #: range index answers a string range wrongly (R6.3a′).
 for _name in ("nodes.top_roots", "nodes.top_search_cursor", "nodes.layer_cursor"):

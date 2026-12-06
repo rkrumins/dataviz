@@ -241,6 +241,16 @@ Every new capability ships behind its own switch, off by default.
     (a parallel copy, both spellings of a containment type): its page and its children list
     (`GET /nodes/{urn}/children`) could count that child's own children more than once, where
     the stored count, like the top level and an entity's details, takes each child once.
+  - **The top level found by its stored parent count, where the board's helpers are trusted:**
+    the top level read every entity of every type and walked each one's parents to keep those
+    with none, then did it all again for the total: the slowest read the board makes. On a graph
+    whose helpers readers may trust, each type's top-level entities are now looked up in the index
+    of their stored parent count, and the total in the same index; anywhere else, and the moment
+    the helpers are doubted, the top level is read as before. A type first written after the
+    helpers gets that index from the projector before its first entities are written. With no type
+    named (the board's own request), the top level also counted the platform's own bookkeeping (a
+    graph's projection record, the helpers' stamp) in its total, and gave it a place on a page
+    where it could not be shown; on either path it now leaves them out.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

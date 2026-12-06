@@ -36,7 +36,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 
 from . import build_policy, candidates, config, db, keymigrate, residency_policy, update_progress
 from .errors import AmbiguousSpelling, LockBusy
-from .falkor_indexes import ensure_urn_indexes
+from .falkor_indexes import ensure_indexes
 from .board_helpers import (
     DOUBT_OTHER, EDGE_CREATED, HELPERS, MARK_DIRTY, NODE_CREATED, STAMP_HELD_S, Helpers, counting,
     counts_rel, edge_deleted, edge_fresh, hub_page_deleted, loose_deleted, node_released,
@@ -122,6 +122,9 @@ class _Pending(dict):
 # (provider, graph name, label) this process has made the urn index of (``_ensure_urn_indexes``);
 # a graph's entries go with its key (``drop_graph``), as its indexes do.
 _URN_INDEXED: Set[Tuple[Optional[str], str, str]] = set()
+# The same, for the board helpers' parent-count index (``gxPc``), made on a key whose helpers a
+# pass keeps.
+_PC_INDEXED: Set[Tuple[Optional[str], str, str]] = set()
 # Ids per endpoint urn/label lookup (``_prefetch_endpoints``).
 _ENDPOINT_CHUNK = 20000
 
@@ -1446,8 +1449,8 @@ class FalkorProjector:
         (plan §16.5 #9-10)."""
         await (await self._graph_client(name, provider_id)).delete()
         # GRAPH.DELETE took the key's indexes with it: the next seed into it must make them again.
-        _URN_INDEXED.difference_update(
-            {k for k in _URN_INDEXED if k[0] == provider_id and k[1] == name})
+        for made in (_URN_INDEXED, _PC_INDEXED):
+            made.difference_update({k for k in made if k[0] == provider_id and k[1] == name})
         # The next projection writes the graph again with a new id catalogue; every
         # long-lived reader must drop its old one (graph_generation).
         from backend.app.providers.graph_generation import bump_graph_generation
@@ -5890,24 +5893,29 @@ class FalkorProjector:
         unindexed (slower, never wrong). A refusal about the NODE rather than the statement (no
         in-sync replica, still loading, not answering — ``_index_ddl_deferred_reason``) stops the
         set: every other statement would fail the same way. ``drop_graph`` forgets a graph's
-        entries, since GRAPH.DELETE takes its indexes."""
+        entries, since GRAPH.DELETE takes its indexes.
+
+        On a key whose board helpers the pass keeps (``HELPERS``), each label's parent-count index
+        too, as the keeper's backfill makes it for the labels it found: a label first written after
+        it is found at the top level through its index, not by a scan."""
         name = str(getattr(client, "name", "") or "")
-        want = [lbl for lbl in dict.fromkeys(spelled_label(lbl) for lbl in labels)
-                if (provider_id, name, lbl) not in _URN_INDEXED]
-        for lbl in want:
-            try:
-                await ensure_urn_indexes(client, [lbl], strict=True)
-            except Exception as exc:
-                reason = _index_ddl_deferred_reason(exc)
-                if reason is not None:
-                    logger.warning("projection: urn indexes on %s deferred — the node %s",
-                                   name or "the graph", reason)
-                    return
-                logger.warning("projection: urn index on %s(:%s) not created: %s",
-                               name or "the graph", lbl, exc)
-                continue
-            if name:
-                _URN_INDEXED.add((provider_id, name, lbl))
+        spelled = list(dict.fromkeys(spelled_label(lbl) for lbl in labels))
+        made = [("urn", _URN_INDEXED)] + ([("gxPc", _PC_INDEXED)] if HELPERS.get() is not None else [])
+        for prop, memo in made:
+            for lbl in [lbl for lbl in spelled if (provider_id, name, lbl) not in memo]:
+                try:
+                    await ensure_indexes(client, [lbl], prop, strict=True)
+                except Exception as exc:
+                    reason = _index_ddl_deferred_reason(exc)
+                    if reason is not None:
+                        logger.warning("projection: %s indexes on %s deferred — the node %s",
+                                       prop, name or "the graph", reason)
+                        return
+                    logger.warning("projection: %s index on %s(:%s) not created: %s",
+                                   prop, name or "the graph", lbl, exc)
+                    continue
+                if name:
+                    memo.add((provider_id, name, lbl))
 
     async def _native_key_counts(self, upserts, *, at: int, edges: bool = False) -> Counter:
         """What ``_admit_native_keys`` counts over ``upserts`` (the payload in slot ``at``) — each

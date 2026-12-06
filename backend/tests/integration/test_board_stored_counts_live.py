@@ -16,6 +16,11 @@ read live:
 Doubted (the stamp marked dirty and the graph's generation bumped, as the projector and the keeper
 do), the very next read counts live, and still answers the same.
 
+The top level, trusted, is each label's nodes whose stored parent count is 0 (R6.3b): the same
+entities as walking each node's parents, with no type named (every label the key holds but the
+platform's own) as with types named, at a cursor, by a search and descending; each statement
+seeks them in that count's index.
+
 Needs a FalkorDB at FALKORDB_HOST / FALKORDB_PORT (default localhost:6379) and RUN_FALKOR_LIVE=1;
 seeds its own graphs (deleted after) and keeps the provider's cache in database 1 of that server
 unless BOARD_PLANS_CACHE_URL names another Redis.
@@ -162,7 +167,14 @@ async def _top_level(p, est, s):
                                                   cursor=first.next_cursor, known_total_count=first.total_count,
                                                   **kw)
     tables = await p.get_top_level_or_orphan_nodes(entity_types=["table"], **kw)
-    return [first, after, tables]
+    # The board's own request names no type: every label the key holds.
+    board = await p.get_top_level_or_orphan_nodes(**kw)
+    down = await p.get_top_level_or_orphan_nodes(sort_direction="desc", **kw)
+    assert board.next_cursor and down.next_cursor, "the top level fits one page: no cursor read"
+    return [first, after, tables, board, down,
+            await p.get_top_level_or_orphan_nodes(cursor=board.next_cursor, **kw),
+            await p.get_top_level_or_orphan_nodes(cursor=down.next_cursor, sort_direction="desc", **kw),
+            await p.get_top_level_or_orphan_nodes(search_query="1", **kw)]
 
 
 async def _children_pages(p, est, s):
@@ -293,6 +305,11 @@ _HAND = [
     ("t:1", "FLOWS_TO", "t:2", {"eid": "e10"}),      # not containment
     ("d:2", "CONTAINS", "t:1", {"eid": "e11"}),      # a second parent
     ("d:2", "contains", "t:1", {"eid": "e12"}),      # the same child, through the other spelling
+    ("d:2", "contains", "s:4", {"eid": "e13"}),      # held only through the other spelling
+    ("s:5", "CONTAINS", "s:5", {"eid": "e14"}),      # its own only parent
+    ("t:4", "CONTAINS", "t:5", {"eid": "e15"}),
+    ("t:5", "CONTAINS", "t:4", {"eid": "e16"}),      # a cycle no way leads into
+    ("t:6", "FLOWS_TO", "t:2", {"eid": "e17"}),      # no parent, only a relationship of another type
 ]
 
 
@@ -383,3 +400,54 @@ def test_parallel_copies_spellings_loops_and_cycles(hand, monkeypatch):
     assert seen and all(got == {truth[urn]} for urn, got in seen.items()), (seen, truth)
     doubled = {urn for urn, got in _counts(counted).items() if got != {truth[urn]}}
     assert doubled <= {"s:1", "s:2"}, doubled          # the children reached twice
+
+
+def test_the_top_level_by_the_stored_parent_count(hand, monkeypatch):
+    """The entities no containment relationship of either spelling reaches: not one held only
+    through the other spelling, nor one that holds itself, nor a cycle no way leads into; one with
+    only a relationship of another type is. Never the platform's own nodes (the key's stamp).
+    With no type named and with types named, the same as walking each node's parents."""
+    async def reads(p):
+        kw = dict(limit=20, include_child_count=True)
+        return [await p.get_top_level_or_orphan_nodes(**kw),
+                await p.get_top_level_or_orphan_nodes(entity_types=["domain", "folder", "table"], **kw)]
+
+    async def run():
+        p = await _provider(hand)
+        try:
+            return await _both(p, reads, monkeypatch)
+        finally:
+            await p.close()
+
+    stored, sent, counted = asyncio.run(run())
+    assert sent and all("n.gxPc = 0" in c for c in sent), sent
+    assert stored == counted
+    for answer in stored:
+        assert [n["urn"] for n in answer["nodes"]] == ["d:1", "d:2", "t:6"], answer
+        assert answer["total_count"] == 3
+
+
+def test_the_top_level_seeks_its_roots_in_the_parent_counts_index(estate):
+    """Each label's branch is an index scan on the parent count: no label scanned, no node's
+    relationships walked, at a cursor and with a search too (tested past the WITH)."""
+    from backend.scripts import bench_board_scale as bench
+
+    cfg, est, s = estate
+
+    async def run():
+        p = await _provider(cfg)
+        try:
+            rec = bench.Recorder(p, 0, keep_statements=True)
+            await _top_level(p, est, s)
+            return [(c, (await p._graph.explain(c, seen["params"])).plan)
+                    for c, seen in rec.statements.items() if "n.gxPc = 0" in c]
+        finally:
+            await p.close()
+
+    plans = asyncio.run(run())
+    assert plans
+    for cypher, plan in plans:
+        ops = "\n".join(plan)
+        assert ops.count("Node By Index Scan") == cypher.count("n.gxPc = 0"), f"{cypher}\n{ops}"
+        assert not any(op in ops for op in ("All Node Scan", "Label Scan", "Conditional Traverse")), \
+            f"{cypher}\n{ops}"
