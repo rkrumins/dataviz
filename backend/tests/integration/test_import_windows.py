@@ -573,6 +573,7 @@ def test_import_windows_e2e(monkeypatch):
     asyncio.run(_run())
 
 
+@pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"), reason="set GRAPHVER_E2E=1 + a live Postgres")
 def test_the_staged_rows_statistics_wait_a_few_seconds_at_most(caplog):
     """Another session's ANALYZE of ``import_rows`` (another import's, an operator's) holds its
     lock for as long as it takes; the refresh before an import's first window gives up after five
