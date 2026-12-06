@@ -9,6 +9,11 @@ urn→label cache filled as the write path fills it). Every statement a read sen
 explained. A plan is the planner's choice of operators, not a measure of the data, so a small
 graph says what a large one would.
 
+Every read is explained twice: on a key that counts live, and on one whose board helpers are
+written whole and trusted (``helpers_keeper.backfill_key``), where the reads that count children,
+find the top level or walk up take the stored counts — each of those sends at least one statement
+that reads them, so the stored path is the one explained.
+
 Needs a FalkorDB: skipped unless one answers at ``FALKORDB_HOST`` / ``FALKORDB_PORT`` (default
 localhost:6379). It seeds its own graph (``boardplans_*``, deleted after) and keeps the provider's
 cache in database 1 of that server unless ``BOARD_PLANS_CACHE_URL`` names another Redis. Plans
@@ -61,9 +66,12 @@ def _spec():
     return spec
 
 
-@pytest.fixture(scope="module")
-def seeded():
-    """The estate in a graph of its own: (config, estate, sampler)."""
+@pytest.fixture(scope="module", params=["counted live", "on helpers"])
+def seeded(request):
+    """The estate in a graph of its own, its helpers written whole when on helpers: (config,
+    estate, sampler, whether on helpers)."""
+    from backend.app.services.versioning.board_helpers import Helpers
+    from backend.app.services.versioning.helpers_keeper import backfill_key
     from backend.scripts import bench_board_scale as bench
     from backend.scripts.scale_estate import ScaleEstate
 
@@ -82,6 +90,8 @@ def seeded():
         await bench.connect_and_index(cfg)
         await bench.wait_for_indexes(graph, timeout_s=120)
         await cache.aclose()
+        if request.param == "on helpers":
+            assert await backfill_key(graph, Helpers.of(["CONTAINS"])) == "ready"
 
     async def drop():
         import redis.asyncio as aioredis
@@ -95,7 +105,7 @@ def seeded():
         await cache.aclose()
 
     asyncio.run(seed())
-    yield cfg, estate, sampler
+    yield cfg, estate, sampler, request.param == "on helpers"
     asyncio.run(drop())
 
 
@@ -171,6 +181,20 @@ async def _edges_between(p, e, s):
     await p.get_edges(EdgeQuery(source_urns=drawn[:3], target_urns=drawn[1:4], limit=100))
 
 
+async def _type_counts(p, e, s):
+    counted = await p.count_entity_types()
+    assert counted.counts and counted.counts.get("table"), counted
+
+
+async def _type_page(p, e, s):
+    from backend.common.models.graph import NodeQuery
+
+    # As the Types tab asks for a type's page, and for one searched.
+    page = await p.get_nodes_page(NodeQuery(entityTypes=["table"], offset=0, limit=50))
+    assert page.nodes
+    await p.get_nodes_page(NodeQuery(entityTypes=["table"], searchQuery="t", offset=50, limit=50))
+
+
 READS = {
     "children page": _children_page,
     "children page at a cursor and an offset": _children_offset_and_cursor,
@@ -179,7 +203,13 @@ READS = {
     "ancestor chains": _ancestor_chains,
     "nodes by urn": _nodes_by_urn,
     "edges between": _edges_between,
+    "type counts": _type_counts,
+    "a type's page": _type_page,
 }
+
+# The reads that take the stored counts on a key whose helpers are trusted.
+ON_HELPERS = {"children page", "children page at a cursor and an offset", "children batch",
+              "top-level page", "ancestor chains", "nodes by urn", "a type's page"}
 
 
 async def _explained(cfg, estate, sampler, read):
@@ -200,9 +230,12 @@ async def _explained(cfg, estate, sampler, read):
 
 @pytest.mark.parametrize("name", list(READS))
 def test_board_read_plans_on_indexes(seeded, name):
-    cfg, estate, sampler = seeded
+    cfg, estate, sampler, on_helpers = seeded
     plans = asyncio.run(_explained(cfg, estate, sampler, READS[name]))
     assert plans, f"{name}: sent no statement"
+    if on_helpers and name in ON_HELPERS:
+        assert any("gxCc" in cypher or "gxPc" in cypher for cypher, _ in plans), \
+            f"{name}: no statement read the stored counts"
     scans = [(cypher, plan) for cypher, plan in plans if any("All Node Scan" in line for line in plan)]
     assert not scans, f"{name}: {len(scans)} of {len(plans)} statements scan every node:\n" + "\n\n".join(
         f"{cypher}\n" + "\n".join(plan) for cypher, plan in scans)
