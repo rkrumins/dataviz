@@ -873,6 +873,12 @@ Every new capability ships behind its own switch, off by default.
   character) travels in `properties_json`.
 - **Bring into history** copies every property the way the enable does; a value history can't
   hold is refused as such (422), not reported as an unavailable graph.
+- **Paging the top level, or a layer's entities, reads every entity once.** Each page after the
+  first went on from the last name shown, and the graph store (FalkorDB 4.18) answered "the names
+  after this one" from its index of names, wrongly: a page could start again before the last name
+  shown, repeat names and leave others out. Paging 16 entities three at a time reached 7 of them,
+  and paging them backwards never ended. Each page now compares the names it has read, which the
+  index does not answer for, so every canvas reads each entity once, in order.
 
 ### Removed
 

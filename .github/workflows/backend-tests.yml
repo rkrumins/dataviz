@@ -233,6 +233,20 @@ jobs:
           python -m pytest tests/integration/test_member_sets_live.py \
             tests/integration/test_member_views_live.py -q
 
+      # A page at a cursor, on a key with the platform's indexes: FalkorDB answers a string range
+      # from a range index wrongly (4.18), and every indexed label has one on the name. The top
+      # level's and a layer's pages, through names of mixed case, digits, punctuation and accents,
+      # must hold every entity once, in the server's own order.
+      - name: Pages at a cursor on a key with the platform's indexes
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        env:
+          RUN_FALKOR_LIVE: "1"
+          FALKORDB_HOST: localhost
+          FALKORDB_PORT: "6379"
+        run: |
+          python -m pytest tests/integration/test_keyset_pages_live.py -q
+
       # The board's stored helpers (child and parent counts, a parent's generation, a name's
       # words), kept by the projector's own statements: random windows through every write and
       # delete path, each followed by a recount. Then written whole by the keeper's backfill —

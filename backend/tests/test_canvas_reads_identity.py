@@ -437,6 +437,15 @@ _GOLDEN_CONFORMING.update({'nodes.descendants_labeled': ['MATCH (root:Tbl)-[:HAS
                                'labels(desc)[0] IN $entityTypes RETURN DISTINCT desc SKIP $skip '
                                'LIMIT $lim']})
 
+#: A page at a cursor compares the name and identity taken as values, never the node's own name: a
+#: range index answers a string range wrongly (R6.3a′).
+for _name in ("nodes.top_roots", "nodes.top_search_cursor", "nodes.layer_cursor"):
+    _GOLDEN_CONFORMING[_name] = [
+        q.replace(f" AND (n.displayName {c} $cursorName OR (n.displayName = $cursorName AND n.urn {c} $cursorUrn))",
+                  f" WITH n, n.displayName AS name, n.urn AS u WHERE (name {c} $cursorName OR (name = $cursorName "
+                  f"AND u {c} $cursorUrn))")
+        for q in _GOLDEN_CONFORMING[_name] for c in ("<" if "DESC" in q else ">",)]
+
 @pytest.mark.parametrize("name", list(_CALLS))
 def test_a_conforming_source_runs_the_historical_cypher_byte_for_byte(name):
     p, rec = _recording_provider()

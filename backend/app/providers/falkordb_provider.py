@@ -8450,23 +8450,27 @@ class FalkorDBProvider(GraphDataProvider):
         # Page-query cursor: keyset over (displayName, urn) for stability under
         # writes. The urn tiebreaker is what makes the key UNIQUE — without it a
         # run of same-named nodes straddling a page boundary is silently dropped
-        # (_encode_keyset_cursor).
-        page_filters = list(filter_fragments)
+        # (_encode_keyset_cursor). It compares the name and identity taken as
+        # values (``_build_match``), never the node's own property: a range on
+        # that is answered from its range index where it has one — the name has
+        # one on every indexed label (``index_policy``) — and FalkorDB 4.18
+        # answers a string range there wrongly, repeating names before the
+        # cursor and dropping names after it.
         cmp = "<" if sort_direction == "desc" else ">"
+        alias_cursor: List[str] = []
         if cursor is not None:
             cursor_name, cursor_urn = _decode_keyset_cursor(str(cursor), sort_direction)
             params["cursorName"] = cursor_name
             if cursor_urn:
                 params["cursorUrn"] = cursor_urn
-                page_filters.append(
-                    f"(n.displayName {cmp} $cursorName "
-                    f"OR (n.displayName = $cursorName AND {n_of} {cmp} $cursorUrn))"
-                )
+                alias_cursor.append(f"(name {cmp} $cursorName OR (name = $cursorName AND u {cmp} $cursorUrn))")
             else:
-                page_filters.append(f"n.displayName {cmp} $cursorName")  # legacy cursor
+                alias_cursor.append(f"name {cmp} $cursorName")  # legacy cursor
 
-        def _build_match(filters: List[str]) -> str:
+        def _build_match(filters: List[str], after: Sequence[str] = ()) -> str:
             where_clause = (" WHERE " + " AND ".join(filters)) if filters else ""
+            if after:
+                where_clause += f" WITH n, n.displayName AS name, {n_of} AS u WHERE " + " AND ".join(after)
             if use_label_union:
                 branches = [
                     f"MATCH (n:{label}){where_clause} RETURN n"
@@ -8479,13 +8483,13 @@ class FalkorDBProvider(GraphDataProvider):
         dir_kw = "DESC" if sort_direction == "desc" else "ASC"
         if include_child_count and containment_rel_types and await self._stored_counts(containment):
             page_cypher = (
-                _build_match(page_filters)
+                _build_match(filter_fragments, alias_cursor)
                 + f" WITH n ORDER BY n.displayName {dir_kw}, {n_of} {dir_kw} LIMIT $limit"
                 + f" RETURN n, {_stored_count('n')} as childCount"
             )
         elif include_child_count and containment_rel_types:
             page_cypher = (
-                _build_match(page_filters)
+                _build_match(filter_fragments, alias_cursor)
                 + f" WITH n ORDER BY n.displayName {dir_kw}, {n_of} {dir_kw} LIMIT $limit"
                 + f" OPTIONAL MATCH (n)-[:{containment_rel_types}]->(child)"
                 # Re-project through a non-aggregating WITH before ORDER BY:
@@ -8499,7 +8503,7 @@ class FalkorDBProvider(GraphDataProvider):
             )
         else:
             page_cypher = (
-                _build_match(page_filters)
+                _build_match(filter_fragments, alias_cursor)
                 + f" WITH n ORDER BY n.displayName {dir_kw}, {n_of} {dir_kw} LIMIT $limit"
                 + " RETURN n, 0 as childCount"
             )
@@ -15925,17 +15929,18 @@ class FalkorDBProvider(GraphDataProvider):
         filters = ["n.layerAssignment = $lid"]
         n_of = _ident_of(self._identity_property(), "n")
         skip_clause = ""
+        after = ""
         if cursor:
             cursor_name, cursor_urn = _decode_keyset_cursor(str(cursor), sort_direction)
             params["cursorName"] = cursor_name
+            # On the name and identity taken as values, as the top level's cursor: FalkorDB 4.18
+            # answers a string range from the name's range index wrongly.
+            after = f" WITH n, n.displayName AS name, {n_of} AS u WHERE "
             if cursor_urn:
                 params["cursorUrn"] = cursor_urn
-                filters.append(
-                    f"(n.displayName {cmp} $cursorName "
-                    f"OR (n.displayName = $cursorName AND {n_of} {cmp} $cursorUrn))"
-                )
+                after += f"(name {cmp} $cursorName OR (name = $cursorName AND u {cmp} $cursorUrn))"
             else:
-                filters.append(f"n.displayName {cmp} $cursorName")  # legacy cursor
+                after += f"name {cmp} $cursorName"  # legacy cursor
         else:
             params["skip"] = int(offset)
             skip_clause = " SKIP $skip"
@@ -15946,12 +15951,12 @@ class FalkorDBProvider(GraphDataProvider):
         vocabulary = getattr(self, "_indexed_entity_type_ids", None)
         if vocabulary:
             branches = " UNION ".join(
-                f"MATCH (n:{_sanitize_label(label)}){where} RETURN n"
+                f"MATCH (n:{_sanitize_label(label)}){where}{after} RETURN n"
                 for label in indexed_labels(vocabulary)
             )
             cypher = "CALL { " + branches + " }" + f" WITH n{order}{skip_clause} LIMIT $limit RETURN n"
         else:
-            cypher = f"MATCH (n){where} WITH n{order}{skip_clause} LIMIT $limit RETURN n"
+            cypher = f"MATCH (n){where}{after} WITH n{order}{skip_clause} LIMIT $limit RETURN n"
 
         result = await self._ro_query(cypher, params=params, op="nodes.byLayer")
         nodes: List[GraphNode] = []
