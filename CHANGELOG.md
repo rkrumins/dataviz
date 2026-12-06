@@ -221,6 +221,15 @@ Every new capability ships behind its own switch, off by default.
     `GRAPH_HELPERS_READS=0`, which sends every read live without a deploy. The watermark
     (`GET …/watermark`) says whether a graph's reads take them (`helpers: {ready, version}`).
     Nothing reads them yet.
+  - **The board's helpers count children, not relationships:** a container that holds a child
+    through two containment relationships — two containment types between the same two entities,
+    or a parallel copy left from before the projector merged them — has that child once, as the
+    board draws it and as the graph's own traversals count it. Stored, it counted twice: the board
+    would have offered "+1 more" that no page fills. A relationship now moves a count only where
+    it is the first containment between its two entities (made) or the last (deleted): each
+    statement reads how many join them before it writes. The backfill and the hourly check
+    recount the same way. The helpers' version moves to 2, so a key written under the first
+    meaning is written whole again before readers trust it. Nothing reads them yet.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

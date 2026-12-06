@@ -38,8 +38,9 @@ from . import build_policy, candidates, config, db, keymigrate, residency_policy
 from .errors import AmbiguousSpelling, LockBusy
 from .falkor_indexes import ensure_urn_indexes
 from .board_helpers import (
-    DOUBT_OTHER, EDGE_CREATED, EDGE_DELETED, HELPERS, MARK_DIRTY, NODE_CREATED, Helpers, counting,
-    counts_rel, hub_page_deleted, loose_deleted, node_released, parents_moved, turned,
+    DOUBT_OTHER, EDGE_CREATED, HELPERS, MARK_DIRTY, NODE_CREATED, Helpers, counting, counts_rel,
+    edge_deleted, edge_fresh, hub_page_deleted, loose_deleted, node_released, parents_moved,
+    turned,
 )
 from .merkle import content_hash
 from .reconcile import (
@@ -846,7 +847,8 @@ def _edge_merge_cypher(rel_type: str, src_label: str, tgt_label: str, *,
         f"UNWIND $batch AS item "
         f"MATCH (a:{src_label} {{urn: item.src}}) "
         f"MATCH (b:{tgt_label} {{urn: item.tgt}}) "
-        f"MERGE (a)-[r:{rel_type}]->(b) "
+        + (edge_fresh(helpers) if counts_rel(helpers, rel_type) else "")
+        + f"MERGE (a)-[r:{rel_type}]->(b) "
         + (EDGE_CREATED if counts_rel(helpers, rel_type) else "")
         + f"SET r += item.gone "
         f"SET r.id = {rid}, r.confidence = item.conf, r.properties = item.props, "
@@ -884,8 +886,8 @@ def _edge_fingerprints_cypher(rel_type: str, src_label: str, tgt_label: str) -> 
 
 def _deleted(rel_type: str, helpers: Optional[Helpers]) -> str:
     """How a statement deletes the relationships ``(a)-[r]->(b)`` it matched: with ``helpers`` on
-    a containment type, each once, counted (``board_helpers``)."""
-    return EDGE_DELETED if counts_rel(helpers, rel_type) else "DELETE r"
+    a containment type, each once, counted (``board_helpers.edge_deleted``)."""
+    return edge_deleted(helpers) if counts_rel(helpers, rel_type) else "DELETE r"
 
 
 def _delete_edge_ids_cypher(rel_type: str, src_label: str, tgt_label: str,

@@ -20,14 +20,26 @@ from backend.app.services.versioning import config
 from backend.app.services.versioning import projection as P
 from backend.app.services.versioning import reconcile
 from backend.app.services.versioning.board_helpers import (
-    DOUBT_OTHER, EDGE_CREATED, EDGE_DELETED, HELPERS, HELPERS_VERSION, MARK_DIRTY, NODE_CREATED,
-    Helpers, Stamp, helpers_ready, hub_page_deleted, loose_deleted, node_released, parents_moved,
-    spelling_key, turned,
+    DOUBT_OTHER, EDGE_CREATED, HELPERS, HELPERS_VERSION, MARK_DIRTY, NODE_CREATED, Helpers, Stamp,
+    edge_deleted, edge_fresh, helpers_ready, hub_page_deleted, loose_deleted, node_released,
+    parents_moved, spelling_key, turned,
 )
 
 H = Helpers.of(["CONTAINS", "has_schema", "contains"])
 T = "['CONTAINS', 'HAS_SCHEMA']"
-RELEASE = "SET a.gxCc = a.gxCc - 1, a.gxGen = a.gxGen + 1, b.gxPc = b.gxPc - 1"
+#: How many containment relationships join ``a`` to ``b``, read before a statement writes.
+JOINING = f"size([(a)-[o]->(b) WHERE toUpper(type(o)) IN {T} | 1])"
+
+
+def _released(last):
+    return (f"SET a.gxGen = a.gxGen + 1, a.gxCc = a.gxCc - CASE WHEN {last} THEN 1 ELSE 0 END, "
+            f"b.gxPc = b.gxPc - CASE WHEN {last} THEN 1 ELSE 0 END")
+
+
+#: Relationships of any type deleted, grouped by their two nodes.
+GROUPED = (f"WITH a, b, rs, size([x IN rs WHERE toUpper(type(x)) IN {T}]) AS gone, "
+           f"{JOINING} AS held FOREACH (x IN rs | DELETE x) "
+           f"FOREACH (_ IN CASE WHEN gone > 0 THEN [1] ELSE [] END | {_released('gone >= held')})")
 
 
 # --- Which relationships contain -------------------------------------------------------------- #
@@ -49,7 +61,7 @@ def test_the_spelling_key_is_reconciles(t):
 def test_the_digest_follows_the_types_and_the_version():
     assert H.digest == Helpers.of(["has_schema", "CONTAINS"]).digest
     assert H.digest != Helpers.of(["CONTAINS"]).digest
-    assert len(H.digest) == 16 and HELPERS_VERSION == 1
+    assert len(H.digest) == 16 and HELPERS_VERSION == 2
 
 
 # --- Without helpers: every statement as before ----------------------------------------------- #
@@ -143,13 +155,17 @@ def test_with_no_containment_types_a_node_still_starts_its_counts_and_keeps_its_
     assert " AS was " not in kept and "gxGen + 1" not in kept
 
 
-def test_a_containment_merge_counts_only_the_relationship_it_makes():
+def test_a_containment_merge_counts_a_child_only_where_it_makes_the_first_relationship_to_it():
     kept = P._edge_merge_cypher("CONTAINS", "Domain", "Table", helpers=H)
     assert kept == ("UNWIND $batch AS item MATCH (a:Domain {urn: item.src}) "
-                    "MATCH (b:Table {urn: item.tgt}) MERGE (a)-[r:CONTAINS]->(b) " + EDGE_CREATED
-                    + _EDGE_SET)
-    assert EDGE_CREATED == ("ON CREATE SET a.gxCc = a.gxCc + 1, a.gxGen = a.gxGen + 1, "
-                            "b.gxPc = b.gxPc + 1 ")
+                    "MATCH (b:Table {urn: item.tgt}) " + edge_fresh(H)
+                    + "MERGE (a)-[r:CONTAINS]->(b) " + EDGE_CREATED + _EDGE_SET)
+    # Whether anything joined the two yet is read before the MERGE writes: a relationship of a
+    # second containment type between them gives no second child, and a re-sent row makes none.
+    assert edge_fresh(H) == f"WITH item, a, b, {JOINING} = 0 AS fresh "
+    assert EDGE_CREATED == ("ON CREATE SET a.gxGen = a.gxGen + 1, "
+                            "a.gxCc = a.gxCc + CASE WHEN fresh THEN 1 ELSE 0 END, "
+                            "b.gxPc = b.gxPc + CASE WHEN fresh THEN 1 ELSE 0 END ")
     # What ``count_landed`` reads is still the statement's one return.
     assert kept.endswith("RETURN count(DISTINCT item.eid)")
     # Another containment type, spelled as an owned key spells it.
@@ -157,37 +173,40 @@ def test_a_containment_merge_counts_only_the_relationship_it_makes():
 
 
 @pytest.mark.parametrize("name", ["edge delete by id", "edge delete by key", "edge delete"])
-def test_a_containment_delete_takes_each_relationship_once_then_counts_it(name):
+def test_a_containment_delete_takes_each_relationship_once_and_counts_the_last_between_two(name):
     build, before = AS_BEFORE[name]
-    assert build(H) == before.removesuffix("DELETE r") + EDGE_DELETED
-    assert EDGE_DELETED == f"WITH DISTINCT a, r, b DELETE r {RELEASE}"
+    assert build(H) == before.removesuffix("DELETE r") + edge_deleted(H)
+    # Grouped by the two nodes, and how many joined them read before any is deleted.
+    assert edge_deleted(H) == (
+        "WITH DISTINCT a, r, b WITH a, b, collect(r) AS rs "
+        f"WITH a, b, rs, {JOINING} AS held "
+        f"FOREACH (x IN rs | DELETE x) {_released('size(rs) >= held')}")
 
 
 def test_a_loose_delete_counts_only_the_relationships_that_contain():
     assert P._delete_loose_edges_cypher(H) == (
         "UNWIND $ids AS i MATCH (a)-[r]->(b) WHERE id(r) = i " + loose_deleted(H))
-    assert loose_deleted(H) == (
-        f"WITH DISTINCT a, r, b, toUpper(type(r)) IN {T} AS c DELETE r "
-        f"FOREACH (_ IN CASE WHEN c THEN [1] ELSE [] END | {RELEASE})")
+    assert loose_deleted(H) == "WITH DISTINCT a, r, b WITH a, b, collect(r) AS rs " + GROUPED
 
 
 @pytest.mark.parametrize("name", ["node delete", "node delete by id", "node delete by pair"])
 def test_a_node_delete_releases_its_containment_first(name):
     build, before = AS_BEFORE[name]
     assert build(H) == before.removesuffix("DETACH DELETE n") + node_released(H) + "DETACH DELETE n"
-    # Two comprehensions with names of their own: sharing them, FalkorDB returned the second empty.
+    # Each parent and child once, however many relationships join it to the node.
     assert node_released(H) == (
-        f"WITH n, [(gp)-[gr]->(n) WHERE toUpper(type(gr)) IN {T} | gp] AS gps, "
-        f"[(n)-[gs]->(gc) WHERE toUpper(type(gs)) IN {T} | gc] AS gcs "
+        f"WITH n OPTIONAL MATCH (gp)-[gr]->(n) WHERE toUpper(type(gr)) IN {T} "
+        "WITH n, collect(DISTINCT gp) AS gps "
+        f"OPTIONAL MATCH (n)-[gs]->(gc) WHERE toUpper(type(gs)) IN {T} "
+        "WITH n, gps, collect(DISTINCT gc) AS gcs "
         "FOREACH (x IN gps | SET x.gxCc = x.gxCc - 1, x.gxGen = x.gxGen + 1) "
         "FOREACH (y IN gcs | SET y.gxPc = y.gxPc - 1) ")
 
 
-def test_a_hubs_page_counts_each_relationship_that_contains():
+def test_a_hubs_page_counts_the_last_containment_between_two():
     assert hub_page_deleted(H) == (
         "MATCH (n)-[r]-() WITH DISTINCT r LIMIT $k "
-        f"WITH r, startNode(r) AS a, endNode(r) AS b, toUpper(type(r)) IN {T} AS c "
-        f"DELETE r FOREACH (_ IN CASE WHEN c THEN [1] ELSE [] END | {RELEASE})")
+        "WITH r, startNode(r) AS a, endNode(r) AS b WITH a, b, collect(r) AS rs " + GROUPED)
 
 
 # --- The pass ------------------------------------------------------------------------------- #

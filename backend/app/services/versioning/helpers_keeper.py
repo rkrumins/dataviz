@@ -130,10 +130,8 @@ _WORDS = "UNWIND $rows AS r MATCH (n) WHERE ID(n) = r.i SET n.gxAlt = r.w"
 def window_cypher(helpers: Helpers) -> str:
     """One window of node ids (``$lo`` to ``$hi``, a seek): each node's counts recounted and set,
     its generation where it has none; returns each one's id, name and words, for the words."""
-    t = helpers.types
     return (f"MATCH (n) WHERE ID(n) >= $lo AND ID(n) < $hi AND {not_derived_clause('n')} "
-            f"WITH n, size([(n)-[o]->() WHERE toUpper(type(o)) IN {t} | 1]) AS cc, "
-            f"size([()-[i]->(n) WHERE toUpper(type(i)) IN {t} | 1]) AS pc "
+            f"{_recount(helpers)} "
             "SET n.gxCc = cc, n.gxPc = pc, "
             "n.gxGen = coalesce(n.gxGen, toInteger(rand() * 1000000000)) "
             "RETURN ID(n), n.displayName, n.gxAlt")
@@ -145,14 +143,22 @@ def words_of(name) -> Optional[str]:
     return words_field(name) if isinstance(name, str) else None
 
 
+def _recount(helpers: Helpers) -> str:
+    """The matched node ``n``'s children and parents, as ``cc`` and ``pc``: each node a
+    containment relationship joins it to, once however many do (``board_helpers``)."""
+    t = helpers.types
+    return (f"OPTIONAL MATCH (n)-[o]->(x) WHERE toUpper(type(o)) IN {t} "
+            "WITH n, count(DISTINCT x) AS cc "
+            f"OPTIONAL MATCH (y)-[i]->(n) WHERE toUpper(type(i)) IN {t} "
+            "WITH n, cc, count(DISTINCT y) AS pc")
+
+
 def drift_cypher(helpers: Helpers) -> str:
     """Nodes drawn by id (``$ids``, a seek each): each one's helpers beside a recount, and its
     name — what the drift check compares."""
-    t = helpers.types
     return (f"UNWIND $ids AS k MATCH (n) WHERE ID(n) = k AND {not_derived_clause('n')} "
-            "RETURN ID(n), n.gxCc, n.gxPc, n.gxGen, n.gxAlt, n.displayName, "
-            f"size([(n)-[o]->() WHERE toUpper(type(o)) IN {t} | 1]), "
-            f"size([()-[i]->(n) WHERE toUpper(type(i)) IN {t} | 1])")
+            f"{_recount(helpers)} "
+            "RETURN ID(n), n.gxCc, n.gxPc, n.gxGen, n.gxAlt, n.displayName, cc, pc")
 
 
 def _what_drifted(row) -> Optional[str]:

@@ -4,8 +4,9 @@ A scratch key is written without the helpers, as a seed or a load writes one: no
 labels, some holding stale helpers, some names not text; containment of two types (one spelled in
 lower case), lineage, parallel copies, self-loops, a shared child and a cycle. Then
 ``backfill_key`` writes it whole in small windows, and every node's ``gxCc`` and ``gxPc`` must
-equal a recount, each hold a generation and its name's words, and the stamp be ready, with the
-parent count's index made — also:
+equal a recount of its children and parents (each once, however many relationships join them),
+each hold a generation and its name's words, and the stamp be ready, with the parent count's
+index made — also:
 - when it is stopped part-way and run again (it goes on from its cursor);
 - when the projector's passes, keeping the helpers, write the key between its windows;
 - when a pass that keeps none writes between them (it marks the stamp dirty: from the first id
@@ -107,10 +108,10 @@ async def _check(g, helpers=H):
     t = helpers.types
     rows = await _rows(
         g, f"MATCH (n) WHERE NOT n:{HELPER_META_LABEL} "
-           f"OPTIONAL MATCH (n)-[o]->() WHERE toUpper(type(o)) IN {t} "
-           "WITH n, count(o) AS cc "
-           f"OPTIONAL MATCH ()-[i]->(n) WHERE toUpper(type(i)) IN {t} "
-           "RETURN id(n), n.displayName, n.gxCc, n.gxPc, n.gxGen, n.gxAlt, cc, count(i)")
+           f"OPTIONAL MATCH (n)-[o]->(x) WHERE toUpper(type(o)) IN {t} "
+           "WITH n, count(DISTINCT x) AS cc "
+           f"OPTIONAL MATCH (y)-[i]->(n) WHERE toUpper(type(i)) IN {t} "
+           "RETURN id(n), n.displayName, n.gxCc, n.gxPc, n.gxGen, n.gxAlt, cc, count(DISTINCT y)")
     assert rows, "an empty key proves nothing"
     for nid, name, gcc, gpc, gen, alt, cc, pc in rows:
         assert (gcc, gpc) == (cc, pc), (SEED, nid, gcc, gpc, cc, pc)
@@ -296,9 +297,35 @@ async def _trusted_key(g, rng):
 def test_a_change_behind_the_projectors_back_is_drift(change, found):
     async def body(g, rng):
         ids = await _trusted_key(g, rng)
-        await _rows(g, change, {"i": ids[10], "j": ids[11]})
+        await _rows(g, change, {"i": ids[10], "j": await _not_held_by(g, ids, ids[10])})
         drift = await hk.check_key(g, H, sample=EVERY)
         assert drift is not None and found in drift, (SEED, drift)
+    _run(body)
+
+
+async def _held_by(g, parent):
+    return {r[0] for r in await _rows(g, f"MATCH (a)-[o]->(b) WHERE id(a) = $i AND "
+                                         f"toUpper(type(o)) IN {H.types} RETURN id(b)",
+                                      {"i": parent})}
+
+
+async def _not_held_by(g, ids, parent):
+    """A node that ``parent`` holds through no containment: joining them makes a child."""
+    held = await _held_by(g, parent)
+    return next(i for i in ids if i != parent and i not in held)
+
+
+@pytest.mark.parametrize("rel", [CONTAINS, SCHEMA])
+def test_a_second_relationship_to_a_child_behind_its_back_is_no_drift(rel):
+    """Containment of either type to a node already held is no other child (a parallel copy, a
+    second type): the counts hold."""
+    async def body(g, rng):
+        await _trusted_key(g, rng)
+        parent, child = (await _rows(g, f"MATCH (a)-[o]->(b) WHERE toUpper(type(o)) IN {H.types} "
+                                        "RETURN id(a), id(b) ORDER BY id(a), id(b) LIMIT 1"))[0]
+        await _rows(g, f"MATCH (a), (b) WHERE id(a) = $i AND id(b) = $j CREATE (a)-[:{rel}]->(b)",
+                    {"i": parent, "j": child})
+        assert await hk.check_key(g, H, sample=EVERY) is None
     _run(body)
 
 

@@ -7,8 +7,10 @@ internal id, anchored and loose (a full replay); nodes deleted by urn (a window)
 (a full replay) and by urn and entity id (the tombstone sweep), a node with its child in one
 batch, rows repeated; nodes re-keyed and re-typed in place; a hub's relationships deleted a page
 at a time before it; a window applied twice; a held statement replayed; parallel copies, a
-shared child, cycles and self-loops among them. After each window:
-- every node's ``gxCc`` and ``gxPc`` equal a recount of its containment relationships;
+shared child, two containment types between the same two nodes, cycles and self-loops among
+them. After each window:
+- every node's ``gxCc`` and ``gxPc`` equal a recount of its children and parents: each node a
+  containment relationship joins it to, once however many do;
 - a node that predates the helpers holds none of the counts, whatever was written around it;
 - every parent whose list of children changed (a child added or removed, renamed, re-keyed or
   re-typed) has moved on a generation;
@@ -115,14 +117,12 @@ class _Key:
         for a, b in zip(olds, olds[1:]):
             await self._raw_edge(CONTAINS, a, b)
 
-    async def _raw_edge(self, rel, a, b, *, counted=False):
-        """A relationship the projector did not make: a predating one, or (``counted``) a
-        parallel copy a backfill counted."""
+    async def _raw_edge(self, rel, a, b):
+        """A relationship the projector did not make: a predating one, or a parallel copy of one
+        it made, which a backfill counts as no other child."""
         na, nb = self.nodes[a], self.nodes[b]
-        bump = (" SET x.gxCc = x.gxCc + 1, x.gxGen = x.gxGen + 1, y.gxPc = y.gxPc + 1"
-                if counted else "")
         await self.q(f"MATCH (x:{na['label']} {{urn: $a}}), (y:{nb['label']} {{urn: $b}}) "
-                     f"CREATE (x)-[:{rel} {{id: $i}}]->(y){bump}",
+                     f"CREATE (x)-[:{rel} {{id: $i}}]->(y)",
                      {"a": na["urn"], "b": nb["urn"], "i": self._eid("raw")})
 
     # --- The ops, each through the projector's own path ----------------------------------- #
@@ -281,7 +281,7 @@ class _Key:
         keys = [k for k in self.edges if k[0] != FLOWS]
         if keys:
             rel, a, b = self.rng.choice(sorted(keys))
-            await self._raw_edge(rel, a, b, counted=True)
+            await self._raw_edge(rel, a, b)
 
     async def apply_again(self, last):
         """The window just applied, sent again (a pass cut short): nothing counts twice. Only
@@ -329,16 +329,17 @@ class _Key:
 
 
 async def _snapshot(key: _Key):
-    """Each node, by internal id and entity id: its helpers, name, the containment relationships
-    leaving it (each with its child's urn, labels and name) and how many arrive."""
+    """Each node, by internal id and entity id: its helpers, name, its children (each once, with
+    its urn, labels and name, however many containment relationships reach it) and how many
+    parents it has."""
     rows = await key.q(
         f"MATCH (n) WHERE NOT n:{HELPER_META_LABEL} "
         f"OPTIONAL MATCH (n)-[o]->(c) WHERE toUpper(type(o)) IN {H.types} "
-        "WITH n, collect(CASE WHEN o IS NULL THEN NULL "
-        "ELSE [id(o), c.urn, labels(c), c.displayName] END) AS kids "
-        f"OPTIONAL MATCH ()-[i]->(n) WHERE toUpper(type(i)) IN {H.types} "
+        "WITH n, collect(DISTINCT CASE WHEN o IS NULL THEN NULL "
+        "ELSE [id(c), c.urn, labels(c), c.displayName] END) AS kids "
+        f"OPTIONAL MATCH (p)-[i]->(n) WHERE toUpper(type(i)) IN {H.types} "
         "RETURN id(n), n.entityId, n.displayName, n.gxCc, n.gxPc, n.gxGen, n.gxAlt, kids, "
-        "count(i)")
+        "count(DISTINCT p)")
     return {(nid, eid): SimpleNamespace(name=name, cc=cc, pc=pc, gen=gen, alt=alt,
                                         kids=sorted(map(repr, kids)), parents=parents)
             for nid, eid, name, cc, pc, gen, alt, kids, parents in rows}

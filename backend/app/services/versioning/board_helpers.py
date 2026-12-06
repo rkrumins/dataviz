@@ -1,9 +1,11 @@
 """The board's stored helpers: what the projector keeps on the nodes of a key it owns, so the
 board's reads at scale need not count children or split names live (R6, PS3).
 
-- ``gxCc``: the containment relationships that leave the node — its children, one per
-  relationship, as the readers count them live (``count(child)``).
-- ``gxPc``: those that arrive — its parents. A root holds 0.
+- ``gxCc``: the node's children — each node a containment relationship reaches from it, once
+  however many reach it (two containment types between the same two nodes, a legacy parallel
+  copy): one card on the board, and what FalkorDB's typed traversals count live (``count(child)``
+  takes such copies once).
+- ``gxPc``: its parents, counted the same way. A root holds 0.
 - ``gxGen``: the node's generation as a parent. It moves in the same statement as anything that
   moves a list of its children: a child added or removed, renamed, re-keyed or re-typed. It starts
   at random, so a parent made again under a reused internal id never matches a list kept for the
@@ -30,12 +32,17 @@ that writes a key without keeping them marks it dirty (:data:`MARK_DIRTY`), and 
 keeps other ones than the stamp's (:data:`DOUBT_OTHER`). Readers take them by one rule,
 :func:`helpers_ready`.
 
+A relationship moves a count only where it is the first containment between its two nodes (a
+create) or the last (a delete). Each statement reads how many join them before it writes — grouped
+by the two nodes, so rows repeated or relationships of two types count once — and never reads its
+own writes back.
+
 The statements' forms were proven on FalkorDB 4.18 against a recount: re-sent rows, a shared
-child, a self-loop, parallel copies, a parent with null counts, a repeated id, a node deleted with
-its child in one batch, and a hub's relationships deleted a page at a time. Two things it showed
-shape them: a pattern comprehension is bound with ``WITH`` before a ``FOREACH`` reads it, and two
-comprehensions in one statement take names of their own (sharing ``x`` and ``r``, the second
-came back empty).
+child, a self-loop, parallel copies, two containment types between the same two nodes, a parent
+with null counts, a repeated id, a node deleted with its child in one batch, and a hub's
+relationships deleted a page at a time. Two things it showed shape them: a pattern comprehension
+is bound with ``WITH`` before a ``FOREACH`` reads it, and two comprehensions in one statement take
+names of their own (sharing ``x`` and ``r``, the second came back empty).
 """
 from __future__ import annotations
 
@@ -49,7 +56,7 @@ from backend.common.derived_artifacts import HELPER_META_LABEL
 
 #: Bumped when what the helpers mean, or how they are written, changes: a stamp of another
 #: version is not trusted, and the backfill writes them again.
-HELPERS_VERSION = 1
+HELPERS_VERSION = 2
 
 #: Both marks below return whether the stamp was one readers trusted until then (ready and
 #: clean): they are told when it was (:func:`turned`).
@@ -185,40 +192,74 @@ def counts_rel(helpers: Optional[Helpers], rel: str) -> bool:
 NODE_CREATED = ("ON CREATE SET n.gxCc = 0, n.gxPc = 0, "
                 "n.gxGen = toInteger(rand() * 1000000000) ")
 
-#: A containment ``MERGE (a)-[r]->(b)`` counts the relationship where it made one, never where it
-#: found one: a re-sent row counts nothing.
-EDGE_CREATED = ("ON CREATE SET a.gxCc = a.gxCc + 1, a.gxGen = a.gxGen + 1, "
-                "b.gxPc = b.gxPc + 1 ")
+def _joining(helpers: Helpers) -> str:
+    """How many containment relationships go from ``a`` to ``b``, any type: read before a
+    statement writes, so that a child counts once however many reach it."""
+    return f"size([(a)-[o]->(b) WHERE toUpper(type(o)) IN {helpers.types} | 1])"
 
-#: The decrements for one containment relationship ``a -> b``.
-_RELEASE = "SET a.gxCc = a.gxCc - 1, a.gxGen = a.gxGen + 1, b.gxPc = b.gxPc - 1"
 
-#: Deletes the matched containment relationships ``(a)-[r]->(b)``, each once however many rows
-#: found it, and counts each.
-EDGE_DELETED = f"WITH DISTINCT a, r, b DELETE r {_RELEASE}"
+def edge_fresh(helpers: Helpers) -> str:
+    """Before a containment ``MERGE (a)-[r]->(b)`` (rows ``item``): whether no containment
+    relationship joins ``a`` to ``b`` yet, as ``fresh`` (:data:`EDGE_CREATED`)."""
+    return f"WITH item, a, b, {_joining(helpers)} = 0 AS fresh "
+
+
+#: A containment ``MERGE (a)-[r]->(b)`` that made a relationship: ``a`` moves on a generation, and
+#: gains ``b`` as a child (``b`` gains ``a`` as a parent) where nothing joined them before
+#: (:func:`edge_fresh`). One that found its relationship counts nothing: a re-sent row, or a row
+#: repeated in the batch.
+EDGE_CREATED = ("ON CREATE SET a.gxGen = a.gxGen + 1, "
+                "a.gxCc = a.gxCc + CASE WHEN fresh THEN 1 ELSE 0 END, "
+                "b.gxPc = b.gxPc + CASE WHEN fresh THEN 1 ELSE 0 END ")
+
+
+def _released(last: str) -> str:
+    """``a`` moves on a generation, and loses ``b`` as a child (``b`` loses ``a`` as a parent)
+    where ``last`` holds: what was deleted was all the containment that joined them."""
+    return (f"SET a.gxGen = a.gxGen + 1, a.gxCc = a.gxCc - CASE WHEN {last} THEN 1 ELSE 0 END, "
+            f"b.gxPc = b.gxPc - CASE WHEN {last} THEN 1 ELSE 0 END")
+
+
+def edge_deleted(helpers: Helpers) -> str:
+    """Deletes the matched containment relationships ``(a)-[r]->(b)``, each once however many rows
+    found it, grouped by their two nodes: those two are counted apart where these were all that
+    joined them."""
+    return ("WITH DISTINCT a, r, b WITH a, b, collect(r) AS rs "
+            f"WITH a, b, rs, {_joining(helpers)} AS held "
+            f"FOREACH (x IN rs | DELETE x) {_released('size(rs) >= held')}")
+
+
+def _grouped_delete(helpers: Helpers) -> str:
+    """Deletes the relationships ``rs`` between ``a`` and ``b``, of any type; where those that
+    contain were all the containment that joined the two, they are counted apart."""
+    return (f"WITH a, b, rs, size([x IN rs WHERE toUpper(type(x)) IN {helpers.types}]) AS gone, "
+            f"{_joining(helpers)} AS held FOREACH (x IN rs | DELETE x) "
+            f"FOREACH (_ IN CASE WHEN gone > 0 THEN [1] ELSE [] END | {_released('gone >= held')})")
 
 
 def loose_deleted(helpers: Helpers) -> str:
-    """Deletes the matched relationships ``(a)-[r]->(b)`` of any type, each once, and counts each
-    that contains."""
-    return (f"WITH DISTINCT a, r, b, toUpper(type(r)) IN {helpers.types} AS c DELETE r "
-            f"FOREACH (_ IN CASE WHEN c THEN [1] ELSE [] END | {_RELEASE})")
+    """Deletes the matched relationships ``(a)-[r]->(b)`` of any type, each once, grouped by their
+    two nodes (:func:`_grouped_delete`)."""
+    return f"WITH DISTINCT a, r, b WITH a, b, collect(r) AS rs {_grouped_delete(helpers)}"
 
 
 def hub_page_deleted(helpers: Helpers) -> str:
     """A page of a hub node ``n``'s relationships deleted before the node itself (``$k`` of
-    them), each counted that contains."""
-    return (f"MATCH (n)-[r]-() WITH DISTINCT r LIMIT $k "
-            f"WITH r, startNode(r) AS a, endNode(r) AS b, toUpper(type(r)) IN {helpers.types} AS c "
-            f"DELETE r FOREACH (_ IN CASE WHEN c THEN [1] ELSE [] END | {_RELEASE})")
+    them), grouped by their two nodes (:func:`_grouped_delete`)."""
+    return ("MATCH (n)-[r]-() WITH DISTINCT r LIMIT $k "
+            "WITH r, startNode(r) AS a, endNode(r) AS b WITH a, b, collect(r) AS rs "
+            f"{_grouped_delete(helpers)}")
 
 
 def node_released(helpers: Helpers) -> str:
-    """Before a matched node ``n`` is deleted: its parents lose a child (and move on a
-    generation), its children a parent, one per relationship. The caller sends each node once."""
+    """Before a matched node ``n`` is deleted: each node it is a child of loses a child (and moves
+    on a generation), each node it holds loses a parent — once each, however many containment
+    relationships join them. A node matched twice is released once."""
     t = helpers.types
-    return (f"WITH n, [(gp)-[gr]->(n) WHERE toUpper(type(gr)) IN {t} | gp] AS gps, "
-            f"[(n)-[gs]->(gc) WHERE toUpper(type(gs)) IN {t} | gc] AS gcs "
+    return (f"WITH n OPTIONAL MATCH (gp)-[gr]->(n) WHERE toUpper(type(gr)) IN {t} "
+            "WITH n, collect(DISTINCT gp) AS gps "
+            f"OPTIONAL MATCH (n)-[gs]->(gc) WHERE toUpper(type(gs)) IN {t} "
+            "WITH n, gps, collect(DISTINCT gc) AS gcs "
             "FOREACH (x IN gps | SET x.gxCc = x.gxCc - 1, x.gxGen = x.gxGen + 1) "
             "FOREACH (y IN gcs | SET y.gxPc = y.gxPc - 1) ")
 

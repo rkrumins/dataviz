@@ -334,8 +334,10 @@ def test_the_window_statement():
         "AND NOT '_AggMeta' IN labels(n) AND NOT '_Projection' IN labels(n) "
         "AND NOT '_PropReserve' IN labels(n) AND NOT '_GVProjMeta' IN labels(n) "
         "AND NOT '_GVHelperMeta' IN labels(n) "
-        "WITH n, size([(n)-[o]->() WHERE toUpper(type(o)) IN ['CONTAINS', 'HAS_COLUMN'] | 1]) "
-        "AS cc, size([()-[i]->(n) WHERE toUpper(type(i)) IN ['CONTAINS', 'HAS_COLUMN'] | 1]) AS pc "
+        "OPTIONAL MATCH (n)-[o]->(x) WHERE toUpper(type(o)) IN ['CONTAINS', 'HAS_COLUMN'] "
+        "WITH n, count(DISTINCT x) AS cc "
+        "OPTIONAL MATCH (y)-[i]->(n) WHERE toUpper(type(i)) IN ['CONTAINS', 'HAS_COLUMN'] "
+        "WITH n, cc, count(DISTINCT y) AS pc "
         "SET n.gxCc = cc, n.gxPc = pc, "
         "n.gxGen = coalesce(n.gxGen, toInteger(rand() * 1000000000)) "
         "RETURN ID(n), n.displayName, n.gxAlt")
@@ -593,9 +595,11 @@ def test_the_drift_statement():
         "AND NOT '_AggMeta' IN labels(n) AND NOT '_Projection' IN labels(n) "
         "AND NOT '_PropReserve' IN labels(n) AND NOT '_GVProjMeta' IN labels(n) "
         "AND NOT '_GVHelperMeta' IN labels(n) "
-        "RETURN ID(n), n.gxCc, n.gxPc, n.gxGen, n.gxAlt, n.displayName, "
-        "size([(n)-[o]->() WHERE toUpper(type(o)) IN ['CONTAINS', 'HAS_COLUMN'] | 1]), "
-        "size([()-[i]->(n) WHERE toUpper(type(i)) IN ['CONTAINS', 'HAS_COLUMN'] | 1])")
+        "OPTIONAL MATCH (n)-[o]->(x) WHERE toUpper(type(o)) IN ['CONTAINS', 'HAS_COLUMN'] "
+        "WITH n, count(DISTINCT x) AS cc "
+        "OPTIONAL MATCH (y)-[i]->(n) WHERE toUpper(type(i)) IN ['CONTAINS', 'HAS_COLUMN'] "
+        "WITH n, cc, count(DISTINCT y) AS pc "
+        "RETURN ID(n), n.gxCc, n.gxPc, n.gxGen, n.gxAlt, n.displayName, cc, pc")
 
 
 def _rows_projector(row=None, fails=None):
