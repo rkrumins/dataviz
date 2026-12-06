@@ -51,6 +51,8 @@ def _recording_provider(ident=None, projection_mode=None):
     async def ro(cypher, params=None, timeout=None, **kw):
         if cypher == STAMP_READ:        # the board helpers' stamp: none here, so every count is live
             return _Result([])
+        if cypher.startswith("CALL db.relationshipTypes() YIELD relationshipType RETURN relationshipType, "):
+            return _Result([["HAS", "HAS"], ["FLOWS", "FLOWS"]])    # the key's own spellings
         rec.append(cypher)
         if "db.labels()" in cypher:
             return _Result([["Col"]])
@@ -443,6 +445,12 @@ _NOT_DERIVED = ("NOT '_GVRollupMeta' IN labels(n) AND NOT '_AggMeta' IN labels(n
                 "NOT '_GVHelperMeta' IN labels(n)")
 for _name in ("nodes.top", "nodes.top_roots", "nodes.top_search_cursor"):
     _GOLDEN_CONFORMING[_name] = [q.replace("NOT (n)<-[:HAS]-()", f"NOT (n)<-[:HAS]-() AND {_NOT_DERIVED}")
+                                 for q in _GOLDEN_CONFORMING[_name]]
+#: A page's lineage legs typed with the key's own spellings of the lineage types, where each
+#: relationship's type was tested (R6.3c).
+for _name in ("children.page", "children.page_labeled", "children.siblings", "children.search_cursor",
+              "children.batch_siblings"):
+    _GOLDEN_CONFORMING[_name] = [q.replace("[lr]", "[lr:`FLOWS`]").replace(" AND toUpper(type(lr)) IN $lineageUpper", "")
                                  for q in _GOLDEN_CONFORMING[_name]]
 
 #: A page at a cursor compares the name and identity taken as values, never the node's own name: a

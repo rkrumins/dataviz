@@ -159,6 +159,25 @@ def _sanitize_label(s: str) -> str:
     return "".join(c if c.isalnum() or c == "_" else "_" for c in str(s))
 
 
+#: The most rows one board statement returns: a reply past the server's row cap is cut, silently.
+_BOARD_ROW_CAP = 10_000
+
+
+def _batch_groups(asks: List[Dict[str, Any]], limit: int) -> List[Tuple[int, List[Dict[str, Any]]]]:
+    """A label's parents in a children batch, as ``(window, parents)`` statements. Each parent pays
+    for its own depth: grouped by the rows its page needs read in order (its offset, the page and
+    the probe row) rounded up to a power of two — one window for the whole label made a parent at
+    offset 0 order and collect 50,101 children because another was at 50,000. And each group is cut
+    so that its pages (``limit + 1`` rows each) stay within one reply's rows."""
+    groups: Dict[int, List[Dict[str, Any]]] = {}
+    for ask in asks:
+        need = int(ask["skip"]) + limit + 1
+        groups.setdefault(1 << (need - 1).bit_length(), []).append(ask)
+    per = max(1, _BOARD_ROW_CAP // (limit + 1))
+    return [(window, group[i:i + per]) for window, group in sorted(groups.items())
+            for i in range(0, len(group), per)]
+
+
 # ── Keyset pagination cursor ────────────────────────────────────────────────
 #
 # displayName is NOT unique. A real graph holds hundreds of children all called
@@ -4903,6 +4922,7 @@ class FalkorDBProvider(GraphDataProvider):
         # The board helpers' stamp: read again, and a read of it under way not kept.
         self._helpers_stamp_memo = None
         self._helpers_stamp_era = getattr(self, "_helpers_stamp_era", 0) + 1
+        self._rel_types_memo = None             # the key's relationship types: read again
         # The shared content caches keyed by what moved: urn → label (a stale label
         # anchors a lookup on the OLD label and finds nothing — the node reads as
         # missing) and ancestor chains (a moved container). Shared across processes;
@@ -6397,6 +6417,34 @@ class FalkorDBProvider(GraphDataProvider):
         res = await self._ro_query("CALL db.labels() YIELD label RETURN label", op="toplevel.labels")
         return sorted("`" + str(r[0]).replace("`", "``") + "`" for r in (res.result_set or [])
                       if r and r[0] and not is_derived_label(str(r[0])))
+
+    #: How long the key's relationship types are held without a moved generation
+    #: (``_forget_graph_state`` forgets them at once): a loader writing a customer's key can add a
+    #: spelling that no generation announces.
+    _REL_TYPES_TTL_S = 10.0
+
+    async def _lineage_spellings(self, wanted_upper: List[str]) -> Optional[List[str]]:
+        """The key's own spellings of the relationship types ``wanted_upper`` names, quoted: every
+        type ``db.relationshipTypes()`` lists whose upper case (the server's ``toUpper``, as a
+        lineage leg's type test took it) is one of them. A leg typed with them walks only those
+        relationships of each node it starts from, where testing each one's type walked them all
+        (a container on a page, all its children). Read once per graph generation and again
+        ``_REL_TYPES_TTL_S`` after; None when it could not be read (the leg tests types, as before),
+        and empty when the key holds none (no lineage to read)."""
+        memo = getattr(self, "_rel_types_memo", None)
+        now = time.monotonic()
+        if memo is None or now - memo[1] >= self._REL_TYPES_TTL_S:
+            try:
+                res = await self._ro_query(
+                    "CALL db.relationshipTypes() YIELD relationshipType "
+                    "RETURN relationshipType, toUpper(relationshipType)", op="schema.relTypes")
+            except Exception as exc:  # noqa: BLE001 — the leg tests each relationship's type
+                logger.debug("relationship types of %s not read: %s", self._graph_name, exc)
+                return None
+            memo = self._rel_types_memo = (
+                [(str(r[0]), str(r[1])) for r in (res.result_set or []) if r and r[0] is not None], now)
+        wanted = set(wanted_upper)
+        return sorted("`" + name.replace("`", "``") + "`" for name, upper in memo[0] if upper in wanted)
 
     def _get_lineage_edge_types(self) -> Set[str]:
         """Return the authoritative lineage edge type set.
@@ -7963,20 +8011,26 @@ class FalkorDBProvider(GraphDataProvider):
                 t for t in self._get_lineage_edge_types() if t
             ]
             lineage_params: Dict[str, Any] = {"pageUrns": page_urns}
+            spellings: Optional[List[str]] = None
             if effective_lineage:
                 # Case-INSENSITIVE match. A rebuild reseeds edges with the type spelling stored in
                 # the Postgres payload, and the reader's ontology→observed alias map can be stale
                 # (a projection rebuild does NOT invalidate resolved_ontology_cache), so a
-                # case-sensitive `[lr:Type]` alternation silently misses a differently-cased stored
-                # spelling → raw lineage edges vanish from the canvas. Matching on
-                # `toUpper(type(lr))` renders them regardless of stored casing / alias freshness.
-                # This lineage step is already page-scoped (a.urn IN $bucketUrns AND b.urn IN
-                # $pageUrns), so the untyped scan is over a tiny neighborhood. (Containment step 1
-                # keeps its typed alternation — a deliberate hub-node index optimization, and its
-                # canonical-uppercase types already match.)
-                lr_pattern = "[lr]"
-                lineage_where = "AND toUpper(type(lr)) IN $lineageUpper "
-                lineage_params["lineageUpper"] = [_sanitize_label(t).upper() for t in effective_lineage]
+                # case-sensitive `[lr:Type]` alternation of the ontology's spellings silently
+                # misses a differently-cased stored one → raw lineage edges vanish from the canvas.
+                # The alternation is of every spelling the key itself holds whose upper case is a
+                # lineage type (`_lineage_spellings`), so it matches what testing
+                # `toUpper(type(lr))` on each relationship matched — without walking every
+                # relationship of each node it starts from: a container on the page has its
+                # children's too. Where the key's types can't be read, each type is tested, as before.
+                upper = [_sanitize_label(t).upper() for t in effective_lineage]
+                spellings = await self._lineage_spellings(upper)
+                if spellings is None:
+                    lr_pattern = "[lr]"
+                    lineage_where = "AND toUpper(type(lr)) IN $lineageUpper "
+                    lineage_params["lineageUpper"] = upper
+                else:
+                    lr_pattern, lineage_where = f"[lr:{'|'.join(spellings)}]", ""
             else:
                 lr_pattern, lineage_where = "[lr]", "AND NOT type(lr) IN $excludeTypes "
                 lineage_params["excludeTypes"] = exclude_types
@@ -8025,7 +8079,9 @@ class FalkorDBProvider(GraphDataProvider):
                     lineage_failures.append(type(exc).__name__)
                     return []
 
-            if siblings_scope:
+            if spellings == []:
+                lineage_rows = []               # the key holds none of these types
+            elif siblings_scope:
                 buckets = await self._label_buckets(child_urns)
                 lineage_rows = await asyncio.gather(*[
                     _sibling_lineage_for(label, bucket, outgoing)
@@ -8131,27 +8187,25 @@ class FalkorDBProvider(GraphDataProvider):
             if not label:
                 alone.extend(firsts[u] for u in urns)
                 continue
-            bucket = [asks[u] for u in urns]
-            # Deep enough for the deepest offset in the bucket, plus the probe row.
-            window = max(a["skip"] for a in bucket) + limit + 1
-            result = await self._ro_query(
-                "UNWIND $parents AS q "
-                "CALL { WITH q "
-                f"MATCH (p:{label})-[r:{rel_alt}]->(c) WHERE {_ident_cmp(ident, 'p', '=', 'q.urn')} "
-                f"AND (q.cn IS NULL OR c.displayName {cmp} q.cn "
-                f"OR (q.cu IS NOT NULL AND c.displayName = q.cn AND {c_of} {cmp} q.cu)) "
-                f"WITH r, c ORDER BY c.displayName{dir_kw}, {c_of}{dir_kw}, id(c){dir_kw} LIMIT $window "
-                "RETURN collect([c, type(r), properties(r)]) AS page } "
-                "WITH q, page[q.skip..q.skip + $lim] AS page "
-                "UNWIND range(0, size(page) - 1) AS i "
-                "WITH q, i, page[i][0] AS c, page[i][1] AS relType, page[i][2] AS rprops "
-                f"{count_head}, q.urn AS parentUrn, relType, rprops, i",
-                params={"parents": bucket, "window": window, "lim": limit + 1},
-                timeout=FALKORDB_CHILDREN_QUERY_TIMEOUT_SECS,
-                op="children.batch",
-            )
-            for row in result.result_set or []:
-                rows_of[row[2]].append(row)
+            for window, group in _batch_groups([asks[u] for u in urns], limit):
+                result = await self._ro_query(
+                    "UNWIND $parents AS q "
+                    "CALL { WITH q "
+                    f"MATCH (p:{label})-[r:{rel_alt}]->(c) WHERE {_ident_cmp(ident, 'p', '=', 'q.urn')} "
+                    f"AND (q.cn IS NULL OR c.displayName {cmp} q.cn "
+                    f"OR (q.cu IS NOT NULL AND c.displayName = q.cn AND {c_of} {cmp} q.cu)) "
+                    f"WITH r, c ORDER BY c.displayName{dir_kw}, {c_of}{dir_kw}, id(c){dir_kw} LIMIT $window "
+                    "RETURN collect([c, type(r), properties(r)]) AS page } "
+                    "WITH q, page[q.skip..q.skip + $lim] AS page "
+                    "UNWIND range(0, size(page) - 1) AS i "
+                    "WITH q, i, page[i][0] AS c, page[i][1] AS relType, page[i][2] AS rprops "
+                    f"{count_head}, q.urn AS parentUrn, relType, rprops, i",
+                    params={"parents": group, "window": window, "lim": limit + 1},
+                    timeout=FALKORDB_CHILDREN_QUERY_TIMEOUT_SECS,
+                    op="children.batch",
+                )
+                for row in result.result_set or []:
+                    rows_of[row[2]].append(row)
 
         out: Dict[str, ChildrenWithEdgesResult] = {}
         pages: Dict[str, Tuple[List[GraphNode], List[GraphEdge], bool, int]] = {}
@@ -8176,10 +8230,17 @@ class FalkorDBProvider(GraphDataProvider):
         if include_lineage_edges and wanted:
             effective_lineage = aliased_lineage or [t for t in self._get_lineage_edge_types() if t]
             lineage_params: Dict[str, Any] = {}
+            spellings: Optional[List[str]] = None
+            lr_pattern = "[lr]"
             if effective_lineage:
-                # Case-insensitive, as on the single read (see get_children_with_edges).
-                lineage_where = "AND toUpper(type(lr)) IN $lineageUpper "
-                lineage_params["lineageUpper"] = [_sanitize_label(t).upper() for t in effective_lineage]
+                # The key's own spellings, as on the single read (see get_children_with_edges).
+                upper = [_sanitize_label(t).upper() for t in effective_lineage]
+                spellings = await self._lineage_spellings(upper)
+                if spellings is None:
+                    lineage_where = "AND toUpper(type(lr)) IN $lineageUpper "
+                    lineage_params["lineageUpper"] = upper
+                else:
+                    lr_pattern, lineage_where = f"[lr:{'|'.join(spellings)}]", ""
             else:
                 lineage_where = "AND NOT type(lr) IN $excludeTypes "
                 lineage_params["excludeTypes"] = list(target_edge_types) + ["AGGREGATED"]
@@ -8198,14 +8259,16 @@ class FalkorDBProvider(GraphDataProvider):
 
             # (parent, source, target, type, props) per edge.
             dealt: List[Tuple[str, str, str, str, dict]] = []
-            if siblings_scope:
+            if spellings == []:
+                pass                            # the key holds none of these types
+            elif siblings_scope:
                 kids = [u for urns in wanted.values() for u in urns]
                 reads = []
                 a_id, b_id, p_id = _ident_of(ident, "a"), _ident_of(ident, "b"), _ident_of(ident, "p")
                 for label, bucket in await self._label_buckets(kids):
                     a_anchor = f"(a:{label})" if label else "(a)"
                     for outgoing in (True, False):
-                        hop = f"{a_anchor}-[lr]->(b)" if outgoing else f"(b)-[lr]->{a_anchor}"
+                        hop = f"{a_anchor}-{lr_pattern}->(b)" if outgoing else f"(b)-{lr_pattern}->{a_anchor}"
                         ret = f"{a_id} AS src, {b_id} AS tgt" if outgoing else f"{b_id} AS src, {a_id} AS tgt"
                         # The near end's parent among the batch's, read from the near
                         # end (a short hop), and the far end that parent or under it.
@@ -8229,7 +8292,7 @@ class FalkorDBProvider(GraphDataProvider):
                 page_urns = list(dict.fromkeys(u for urns in scope.values() for u in urns))
                 rows = [row for part in await asyncio.gather(*[
                     _read(
-                        f"MATCH {f'(a:{label})' if label else '(a)'}-[lr]->(b) "
+                        f"MATCH {f'(a:{label})' if label else '(a)'}-{lr_pattern}->(b) "
                         f"WHERE {_ident_match(ident, 'a', 'bucketUrns')} AND {_ident_of(ident, 'b')} IN $pageUrns {lineage_where}"
                         f"RETURN {_ident_of(ident, 'a')}, {_ident_of(ident, 'b')}, type(lr), properties(lr)",
                         {"bucketUrns": bucket, "pageUrns": page_urns},

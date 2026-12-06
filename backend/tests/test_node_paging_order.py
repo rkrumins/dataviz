@@ -93,6 +93,8 @@ def test_a_page_whose_lineage_failed_says_so_and_is_not_cached_as_complete():
     answer = p._ro_query
 
     async def _ro(cypher, params=None, timeout=None, op=None):
+        if op == "schema.relTypes":                 # the key holds the type the lineage asks for
+            return _FakeResult([["FLOWS_TO", "FLOWS_TO"]])
         if op and op.startswith("children.lineage"):
             raise TimeoutError("lineage timed out")
         return await answer(cypher, params=params, timeout=timeout, op=op)

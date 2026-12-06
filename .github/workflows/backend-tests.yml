@@ -252,7 +252,8 @@ jobs:
       # delete path, each followed by a recount. Then written whole by the keeper's backfill —
       # stopped part-way, written between its windows with and without the helpers — and
       # recounted. Then read: every read that counts children answers on the stored counts what
-      # it answers counting them.
+      # it answers counting them. And a page's lineage, typed with the key's own spellings,
+      # answers what testing each relationship's type answered, walking a fraction of it.
       - name: The board's stored helpers follow every write, are written whole, and are read
         if: ${{ !cancelled() }}
         working-directory: backend
@@ -263,7 +264,8 @@ jobs:
         run: |
           python -m pytest tests/integration/test_board_helpers_live.py \
             tests/integration/test_board_helpers_backfill_live.py \
-            tests/integration/test_board_stored_counts_live.py -q
+            tests/integration/test_board_stored_counts_live.py \
+            tests/integration/test_children_lineage_typed_live.py -q
 
   versioning-e2e:
     # The versioned graph against real Postgres, FalkorDB and Redis.

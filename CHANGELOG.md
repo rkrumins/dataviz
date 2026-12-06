@@ -251,6 +251,13 @@ Every new capability ships behind its own switch, off by default.
     named (the board's own request), the top level also counted the platform's own bookkeeping (a
     graph's projection record, the helpers' stamp) in its total, and gave it a place on a page
     where it could not be shown; on either path it now leaves them out.
+  - **A page's lineage read without walking all of its containers:** a page of children read the
+    lineage between them by walking every relationship of each child and keeping the lineage
+    ones, so a container on the page walked all of its own children to find a few lines; it now
+    walks only the lineage relationships, in every spelling the graph holds them. And a batch of
+    pages (the board opening many containers at once) paid for its deepest page: each page is now
+    read only as deep as it starts, and a batch too big for one reply is split rather than cut
+    short.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a
