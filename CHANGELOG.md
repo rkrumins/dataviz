@@ -258,6 +258,14 @@ Every new capability ships behind its own switch, off by default.
     pages (the board opening many containers at once) paid for its deepest page: each page is now
     read only as deep as it starts, and a batch too big for one reply is split rather than cut
     short.
+  - **Where-is-this answered without building every way up:** the chain of containers above an
+    entity (what traces, exports and the board's placement read) was found by building every
+    prefix of every upward path and sorting them all to keep the longest. On a graph whose child
+    and parent counts are trusted, only the ways up that can be the longest are built: those that
+    end at a top-level entity, at the walk's depth limit, or back at an entity already passed (a
+    containment loop). The answer is the same, through loops too, except where an entity's longest
+    way up comes back round to it: the graph store listed that loop back to front, and it now
+    reads the right way round.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

@@ -9166,6 +9166,15 @@ class FalkorDBProvider(GraphDataProvider):
         A urn that simply has no row, or sits in a residue left unscanned, is
         not a failure and marks nothing; marking it would pin every such
         answer to the negative TTL.
+
+        Where the key's board helpers are trusted for these containment types
+        (``_stored_counts``), only the upward paths that can be the longest are
+        built and sorted, not every prefix of every path: those that end at the
+        hop bound, at a root (``gxPc = 0``), or at an entity already on the path
+        (a containment cycle: FalkorDB walks no further from an entity it comes
+        back to). The longest path always ends one of those ways, so the chain
+        is the same. Not on a read with a clock: the helpers' stamp is a query
+        its clock does not bound.
         """
         out: Dict[str, List[str]] = {}
         if not urns:
@@ -9178,6 +9187,7 @@ class FalkorDBProvider(GraphDataProvider):
 
         containment_cypher = "|".join(_sanitize_label(t) for t in containment)
         max_depth = self._containment_hop_bound()
+        maximal = deadline is None and await self._stored_counts(containment)
 
         # Keep parameter lists bounded so a single misconfigured outer
         # batch (e.g. 10k URNs) doesn't generate a single oversized
@@ -9197,16 +9207,21 @@ class FalkorDBProvider(GraphDataProvider):
         # the result: unknown, never a root.
         ident = self._identity_property()
 
-        def _chain_cypher(label_clause: str) -> str:
+        def _chain_cypher(label_clause: str, maximal: bool = False) -> str:
+            # ``maximal``: only the paths that end at the hop bound, at a root, or at an entity
+            # already on the path (the walk goes no further from it) — and each urn's own
+            # stored parent count, ``pc``, which tells a root from a urn none of whose paths did.
+            keep = (f"WHERE length(path) = {max_depth} OR a.gxPc = 0 "
+                    "OR a IN nodes(path)[0..length(path)] " if maximal else "")
             return (
                 f"MATCH (child{label_clause}) WHERE {_ident_match(ident, 'child', 'urns')} "
-                f"OPTIONAL MATCH path = (child)<-[:{containment_cypher}*1..{max_depth}]-(a) "
-                f"WITH {_ident_of(ident, 'child')} AS u, "
+                f"OPTIONAL MATCH path = (child)<-[:{containment_cypher}*1..{max_depth}]-(a) {keep}"
+                f"WITH {_ident_of(ident, 'child')} AS u, {'child.gxPc AS pc, ' if maximal else ''}"
                 f"     [n IN nodes(path)[1..] | {_ident_of(ident, 'n')}] AS chain_candidate, "
                 "     coalesce(length(path), 0) AS plen "
                 "ORDER BY u, plen DESC "
-                "WITH u, collect(chain_candidate) AS candidates "
-                "RETURN u, coalesce(candidates[0], []) AS chain"
+                f"WITH u, {'pc, ' if maximal else ''}collect(chain_candidate) AS candidates "
+                f"RETURN u, coalesce(candidates[0], []) AS chain{', pc' if maximal else ''}"
             )
 
         async def _walk(batch: List[str]) -> Dict[str, List[str]]:
@@ -9236,10 +9251,21 @@ class FalkorDBProvider(GraphDataProvider):
                     clause = f":{label}" if label else ""
                     try:
                         res = await self._ro_query(
-                            _chain_cypher(clause), params={"urns": bucket},
+                            _chain_cypher(clause, maximal), params={"urns": bucket},
                             timeout=_within(self._READ_TIMEOUT, deadline), op="trace.chains",
                         )
-                        return res.result_set or []
+                        rows = list(res.result_set or [])
+                        # A urn with parents whose paths none ended so: its stored count is wrong
+                        # (drift the hourly check has yet to find). Asked again as before.
+                        doubted = {_identity_str(r[0]) for r in rows if maximal and not r[1] and r[2] != 0}
+                        if doubted:
+                            again = await self._ro_query(
+                                _chain_cypher(clause), params={"urns": [u for u in bucket if u in doubted]},
+                                timeout=_within(self._READ_TIMEOUT, deadline), op="trace.chains",
+                            )
+                            rows = [r for r in rows if _identity_str(r[0]) not in doubted]
+                            rows += again.result_set or []
+                        return rows
                     except Exception as exc:
                         if _is_load_shed(exc):
                             raise   # "ask again in a moment", not "these are unknown"
