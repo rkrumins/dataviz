@@ -956,6 +956,25 @@ async def read_query_mem_capacity(
         return None
 
 
+async def read_resultset_size(
+    db: Any, *, mode: Optional[str], graph_key: str, timeout: float,
+) -> Optional[int]:
+    """The most rows one reply holds (``RESULTSET_SIZE``) on the shard that
+    owns ``graph_key``: FalkorDB cuts a reply there and drops the rest with
+    no error and no marker. None when uncapped (``-1``), unreadable, or the
+    client cannot ask. Never raises."""
+    conn = getattr(db, "connection", None)
+    if conn is None:
+        return None
+    try:
+        async with asyncio.timeout(timeout):
+            _endpoint, node = await _owner(conn, mode, graph_key, refresh=False)
+            return await _read_config_int(conn, node, "RESULTSET_SIZE")
+    except Exception as exc:                          # noqa: BLE001 — by contract
+        logger.info("RESULTSET_SIZE for %r unknown: %s", graph_key, exc)
+        return None
+
+
 async def read_graph_memory(
     db: Any, *, mode: Optional[str], graph_key: str, timeout: float,
 ) -> Optional[int]:

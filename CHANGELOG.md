@@ -266,6 +266,12 @@ Every new capability ships behind its own switch, off by default.
     containment loop). The answer is the same, through loops too, except where an entity's longest
     way up comes back round to it: the graph store listed that loop back to front, and it now
     reads the right way round.
+  - **Replies the graph store cuts short are counted, and the board's batches keep below the
+    cut:** FalkorDB returns at most `RESULTSET_SIZE` rows a reply and drops the rest without saying
+    so. The server's setting is now read when a graph is first reached; a reply that reaches it is
+    counted (`falkordb_replies_at_row_cap_total`, by statement) and logged once per statement every
+    10 minutes; and the children batch cuts its statements so that each reply stays below it. On a
+    server set below 10,000, a batch's pages could come back scrambled.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

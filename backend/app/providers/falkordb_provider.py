@@ -160,20 +160,27 @@ def _sanitize_label(s: str) -> str:
 
 
 #: The most rows one board statement returns: a reply past the server's row cap is cut, silently.
+#: The stock image's cap (``RESULTSET_SIZE``); a server's own, where lower, is read at connect
+#: (``FalkorDBProvider._board_row_cap``).
 _BOARD_ROW_CAP = 10_000
 
+#: How often a reply at the server's row cap is logged per statement kind: each one is counted.
+_ROW_CAP_LOG_EVERY_S = 600.0
 
-def _batch_groups(asks: List[Dict[str, Any]], limit: int) -> List[Tuple[int, List[Dict[str, Any]]]]:
+
+def _batch_groups(asks: List[Dict[str, Any]], limit: int,
+                  cap: int = _BOARD_ROW_CAP) -> List[Tuple[int, List[Dict[str, Any]]]]:
     """A label's parents in a children batch, as ``(window, parents)`` statements. Each parent pays
     for its own depth: grouped by the rows its page needs read in order (its offset, the page and
     the probe row) rounded up to a power of two — one window for the whole label made a parent at
     offset 0 order and collect 50,101 children because another was at 50,000. And each group is cut
-    so that its pages (``limit + 1`` rows each) stay within one reply's rows."""
+    so that its pages (``limit + 1`` rows each) stay below one reply's rows (``cap``): a reply that
+    reaches the cap is one the server cut (``FalkorDBProvider._note_reply_rows``)."""
     groups: Dict[int, List[Dict[str, Any]]] = {}
     for ask in asks:
         need = int(ask["skip"]) + limit + 1
         groups.setdefault(1 << (need - 1).bit_length(), []).append(ask)
-    per = max(1, _BOARD_ROW_CAP // (limit + 1))
+    per = max(1, (cap - 1) // (limit + 1))
     return [(window, group[i:i + per]) for window, group in sorted(groups.items())
             for i in range(0, len(group), per)]
 
@@ -3526,6 +3533,24 @@ class FalkorDBProvider(GraphDataProvider):
         ]
         return min(known) if known else None
 
+    def server_resultset_size(self) -> Optional[int]:
+        """The FEWEST rows one reply holds (``RESULTSET_SIZE``) on any node
+        read; None until a node has been read, or when every node read is
+        uncapped. The server cuts a reply there and drops the rest with no
+        error and no marker. Read when the provider connects
+        (``_seed_server_limits``), from the node it connects to."""
+        known = [
+            int(v["resultset_size"]) for v in self._known_server_limits().values()
+            if v.get("resultset_size")
+        ]
+        return min(known) if known else None
+
+    def _board_row_cap(self) -> int:
+        """The most rows one board statement may return: ``_BOARD_ROW_CAP``,
+        or the server's own cap where it is lower."""
+        cap = self.server_resultset_size()
+        return min(_BOARD_ROW_CAP, cap) if cap else _BOARD_ROW_CAP
+
     def server_limits_for(self, endpoint: str) -> Dict[str, Optional[int]]:
         """What has been read for one node — ``{}`` when nothing has."""
         return dict(self._known_server_limits().get(endpoint, {}))
@@ -3536,12 +3561,14 @@ class FalkorDBProvider(GraphDataProvider):
         query_mem_capacity: Optional[int] = None,
         thread_count: Optional[int] = None,
         timeout_default_ms: Optional[int] = None,
+        resultset_size: Optional[int] = None,
     ) -> None:
         """Record what a reading of ``endpoint`` (``host:port``) found. The
         write budget calls this before every rebuild and the capacity sweep
         on every view, so a limit raised at runtime reaches the clamp on
         the next read. None never overwrites a known value; an unknown
-        endpoint is ignored."""
+        endpoint is ignored. The reply cap (``resultset_size``) is read only
+        when the provider connects."""
         if not endpoint or endpoint == "unknown":
             return
         slot = self._known_server_limits().setdefault(endpoint, {})
@@ -3550,6 +3577,7 @@ class FalkorDBProvider(GraphDataProvider):
             ("query_mem_capacity", query_mem_capacity),
             ("thread_count", thread_count),
             ("timeout_default_ms", timeout_default_ms),
+            ("resultset_size", resultset_size),
         ):
             if value is not None:
                 slot[key] = int(value)
@@ -3717,6 +3745,24 @@ class FalkorDBProvider(GraphDataProvider):
                     thread_count=reading.thread_count,
                     timeout_default_ms=reading.timeout_default_ms,
                 )
+                # The most rows a reply holds: the server cuts one there and
+                # says nothing, so a reply that long is counted
+                # (``_note_reply_rows``) and the board's batches are cut to
+                # fit (``_board_row_cap``).
+                from backend.app.providers.shard_capacity import read_resultset_size
+                cap = await read_resultset_size(
+                    self._db, mode=getattr(self._conn_cfg, "mode", None),
+                    graph_key=self._graph_name,
+                    timeout=float(os.getenv("FALKORDB_INIT_TIMEOUT", "3")),
+                )
+                self.note_server_limits(reading.endpoint, resultset_size=cap)
+                if cap:
+                    logger.info(
+                        "FalkorDB %s: a reply holds at most %d rows (RESULTSET_SIZE), "
+                        "and the server drops the rest without saying so. Replies that "
+                        "long are counted (falkordb_replies_at_row_cap_total).",
+                        reading.endpoint, cap,
+                    )
                 # The node's own failure-detector window, from the node.
                 # Every query budget is derived from this, so reading it
                 # here is what stops the clamp depending on a ConfigMap
@@ -5115,6 +5161,7 @@ class FalkorDBProvider(GraphDataProvider):
                     )
                 rs = getattr(result, "result_set", None)
                 rows = len(rs) if rs is not None else 0
+                self._note_reply_rows(rows, op or kind)
                 self._note_endpoint_answered()
                 return result
             except Exception as exc:
@@ -5191,6 +5238,38 @@ class FalkorDBProvider(GraphDataProvider):
             provider_name=self._graph_name,
             reason=f"the graph store node {endpoint} is busy with a projection's writes",
             retry_after_seconds=_OWN_WRITES_RETRY_AFTER_S)
+
+    def _note_reply_rows(self, rows: int, what: str) -> None:
+        """A reply exactly as long as the server's row cap (``RESULTSET_SIZE``,
+        when positive) was likely cut there: FalkorDB drops the rest with no
+        error and no marker. Counted each time
+        (``falkordb_replies_at_row_cap_total``, by ``op``), and logged once per
+        op every ``_ROW_CAP_LOG_EVERY_S``. A statement that asked for exactly
+        that many rows lands here too. Never raises."""
+        if not rows:
+            return
+        try:
+            cap = self.server_resultset_size()
+            if rows != cap:
+                return
+            from backend.app.jobs.metrics import increment
+            increment("falkordb_replies_at_row_cap_total", op=what)
+            logged = getattr(self, "_row_cap_logged", None)
+            if logged is None:
+                logged = self._row_cap_logged = {}
+            now = time.monotonic()
+            if what in logged and now - logged[what] < _ROW_CAP_LOG_EVERY_S:
+                return
+            logged[what] = now
+            logger.warning(
+                "falkordb reply at the row cap: graph=%s op=%s rows=%d — the server "
+                "(RESULTSET_SIZE) drops any rows past it without saying so, so this "
+                "answer may be short. Logged once per op every %d min; each is counted "
+                "in falkordb_replies_at_row_cap_total.",
+                self._graph_name, what, rows, int(_ROW_CAP_LOG_EVERY_S // 60),
+            )
+        except Exception:  # pragma: no cover — telemetry must not mask results
+            pass
 
     def _note_endpoint_answered(self) -> None:
         """A node that answered is not wedged: the streak starts over."""
@@ -8187,7 +8266,7 @@ class FalkorDBProvider(GraphDataProvider):
             if not label:
                 alone.extend(firsts[u] for u in urns)
                 continue
-            for window, group in _batch_groups([asks[u] for u in urns], limit):
+            for window, group in _batch_groups([asks[u] for u in urns], limit, self._board_row_cap()):
                 result = await self._ro_query(
                     "UNWIND $parents AS q "
                     "CALL { WITH q "

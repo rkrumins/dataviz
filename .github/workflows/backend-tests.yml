@@ -269,6 +269,19 @@ jobs:
             tests/integration/test_children_lineage_typed_live.py \
             tests/integration/test_ancestor_chains_stored_live.py -q
 
+      # The server's row cap (RESULTSET_SIZE), set low: the provider reads it as it connects, a
+      # children batch reads every page whole in statements below it, and a reply that reaches
+      # it is counted and logged.
+      - name: The board's reads keep below the server's row cap
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        env:
+          RUN_FALKOR_LIVE: "1"
+          FALKORDB_HOST: localhost
+          FALKORDB_PORT: "6379"
+        run: |
+          python -m pytest tests/integration/test_reply_row_cap_live.py -q
+
   versioning-e2e:
     # The versioned graph against real Postgres, FalkorDB and Redis.
     #
