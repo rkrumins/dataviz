@@ -282,6 +282,18 @@ jobs:
         run: |
           python -m pytest tests/integration/test_reply_row_cap_live.py -q
 
+      # The Types tab's counts: each type counted without a scan, a draft's own changes on top, and
+      # the statistics' tags counted whole under a low row cap.
+      - name: The board's type counts, live
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        env:
+          RUN_FALKOR_LIVE: "1"
+          FALKORDB_HOST: localhost
+          FALKORDB_PORT: "6379"
+        run: |
+          python -m pytest tests/integration/test_type_counts_live.py -q
+
   versioning-e2e:
     # The versioned graph against real Postgres, FalkorDB and Redis.
     #

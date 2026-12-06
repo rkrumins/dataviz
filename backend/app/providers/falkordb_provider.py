@@ -51,7 +51,9 @@ from ..models.graph import (
     TraceResult, TraceFocus,
 )
 # The closure-walk models are not carried by the app-level re-export above.
-from backend.common.models.graph import ChildrenBatchParent, TraceClosureResult, TraceFrontierNode
+from backend.common.models.graph import (
+    ChildrenBatchParent, TraceClosureResult, TraceFrontierNode, TypeCounts,
+)
 from .base import GraphDataProvider
 from .index_policy import edge_index_ddl
 from backend.common.interfaces.provider import ProviderConfigurationError, children_batch_by_query
@@ -15389,6 +15391,29 @@ class FalkorDBProvider(GraphDataProvider):
         await self.prime_stats_cache(result)
         return result
 
+    async def count_entity_types(self) -> Optional[TypeCounts]:
+        """How many entities carry each label, read live: one count a label,
+        which FalkorDB answers from its label matrix without a scan (the rule
+        of :meth:`get_counts_fast` holds: **never add a projection to the
+        count**), all asked together. So it costs the schema's size, never the
+        graph's. The projector's own labels, and labels no entity carries any
+        more, are left out. An entity with two labels counts under each, as a
+        type's pages list it under each."""
+        await self._ensure_connected()
+        res = await self._ro_query_tolerant(
+            "CALL db.labels() YIELD label RETURN label", op="types.labels")
+        labels = [row[0] for row in (res.result_set or [])
+                  if row and row[0] and not is_derived_label(row[0])]
+
+        async def count(label: str) -> int:
+            safe = str(label).replace("`", "")
+            rows = (await self._ro_query_tolerant(
+                f"MATCH (n:`{safe}`) RETURN count(n)", op="types.count")).result_set or []
+            return int(rows[0][0] or 0) if rows and rows[0] else 0
+
+        counted = await asyncio.gather(*(count(label) for label in labels))
+        return TypeCounts(counts={label: n for label, n in zip(labels, counted) if n})
+
     #: How long a property-name count is reused. The number only moves when a
     #: writer registers a name the graph has never held, which is rare once a
     #: source has loaded once — and every reader of THIS is a statistic, not a
@@ -15561,20 +15586,26 @@ class FalkorDBProvider(GraphDataProvider):
         # same generous stats budget (it previously ran on the default
         # connection timeout and was the silent killer on large graphs).
         try:
+            # Grouped by the stored text (a JSON list, which Cypher can't
+            # split) and returned as ONE row: the server cuts a reply at its
+            # row cap (RESULTSET_SIZE) without a word, and a row a tagged
+            # entity was cut at 10,000 on the stock image.
             tag_res = await self._ro_query(
-                "MATCH (n) WHERE n.tags IS NOT NULL AND n.tags <> '[]' RETURN n.tags",
+                "MATCH (n) WHERE n.tags IS NOT NULL AND n.tags <> '[]' "
+                "WITH n.tags AS t, count(*) AS c RETURN collect([t, c])",
                 timeout=_stats_budget(),
             )
+            tag_rows = tag_res.result_set or []
+            tag_groups = (tag_rows[0][0] or []) if tag_rows and tag_rows[0] else []
             tag_counts: Dict[str, int] = {}
             tag_types: Dict[str, Set[str]] = {}
-            for row in (tag_res.result_set or []):
-                tags_raw = row[0]
+            for tags_raw, held in tag_groups:
                 try:
                     tags = json.loads(tags_raw) if isinstance(tags_raw, str) else (tags_raw or [])
                 except Exception:
                     continue
                 for tag in tags:
-                    tag_counts[tag] = tag_counts.get(tag, 0) + 1
+                    tag_counts[tag] = tag_counts.get(tag, 0) + int(held)
                     if tag not in tag_types:
                         tag_types[tag] = set()
                     tag_types[tag].add("entity")

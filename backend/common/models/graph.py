@@ -488,6 +488,16 @@ class NodePage(BaseModel):
         populate_by_name = True
 
 
+class TypeCounts(BaseModel):
+    """How many entities of each type a graph holds, read live (``GET /types/counts``).
+    ``counts`` is None where the provider can't count them cheaply: the statistics
+    (``/introspection``) answer there. ``approximate``: a draft's changes are on top, and some of
+    them can't be accounted exactly (an entity it may have retyped, more removals than are looked
+    up)."""
+    counts: Optional[Dict[str, int]] = None
+    approximate: bool = False
+
+
 class TopLevelNodesResult(BaseModel):
     """Paginated list of instances that have no incoming containment edge.
 

@@ -1,11 +1,11 @@
 /**
  * The structure panel's Types tab: every entity type of the view, with how many the graph holds
- * (the server's statistics), each one click from its entities — paged from the server
+ * (counted live by the server, else its statistics), each one click from its entities — paged from the server
  * (`/nodes/page`, a page at a time), with a find box over them (the server's name search). A click
  * on one goes there on the board, however deep: what the board's tree would take many levels to
  * reach is one list away.
  */
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ArrowLeft, ChevronRight, Loader2, Search, X } from 'lucide-react'
@@ -15,7 +15,7 @@ import { useViewEntityTypes } from '@/hooks/useViewSchema'
 import { generateColorFromType, generateIconFallback } from '@/lib/type-visuals'
 import { cn } from '@/lib/utils'
 import { useGraphProvider } from '@/providers/GraphProviderContext'
-import type { GraphNode } from '@/providers/GraphDataProvider'
+import type { GraphDataProvider, GraphNode } from '@/providers/GraphDataProvider'
 import { useBoardActions } from '../boardContext'
 
 const ROW_H = 32
@@ -37,24 +37,43 @@ function Glyph({ icon, color }: { icon: string; color: string }) {
   )
 }
 
+interface Counted { counts: Map<string, number>; approximate: boolean }
+
+/**
+ * How many of each type the graph holds: counted live where the provider can (`getTypeCounts`;
+ * a draft's own changes on top, `approximate` where some can't be accounted exactly), else the
+ * server's statistics, as before.
+ */
+async function countTypes(provider: GraphDataProvider): Promise<Counted> {
+  const live = await provider.getTypeCounts?.().catch(() => null)
+  if (live?.counts) return { counts: new Map(Object.entries(live.counts)), approximate: live.approximate }
+  const stats = await provider.getSchemaStats()
+  return { counts: new Map(stats.entityTypeStats.map((t) => [t.id, t.count])), approximate: false }
+}
+
+/** A count as the tab shows it: `≈` ahead of one that may be off. */
+const shownCount = (n: number, approximate: boolean) => `${approximate ? '≈' : ''}${n.toLocaleString()}`
+
 export const TypesPanel = memo(function TypesPanel() {
   const provider = useGraphProvider()
   const types = useViewEntityTypes()
   const [open, setOpen] = useState<string | null>(null)
   const stats = useQuery({
     queryKey: ['graph-board', 'type-counts', provider?.scopeKey ?? ''],
-    queryFn: () => provider!.getSchemaStats(),
+    queryFn: () => countTypes(provider!),
     enabled: !!provider,
-    staleTime: 5 * 60_000,
+    // Counted live: read again when the tab comes back after a while, so an edit shows.
+    staleTime: 30_000,
   })
-  const counts = useMemo(() => new Map(stats.data?.entityTypeStats.map((t) => [t.id, t.count]) ?? []), [stats.data])
+  const counts = stats.data?.counts
+  const approximate = stats.data?.approximate ?? false
   const type = open ? types.find((t) => t.id === open) : undefined
-  if (open) return <TypeEntities typeId={open} name={type?.pluralName || type?.name || open} total={counts.get(open) ?? null} look={lookOf(type, open)} onBack={() => setOpen(null)} />
+  if (open) return <TypeEntities typeId={open} name={type?.pluralName || type?.name || open} total={counts?.get(open) ?? null} approximate={approximate} look={lookOf(type, open)} onBack={() => setOpen(null)} />
   return (
     <div role="list" aria-label="Entity types" className="flex-1 min-h-0 overflow-auto custom-scrollbar px-1.5 pb-3">
       {types.map((t) => {
         const look = lookOf(t, t.id)
-        const count = counts.get(t.id)
+        const count = counts?.get(t.id)
         return (
           <button
             key={t.id}
@@ -67,7 +86,7 @@ export const TypesPanel = memo(function TypesPanel() {
             <Glyph {...look} />
             <span className="flex-1 min-w-0 truncate text-[12.5px] font-medium text-ink">{t.pluralName || t.name}</span>
             <span className="flex-shrink-0 text-[11px] tabular-nums text-ink-muted">
-              {stats.isLoading ? <Loader2 className="w-3 h-3 animate-spin" aria-label="Counting" /> : count != null ? count.toLocaleString() : '—'}
+              {stats.isLoading ? <Loader2 className="w-3 h-3 animate-spin" aria-label="Counting" /> : count != null ? shownCount(count, approximate) : '—'}
             </span>
             <ChevronRight className="w-3.5 h-3.5 flex-shrink-0 text-ink-muted" aria-hidden />
           </button>
@@ -81,8 +100,8 @@ export const TypesPanel = memo(function TypesPanel() {
 interface Pages { nodes: GraphNode[]; nextOffset: number; hasMore: boolean; total: number | null }
 
 /** One type's entities, a page at a time from the server, and a find box over them. */
-function TypeEntities({ typeId, name, total, look, onBack }: {
-  typeId: string; name: string; total: number | null; look: { icon: string; color: string }; onBack: () => void
+function TypeEntities({ typeId, name, total, approximate, look, onBack }: {
+  typeId: string; name: string; total: number | null; approximate: boolean; look: { icon: string; color: string }; onBack: () => void
 }) {
   const provider = useGraphProvider()
   const actions = useBoardActions()
@@ -134,7 +153,7 @@ function TypeEntities({ typeId, name, total, look, onBack }: {
         </button>
         <Glyph {...look} />
         <span className="flex-1 min-w-0 truncate text-[13px] font-semibold text-ink">{name}</span>
-        {shownTotal != null && <span className="flex-shrink-0 text-[11px] tabular-nums text-ink-muted">{shownTotal.toLocaleString()}</span>}
+        {shownTotal != null && <span className="flex-shrink-0 text-[11px] tabular-nums text-ink-muted">{shownCount(shownTotal, approximate && !asked && total != null)}</span>}
       </div>
       <div className="px-3 pb-2 flex-shrink-0">
         <label className="relative flex items-center">

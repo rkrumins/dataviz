@@ -425,6 +425,16 @@ export interface GraphSchemaStats {
     tagStats: TagSummary[]
 }
 
+/**
+ * How many entities of each type the graph holds, read live (`GET /types/counts`). `counts` is
+ * null where the server can't count them cheaply: the statistics (`getSchemaStats`) answer then.
+ * `approximate`: a draft's changes are on top, and some of them can't be accounted exactly.
+ */
+export interface TypeCounts {
+    counts: Record<string, number> | null
+    approximate: boolean
+}
+
 // ============================================
 // Query Types
 // ============================================
@@ -1125,6 +1135,11 @@ export interface GraphDataProvider {
      * Get detailed graph schema statistics
      */
     getSchemaStats(): Promise<GraphSchemaStats>
+
+    /**
+     * How many entities of each type the graph holds, read live, where the provider can say.
+     */
+    getTypeCounts?(): Promise<TypeCounts>
 
     /**
      * Get ontology metadata including containment edge types and entity hierarchies

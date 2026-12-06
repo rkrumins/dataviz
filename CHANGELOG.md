@@ -272,6 +272,12 @@ Every new capability ships behind its own switch, off by default.
     counted (`falkordb_replies_at_row_cap_total`, by statement) and logged once per statement every
     10 minutes; and the children batch cuts its statements so that each reply stays below it. On a
     server set below 10,000, a batch's pages could come back scrambled.
+  - **The Types tab's counts are live, and a draft's own:** each type is counted when the tab opens
+    (`GET /types/counts`; FalkorDB counts a type without a scan), where it showed the statistics
+    collected in the background, which lag behind edits and ignore a draft. In a draft the counts
+    take in what it created and removed, marked "≈" where some of its changes can't be accounted
+    exactly. Where the server can't count cheaply, the statistics answer, as before. The
+    statistics' tag counts are now whole: on the stock image they stopped at 10,000 tagged entities.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

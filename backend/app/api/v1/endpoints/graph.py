@@ -28,6 +28,7 @@ from backend.app.models.graph import (
 from backend.common.models.graph import (
     ChildrenBatchParent, ChildrenBatchResult, UnplacedTopLevelResult,
     EdgesBeneathRequest, EdgesBeneathResult, TraceClosureRequest, TraceClosureResult,
+    TypeCounts,
 )
 from backend.common.interfaces.provider import ProviderConfigurationError
 from backend.app.providers.falkordb_provider import (
@@ -3933,6 +3934,36 @@ def _node_query_cache_params(query) -> dict:
         if isinstance(value, list):
             dumped[field] = sorted(value)
     return dumped
+
+
+@router.get("/types/counts", response_model=TypeCounts)
+async def get_type_counts(
+    response: Response,
+    engine: ContextEngine = Depends(get_context_engine),
+):
+    """How many entities of each type the graph holds, read live from the store
+    (FalkorDB counts a type without a scan), with a draft's own changes on top:
+    ``approximate`` where some of them can't be accounted exactly. ``counts`` is
+    null where the store can't count cheaply (a graph read from version
+    control's tables, another store): the statistics (``/introspection``)
+    answer there, as before."""
+
+    async def compute() -> TypeCounts:
+        return await engine.count_entity_types() or TypeCounts()
+
+    scope = _cache_scope(engine)
+    if scope is None:
+        return await _bounded_compute(engine, compute)()
+    return await get_graph_cache().get_or_compute(
+        scope=scope,
+        # The node queries' namespace, as /nodes/page: what moves a type's pages moves its count.
+        endpoint=ENDPOINT_NODES_QUERY,
+        params={"typeCounts": True},
+        compute=_bounded_compute(engine, compute),
+        model_cls=TypeCounts,
+        on_stale=lambda: response.headers.__setitem__("X-Cache-Status", "stale-fallback"),
+        expected_compute_s=_compute_budget(ENDPOINT_NODES_QUERY),
+    )
 
 
 @router.get("/metadata/entity-types", response_model=List[str])

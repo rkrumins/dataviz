@@ -28,6 +28,7 @@ from backend.common.interfaces.provider import resolve_identities_by_query
 from backend.common.models.graph import (
     AggregatedEdgeInfo, AggregatedEdgeResult, ChildrenWithEdgesResult, EdgeQuery, GraphEdge,
     GraphNode, NodePage, NodeQuery, TopLevelNodesResult, TraceClosureResult, TraceResult,
+    TypeCounts,
 )
 from .versioned_branch_provider import VersionedBranchProvider
 
@@ -53,6 +54,9 @@ DRAFT_ON_FORK_SEARCH_NOTE = ("draft-only changes and the fork's own changes are 
 #: position, and 2**40 is still an integer a browser holds exactly) or, for a listing paged by
 #: cursor, cursors with this prefix. A 100k-node import used to arrive on the first page whole.
 _TAIL_OFFSET = 1 << 40
+#: The most removals a draft's type counts look up in main, by urn, to take each off its type.
+#: Past it none are taken off, and the counts say they are approximate.
+_COUNT_REMOVED_MAX = 5_000
 _TAIL_CURSOR = "~overlay-tail:"
 
 
@@ -727,6 +731,39 @@ class DraftOverlayProvider:
         if not has_more and len(created) > head:            # main is done; the rest of what it added
             has_more, next_offset = True, _TAIL_OFFSET
         return NodePage(nodes=out, hasMore=has_more, nextOffset=next_offset)
+
+    async def count_entity_types(self) -> Optional[TypeCounts]:
+        """Main's counts (``base``) with the patch set's own changes on top: what it created,
+        under its type; what it removed, off its type in main, looked up there by urn (up to
+        ``_COUNT_REMOVED_MAX``). Approximate when it changes an entity main holds, which it may
+        have retyped (a type's pages list such an entity under its type in main, and so do these
+        counts), or removes some it can't look up. None where main can't count cheaply."""
+        count = getattr(self._base, "count_entity_types", None)
+        base = await count() if callable(count) else None
+        if base is None or base.counts is None:
+            return None
+        d = await self._delta_()
+        if d.empty:
+            return base
+        counts = dict(base.counts)
+        for urn in d.node_new:
+            node = d.node_index.get(urn)
+            if node is not None and node.entity_type:
+                counts[node.entity_type] = counts.get(node.entity_type, 0) + 1
+        removed = list(d.node_remove)
+        unread = len(removed) > _COUNT_REMOVED_MAX
+        if removed and not unread:
+            lookup = getattr(self._base, "resolve_identities", None)
+            held = (await lookup(removed) if callable(lookup)
+                    else await resolve_identities_by_query(self._base, removed))
+            unread = len(held) < len(removed)       # a lookup that failed: unknown, not absent
+            for found in held.values():
+                kind = (found or {}).get("type")
+                if kind and counts.get(kind):
+                    counts[kind] -= 1
+        changed = any(u not in d.node_new for u in (*d.node_upsert, *d.node_modified))
+        return TypeCounts(counts={kind: n for kind, n in counts.items() if n > 0},
+                          approximate=base.approximate or changed or unread)
 
     async def search_nodes(self, query: str, limit: int = 10, offset: int = 0) -> List[GraphNode]:
         self._now_only("Search")

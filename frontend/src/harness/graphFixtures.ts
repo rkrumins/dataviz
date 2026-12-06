@@ -637,6 +637,8 @@ export function modelProvider(model: EstateModel, latencyMs: number, report: Har
         orphanCount: 0,
       }
     }),
+    // As the server counts each type live: the estate's own counts, where it keeps them.
+    getTypeCounts: () => track('getTypeCounts', {}, () => ({ counts: model.typeCounts?.() ?? null, approximate: false })),
     getSchemaStats: () => track('getSchemaStats', {}, () => {
       const counts = model.typeCounts?.() ?? {}
       return {
