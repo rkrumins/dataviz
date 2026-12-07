@@ -291,6 +291,16 @@ Every new capability ships behind its own switch, off by default.
     of the server's pages, and a page that lands later never moves what is drawn. Names with
     capitals or digits sort differently than before: capitals first ("CRM" before "Campaigns"),
     and digits one by one ("Billing 12" before "Billing 3").
+  - **A big container's pages cost the same wherever they fall:** where the board's helpers are
+    trusted, a container of more than 2,048 children is listed in a sorted set on the cache Redis,
+    in the order the server pages it, and a page is read from there, by position or by cursor,
+    then its children from the graph by id. A page of a 100,000-child container now takes about
+    4–6 ms anywhere in it, where the server sorted every child first (about 190 ms at position
+    50,000). A set lists only a container whose pages it gives exactly as the server does: every
+    child with a name of its own, held once, under one type. It carries the container's
+    generation, so after any change to which children it holds or how they sort, the next page is
+    read from the graph and the set is built again in the background. Without a cache Redis, or
+    while it fails, pages are read from the graph as before.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

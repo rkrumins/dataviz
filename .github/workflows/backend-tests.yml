@@ -318,6 +318,19 @@ jobs:
         run: |
           python -m pytest tests/integration/test_server_order_live.py -q
 
+      # A big container's pages from its sorted set on the cache: the store's pages, by offset and
+      # walked by cursor, through every change the projector makes to which children it holds or
+      # how they sort; the next read after one is the store's, and the set is built again.
+      - name: Big containers' pages from the cache, against the real engine
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        env:
+          RUN_FALKOR_LIVE: "1"
+          FALKORDB_HOST: localhost
+          FALKORDB_PORT: "6379"
+        run: |
+          python -m pytest tests/integration/test_children_sets_live.py -q
+
       # The board's reads plan on indexes: no statement any of them sends scans every node, on a
       # key that counts live and on one whose helpers are trusted.
       - name: The board's query plans

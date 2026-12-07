@@ -8185,9 +8185,19 @@ class FalkorDBProvider(GraphDataProvider):
         # page means more" invented a child whenever the count was a multiple of the page
         # size — a "Load 1 more" that loaded nothing.
         params["lim"] = limit + 1
-        result = await self._ro_query(cypher, params=params, timeout=FALKORDB_CHILDREN_QUERY_TIMEOUT_SECS, op="children.page")
+        # A big container's page from its set on the cache, where one lists it as this read would
+        # (falkordb_children_sets): the same rows, without sorting every child first.
+        rows = None
+        if (sort_property == "displayName" and sort_direction == "asc" and not search_query
+                and not _identity_mapped(ident) and parent_label):
+            rows = await self._children_from_set(
+                parent_urn, parent_label, rel_list, rel_alt, offset=offset, limit=limit,
+                cursor=(params["cursorName"], params.get("cursorUrn")) if cursor else None)
+        if rows is None:
+            result = await self._ro_query(cypher, params=params, timeout=FALKORDB_CHILDREN_QUERY_TIMEOUT_SECS, op="children.page")
+            rows = result.result_set or []
         children, containment_edges, has_more, rows_read = self._children_page(
-            result.result_set or [], limit, sort_property, sort_direction)
+            rows, limit, sort_property, sort_direction)
         child_urns = [c.urn for c in children]
         total = offset + len(children) + (1 if has_more else 0)
 
@@ -8548,6 +8558,170 @@ class FalkorDBProvider(GraphDataProvider):
                 sort_direction=sort_direction, **scope_kw,
             ))
         return {p.urn: out[p.urn] for p in parents if p.urn in out}
+
+    # --- A big container's children from the cache (R6.5; falkordb_children_sets) ---------- #
+
+    def _children_sets(self):
+        """The provider's sets of big containers' children on its cache Redis
+        (``falkordb_children_sets.ChildrenSets``), or None without a cache Redis."""
+        redis = getattr(self, "_redis", None)
+        if redis is None:
+            return None
+        sets = getattr(self, "_children_sets_held", None)
+        if sets is None or sets.redis is not redis:
+            from .falkordb_children_sets import ChildrenSets
+            sets = self._children_sets_held = ChildrenSets(redis)
+        return sets
+
+    @staticmethod
+    def _note_children_set(outcome: str) -> None:
+        """Counts what a read or a build of a container's set came to
+        (``graph_children_sets_total``, by ``outcome``). Never raises."""
+        try:
+            from backend.app.jobs.metrics import increment
+            increment("graph_children_sets_total", outcome=outcome)
+        except Exception:  # pragma: no cover — telemetry must not mask results
+            pass
+
+    async def _container_generation(self, parent_urn: str, parent_label: str):
+        """A container's generation and stored child count (``gxGen``, ``gxCc``), or None where
+        its urn names no one node of its label."""
+        res = await self._ro_query(
+            f"MATCH (p:{_sanitize_label(parent_label)} {{urn: $parent}}) RETURN p.gxGen, p.gxCc",
+            params={"parent": parent_urn}, op="children.set.gen")
+        rows = getattr(res, "result_set", None) or []
+        return (rows[0][0], rows[0][1]) if len(rows) == 1 else None
+
+    async def _children_from_set(
+        self, parent_urn: str, parent_label: str, rel_list: List[str], rel_alt: str, *,
+        offset: int, limit: int, cursor: Optional[Tuple[str, Optional[str]]],
+    ) -> Optional[list]:
+        """A page of a big container's children from its set on the cache
+        (``falkordb_children_sets``): the rows the store's page reads, ``limit + 1`` deep — or
+        None, and the store reads them. None where: there is no cache Redis, or it failed lately;
+        the helpers are not trusted for these relationship types; the container holds
+        ``SET_MIN_CHILDREN`` children or fewer, or more than ``SET_MAX_CHILDREN``; it has no set,
+        or one of another generation (a build starts, and the store answers meanwhile); its set
+        marks it as one a set can't list; or a child the set lists is not held as it says (the
+        graph moved on since). A cursor past a child without a name of its own is read by the
+        store too: no set lists one."""
+        from . import falkordb_children_sets as kids
+
+        sets = self._children_sets()
+        if sets is None or not sets.up() or (cursor is not None and not cursor[0]):
+            return None
+        if not await self._stored_counts(rel_list):
+            return None
+        epoch = getattr(await self._helpers_stamp(), "epoch", None)
+        if not epoch:
+            return None
+        try:
+            held = await self._container_generation(parent_urn, parent_label)
+        except Exception as exc:                  # noqa: BLE001 — the store's read answers
+            logger.debug("children's set for %s: the generation was not read: %s", parent_urn, exc)
+            return None
+        if held is None:
+            return None
+        gen, count = kids.gen_text(held[0]), held[1]
+        if (gen is None or isinstance(count, bool) or not isinstance(count, int)
+                or not kids.SET_MIN_CHILDREN < count <= kids.SET_MAX_CHILDREN):
+            return None
+        key = kids.set_key(self._cache_ns, epoch, parent_urn)
+        got = await sets.page(key, start=offset, count=limit + 1,
+                              bound=kids.after(*cursor) if cursor is not None else None)
+        if got is None:
+            self._note_children_set("error")
+            return None
+        header, members = got
+        if header is None or header.gen != gen or header.parent != parent_urn:
+            self._note_children_set("missing" if header is None else "stale")
+            self._start_children_set_build(sets, key, parent_urn, parent_label, rel_alt)
+            return None
+        if not header.covered:
+            self._note_children_set("not_listed")
+            return None
+        rows = await self._children_set_rows(parent_urn, parent_label, rel_alt, members)
+        self._note_children_set("hit" if rows is not None else "moved_on")
+        return rows
+
+    async def _children_set_rows(
+        self, parent_urn: str, parent_label: str, rel_alt: str, members: List[str],
+    ) -> Optional[list]:
+        """The store's rows ``[child, childCount, parentUrn, relType, rprops]`` for the children a
+        set's page lists, in its order. Each child is read by its urn under the label the set
+        holds, then its relationship from the container from the child's side (from the
+        container's, FalkorDB would walk every child it holds for each). None where one is not held
+        as the set says: gone, moved, renamed or held twice since."""
+        from . import falkordb_children_sets as kids
+
+        parts = [kids.member_parts(m) for m in members]
+        if any(p is None for p in parts):
+            return None
+        by_label: Dict[str, List[str]] = {}
+        for _, urn, label in parts:
+            by_label.setdefault(label, []).append(urn)
+        found: Dict[str, list] = {}
+        names = {urn: name for name, urn, _ in parts}
+        for label, urns in by_label.items():
+            res = await self._ro_query(
+                f"UNWIND $urns AS u MATCH (c:{_sanitize_label(label)} {{urn: u}}) WITH c "
+                f"MATCH (c)<-[r:{rel_alt}]-(p:{_sanitize_label(parent_label)}) WHERE p.urn = $parent "
+                f"RETURN c, {_stored_count('c')}, p.urn, type(r), properties(r), c.urn, c.displayName",
+                params={"urns": urns, "parent": parent_urn}, op="children.set.page")
+            for row in getattr(res, "result_set", None) or []:
+                urn = row[5]
+                if urn in found or names.get(urn) != row[6]:
+                    return None
+                found[urn] = row[:5]
+        if len(found) != len(parts):
+            return None
+        return [found[urn] for _, urn, _ in parts]
+
+    def _start_children_set_build(
+        self, sets, key: str, parent_urn: str, parent_label: str, rel_alt: str,
+    ) -> None:
+        """Builds a container's set in the background (``ChildrenSets.start_build``): its children
+        read once, between two reads of its generation, and written only if it did not move."""
+        from uuid import uuid4
+
+        from ..config.resilience import FALKORDB_CHILDREN_QUERY_TIMEOUT_SECS
+        from . import falkordb_children_sets as kids
+
+        async def _build() -> None:
+            token = uuid4().hex
+            if not await sets.lock(key, token):
+                return
+            release = True
+            try:
+                before = await self._container_generation(parent_urn, parent_label)
+                res = await self._ro_query(
+                    f"MATCH (p:{_sanitize_label(parent_label)} {{urn: $parent}})-[r:{rel_alt}]->(c) "
+                    "WITH c, count(r) AS held RETURN collect([c.urn, c.displayName, labels(c), held])",
+                    params={"parent": parent_urn}, timeout=FALKORDB_CHILDREN_QUERY_TIMEOUT_SECS,
+                    op="children.set.build")
+                after = await self._container_generation(parent_urn, parent_label)
+                gen = kids.gen_text(before[0]) if before is not None else None
+                if gen is None or after is None or kids.gen_text(after[0]) != gen:
+                    # Written meanwhile: the store answers until the container is still a while.
+                    self._note_children_set("build_abandoned")
+                    release = not await sets.pause(key, token)
+                    return
+                found = getattr(res, "result_set", None) or []
+                members = kids.members_of(found[0][0] if found and found[0] else [])
+                await sets.write(key, kids.Header(gen=gen, covered=members is not None, parent=parent_urn),
+                                 members or [], token)
+                self._note_children_set("built" if members is not None else "built_not_listed")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:              # noqa: BLE001 — the store keeps answering
+                self._note_children_set("build_failed")
+                logger.debug("children's set for %s not built: %s", parent_urn, exc)
+                release = not await sets.pause(key, token)
+            finally:
+                if release:
+                    await sets.unlock(key, token)
+
+        sets.start_build(key, _build)
 
     def _children_page(
         self, rows: list, limit: int, sort_property: Optional[str], sort_direction: str,
@@ -17050,6 +17224,9 @@ class FalkorDBProvider(GraphDataProvider):
         #   - on eviction-then-rebuild, two reconcile tasks can race on
         #     the same FalkorDB graph (idempotent CREATE INDEX is fine,
         #     but the warnings spam logs)
+        children_sets = getattr(self, "_children_sets_held", None)
+        if children_sets is not None:
+            children_sets.cancel()
         reconcile_task = getattr(self, "_reconcile_task", None)
         if reconcile_task is not None and not reconcile_task.done():
             reconcile_task.cancel()

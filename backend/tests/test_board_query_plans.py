@@ -12,7 +12,9 @@ graph says what a large one would.
 Every read is explained twice: on a key that counts live, and on one whose board helpers are
 written whole and trusted (``helpers_keeper.backfill_key``), where the reads that count children,
 find the top level or walk up take the stored counts — each of those sends at least one statement
-that reads them, so the stored path is the one explained.
+that reads them, so the stored path is the one explained. There, a container's pages also come from
+its sorted set on the cache (R6.5): the read that starts its build, the build, and the pages it
+serves are explained too.
 
 Needs a FalkorDB: skipped unless one answers at ``FALKORDB_HOST`` / ``FALKORDB_PORT`` (default
 localhost:6379). It seeds its own graph (``boardplans_*``, deleted after) and keeps the provider's
@@ -129,6 +131,23 @@ async def _children_offset_and_cursor(p, e, s):
                                     **{k: v for k, v in kw.items() if k != "lineage_scope"})
 
 
+async def _children_from_a_set(p, e, s):
+    from backend.app.providers import falkordb_children_sets as kids
+
+    # A big container's pages from its sorted set on the cache (R6.5): its generation read by urn,
+    # the build's one read of every child, and a page's children read back by urn. The 400-child
+    # folder stands in for one past the threshold.
+    kw = dict(edge_types=["CONTAINS"], limit=100, include_lineage_edges=False)
+    held, kids.SET_MIN_CHILDREN = kids.SET_MIN_CHILDREN, 100
+    try:
+        await p.get_children_with_edges("r:0/f:0", **kw)          # the store's page; a build starts
+        await p._children_sets().settle()
+        page = await p.get_children_with_edges("r:0/f:0", offset=150, **kw)
+        await p.get_children_with_edges("r:0/f:0", cursor=page.next_cursor, **kw)
+    finally:
+        kids.SET_MIN_CHILDREN = held
+
+
 async def _children_batch(p, e, s):
     from backend.common.models.graph import ChildrenBatchParent
 
@@ -211,6 +230,7 @@ async def _type_page_stored(p, e, s):
 READS = {
     "children page": _children_page,
     "children page at a cursor and an offset": _children_offset_and_cursor,
+    "children pages from a set": _children_from_a_set,
     "children batch": _children_batch,
     "top-level page": _top_level,
     "ancestor chains": _ancestor_chains,
@@ -222,7 +242,8 @@ READS = {
 }
 
 # The reads that take the stored counts on a key whose helpers are trusted.
-ON_HELPERS = {"children page", "children page at a cursor and an offset", "children batch",
+ON_HELPERS = {"children page", "children page at a cursor and an offset", "children pages from a set",
+              "children batch",
               "top-level page", "ancestor chains", "nodes by urn", "a type's page",
               "a type's page in stored order"}
 
@@ -251,6 +272,8 @@ def test_board_read_plans_on_indexes(seeded, name):
     if on_helpers and name in ON_HELPERS:
         assert any("gxCc" in cypher or "gxPc" in cypher for cypher, _ in plans), \
             f"{name}: no statement read the stored counts"
+    if on_helpers and name == "children pages from a set":
+        assert any("UNWIND $urns AS u" in cypher for cypher, _ in plans), f"{name}: no page came from the set"
     scans = [(cypher, plan) for cypher, plan in plans if any("All Node Scan" in line for line in plan)]
     assert not scans, f"{name}: {len(scans)} of {len(plans)} statements scan every node:\n" + "\n\n".join(
         f"{cypher}\n" + "\n".join(plan) for cypher, plan in scans)
