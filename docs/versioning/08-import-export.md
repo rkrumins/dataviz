@@ -114,8 +114,8 @@ stopped 4 times…"), so it can't take a fifth worker down with it.
 
 - **Import** resumes from its cursor (`last_cursor`): `parse:<n>` (n rows staged), `node:<row>` /
   `edge:<row>` (windows applied up to that staged row), `replace` (the replace's deletes, run
-  again whole). It redoes at most one window, `IMPORT_COMMIT_WINDOW` (10,000) rows
-  (`import_worker.py`).
+  again whole), `held:<row>` (the retry of the rows held back, §3g, up to that row). It redoes at
+  most one window, `IMPORT_COMMIT_WINDOW` (10,000) rows (`import_worker.py`).
 - **Export** starts over and writes to a key of its own attempt (`…/export-e<epoch>.<ext>`), so an
   old owner still writing cannot interleave with it; the finish points `result_uri` at the file of
   the attempt that finished (`export_worker.py`).
@@ -259,8 +259,8 @@ minter is injected) that returns `(ops, resolutions)`:
   |---|---|---|
   | `entity_id` (default) | its `entity_id` (this graph's) → its pointers → a field its type matches imports by → `qualifiedName` (a row with no urn) | `source_entity_id` → `sourceUrn` and `source.<identifier>` → `source.<key>` → `sourceQualifiedName` |
   | `urn` | its `entity_id` (this graph's) → its `urn`; nothing else | `source_entity_id` → `sourceUrn` |
-  | `prop.<name>` | its `entity_id` (this graph's) → its value of the property `<name>`, such as `prop.external_id`; nothing else | `source_entity_id` → `source.<name>` |
-  | `prop.<name>,urn` | as `prop.<name>`; a row without the property → its urn, as `urn` finds it (its own urn, the id derived from it, a second name this job gave it; a new node takes the id its urn derives); a row whose value no node holds yet → its urn too, and the node takes the value, so the next import finds it by it. Its urn naming another node than its value refuses it (`two_entities`); a value several nodes hold is settled by its urn when the urn's node is one of them | `source_entity_id` → `source.<name>`, else (no value, or one no node holds) `sourceUrn` |
+  | `prop.<name>` | its `entity_id` (this graph's) → its value of the property `<name>`, such as `prop.external_id`; nothing else | `source_entity_id` → `source.<name>`; without it, a `source_entity_id` that names no node of the graph or the file, read as the value (an edges-only file names its ends so) |
+  | `prop.<name>,urn` | as `prop.<name>`; a row without the property → its urn, as `urn` finds it (its own urn, the id derived from it, a second name this job gave it; a new node takes the id its urn derives); a row whose value no node holds yet → its urn too, and the node takes the value, so the next import finds it by it. Its urn naming another node than its value refuses it (`two_entities`); a value several nodes hold is settled by its urn when the urn's node is one of them | `source_entity_id` → `source.<name>` (or `source_entity_id` read as the value, as `prop.<name>` reads it), else (no value, or one no node holds) `sourceUrn` |
 
   Any other `entity_id` is the file's own: it links the file's rows (an edge to a node) and nothing
   more. A 422 (`invalid_identifier`) says what a request may name. `prop.<the data source's
@@ -321,7 +321,8 @@ minter is injected) that returns `(ops, resolutions)`:
   the file's `entity_id` it came with and any second name, whether it matched or made its node, so a
   later window's rows and edges (and those of the same file imported again) find it.
 - **Edges** resolve each endpoint as the table says (`_resolve_endpoint`) and key on the
-  `(source_eid, target_eid, edge_type)` triple — the same keying `sync_ingest` uses. A new edge's id
+  `(source_eid, target_eid, edge_type)` triple — the same keying `sync_ingest` uses: one edge per
+  triple, and a containment row places its child (§3g). A new edge's id
   is `urn:uuid:` v5 of the identity scope, its ends' ids and its type (`edge_pointer_id`), so the
   same edge sent again, from any file or draft, is the same edge.
 - **Team keys and unique fields** are flags on an entity type's fields in the ontology ("Match
@@ -350,7 +351,8 @@ indexes (migration `20260927_1000_import_indexes`).
 > | `end_not_found` | an end of the edge names no node |
 > | `end_refused` | an end of the edge is a node whose own row was refused (fixing that row fixes the edge) |
 > | `edge_moved` | its ends or type differ from the edge its `entity_id` names |
-> | `write_refused` | the graph's write gate refused it |
+> | `placed_already` | an earlier row of the file puts the same child in another place (§3g) |
+> | `write_refused` | the graph's write gate refused it (a containment loop or a second parent: still, once the rest of the file was in, §3g) |
 > | `invalid_row` | the record can't be read as a node or an edge |
 >
 > `already_gone` marks a delete of what the graph doesn't hold, named by a key the identifier
@@ -387,7 +389,8 @@ Each window's ops are applied to the draft before the next window is resolved, v
 on the draft, with the message `import` — so a huge import becomes a sequence of ordinary commits, and the engine's
 referential-integrity, edge-integrity, cascade-delete, and ontology gates all apply. The resolutions
 are recorded on `import_rows` (`_persist_resolutions`, one upsert per 5,000 rows), and `job.summary`
-tallies `{new, updated, unchanged, deleted, invalid}`. A commit's versions and entity heads are
+tallies `{new, updated, unchanged, deleted, invalid}` (and `held`, while rows wait for the retry),
+with what the edge rows did to the graph's structure (§3g). A commit's versions and entity heads are
 written in bulk too (`_write_deltas`: an `unnest()` INSERT per 5,000 versions, and one upsert per
 5,000 heads that keeps the per-entity compare-and-swap, `_CAS_HEADS`), so an import writes about
 2,300–2,800 rows a second on the scale harness's 4-CPU machine, at 200,000 rows or 1,000,000
@@ -589,9 +592,10 @@ before. Tallies, the preview (which lists the rows that change something), a rep
 and the draft are the same either way.
 
 **When a row may be decided early.** Only when nothing it names was named by a row before it in the
-file (`_Seen`: file ids, urn and identifier-value pointers, qualified names, matched entities): a
-second row for an entity, or a name a new node takes, changes what a later row resolves to, and only
-its window sees that. `_Seen` is a Bloom filter — a false positive only sends a row the usual way.
+file (`_Seen`: file ids, urn and identifier-value pointers, qualified names, matched entities, the
+child a containment row places): a second row for an entity, or a name a new node takes, or a row
+placing a child an earlier row moved, changes what a later row resolves to, and only its window
+sees that. `_Seen` is a Bloom filter — a false positive only sends a row the usual way.
 
 **When it applies.** To a job that starts with the switch on, into a draft that holds nodes (a first
 load into an empty graph is all new), whose types match imports by no team key (those match across
@@ -621,6 +625,83 @@ as a replace with 1% of nodes renamed and 0.1% of edges left out, one local Post
 again, rows naming an entity twice either way round, a new node taking an existing node's qualified
 name, an edge whose end the file deletes, edges before their nodes, a view-scoped replace, a worker
 dying in either pass — and requires the same draft, tallies, progress and row resolutions.
+
+### 3g. How an import matches edges
+
+An edge row needs its type and its two ends, nothing more: a file of rows like
+`{"kind": "edge", "edgeType": "CONTAINS", "source_entity_id": "…", "target_entity_id": "…"}`,
+containment and lineage alike, is matched and reconciled whether or not its rows or the graph's
+edges carry properties or ids. The ends are found as the identifier table says (§3b): the file's
+own node ids, a live node's id, the matching property's values, `source.<name>`, or the urn.
+
+**One edge per (source, target, type).** A row matches the live edge of its ends and type (the type
+compared case-insensitively, as the write gate compares it) and never makes a second one. Of the
+parallel copies a graph may hold (an external graph enabled for version control keeps the
+relationships its source held twice), it matches the lowest id, the same every run
+(`Snapshot.edge_ids_by_pairs`); a row carrying an edge's own id (an export's) matches that edge. An
+edge's properties never decide a match. A row's properties update those it gives and no others, so
+a row without any leaves the matched edge's as they are, in add/update and replace alike: a replace
+deletes what the file leaves out, never the properties of an edge it keeps. A lineage edge whose
+ends changed is a new edge: a replace deletes the old one, an add/update keeps it.
+
+**A containment row places its child.** Each of the ontology's containment types has a direction
+(`containment_directions`: `CONTAINS` points parent → child and `BELONGS_TO` child → parent, unless
+the type's `direction` says otherwise), and the write gate allows one parent per child and no loop.
+A row of one puts its child in its parent, by its type, and nowhere else. `resolve_rows` reads the
+window's children's live links (`Snapshot.containment_links`, one indexed read a side) and where the
+file's earlier windows placed them (`_earlier`):
+
+- the child there already, by that type, and nowhere else: matched — unchanged, or updated with the
+  properties the row gives;
+- the child elsewhere, there and elsewhere too (two links an enable kept), or there by another
+  containment type: **moved**, with the `move` op the canvas's "Move to" makes — the link the row
+  names is kept, or made with what the row gives, and the child's other containment links go. A move
+  the ontology forbids is refused with its reason, and the child stays where it was;
+- the child placed elsewhere by an earlier row of the file: refused, naming that row
+  (`placed_already`). The same row twice is one placement.
+
+**Rows that wait for the rest of the file.** The gate judges each window as it lands, and a
+restructure can pass through a loop on its way: the row putting `s1` in `t1` before the row that
+takes `t1` out of `s1`, or, in a replace that inverts two levels, a link that closes the loop and
+that the file leaves out. A containment row the gate refuses for a loop or a second parent is
+**held back** (`_quarantine`: `import_rows.status = held`, its ends kept in its mentions) and
+resolved again once every other row is in: an add/update's after its edge windows, a replace's
+after its deletes. The cursor `held:<row>` lets a stopped job resume in that retry. A row the gate
+refuses again is refused (`write_refused`, the gate's reason naming the loop). Before it deletes, a
+replace refuses at once the held rows whose loop the file closes itself (`_refuse_own_loops`: a
+climb from the row's parent through the links the file's rows matched, one read a level), so its
+refused-rows budget (§3b) counts them while nothing is deleted yet; one whose loop only the
+replace's deletes break waits for the retry.
+
+| The file and the graph | The import |
+|---|---|
+| The same file again (either mode) | writes nothing |
+| Bare edge rows; the graph's edges with or without properties and ids | matched by ends and type; their properties kept |
+| A child under another parent than the graph's | moved; the next run writes nothing |
+| The same parent, by another containment type | one link, of the file's type |
+| A child holding two links | the one the file names kept, the other removed |
+| Two rows placing one child in two places | the later refused (`placed_already`), naming the earlier |
+| A restructure that passes through a loop | lands on the retry |
+| A loop the whole file makes | refused, naming the loop; a replace deletes nothing |
+| `BELONGS_TO` (child → parent) | judged by its direction |
+| Parallel lineage copies | the lowest id every run; a replace keeps only it |
+| An edges-only file, its ends given as the property's values in `source_entity_id` | found |
+| A move the ontology forbids | refused with its reason; the child stays |
+
+Not changed: a file that deletes a container (`_op=delete`) and places its children elsewhere loses
+the children with it, since node rows run before edge rows.
+
+**What the summary counts**, each only when it isn't 0: `moved`, the containment rows that moved
+their child (among `updated`), and `linksRemoved`, the other links those moves removed;
+`parallelCopies`, the copies of matched edges that no row names (an add/update leaves them, a
+replace deletes them, among `deleted`); `heldBack`, the rows held back, and `landedOnRetry`, those
+the retry applied (the rest are refused). A dry run counts the first three; it doesn't run the gate.
+
+`tests/integration/test_import_edge_structure.py` runs each case on an external FalkorDB graph
+enabled for version control, as add/update and replace imports by `prop.Internal/my_identifier`
+and by `urn`, with bare edge rows, the graph's relationships with ids and properties or with
+nothing, and ends given as file ids, values and `source.<name>`. It requires each outcome, that the
+same file again writes nothing, and that after a publish FalkorDB holds what history holds.
 
 ---
 
@@ -1241,7 +1322,8 @@ tests/integration/test_s3_store_minio.py tests/test_object_store.py`.
   service `importExportApiService.ts`): the ImportDialog drag-drops a file, content-detects its
   format, offers upsert/replace (replace warns, and when view-scoped notes only the view's entities
   can be deleted), uploads, polls the job (`pollJob`, `:215-228`), and shows a
-  New/Updated/Deleted/Needs-fixing summary + changed-row preview with a "Review changes" handoff to
+  New/Updated/Deleted/Needs-fixing summary, notes on what the edge rows did to the structure (moves,
+  duplicate relationships, rows that waited; §3g), and a changed-row preview with a "Review changes" handoff to
   the draft's Changes panel. The ExportDialog offers format, branch-vs-published (when on a draft),
   view-vs-whole-DS (when in a view), and "add property columns"; it asks for the plan, then for a
   data source with version control has the server prepare the file (`createExport`, then `getExport`

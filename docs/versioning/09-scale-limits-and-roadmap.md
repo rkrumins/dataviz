@@ -1045,7 +1045,7 @@ are set for 100k + 100k. A missed target is reported but doesn't fail the run. T
    - *Measured.* The last tenth of the edge windows took 168% longer than the first at 5M, 167%
      at 1M and 27% at 100k. Peak memory: 244 MB at 100k, 487 MB at 1M, 1,335 MB at 5M.
    - *Where to start.*
-     - The edge window's existing-edge lookup, `edges_between` (`import_export/snapshot.py`). It
+     - The edge window's existing-edge lookup, `_live_between` (`import_export/snapshot.py`). It
        matches `source_entity_id = ANY(…)` and `target_entity_id = ANY(…)` through `ix_ev_source`
        and `ix_ev_target`, on every branch of the graph. Each window adds to what later windows
        search.

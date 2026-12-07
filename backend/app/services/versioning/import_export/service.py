@@ -40,7 +40,8 @@ from .formats import get_adapter
 from .import_worker import (BY_URN, IdentifierMatchedNothing, ImportWorker, ReplaceBlocked,
                             ReplaceRowsRefused, TooManyRows, _normalize_page,
                             _label as _row_label, _record_pages, by_urn_cause, lease_job,
-                            refused_budget, refused_digest, staged_payloads, within_budget)
+                            refused_budget, refused_digest, staged_payloads, tally_structure,
+                            within_budget)
 from . import property_job
 from .property_job import PropertyJobStopped, PropertyJobWorker
 from .resolve import _ALREADY_GONE, _STATUS
@@ -1689,6 +1690,7 @@ class ImportExportService:
                    "skipped": skipped}
         for res in resolutions:
             summary[_STATUS[res["resolved_op"]]] += 1
+        tally_structure(summary, resolutions)        # what the rows would do to the structure
         by_index = {r["_row_index"]: r for r in rows}
         changed = [res for res in resolutions if res["resolved_op"] != "unchanged"]
         sample = [{"rowIndex": res["_row_index"], "kind": by_index[res["_row_index"]]["kind"],

@@ -31,7 +31,7 @@ streaming job, each with its own schedule and SQL.
 | Saving | Refused: "These entities are already connected by this relationship." | `service.py` `_validate_edge_integrity` |
 | Drawing | Refused with the same message; drag-connect ids are `e-<source>-<target>-<TYPE>` | `ontologyPreflightService.ts` `validateDrawnEdge`, `GraphCanvas.tsx` |
 | Reversing | Refused when the other way already holds that type | `useCanvasInteractions.ts` `reverseEdge` |
-| Import and sync | An edge without its own id is identified by the triple; one edge per triple | `resolve.py` `edge_pointer_id`, `edge_to_eid`; `snapshot.py` `edges_between` |
+| Import and sync | An edge without its own id is identified by the triple; one edge per triple | `resolve.py` `edge_pointer_id`, `edge_to_eid`; `snapshot.py` `edge_ids_by_pairs` |
 | FalkorDB | `MERGE (a)-[r:T]->(b)` keeps one relationship per triple; reconcile deletes extra copies on platform keys; counts are distinct triples | `projection.py` `_edge_merge_cypher`, `_scan_projection`, `_drop_stale_edges`; `reconcile.py` |
 | Enabling version control | Copies that differ are held for review and resolved into one | `bootstrap_worker.py` `_connection_groups`, `_settle`, `_resolved` |
 | Canvas and drawer | Lines fold copies into one, listing members; lookups fall back to the triple | `GraphCanvas.tsx`, `useEdgeProjection.ts`, `useRelationshipRecord.ts` `pickRelationship` |
@@ -81,7 +81,7 @@ one of its fields: its key, for example `job_id` or `valid_from`.
 - **Derived ids:** the discriminator joins the triple in `edge_pointer_id`, `_derived_edge_id`, the
   sync fallback id, the reader's fallback id (`_edge_from_row`) and `source|TYPE|target` lookups
   (`property_job.py`).
-- **Matching maps** key on triple plus discriminator: `edge_to_eid`, `edges_between`,
+- **Matching maps** key on triple plus discriminator: `edge_to_eid`, `edge_ids_by_pairs`,
   `entity_indexes` and `_heads_by_edge_triple`.
 - **Ambiguous rows:** a row that matches several live relationships without an id or a key value
   is refused as `ambiguous_identity`, as doc 12 specifies.

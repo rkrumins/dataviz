@@ -329,11 +329,13 @@ def _ends_not_found(row: Mapping[str, Any], seid: Optional[str], teid: Optional[
 
 
 def _resolution(row: Mapping[str, Any], resolved_op: str, eid: str | None, *, reasons=None,
-                code: Optional[str] = None, mentions=()) -> Dict[str, Any]:
+                code: Optional[str] = None, mentions=(), **counts: int) -> Dict[str, Any]:
     """A row's resolution. ``code`` (:data:`CODES`) is a refused row's reason, for a client to act
     on; ``reasons`` say it, and anything else of note, in words. ``mentions``: the live entities the
     row names besides ``eid`` — by any key it carries, or as an edge's ends — which a replace keeps
-    whatever became of the row."""
+    whatever became of the row. ``counts``, kept when not 0, are what the job's summary counts of
+    it (``import_worker.tally_structure``): ``unlinked``, the other links its move removes, and
+    ``copies``, the parallel copies of the edge it matched that it leaves to the reconcile."""
     out = {
         "_row_index": row.get("_row_index"),
         "kind": row.get("kind"),
@@ -346,6 +348,7 @@ def _resolution(row: Mapping[str, Any], resolved_op: str, eid: str | None, *, re
     named = sorted({m for m in mentions if m and m != eid})
     if named:
         out["mentions"] = named
+    out.update((k, n) for k, n in counts.items() if n)
     return out
 
 
@@ -1174,11 +1177,16 @@ def resolve_rows(
                 resolutions.append(_resolution(row, "invalid", matched_eid, code="named_already",
                                                reasons=[_named_already(first, "edge")], mentions=ends))
                 continue
+            # The copies of its edge besides the one it matched, when it is the first row to name
+            # that edge and names it by its ends: an add/update leaves them, a replace deletes them.
+            spare = (len(copies.get(key, set()) - {matched_eid} - gone)
+                     if up is None and own is None and first is None else 0)
             seen.setdefault(matched_eid, row.get("_row_index"))
             if up is not None:
                 placed.setdefault(child, (row.get("_row_index"), parent, key[2]))
             if not changed and not moving:
-                resolutions.append(_resolution(row, "unchanged", matched_eid, mentions=ends))
+                resolutions.append(_resolution(row, "unchanged", matched_eid, mentions=ends,
+                                               copies=spare))
                 continue
             if changed:
                 after[matched_eid] = apply_patch(cur, changed)
@@ -1187,7 +1195,7 @@ def resolve_rows(
             if moving:                                    # its link stays; its other links go
                 ops.append(_move_op(child, parent, ep["edgeType"], matched_eid))
             resolutions.append(_resolution(row, "move" if moving else "update", matched_eid,
-                                           mentions=ends))
+                                           mentions=ends, unlinked=len(moving), copies=spare))
         else:
             eid = derive_edge(seid, teid, etype) if derive_edge is not None else mint_id()
             edge_to_eid[key] = eid
@@ -1199,7 +1207,7 @@ def resolve_rows(
                 placed.setdefault(child, (row.get("_row_index"), parent, key[2]))
             if moving:
                 ops.append(_move_op(child, parent, etype, eid, ep))
-                resolutions.append(_resolution(row, "move", eid, mentions=ends))
+                resolutions.append(_resolution(row, "move", eid, mentions=ends, unlinked=len(moving)))
             else:
                 ops.append({"op": "create", "entity_kind": "edge", "entity_id": eid, "payload": ep})
                 resolutions.append(_resolution(row, "create", eid, mentions=ends))

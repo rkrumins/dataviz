@@ -387,6 +387,31 @@ def tally_refused(report: Optional[Dict[str, Any]], resolutions, labels: Mapping
             "fixes": _fixes(by_code), "byKind": by_kind, **({"hints": hints} if hints else {})}
 
 
+#: What the job's summary counts of what its edge rows did to the graph's structure, beside the
+#: tallies (:func:`tally_structure`); the final summary keeps those that aren't 0.
+STRUCTURE = ("moved", "linksRemoved", "parallelCopies", "heldBack", "landedOnRetry")
+
+
+def tally_structure(summary: Dict[str, Any], resolutions, *, retry: bool = False) -> None:
+    """Add to ``summary`` what ``resolutions`` did to the graph's structure: ``moved``, the
+    containment rows that moved their child, and ``linksRemoved``, the child's other links those
+    moves removed (a resolution's ``unlinked``); ``parallelCopies``, the copies of a matched edge
+    that no row names (its ``copies``); ``heldBack``, the rows held back (:func:`_quarantine`); and,
+    of a ``retry``'s rows, ``landedOnRetry``, those that applied. A refused row counts nothing."""
+    def add(key: str, n: int) -> None:
+        if n:
+            summary[key] = int(summary.get(key) or 0) + n
+
+    for res in resolutions:
+        if res["status"] == "held":
+            add("heldBack", 1)
+        elif res["status"] != "invalid":
+            add("landedOnRetry", int(retry))
+            add("moved", int(res["resolved_op"] == "move"))
+            add("linksRemoved", int(res.get("unlinked") or 0))
+            add("parallelCopies", int(res.get("copies") or 0))
+
+
 def with_not_a_record(report: Optional[Dict[str, Any]], skipped: int) -> Optional[Dict[str, Any]]:
     """The report, counting the file's records that are neither a node nor an edge (counted over
     the whole file as it is read, so none is named by its row)."""
@@ -1033,6 +1058,7 @@ class ImportWorker:
         summary = dict(summary)
         for _row, res in slim:
             summary[res["status"]] = int(summary.get(res["status"]) or 0) + 1
+        tally_structure(summary, [res for _row, res in slim])
         processed += len(slim)
         staged = [self._slim_row(job_id, kind, row, res) for row, res in slim] + [
             _whole_row(job_id, kind, row) for row in whole]
@@ -1226,6 +1252,7 @@ class ImportWorker:
         tallies = {k: int(summary.get(k) or 0) for k in _TALLIES}
         if summary.get("edgesCascaded"):             # the edges a replace's node deletes took
             tallies["edgesCascaded"] = int(summary["edgesCascaded"])
+        tallies.update((k, int(summary[k])) for k in STRUCTURE if summary.get(k))
         report = with_not_a_record(summary.get("refused"), skipped)
         if report:
             tallies["refused"] = report
@@ -1273,6 +1300,7 @@ class ImportWorker:
                 summary["held"] = int(summary.get("held") or 0) - len(rows)
             for res in resolutions:
                 summary[res["status"]] = int(summary.get(res["status"]) or 0) + 1
+            tally_structure(summary, resolutions, retry=held)
             report = tally_refused(summary.get("refused"), resolutions, labels, where)
             if report:
                 summary["refused"] = report

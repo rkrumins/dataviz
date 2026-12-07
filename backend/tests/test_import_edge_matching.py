@@ -10,8 +10,10 @@
 * A move the write gate refuses is that row's alone: the window's other rows are applied. Refused
   only for what a later row may change — its child's other parent, a loop on the way — a new
   link's row is held back for its retry instead; refused for anything else, it is refused.
+* The summary counts what the rows that applied did to the structure: the moves, the links they
+  removed, the copies of a matched edge no row names, the rows held back and those that then landed.
 """
-from backend.app.services.versioning.import_export.import_worker import _quarantine
+from backend.app.services.versioning.import_export.import_worker import _quarantine, tally_structure
 from backend.app.services.versioning.import_export.resolve import resolve_rows
 
 ONTOLOGY = {"node_types": ["Schema", "Table"], "edge_types": ["CONTAINS", "BELONGS_TO", "FLOWS_TO"],
@@ -185,3 +187,47 @@ def test_a_new_link_refused_for_a_loop_or_a_second_parent_is_held_back_and_anyth
         ("invalid", "invalid", "e5", "write_refused", ["a loop"])]
     assert all(r["mentions"] == ["s"] for r in resolutions), "a held row still names its ends"
 
+
+# ── what the summary counts ──────────────────────────────────────────────────
+
+def _counted(resolutions, **kw):
+    summary = {}
+    tally_structure(summary, resolutions, **kw)
+    return summary
+
+
+def test_the_summary_counts_the_moves_the_links_they_remove_and_the_copies_no_row_names():
+    # t2 sits in s1 and moves to s2 (c4 goes); t3 sits in s2 and s1 (c6 goes); t1 -> t2 has three
+    # copies, which two rows name (the second names the edge again: counted once).
+    edges = [("c4", "s1", "CONTAINS", "t2"), ("c5", "s2", "CONTAINS", "t3"), ("c6", "s1", "CONTAINS", "t3"),
+             ("l1", "t1", "FLOWS_TO", "t2"), ("l1b", "t1", "FLOWS_TO", "t2"), ("l1c", "t1", "flows_to", "t2")]
+    links = {"t2": {"c4": ("s1", "CONTAINS")}, "t3": {"c5": ("s2", "CONTAINS"), "c6": ("s1", "CONTAINS")}}
+    _ops, res = _resolve([_edge(0, "s2", "CONTAINS", "t2"), _edge(1, "s2", "CONTAINS", "t3"),
+                          _edge(2, "t1", "FLOWS_TO", "t2"), _edge(3, "t1", "FLOWS_TO", "t2")],
+                         edges=edges, links=links)
+    assert _counted(res.values()) == {"moved": 2, "linksRemoved": 2, "parallelCopies": 2}
+
+
+def test_a_containment_links_copy_is_a_link_its_move_removes_not_a_parallel_copy():
+    edges = [("c4", "s1", "CONTAINS", "t2"), ("c4b", "s1", "CONTAINS", "t2")]
+    _ops, res = _resolve([_edge(0, "s1", "CONTAINS", "t2")], edges=edges,
+                         links={"t2": {"c4": ("s1", "CONTAINS"), "c4b": ("s1", "CONTAINS")}})
+    assert (res[0]["resolved_op"], res[0]["matched_entity_id"]) == ("move", "c4")
+    assert _counted(res.values()) == {"moved": 1, "linksRemoved": 1}
+
+
+def test_a_row_naming_its_edge_by_its_own_id_leaves_the_copies_to_their_own_rows():
+    edges = [("l1", "t1", "FLOWS_TO", "t2"), ("l1b", "t1", "FLOWS_TO", "t2")]
+    _ops, res = _resolve([_edge(0, "t1", "FLOWS_TO", "t2", entity_id="l1")], edges=edges,
+                         edge_eids={"l1", "l1b"})
+    assert res[0]["matched_entity_id"] == "l1" and _counted(res.values()) == {}
+
+
+def test_a_row_held_back_counts_as_held_and_one_refused_counts_nothing():
+    held = {"_row_index": 0, "resolved_op": None, "status": "held", "unlinked": 1}
+    refused = {"_row_index": 1, "resolved_op": "invalid", "status": "invalid", "copies": 1}
+    moved = {"_row_index": 2, "resolved_op": "move", "status": "updated", "unlinked": 1}
+    assert _counted([held, refused, moved]) == {"heldBack": 1, "moved": 1, "linksRemoved": 1}
+    # Retried, a row that applies has landed; one refused again has not.
+    created = {"_row_index": 0, "resolved_op": "create", "status": "new"}
+    assert _counted([created, refused], retry=True) == {"landedOnRetry": 1}

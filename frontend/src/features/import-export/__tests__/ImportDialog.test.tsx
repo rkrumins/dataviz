@@ -172,6 +172,38 @@ describe('ImportDialog', () => {
     expect(screen.getByText(/when this closes/i)).toBeInTheDocument()
   })
 
+  it('says which items moved to another parent, the duplicate relationships a replace deletes, and the rows that waited', async () => {
+    vi.mocked(importInParts).mockResolvedValue({ jobId: 'j1', branchId: 'br1', sourceUri: 's', status: 'pending' })
+    vi.mocked(pollJob).mockResolvedValue({ jobId: 'j1', jobType: 'ingest', graphId: 'g1', status: 'completed',
+      reconcileMode: 'replace', summary: { new: 0, updated: 3, unchanged: 5, deleted: 2, invalid: 1,
+        moved: 3, linksRemoved: 4, parallelCopies: 2, heldBack: 2, landedOnRetry: 1 } } as Job)
+    vi.mocked(getImportPreview).mockResolvedValue({ sample: [] } as never)
+    await userEvent.upload(open(), file('graph.csv', 2048))
+    await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
+
+    expect(await screen.findByText(
+      '3 items were moved under the parent your file gives them, and 4 links to another parent removed.')).toBeInTheDocument()
+    expect(screen.getByText(
+      '2 duplicate relationships, with the same ends and type as one your file matched, are among those deleted.')).toBeInTheDocument()
+    expect(screen.getByText('2 containment rows waited for the rest of the file: on their own they would have closed '
+      + 'a loop or given an item a second parent. 1 of them applied then.')).toBeInTheDocument()
+  })
+
+  it('says an add or update leaves the duplicate relationships it didn’t match, and says nothing of moves it didn’t make', async () => {
+    vi.mocked(importInParts).mockResolvedValue({ jobId: 'j1', branchId: 'br1', sourceUri: 's', status: 'pending' })
+    vi.mocked(pollJob).mockResolvedValue({ jobId: 'j1', jobType: 'ingest', graphId: 'g1', status: 'completed',
+      reconcileMode: 'upsert', summary: { new: 1, updated: 0, unchanged: 5, deleted: 0, invalid: 0,
+        parallelCopies: 1 } } as Job)
+    vi.mocked(getImportPreview).mockResolvedValue({ sample: [] } as never)
+    await userEvent.upload(open(), file('graph.csv', 2048))
+    await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
+
+    expect(await screen.findByText(
+      '1 duplicate relationship, with the same ends and type as one your file matched, was left as it was.')).toBeInTheDocument()
+    expect(screen.queryByText(/moved under the parent/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/waited for the rest of the file/)).not.toBeInTheDocument()
+  })
+
   it('says why a row was refused, and shows a note on a row that applied', async () => {
     vi.mocked(importInParts).mockResolvedValue({ jobId: 'j1', branchId: 'br1', sourceUri: 's', status: 'pending' })
     vi.mocked(pollJob).mockResolvedValue({ jobId: 'j1', jobType: 'ingest', graphId: 'g1', status: 'completed',

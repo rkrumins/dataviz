@@ -106,6 +106,36 @@ five times the changes.
 
 ### Fixed
 
+- **An import that puts a node under another parent moves it, instead of refusing it every run.**
+  An edge row was matched alone, as an exact (source, target, type) or a new edge, while the write
+  gate allows one parent per child. A file placing a child under another parent than the graph's
+  was refused ("This entity already has a parent"), and a replace with a refused row deletes
+  nothing. So a periodic replace of an external graph enabled for version control, by
+  `prop.<name>` with bare `source_entity_id`/`target_entity_id` edge rows, changed nothing, run
+  after run.
+  - A containment row places its child, by its type's direction: in its parent, by its type, and
+    nowhere else. A child elsewhere is moved, as "Move to" moves it, and its other links go. A
+    child an earlier row of the file placed elsewhere refuses the row, naming that row
+    (`placed_already`).
+  - Every other edge row matches one edge per (source, target, type): of the parallel copies an
+    enable kept, the lowest id, every run. A view-scoped replace now deletes the copies no row
+    matched, as a whole-graph replace does.
+  - A restructure that passes through a loop on its way lands. A containment row the gate refuses
+    for a loop or a second parent waits until the rest of the file is in (in a replace, until its
+    deletes are done too), then is tried again; one refused again names the loop.
+  - By `prop.<name>`, an edge end whose `source_entity_id` names no node is read as the property's
+    value, so an edges-only file finds its ends.
+  - An edge row needs only its type and ends. One without properties leaves the matched edge's as
+    they are, in add/update and replace alike, and the same file again writes nothing.
+  - The job's summary counts what changed the structure: `moved`, `linksRemoved`,
+    `parallelCopies`, `heldBack` and `landedOnRetry`. `docs/versioning/08-import-export.md` §3g has
+    the rules and every case.
+- **Writes judge containment by its type's direction.** A `CONTAINS` edge points parent → child,
+  and a `BELONGS_TO` edge, or a containment type the ontology declares child → parent, points the
+  other way. The write gate, its loop check, moves, deletes and the parent rule took every link's
+  target as its child. So in a `BELONGS_TO` hierarchy every child after a parent's first was
+  refused as a second parent, and a deleted container left its children behind. Parent → child
+  graphs are judged exactly as before.
 - **A large import's batch writes cost what their batch holds, whatever Postgres plans.** Recording
   a window's resolutions and swapping the draft's heads each join a batch of 5,000 to a table that
   grows during the job.
@@ -223,6 +253,15 @@ five times the changes.
   versions, reads past all of the graph's earlier versions: 9.4 s and 5.7 s.
   `docs/versioning/09-scale-limits-and-roadmap.md` §10, Further work, items 9 and 10, has where to
   start.
+- **A replace may delete before it refuses a row it held back.** Before deleting, it refuses the
+  held rows whose loop the links its own rows matched close. A loop it can't see from there,
+  through links outside the replace's scope or one two held rows close together, is found by the
+  retry after the deletes. That row is refused then, and an import that publishes itself leaves
+  its draft for review.
+- **A trace read from a version's state, and the roll-up deltas a landing computes, still read
+  every containment link's target as the child** (`_containment_ancestors`,
+  `_containment_descendants`). In a `BELONGS_TO` hierarchy they read the containment upside down;
+  writes and imports judge it by direction.
 
 ## [Unreleased] — A place to start, people to ask, and data you can trust
 

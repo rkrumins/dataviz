@@ -260,6 +260,13 @@ def _wrote(job) -> Tuple[int, int, int]:
     return s.get("new", 0), s.get("updated", 0), s.get("deleted", 0)
 
 
+def _structure(job) -> Dict[str, int]:
+    """What the job's summary counts of the edge rows' effect on the graph's structure."""
+    s = job.get("summary") or {}
+    return {k: s[k] for k in ("moved", "linksRemoved", "parallelCopies", "heldBack", "landedOnRetry")
+            if k in s}
+
+
 async def _rows(job) -> List[Any]:
     async with db.graphver_session() as s:
         return (await s.execute(
@@ -387,6 +394,7 @@ async def test_a_child_under_another_parent_is_moved_there(make_world, mode, end
     assert _refused(rows) == {}
     [move] = [r for r in rows if r.kind == "edge" and r.resolved_op not in ("unchanged",)]
     assert move.resolved_op == "move", move
+    assert _structure(job) == {"moved": 1, "linksRemoved": 1}, job["summary"]
     await _publish(w, job)
     links = await _links(w)
     assert _placed(links)["urn:t2"] == [_new_link(w, "urn:s2", "CONTAINS", "urn:t2")]
@@ -419,6 +427,7 @@ async def test_a_child_holding_two_links_keeps_the_one_the_file_names(make_world
     lines = _file(w, "file_id", HIERARCHY + LINEAGE)
     job = await _import(w, lines, mode=mode)
     assert _refused(await _rows(job)) == {}
+    assert _structure(job) == {"moved": 1, "linksRemoved": 1}, job["summary"]
     await _publish(w, job)
     assert _placed(await _links(w))["urn:t3"] == [("urn:s2", "CONTAINS", "c5")]
     await _projected(w)
@@ -464,6 +473,10 @@ async def test_a_restructure_that_passes_through_a_loop_lands(make_world, mode):
     job = await _import(w, lines, mode=mode)
     assert _refused(await _rows(job)) == {}
     assert job["summary"].get("held", 0) == 0, job["summary"]
+    # A replace deletes s1's old link (no row names it) before the retry, which then makes a link.
+    moves = 2 if mode == "upsert" else 1
+    assert _structure(job) == {"moved": moves, "linksRemoved": moves, "heldBack": 1,
+                               "landedOnRetry": 1}, job["summary"]
     await _publish(w, job)
     placed = _placed(await _links(w))
     assert placed["urn:t1"] == [_new_link(w, "urn:d1", "CONTAINS", "urn:t1")]
@@ -486,6 +499,8 @@ async def test_two_levels_inverted_with_the_link_that_closed_the_loop_left_out(m
     lines = _file(w, "file_id", rels)
     job = await _import(w, lines, mode=mode)
     assert job["summary"].get("held", 0) == 0, job["summary"]
+    assert _structure(job) == ({"heldBack": 1} if mode == "upsert"
+                               else {"heldBack": 1, "landedOnRetry": 1}), job["summary"]
     refused = _refused(await _rows(job))
     if mode == "upsert":
         row = len(w.labels)                               # the first edge row: s1 in t1
@@ -537,6 +552,9 @@ async def test_an_import_stopped_in_the_retry_of_its_held_rows_resumes_there(mak
     monkeypatch.setattr(ImportWorker, "_next_window", real)
     job = await _run(w, job_id)
     assert job["status"] == "completed" and job["summary"].get("held", 0) == 0, job["summary"]
+    moves = 4 if mode == "upsert" else 2                # a replace deleted s1's and s2's old links
+    assert _structure(job) == {"moved": moves, "linksRemoved": moves, "heldBack": 2,
+                               "landedOnRetry": 2}, job["summary"]
     assert _refused(await _rows(job)) == {}
     await _publish(w, job)
     placed = _placed(await _links(w))
@@ -560,6 +578,7 @@ async def test_a_loop_the_whole_file_makes_is_refused_naming_it(make_world, mode
     code, reasons = refused[len(lines) - 1]
     assert code == "write_refused" and "loop" in reasons[0], reasons
     assert job["summary"].get("held", 0) == 0, job["summary"]
+    assert _structure(job) == {"heldBack": 1}, job["summary"]
     if mode == "replace":            # refused before the deletes: the file closes the loop itself
         assert (job["status"], job["summary"]["failure"]["code"]) == ("failed", "rows_refused")
         assert job["summary"]["deleted"] == 0, job["summary"]
@@ -620,6 +639,8 @@ async def test_parallel_lineage_edges_match_the_same_edge_every_run(make_world, 
         assert _refused(rows) == {}
         [l1] = [r for r in rows if r.kind == "edge" and r.matched_entity_id in ("l1", "l1b")]
         assert l1.matched_entity_id == "l1", (run, l1)
+        copies = 1 if mode == "upsert" or run == 0 else 0
+        assert _structure(job) == ({"parallelCopies": 1} if copies else {}), (run, job["summary"])
         await _publish(w, job)
         links = await _links(w)
         assert "l1" in links and ("l1b" in links) == (mode == "upsert"), (run, links)
