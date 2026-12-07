@@ -277,3 +277,34 @@ def test_board_read_plans_on_indexes(seeded, name):
     scans = [(cypher, plan) for cypher, plan in plans if any("All Node Scan" in line for line in plan)]
     assert not scans, f"{name}: {len(scans)} of {len(plans)} statements scan every node:\n" + "\n\n".join(
         f"{cypher}\n" + "\n".join(plan) for cypher, plan in scans)
+
+
+def test_the_helpers_keeper_seeks_the_nodes_it_reads_and_writes(seeded):
+    """The keeper's statements (``helpers_keeper``) find their nodes by id seeks: a backfill
+    window and its words, the drift check's sample and the count of nodes the helpers miss. None
+    scans every node, let alone once per row: FalkorDB seeks an id held in a variable or a
+    parameter, not one read from a row's map (``falkordb_materialize`` notes the same). The key's
+    largest id (``_MAX_ID``), read once a pass, is the one statement that reads every node."""
+    from falkordb.asyncio import FalkorDB
+
+    from backend.app.services.versioning import helpers_keeper as keeper
+    from backend.app.services.versioning.board_helpers import Helpers
+
+    cfg, _estate, _sampler, _on_helpers = seeded
+    helpers = Helpers.of(["CONTAINS"])
+    statements = {
+        "a backfill window": (keeper.window_cypher(helpers), {"lo": 0, "hi": 500}),
+        "its words": (keeper._WORDS, {"rows": [{"i": 1, "w": "a b"}, {"i": 2, "w": None}]}),
+        "the drift check's sample": (keeper.drift_cypher(helpers), {"ids": [1, 2, 3]}),
+        "the nodes the helpers miss": (keeper._UNKEPT, {"lo": 0, "hi": 500}),
+    }
+
+    async def explain():
+        graph = FalkorDB(host=HOST, port=PORT).select_graph(cfg["graph"])
+        return {what: (await graph.explain(cypher, params)).plan
+                for what, (cypher, params) in statements.items()}
+
+    plans = asyncio.run(explain())
+    for what, plan in plans.items():
+        assert not any("All Node Scan" in line for line in plan), f"{what} scans every node:\n" + "\n".join(plan)
+        assert any("NodeByIdSeek" in line for line in plan), f"{what} seeks no id:\n" + "\n".join(plan)

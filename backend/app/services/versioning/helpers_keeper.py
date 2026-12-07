@@ -124,7 +124,9 @@ _UNKEPT = (f"MATCH (n) WHERE ID(n) >= $lo AND ID(n) < $hi AND {not_derived_claus
 #: read that long, and the projector's writes would wait behind it.
 _CHECK_WINDOW = 25_000
 _LABELS = "CALL db.labels()"
-_WORDS = "UNWIND $rows AS r MATCH (n) WHERE ID(n) = r.i SET n.gxAlt = r.w"
+#: A window's words, by node id. The id is taken into a variable first: FalkorDB seeks a node by an
+#: id held in a variable, and scans every node for each row where the id is read from the row's map.
+_WORDS = "UNWIND $rows AS r WITH r.i AS i, r.w AS w MATCH (n) WHERE ID(n) = i SET n.gxAlt = w"
 
 
 def window_cypher(helpers: Helpers) -> str:

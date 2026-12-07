@@ -301,6 +301,10 @@ Every new capability ships behind its own switch, off by default.
     generation, so after any change to which children it holds or how they sort, the next page is
     read from the graph and the set is built again in the background. Without a cache Redis, or
     while it fails, pages are read from the graph as before.
+  - **The board helpers' backfill finishes on large graphs:** it wrote each window's name words
+    by finding every node through a scan of the whole graph, once per node, so on a large graph
+    it never finished: it timed out on a graph holding a folder of 100,000 entities, which now
+    takes 12 seconds. Each node is now found by its id.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a
