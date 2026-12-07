@@ -500,6 +500,31 @@ def child_is_source(edge_type: str, direction: Optional[str]) -> bool:
     return str(edge_type).upper() == "BELONGS_TO"
 
 
+class ContainmentTypes(list):
+    """An ontology's containment edge types: a list of their names, as every caller takes them,
+    that also says which of them point child -> parent (``child_is_source``: ``{TYPE: bool}``),
+    for :func:`containment_directions`. A copy of it (a set of its names, JSON) is the names
+    alone, read by their names."""
+
+    def __init__(self, names: Iterable[str] = (), child_is_source: Optional[Mapping[str, bool]] = None):
+        super().__init__(names)
+        self.child_is_source = {str(t).upper(): bool(v) for t, v in (child_is_source or {}).items()}
+
+
+def containment_directions(types: Any) -> Dict[str, bool]:
+    """``{TYPE: child is source}`` for containment ``types``: a mapping as it is given; the
+    directions a :class:`ContainmentTypes` carries; any other list of names each by its name
+    (:func:`child_is_source` — ``BELONGS_TO`` points child -> parent)."""
+    if isinstance(types, Mapping):
+        return {str(t).upper(): bool(v) for t, v in types.items()}
+    carried = getattr(types, "child_is_source", None) or {}
+    out: Dict[str, bool] = {}
+    for t in types or ():
+        key = str(t).upper()
+        out[key] = carried[key] if key in carried else child_is_source(key, None)
+    return out
+
+
 def containment_from_ontology(ontology: Any) -> Dict[str, bool]:
     """``{EDGE_TYPE: child is source}`` for each containment type of an ontology: an
     ``OntologyMetadata`` (``EdgeTypeMetadata`` values) or a ``ResolvedOntology`` (dict values,

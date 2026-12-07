@@ -103,6 +103,7 @@ from .purge_worker import PURGE_JOB_TYPE, MoveBlocked
 # flood the projector with reserved-key-drop warnings). The provider owns the canonical key set.
 from backend.app.providers.falkordb_provider import _sanitize_node_properties
 from backend.app.services.node_identity import ResolvedNodeIdentity, bind_node_writes
+from backend.app.services.view_placement import containment_directions
 
 logger = logging.getLogger(__name__)
 
@@ -7345,7 +7346,7 @@ class GraphVersioningService:
         read from the branch's own state (a draft's moves included). An urn that is not a live node
         here is absent (UNKNOWN), never a root. Bounded by hierarchy depth; batched per level. A
         fork finds a node it inherited by its urn among its layers' rows (:meth:`_layer_graph_ids`)."""
-        cset = {t.upper() for t in (containment_edge_types or [])}
+        cset = containment_directions(containment_edge_types)
         if not urns or not cset:
             return {}
         async with self._session() as s:
@@ -7378,7 +7379,7 @@ class GraphVersioningService:
                 s, graph_id, branch_id, set(eid_of.values()), cset, as_of_seq)
             parent: Dict[str, str] = {}
             for p in edges.values():
-                a, b = _edge_src_tgt(p)
+                a, b = _parent_child(p, cset)
                 if a and b:
                     parent.setdefault(b, a)
             node_vals = await self._current_values(s, graph_id, branch_id, list(seen), as_of_seq)
@@ -7851,28 +7852,35 @@ class GraphVersioningService:
         cset: set, as_of_seq: Optional[int], max_climb: int = 64, *, skeleton: bool = False,
     ) -> Tuple[set, Dict[str, dict]]:
         """:meth:`_containment_ancestors`, reading only what a climb needs: per level, the
-        edges whose TARGET is on the frontier and whose type is containment
-        (``ix_ev_target``), then their values as-of. The general helper reads every edge
-        touching the frontier in both directions, lineage included — for a batch of
+        containment edges that hold the frontier as their CHILD — into it for a parent -> child
+        type (``ix_ev_target``), out of it for a child -> parent one such as ``BELONGS_TO``
+        (``ix_ev_source``) — then their values as-of. ``cset``: the containment types, each
+        read in its direction (:func:`containment_directions`). The general helper reads every
+        edge touching the frontier in both directions, lineage included — for a batch of
         endpoints under wide containers that is millions of rows to find a few parents.
         ``skeleton`` returns the edges as :meth:`_skeletons_at` (no payload read)."""
+        dirs = containment_directions(cset)
+        sides = [(side, types) for side, types in (
+            ("target", {t for t, up in dirs.items() if not up}),
+            ("source", {t for t, up in dirs.items() if up})) if types]
         seen = set(node_ids)
         edges: Dict[str, dict] = {}
         frontier = set(node_ids)
-        cupper = {c.upper() for c in cset}
         read = self._current_skeletons if skeleton else self._current_values
         for _ in range(max_climb):
             if not frontier:
                 break
-            cand = await self._incident_edge_ids(s, graph_id, branch_id, frontier,
-                                                 sides=("target",), edge_types=cupper,
-                                                 as_of_seq=as_of_seq)
+            cand: set = set()
+            for side, types in sides:
+                cand |= await self._incident_edge_ids(s, graph_id, branch_id, frontier,
+                                                      sides=(side,), edge_types=types,
+                                                      as_of_seq=as_of_seq)
             vals = await read(s, graph_id, branch_id, cand, as_of_seq)
             nxt: set = set()
             for eid, p in vals.items():
-                if p is None or (p.get("edgeType") or "").upper() not in cset:
+                if p is None or (p.get("edgeType") or "").upper() not in dirs:
                     continue
-                a, b = _edge_src_tgt(p)   # a = parent (source), b = child (target)
+                a, b = _parent_child(p, dirs)
                 if b in frontier and a:
                     edges[eid] = p
                     if a not in seen:
@@ -8018,15 +8026,16 @@ class GraphVersioningService:
         """An entity whose type the ontology does not allow at the top level must sit inside a
         parent. Judged only for what this write can leave parentless — a node it creates, and the
         child of every containment link it deletes or re-points (an un-nest, a move to the top
-        level) — so legacy data that predates the rule stays editable."""
+        level) — so legacy data that predates the rule stays editable. A link's child is read by
+        its type's direction (``BELONGS_TO`` points child -> parent)."""
         if not rules.root_entity_types:
             return []
-        cset = set(rules.containment_edge_types) | {k for k, r in rules.edge_types.items() if r.is_containment}
-        if not cset:
+        dirs = rules.containment_directions()
+        if not dirs:
             return []
 
         def _cont(v: Optional[Mapping]) -> bool:
-            return bool(v) and str(v.get("edgeType") or v.get("edge_type") or "").upper() in cset
+            return bool(v) and str(v.get("edgeType") or v.get("edge_type") or "").upper() in dirs
 
         candidates: set = set()
         for eid, v in written.items():
@@ -8034,8 +8043,8 @@ class GraphVersioningService:
             if kind == "node" and v is not None and prior.get(eid) is None:
                 candidates.add(eid)
             elif kind == "edge" and _cont(prior.get(eid)):
-                old_child = _edge_src_tgt(prior[eid])[1]
-                if v is None or _edge_src_tgt(v)[1] != old_child:
+                old_child = _parent_child(prior[eid], dirs)[1]
+                if v is None or _parent_child(v, dirs)[1] != old_child:
                     candidates.add(old_child)
         candidates = {c for c in candidates if c and written.get(c, True) is not None}
         if not candidates:
@@ -8043,15 +8052,19 @@ class GraphVersioningService:
         unknown = [c for c in candidates if c not in written]
         values = dict(await self._current_skeletons(s, graph_id, branch_id, unknown)) if unknown else {}
         values.update({c: written[c] for c in candidates if c in written})
-        stored = await self._incident_live_edge_skeletons(s, graph_id, branch_id, list(candidates),
-                                                          sides=("target",))
+        stored: Dict[str, dict] = {}
+        for side, types in (("target", {t for t, up in dirs.items() if not up}),
+                            ("source", {t for t, up in dirs.items() if up})):
+            if types:
+                stored.update(await self._incident_live_edge_skeletons(
+                    s, graph_id, branch_id, list(candidates), sides=(side,), edge_types=types))
         has_parent: set = set()
         for eid, v in stored.items():
-            if eid not in written and _cont(v) and _edge_src_tgt(v)[1] in candidates:
-                has_parent.add(_edge_src_tgt(v)[1])      # an untouched stored parent link
+            if eid not in written and _cont(v) and _parent_child(v, dirs)[1] in candidates:
+                has_parent.add(_parent_child(v, dirs)[1])      # an untouched stored parent link
         for eid, v in written.items():
             if v is not None and kind_by_entity.get(eid) == "edge" and _cont(v):
-                has_parent.add(_edge_src_tgt(v)[1])      # a parent link this write keeps / adds
+                has_parent.add(_parent_child(v, dirs)[1])      # a parent link this write keeps / adds
         out: List[dict] = []
         for c in sorted(candidates - has_parent):
             v = values.get(c)
@@ -8080,8 +8093,14 @@ class GraphVersioningService:
         Linear in the batch and the live edges it touches: the live edges into the batch's
         targets are read once (without payloads) and indexed, and cycles are found with one
         batched ancestor climb and one strongly-connected-components pass — never a scan of
-        every live edge per created edge, which held an import window's CPU for minutes."""
-        cset = {t.upper() for t in (containment_edge_types or [])}
+        every live edge per created edge, which held an import window's CPU for minutes.
+
+        A containment edge's parent and child are read by its type's direction
+        (:func:`containment_directions`: a ``BELONGS_TO`` points child -> parent), so a child's
+        links are the ones into it of a parent -> child type and out of it of a child -> parent
+        one, whichever way each was drawn."""
+        dirs = containment_directions(containment_edge_types)
+        cset = set(dirs)
 
         def _etype(p: Mapping) -> str:
             return str(p.get("edgeType") or p.get("edge_type") or "").upper()
@@ -8089,10 +8108,23 @@ class GraphVersioningService:
         create_targets = {t for _e, v in edge_creates for _s2, t in [_edge_src_tgt(v)] if t}
         existing_incident = (await self._incident_live_edge_skeletons(
             s, graph_id, branch_id, create_targets, sides=("target",)) if create_targets else {})
+        # The links a new containment edge's child already has, on its own side of each: into it
+        # for a parent -> child type (read above when it is a target), out of it for a
+        # child -> parent one.
+        children = {c for _e, v in edge_creates if _etype(v) in cset
+                    for _p, c in [_parent_child(v, dirs)] if c}
+        down = {t for t, up in dirs.items() if not up}
+        up = {t for t, v in dirs.items() if v}
+        if down and children - create_targets:
+            existing_incident.update(await self._incident_live_edge_skeletons(
+                s, graph_id, branch_id, children - create_targets, sides=("target",), edge_types=down))
+        if up and children:
+            existing_incident.update(await self._incident_live_edge_skeletons(
+                s, graph_id, branch_id, children, sides=("source",), edge_types=up))
         # An edge this batch re-points is judged where it now points, never where it was.
         rewritten = {eid for eid, _v in edge_creates}
-        # Index the live edges into the batch's targets once: (source, target, type) → their ids,
-        # and child → {containment edge id: parent}.
+        # Index the live edges read once: (source, target, type) → their ids, and child →
+        # {containment edge id: parent}.
         by_triple: Dict[Tuple[str, str, str], set] = {}
         parents_of: Dict[str, Dict[str, str]] = {}
         for oeid, op_ in existing_incident.items():
@@ -8101,10 +8133,12 @@ class GraphVersioningService:
             osrc, otgt = _edge_src_tgt(op_)
             oet = _etype(op_)
             by_triple.setdefault((osrc, otgt, oet), set()).add(oeid)
-            if oet in cset and osrc:
-                parents_of.setdefault(otgt, {})[oeid] = osrc
+            if oet in cset:
+                parent, child = _parent_child(op_, dirs)
+                if parent and child:
+                    parents_of.setdefault(child, {})[oeid] = parent
         viol: List[dict] = []
-        batch_parent: Dict[str, set] = {}     # target → containment sources added in THIS batch
+        batch_parent: Dict[str, set] = {}     # child → containment parents added in THIS batch
         batch_seen: set = set()               # (src,tgt,type) created in THIS batch
         for eid, v in edge_creates:
             src, tgt = _edge_src_tgt(v)
@@ -8119,13 +8153,14 @@ class GraphVersioningService:
             batch_seen.add(key)
             # (b) second containment parent.
             if etype in cset:
-                parents = {osrc for oeid, osrc in parents_of.get(tgt, {}).items() if oeid != eid}
-                parents |= batch_parent.get(tgt, set())
-                if parents - {src}:
+                parent, child = _parent_child(v, dirs)
+                parents = {par for oeid, par in parents_of.get(child, {}).items() if oeid != eid}
+                parents |= batch_parent.get(child, set())
+                if parents - {parent}:
                     viol.append({"entity_id": eid, "kind": "edge",
                                  "reason": "This entity already has a parent — use “Move to” to change it, "
                                            "rather than adding a second parent."})
-                batch_parent.setdefault(tgt, set()).add(src)
+                batch_parent.setdefault(child, set()).add(parent)
         # (c) containment cycle — a new parent→child edge cycles if the child is an ancestor
         #     of the parent in the EFFECTIVE post-batch graph: live edges MINUS this batch's
         #     deletes PLUS its other creates. Overlaying the batch both admits a legitimate
@@ -8133,7 +8168,7 @@ class GraphVersioningService:
         #     entirely inside one batch (create A→B + create B→A).
         if cset:
             batch_cont = {eid: v for eid, v in edge_creates if _etype(v) in cset}
-            checks = [(eid, *_edge_src_tgt(v)) for eid, v in batch_cont.items()]
+            checks = [(eid, *_parent_child(v, dirs)) for eid, v in batch_cont.items()]
             checks = [(eid, a, b) for eid, a, b in checks if a and b]
             looped: set = set()
             if any(a != b for _e, a, b in checks):
@@ -8141,8 +8176,8 @@ class GraphVersioningService:
                 # for the whole batch, a query per hierarchy LEVEL.
                 ends = {x for _e, a, b in checks for x in (a, b)}
                 _seen, live = await self._containment_parents_climb(
-                    s, graph_id, branch_id, ends, cset, None, skeleton=True)
-                graph_edges = [(oeid, *_edge_src_tgt(p)) for oeid, p in live.items()
+                    s, graph_id, branch_id, ends, dirs, None, skeleton=True)
+                graph_edges = [(oeid, *_parent_child(p, dirs)) for oeid, p in live.items()
                                if oeid not in deleted_edge_ids and oeid not in rewritten]
                 graph_edges += checks
                 if len(graph_edges) > _CYCLE_THREAD_MIN:
@@ -14211,22 +14246,35 @@ class GraphVersioningService:
         """Expand each ``move`` op — ``{op: "move", entity_id: child, payload: {parentEntityId,
         edgeType, edgeId}}`` — into the edits it means, resolved against what is STORED: delete
         every containment link the child has (on this branch, plus any this batch created before
-        the move), then, unless the move is to the top level (no parent), create the new one.
+        the move), then, unless the move is to the top level (no parent), create the new one. A
+        link that already holds the child where the move puts it — that parent, by that type — is
+        kept as it is (no new version), and only the child's other links go. A link's parent and
+        child are read by its type's direction (a ``BELONGS_TO`` points child -> parent), and the
+        new link is drawn in its type's.
 
         A move used to be expressed by the client as "delete the old link I can see + create the
         new one"; a link the canvas had not loaded was never deleted, and the node kept two
-        parents. Here the server finds the links, so a move is exact whatever the client loaded."""
+        parents. Here the server finds the links, so a move is exact whatever the client loaded.
+        They are read as skeletons, on the child's own side of each link: never its other edges."""
         if not any(o.get("op") == "move" for o in ops):
             return list(ops)
-        cset = {t.upper() for t in (containment_edge_types or [])}
-        if not cset:
+        dirs = containment_directions(containment_edge_types)
+        if not dirs:
             raise ValueError("a move needs the ontology's containment relationship types")
 
+        def _etype(p: Mapping) -> str:
+            return str(p.get("edgeType") or p.get("edge_type") or "").upper()
+
         def _is_cont(p: Optional[Mapping]) -> bool:
-            return bool(p) and str(p.get("edgeType") or p.get("edge_type") or "").upper() in cset
+            return bool(p) and _etype(p) in dirs
 
         children = [o["entity_id"] for o in ops if o.get("op") == "move"]
-        stored = await self._incident_live_edges(s, graph_id, branch_id, children)
+        stored: Dict[str, dict] = {}
+        for side, types in (("target", {t for t, up in dirs.items() if not up}),
+                            ("source", {t for t, up in dirs.items() if up})):
+            if types:
+                stored.update(await self._incident_live_edge_skeletons(
+                    s, graph_id, branch_id, children, sides=(side,), edge_types=types))
         out: List[Mapping] = []
         for o in ops:
             if o.get("op") != "move":
@@ -14234,19 +14282,24 @@ class GraphVersioningService:
                 continue
             child = o["entity_id"]
             p = o.get("payload") or {}
-            links = {eid for eid, v in stored.items()
-                     if _is_cont(v) and _edge_src_tgt(v)[1] == child}
-            links |= {x["entity_id"] for x in out            # created earlier in this batch
-                      if x.get("op") == "create" and x.get("entity_kind") == "edge"
-                      and _is_cont(x.get("payload")) and _edge_src_tgt(x["payload"])[1] == child}
+            parent, etype = p.get("parentEntityId"), str(p.get("edgeType") or "").upper()
+            gone = {x["entity_id"] for x in out if x.get("op") == "delete"}
+            links = {eid: v for eid, v in stored.items()
+                     if eid not in gone and _is_cont(v) and _parent_child(v, dirs)[1] == child}
+            links.update({x["entity_id"]: x["payload"] for x in out   # created earlier in this batch
+                          if x.get("op") == "create" and x.get("entity_kind") == "edge"
+                          and _is_cont(x.get("payload")) and _parent_child(x["payload"], dirs)[1] == child})
+            keep = next((eid for eid in sorted(links) if parent and _etype(links[eid]) == etype
+                         and _parent_child(links[eid], dirs)[0] == parent), None)
             for eid in sorted(links):
-                out.append({"op": "delete", "entity_kind": "edge", "entity_id": eid, "payload": None})
-            parent = p.get("parentEntityId")
-            if parent:
+                if eid != keep:
+                    out.append({"op": "delete", "entity_kind": "edge", "entity_id": eid, "payload": None})
+            if parent and keep is None:
                 if not p.get("edgeType") or not p.get("edgeId"):
                     raise ValueError("a move under a parent needs edgeType and edgeId")
+                src, tgt = (child, parent) if dirs.get(etype) else (parent, child)
                 out.append({"op": "create", "entity_kind": "edge", "entity_id": p["edgeId"],
-                            "payload": {"sourceEntityId": parent, "targetEntityId": child,
+                            "payload": {"sourceEntityId": src, "targetEntityId": tgt,
                                         "edgeType": p["edgeType"]}})
         return out
 
@@ -14281,7 +14334,9 @@ class GraphVersioningService:
         children: a descendant is included only when ALL of its containment parents are in
         the delete set — a child that still has a surviving parent is re-parented, not
         deleted. BFS from the roots; a child is (re)considered whenever any of its parents is
-        newly deleted, so multi-parent (DAG) containment converges correctly."""
+        newly deleted, so multi-parent (DAG) containment converges correctly. A link's parent and
+        child are read by its type's direction (``cset``: :func:`containment_directions`)."""
+        dirs = containment_directions(cset)
         deleted = set(root_ids)
         frontier = set(root_ids)
         for _ in range(max_depth):
@@ -14292,9 +14347,9 @@ class GraphVersioningService:
                 s, graph_id, branch_id, frontier, as_of_seq, overlay)
             candidates: set = set()
             for p in inc.values():
-                if (p.get("edgeType") or "").upper() not in cset:
+                if (p.get("edgeType") or "").upper() not in dirs:
                     continue
-                a, b = _edge_src_tgt(p)              # a = parent (source), b = child (target)
+                a, b = _parent_child(p, dirs)
                 if a in frontier and b and b not in deleted:
                     candidates.add(b)
             if not candidates:
@@ -14305,9 +14360,9 @@ class GraphVersioningService:
                 s, graph_id, branch_id, candidates, as_of_seq, overlay)
             parents_of: Dict[str, set] = {}
             for p in cand_inc.values():
-                if (p.get("edgeType") or "").upper() not in cset:
+                if (p.get("edgeType") or "").upper() not in dirs:
                     continue
-                a, b = _edge_src_tgt(p)
+                a, b = _parent_child(p, dirs)
                 if b in candidates and a:
                     parents_of.setdefault(b, set()).add(a)
             nxt: set = set()
@@ -14342,7 +14397,7 @@ class GraphVersioningService:
         roots = {r for r in root_node_ids if r}
         if not roots:
             return set(), {}
-        cset = {t.upper() for t in (containment_edge_types or [])}
+        cset = containment_directions(containment_edge_types)
         subtree = await self._cascade_subtree(
             s, graph_id, branch_id, set(roots), cset, as_of_seq, _CASCADE_MAX_NODES, overlay=overlay,
         ) if cset else set(roots)
@@ -15049,6 +15104,15 @@ def _normalize_resolution(payload: Optional[dict]) -> Optional[dict]:
 def _edge_src_tgt(p: Mapping) -> Tuple[str, str]:
     return (p.get("sourceEntityId") or p.get("source_entity_id") or "",
             p.get("targetEntityId") or p.get("target_entity_id") or "")
+
+
+def _parent_child(p: Mapping, dirs: Mapping[str, bool]) -> Tuple[str, str]:
+    """A containment edge's ``(parent, child)``, by its type's direction: ``dirs`` is
+    ``{TYPE: child is source}`` (:func:`containment_directions`) — a ``BELONGS_TO`` points child
+    -> parent, a ``CONTAINS`` parent -> child."""
+    src, tgt = _edge_src_tgt(p)
+    etype = str(p.get("edgeType") or p.get("edge_type") or "").upper()
+    return (tgt, src) if dirs.get(etype) else (src, tgt)
 
 
 def _graphnode_dict(entity_id: str, urn: str, payload: dict) -> dict:

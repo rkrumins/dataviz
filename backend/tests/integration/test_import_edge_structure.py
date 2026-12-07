@@ -394,8 +394,9 @@ async def test_a_child_under_another_parent_is_moved_there(make_world, mode, end
     await _same_again(w, lines, mode=mode, ends=ends)
 
 
-@BACKWARDS
-@pytest.mark.parametrize("mode", ["upsert", "replace"])
+@pytest.mark.parametrize("mode", [
+    pytest.param("upsert", marks=_today("an add/update keeps the child's link of the other type")),
+    "replace"])
 async def test_the_same_parent_by_another_containment_type_leaves_one_link_of_the_file_s_type(
         make_world, mode):
     w = await make_world()

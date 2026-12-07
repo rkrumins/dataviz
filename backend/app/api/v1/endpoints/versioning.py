@@ -599,13 +599,17 @@ async def _live_containment_types(
     hardcoded), driving the delete cascade on the provider-independent versioning write
     paths (checkpoint/sync). Resolved straight from the ontology service (management DB) —
     no provider needed, so it keeps the versioning store provider-independent. Best-effort:
-    [] on failure, so the cascade still cleans the node + its own edges."""
+    [] on failure, so the cascade still cleans the node + its own edges. A list of their names
+    that also says which point child -> parent, as the ontology declares (``ContainmentTypes``):
+    the write path judges each link's parent and child by it."""
     try:
         from backend.app.ontology.adapters.sqlalchemy_repo import SQLAlchemyOntologyRepository
         from backend.app.ontology.service import LocalOntologyService
+        from backend.app.services.view_placement import ContainmentTypes, containment_from_ontology
         ont = LocalOntologyService(SQLAlchemyOntologyRepository(session))
         resolved = await ont.resolve(workspace_id=workspace_id, data_source_id=data_source_id)
-        return list(getattr(resolved, "containment_edge_types", None) or [])
+        return ContainmentTypes(getattr(resolved, "containment_edge_types", None) or [],
+                                containment_from_ontology(resolved))
     except Exception:
         logger.exception("containment-type resolution failed (ws=%s ds=%s)", workspace_id, data_source_id)
         return []
@@ -4307,6 +4311,7 @@ def import_contract_of(resolved) -> Optional[dict]:
     """A resolved ontology as the import reads it: ``{node_types, edge_types, ...}``, or ``None``
     when it defines no types. The graph's import gate and template, and a Playground model's
     template, all read it this way."""
+    from backend.app.services.view_placement import ContainmentTypes, containment_from_ontology
     node_types = list(getattr(resolved, "entity_type_definitions", {}) or {})
     edge_types = list(getattr(resolved, "relationship_type_definitions", {}) or {})
     edge_types += list(getattr(resolved, "containment_edge_types", []) or [])
@@ -4337,8 +4342,10 @@ def import_contract_of(resolved) -> Optional[dict]:
                        for f in getattr(d, "fields", []) or []]
                    for t, d in rels.items()}
     return {"node_types": node_types, "edge_types": edge_types,
-            # What a row's _op=delete takes with it: the node's containment subtree.
-            "containment": list(getattr(resolved, "containment_edge_types", []) or []),
+            # What a row's _op=delete takes with it: the node's containment subtree; and where a
+            # containment row places its child, by each type's direction.
+            "containment": ContainmentTypes(getattr(resolved, "containment_edge_types", []) or [],
+                                            containment_from_ontology(resolved)),
             "keys": {t: fs for t, fs in flagged("reconciliation_key").items() if fs},
             "unique": {t: fs for t, fs in flagged("unique").items() if fs},
             "fields": {t: fs for t, fs in fields.items() if fs}, "edge_ends": edge_ends,
