@@ -12,6 +12,8 @@ change in it is either made or refused with a reason — Postgres.
   snapshot deletes what it left out.
 * **Nothing silent.** A urn cell edited, an exported edge given a new end, and two rows for one
   node each come back with a reason.
+* **A urn changed.** A node whose urn changed since it was made is found by its entity id in an
+  exported workbook, and by its new urn in a script's rows; its old urn names nothing any more.
 * **A selection with its children.** Entities picked on the canvas, exported from a draft with
   everything inside them (containment either way round, never lineage or a sibling), edited, and
   imported back onto that draft: exactly the edit lands.
@@ -283,8 +285,37 @@ async def _nothing_silent(h):
     assert summary["invalid"] == 2 and summary["updated"] == 1, summary
 
 
-@pytest.mark.parametrize("scenario", [_excel, _stale, _script, _nothing_silent, _selection],
-                         ids=["excel", "stale-workbook", "script", "nothing-silent", "selection"])
+async def _urn_changed(h):
+    made = _node("ent_orders", "orders", owner="alice")
+    made["payload"]["urn"] = "src:orders-v1"
+    await h.graph([made])
+    await h.svc.apply_ops(graph_id=h.gid, actor="u", ops=[_set("ent_orders", urn="src:orders")])
+    book = await h.export_xlsx()
+    row = _row(book, kind="node", entity_id="ent_orders")
+    assert row["urn"] == "src:orders", row
+    row["prop.owner"] = "dana"
+    draft, summary, _rows = await h.upload_xlsx(book)
+    assert _counts(summary) == {"new": 0, "updated": 1, "deleted": 0, "unchanged": 0,
+                                "invalid": 0}, summary
+
+    _d, by_urn, _ = await h.upload_ndjson(
+        [{"kind": "node", "urn": "src:orders", "entityType": "Table", "prop.tier": "gold"}],
+        branch_id=draft)
+    assert _counts(by_urn) == {"new": 0, "updated": 1, "deleted": 0, "unchanged": 0,
+                               "invalid": 0}, by_urn
+    _d, by_old, _ = await h.upload_ndjson(
+        [{"kind": "node", "urn": "src:orders-v1", "entityType": "Table", "displayName": "old"}],
+        branch_id=draft)
+    assert (by_old["new"], by_old["updated"], by_old["invalid"]) == (1, 0, 0), by_old
+    nodes, _ = await h.state(draft)
+    assert nodes["ent_orders"]["urn"] == "src:orders"
+    assert nodes["ent_orders"]["properties"] == {"owner": "dana", "tier": "gold"}, nodes["ent_orders"]
+    assert nodes[pointer_id(h.ds, "src:orders-v1")]["displayName"] == "old"
+
+
+@pytest.mark.parametrize("scenario", [_excel, _stale, _script, _nothing_silent, _selection, _urn_changed],
+                         ids=["excel", "stale-workbook", "script", "nothing-silent", "selection",
+                              "urn-changed"])
 def test_offline_edits_come_back_reconciled(scenario):
     async def run():
         await models.create_schema_and_partitions()

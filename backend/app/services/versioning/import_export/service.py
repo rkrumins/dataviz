@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -28,7 +29,8 @@ from .. import config, db, provenance
 from ..errors import JobActive, MainWriteForbidden, UndoRefused, _HttpMapped
 from ..ids import prefixed_id
 from ..job_lease import Draining, Lease, Superseded, friendly_infra_error, is_transient
-from ..models import BranchORM, GraphORM, ImportMentionORM, ImportRowORM, JobORM, MergeRequestORM
+from ..models import (BranchORM, GraphORM, ImportMentionORM, ImportRowORM, ImportRowPayloadORM, JobORM,
+                      MergeRequestORM)
 from ..service import AccessDenied, ConcurrencyError, GraphVersioningService, NotUpToDate, Viewer
 from . import contract, stream
 from . import identifier as identifiers
@@ -38,7 +40,7 @@ from .formats import get_adapter
 from .import_worker import (BY_URN, IdentifierMatchedNothing, ImportWorker, ReplaceBlocked,
                             ReplaceRowsRefused, TooManyRows, _normalize_page,
                             _label as _row_label, _record_pages, by_urn_cause, lease_job,
-                            refused_budget, refused_digest, within_budget)
+                            refused_budget, refused_digest, staged_payloads, within_budget)
 from . import property_job
 from .property_job import PropertyJobStopped, PropertyJobWorker
 from .resolve import _ALREADY_GONE, _STATUS
@@ -102,6 +104,13 @@ def _behind_main(result: Dict[str, Any]) -> bool:
     """A publish job's answer: refused because its draft is behind main."""
     detail = (result.get("error") or {}).get("detail")
     return isinstance(detail, dict) and detail.get("type") == "not_up_to_date"
+
+
+def _busy(result: Dict[str, Any]) -> bool:
+    """A publish job's answer: refused for now (the graph busy, ``lock_busy``), as a later try may
+    not be."""
+    detail = (result.get("error") or {}).get("detail")
+    return isinstance(detail, dict) and detail.get("retryable") is True
 
 
 async def _note_publish_ended(s, import_job_id: str, job_id: str, result: Dict[str, Any]) -> None:
@@ -492,10 +501,11 @@ class ImportExportService:
             if after is not None:
                 q = q.where(ImportRowORM.row_index > after)
             rows = (await s.execute(q.order_by(ImportRowORM.row_index).limit(limit))).scalars().all()
+            raw = await staged_payloads(s, job_id, [(r.row_index, r.raw) for r in rows])
             sample = [{"rowIndex": r.row_index, "kind": r.kind, "op": r.resolved_op,
                        "status": r.status, "matchedEntityId": r.matched_entity_id,
-                       "label": _row_label({**(r.raw or {}), "kind": r.kind}),
-                       "reasons": r.reasons or [], "code": r.code, "at": (r.raw or {}).get("_at"),
+                       "label": _row_label({**raw[r.row_index], "kind": r.kind}),
+                       "reasons": r.reasons or [], "code": r.code, "at": raw[r.row_index].get("_at"),
                        **({"fix": FIXES.get(r.code or "invalid_row")} if r.status == "invalid" else {})}
                       for r in rows]
         return {"job": job, "summary": job.get("summary"), "sample": sample,
@@ -544,7 +554,10 @@ class ImportExportService:
                                  "the view's contents has nothing it may delete. Nothing was imported.")
         ontology = None
         if self._ontology_resolver is not None:
-            ontology = await self._ontology_resolver(ws, ds)
+            # Read, never assumed: a fault is waited out, then fails the job, resumably. Taken for
+            # "no ontology", it would skip the type gate and the team keys.
+            ontology = await (lease.retry_transient(lambda: self._ontology_resolver(ws, ds))
+                              if lease is not None else self._ontology_resolver(ws, ds))
         node_identity = None
         if self._identity_resolver is not None:
             # Read, never guessed: a fault is waited out, then fails the job, resumably.
@@ -552,7 +565,7 @@ class ImportExportService:
                                    if lease is not None else self._identity_resolver(ws, ds))
         worker = ImportWorker(self._svc, self._store, scope=scope, ontology=ontology,
                               facts=bool(view_id and self._layout_writer is not None),
-                              node_identity=node_identity)
+                              node_identity=node_identity, auto_publish=bool(auto_publish))
         # Called directly (tools, tests faking ImportWorker) there is no lease to pass on: the
         # worker takes the job itself.
         try:
@@ -592,7 +605,8 @@ class ImportExportService:
           content;
         * ``skipped``, with ``reason``: more rows were refused than the import's ``maxRefusedRows``
           allows (none, by default), or the draft can't be published (it fell behind main while
-          the file was imported, …). The draft waits for review.
+          the file was imported, …). The draft waits for review, its change list built
+          (:meth:`_keep_review`).
 
         Within the budget, the draft is published without its refused rows, and ``refusedRows``, on
         whichever note it gets, says how many. Never raised: the import is complete whatever happens
@@ -623,6 +637,21 @@ class ImportExportService:
             logger.warning("import job %s did not publish itself: %s", job_id, exc)
             note = {"state": "skipped", "reason": _refusal(exc)}
         await self._note_publish(job_id, note)
+        if note["state"] == "skipped":
+            await self._keep_review(ws, ds, graph_id, branch_id)
+
+    async def _keep_review(self, ws, ds, graph_id: str, branch_id: str) -> None:
+        """The change list and tree of an import's draft that was to publish itself and waits for
+        review instead, built now and kept for whoever opens it, as an import that doesn't publish
+        itself keeps them (``ImportWorker._keep_change_list``). Never raised: built when first
+        opened instead."""
+        try:
+            ontology = (await self._ontology_resolver(ws, ds)
+                        if self._ontology_resolver is not None else None)
+            await self._svc.keep_change_sets(graph_id=graph_id, branch_id=branch_id,
+                                             containment_edge_types=(ontology or {}).get("containment") or [])
+        except Exception as exc:  # noqa: BLE001 — best effort
+            logger.warning("keeping the change list of draft %s failed: %s", branch_id, exc)
 
     async def _note_publish(self, import_job_id: str, note: Dict[str, Any], *,
                             keep: Tuple[str, ...] = ()) -> None:
@@ -1255,9 +1284,10 @@ class ImportExportService:
         the transfer lane's, which keeps a large squash alive while it says nothing until it lands;
         called without one, the job is taken here (:func:`.import_worker.lease_job`). The hook's
         answer is the job's summary, and a refusal fails the job; both through the fenced finish.
-        A refusal hands the draft back (``publishing`` → ``open``) once the job has failed. An
-        import's own publish that finds main moved pulls and publishes again first
-        (:meth:`_pull_and_publish`).
+        A refusal hands the draft back (``publishing`` → ``open``) once the job has failed, an
+        import's own draft with its change list built for its review (:meth:`_keep_review`). A busy
+        graph is asked again first (:meth:`_publish_once`). An import's own publish that finds main
+        moved pulls and publishes again first (:meth:`_pull_and_publish`).
 
         Safe to run again. An earlier attempt may have merged the draft and died (or been taken
         over) before it finished the job: a merged draft is not published twice — the hook is told
@@ -1270,7 +1300,7 @@ class ImportExportService:
             fields = dict(row.field_scope or {})
             job = {**fields, "graphId": row.graph_id, "branchId": row.branch_id,
                    "workspaceId": row.workspace_id, "dataSourceId": row.data_source_id}
-        result = await self._publish_once(job)
+        result = await self._publish_once(job, lease)
         if job.get("importJobId") and _behind_main(result):
             result = await self._pull_and_publish(job_id, job, fields, lease, result)
         values: Dict[str, Any] = {"summary": result}
@@ -1287,9 +1317,29 @@ class ImportExportService:
                              "could finish")
         if "error" in result:
             await self._svc.release_publishing(graph_id=job["graphId"], branch_id=job["branchId"])
+            if job.get("importJobId"):          # an import's own draft: it waits for review now
+                await self._keep_review(job["workspaceId"], job["dataSourceId"], job["graphId"],
+                                        job["branchId"])
         return result
 
-    async def _publish_once(self, job: Dict[str, Any]) -> Dict[str, Any]:
+    async def _publish_once(self, job: Dict[str, Any], lease: Lease) -> Dict[str, Any]:
+        """The hook's answer to publishing ``job``'s draft (:meth:`_ask_publish`). Refused because
+        the graph was busy — another publish's squash held main's lock through every retry
+        ``_retry_seq`` makes — it is asked again, with backoff, while ``lease`` holds the job, for
+        up to ``BOOTSTRAP_RETRY_BUDGET_SECS``: imports that publish themselves at once land one
+        after another, rather than failing and handing their drafts back."""
+        deadline, delay = time.monotonic() + config.BOOTSTRAP_RETRY_BUDGET_SECS, 1.0
+        result = await self._ask_publish(job)
+        while _busy(result) and time.monotonic() + delay <= deadline:
+            logger.info("publish job of draft %s: the graph is busy; asking again in %.0fs",
+                        job["branchId"], delay)
+            await asyncio.sleep(delay)
+            lease.check()
+            delay = min(delay * 2, config.BOOTSTRAP_RETRY_MAX_DELAY_SECS)
+            result = await self._ask_publish(job)
+        return result
+
+    async def _ask_publish(self, job: Dict[str, Any]) -> Dict[str, Any]:
         """The hook's answer to publishing ``job``'s draft. Refused because the draft merged under
         it (an earlier attempt's squash landed first), it runs only what a publish sets off."""
         merged = await self._svc.merged_commit_id(graph_id=job["graphId"], branch_id=job["branchId"])
@@ -1325,7 +1375,7 @@ class ImportExportService:
                 # else refused the pull, and says why.
                 if await self._svc.merged_commit_id(
                         graph_id=job["graphId"], branch_id=job["branchId"]) is not None:
-                    result = await self._publish_once(job)
+                    result = await self._publish_once(job, lease)
                 else:
                     result = {"error": {"status": getattr(exc, "status_code", 409), "detail": _refusal(exc)}}
                 break
@@ -1337,7 +1387,7 @@ class ImportExportService:
                 break
             await self._note_publish(job["importJobId"], {"state": "queued", "jobId": job_id, "pulls": pulls},
                                      keep=("refusedRows",))
-            result = await self._publish_once(job)
+            result = await self._publish_once(job, lease)
         return result     # how it ended is noted on the import with the job's finish (run_publish)
 
     async def run_publish_safe(self, job_id: str, lease: Lease) -> None:
@@ -1489,6 +1539,7 @@ class ImportExportService:
                                                 f"{active}). Retry this one once it has finished.")
                 if row.last_cursor is None:
                     await s.execute(delete(ImportRowORM).where(ImportRowORM.job_id == job_id))
+                    await s.execute(delete(ImportRowPayloadORM).where(ImportRowPayloadORM.job_id == job_id))
                     await s.execute(delete(ImportMentionORM).where(ImportMentionORM.job_id == job_id))
                 summary = row.summary if isinstance(row.summary, dict) else {}
                 row.summary = {k: v for k, v in summary.items() if k not in ("takeovers", "failure")} or None
@@ -1532,8 +1583,12 @@ class ImportExportService:
         (types, fields, the types each relationship joins, team keys), and the property it
         identifies nodes by — ``(None, None)`` where either can't be read."""
         from backend.app.services.node_identity import identity_property
-        ontology = (await self._ontology_resolver(workspace_id, data_source_id)
-                    if self._ontology_resolver is not None else None)
+        try:                        # a template or schema without it says less
+            ontology = (await self._ontology_resolver(workspace_id, data_source_id)
+                        if self._ontology_resolver is not None else None)
+        except Exception as exc:  # noqa: BLE001 — best effort
+            logger.warning("the import contract of %s goes without its ontology: %s", data_source_id, exc)
+            ontology = None
         try:                        # a template or schema without it says less, and matches nothing
             identity = (await self._identity_resolver(workspace_id, data_source_id)
                         if self._identity_resolver is not None else None)

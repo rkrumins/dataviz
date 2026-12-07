@@ -2071,3 +2071,19 @@ async def test_the_served_version_migration_round_trips(store):
             await conn.run_sync(run("upgrade"))                     # idempotent
         finally:
             await trans.rollback()
+
+
+# ── import_row_payloads (20261206_1000_gv_import_payloads) ──
+_IMPORT_PAYLOADS = _VERSIONS / "20261206_1000_gv_import_payloads.py"
+
+
+def test_the_import_row_payloads_are_declared_and_migrated():
+    """A staged row's payload beside it, written once; the row's own ``raw`` NULL from then on
+    (tests/integration/test_import_payloads_schema.py runs both against Postgres)."""
+    assert models.ImportRowORM.__table__.c.raw.nullable
+    table = models.ImportRowPayloadORM.__table__
+    assert [c.name for c in table.primary_key.columns] == ["job_id", "row_index"]
+    assert not table.c.raw.nullable and not table.indexes, "insert-only: its key is its one index"
+    migration = _migration(_IMPORT_PAYLOADS)
+    assert migration.revision == _IMPORT_PAYLOADS.stem and len(migration.revision) <= 32
+    assert migration.down_revision == "20261205_1000_gv_heads_identity"

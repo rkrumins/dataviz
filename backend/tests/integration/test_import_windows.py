@@ -8,28 +8,37 @@ files that span several windows:
   matched, not duplicated; the tally is what the rows did;
 * replace deletes every entity no row matched (edges first) and nothing else;
 * a view-scoped replace deletes only the view's own entities;
-* a finished import's staged rows are swept once they are old enough;
+* a row is staged with its payload beside it (``import_row_payloads``), and a finished import's
+  staged rows and payloads are swept once they are old enough — its payloads too when a worker
+  from before that table swept only its rows;
 * a file uploaded in parts imports as the one file it is;
 * an import stopped after any unit of work — mid-parse, after a node or an edge window, inside a
   window's transaction — and run again by the next worker ends exactly as one that never stopped:
   the same entities, no duplicates, the same tallies and quarantine, and no Merkle rows on the
-  draft; so does one that failed and a person retried, queued again with its cursor;
+  draft; so does one that failed and a person retried, queued again with its cursor, and one a
+  worker from before ``import_row_payloads`` staged, each payload in its row;
 * a row the write gate refuses (a strict ontology's undeclared type, a case variant of a declared
   one) is quarantined like any other bad row — invalid, with the gate's reason — and the rest of
   its window lands; a violation naming an entity the window does not write fails the window;
 * a window still running when its job is taken over rolls back whole at its checkpoint — what
   ``apply_ops(on_commit=...)`` gives it: the hook runs inside the batch's transaction, whether the
-  batch commits a change or turns out to change nothing, and what it raises rolls the batch back.
+  batch commits a change or turns out to change nothing, and what it raises rolls the batch back;
+* refreshing the staged rows' statistics before the first window waits at most five seconds for
+  its lock, which another ANALYZE of the table holds for as long as that takes;
+* a change another writer makes to the draft between a window's lookups and its write is kept: the
+  write finds the draft moved since the read (``KnownState``'s token) and reads it again.
 """
 import asyncio
 import json
+import logging
 import os
 import shutil
 import tempfile
+import time
 
 import pytest
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, text, update
 
 from backend.app.services.storage.object_store import LocalFsObjectStore, storage_key
 from backend.app.services.versioning import config, db, job_lease, models
@@ -37,7 +46,8 @@ from backend.app.services.versioning.import_export import import_worker
 from backend.app.services.versioning.import_export.import_worker import ImportWorker, lease_job
 from backend.app.services.versioning.import_export.runner import INSPECT_TYPES, JOB_TYPES
 from backend.app.services.versioning.job_lease import Superseded
-from backend.app.services.versioning.models import CommitORM, ImportRowORM, JobORM, MerkleNodeORM
+from backend.app.services.versioning.models import (CommitORM, ImportRowORM, ImportRowPayloadORM, JobORM,
+                                                     MerkleNodeORM)
 from backend.app.services.versioning.import_export.service import ImportExportService
 from backend.app.services.versioning.service import GraphVersioningService
 
@@ -84,7 +94,7 @@ async def _state(svc, gid, branch_id):
     state = await svc.materialize_state(graph_id=gid, branch_id=branch_id)
     async with db.graphver_session() as s:
         made = dict((await s.execute(
-            select(ImportRowORM.matched_entity_id, ImportRowORM.raw["urn"].astext)
+            import_worker._with_raw(select(ImportRowORM.matched_entity_id, import_worker._RAW["urn"].astext))
             .join(JobORM, JobORM.id == ImportRowORM.job_id)
             .where(JobORM.graph_id == gid, ImportRowORM.kind == "node",
                    ImportRowORM.resolved_op == "create"))).all())
@@ -166,11 +176,11 @@ async def _view_replace(svc, ie, store) -> None:
 async def _sweep(svc, ie, store) -> None:
     """A finished import's staged rows are swept once it is STAGING_GC_DAYS old, a batch at a time;
     a recent one's and a running one's stay."""
-    from sqlalchemy import func, select, update
+    from sqlalchemy import delete, func, select, text, update
 
     from backend.app.services.versioning import db
     from backend.app.services.versioning.import_export.import_worker import sweep_staged_rows
-    from backend.app.services.versioning.models import ImportRowORM, JobORM
+    from backend.app.services.versioning.models import ImportRowORM, ImportRowPayloadORM, JobORM
 
     gid = await _graph(svc, [_node("ent_A", "urn:A", "a")])
     lines = [{"kind": "node", "urn": f"urn:s{i}", "entityType": "Table", "displayName": "s"} for i in range(5)]
@@ -186,12 +196,21 @@ async def _sweep(svc, ie, store) -> None:
         await s.execute(update(JobORM).where(JobORM.id == running).values(status="running"))
 
     async def staged(job_id):
+        """The job's staged rows and their payloads."""
         async with db.graphver_session() as s:
-            return (await s.execute(select(func.count()).where(ImportRowORM.job_id == job_id))).scalar_one()
+            return [(await s.execute(select(func.count()).where(m.job_id == job_id))).scalar_one()
+                    for m in (ImportRowORM, ImportRowPayloadORM)]
 
-    assert [await staged(j) for j in jobs] == [5, 5, 5]
+    assert [await staged(j) for j in jobs] == [[5, 5]] * 3
     assert await sweep_staged_rows(older_than_days=config.STAGING_GC_DAYS, batch=2) >= 5
-    assert [await staged(j) for j in jobs] == [0, 5, 5]
+    assert [await staged(j) for j in jobs] == [[0, 0], [5, 5], [5, 5]]
+
+    # Its rows swept by a worker from before payloads had their own table: its payloads go still.
+    async with db.graphver_session() as s:
+        await s.execute(update(JobORM).where(JobORM.id == recent).values(completed_at="2000-01-01T00:00:00+00:00"))
+        await s.execute(delete(ImportRowORM).where(ImportRowORM.job_id == recent))
+    await sweep_staged_rows(older_than_days=config.STAGING_GC_DAYS, batch=2)
+    assert [await staged(j) for j in jobs] == [[0, 0], [0, 0], [5, 5]]
 
 
 async def _parts(svc, ie, store) -> None:
@@ -244,9 +263,10 @@ async def _count(model, *where):
 
 async def _quarantine(job_id):
     async with db.graphver_session() as s:
-        return [(r.raw.get("urn") or r.raw.get("sourceUrn"), r.reasons) for r in (await s.execute(
-            select(ImportRowORM).where(ImportRowORM.job_id == job_id, ImportRowORM.status == "invalid")
-            .order_by(ImportRowORM.row_index))).scalars()]
+        return [(raw.get("urn") or raw.get("sourceUrn"), reasons) for reasons, raw in (await s.execute(
+            import_worker._with_raw(select(ImportRowORM.reasons, import_worker._RAW))
+            .where(ImportRowORM.job_id == job_id, ImportRowORM.status == "invalid")
+            .order_by(ImportRowORM.row_index))).all()]
 
 
 # 8 node rows and 6 edge rows, interleaved: node windows of two rows, then edge windows of two. One
@@ -308,6 +328,8 @@ async def _resume(svc, ie, store) -> None:
     async def mid_parse(row):
         assert (row.status, row.last_cursor, row.total) == ("running", "parse:2", 2), row.__dict__
         assert await _count(ImportRowORM, ImportRowORM.job_id == row.id) == 2
+        assert await _count(ImportRowPayloadORM, ImportRowPayloadORM.job_id == row.id) == 2, "payloads beside"
+        assert await _count(ImportRowORM, ImportRowORM.job_id == row.id, ImportRowORM.raw.is_not(None)) == 0
     await resumed(job, mid_parse)
 
     # After windows: two node windows; then every node window and one edge window.
@@ -324,6 +346,26 @@ async def _resume(svc, ie, store) -> None:
             assert await _count(CommitORM, CommitORM.graph_id == gid,
                                 CommitORM.branch_id == row.branch_id) == windows
         await resumed(job, after_windows)
+
+    # Staged by a worker from before payloads had their own table (each in its row), stopped after
+    # two node windows, and taken over by this one: it reads each payload where it is.
+    job = await _import_job(ie, store, gid, _RESUME_LINES)
+    worker = ImportWorker(svc, store)
+    worker._next_window = _crash_on(worker._next_window, 3)
+    with pytest.raises(_Crash):
+        await worker.run(job["job_id"])
+    async with db.graphver_session() as s:
+        await s.execute(update(ImportRowORM).where(ImportRowORM.job_id == job["job_id"]).values(
+            raw=select(ImportRowPayloadORM.raw).where(
+                ImportRowPayloadORM.job_id == ImportRowORM.job_id,
+                ImportRowPayloadORM.row_index == ImportRowORM.row_index).scalar_subquery()))
+        await s.execute(delete(ImportRowPayloadORM).where(ImportRowPayloadORM.job_id == job["job_id"]))
+
+    async def staged_inline(row):
+        assert (row.status, row.last_cursor) == ("running", "node:4"), row.__dict__
+        assert await _count(ImportRowPayloadORM, ImportRowPayloadORM.job_id == row.id) == 0
+        assert await _count(ImportRowORM, ImportRowORM.job_id == row.id, ImportRowORM.raw.is_(None)) == 0
+    await resumed(job, staged_inline)
 
     # Inside a window's transaction, at its checkpoint: the window's ops roll back with it.
     job = await _import_job(ie, store, gid, _RESUME_LINES)
@@ -416,9 +458,10 @@ async def _gate_quarantine(svc, ie, store) -> None:
 
 async def _rows(job_id, status):
     async with db.graphver_session() as s:
-        return [(r.raw.get("urn"), r.raw, r.kind, r.reasons) for r in (await s.execute(
-            select(ImportRowORM).where(ImportRowORM.job_id == job_id, ImportRowORM.status == status)
-            .order_by(ImportRowORM.row_index))).scalars()]
+        return [(raw.get("urn"), raw, kind, reasons) for kind, reasons, raw in (await s.execute(
+            import_worker._with_raw(select(ImportRowORM.kind, ImportRowORM.reasons, import_worker._RAW))
+            .where(ImportRowORM.job_id == job_id, ImportRowORM.status == status)
+            .order_by(ImportRowORM.row_index))).all()]
 
 
 async def _on_commit(svc, ie) -> None:
@@ -477,6 +520,28 @@ async def _zombie(svc, ie, store) -> None:
     assert await _state(svc, gid, job["branch_id"]) == await _state(svc, gid, ref_branch)
 
 
+async def _moved_under_a_window(svc, ie, store) -> None:
+    gid = await _graph(svc, [_node("ent_K", "urn:K", "k", "K")])
+    draft = await svc.open_draft(graph_id=gid, owner="u")
+    job = await _import_job(ie, store, gid, [
+        {"kind": "node", "urn": "urn:K", "entityType": "Table", "displayName": "renamed"}], branch_id=draft)
+    worker = ImportWorker(svc, store)
+    earlier, moved = worker._earlier, []
+
+    async def racing(job_id, kind, before, lookups):
+        out = await earlier(job_id, kind, before, lookups)      # after the window's lookups
+        if not moved:
+            moved.append(await svc.apply_ops(graph_id=gid, branch_id=draft, actor="u", ops=[
+                {"op": "update", "entity_kind": "node", "entity_id": "ent_K",
+                 "payload": {"description": "theirs"}}]))
+        return out
+    worker._earlier = racing
+    summary = await worker.run(job["job_id"])
+    assert moved and summary["updated"] == 1, summary
+    k = await svc.entity_value(graph_id=gid, branch_id=draft, entity_id="ent_K")
+    assert k["displayName"] == "renamed" and k["description"] == "theirs", k
+
+
 async def _run() -> None:
     await models.create_schema_and_partitions()
     svc = GraphVersioningService()
@@ -493,6 +558,7 @@ async def _run() -> None:
         await _gate_quarantine(svc, ie, store)
         await _resume(svc, ie, store)
         await _zombie(svc, ie, store)
+        await _moved_under_a_window(svc, ie, store)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -505,3 +571,26 @@ def test_import_windows_e2e(monkeypatch):
     monkeypatch.setattr(import_worker, "_PARSE_BATCH", 2)    # a parse commit every two rows
     monkeypatch.setattr(uploads, "PART_BYTES", 100)          # rows straddle the parts
     asyncio.run(_run())
+
+
+@pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"), reason="set GRAPHVER_E2E=1 + a live Postgres")
+def test_the_staged_rows_statistics_wait_a_few_seconds_at_most(caplog):
+    """Another session's ANALYZE of ``import_rows`` (another import's, an operator's) holds its
+    lock for as long as it takes; the refresh before an import's first window gives up after five
+    seconds, says so, and the import goes on with the statistics it has."""
+    async def run():
+        await models.create_schema_and_partitions()
+        try:
+            async with db.get_engine().connect() as holder:
+                await holder.execute(text(f"LOCK TABLE {ImportRowORM.__table__.fullname} "
+                                          "IN SHARE UPDATE EXCLUSIVE MODE"))
+                started = time.monotonic()
+                await asyncio.wait_for(import_worker._analyze_staged(), timeout=30)
+                waited = time.monotonic() - started
+                await holder.rollback()
+            assert 4 < waited < 10, f"waited {waited:.1f}s for the lock"
+        finally:
+            await db.dispose_engine()
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(run())
+    assert "could not refresh the staged rows' statistics" in caplog.text

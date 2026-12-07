@@ -233,7 +233,7 @@ The FalkorDB graph store, the other graph providers, and the reads built on them
 | `FALKORDB_MODE` | — | standalone \| sentinel \| cluster | `backend/app/api/v1/endpoints/redis_config.py`, `backend/app/providers/falkordb_connection.py`, `backend/app/providers/falkordb_provider.py` |
 | `FALKORDB_PASSWORD` | — (secret, set your own) | Password for the default FalkorDB graph store. `FALKORDB_PASSWORD_FILE` takes precedence. | `backend/app/api/v1/endpoints/redis_config.py`, `backend/app/providers/falkordb_connection.py`, `backend/scripts/cleanup_graph_indices.py` +1 more |
 | `FALKORDB_PASSWORD_FILE` | — (secret, set your own) | Path to a mounted file holding the default graph store's password; wins over `FALKORDB_PASSWORD`. A missing or empty file is an error, never a silent connection without a password. | `backend/app/api/v1/endpoints/redis_config.py`, `backend/app/providers/falkordb_connection.py` |
-| `FALKORDB_PORT` | `6379` / — *(differs by call site)* | Port of the default FalkorDB graph store. | `backend/app/api/v1/endpoints/redis_config.py`, `backend/app/providers/falkordb_connection.py`, `backend/app/providers/manager.py` +14 more |
+| `FALKORDB_PORT` | `6379` / computed / — *(differs by call site)* | Port of the default FalkorDB graph store. | `backend/app/api/v1/endpoints/redis_config.py`, `backend/app/providers/falkordb_connection.py`, `backend/app/services/managed_sources.py` +3 more |
 | `FALKORDB_READ_FROM_REPLICAS` | — | auto \| never; per provider as readFromReplicas | `backend/app/providers/falkordb_connection.py` |
 | `FALKORDB_REPLICA_READ_MAX_LAG_BYTES` | `8388608` | replication stream a replica may still owe and answer a read anyway | `backend/app/providers/falkordb_provider.py` |
 | `FALKORDB_REPLICA_READ_SETTLE_S` | `10` | how long this process's own write pins that graph's reads to the master. | `backend/app/providers/falkordb_provider.py` |
@@ -487,7 +487,6 @@ Rollup rebuilds, the job bus, and automatic reconciliation of stale rollups.
 
 | Variable | Default | Read in |
 |---|---|---|
-| `AGGREGATION_API_PORT` | `8091` | `backend/app/services/aggregation/controlplane.py` |
 | `AGGREGATION_APPLY_CHUNK` | `20000` | `backend/app/providers/falkordb_materialize.py` |
 | `AGGREGATION_CONVERGING_CLEAR_CAP` | `10` | `backend/app/services/aggregation/scheduler.py` |
 | `AGGREGATION_DELETE_CHUNK` | `10000` | `backend/app/providers/falkordb_materialize.py` |
@@ -528,7 +527,6 @@ Rollup rebuilds, the job bus, and automatic reconciliation of stale rollups.
 | `STUCK_JOB_HEARTBEAT_THRESHOLD_SECS` | `300` | `backend/app/services/aggregation/reconciler.py` |
 | `STUCK_JOB_MAX_AUTO_RESUMES` | `5` | `backend/app/services/aggregation/reconciler.py` |
 | `STUCK_JOB_RECONCILE_INTERVAL_SECS` | `30` | `backend/app/services/aggregation/reconciler.py` |
-| `WORKER_HEALTH_PORT` | `8090` | `backend/app/services/aggregation/__main__.py` |
 
 ## Insights and statistics
 
@@ -592,7 +590,7 @@ The statistics service, analytics and the counts history.
 | `STATS_DEDUP_TTL_SECS` | computed | `backend/insights_service/config.py`, `backend/insights_service/enqueue.py` |
 | `STATS_DEFAULT_INTERVAL_SECS` | `900` | `backend/insights_service/config.py` |
 | `STATS_DRAIN_TIMEOUT_SECS` | `60` | `backend/insights_service/config.py` |
-| `STATS_HEALTH_PORT` | `8092` | `backend/insights_service/config.py` |
+| `STATS_HEALTH_PORT` | `8092` | `backend/common/env_port.py` |
 | `STATS_HEAVY_CONCURRENCY` | `1` | `backend/insights_service/config.py` |
 | `STATS_MAX_CONCURRENT_PER_GRAPH` | `1` | `backend/insights_service/config.py` |
 | `STATS_MAX_DELIVERY_ATTEMPTS` | `3` | `backend/insights_service/config.py` |
@@ -694,9 +692,13 @@ Drafts and commits, projection into the graph store, and import and export.
 | `GRAPHVER_FALKOR_MAX_RESIDENT` | `0` | `backend/app/services/versioning/config.py` |
 | `GRAPHVER_FORK_REWIND_MAX` | `200000` | `backend/app/services/versioning/config.py` |
 | `GRAPHVER_FORK_REWIND_WARN` | `50000` | `backend/app/services/versioning/config.py` |
+| `GRAPHVER_GC_YOUNG_THRESHOLD` | `50000` | `backend/app/services/versioning/config.py` |
 | `GRAPHVER_GRAPH_LOCK_TIMEOUT_MS` | `5000` | `backend/app/services/versioning/config.py` |
 | `GRAPHVER_HASH_ALGO` | `blake2b` | `backend/app/services/versioning/config.py` |
 | `GRAPHVER_HASH_DIGEST_SIZE` | `32` | `backend/app/services/versioning/config.py` |
+| `GRAPHVER_HEADS_BACKFILL_PAGE` | `5000` | `backend/app/services/versioning/heads_identity.py` |
+| `GRAPHVER_HEADS_CORRECTION_MAX` | `50000` | `backend/app/services/versioning/import_export/snapshot.py` |
+| `GRAPHVER_HEADS_INDEX_READS` | `1` | `backend/app/services/versioning/heads_identity.py` |
 | `GRAPHVER_IMPORT_IDENTIFIER` | `entity_id` | `backend/app/services/versioning/config.py` |
 | `GRAPHVER_INGEST_BATCH_SIZE` | `5000` | `backend/app/services/versioning/config.py` |
 | `GRAPHVER_INGEST_HEARTBEAT_SECS` | computed | `backend/app/services/versioning/config.py` |
@@ -762,7 +764,6 @@ Drafts and commits, projection into the graph store, and import and export.
 | `GRAPHVER_TRANSFER_QUEUE_TIMEOUT_SECS` | `21600` | `backend/app/services/versioning/config.py` |
 | `GRAPHVER_TRANSFER_SLOTS` | `2` | `backend/app/services/versioning/config.py` |
 | `GRAPHVER_VERSIONED_WRITES` | `1` | `backend/app/services/versioning/config.py` |
-| `GRAPHVER_WORKER_HEALTH_PORT` | `8092` | `backend/app/services/versioning/config.py` |
 | `GRAPHVER_WORKER_LANES` | computed | `backend/app/services/versioning/config.py` |
 | `GRAPH_EXPORT_CONCURRENCY` | `2` | `backend/app/services/versioning/import_export/stream.py` |
 | `GRAPH_EXPORT_MAX_BYTES` | `53687091200` | `backend/app/services/versioning/import_export/stream.py` |
@@ -874,7 +875,7 @@ Logs, metrics, health probes and the system status checks.
 |---|---|---|---|
 | `LOG_LEVEL` | (empty) / `INFO` / `info` *(differs by call site)* | Log level for every backend service: `DEBUG`, `INFO`, `WARNING` or `ERROR`. | `backend/app/middleware/logging.py`, `backend/app/services/aggregation/__main__.py`, `backend/app/services/aggregation/controlplane.py` +2 more |
 | `METRICS_ENABLED` | — | Serve Prometheus metrics: `true`, `1`, `yes` or `on`. The API serves them at `/api/v1/metrics`, the control plane at `/metrics` on its port 8091, and the aggregation and versioning workers at `/metrics` on `METRICS_PORT`. Also needs `METRICS_TOKEN`: without one the endpoint answers 404. | `backend/app/api/v1/endpoints/metrics.py` |
-| `METRICS_PORT` | `9100` | the aggregation and versioning workers' own scrape port | `backend/app/services/aggregation/__main__.py`, `backend/app/services/versioning/__main__.py` |
+| `METRICS_PORT` | `9100` | the aggregation and versioning workers' own scrape port | `backend/common/env_port.py` |
 | `METRICS_TOKEN` | — (secret, set your own) | Bearer token a scraper must present to read the metrics. | `backend/app/api/v1/endpoints/metrics.py` |
 
 ### Internal tuning
@@ -934,6 +935,19 @@ Read only by the maintenance and seed scripts in `backend/scripts`.
 | `SYNODIC_UPGRADE_RECOVER` | — | `backend/scripts/upgrade.py` |
 | `SYNODIC_USER` | `admin@synodic.local` | `backend/scripts/bench_versioning.py` |
 | `WORKSPACE_ID` | `dev` | `backend/scripts/check_trace_query_plans.py` |
+
+## Other
+
+Settings outside the subsystems above.
+
+### Internal tuning
+
+| Variable | Default | Read in |
+|---|---|---|
+| `AGGREGATION_API_PORT` | `8091` | `backend/common/env_port.py` |
+| `GRAPHVER_WORKER_HEALTH_PORT` | `8092` | `backend/common/env_port.py` |
+| `PEOPLE_INDEX_INTERVAL_SECONDS` | — | `backend/app/services/people_activity_indexer.py` |
+| `WORKER_HEALTH_PORT` | `8090` | `backend/common/env_port.py` |
 
 ## Name patterns
 
