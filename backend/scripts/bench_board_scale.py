@@ -66,12 +66,13 @@ FalkorDB is falkordblite's (``pip install 'falkordblite==0.10.0'``): its bundled
 FalkorDB module, started on a local port with the production module arguments (docker-compose.yml)
 and the stock image's ``RESULTSET_SIZE`` (10,000), persistence off — unless ``--host/--port`` name
 a server. ``FALKORDB_MODULE`` names another module for that redis-server to load (a FalkorDB
-release's ``falkordb-x64.so``). 0.10.0 bundles FalkorDB 4.18.3, production's major (docker-compose
-pins 4.18.11); 0.12 and later bundle 6.2, whose planner reads several of these statements
-differently (the ancestor walk becomes an All Node Scan per urn), so the run warns when the major
-differs. It warns too on an engine whose indexes lose their zero entries when they are built again
-from an RDB (before 4.22.3, and 6.x: ``falkordb_engine``): there the board reads its top level
-walking parents, not from the stored parent count's index, and the report says which (``roots``). A
+release's ``falkordb-x64.so``: production's, docker-compose's 4.22.6, is its v4.22.6 asset).
+0.10.0 bundles FalkorDB 4.18.3, production's major; 0.12 and later bundle 6.2, whose planner reads
+several of these statements differently (the ancestor walk becomes an All Node Scan per urn), so
+the run warns when the major differs. It warns too on an engine whose indexes lose their zero
+entries when they are built again from an RDB (before 4.22.3, and 6.x: ``falkordb_engine``), such
+as 0.10.0's: there the board reads its top level walking parents, not from the stored parent
+count's index, and the report says which (``roots``). A
 second, plain Redis is the provider's cache (the urn→label and chain caches), as in production;
 the urn→label cache is filled as the platform's write path fills it.
 
@@ -131,7 +132,7 @@ TOP_PAGE = 200                            # EXPLORER_TOP_LEVEL_PAGE (frontend/sr
 TYPE_PAGE = 50                            # TYPE_PAGE (frontend/src/components/canvas/graph/navigator/TypesPanel.tsx)
 WIDE = "r:0/f:0"
 #: docker-compose.yml's falkordb/falkordb image.
-PRODUCTION_FALKORDB = "4.18.11"
+PRODUCTION_FALKORDB = "4.22.6"
 TAG_SETS = [["pii"], ["certified"], ["gold", "certified"]]           # graphScaleFixtures.ts nodeOf
 OWNERS = ["usr_ada", "data-platform", "usr_grace", "finance-data"]
 #: docker-compose.yml's FALKORDB_ARGS (THREAD_COUNT follows this machine's CPUs).

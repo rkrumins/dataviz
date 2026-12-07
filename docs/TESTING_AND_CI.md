@@ -22,7 +22,7 @@ Every workflow lives in `.github/workflows/`. **Fails your PR?** says whether a 
 | Workflow | Runs on | What it runs | Fails your PR? |
 |---|---|---|---|
 | **backend-tests** (`backend-tests.yml`) | Every pull request; pushes to `main` | **Backend connectivity + provider suite (required)**: the unit tests selected by keyword (FalkorDB, Redis, providers, aggregation, insights and more), then every file named in `backend/tests/ci-required-files.txt`. Python 3.11. | Yes |
-| | | **Live FalkorDB pipeline (informational)**: the aggregation rebuild and the search engine against a real FalkorDB v4.18.11 | No — `continue-on-error` |
+| | | **Live FalkorDB pipeline (informational)**: the aggregation rebuild and the search engine against a real FalkorDB v4.22.6 | No — `continue-on-error` |
 | | | **Full backend suite (informational)**: every unit test (`-m "not integration"`) | No — `continue-on-error` |
 | **frontend-tests** (`frontend-tests.yml`) | Every pull request; pushes to `main` | **Frontend unit suite (required)**: `npx vitest run`, which includes the documentation checks. Node 20. | Yes |
 | **graph-scale** (`graph-scale.yml`) | Pull requests that change the new Graph canvas, the canvas store, the hydration hook or the board's harness; manual runs | **Graph board at scale**: `npm run harness:graph:scale` on the harness's production build. A settled step with overlapping cards, the page throwing, or the board holding more than its heap budget (after the 300-step churn, and with 100,000 entities loaded; its stand-in server's caches dropped) fails it. Timings are recorded, uploaded as `scale-results.json` and printed as met or missed against the scale phase's targets (`graph-budgets.json`), never gated: a shared runner's timings are too noisy, so the release bar is a local run on the production build | Yes |
@@ -128,6 +128,15 @@ RUN_FALKOR_LIVE=1 FALKORDB_HOST=localhost FALKORDB_PORT=6379 \
 CI runs `test_search_semantics_live.py`, `test_search_engine_live.py`, `test_raw_properties_live.py` and `test_search_export_live.py` from the same folder the same way.
 
 > **Tip:** If your development stack is running, its FalkorDB already holds port 6379. Start the test one with `FALKORDB_PORT=6390 docker compose -f docker-compose.test.yml up -d falkordb` and pass `FALKORDB_PORT=6390` to the tests.
+
+The last step loads a key whose board helpers are trusted again, each way FalkorDB builds its indexes again (`GRAPH.COPY`, `DUMP` and `RESTORE`, `DEBUG RELOAD` and a restart), and checks the top level after each. Locally, `DEBUG RELOAD` runs only where the server allows debug commands (add `--enable-debug-command yes` to the service's `REDIS_ARGS`), and the restart only with a command for it; each is skipped otherwise:
+
+```bash
+FALKORDB_RESTART_CMD="docker restart synodic-test-falkordb" RUN_FALKOR_LIVE=1 \
+  python -m pytest tests/integration/test_board_roots_reload_live.py -q
+```
+
+Without Docker, load FalkorDB's v4.22.6 `falkordb-x64.so` release asset into a `redis-server` 8 (the recipe is in `docker-compose.test.yml`). `falkordblite` 0.10.0 bundles FalkorDB 4.18.3, whose indexes lose their zero entries when they are built again: there the board reads its top level walking parents, and the reload test expects the index to come back short rather than whole.
 
 ### Frontend unit suite
 

@@ -99,7 +99,7 @@ jobs:
       falkordb:
         # Pinned to the version docker-compose.yml ships, so CI and the dev
         # container cannot disagree about engine behaviour.
-        image: falkordb/falkordb:v4.18.11
+        image: falkordb/falkordb:v4.22.6
         ports:
           - 6379:6379
         env:
@@ -398,7 +398,7 @@ jobs:
           --health-timeout 5s
           --health-retries 20
       falkordb:
-        image: falkordb/falkordb:v4.18.11
+        image: falkordb/falkordb:v4.22.6
         env:
           # The image's own FALKORDB_ARGS less its RESULTSET_SIZE 10000, which cuts every
           # reply at 10,000 rows without an error. Every FALKORDB_ARGS this repo deploys

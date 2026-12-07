@@ -808,6 +808,20 @@ Every new capability ships behind its own switch, off by default.
 
 ### Changed
 
+- **FalkorDB 4.22.6 everywhere:** Docker Compose, the test stack, Helm, the image the Kubernetes
+  overlays build (from 4.20.6), the topologies, CI and the start-up scripts move from 4.18.11 to
+  4.22.6, and a test holds them all to one version. Before 4.22.3, FalkorDB lost an index's entries
+  of 0 whenever it built the index again from disk (a restart, a failover, a replica's full sync),
+  so a lookup through the index missed those entities until each was written again: the board's
+  top level, `level`, and aggregated lineage's level and depth pairs. Under a burst of writes to
+  one graph, 4.22.6 refuses each write past about 1,024 queued ("Write queue is full") and stays
+  up; the backend now answers that reply as busy (429, retried), as it does a full query queue. A
+  query's time limit starts once it holds the graph's lock, not while it waits for it. A path of
+  several hops never takes a relationship twice: search answers as before, except that through a
+  containment cycle a search for what lies two or more levels down (or up) can find one more
+  entity, and an ancestor chain through such a cycle now goes round it once and on to the top,
+  where 4.18 stopped inside it. Dependabot no longer offers FalkorDB 5 or later: the 6.x line still
+  loses the zeros.
 - **Traces over large lineage build faster**, in the Context View and on the new Graph canvas. A
   trace's lines now count the hops only for the pairs of cards they join, instead of for every pair
   of containers the walk passed through, and working out what to open first no longer builds lines
@@ -980,6 +994,11 @@ Every new capability ships behind its own switch, off by default.
 
 ### Upgrading
 
+- **FalkorDB 4.22.6 is one way.** It loads what 4.18 and 4.20 wrote, but they can't load what it
+  writes: take a backup first, move the data through the RDB (never an AOF incremental), and
+  upgrade replicas before their master. Its first start builds every index again from the data,
+  zeros included. `docs/FALKORDB_DEPLOYMENT.md` (§5c, *Upgrading to 4.22.6*) has the steps, and a
+  check to run first on a graph another tool writes.
 - **Migrations** `20261120_1000_playground` through `20261126_1000_disc_analytics`, joined with
   main's line by `20261127_1000_merge_bulk_recipes` and `20261128_1000_merge_reusable` (nothing to
   run). They add the Playground role

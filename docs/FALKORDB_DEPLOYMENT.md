@@ -390,6 +390,72 @@ runbook by design — quarantining data should be a human decision made against 
 known-good backup, and a crash loop should surface as CrashLoopBackOff and page
 an operator, not silently discard writes.
 
+### Upgrading to 4.22.6 (from 4.18 or 4.20): one way
+
+Every image this repository runs is FalkorDB **v4.22.6**, and
+`backend/tests/test_falkordb_pins.py` holds them to that one version.
+
+**Why.** Before 4.22.3, FalkorDB loses an index's entries of `0`, `0.0` and
+`false` whenever it builds the index again from an RDB: a restart, a failover,
+a replica's full sync, a `DUMP`/`RESTORE`, a `GRAPH.COPY` (FalkorDB #3512). The
+properties stay whole, but a lookup through the index misses those entities
+until each is written again. Every index the platform keeps that holds zeros
+is hit: the board's stored parent count (its top level is the entities whose
+count is 0), `level`, and aggregated lineage's level and depth pairs. The
+backend reads the master's version as it connects (`INFO modules`, and again
+from the new master after a failover) and looks the board's top level up in
+its index only on 4.22.3 or later. Anywhere else it walks each entity's
+parents, which is right but takes seconds on a large graph; each such read is
+counted (`falkordb_roots_read_live_total`) and logged with the version found.
+The 6.x line (Docker's `latest`) still loses the zeros, so Dependabot is held
+below 5.
+
+**What else changes.**
+- Under a burst of writes to one graph, 4.22.6 refuses each write past about
+  1,024 queued with `Write queue is full` and stays up. The backend sheds that
+  reply as busy (429 with `Retry-After`), as it does `Max pending queries
+  exceeded`. falkordblite's 4.18.3, whose module carries the same message,
+  crashed under the same burst (3,000 concurrent writes to one graph).
+- A query's `TIMEOUT` now counts from when it holds the graph's lock, not from
+  when it was queued (4.22.4): a read waiting behind a long write is no longer
+  killed for the wait. The backend's own deadline still bounds every request.
+- A path of several hops (`-[*2..5]->`) follows trails (4.20): never the same
+  relationship twice, though it may pass an entity again. On 4.18 the answer
+  depended on how the query was written, so a Cypher query of your own (the
+  native query panel, a script) can return other rows. The platform's searches
+  answer as before, except that through a containment cycle a search for what
+  lies two or more levels down (or up) can find one more entity.
+- It needs Redis 8.0 or later, which the image ships. `BOLT_PORT` is gone
+  (nothing here sets it).
+
+**The way up.**
+1. **There is no way back.** 4.22.6 loads an RDB written by 4.18 or 4.20, but
+   4.18 can't load one written by 4.22.6: it stops at start with *"The RDB file
+   contains module data for the module 'graph' that is not terminated by the
+   proper module value EOF marker"*. Take a backup first; it is the only way
+   back.
+2. Move the data through the RDB, never an AOF incremental, as above.
+3. **Replicas first.** A 4.18 replica that full-syncs from a 4.22.6 master gets
+   an RDB it can't load. Upgrade each replica, fail over to one, then upgrade
+   the old master. In a cluster, do it shard by shard.
+4. The first start of 4.22.6 builds every index from the data, so the zero
+   entries an older engine lost come back without a write. This was checked by
+   loading an RDB written by 4.18.3, and by loading the quickstart image's
+   `dump.rdb` on both engines: the same graphs, counts and indexes.
+5. A dev volume that 4.22.6 has written stays 4.22.6. To go back, start from an
+   empty volume or a backup.
+6. FalkorDB #3529, open upstream: loading an RDB can hang when two entities
+   share 1,000 or more parallel relationships of one indexed type. The
+   platform's only indexed relationship type, aggregated lineage, holds one
+   relationship per pair of entities. On a key another writer loads, check
+   each indexed relationship type before upgrading (nothing should come back):
+   ```
+   CALL db.indexes() YIELD label, entitytype WHERE entitytype = 'RELATIONSHIP' RETURN label
+   MATCH (a)-[r:<type>]->(b) WITH a, b, count(r) AS n WHERE n >= 1000 RETURN a, b, n LIMIT 10
+   ```
+   A key with 1,500 parallel indexed relationships between two entities did
+   not reproduce the hang here.
+
 ## 6. Disaster Recovery (Cross-Region)
 
 In the event of a total GCP Region loss (e.g., `us-central1` goes completely offline), standard HA mechanisms fail. The following DR strategy must be implemented proactively:
@@ -418,7 +484,9 @@ worker**, insights, control plane — reaches FalkorDB through the *same*
 topology-aware factory (`build_graph_client` / the graph-client cache), so
 none of them carries topology logic of its own. Verified against a live
 3-master cluster (v4.18.11) and a live Sentinel quorum (1 master + 1 replica +
-3 sentinels, quorum 2):
+3 sentinels, quorum 2). On v4.22.6, `test_topologies.py` passes on the same
+two shapes and on a standalone server with and without a password, and again
+after the Sentinel master is killed and its replica promoted:
 
 | Operation | Standalone | Cluster | Sentinel |
 |---|---|---|---|

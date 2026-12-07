@@ -22,7 +22,7 @@ renamed operator would otherwise let every read pass.
 Needs a FalkorDB: skipped unless one answers at ``FALKORDB_HOST`` / ``FALKORDB_PORT`` (default
 localhost:6379). It seeds its own graph (``boardplans_*``, deleted after) and keeps the provider's
 cache in database 1 of that server unless ``BOARD_PLANS_CACHE_URL`` names another Redis. Plans
-are the engine's: production pins FalkorDB 4.18 — falkordblite 0.10.0 bundles 4.18.3, 0.12 and
+are the engine's: production pins FalkorDB 4.22.6 — falkordblite 0.10.0 bundles 4.18.3, 0.12 and
 later bundle 6.2, where the ancestor walk plans an All Node Scan.
 
 Run:  FALKORDB_HOST=localhost FALKORDB_PORT=6379 python -m pytest tests/test_board_query_plans.py -q

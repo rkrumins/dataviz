@@ -17,7 +17,7 @@ if [ ! "$(docker ps -q -f name=falkordb)" ]; then
         docker start falkordb
     else
         echo "   -> Running new falkordb container..."
-        docker run -d -p 6379:6379 --name falkordb falkordb/falkordb
+        docker run -d -p 6379:6379 --name falkordb falkordb/falkordb:v4.22.6
     fi
 else
     echo "   -> FalkorDB is already running."

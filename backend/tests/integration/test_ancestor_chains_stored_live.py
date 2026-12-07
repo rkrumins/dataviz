@@ -47,8 +47,10 @@ HAND = [
     ("A", "D", "CONTAINS"), ("R", "B", "CONTAINS"),
     # A cycle with no root: P ⊃ Q ⊃ S ⊃ P, and P ⊃ Y.
     ("P", "Q", "CONTAINS"), ("Q", "S", "CONTAINS"), ("S", "P", "CONTAINS"), ("P", "Y", "CONTAINS"),
-    # A self-loop under a root: K ⊃ L, L ⊃ L, L ⊃ Z. FalkorDB walks no further from an entity it
-    # comes back to, so up from Z the way round the loop (L, L) ends there, as long as L, K.
+    # A self-loop under a root: K ⊃ L, L ⊃ L, L ⊃ Z. FalkorDB 4.18 walks no further from an entity
+    # it comes back to, so up from Z the way round the loop (L, L) ends there, as long as L, K.
+    # From 4.20 a walk never takes a relationship twice but goes on from one it comes back to, so
+    # the way round the loop goes on up to K: L, L, K.
     ("K", "L", "CONTAINS"), ("L", "L", "CONTAINS"), ("L", "Z", "CONTAINS"),
     # Two containment types between the same two: M ⊃ N twice, N ⊃ W.
     ("M", "N", "CONTAINS"), ("M", "N", "HOLDS"), ("N", "W", "CONTAINS"),
@@ -67,6 +69,8 @@ HAND_CHAINS = {
     "Y": [["P", "S", "Q", "P"]], "Z": [["L", "L"], ["L", "K"]], "W": [["N", "M"]],
     "V": [["J", "I", "H", "G"]], "f39": [[f"f{i}" for i in range(38, -1, -1)]],
 }
+#: The same from FalkorDB 4.20, whose walks follow trails: Z's goes round L's loop and on to K.
+HAND_CHAINS_TRAILS = {**HAND_CHAINS, "Z": [["L", "L", "K"]]}
 
 
 def _random_edges(seed: int, n: int = 40):
@@ -151,13 +155,24 @@ async def _key(edges):
     return p, graph, urns
 
 
+async def _trails(graph) -> bool:
+    """Whether this FalkorDB's walks follow trails, as from 4.20: never a relationship twice, an
+    entity as often as one comes round."""
+    from backend.app.providers.falkordb_engine import graph_module_version
+
+    version = graph_module_version(await graph.client.connection.info("modules"))
+    assert version is not None, "INFO modules names no graph module"
+    return version >= 42000
+
+
 def test_a_hand_written_key_answers_todays_chains(monkeypatch):
     async def run():
         p, graph, urns = await _key(HAND)
         try:
             stored = await _chains(p, urns, monkeypatch, maximal=True)
             today = await _chains(p, urns, monkeypatch, maximal=False)
-            for u, ways in HAND_CHAINS.items():
+            hand = HAND_CHAINS_TRAILS if await _trails(graph) else HAND_CHAINS
+            for u, ways in hand.items():
                 assert stored[u] in ways, (u, stored[u])
                 assert u == "A" or today[u] in ways, (u, today[u])
             _assert_same(stored, today, _parents(HAND))

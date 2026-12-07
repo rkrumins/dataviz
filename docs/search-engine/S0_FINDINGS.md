@@ -60,7 +60,7 @@ the engine built on them.
 
 | | |
 |---|---|
-| Engine | FalkorDB 4.18.3 (module `graph` ver 41803) from `falkordblite` 0.10.0, on Redis 8.6.2. CI's live job pins 4.18.11. |
+| Engine | FalkorDB 4.18.3 (module `graph` ver 41803) from `falkordblite` 0.10.0, on Redis 8.6.2. CI's live job pinned 4.18.11 then, and runs 4.22.6 now (§15 says where they differ). |
 | Machine | 4 vCPU, 15 GB RAM, `THREAD_COUNT` 4 |
 | Graph `bench_1m` | 1,000,000 nodes: Domain 50, Container 500, Dataset 50,000, SchemaField 949,450 |
 | Edges | 999,950 `CONTAINS` (one parent each) and 474,725 `TRANSFORMS` |
@@ -689,8 +689,8 @@ changes one turns the file red.
 | JSON text needles on `r.properties` (`"k": "v",` / `"k": "v"}`) | Correct; nested objects are a known false positive | Edge keys held in JSON |
 | `count(DISTINCT _xr)` after `OPTIONAL MATCH`; a deduplicated `size(reduce(…))` | Both correct; a diamond counts once | Counts |
 | "Every one" as `coalesce(reduce(_a = null, _b IN [...] \| …), false)` | Correct: null for no relatives | Instead of `ALL` over a bound list, a list function fewer |
-| A variable-length step listing routes (named, or in a comprehension) | Goes no further from an entity already on the route, but may **end** on one; which routes it finds depends on the end it starts from | Past one hop (`minHops` > 1), routes must pass no entity twice: `size(nodes(p)) = size(<p's nodes deduplicated>)`. From one hop, the relatives are the same either way |
-| A variable-length step in a MATCH with no path variable | **Reads walks**, not routes (x → y → x → y), and with alternated types past the routes' depth, neither | Never emitted past one hop: the hop continuation names its path |
+| A variable-length step listing routes (named, or in a comprehension) | 4.18: goes no further from an entity already on the route, but may **end** on one; which routes it finds depends on the end it starts from. From 4.20: never takes a relationship twice, but may pass an entity again (x → y → x → z), from either end | Past one hop (`minHops` > 1), routes must pass no entity twice: `size(nodes(p)) = size(<p's nodes deduplicated>)`, which every engine agrees on. From one hop, the relatives are the same either way. Containment ranges (`descendant`, `ancestor`) are not held to it, containment being a tree: through a containment cycle, a range starting past one level can reach an entity a shorter route reaches — on 4.18 by ending on it, from 4.20 also by going on from it |
+| A variable-length step in a MATCH with no path variable | 4.18: **reads walks**, not routes (x → y → x → y), and with alternated types past the routes' depth, neither. From 4.20: trails, as a named path does | Never emitted past one hop: the hop continuation names its path |
 
 **Cost.** A comprehension is built for every row that reaches its
 projection, even when a conjunct beside it is false. Inside

@@ -137,6 +137,18 @@ def graph():
         g.delete()
 
 
+@pytest.fixture(scope="module")
+def trails(graph):
+    """Whether this FalkorDB's variable-length steps follow trails, as from 4.20: never a
+    relationship twice, an entity as often as one comes round. 4.18 listed routes in a
+    comprehension or a named path, and read walks in a MATCH with no path variable."""
+    from backend.app.providers.falkordb_engine import graph_module_version
+
+    version = graph_module_version(graph.client.connection.info("modules"))
+    assert version is not None, "INFO modules names no graph module"
+    return version >= 42000
+
+
 def _tail(graph, expr, params=None, head="MATCH (n)"):
     """Ids matching ``expr`` projected on a WITH and filtered, wrapped so its
     tests short-circuit."""
@@ -255,18 +267,20 @@ def test_every_one_folds_to_null_when_there_is_none(graph):
     assert _stages(graph, [every], b.params) == [18]
 
 
-def test_a_route_never_goes_on_from_an_entity_it_passed(graph):
-    """x ⇄ y, x → z. Listing routes, FalkorDB goes no further from an entity
-    already on one, yet lets a route end on one — so which it finds depends
-    on the end it starts from: from x nothing is three hops away, while from
-    z back to x, x → y → x → z is found. Past one hop the compiler requires
-    routes that pass no entity twice, which both ends agree on."""
+def test_a_route_past_one_hop_passes_no_entity_twice(graph, trails):
+    """x ⇄ y, x → z. Listing routes, FalkorDB 4.18 goes no further from an
+    entity already on one, yet lets a route end on one — so which it finds
+    depends on the end it starts from: from x nothing is three hops away,
+    while from z back to x, x → y → x → z is found. From 4.20 a step never
+    takes a relationship twice but may pass an entity again, so both ends
+    find x → y → x → z. Past one hop the compiler requires routes that pass
+    no entity twice, which every engine and both ends agree on."""
     def listed(hops):
         return sorted(graph.query(f"MATCH (n {{id: 30}}) RETURN [(n)-[:FLOWS_TO*{hops}]->(m) "
                                   "| m.id]").result_set[0][0])
 
     assert listed("2..2") == [30]                  # back to x: it may end on one
-    assert listed("3..3") == []
+    assert listed("3..3") == ([32] if trails else [])
     from_z = ("MATCH (n {{id: 32}}) WITH n MATCH _whP0 = (anchor)-[:FLOWS_TO*3..3]->(n) "
               "WHERE anchor.id = 30 {} RETURN DISTINCT n.id")
     assert [r[0] for r in graph.query(from_z.format("")).result_set] == [32]
@@ -275,17 +289,23 @@ def test_a_route_never_goes_on_from_an_entity_it_passed(graph):
     assert graph.query(from_z.format(distinct)).result_set == []
 
 
-def test_an_unnamed_range_in_a_match_reads_walks(graph):
-    """Without a path variable, a MATCH's variable-length step finds the
-    ends of walks — x → y → x → y and x → y → x → z — not of routes, as the
-    same step named, or in a comprehension, does. The compiler names every
-    such path whose range starts past one hop (scope clamps and walks start
-    at none)."""
+def test_an_unnamed_range_in_a_match_reads_walks_on_4_18(graph, trails):
+    """On FalkorDB 4.18, without a path variable, a MATCH's variable-length
+    step finds the ends of walks — x → y → x → y and x → y → x → z — not of
+    routes, as the same step named, or in a comprehension, does. From 4.20
+    both read trails: x → y → x → z, no relationship twice. The compiler
+    names every such path whose range starts past one hop (scope clamps and
+    walks start at none) and keeps the routes that pass no entity twice:
+    here none, on every engine."""
     def ids(cypher):
         return sorted(r[0] for r in graph.query(cypher).result_set)
 
-    assert ids("MATCH (n {id: 30})-[:FLOWS_TO*3..3]->(m) RETURN m.id") == [31, 32]
-    assert ids("MATCH p = (n {id: 30})-[:FLOWS_TO*3..3]->(m) RETURN m.id") == []
+    walked = ids("MATCH (n {id: 30})-[:FLOWS_TO*3..3]->(m) RETURN m.id")
+    named = ids("MATCH p = (n {id: 30})-[:FLOWS_TO*3..3]->(m) RETURN m.id")
+    assert (walked, named) == (([32], [32]) if trails else ([31, 32], []))
+    assert ids("MATCH p = (n {id: 30})-[:FLOWS_TO*3..3]->(m) WHERE size(nodes(p)) = "
+               "size(reduce(_xs = [], _xm IN nodes(p) | CASE WHEN _xm IN _xs THEN _xs "
+               "ELSE _xs + [_xm] END)) RETURN m.id") == []
 
 
 def test_rules_project_relationships_side_by_side(graph):

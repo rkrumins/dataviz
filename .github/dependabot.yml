@@ -55,6 +55,13 @@ updates:
     labels:
       - dependencies
       - security
+    ignore:
+      # FalkorDB is pinned to one version everywhere (backend/tests/test_falkordb_pins.py), one
+      # that keeps an index's zero entries when it builds the index again from an RDB. The 6.x
+      # line (Docker's `latest`) still loses them, and the board then reads its top level the
+      # slow way. Moving to it is a decision, not an update.
+      - dependency-name: "falkordb/falkordb"
+        versions: [">= 5"]
     groups:
       docker-minor-patch:
         update-types:

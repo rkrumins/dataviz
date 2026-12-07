@@ -16,7 +16,7 @@
 # docker-compose.falkordb-sentinel.yml sentinels against these TLS data nodes
 # and set FALKORDB_TEST_SENTINEL_TLS=0 (→ sentinel.tls.enabled=false).
 x-falkor-tls: &falkor-tls
-  image: falkordb/falkordb:v4.18.11
+  image: falkordb/falkordb:v4.22.6
   restart: unless-stopped
   volumes:
     - ./certs:/certs:ro
