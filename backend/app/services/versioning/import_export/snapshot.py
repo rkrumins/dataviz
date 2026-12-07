@@ -30,7 +30,7 @@ import itertools
 import os
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import AsyncIterator, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
+from typing import AsyncIterator, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from sqlalchemy import Text, any_, bindparam, cast, func, select, text
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -73,7 +73,7 @@ _PAIRS = text(
     "AND h.branch_id = :b AND h.source_entity_id = p.s AND h.target_entity_id = p.t "
     "AND h.source_entity_id IS NOT NULL AND NOT h.is_tombstone OFFSET 0) AS x"
 ).bindparams(bindparam("srcs", type_=ARRAY(Text)), bindparam("tgts", type_=ARRAY(Text)))
-#: Up to this many targets (an import window's), ``edges_between`` seeks both ends in SQL; past it
+#: Up to this many targets (an import window's), ``edge_ids_between`` seeks both ends in SQL; past it
 #: (a view's every node), the sources alone, the targets checked here: so many chunks of both would
 #: multiply into too many statements.
 _BOTH_ENDS_MAX = 4 * _LOOKUP_CHUNK
@@ -544,12 +544,14 @@ class Snapshot:
         corr.head = head
         return corr
 
-    async def _key_hits(self, column: str, values: Iterable[str]) -> Optional[Set[str]]:
+    async def _key_hits(self, column: str, values: Iterable[str],
+                        edge_types: Optional[Sequence[str]] = None) -> Optional[Set[str]]:
         """The entities that may hold one of ``values`` in ``column`` (``_KEY_COLUMNS``) in this
         snapshot: each layer's heads that carry one now (an index probe each), and, of what a pinned
         layer's branch changed since its seq, those that carried one then. A superset — a caller
         reads each candidate's winner (:meth:`lookup_live`) and keeps those whose value matches.
-        None when the heads can't answer for a layer: its keys are sought in the log."""
+        ``edge_types`` (upper-cased): only edges of those types. None when the heads can't answer
+        for a layer: its keys are sought in the log."""
         vals = [v for v in dict.fromkeys(values) if v]
         if not vals or not await self._keyed_ok():
             return None if vals else set()
@@ -557,15 +559,20 @@ class Snapshot:
         attr = {"urn": "urn", "qualified_name": "qualified_name", "source_entity_id": "source_id",
                 "target_entity_id": "target_id"}[column]
         wanted = set(vals)
+        types = sorted(edge_types) if edge_types is not None else None
         hits: Set[str] = set()
         stmt = text(f"SELECT entity_id FROM {_heads_table()} WHERE graph_id = :g AND branch_id = :b "
                     f"AND {column} = ANY(:vals) AND {column} IS NOT NULL AND NOT is_tombstone"
-                    ).bindparams(bindparam("vals", type_=ARRAY(Text)))
+                    + (" AND upper(edge_type) = ANY(:types)" if types is not None else "")
+                    ).bindparams(bindparam("vals", type_=ARRAY(Text)),
+                                 *([bindparam("types", type_=ARRAY(Text))] if types is not None else []))
         async with _session() as s:
             for layer in self.layers:
                 for chunk in _chunks(vals, _LOOKUP_CHUNK):
                     hits.update((await s.execute(stmt, {"g": layer.graph_id, "b": layer.branch_id,
-                                                        "vals": list(chunk)})).scalars())
+                                                        "vals": list(chunk),
+                                                        **({"types": types} if types is not None else {})
+                                                        })).scalars())
         # The corrections after the heads: every commit that moved a head read above is at or
         # before the branch head they read up to, so what it changed is among them.
         for i, layer in enumerate(self.layers):
@@ -573,19 +580,23 @@ class Snapshot:
                 corr = await self._correction(i, layer)
                 if corr is None:
                     return None
-                hits.update(eid for eid, w in corr.winners[kind].items() if getattr(w, attr) in wanted)
+                hits.update(eid for eid, w in corr.winners[kind].items() if getattr(w, attr) in wanted
+                            and (types is None or str(w.edge_type or "").upper() in types))
         return hits
 
-    async def _log_hits(self, model, column, values: Iterable[str]) -> Set[str]:
+    async def _log_hits(self, model, column, values: Iterable[str],
+                        edge_types: Optional[Sequence[str]] = None) -> Set[str]:
         """The entities any version of which on the layers' branches carried one of ``values`` in
-        ``column``: what a key lookup searched before the heads' identity, and still does when the
-        heads can't answer."""
+        ``column`` (``edge_types``, upper-cased: and was an edge of one of those types): what a key
+        lookup searched before the heads' identity, and still does when the heads can't answer."""
         vals = [v for v in dict.fromkeys(values) if v]
         out: Set[str] = set()
         async with _session() as s:
             for graph_id, branches in self._branches().items():
                 stmt = select(model.entity_id).where(
-                    model.graph_id == graph_id, model.branch_id.in_(branches), column == _ANY).distinct()
+                    model.graph_id == graph_id, model.branch_id.in_(branches), column == _ANY,
+                    *([func.upper(model.edge_type).in_(sorted(edge_types))] if edge_types is not None
+                      else [])).distinct()
                 for chunk in _chunks(vals, _LOOKUP_CHUNK):
                     out.update(r[0] for r in (await s.execute(stmt, {"ids": list(chunk)})).all())
         return out
@@ -602,22 +613,26 @@ class Snapshot:
         wanted_set = set(wanted)
         return {eid: w for eid, w in live.items() if getattr(w, attr) in wanted_set}
 
-    async def edges_between(self, sources: Iterable[str], targets: Iterable[str]) -> Dict[tuple, str]:
-        """``(source, target, edgeType) -> entity_id`` for the live edges from one of ``sources``
-        to one of ``targets``. Through the heads' identity, the sources' current edges (their
-        degree, not their history); else, up to ``_BOTH_ENDS_MAX`` targets, both ends sought in
-        the log (``ix_ev_source``, ``ix_ev_target``). When the pairs are known — an import's rows
-        name them — :meth:`edges_by_pairs` reads only those."""
+    async def edge_ids_between(self, sources: Iterable[str], targets: Iterable[str]) -> List[str]:
+        """The ids of the live edges from one of ``sources`` to one of ``targets`` — every copy of
+        a (source, target, type), as a replace scoped to a view deletes the ones no row matched.
+        Through the heads' identity, the sources' current edges (their degree, not their
+        history); else, up to ``_BOTH_ENDS_MAX`` targets, both ends sought in the log
+        (``ix_ev_source``, ``ix_ev_target``). When the pairs are known — an import's rows name
+        them — :meth:`edges_by_pairs` reads only those."""
+        return sorted(await self._live_between(sources, targets))
+
+    async def _live_between(self, sources: Iterable[str], targets: Iterable[str]) -> Dict[str, Winner]:
+        """The live edges from one of ``sources`` to one of ``targets``, by entity id."""
         sources, targets = set(sources), set(targets)
         candidates = await self._heads_edges_between(sources, targets)
         if candidates is None:
             candidates = await self._log_edges_between(sources, targets)
         live = await self.lookup_live("edge", candidates)
-        return {(w.source_id, w.target_id, w.edge_type): eid for eid, w in live.items()
-                if w.source_id in sources and w.target_id in targets}
+        return {eid: w for eid, w in live.items() if w.source_id in sources and w.target_id in targets}
 
     async def _heads_edges_between(self, sources: Set[str], targets: Set[str]) -> Optional[Set[str]]:
-        """:meth:`edges_between`'s candidates through the heads' identity: each layer's live heads
+        """:meth:`edge_ids_between`'s candidates through the heads' identity: each layer's live heads
         from one of ``sources`` — and, up to ``_BOTH_ENDS_MAX`` targets, to one of ``targets``, so a
         hub's other edges are never read out. The target is a filter, not a second index key: on
         Postgres 16 two arrays on two index columns are searched as every pair of their values.
@@ -671,15 +686,31 @@ class Snapshot:
     async def edges_by_pairs(self, pairs: Iterable[Tuple[str, str]]) -> Dict[tuple, str]:
         """``(source, target, edgeType) -> entity_id`` for the live edges from ``source`` to
         ``target`` of each of ``pairs``: one index probe per pair through the heads' identity —
-        whatever either end's degree or history — where :meth:`edges_between` reads every edge of
-        every source. The log's set search (:meth:`edges_between`) when the heads can't answer."""
+        whatever either end's degree or history — where :meth:`edge_ids_between` reads every edge of
+        every source. The log's set search (:meth:`edge_ids_between`) when the heads can't answer.
+        Of parallel copies (one source, target and type spelling, several ids), the lowest id."""
+        live = await self._live_by_pairs(pairs)
+        return {(w.source_id, w.target_id, w.edge_type): eid
+                for eid, w in sorted(live.items(), reverse=True)}
+
+    async def edge_ids_by_pairs(self, pairs: Iterable[Tuple[str, str]]) -> Dict[tuple, List[str]]:
+        """``(source, target, TYPE) -> [entity ids]``: :meth:`edges_by_pairs`, with every copy of an
+        edge (an external graph may relate two nodes by one type more than once), its type as edge
+        identity compares it — upper-cased — and the ids in order."""
+        out: Dict[tuple, List[str]] = {}
+        for eid, w in sorted((await self._live_by_pairs(pairs)).items()):
+            out.setdefault((w.source_id, w.target_id, str(w.edge_type or "").upper()), []).append(eid)
+        return out
+
+    async def _live_by_pairs(self, pairs: Iterable[Tuple[str, str]]) -> Dict[str, Winner]:
+        """The live edges from ``source`` to ``target`` of each of ``pairs``, by entity id."""
         pairs = {(a, b) for a, b in pairs if a and b}
         if not pairs:
             return {}
 
-        async def from_log() -> Dict[tuple, str]:
-            found = await self.edges_between({a for a, _b in pairs}, {b for _a, b in pairs})
-            return {k: eid for k, eid in found.items() if (k[0], k[1]) in pairs}
+        async def from_log() -> Dict[str, Winner]:
+            found = await self._live_between({a for a, _b in pairs}, {b for _a, b in pairs})
+            return {eid: w for eid, w in found.items() if (w.source_id, w.target_id) in pairs}
 
         if not await self._keyed_ok():
             return await from_log()
@@ -699,8 +730,38 @@ class Snapshot:
                 candidates.update(eid for eid, w in corr.winners["edge"].items()
                                   if (w.source_id, w.target_id) in pairs)
         live = await self.lookup_live("edge", candidates)
-        return {(w.source_id, w.target_id, w.edge_type): eid for eid, w in live.items()
-                if (w.source_id, w.target_id) in pairs}
+        return {eid: w for eid, w in live.items() if (w.source_id, w.target_id) in pairs}
+
+    async def containment_links(self, children: Iterable[str],
+                                directions: Mapping[str, bool]) -> Dict[str, Dict[str, Tuple[str, str]]]:
+        """Where each of ``children`` sits: ``{child: {edge id: (parent, TYPE)}}``, its live links
+        of the containment types ``directions`` gives (``{TYPE: child is source}``, upper-cased) —
+        the edges into it of a parent -> child type, out of it of a child -> parent one. Through
+        the heads' identity, the children's current edges of those types, an index probe a side;
+        else sought in the log, as :meth:`containment_ancestors` seeks them."""
+        children = {c for c in children if c}
+        if not children or not directions:
+            return {}
+        candidates: Set[str] = set()
+        for column, model_column, up in (("target_entity_id", EdgeVersionORM.target_entity_id, False),
+                                         ("source_entity_id", EdgeVersionORM.source_entity_id, True)):
+            types = sorted(t for t, child_is_source in directions.items() if child_is_source == up)
+            if not types:
+                continue
+            hits = await self._key_hits(column, children, types)
+            if hits is None:
+                hits = await self._log_hits(EdgeVersionORM, model_column, children, types)
+            candidates |= hits
+        out: Dict[str, Dict[str, Tuple[str, str]]] = {}
+        for eid, w in (await self.lookup_live("edge", candidates)).items():
+            kind = str(w.edge_type or "").upper()
+            if kind not in directions:
+                continue
+            parent, child = ((w.target_id, w.source_id) if directions[kind]
+                             else (w.source_id, w.target_id))
+            if child in children and parent:
+                out.setdefault(child, {})[eid] = (parent, kind)
+        return out
 
     async def incident_edges(self, nodes: Iterable[str]) -> Set[str]:
         """The live edges with an end among ``nodes`` (either end, any type): what deleting them

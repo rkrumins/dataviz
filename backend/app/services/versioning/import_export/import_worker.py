@@ -55,7 +55,7 @@ from sqlalchemy import (BigInteger, Text, and_, any_, bindparam, delete, exists,
                         or_, select, text, tuple_)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 
-from backend.app.services.view_placement import NodeFacts, suggest_placement
+from backend.app.services.view_placement import NodeFacts, containment_directions, suggest_placement
 
 from .. import config, db
 from ..ids import new_entity_id, uuid_urn
@@ -1665,8 +1665,12 @@ class ImportWorker:
         """``{entity id: row}`` for the entities this window's rows may name that a row of this
         job before ``before`` already named (its first), so a second row for one is seen as one
         whichever window it falls in. One indexed read of the job's resolved rows per chunk."""
+        # An edge window: every copy of the edges its rows name, and the links their children hold
+        # (an earlier row placed one there: ``placed_already``).
         eids = (lookups.get("node_eids") or set()) if kind == "node" else (
-            set((lookups.get("edge_to_eid") or {}).values()) | (lookups.get("edge_eids") or set()))
+            {e for ids in (lookups.get("edge_to_eid") or {}).values() for e in ids}
+            | (lookups.get("edge_eids") or set())
+            | {link for held in (lookups.get("links") or {}).values() for link in held})
         ids = sorted(e for e in eids if e)
         out: Dict[str, int] = {}
         if not ids:
@@ -1787,13 +1791,15 @@ class ImportWorker:
 
     async def _prop_edge_lookups(self, snap, rows) -> Dict[str, Any]:
         """:meth:`_edge_lookups` for ``identifier=prop.<name>``: ends named by entity_id (an
-        entity's, or the file's own id of a node the job made) or by ``source.<name>``."""
+        entity's, or the file's own id of a node the job made) or by the property's value — in
+        ``source.<name>``, or in ``source_entity_id`` when that names neither."""
         ends = {}
         for end in ("source", "target"):
             by_id = await snap.lookup_live("node", {r[f"{end}_entity_id"] for r in rows
                                                     if r.get(f"{end}_entity_id")})
             hits, dupes, _restore = await self._prop_hits(snap, {
-                key_value((r.get(f"{end}Keys") or {}).get(self._prop)) for r in rows})
+                key_value((r.get(f"{end}Keys") or {}).get(self._prop))
+                or self._as_value(r.get(f"{end}_entity_id"), by_id) for r in rows})
             # An end by its sourceUrn, as identifier=urn finds it: with ,urn what it is found by;
             # by the property alone what a refused row names, with the edge between, both kept.
             by_urn = await self._pointer_hits(snap, {n for r in rows for n in pointers(r.get(f"{end}Urn"))})
@@ -1809,7 +1815,8 @@ class ImportWorker:
             out = {fid} if fid and fid in ids else set()
             if fid and fid in self._created_from:
                 out.add(self._created_from[fid])
-            value = key_value((r.get(f"{end}Keys") or {}).get(self._prop))
+            value = (key_value((r.get(f"{end}Keys") or {}).get(self._prop))
+                     or self._as_value(fid, ids))
             if value and value in hits:
                 out.add(hits[value])
             out.update(urns[n] for n in pointers(r.get(f"{end}Urn")) if n in urns)
@@ -1817,15 +1824,41 @@ class ImportWorker:
 
         own = {r["entity_id"] for r in rows if r.get("entity_id")}
         await snap.lookup_live("edge", own, payload=True)          # as _plain_edge_lookups'
-        edge_to_eid = await snap.edges_by_pairs(
+        edge_to_eid = await snap.edge_ids_by_pairs(
             (a, b) for r in rows for a in cands(r, "source") for b in cands(r, "target"))
-        current, hash_of, texts = await _heads(snap, "edge", set(edge_to_eid.values()) | own)
+        current, hash_of, texts = await _heads(
+            snap, "edge", {e for ids in edge_to_eid.values() for e in ids} | own)
         return {"urn_to_eid": {**src_hits, **tgt_hits}, "dupes": {**src_dupes, **tgt_dupes},
                 "urn_hits": {**src_urns, **tgt_urns},
                 "qname_to_eid": {}, "node_eids": set(src_ids) | set(tgt_ids),
                 "edge_to_eid": edge_to_eid, "edge_eids": own & set(hash_of), "current": current,
                 "hash_of": hash_of, "texts": texts, "skeletons": _end_skeletons(src_ids, tgt_ids),
-                "bases": await _bases(snap, "edge", rows, hash_of)}
+                "bases": await _bases(snap, "edge", rows, hash_of),
+                "links": await self._links(snap, rows, cands)}
+
+    def _as_value(self, fid: Optional[str], live_ids) -> Optional[str]:
+        """By ``prop.<name>``, an end's ``source_entity_id`` read as the property's value: when it
+        names no live node (``live_ids``), no node this job matched or made, and no node row of the
+        file that was refused (whose edges say so: ``end_refused``)."""
+        value = key_value(fid)
+        if (not value or value in live_ids or value in self._created_from
+                or value in self._refused_names):
+            return None
+        return value
+
+    async def _links(self, snap, rows, cands) -> Dict[str, Dict[str, Tuple[str, str]]]:
+        """Where the children of these rows' containment links sit — each such row's every
+        candidate child end (``cands``), by its type's direction (:meth:`Snapshot.containment_links`):
+        a row that places one elsewhere moves it."""
+        dirs = containment_directions((self._ontology or {}).get("containment"))
+        if not dirs:
+            return {}
+        children: set = set()
+        for r in rows:
+            up = dirs.get(str(r.get("edgeType") or "").upper())
+            if up is not None and r.get("op") != "delete":
+                children |= cands(r, "source" if up else "target")
+        return await snap.containment_links(children, dirs)
 
     async def _edge_lookups(self, snap, rows) -> Dict[str, Any]:
         """What ``resolve_rows`` needs for these edge rows: the live nodes their endpoints name (by
@@ -1888,14 +1921,16 @@ class ImportWorker:
         # with their payloads first, so the pairs' lookup and ``_heads`` read them once.
         own = {r["entity_id"] for r in rows if r.get("entity_id")}
         await snap.lookup_live("edge", own, payload=True)
-        edge_to_eid = await snap.edges_by_pairs(
+        edge_to_eid = await snap.edge_ids_by_pairs(
             (a, b) for r in rows for a in cands(r, "source") for b in cands(r, "target"))
-        current, hash_of, texts = await _heads(snap, "edge", set(edge_to_eid.values()) | own)
+        current, hash_of, texts = await _heads(
+            snap, "edge", {e for ids in edge_to_eid.values() for e in ids} | own)
         return {"urn_to_eid": {**src_urns, **tgt_urns}, "qname_to_eid": {**src_qnames, **tgt_qnames},
                 "node_eids": set(src_ids) | set(tgt_ids), "edge_to_eid": edge_to_eid,
                 "edge_eids": own & set(hash_of), "current": current, "hash_of": hash_of,
                 "texts": texts, "skeletons": _end_skeletons(src_ids, tgt_ids),
-                "bases": await _bases(snap, "edge", rows, hash_of)}
+                "bases": await _bases(snap, "edge", rows, hash_of),
+                "links": await self._links(snap, rows, cands)}
 
     async def _derive_facts(self, job_id: str, graph_id: str, branch_id: str) -> None:
         """The raw facts for the post-commit view layout write-back (created top-level entities),
@@ -2138,20 +2173,28 @@ async def _record_pages(adapter, chunks):
 def _quarantine(ops: List[dict], resolutions: List[dict], violations) -> Optional[List[dict]]:
     """``ops`` without the entities ``violations`` name, and the rows that wrote them turned
     ``invalid`` with the gate's reasons (in ``resolutions``, in place) — or ``None`` when a
-    violation names an entity no op writes: then the window itself is not what is wrong."""
+    violation names an entity no op writes: then the window itself is not what is wrong. A ``move``
+    writes its child's link (its ``edgeId``): a refusal of that link drops the move, and the child
+    stays where it was."""
     reasons: Dict[str, List[str]] = {}
     for v in violations or []:
         reasons.setdefault(v.get("entity_id"), []).append(
             str(v.get("reason") or v.get("rule") or "refused by the write gate"))
-    if not reasons or not set(reasons) <= {op["entity_id"] for op in ops}:
+
+    def written(op) -> str:
+        return (op.get("payload") or {}).get("edgeId") if op.get("op") == "move" else op["entity_id"]
+
+    if not reasons or not set(reasons) <= {written(op) for op in ops}:
         return None
     for res in resolutions:
         eid = res["matched_entity_id"]
-        if eid in reasons and res["resolved_op"] in ("create", "update", "delete"):
-            created = res["resolved_op"] == "create"       # a minted id names nothing now
+        if eid in reasons and res["resolved_op"] in ("create", "update", "delete", "move"):
+            # A minted id names nothing now — nor does the link a move would have made: a link
+            # it kept is never refused (the gate judges what a write makes).
+            created = res["resolved_op"] in ("create", "move")
             res.update(resolved_op="invalid", status="invalid", reasons=reasons[eid],
                        matched_entity_id=None if created else eid, code="write_refused")
-    return [op for op in ops if op["entity_id"] not in reasons]
+    return [op for op in ops if written(op) not in reasons]
 
 
 def _whole_row(job_id: str, kind: str, row: Dict[str, Any]) -> Dict[str, Any]:
@@ -2254,6 +2297,6 @@ async def _in_scope(snap, kind: str, keep):
             yield [w.entity_id for w in page]
         return
     ids = (list((await snap.lookup_live("node", keep)).keys()) if kind == "node"
-           else list((await snap.edges_between(keep, keep)).values()))
+           else await snap.edge_ids_between(keep, keep))
     for i in range(0, len(ids), snap.page_size):
         yield ids[i:i + snap.page_size]

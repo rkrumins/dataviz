@@ -14250,7 +14250,8 @@ class GraphVersioningService:
         link that already holds the child where the move puts it — that parent, by that type — is
         kept as it is (no new version), and only the child's other links go. A link's parent and
         child are read by its type's direction (a ``BELONGS_TO`` points child -> parent), and the
-        new link is drawn in its type's.
+        new link is drawn in its type's, with the ``properties`` and ``confidence`` the move gives
+        (an import's row).
 
         A move used to be expressed by the client as "delete the old link I can see + create the
         new one"; a link the canvas had not loaded was never deleted, and the node kept two
@@ -14300,7 +14301,8 @@ class GraphVersioningService:
                 src, tgt = (child, parent) if dirs.get(etype) else (parent, child)
                 out.append({"op": "create", "entity_kind": "edge", "entity_id": p["edgeId"],
                             "payload": {"sourceEntityId": src, "targetEntityId": tgt,
-                                        "edgeType": p["edgeType"]}})
+                                        "edgeType": p["edgeType"],
+                                        **{k: p[k] for k in ("properties", "confidence") if k in p}}})
         return out
 
     async def _effective_incident_edges(

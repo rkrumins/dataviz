@@ -1,4 +1,4 @@
-"""``Snapshot.edges_between`` — the edges an import's window looks up by their ends — needs Postgres.
+"""``Snapshot.edge_ids_between`` — the edges a view's replace reads by their ends — needs Postgres.
 
 An edge row with no id is matched by its ends and type, so each window asks for the live edges from
 its rows' sources to their targets. The lookup used to read every edge version leaving each source
@@ -33,7 +33,7 @@ def _edge(eid, src, tgt, etype="FLOWS_TO"):
 
 
 def _counting(monkeypatch) -> list:
-    """The rows each statement returns, in order: ``edges_between``'s own by their ends, then the
+    """The rows each statement returns, in order: ``edge_ids_between``'s own by their ends, then the
     lookup of which of those are live."""
     read, opened = [], snapshots._session
 
@@ -65,24 +65,23 @@ def test_a_hubs_other_edges_are_never_read_and_both_ways_answer_alike(monkeypatc
             _edge("ea", "a", "t0"), _edge("eb", "a", "t5", "CONTAINS"), _edge("gone", "a", "t7")])
         await svc.apply_ops(graph_id=gid, actor="alice", message="drop", ops=[_d("gone", kind="edge")])
         snap = await snapshots.open_snapshot(graph_id=gid)
-        want = {**{("hub", f"t{i}", "FLOWS_TO"): f"e{i}" for i in (0, 3, 5, 7)},
-                ("a", "t0", "FLOWS_TO"): "ea", ("a", "t5", "CONTAINS"): "eb"}
+        want = sorted([*(f"e{i}" for i in (0, 3, 5, 7)), "ea", "eb"])
 
         logged = await snapshots.open_snapshot(graph_id=gid)
         logged._keyed = False                                    # as before the heads' identity
         read = _counting(monkeypatch)
         assert await snap._keyed_ok()
-        assert await snap.edges_between({"hub", "a"}, {"t3", "t0", "t5", "t7"}) == want
+        assert await snap.edge_ids_between({"hub", "a"}, {"t3", "t0", "t5", "t7"}) == want
         assert read[0] == 6, read            # those six: never hub's 56 others, nor the deleted one
         read.clear()
-        assert await logged.edges_between({"hub", "a"}, {"t3", "t0", "t5", "t7"}) == want
+        assert await logged.edge_ids_between({"hub", "a"}, {"t3", "t0", "t5", "t7"}) == want
         assert read[0] == 7, read            # those six and the deleted one: never hub's 56 others
 
         monkeypatch.setattr(snapshots, "_BOTH_ENDS_MAX", 1)                     # a view's every node
         read.clear()
-        assert await snap.edges_between({"hub", "a"}, {"t3", "t0", "t5", "t7"}) == want
+        assert await snap.edge_ids_between({"hub", "a"}, {"t3", "t0", "t5", "t7"}) == want
         assert read[0] == 62, read                                    # every live edge they leave
         read.clear()
-        assert await logged.edges_between({"hub", "a"}, {"t3", "t0", "t5", "t7"}) == want
+        assert await logged.edge_ids_between({"hub", "a"}, {"t3", "t0", "t5", "t7"}) == want
         assert read[0] == 63, read                                              # every edge they leave
     _run(case)

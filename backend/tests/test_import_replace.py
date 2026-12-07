@@ -31,8 +31,8 @@ class _Snap:
     async def lookup_live(self, kind, ids):
         return {eid: Winner(eid, True) for eid in ids if eid in self._nodes}
 
-    async def edges_between(self, sources, targets):
-        return {(s, t, "CONTAINS"): eid for eid, (s, t) in self._edges.items() if s in sources and t in targets}
+    async def edge_ids_between(self, sources, targets):
+        return sorted(eid for eid, (s, t) in self._edges.items() if s in sources and t in targets)
 
     async def incident_edges(self, nodes):
         return {eid for eid, (s, t) in self._edges.items() if s in nodes or t in nodes}
@@ -86,6 +86,19 @@ async def test_a_view_scoped_replace_deletes_only_the_views_own_entities(monkeyp
 
     assert await worker._delete_absent("vjob_1", snap, "g1", "br1", "u") == 2
     assert svc.deletes == [("edge", "b_c"), ("node", "C")], "X and x_a are outside the view"
+
+
+async def test_a_view_scoped_replace_deletes_the_parallel_copies_no_row_matched(monkeypatch):
+    # a_b and a_b2 join A to B by one type (the enable kept both); the file's row matched a_b.
+    async def view_entities(_snap, _scope):
+        return {"keep": {"A", "B"}}
+
+    monkeypatch.setattr(import_worker, "view_entities", view_entities)
+    worker, svc = _worker({"A", "B", "a_b"}, scope={"assigned_urns": ["urn:A"]})
+    snap = _Snap(["A", "B"], {"a_b": ("A", "B"), "a_b2": ("A", "B")})
+
+    assert await worker._delete_absent("vjob_1", snap, "g1", "br1", "u") == 1
+    assert svc.deletes == [("edge", "a_b2")]
 
 
 # ── A replace refuses to delete when the file has rows it couldn't apply ─────────────────────

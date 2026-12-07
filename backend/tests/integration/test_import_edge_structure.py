@@ -343,10 +343,6 @@ def _today(why: str, strict: bool = True):
     return pytest.mark.xfail(strict=strict, reason=why)
 
 
-SECOND_PARENT = _today("refused: a placement under another parent is made a second containment "
-                       "link, which the write gate refuses ('already has a parent')")
-BACKWARDS = _today("refused: a child -> parent (BELONGS_TO) link is judged parent -> child")
-
 
 # ── the graph's own structure, imported back ──────────────────────────────────────────────────
 
@@ -371,7 +367,6 @@ async def test_the_graph_imported_back_refuses_nothing_and_writes_nothing(make_w
 
 # ── containment: a row places its child ──────────────────────────────────────────────────────
 
-@SECOND_PARENT
 @pytest.mark.parametrize("bare", [False, True], ids=["ids", "bare"])
 @pytest.mark.parametrize("ends", ENDS)
 @pytest.mark.parametrize("mode", ["upsert", "replace"])
@@ -394,9 +389,7 @@ async def test_a_child_under_another_parent_is_moved_there(make_world, mode, end
     await _same_again(w, lines, mode=mode, ends=ends)
 
 
-@pytest.mark.parametrize("mode", [
-    pytest.param("upsert", marks=_today("an add/update keeps the child's link of the other type")),
-    "replace"])
+@pytest.mark.parametrize("mode", ["upsert", "replace"])
 async def test_the_same_parent_by_another_containment_type_leaves_one_link_of_the_file_s_type(
         make_world, mode):
     w = await make_world()
@@ -412,8 +405,7 @@ async def test_the_same_parent_by_another_containment_type_leaves_one_link_of_th
     await _same_again(w, lines, mode=mode)
 
 
-@pytest.mark.parametrize("mode", [
-    pytest.param("upsert", marks=_today("an add/update leaves the child's second link")), "replace"])
+@pytest.mark.parametrize("mode", ["upsert", "replace"])
 async def test_a_child_holding_two_links_keeps_the_one_the_file_names(make_world, mode):
     """The source holds t3 in s2 and in s1; the enable keeps both links."""
     w = await make_world(HIERARCHY + [("s1", "CONTAINS", "t3", {"id": "c6"})] + LINEAGE)
@@ -427,7 +419,6 @@ async def test_a_child_holding_two_links_keeps_the_one_the_file_names(make_world
     await _same_again(w, lines, mode=mode)
 
 
-@_today("the later row is refused by the write gate, not as a second placement of the file")
 @pytest.mark.parametrize("mode", ["upsert", "replace"])
 async def test_two_rows_placing_one_child_refuse_the_later_and_the_same_row_twice_is_one(
         make_world, mode):
@@ -445,7 +436,7 @@ async def test_two_rows_placing_one_child_refuse_the_later_and_the_same_row_twic
     refused = _refused(await _rows(job))
     assert list(refused) == [len(lines) - 1], refused
     code, reasons = refused[len(lines) - 1]
-    assert code == "placed_already" and "line 10" in reasons[0], reasons
+    assert code == "placed_already" and "row 10 " in reasons[0], reasons
     if mode == "replace":                                 # a refused row stops a replace
         assert (job["status"], job["summary"]["failure"]["code"]) == ("failed", "rows_refused")
     else:
@@ -455,7 +446,8 @@ async def test_two_rows_placing_one_child_refuse_the_later_and_the_same_row_twic
 
 # ── order: a restructure, and a loop ─────────────────────────────────────────────────────────
 
-@SECOND_PARENT
+@_today("refused: the row putting s1 in t1 comes before the row taking t1 out of s1, and until "
+        "then closes a loop")
 @pytest.mark.parametrize("mode", ["upsert", "replace"])
 async def test_a_restructure_that_passes_through_a_loop_lands(make_world, mode):
     """Two levels inverted — t1 now holds s1 — with the row that puts s1 under t1 two windows
@@ -501,7 +493,6 @@ BELONGING = [("d1", "CONTAINS", "s1", {"id": "c1"}), ("d1", "CONTAINS", "s2", {"
              ("t3", "BELONGS_TO", "s2", {"id": "b3"})]
 
 
-@BACKWARDS
 @pytest.mark.parametrize("mode", ["upsert", "replace"])
 async def test_belongs_to_children_are_judged_child_to_parent(make_world, mode):
     w = await make_world(BELONGING + LINEAGE)
@@ -532,8 +523,6 @@ async def test_belongs_to_children_are_judged_child_to_parent(make_world, mode):
 
 # ── lineage: one edge per triple ─────────────────────────────────────────────────────────────
 
-@_today("a row matches whichever copy the hash order puts last (PYTHONHASHSEED=2 matches "
-        "l1b)", strict=False)
 @pytest.mark.parametrize("mode", ["upsert", "replace"])
 async def test_parallel_lineage_edges_match_the_same_edge_every_run(make_world, mode):
     """The source holds t1 -> t2 twice, under two ids (l1b made first) and saying the same thing:
@@ -555,8 +544,6 @@ async def test_parallel_lineage_edges_match_the_same_edge_every_run(make_world, 
         await _projected(w)
 
 
-@_today("end_not_found: a value in source_entity_id is found only through a node row of the "
-        "same import")
 @pytest.mark.parametrize("mode", ["upsert", "replace"])
 async def test_an_edges_only_file_names_its_ends_by_their_values(make_world, mode):
     """No node rows: each end is the value of Internal/my_identifier in ``source_entity_id``. A
@@ -589,7 +576,6 @@ RULES = OntologyRules(
     root_entity_types=frozenset({"Domain"}))
 
 
-@SECOND_PARENT
 async def test_a_move_the_ontology_forbids_is_refused_and_the_child_stays(make_world):
     w = await make_world()
     before = await _links(w)
