@@ -349,6 +349,7 @@ tests/test_search_view_writes.py
 tests/test_search_views_api.py
 tests/test_seed_memory.py
 tests/test_seed_templates.py
+tests/test_server_order.py
 tests/test_service_account_keys.py
 tests/test_service_account_lifecycle.py
 tests/test_service_accounts_api.py

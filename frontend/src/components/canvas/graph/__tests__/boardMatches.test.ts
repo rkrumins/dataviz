@@ -18,7 +18,7 @@ describe('matches the board hides', () => {
   it('behind a tile: the matches below its container, less the drawn matches and those below drawn cards', () => {
     const t = tree(estate(1, 20), { expanded: new Set(['d0']) })
     // 9 matches below d0: one drawn system, 3 below a drawn closed system, 5 behind the tile.
-    const hidden = hiddenMatches(t, counts(['d0.s1'], { d0: 9, 'd0.s4': 3 }))
+    const hidden = hiddenMatches(t, counts(['d0.s1'], { d0: 9, 'd0.s0': 3 }))
     expect(hidden.get(moreTileId('d0'))).toBe(5)
   })
 
@@ -26,7 +26,7 @@ describe('matches the board hides', () => {
     const est = estate(1, 20)
     const table = 'd0.s0.a0.t0'
     const t = tree(est, { expanded: new Set(['d0', 'd0.s0', 'd0.s0.a0', table]) })
-    const hidden = hiddenMatches(t, counts([`${table}.c1`, `${table}.c15`, `${table}.c19`], { [table]: 3 }))
+    const hidden = hiddenMatches(t, counts([`${table}.c1`, `${table}.c5`, `${table}.c9`], { [table]: 3 }))
     expect(hidden.get(moreTileId(table))).toBe(2)
   })
 

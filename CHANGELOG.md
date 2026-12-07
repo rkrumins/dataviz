@@ -285,6 +285,12 @@ Every new capability ships behind its own switch, off by default.
     how it is ordered, and its find box still finds by name. A draft with changes of its own, and a
     graph read from version control's tables, answer by name and say so, and the tab lists by name.
     Every page now says how it is ordered (`order`, `nextCursor`).
+  - **The board keeps the server's order:** a container's children and the top level are ordered
+    as the server pages them (by name, character by character, then by id; an entity with no name
+    last), where the board sorted naturally and ignored case. A window now always shows the first
+    of the server's pages, and a page that lands later never moves what is drawn. Names with
+    capitals or digits sort differently than before: capitals first ("CRM" before "Campaigns"),
+    and digits one by one ("Billing 12" before "Billing 3").
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

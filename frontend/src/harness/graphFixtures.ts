@@ -12,6 +12,7 @@
  * roll-up between any two entities is counted, never enumerated.
  */
 import type { GraphDataProvider, GraphEdge, GraphNode, TraceClosureRequest } from '../providers/GraphDataProvider'
+import { serverOrder } from '../components/canvas/graph/model/serverOrder'
 import { estateClosure } from './graphTrace'
 
 export interface EstateShape {
@@ -194,14 +195,14 @@ export function childrenOf(urn: string, shape: EstateShape): string[] {
   const prefix = PREFIX[LEVELS[urn.split('/').length]]
   const ids = Array.from({ length: n }, (_, i) => `${urn}/${prefix}:${i}`)
   if (held) ids.push(held)
-  const sorted = ids.sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true }) || (a < b ? -1 : 1))
+  const sorted = ids.sort((a, b) => serverOrder(nameOf(a), a, nameOf(b), b))
   lists.set(urn, sorted)
   return sorted
 }
 
 export function topLevel(shape: EstateShape): string[] {
   return Array.from({ length: shape.domains }, (_, i) => `d:${i}`)
-    .sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true }))
+    .sort((a, b) => serverOrder(nameOf(a), a, nameOf(b), b))
 }
 
 // ── Lineage ─────────────────────────────────────────────────────────────

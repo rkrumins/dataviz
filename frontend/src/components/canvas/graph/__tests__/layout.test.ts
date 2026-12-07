@@ -240,9 +240,9 @@ describe('tree layout (an org chart)', () => {
 
   it('never folds what is featured (the selection, what the reader took out of a deck)', () => {
     const vt = tree(estate(1, 14), { expanded: new Set(['d0']), frameWindow: 200 })
-    const layout = layoutTree({ tree: vt, tokens: t, direction: 'TB', featured: new Set(['d0.s13']) })
-    expect(rowIds(layout, 'd0')).toContain('d0.s13')
-    expect(layout.decks!.get(deckId('d0'))!.folded).not.toContain('d0.s13')
+    const layout = layoutTree({ tree: vt, tokens: t, direction: 'TB', featured: new Set(['d0.s9']) })
+    expect(rowIds(layout, 'd0')).toContain('d0.s9')
+    expect(layout.decks!.get(deckId('d0'))!.folded).not.toContain('d0.s9')
   })
 
   it('folds what a window leaves out into the deck too', () => {

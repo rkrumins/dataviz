@@ -25,6 +25,7 @@
  */
 import type { GraphEdge, GraphNode } from '../providers/GraphDataProvider'
 import type { EstateModel, EstateType } from './graphFixtures'
+import { serverOrder } from '../components/canvas/graph/model/serverOrder'
 import { hash } from './graphFixtures'
 import SPEC from './scaleEstateSpec.json'
 
@@ -40,7 +41,6 @@ export const SCALE_TYPES: readonly EstateType[] = [
 
 export type ScaleKind = 'domain' | 'folder' | 'table' | 'column'
 const FLOW = 'FLOWS_TO'
-const COLLATOR = new Intl.Collator(undefined, { numeric: true })
 
 // Asked of the same URNs over and over as the board pages and projects (the harness serves in the
 // board's own thread: its time is the board's), so each split is kept, a bounded number of them.
@@ -143,7 +143,7 @@ export function scaleEstate(spec: ScaleSpec = SCALE_SPEC): EstateModel & {
   /** Sorted by name, then id — names worked out once per list (a wide container holds 100,000). */
   const sortByName = (ids: string[]): string[] => {
     const named = ids.map((id) => [nameOf(id), id] as const)
-    named.sort((a, b) => COLLATOR.compare(a[0], b[0]) || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0))
+    named.sort((a, b) => serverOrder(a[0], a[1], b[0], b[1]))
     return named.map(([, id]) => id)
   }
 

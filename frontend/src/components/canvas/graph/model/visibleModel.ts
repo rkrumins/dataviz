@@ -17,6 +17,7 @@ import {
   TOP, aliasId, moreTileId, skeletonId,
   type DrawBudget, type EntityDisplay, type VisibleEntity, type VisibleItem, type VisibleTree,
 } from './types'
+import { serverOrder } from './serverOrder'
 
 export interface VisibleModelInput {
   /** Every loaded node, in store order. */
@@ -81,23 +82,18 @@ export interface ColumnNarrowing {
   found: ReadonlySet<string>
 }
 
-/** Natural order ("table_2" before "table_10"), case-insensitive. */
-const COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+/** An entity's name as the server sorts on it: the data's name, whichever the persona shows. */
+const nameOf = (node: LineageNode | undefined): string | undefined => node?.data?.label as string | undefined
 
-function labelOf(node: LineageNode | undefined, id: string): string {
-  return ((node?.data?.label as string | undefined) ?? id) || id
-}
-
-/** Children in a stable order: by name, then id — never the order pages or a draft overlay landed
- *  them in, so a reload or a save never reshuffles a container. */
+/** Children in a stable order, the server's (`serverOrder`: by name, code point by code point, then
+ *  id) — never the order pages or a draft overlay landed them in, so a reload or a save never
+ *  reshuffles a container, and a window is a prefix of the server's pages. */
 export function stableOrder(ids: readonly string[], nodeIndex: ReadonlyMap<string, LineageNode>): string[] {
   return [...ids].sort(byName(nodeIndex))
 }
 
-const byName = (nodeIndex: ReadonlyMap<string, LineageNode>) => (a: string, b: string) => {
-  const name = COLLATOR.compare(labelOf(nodeIndex.get(a), a), labelOf(nodeIndex.get(b), b))
-  return name !== 0 ? name : a < b ? -1 : a > b ? 1 : 0
-}
+const byName = (nodeIndex: ReadonlyMap<string, LineageNode>) => (a: string, b: string) =>
+  serverOrder(nameOf(nodeIndex.get(a)), a, nameOf(nodeIndex.get(b)), b)
 
 const NO_CHAIN: readonly string[] = []
 

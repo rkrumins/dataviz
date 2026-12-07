@@ -10,16 +10,17 @@ import type { LineageEdge, LineageNode } from '@/store/canvas'
 import { rowsCardHeight } from '../layout/board'
 import { boardTokens } from '../layout/tokens'
 import { TOP, moreTileId, skeletonId, type VisibleEntity } from '../model/types'
+import { NAME_ORDER } from '../model/serverOrder'
 import { stableOrder } from '../model/visibleModel'
 import { contains, estate, landed, node, released, tree, type Estate } from './fixtures'
 
 const entity = (t: ReturnType<typeof tree>, id: string) => t.items.get(id) as VisibleEntity
 
 describe('the board’s visible tree', () => {
-  it('starts from the entities nothing loaded contains, in natural name order', () => {
+  it('starts from the entities nothing loaded contains, in the server’s order', () => {
     const est = { nodes: [node('b', 'domain', 'Domain 10', 2), node('a', 'domain', 'Domain 2', 2), node('x', 'system', 'Sys', 1)], edges: [contains('a', 'x')] }
     const t = tree(est)
-    expect(t.roots).toEqual(['a', 'b'])            // "Domain 2" before "Domain 10"; x is inside a
+    expect(t.roots).toEqual(['b', 'a'])            // "Domain 10" before "Domain 2", as it pages; x is inside a
     expect(entity(t, 'a')).toMatchObject({ display: 'card', expanded: false, isContainer: true, childCount: 2 })
   })
 
@@ -158,10 +159,10 @@ describe('children a reveal keeps beside a window', () => {
   }
 
   it('draws a kept child past the window beside it, in order, and counts it as shown', () => {
-    const t = tree(estate(1, 20), { expanded: new Set(['d0']), kept: kept([['d0', 'd0.s17']]) })
+    const t = tree(estate(1, 20), { expanded: new Set(['d0']), kept: kept([['d0', 'd0.s7']]) })
     const kids = t.children.get('d0')!
-    expect(kids).toHaveLength(14)                  // the window's 12, the kept one, the tile
-    expect(kids[12]).toBe('d0.s17')
+    expect(kids).toHaveLength(14)                  // the window's 12 (s0, s1, s10…s19), the kept one, the tile
+    expect(kids[12]).toBe('d0.s7')
     expect(t.items.get(moreTileId('d0'))).toMatchObject({ hidden: 7 })
   })
 
@@ -189,7 +190,7 @@ describe('children a reveal keeps beside a window', () => {
     const stray = { ...node('d9', 'domain', 'Zeta', 3), data: { ...node('d9', 'domain', 'Zeta', 3).data, viaReveal: true } } as typeof est.nodes[number]
     est.nodes.push(stray)
     expect(tree(est).roots).toEqual(['d0', 'd1'])
-    expect(tree(est, { kept: kept([[TOP, 'd9']]) }).roots).toEqual(['d0', 'd1', 'd9'])
+    expect(tree(est, { kept: kept([[TOP, 'd9']]) }).roots).toEqual(['d9', 'd0', 'd1'])   // "Zeta": capitals first
   })
 
   it('keeps beside a drilled-into container’s children what a reveal brought there', () => {
@@ -211,7 +212,7 @@ describe('a filter — the search’s Show only and Hide', () => {
 
   it('takes an open container’s window from what it lets through, and tells what it left out', () => {
     const t = tree(flat(20), { expanded: new Set(['d']), windows: { d: 4 }, filter: even })
-    expect(t.children.get('d')).toEqual(['s0', 's2', 's4', 's6', moreTileId('d')])
+    expect(t.children.get('d')).toEqual(['s0', 's10', 's12', 's14', moreTileId('d')])
     expect(entity(t, 'd')).toMatchObject({ display: 'frame', loadedChildren: 20, hiddenChildren: 16, filteredOut: 10 })
     // The tile stands for the 16 not drawn; the filter left out 10 of them — Show more brings 6.
     expect(t.items.get(moreTileId('d'))).toMatchObject({ hidden: 16, left: 10 })
@@ -244,7 +245,7 @@ describe('a filter — the search’s Show only and Hide', () => {
 
   it('draws what a reveal keeps beside the window, whatever the filter says', () => {
     const t = tree(flat(20), { expanded: new Set(['d']), windows: { d: 2 }, filter: even, kept: new Map([['d', new Set(['s7'])]]) })
-    expect(t.children.get('d')).toEqual(['s0', 's2', 's7', moreTileId('d')])
+    expect(t.children.get('d')).toEqual(['s0', 's10', 's7', moreTileId('d')])
     expect(t.items.get(moreTileId('d'))).toMatchObject({ hidden: 17, left: 9 })
   })
 
@@ -306,10 +307,10 @@ describe('a column filter — Filter columns on a table', () => {
     const t = narrowedTo(est, new Set(['t.f0', 't.f1']))
     // Eight of the forty paged match, and the two found: ten, in name order.
     expect(entity(t, 't')).toMatchObject({ display: 'rows', narrowed: 'partial', loadedChildren: 42, filteredOut: 32, hiddenChildren: 140 })
-    expect(entity(t, 't').rows).toEqual(['t.f0', 't.c0', 't.c5', 't.c10', 't.c15', 't.c20', 't.c25', 't.c30', 't.c35', 't.f1'])
+    expect(entity(t, 't').rows).toEqual(['t.f0', 't.c0', 't.c10', 't.c15', 't.c20', 't.c25', 't.c30', 't.c35', 't.c5', 't.f1'])
     // A window of four takes the first four that pass, found or paged.
     const small = narrowedTo(est, new Set(['t.f0', 't.f1']), { windows: { t: 4 } })
-    expect(entity(small, 't').rows).toEqual(['t.f0', 't.c0', 't.c5', 't.c10'])
+    expect(entity(small, 't').rows).toEqual(['t.f0', 't.c0', 't.c10', 't.c15'])
     expect(entity(small, 't')).toMatchObject({ hiddenChildren: 146 })
   })
 
@@ -317,7 +318,7 @@ describe('a column filter — Filter columns on a table', () => {
     const est = columns(40, FOUND)
     // The search leaves out the second found column and every paged column ending in 0.
     const t = narrowedTo(est, new Set(['t.f0', 't.f1']), { filter: (id) => id !== 't.f1' && !/^t\.c\d*0$/.test(id) })
-    expect(entity(t, 't').rows).toEqual(['t.f0', 't.c5', 't.c15', 't.c25', 't.c35'])
+    expect(entity(t, 't').rows).toEqual(['t.f0', 't.c15', 't.c25', 't.c35', 't.c5'])
     expect(entity(t, 't')).toMatchObject({ narrowed: 'partial', filteredOut: 37, hiddenChildren: 145 })
   })
 
@@ -377,7 +378,7 @@ describe('a container’s order, kept from one change to the next', () => {
   it('is not sorted again for a page landing elsewhere', () => {
     const est = estate(2, 20)
     const before = opened(est)
-    const compares = vi.spyOn(Intl.Collator.prototype, 'compare', 'get')
+    const compares = vi.spyOn(NAME_ORDER, 'compare')
     try {
       const after = opened(landed(est, [node('d1.sX', 'system')], [contains('d1', 'd1.sX')]))
       expect(after).toEqual(before)
@@ -505,7 +506,7 @@ describe('the top of the board, followed from one landing to the next', () => {
     const before = tree(est).roots
     expect(before).toHaveLength(300)
     const next = landed(est, [node('d150x', 'domain'), node('d7.s9', 'system')], [contains('d7', 'd7.s9')])
-    const compares = vi.spyOn(Intl.Collator.prototype, 'compare', 'get')
+    const compares = vi.spyOn(NAME_ORDER, 'compare')
     let roots: readonly string[]
     try {
       roots = tree(next).roots

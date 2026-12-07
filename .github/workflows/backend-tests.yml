@@ -306,6 +306,18 @@ jobs:
         run: |
           python -m pytest tests/integration/test_type_pages_stored_live.py -q
 
+      # The order the board keeps is the engine's: names code point by code point, then urns, a
+      # missing name last, as the shared vectors stand; a folder's pages list its children so.
+      - name: The board's order, against the real engine
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        env:
+          RUN_FALKOR_LIVE: "1"
+          FALKORDB_HOST: localhost
+          FALKORDB_PORT: "6379"
+        run: |
+          python -m pytest tests/integration/test_server_order_live.py -q
+
       # The board's reads plan on indexes: no statement any of them sends scans every node, on a
       # key that counts live and on one whose helpers are trusted.
       - name: The board's query plans

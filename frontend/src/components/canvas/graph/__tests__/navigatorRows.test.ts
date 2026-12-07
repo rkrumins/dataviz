@@ -7,6 +7,7 @@ import fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
 import { containmentIndexOf, nodeIndexOf } from '@/lib/storeIndex'
 import type { LineageNode } from '@/store/canvas'
+import { NAME_ORDER } from '../model/serverOrder'
 import { stableOrder } from '../model/visibleModel'
 import { navigatorRows, type EntityRow, type NavigatorInput, type NavRow } from '../navigator/navigatorRows'
 import { CAN_CONTAIN, contains, estate, landed, node, released, tree, type Estate } from './fixtures'
@@ -243,7 +244,7 @@ describe('the navigator’s rows, kept from one landing to the next', () => {
   /** The rows, and how many names were compared to list them — what the board draws worked out
    *  first, so only the navigator's own work is counted. */
   const compared = (at: NavigatorInput) => {
-    const compares = vi.spyOn(Intl.Collator.prototype, 'compare', 'get')
+    const compares = vi.spyOn(NAME_ORDER, 'compare')
     try {
       return { rows: ids(navigatorRows(at).rows), compares: compares.mock.calls.length }
     } finally {

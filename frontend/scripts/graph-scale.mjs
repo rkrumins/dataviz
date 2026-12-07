@@ -222,16 +222,17 @@ async function fullBoard(page, fixture) {
   }, await room())
   if (!closed) { fail(fixture, 'no closed container on the full board to open'); return }
   const row = await step(page, fixture, `open ${closed}, the board full`, () => pressIn(page, closed, '.gx-chevron'))
-  const full = await page.locator(`.react-flow__node[data-id="more:${closed}"] button.gx-more[data-full]`).count()
-  if (!full) fail(fixture, `${closed}, opened with no room for its window, has no tile saying the board is full`)
-  else ok(`${closed}, opened on a full board, draws what fits and a tile saying so (${row.nodes.toLocaleString()} cards drawn)`)
-  if (row.nodes > BUDGETS.drawnCap) fail(fixture, `${row.nodes} cards drawn (cap ${BUDGETS.drawnCap})`)
-  // To look at: the tile saying so.
+  // The tile saying so, looked at first: the board mounts only the cards in view, and a wide
+  // window's tile can fall past the edge of the screen.
   await page.evaluate((id) => {
     const n = window.__rf.getInternalNode(id)
     if (n) window.__rf.setCenter(n.internals.positionAbsolute.x + (n.measured?.width ?? 0) / 2, n.internals.positionAbsolute.y, { zoom: 0.8 })
   }, `more:${closed}`)
   await page.waitForTimeout(300)
+  const full = await page.locator(`.react-flow__node[data-id="more:${closed}"] button.gx-more[data-full]`).count()
+  if (!full) fail(fixture, `${closed}, opened with no room for its window, has no tile saying the board is full`)
+  else ok(`${closed}, opened on a full board, draws what fits and a tile saying so (${row.nodes.toLocaleString()} cards drawn)`)
+  if (row.nodes > BUDGETS.drawnCap) fail(fixture, `${row.nodes} cards drawn (cap ${BUDGETS.drawnCap})`)
   await page.screenshot({ path: `${OUT}/graph-${fixture}-full.png` })
 }
 

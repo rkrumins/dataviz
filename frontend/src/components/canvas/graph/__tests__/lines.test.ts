@@ -44,7 +44,7 @@ describe('the lineage frontier', () => {
     const b = board(est, ['d0'])
     expect(b.frontier.rows).toContain('d1')
     expect(b.frontier.rows).toContain('d0.s0')
-    expect(b.frontier.rows).not.toContain('d0.s13')      // loaded, past the window of 12
+    expect(b.frontier.rows).not.toContain('d0.s9')       // loaded, past the window of 12
     expect(b.frontier.rows).not.toContain('d0')           // open: its children stand for it
     expect(b.frontier.holders).toEqual(['d0'])             // its "+2 more" stands for the rest
   })
@@ -70,14 +70,14 @@ describe('where an entity lands on the board', () => {
     const at = (id: string) => { const end = placer.placeOf(id); return end && placer.keyOf(end) }
     expect(at('d1')).toBe('d1')                                   // a closed card
     expect(at('d1.s3.a2')).toBe('d1')                             // inside it
-    expect(at('d0.s13')).toBe(moreTileId('d0'))                   // past its container's window
+    expect(at('d0.s9')).toBe(moreTileId('d0'))                    // past its container's window
     expect(at(`${table}.c3`)).toBe(`${table}#row:${table}.c3`)    // a row
-    expect(at(`${table}.c13`)).toBe(`${table}#more`)              // past the rows' window
+    expect(at(`${table}.c9`)).toBe(`${table}#more`)               // past the rows' window
     expect(at('elsewhere')).toBeNull()
     // One object per end, standing for the entity drawn there.
     expect(placer.placeOf('d1.s3')).toBe(placer.placeOf('d1'))
-    expect(placer.entityOf(placer.placeOf('d0.s13')!)).toBe('d0')
-    expect(placer.isMore(placer.placeOf('d0.s13')!)).toBe(true)
+    expect(placer.entityOf(placer.placeOf('d0.s9')!)).toBe('d0')
+    expect(placer.isMore(placer.placeOf('d0.s9')!)).toBe(true)
     expect(placer.isMore(placer.placeOf('d1')!)).toBe(false)
   })
 })
@@ -161,14 +161,14 @@ describe('lines on the board', () => {
   })
 
   it('lands what an open window leaves out on its "+N more" tile', () => {
-    // d0 → d1: 7 flows; 2 of them from the drawn s0, the rest from s12 and s13 past the window.
+    // d0 → d1: 7 flows; 2 of them from the drawn s0, the rest from s8 and s9 past the window.
     const b = board(estate(2, 14), ['d0'], [cell('d0', 'd1', 7), cell('d0.s0', 'd1', 2)])
     expect(b.line(`${moreTileId('d0')}>d1`)).toMatchObject({ weight: 5, partial: true, sourceEntity: 'd0' })
     expect(b.line('d0.s0>d1')).toMatchObject({ weight: 2, partial: false })
   })
 
   it('lands a loaded relationship of a child past the window on its "+N more" tile', () => {
-    const b = board(estate(2, 14), ['d0'], [], [flow('d0.s13.a0', 'd1')])
+    const b = board(estate(2, 14), ['d0'], [], [flow('d0.s9.a0', 'd1')])
     expect(b.line(`${moreTileId('d0')}>d1`)).toMatchObject({ weight: 1, rollup: false, sourceEntity: 'd0' })
   })
 
@@ -189,8 +189,8 @@ describe('lines on the board', () => {
     const est = estate(2, 14)
     est.nodes = est.nodes.map((n) => (n.id === 'd0' ? node('d0', 'domain', 'd0', 30) : n))
     // d0 → d1: 100 flows in all; 10 from the shown s0, the rest from the two loaded past the
-    // window (s13's cell, left over from before, counts for nothing) and the 16 not loaded.
-    const b = board(est, ['d0'], [cell('d0', 'd1', 100), cell('d0.s0', 'd1', 10), cell('d0.s13', 'd1', 5)])
+    // window (s9's cell, left over from before, counts for nothing) and the 16 not loaded.
+    const b = board(est, ['d0'], [cell('d0', 'd1', 100), cell('d0.s0', 'd1', 10), cell('d0.s9', 'd1', 5)])
     expect(b.line('d0.s0>d1')!.weight).toBe(10)
     expect(b.line(`${moreTileId('d0')}>d1`)!.weight).toBe(90)
   })
@@ -372,7 +372,7 @@ describe('lineage between siblings', () => {
   })
 
   it('orders nothing by a line to a "+N more" tile', () => {
-    const b = board(estate(1, 14), ['d0'], [], [flow('d0.s13', 'd0.s0')])
+    const b = board(estate(1, 14), ['d0'], [], [flow('d0.s9', 'd0.s0')])
     expect(b.projection.lines).toHaveLength(1)
     expect(siblingLinks(b.projection.lines, b.t).size).toBe(0)
   })

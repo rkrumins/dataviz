@@ -13,6 +13,7 @@ import type { ContainmentIndex } from '@/lib/storeIndex'
 import type { LineageEdge, LineageNode } from '@/store/canvas'
 import type { ViewLayerConfig } from '@/types/schema'
 import { endPlacer, traceLines, type LineProjection } from '../model/lines'
+import { serverOrder } from '../model/serverOrder'
 import { moreTileId, type VisibleTree } from '../model/types'
 import { stableOrder, type VisibleModelInput } from '../model/visibleModel'
 import { WINDOW } from '../state/explorerStore'
@@ -121,9 +122,8 @@ export function traceFrame(view: TraceView, opts: TraceFrameOptions): TraceFrame
     }
     roots.push(...lane.roots)
   }
-  const byLabel = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
   const nearer = (a: TraceCard, b: TraceCard) =>
-    (nearest.get(a.id) ?? Infinity) - (nearest.get(b.id) ?? Infinity) || byLabel.compare(a.label, b.label) || (a.id < b.id ? -1 : 1)
+    (nearest.get(a.id) ?? Infinity) - (nearest.get(b.id) ?? Infinity) || serverOrder(a.label, a.id, b.label, b.id)
   const ordered = roots.length > top ? [...roots].sort(nearer) : roots
   const shownRoots = ordered.slice(0, top)
   childrenOf.set(TRACE_ROOT, shownRoots.map((r) => r.id))
