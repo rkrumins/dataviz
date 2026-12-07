@@ -432,10 +432,10 @@ class Probes:
             return _next_window
 
         def import_kind(original):
-            async def _window(worker, job_id, kind, after):
+            async def _window(worker, job_id, kind, after, **kwargs):
                 worker._bench_kind = f"{kind}s"
                 probes.mark(worker._bench_kind)
-                return await original(worker, job_id, kind, after)
+                return await original(worker, job_id, kind, after, **kwargs)
             return _window
 
         def import_stage(original):

@@ -23,7 +23,10 @@ loses at most the unit it was in, and the next one carries on from the cursor �
   ``node:<row>``  the node windows applied up to staged row ``row`` (``node:-1``: parsed, none yet);
   ``edge:<row>``  every node window, and the edge windows up to ``row``;
   ``replace``     every window; a replace's deletes under way (run again whole: a deleted entity is
-                  no longer there to delete).
+                  no longer there to delete);
+  ``held:<row>``  all of the above; the retry of the containment rows held back (a later row may
+                  clear what the write gate refused them for: a loop, a second parent), up to
+                  ``row`` — once every other row is in, and a replace's deletes are done.
 
 Reconciled in memory (the ``importInMemoryReconcile`` switch, when the draft holds nodes to be
 unchanged against): the file is read twice, nodes then edges, and each batch of rows is resolved in
@@ -49,7 +52,7 @@ import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
 from sqlalchemy import (BigInteger, Text, and_, any_, bindparam, delete, exists, false, func, null,
                         or_, select, text, tuple_)
@@ -62,7 +65,7 @@ from ..ids import new_entity_id, uuid_urn
 from ..job_lease import QUEUED, Lease, Superseded
 from ..models import (BranchORM, EdgeVersionORM, ImportMentionORM, ImportRowORM, ImportRowPayloadORM,
                       JobORM, NodeVersionORM)
-from ..service import KnownState, OntologyViolation, _skeleton_of
+from ..service import CONTAINMENT_LOOP, KnownState, OntologyViolation, _parent_child, _skeleton_of
 from . import identifier as identifiers
 from . import keys as matching
 from .formats import AT, get_adapter
@@ -159,6 +162,12 @@ _LANDED = ("create", "update", "unchanged")
 # What an import's summary tallies, per row by its resolution (``deleted`` also counts what a
 # replace deleted because no row named it).
 _TALLIES = ("new", "updated", "unchanged", "deleted", "invalid")
+#: The write gate's refusals a later row of the file can clear — a child's other parent, a loop a
+#: restructure passes through on its way — for which a containment row is held back until the
+#: file's other rows are in, rather than refused (:func:`_quarantine`).
+_WAIT_RULES = frozenset({"second_parent", "containment_loop"})
+#: A held row's retry reads every other row of the file as before it (``_earlier``'s bound).
+_EVERY_ROW = 1 << 62
 # Times a window's other rows are applied again after the write gate refused some of them
 # (``ImportWorker._apply_window``).
 _QUARANTINE_ROUNDS = 4
@@ -248,9 +257,10 @@ def _window_after(cursor: Optional[str]) -> Tuple[Optional[str], int]:
     """The kind and row a cursor's next window starts after: ``node:<row>``/``edge:<row>`` →
     ``(kind, row)``; ``replace`` (or anything else) → ``(None, -1)``, no window left. An import
     reconciled in memory says so in its cursor: ``mnode:<row>`` for its node windows (its edges are
-    staged once they are in), ``eparse:<n>`` while its edges are staged from file row ``n``."""
+    staged once they are in), ``eparse:<n>`` while its edges are staged from file row ``n``.
+    ``held:<row>``: the retry of the rows held back (:func:`_quarantine`), up to staged row ``row``."""
     kind, _, row = (cursor or "").partition(":")
-    return (kind, int(row)) if kind in ("node", "mnode", "eparse", "edge") else (None, -1)
+    return (kind, int(row)) if kind in ("node", "mnode", "eparse", "edge", "held") else (None, -1)
 
 
 def _sniff_format(declared: str, head: bytes) -> str | None:
@@ -1049,12 +1059,15 @@ class ImportWorker:
         with snap.reading_once():
             lookups = await (self._node_lookups if kind == "node" else self._edge_lookups)(snap, rows)
         lookups.update(created_from=self._created_from, keys=self._keys, earlier={})
-        _ops, resolutions = await asyncio.to_thread(self.resolve, rows, lookups)
+        ops, resolutions = await asyncio.to_thread(self.resolve, rows, lookups)
         by_index = {res["_row_index"]: res for res in resolutions}
+        # The child each containment row's link holds: the one it matched, or the one it moves.
+        child_of = {link: child for child, held in (lookups.get("links") or {}).items() for link in held}
+        child_of.update((_written(op), op["entity_id"]) for op in ops if op["op"] == "move")
         slim, whole = [], []
         for row in rows:
             res = by_index[row["_row_index"]]
-            names = self._names(kind, row, res)
+            names = self._names(kind, row, res, child_of.get(res["matched_entity_id"]))
             fresh = not any(name in seen for name in names)
             for name in names:
                 seen.add(name)
@@ -1068,11 +1081,13 @@ class ImportWorker:
                         "whole, for their windows", counts[1], counts[0], kind)
         return slim, whole
 
-    def _names(self, kind: str, row: Dict[str, Any], res: Dict[str, Any]) -> List[str]:
+    def _names(self, kind: str, row: Dict[str, Any], res: Dict[str, Any],
+               child: Optional[str] = None) -> List[str]:
         """What a row names, for :class:`_Seen`: an entity's ids — its own file id, the entity it
         matched — and for a node the pointers its urn and identifier value make, and its qualified
-        name (a node another row makes with it leaves it naming neither)."""
-        names: List[str] = []
+        name (a node another row makes with it leaves it naming neither); for a containment row,
+        the ``child`` it places (a row moving it elsewhere changes where a later row finds it)."""
+        names: List[str] = ["c:" + child] if child else []
         if kind == "node":
             ident = (key_value((row.get("properties") or {}).get(self._identity_prop))
                      if self._identity_prop else None)
@@ -1147,7 +1162,13 @@ class ImportWorker:
         are counted before the first window, so nothing is written; refused rows once every window
         is in, before any delete. A replace within its budget goes on: what a refused row still
         names is kept, as every entity a row of the import matched is. Either way the job's
-        ``summary.refused`` says which rows were refused, and why."""
+        ``summary.refused`` says which rows were refused, and why.
+
+        A containment row the write gate refused for a loop or a second parent, which a later row
+        of the file may clear (a restructure on its way), is held back (:func:`_quarantine`) and
+        tried again once the windows are in — a replace's once its deletes are done, so a link the
+        file leaves out no longer closes the loop. Before it deletes, a replace refuses those whose
+        loop the file closes itself (:meth:`_refuse_own_loops`)."""
         pos = await self._position(job_id)
         skipped = int(pos.summary.get("skipped") or 0)
         if (reconcile_mode == "replace" and skipped
@@ -1159,11 +1180,20 @@ class ImportWorker:
                 "import the file again, or send it with maxRefusedRows (a count, a share such as "
                 "1%, or -1 for any) to go on without them.")
         snap = await open_snapshot(graph_id=graph_id, branch_id=branch_id)
-        more = True
-        while more:
-            more = await self._lease.retry_transient(
-                lambda: self._next_window(job_id, snap, graph_id, branch_id, actor))
-        if reconcile_mode == "replace":        # delete-on-absence (not file rows; counted as it goes)
+        retrying = (pos.cursor or "").startswith("held:")     # stopped in the retry: only it is left
+
+        async def windows() -> None:
+            more = True
+            while more:
+                more = await self._lease.retry_transient(
+                    lambda: self._next_window(job_id, snap, graph_id, branch_id, actor))
+
+        if not retrying:
+            await windows()
+        if reconcile_mode == "replace" and not retrying:   # delete-on-absence (counted as it goes)
+            if (await self._position(job_id)).cursor != "replace":       # not deleting yet
+                await self._lease.retry_transient(
+                    lambda: self._refuse_own_loops(job_id, snap, graph_id, branch_id))
             pos = await self._position(job_id)
             invalid = int(pos.summary.get("invalid") or 0)
             if invalid and not within_budget(self._refused_budget, invalid + skipped, pos.total + skipped):
@@ -1188,6 +1218,10 @@ class ImportWorker:
                     lambda: self._guard_replace(job_id, snap), never=(ReplaceBlocked,))
             await self._lease.retry_transient(
                 lambda: self._delete_absent(job_id, snap, graph_id, branch_id, actor))
+        # The rows held back, once the file's other rows are in — a replace's once its deletes are
+        # done, so a link it leaves out no longer closes their loop.
+        if await self._lease.retry_transient(lambda: self._start_retry(job_id)):
+            await windows()
         summary = (await self._position(job_id)).summary
         tallies = {k: int(summary.get(k) or 0) for k in _TALLIES}
         if summary.get("edgesCascaded"):             # the edges a replace's node deletes took
@@ -1203,7 +1237,11 @@ class ImportWorker:
         The window's ops, its rows' resolutions and the job's checkpoint (cursor, progress, running
         tallies) commit as ONE transaction (``apply_ops(on_commit=...)``): a window lands whole or
         not at all, so a resumed import neither repeats nor skips one, and a superseded worker's
-        window rolls back at its checkpoint. A window with no ops commits the rest on its own."""
+        window rolls back at its checkpoint. A window with no ops commits the rest on its own.
+
+        The cursor ``held:<row>``: a window of the rows held back (:func:`_quarantine`), resolved
+        again once every other row of the file is in — each judged against all of them — and
+        refused if the write gate refuses it again."""
         pos = await self._position(job_id)
         step, after = _window_after(pos.cursor)
         if step == "eparse":                        # in memory, part-way through staging its edges
@@ -1211,8 +1249,9 @@ class ImportWorker:
             return True
         if pos.cursor in ("node:-1", "mnode:-1", "edge:-1") and (pos.total or 0) > _PERSIST_BATCH:
             await _analyze_staged()                 # the rows the windows read next are all staged
-        kind = "node" if step == "mnode" else step
-        rows = await self._window(job_id, kind, after) if kind else []
+        held = step == "held"
+        kind = "node" if step == "mnode" else "edge" if held else step
+        rows = await self._window(job_id, kind, after, held=held) if kind else []
         if not rows and kind == "node":             # the node windows are done: on to the edges
             await _analyze_graph(graph_id)
             if step == "mnode":                     # in memory: its edges are staged only now
@@ -1221,22 +1260,17 @@ class ImportWorker:
             step, kind, rows = "edge", "edge", await self._window(job_id, "edge", -1)
         if not rows:
             return False
-        if not self._identity_read:                # once a run, before its first window
-            await self._identity_state(job_id, snap, graph_id, branch_id)
-            self._identity_read = True
-        token = await self._draft_token(branch_id, snap)          # before the lookups read the draft
-        with snap.reading_once():
-            lookups = await (self._node_lookups if kind == "node" else self._edge_lookups)(snap, rows)
-        lookups.update(created_from=self._created_from, keys=self._keys,
-                       earlier=await self._earlier(job_id, kind, rows[0]["_row_index"], lookups))
-        ops, resolutions = await asyncio.to_thread(self.resolve, rows, lookups)  # pure Python
-        processed = pos.processed + len(rows)
+        token, lookups, ops, resolutions = await self._resolve_window(
+            job_id, snap, graph_id, branch_id, kind, rows, _EVERY_ROW if held else rows[0]["_row_index"])
+        processed = pos.processed + (0 if held else len(rows))     # a held row counted already
         labels = {r["_row_index"]: _label(r) for r in rows}
         where = {r["_row_index"]: r["_at"] for r in rows if r.get("_at")}
 
         async def on_commit(s) -> None:
             # Tallied at the commit, so a row quarantined on the way counts as what it ended as.
             summary = {**dict.fromkeys(_TALLIES, 0), **pos.summary}
+            if held:                                  # no longer waiting: counted as what it is
+                summary["held"] = int(summary.get("held") or 0) - len(rows)
             for res in resolutions:
                 summary[res["status"]] = int(summary.get(res["status"]) or 0) + 1
             report = tally_refused(summary.get("refused"), resolutions, labels, where)
@@ -1251,7 +1285,8 @@ class ImportWorker:
                 progress=min(99, processed * 100 // pos.total) if pos.total else 0)
 
         known = None if token is None else KnownState(token, lookups["texts"], lookups.get("skeletons") or {})
-        await self._apply_window(graph_id, branch_id, actor, ops, resolutions, on_commit, known)
+        await self._apply_window(graph_id, branch_id, actor, ops, resolutions, on_commit, known,
+                                 hold=kind == "edge" and not held)
         if kind == "node":
             self._remember_created(rows, ops, resolutions)
             self._remember_refused(rows, resolutions)
@@ -1261,6 +1296,96 @@ class ImportWorker:
             if pos.cursor in ("node:-1", "mnode:-1"):
                 await self._fail_fast(job_id, snap)
         return True
+
+    async def _resolve_window(self, job_id, snap, graph_id, branch_id, kind: str, rows,
+                              before: int) -> Tuple[Any, Dict[str, Any], List[dict], List[dict]]:
+        """Resolve a window's ``rows`` (``kind``'s) against the draft as it stands, a row of the job
+        before row ``before`` being an earlier one (:meth:`_earlier`): ``(token, lookups, ops,
+        resolutions)``, the draft's token read before the lookups (:meth:`_draft_token`)."""
+        if not self._identity_read:                # once a run, before its first window
+            await self._identity_state(job_id, snap, graph_id, branch_id)
+            self._identity_read = True
+        token = await self._draft_token(branch_id, snap)          # before the lookups read the draft
+        with snap.reading_once():
+            lookups = await (self._node_lookups if kind == "node" else self._edge_lookups)(snap, rows)
+        lookups.update(created_from=self._created_from, keys=self._keys,
+                       earlier=await self._earlier(job_id, kind, before, lookups))
+        ops, resolutions = await asyncio.to_thread(self.resolve, rows, lookups)  # pure Python
+        return token, lookups, ops, resolutions
+
+    async def _start_retry(self, job_id: str) -> bool:
+        """Whether rows wait for their retry (held back, :func:`_quarantine`): its cursor
+        (``held:-1``) set, when they do and it isn't yet."""
+        pos = await self._position(job_id)
+        if (pos.cursor or "").startswith("held:"):
+            return True
+        if int(pos.summary.get("held") or 0) <= 0:
+            return False
+        async with db.graphver_session() as s:
+            await self._lease.checkpoint(s, expect_cursor=pos.cursor, last_cursor="held:-1")
+        return True
+
+    async def _refuse_own_loops(self, job_id: str, snap, graph_id: str, branch_id: str) -> None:
+        """A replace, before it deletes anything: of the rows held back (:func:`_quarantine`),
+        refuse now those its retry would refuse whatever it deletes — whose loop the file closes
+        itself (:meth:`_loops_kept`), or which now resolve to a refusal — so they count against its
+        ``maxRefusedRows`` like any refused row, and by default nothing is deleted. The rest wait
+        for the retry, after the deletes: a loop through a link the file leaves out is gone then."""
+        if int((await self._position(job_id)).summary.get("held") or 0) <= 0:
+            return
+        dirs = containment_directions((self._ontology or {}).get("containment"))
+        after = -1
+        while rows := await self._window(job_id, "edge", after, held=True):
+            after = rows[-1]["_row_index"]
+            _token, _lookups, ops, resolutions = await self._resolve_window(
+                job_id, snap, graph_id, branch_id, "edge", rows, _EVERY_ROW)
+            makes = {_written(op): ((op["payload"]["parentEntityId"], op["entity_id"])
+                                    if op["op"] == "move" else _parent_child(op["payload"], dirs))
+                     for op in ops if op["op"] == "move" or (
+                         op["op"] == "create" and op["entity_kind"] == "edge"
+                         and str(op["payload"].get("edgeType") or "").upper() in dirs)}
+            looped = await self._loops_kept(job_id, snap, makes, dirs) if makes else set()
+            refused = []
+            for res in resolutions:
+                if res["resolved_op"] in ("create", "move") and res["matched_entity_id"] in looped:
+                    res.update(resolved_op="invalid", status="invalid", reasons=[CONTAINMENT_LOOP],
+                               matched_entity_id=None, code="write_refused")
+                if res["status"] == "invalid":
+                    refused.append(res)
+            if not refused:
+                continue
+            pos = await self._position(job_id)
+            summary = {**pos.summary, "held": int(pos.summary.get("held") or 0) - len(refused),
+                       "invalid": int(pos.summary.get("invalid") or 0) + len(refused)}
+            report = tally_refused(summary.get("refused"), refused,
+                                   {r["_row_index"]: _label(r) for r in rows},
+                                   {r["_row_index"]: r["_at"] for r in rows if r.get("_at")})
+            if report:
+                summary["refused"] = report
+            async with db.graphver_session() as s:
+                await self._persist_resolutions(s, job_id, "edge", refused)
+                await self._lease.checkpoint(s, expect_cursor=pos.cursor, summary=summary)
+
+    async def _loops_kept(self, job_id: str, snap, makes: Mapping[str, Tuple[str, str]],
+                          dirs: Mapping[str, bool]) -> set:
+        """Of ``makes`` — ``{link id: (parent, child)}``, the links held rows would make — those
+        whose child is an ancestor of their parent through links rows of the file name, which a
+        replace keeps (:meth:`_unmatched`): the loop is the file's own. Climbed from every parent at
+        once, one read of their links a level (:meth:`Snapshot.containment_links`)."""
+        up: Dict[str, set] = {}
+        seen: set = set()
+        frontier = {parent for parent, _child in makes.values()}
+        while frontier:
+            seen |= frontier
+            links = {eid: (parent, child)
+                     for child, held in (await snap.containment_links(frontier, dirs)).items()
+                     for eid, (parent, _type) in held.items()}
+            gone = set(await self._unmatched(job_id, sorted(links))) if links else set()
+            kept = [(parent, child) for eid, (parent, child) in links.items() if eid not in gone]
+            for parent, child in kept:
+                up.setdefault(child, set()).add(parent)
+            frontier = {parent for parent, _child in kept} - seen
+        return {eid for eid, (parent, child) in makes.items() if _climbs_to(up, parent, child)}
 
     async def _fail_fast(self, job_id: str, snap) -> None:
         """After a replace's first node window, however many rows it holds: stop
@@ -1630,7 +1755,7 @@ class ImportWorker:
                 self._keys.add(etype, row.get("properties"), eid, urn_of.get(eid))
 
     async def _apply_window(self, graph_id, branch_id, actor, ops, resolutions, on_commit,
-                            known: Optional[KnownState] = None) -> None:
+                            known: Optional[KnownState] = None, hold: bool = False) -> None:
         """Apply a window's ``ops`` with its ``on_commit`` (which commits alone when there are none).
 
         A row the write gate refuses (:class:`OntologyViolation` — a type a strict ontology does
@@ -1639,7 +1764,8 @@ class ImportWorker:
         the rest of the window) and the window's other ops are applied again. The gate stops at
         its first failing check, so this takes up to ``_QUARANTINE_ROUNDS`` rounds; past them, or
         when a violation names an entity no op of the window writes, the window fails as before
-        (resumable from its cursor)."""
+        (resumable from its cursor). ``hold``: a containment row refused for what a later row may
+        clear is held back instead (:func:`_quarantine`)."""
         for attempt in range(_QUARANTINE_ROUNDS + 1):
             if not ops:
                 async with db.graphver_session() as s:
@@ -1654,7 +1780,8 @@ class ImportWorker:
                                               "containment") or None)
                 return
             except OntologyViolation as exc:
-                rest = _quarantine(ops, resolutions, exc.violations) if attempt < _QUARANTINE_ROUNDS else None
+                rest = (_quarantine(ops, resolutions, exc.violations, hold=hold)
+                        if attempt < _QUARANTINE_ROUNDS else None)
                 if rest is None:
                     raise
                 logger.info("import window: %d op(s) quarantined by the write gate, the other %d "
@@ -1692,16 +1819,17 @@ class ImportWorker:
             head = await s.scalar(select(BranchORM.head_commit_id).where(BranchORM.id == branch_id))
         return head, snap.base_seq or 0
 
-    async def _window(self, job_id: str, kind: str, after: int) -> List[Dict[str, Any]]:
+    async def _window(self, job_id: str, kind: str, after: int, held: bool = False) -> List[Dict[str, Any]]:
         """The next ``IMPORT_COMMIT_WINDOW`` staged rows of ``kind`` after ``after``, in file order:
         those not resolved yet — a row an in-memory import decided as it staged it is not read
         again (the cursor's windows commit with their rows' resolutions, so every row after it is
-        unresolved otherwise)."""
+        unresolved otherwise). ``held``: of those, the rows held back for their retry."""
         async with db.graphver_session() as s:
             rows = (await s.execute(
                 select(ImportRowORM.row_index, ImportRowORM.raw)
                 .where(ImportRowORM.job_id == job_id, ImportRowORM.kind == kind,
-                       ImportRowORM.row_index > after, ImportRowORM.resolved_op.is_(None))
+                       ImportRowORM.row_index > after, ImportRowORM.resolved_op.is_(None),
+                       *([ImportRowORM.status == "held"] if held else []))
                 .order_by(ImportRowORM.row_index).limit(config.IMPORT_COMMIT_WINDOW))).all()
             payloads = await staged_payloads(s, job_id, rows)
         return [{**payloads[idx], "_row_index": idx} for idx, _raw in rows]
@@ -2170,21 +2298,30 @@ async def _record_pages(adapter, chunks):
         yield page
 
 
-def _quarantine(ops: List[dict], resolutions: List[dict], violations) -> Optional[List[dict]]:
+def _written(op: dict) -> str:
+    """The entity an op writes: a ``move``'s, its child's link (its ``edgeId``)."""
+    return (op.get("payload") or {}).get("edgeId") if op.get("op") == "move" else op["entity_id"]
+
+
+def _quarantine(ops: List[dict], resolutions: List[dict], violations,
+                hold: bool = False) -> Optional[List[dict]]:
     """``ops`` without the entities ``violations`` name, and the rows that wrote them turned
     ``invalid`` with the gate's reasons (in ``resolutions``, in place) — or ``None`` when a
     violation names an entity no op writes: then the window itself is not what is wrong. A ``move``
     writes its child's link (its ``edgeId``): a refusal of that link drops the move, and the child
-    stays where it was."""
+    stays where it was.
+
+    ``hold``: a row whose new link the gate refused only for what a later row of the file may
+    change (:data:`_WAIT_RULES`: its child's other parent, a loop a restructure passes through on
+    its way) is held back instead — ``held``, with no op and no entity yet, its ends still named
+    (a replace keeps them) — for its retry once the file's other rows are in."""
     reasons: Dict[str, List[str]] = {}
+    rules: Dict[str, set] = {}
     for v in violations or []:
         reasons.setdefault(v.get("entity_id"), []).append(
             str(v.get("reason") or v.get("rule") or "refused by the write gate"))
-
-    def written(op) -> str:
-        return (op.get("payload") or {}).get("edgeId") if op.get("op") == "move" else op["entity_id"]
-
-    if not reasons or not set(reasons) <= {written(op) for op in ops}:
+        rules.setdefault(v.get("entity_id"), set()).add(v.get("rule"))
+    if not reasons or not set(reasons) <= {_written(op) for op in ops}:
         return None
     for res in resolutions:
         eid = res["matched_entity_id"]
@@ -2192,9 +2329,26 @@ def _quarantine(ops: List[dict], resolutions: List[dict], violations) -> Optiona
             # A minted id names nothing now — nor does the link a move would have made: a link
             # it kept is never refused (the gate judges what a write makes).
             created = res["resolved_op"] in ("create", "move")
+            if hold and created and rules[eid] <= _WAIT_RULES:
+                res.update(resolved_op=None, status="held", reasons=reasons[eid], matched_entity_id=None)
+                continue
             res.update(resolved_op="invalid", status="invalid", reasons=reasons[eid],
                        matched_entity_id=None if created else eid, code="write_refused")
-    return [op for op in ops if written(op) not in reasons]
+    return [op for op in ops if _written(op) not in reasons]
+
+
+def _climbs_to(up: Mapping[str, Iterable[str]], start: str, goal: str) -> bool:
+    """Whether ``goal`` is ``start`` or one of its ancestors in ``up`` (``{child: its parents}``)."""
+    stack, met = [start], {start}
+    while stack:
+        node = stack.pop()
+        if node == goal:
+            return True
+        for parent in up.get(node, ()):
+            if parent not in met:
+                met.add(parent)
+                stack.append(parent)
+    return False
 
 
 def _whole_row(job_id: str, kind: str, row: Dict[str, Any]) -> Dict[str, Any]:

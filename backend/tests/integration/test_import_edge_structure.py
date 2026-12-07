@@ -18,7 +18,10 @@ and that after a publish FalkorDB holds exactly the links history holds:
 * two rows placing one child in two places: the later is refused, naming the earlier; the same
   row twice is one placement;
 * a restructure that passes through a loop on its way (a row before the row that frees it; a
-  replace inverting two levels) lands; a loop the whole file makes is refused, naming it;
+  replace inverting two levels, the link that closed the loop left out) lands, the rows held back
+  retried once the others are in — and resumed there by the next worker when one stops in that
+  retry; the same inversion as an add/update keeps that link, and is refused, naming the loop; a
+  loop the whole file makes is refused, naming it;
 * ``BELONGS_TO`` (child -> parent) children are judged by their direction, and a delete of their
   parent takes them;
 * parallel lineage edges (two ids, one triple): a row matches the same one every run, and a
@@ -50,7 +53,7 @@ from backend.app.services.node_identity import ResolvedNodeIdentity
 from backend.app.services.storage.object_store import LocalFsObjectStore, storage_key
 from backend.app.services.versioning import config, db, models
 from backend.app.services.versioning.bootstrap_worker import BootstrapRunner, create_bootstrap_job
-from backend.app.services.versioning.import_export.import_worker import lease_job
+from backend.app.services.versioning.import_export.import_worker import ImportWorker, lease_job
 from backend.app.services.versioning.import_export.resolve import (
     edge_pointer_id,
     key_pointer_id,
@@ -228,8 +231,8 @@ def _file(w: World, ends: str, rels, nodes=None) -> List[dict]:
 
 # ── running it ───────────────────────────────────────────────────────────────────────────────
 
-async def _import(w: World, lines, *, mode: str, ends: str = "file_id") -> dict:
-    """An import run as the transfer lane runs it (a refused replace fails its job): the job."""
+async def _create(w: World, lines, *, mode: str, ends: str = "file_id") -> str:
+    """The file uploaded, and an import job of it made: its id."""
     key = storage_key(WS, w.gid, "job", f"{os.urandom(3).hex()}.ndjson")
     body = ("\n".join(json.dumps(x) for x in lines) + "\n").encode()
 
@@ -239,8 +242,17 @@ async def _import(w: World, lines, *, mode: str, ends: str = "file_id") -> dict:
     job = await w.ie.create_import_job(workspace_id=WS, data_source_id=w.ds, graph_id=w.gid,
                                        actor="u", import_format="ndjson", source_uri=key,
                                        reconcile_mode=mode, identifier=_identifier(ends))
-    await w.ie._run_safe(job["job_id"], await lease_job(job["job_id"]), w.ie.run_import)
-    return await w.ie.get_job(job["job_id"])
+    return job["job_id"]
+
+
+async def _run(w: World, job_id: str) -> dict:
+    """The job run as the transfer lane runs it (a refused replace fails its job): the job."""
+    await w.ie._run_safe(job_id, await lease_job(job_id), w.ie.run_import)
+    return await w.ie.get_job(job_id)
+
+
+async def _import(w: World, lines, *, mode: str, ends: str = "file_id") -> dict:
+    return await _run(w, await _create(w, lines, mode=mode, ends=ends))
 
 
 def _wrote(job) -> Tuple[int, int, int]:
@@ -336,12 +348,6 @@ async def _same_again(w: World, lines, *, mode: str, ends: str = "file_id") -> N
     assert _refused(await _rows(job)) == {}
     assert _wrote(job) == (0, 0, 0), job["summary"]
     assert await _links(w) == before
-
-
-def _today(why: str, strict: bool = True):
-    """A case the import gets wrong today, and why: it fails until the fix lands."""
-    return pytest.mark.xfail(strict=strict, reason=why)
-
 
 
 # ── the graph's own structure, imported back ──────────────────────────────────────────────────
@@ -446,8 +452,6 @@ async def test_two_rows_placing_one_child_refuse_the_later_and_the_same_row_twic
 
 # ── order: a restructure, and a loop ─────────────────────────────────────────────────────────
 
-@_today("refused: the row putting s1 in t1 comes before the row taking t1 out of s1, and until "
-        "then closes a loop")
 @pytest.mark.parametrize("mode", ["upsert", "replace"])
 async def test_a_restructure_that_passes_through_a_loop_lands(make_world, mode):
     """Two levels inverted — t1 now holds s1 — with the row that puts s1 under t1 two windows
@@ -459,12 +463,88 @@ async def test_a_restructure_that_passes_through_a_loop_lands(make_world, mode):
     lines = _file(w, "file_id", rels)
     job = await _import(w, lines, mode=mode)
     assert _refused(await _rows(job)) == {}
+    assert job["summary"].get("held", 0) == 0, job["summary"]
     await _publish(w, job)
     placed = _placed(await _links(w))
     assert placed["urn:t1"] == [_new_link(w, "urn:d1", "CONTAINS", "urn:t1")]
     assert placed["urn:s1"] == [_new_link(w, "urn:t1", "CONTAINS", "urn:s1")]
     assert placed["urn:t2"] == [("urn:s1", "CONTAINS", "c4")]
     assert "urn:d1" not in placed
+    await _projected(w)
+    await _same_again(w, lines, mode=mode)
+
+
+@pytest.mark.parametrize("mode", ["upsert", "replace"])
+async def test_two_levels_inverted_with_the_link_that_closed_the_loop_left_out(make_world, mode):
+    """t1 now holds s1 and nothing holds t1: the link that closes the loop on the way — s1 holds
+    t1 — is one the file leaves out. A replace deletes it before it tries the row putting s1 in t1
+    again, and that row lands; an add/update keeps it, so that row is refused, naming the loop."""
+    w = await make_world()
+    before = await _links(w)
+    rels = [("t1", "CONTAINS", "s1", {}), ("s1", "CONTAINS", "t2", {}), ("d1", "CONTAINS", "s2", {}),
+            ("s2", "CONTAINS", "t3", {})] + LINEAGE
+    lines = _file(w, "file_id", rels)
+    job = await _import(w, lines, mode=mode)
+    assert job["summary"].get("held", 0) == 0, job["summary"]
+    refused = _refused(await _rows(job))
+    if mode == "upsert":
+        row = len(w.labels)                               # the first edge row: s1 in t1
+        assert list(refused) == [row], refused
+        code, reasons = refused[row]
+        assert code == "write_refused" and "loop" in reasons[0], reasons
+        await _publish(w, job)
+        assert await _links(w) == before
+        return
+    assert refused == {}
+    await _publish(w, job)
+    placed = _placed(await _links(w))
+    assert placed["urn:s1"] == [_new_link(w, "urn:t1", "CONTAINS", "urn:s1")]
+    assert placed["urn:t2"] == [("urn:s1", "CONTAINS", "c4")]
+    assert "urn:t1" not in placed and "urn:d1" not in placed, placed
+    await _projected(w)
+    await _same_again(w, lines, mode=mode)
+
+
+class _Stop(Exception):
+    """The worker dies here, mid-job."""
+
+
+@pytest.mark.parametrize("mode", ["upsert", "replace"])
+async def test_an_import_stopped_in_the_retry_of_its_held_rows_resumes_there(make_world, mode,
+                                                                            monkeypatch):
+    """t1 now holds s1 and t3 holds s2, each row before the one taking the table out of its schema:
+    both are held back, and retried a window (here a row) at a time from their own cursor. A worker
+    that dies after the first lands leaves the second to the next worker, which retries only it."""
+    monkeypatch.setattr(config, "IMPORT_COMMIT_WINDOW", 1)
+    w = await make_world()
+    rels = [("t1", "CONTAINS", "s1", {}), ("t3", "CONTAINS", "s2", {}), ("s1", "CONTAINS", "t2", {}),
+            ("d1", "CONTAINS", "t1", {}), ("d1", "CONTAINS", "t3", {})] + LINEAGE
+    lines = _file(w, "file_id", rels)
+    job_id = await _create(w, lines, mode=mode)
+    real = ImportWorker._next_window
+
+    async def dies_after_the_first_retry(self, job_id, *args):
+        cursor = (await self._position(job_id)).cursor or ""
+        if cursor.startswith("held:") and cursor != "held:-1":
+            raise _Stop(cursor)
+        return await real(self, job_id, *args)
+
+    monkeypatch.setattr(ImportWorker, "_next_window", dies_after_the_first_retry)
+    with pytest.raises(_Stop):
+        await w.ie.run_import(job_id, lease=await lease_job(job_id))
+    stopped = await w.ie.get_job(job_id)
+    assert stopped["summary"]["held"] == 1, stopped["summary"]          # one retried, one left
+    monkeypatch.setattr(ImportWorker, "_next_window", real)
+    job = await _run(w, job_id)
+    assert job["status"] == "completed" and job["summary"].get("held", 0) == 0, job["summary"]
+    assert _refused(await _rows(job)) == {}
+    await _publish(w, job)
+    placed = _placed(await _links(w))
+    assert placed["urn:s1"] == [_new_link(w, "urn:t1", "CONTAINS", "urn:s1")]
+    assert placed["urn:s2"] == [_new_link(w, "urn:t3", "CONTAINS", "urn:s2")]
+    assert placed["urn:t1"] == [_new_link(w, "urn:d1", "CONTAINS", "urn:t1")]
+    assert placed["urn:t3"] == [_new_link(w, "urn:d1", "CONTAINS", "urn:t3")]
+    assert "urn:d1" not in placed, placed
     await _projected(w)
     await _same_again(w, lines, mode=mode)
 
@@ -479,8 +559,10 @@ async def test_a_loop_the_whole_file_makes_is_refused_naming_it(make_world, mode
     assert list(refused) == [len(lines) - 1], refused
     code, reasons = refused[len(lines) - 1]
     assert code == "write_refused" and "loop" in reasons[0], reasons
-    if mode == "replace":
+    assert job["summary"].get("held", 0) == 0, job["summary"]
+    if mode == "replace":            # refused before the deletes: the file closes the loop itself
         assert (job["status"], job["summary"]["failure"]["code"]) == ("failed", "rows_refused")
+        assert job["summary"]["deleted"] == 0, job["summary"]
     else:
         await _publish(w, job)
     assert await _links(w) == before

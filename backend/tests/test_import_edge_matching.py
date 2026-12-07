@@ -7,7 +7,9 @@
   the lowest id, whatever order they are read in.
 * By ``prop.<name>``, an end's ``source_entity_id`` that names no node is read as the property's
   value — unless it is a node row of the file that was refused.
-* A move the write gate refuses is that row's alone: the window's other rows are applied.
+* A move the write gate refuses is that row's alone: the window's other rows are applied. Refused
+  only for what a later row may change — its child's other parent, a loop on the way — a new
+  link's row is held back for its retry instead; refused for anything else, it is refused.
 """
 from backend.app.services.versioning.import_export.import_worker import _quarantine
 from backend.app.services.versioning.import_export.resolve import resolve_rows
@@ -155,3 +157,31 @@ def test_a_refused_move_is_its_rows_alone_and_the_child_stays():
     assert resolutions[1]["resolved_op"] == "create"
     # A refusal naming nothing the window writes is not the rows': the window fails as before.
     assert _quarantine(ops, resolutions, [{"entity_id": "t2", "reason": "?"}]) is None
+
+
+def test_a_new_link_refused_for_a_loop_or_a_second_parent_is_held_back_and_anything_else_refused():
+    ops = [_move("t2", "s2", "CONTAINS", "e1"),
+           {"op": "create", "entity_kind": "edge", "entity_id": "e2", "payload": _held("s1", "CONTAINS", "t3")},
+           {"op": "create", "entity_kind": "edge", "entity_id": "e3", "payload": _held("s1", "FLOWS_TO", "t3")},
+           {"op": "create", "entity_kind": "edge", "entity_id": "e4", "payload": _held("t1", "CONTAINS", "t1")},
+           {"op": "update", "entity_kind": "edge", "entity_id": "e5", "payload": {"properties": {"a": 1}}}]
+    resolutions = [{"_row_index": i, "resolved_op": op["op"], "status": "?", "matched_entity_id": eid,
+                    "reasons": [], "code": None, "mentions": ["s"]}
+                   for i, (op, eid) in enumerate(zip(ops, ["e1", "e2", "e3", "e4", "e5"]))]
+    violations = [{"entity_id": "e1", "rule": "containment_loop", "reason": "a loop"},
+                  {"entity_id": "e2", "rule": "second_parent", "reason": "a second parent"},
+                  {"entity_id": "e3", "reason": "already connected"},                  # no rule
+                  {"entity_id": "e4", "rule": "containment_loop", "reason": "a loop"},
+                  {"entity_id": "e4", "reason": "can't contain itself"},
+                  {"entity_id": "e5", "rule": "containment_loop", "reason": "a loop"}]  # not a new link
+    assert _quarantine(ops, [dict(r) for r in resolutions], violations) == [], "no hold: all refused"
+    assert _quarantine(ops, resolutions, violations, hold=True) == []
+    assert [(r["status"], r["resolved_op"], r["matched_entity_id"], r["code"], r["reasons"])
+            for r in resolutions] == [
+        ("held", None, None, None, ["a loop"]),
+        ("held", None, None, None, ["a second parent"]),
+        ("invalid", "invalid", None, "write_refused", ["already connected"]),
+        ("invalid", "invalid", None, "write_refused", ["a loop", "can't contain itself"]),
+        ("invalid", "invalid", "e5", "write_refused", ["a loop"])]
+    assert all(r["mentions"] == ["s"] for r in resolutions), "a held row still names its ends"
+

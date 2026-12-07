@@ -8157,7 +8157,7 @@ class GraphVersioningService:
                 parents = {par for oeid, par in parents_of.get(child, {}).items() if oeid != eid}
                 parents |= batch_parent.get(child, set())
                 if parents - {parent}:
-                    viol.append({"entity_id": eid, "kind": "edge",
+                    viol.append({"entity_id": eid, "kind": "edge", "rule": "second_parent",
                                  "reason": "This entity already has a parent — use “Move to” to change it, "
                                            "rather than adding a second parent."})
                 batch_parent.setdefault(child, set()).add(parent)
@@ -8189,8 +8189,8 @@ class GraphVersioningService:
                     viol.append({"entity_id": eid, "kind": "edge",
                                  "reason": "An entity can’t contain itself."})
                 elif eid in looped:
-                    viol.append({"entity_id": eid, "kind": "edge",
-                                 "reason": "This move would create a containment loop."})
+                    viol.append({"entity_id": eid, "kind": "edge", "rule": "containment_loop",
+                                 "reason": CONTAINMENT_LOOP})
         return viol
 
     async def trace_from_state(
@@ -15216,6 +15216,8 @@ def _id_to_take(derived: Optional[str], back: Set[str], held: Collection[str]) -
 
 # Above this many edges the containment-loop pass runs in a thread, off the event loop.
 _CYCLE_THREAD_MIN = 5000
+# Why a containment edge that would close a loop is refused.
+CONTAINMENT_LOOP = "This move would create a containment loop."
 
 
 def _containment_cycle_edges(edges: Sequence[Tuple[str, str, str]],
