@@ -28,8 +28,10 @@ while the graph has versions to project, so passes and reads get through. Under 
 A window sets each node's counts to a recount (absolute: a count already written is put right),
 its generation where it has none and its name's words, then moves the cursor. Past the last id
 (read again, in case the key grew), every node must hold its counts and generation (a read-only
-check); the parent count's index is made (the roots' reads use it); and the stamp is made ready,
-under the lock, only while it is still clean and the ontology's types are still its own.
+check); the parent count's index is made (the roots' reads use it), and the full-text index on
+its names' words where a label has none (the board's word search reads it once it is built: never
+waited on); and the stamp is made ready, under the lock, only while it is still clean and the
+ontology's types are still its own.
 
 Why that is enough: a pass that keeps the helpers keeps every count it touches right and leaves a
 missing one missing (null + 1 is null); a pass that keeps none marks the stamp dirty before it
@@ -46,7 +48,9 @@ generation and name's words — then that every node holds its counts. A differe
 wrote the key behind the projector's back without saying so: the stamp is marked dirty (readers
 count live at once), readers are told (the graph's generation, and every cached read of its data
 source, which may hold a page built on them), the drift is counted
-(``graphver_helpers_drift_total``), and the key is written whole again.
+(``graphver_helpers_drift_total``), and the key is written whole again. A check that finds nothing
+also makes the words' full-text index on any label that has none: a key made ready before the
+index was part of the helpers, a label new since, an index dropped.
 """
 from __future__ import annotations
 
@@ -68,7 +72,9 @@ from backend.common.name_words import words_field
 
 from . import config, db
 from .board_helpers import HELPERS_VERSION, MARK_DIRTY, STAMP_READ, Helpers, Stamp, turned
-from .falkor_indexes import ensure_indexes, wait_for_indexes
+from .falkor_indexes import (
+    ensure_indexes, ensure_words_indexes, wait_for_indexes, words_indexes,
+)
 from .models import GraphORM, ProjectionStateORM
 from .projection import _READ_TIMEOUT_MS, _q
 from .service import bootstrap_unfinished
@@ -254,18 +260,55 @@ async def _free() -> AsyncIterator[None]:
     yield
 
 
+async def _labels(client) -> List[str]:
+    """The labels the key holds, the derived ones (the stamp's) left out."""
+    res = await _ro(client, _LABELS)
+    return [str(r[0]) for r in getattr(res, "result_set", None) or []
+            if r and r[0] is not None and not is_derived_label(str(r[0]))]
+
+
 async def _index(client, hold) -> None:
     """The parent count's index on every label the key holds: made under the lock (a DDL writes
     the key), waited on outside it."""
-    res = await _ro(client, _LABELS)
-    labels = [str(r[0]) for r in getattr(res, "result_set", None) or []
-              if r and r[0] is not None and not is_derived_label(str(r[0]))]
+    labels = await _labels(client)
     if not labels:
         return
     async with hold():
         await read_stamp(client)                         # the key still there
         await ensure_indexes(client, labels, "gxPc")
     await wait_for_indexes(client, labels, "gxPc", _INDEX_WAIT_S)
+
+
+async def _words_index(client, hold) -> None:
+    """The full-text index on the names' words (``gxAlt``) of every label the key holds that has
+    none: made under the lock (a DDL writes the key), the lock taken only when one is missing.
+    Never waited on — the board's word search reads a label's index only once it is built, and
+    its Cypher form until then — so it holds nothing up; and best effort: a busy lock or a refusal
+    is logged and the next look tries again (a key made ready is looked at again within
+    ``_DRIFT_EVERY_S``); a key gone or a worker stopping (:class:`Stop`) goes through."""
+    try:
+        labels = await _labels(client)
+        if not labels:
+            return
+        have = words_indexes(getattr(await _ro(client, "CALL db.indexes()"), "result_set", None))
+        if all(lbl in have for lbl in labels):
+            return
+        async with hold():
+            await read_stamp(client)                     # the key still there
+            made = await ensure_words_indexes(client, labels)
+    except Stop as stop:
+        if stop.reason != "busy":
+            raise
+        logger.info("board helpers on %s: the words' full-text index waits for the lock",
+                    _name(client))
+        return
+    except Exception as exc:                             # noqa: BLE001 — the search reads by Cypher
+        logger.warning("board helpers on %s: the words' full-text index not made: %s",
+                       _name(client), exc)
+        return
+    if made:
+        logger.info("board helpers on %s: the words' full-text index made on %s", _name(client),
+                    ", ".join(made))
 
 
 async def backfill_key(client, helpers: Helpers, *,
@@ -327,6 +370,7 @@ async def backfill_key(client, helpers: Helpers, *,
                 await _q(client, MARK_DIRTY)
             continue
         await _index(client, hold)
+        await _words_index(client, hold)
         if current is not None and await current() != helpers:
             return "changed"
         async with hold():
@@ -419,7 +463,8 @@ class HelpersKeeper:
                    provider: Optional[str] = None) -> str:
         """Write the graph's helpers whole if readers may not trust them, or if they do but the
         helpers no longer hold up against a recount (:func:`check_key`, once every
-        ``_DRIFT_EVERY_S``). ``trusted``, nothing to do; ``ready``, written whole; or why not:
+        ``_DRIFT_EVERY_S``). ``trusted``, nothing to write (a check that finds nothing makes the
+        words' full-text index where a label has none); ``ready``, written whole; or why not:
         ``not owned`` (the keeper does not write this graph's key), ``unresolved`` (its containment
         types could not be read), ``busy``, ``gone``, ``stopping``, ``changed`` or
         ``unsettled``."""
@@ -441,6 +486,7 @@ class HelpersKeeper:
                 drift = await check_key(client, helpers)
                 if drift is None:
                     self._checked[graph_id] = time.monotonic()
+                    await _words_index(client, lambda: self._held(graph_id, name, provider))
                     return "trusted"
                 # Not marked (the lock busy, the key gone): the next look checks again.
                 async with self._lock_scope() as lock_s:
@@ -502,6 +548,14 @@ class HelpersKeeper:
             return None
         name, provider, projected, target, head = row
         return str(name), provider, int(projected or 0) < max(int(target or 0), int(head or 0))
+
+    @contextlib.asynccontextmanager
+    async def _held(self, graph_id: str, name: str,
+                    provider: Optional[str]) -> AsyncIterator[None]:
+        """:meth:`_hold` on a lock session of its own, taken only when the step runs."""
+        async with self._lock_scope() as lock_s:
+            async with self._hold(lock_s, graph_id, name, provider):
+                yield
 
     @contextlib.asynccontextmanager
     async def _hold(self, lock_s, graph_id: str, name: str,

@@ -1,5 +1,6 @@
-"""Per-label indexes on a FalkorDB key the versioning layer writes: ``urn``, and the board's
-parent count (``gxPc``, which the roots' reads seek on).
+"""Per-label indexes on a FalkorDB key the versioning layer writes: ``urn``, the board's
+parent count (``gxPc``, which the roots' reads seek on), and the full-text index on its names'
+words (``gxAlt``, which the board's word search reads).
 
 The projector MERGEs every node as ``MERGE (n:<Label> {urn: …})`` and anchors every edge on
 ``MATCH (a:<Label> {urn: …})``. FalkorDB indexes are label-scoped, so without an index on
@@ -19,9 +20,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
+
+#: The field the board's word search reads: each node's name's words (``name_words``), which the
+#: helpers write (``gxAlt``).
+WORDS_FIELD = "gxAlt"
 
 # How long ``wait=True`` gives a fresh index to finish building before it gives up waiting
 # (the index still builds; queries in the meantime are slower, never wrong).
@@ -137,3 +142,63 @@ async def ensure_urn_indexes(client, labels: Iterable[str], *, strict: bool = Fa
     """Create the urn index of every label in ``labels`` (:func:`ensure_indexes`)."""
     return await ensure_indexes(client, labels, "urn", strict=strict, wait=wait,
                                 wait_secs=wait_secs)
+
+
+def words_index_ddl(label: str) -> str:
+    """The full-text index the board's word search reads on ``label``: its names' words, with no
+    stemming, so a word start finds the words that start with it — what the search's Cypher form
+    finds where no index serves. No stop words: FalkorDB's default, kept in the label's settings
+    (which :func:`words_indexes` reads back). Given here, those settings would be refused on a
+    label that keeps other indexes once its full-text index was dropped ("Can not override index
+    configuration")."""
+    return (f"CALL db.idx.fulltext.createNodeIndex('{_label(label)}', "
+            f"{{field: '{WORDS_FIELD}', nostem: true}})")
+
+
+def words_indexes(rows) -> Dict[str, Tuple[bool, bool]]:
+    """``CALL db.indexes()``'s rows read for the words' full-text index: every label that has one,
+    with whether it is operational and whether it keeps no stop words. Version-tolerant: cells
+    are found by shape, as ``_building_labels`` reads them — the label the first text, the types
+    the map naming the field, the stop words the list that is not the index's properties."""
+    out: Dict[str, Tuple[bool, bool]] = {}
+    for row in rows or []:
+        cells = [c for c in (row or []) if c is not None]
+        types = next((c for c in cells if isinstance(c, dict) and WORDS_FIELD in c), None)
+        kinds = types.get(WORDS_FIELD) if types is not None else None
+        kinds = kinds if isinstance(kinds, (list, tuple)) else [kinds]
+        if not any(str(k).upper() == "FULLTEXT" for k in kinds):
+            continue
+        label = next((c for c in cells if isinstance(c, str)), None)
+        if label is None:
+            continue
+        lists = [c for c in cells if isinstance(c, (list, tuple))]
+        stopwords = next((c for c in lists if WORDS_FIELD not in [str(x) for x in c]), None)
+        built = not any(isinstance(c, str) and "UNDER CONSTRUCTION" in c.upper() for c in cells)
+        # While a label's index is built again (a field added or dropped), FalkorDB lists it twice:
+        # the one being built and the one still serving. The label's is built when either is.
+        built = built or out.get(label, (False, False))[0]
+        out[label] = (built, stopwords is not None and len(stopwords) == 0)
+    return out
+
+
+async def ensure_words_indexes(client, labels: Iterable[str]) -> List[str]:
+    """Make the words' full-text index of every label in ``labels`` that has none (``CALL
+    db.indexes()`` read first). Never waited on: it fills in the background, and the search reads
+    it only once it is operational. Best effort: a refusal is logged and the label left to the
+    search's Cypher form. Returns the labels one was made on."""
+    want = [lbl for lbl in dict.fromkeys(_label(x) for x in labels) if lbl]
+    if not want:
+        return []
+    res = await _query(client, "CALL db.indexes()", read_only=True, missing="raise")
+    have = words_indexes(getattr(res, "result_set", None))
+    made: List[str] = []
+    for lbl in want:
+        if lbl in have:
+            continue
+        try:
+            await _query(client, words_index_ddl(lbl))
+            made.append(lbl)
+        except Exception as exc:  # noqa: BLE001 — the search reads the label by its Cypher form
+            if "already indexed" not in str(exc).lower():
+                logger.warning("words' full-text index not made on %s: %s", lbl, exc)
+    return made

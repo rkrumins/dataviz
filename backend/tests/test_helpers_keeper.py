@@ -28,15 +28,25 @@ class _Res:
         self.result_set = rows
 
 
+def _index_row(label, text=False, building=False):
+    """A ``CALL db.indexes()`` row as FalkorDB 4.18.3 and 4.22.6 both list one (label, fields,
+    each field's kinds, each field's options, language, stop words, entity type, status, info):
+    the parent count's index, with the words' full-text index where ``text``."""
+    fields = ["gxPc", "gxAlt"] if text else ["gxPc"]
+    return [label, fields, {f: ["FULLTEXT" if f == "gxAlt" else "RANGE"] for f in fields},
+            {f: {} for f in fields}, "english", [], "NODE",
+            "[Indexing] 0/1: UNDER CONSTRUCTION" if building else "OPERATIONAL", {}]
+
+
 class _Key:
     """A key as the keeper sees it: nodes by id with their names and words, the helpers they
     hold (``held``: id -> children, parents, generation; 0, 0, 1 by default) and a recount
     (``live``: id -> children, parents; 0, 0), a stamp, scripted answers for its largest id and
-    for the nodes without helpers, and a hook run before each statement (a pass between two
-    windows)."""
+    for the nodes without helpers, the labels whose words' full-text index is built (``texts``),
+    and a hook run before each statement (a pass between two windows)."""
 
     def __init__(self, ids=(), names=None, words=None, stamp=None, unkept=(0,), tops=None,
-                 labels=("Dataset",), held=None, live=None):
+                 labels=("Dataset",), held=None, live=None, texts=()):
         self.ids = sorted(ids)
         self.names = dict(names or {})
         self.words = dict(words or {})
@@ -52,6 +62,10 @@ class _Key:
         self.tried = []                 # every kind sent, the refused ones too
         self.windows = []
         self.indexed = []
+        self.texts = set(texts)
+        self.building = set()           # labels whose full-text index is still being built
+        self.texted = []                # the labels each full-text index was made on
+        self.text_fail = {}             # label -> what making its full-text index raises
         self.fail = []                  # what the next windows raise, in turn
         self.before = None
 
@@ -104,8 +118,14 @@ class _Key:
         elif cypher.startswith("CREATE INDEX"):
             self.indexed.append(cypher)
         elif cypher == "CALL db.indexes()":
-            return _Res([[lbl, ["gxPc"], ["RANGE"], "english", [], "NODE", "OPERATIONAL"]
+            return _Res([_index_row(lbl, lbl in self.texts | self.building, lbl in self.building)
                          for lbl in self.labels])
+        elif cypher.startswith("CALL db.idx.fulltext.createNodeIndex("):
+            lbl = re.search(r"createNodeIndex\('(\w+)'", cypher).group(1)
+            self.texted.append(lbl)
+            if lbl in self.text_fail:
+                raise self.text_fail[lbl]
+            self.texts.add(lbl)
         elif cypher.startswith("UNWIND $ids AS k"):
             self.drawn.append(list(p["ids"]))
             return _Res([[i, *self.held.get(i, (0, 0, 1)), self.words.get(i), self.names.get(i),
@@ -165,8 +185,11 @@ def test_a_key_with_no_stamp_is_written_whole_then_made_ready(slept):
         2499: "fact sales 2024"}
     written = [r["i"] for _, c, p in key.sent if c == hk._WORDS for r in p["rows"]]
     assert sorted(written) == [0, 700, 2499]
-    # The parent count's index on the key's own labels, never the stamp's.
+    # The parent count's index on the key's own labels, never the stamp's; and the full-text
+    # index on their names' words, without stemming (stop words: none, FalkorDB's default).
     assert key.indexed == ["CREATE INDEX FOR (n:Dataset) ON (n.gxPc)"]
+    assert [(kind, c) for kind, c, _ in key.sent if "fulltext" in c] == [
+        ("w", "CALL db.idx.fulltext.createNodeIndex('Dataset', {field: 'gxAlt', nostem: true})")]
     # Reads come first: a pause after each window, never shorter than the floor.
     assert len(slept) == 3 and all(s >= hk._PAUSE_S for s in slept)
 
@@ -324,7 +347,7 @@ def test_no_window_is_wider_than_the_rows_a_reply_may_hold():
 def test_an_empty_key_is_made_ready():
     key = _Key(ids=[], labels=[])
     assert _run(hk.backfill_key(key, H)) == "ready"
-    assert key.windows == [] and key.indexed == []
+    assert key.windows == [] and key.indexed == [] and key.texted == []
     assert key.stamp["ready"] is True
 
 
@@ -459,7 +482,8 @@ _WORDS = {1: hk.words_of("ledger_entries")}
 
 def test_a_trusted_key_is_checked_against_a_recount_once_an_hour(bumps):
     locks = _Locks()
-    key = _Key(ids=[1, 2], names=_NAMES, words=_WORDS, stamp=_stamp(ready=True, epoch="e"))
+    key = _Key(ids=[1, 2], names=_NAMES, words=_WORDS, stamp=_stamp(ready=True, epoch="e"),
+               texts=("Dataset",))
     proj = _Projector(locks, key)
     keeper = _keeper(proj)
     assert _run(keeper.keep("g1", "k1")) == "trusted"
@@ -471,6 +495,88 @@ def test_a_trusted_key_is_checked_against_a_recount_once_an_hour(bumps):
     assert _run(keeper.keep("g1", "k1")) == "trusted"
     assert len(key.drawn) == 2 and set(key.tried) == {"ro"}
     assert key.stamp["epoch"] == "e" and proj.told == []
+
+
+def _trusted(**kw):
+    return _Key(ids=[1, 2], names=_NAMES, words=_WORDS, stamp=_stamp(ready=True, epoch="e"), **kw)
+
+
+def _made_under_the_lock(locks):
+    def check(k, cypher):
+        if cypher.startswith("CALL db.idx.fulltext"):
+            assert locks.held.get("gvproj:g1") not in (None, "someone else")
+    return check
+
+
+def test_the_words_index_is_made_under_the_lock_on_each_label_without_one(bumps):
+    locks = _Locks()
+    key = _Key(ids=[1, 2], labels=("Dataset", "Table", "Column"), texts=("Table",))
+    key.before = _made_under_the_lock(locks)
+    assert _run(_keeper(_Projector(locks, key)).keep("g1", "k1")) == "ready"
+    assert key.texted == ["Dataset", "Column"]                 # never the stamp's label
+    assert key.stamp["ready"] is True and locks.held == {}
+
+
+@pytest.mark.parametrize("refusal, logged", [
+    ("boom", True),
+    ("Attribute 'gxAlt' is already indexed", False),
+], ids=["refused", "made meanwhile"])
+def test_a_words_index_not_made_never_holds_up_ready(caplog, refusal, logged):
+    key = _Key(ids=[1])
+    key.text_fail = {"Dataset": RuntimeError(refusal)}
+    with caplog.at_level(logging.WARNING, logger="backend.app.services.versioning"):
+        assert _run(hk.backfill_key(key, H)) == "ready"
+    assert key.texted == ["Dataset"] and key.stamp["ready"] is True
+    assert ("words' full-text index not made on Dataset: boom" in caplog.text) is logged
+
+
+def test_a_trusted_key_gets_the_words_index_it_lacks_under_the_lock_and_stays_trusted(bumps):
+    locks = _Locks()
+    key = _trusted()
+    key.before = _made_under_the_lock(locks)
+    proj = _Projector(locks, key)
+    keeper = _keeper(proj)
+    assert _run(keeper.keep("g1", "k1")) == "trusted"
+    assert key.texted == ["Dataset"]
+    assert locks.log == [("lock", "gvproj:g1"), ("unlock", "gvproj:g1")] and locks.held == {}
+    assert key.stamp["epoch"] == "e" and bumps == [] and proj.told == []
+    # The next check finds it: nothing made, no lock taken.
+    keeper._checked["g1"] -= hk._DRIFT_EVERY_S
+    assert _run(keeper.keep("g1", "k1")) == "trusted"
+    assert key.texted == ["Dataset"] and len(locks.log) == 2
+
+
+def test_a_words_index_still_being_built_is_not_made_again(bumps):
+    locks = _Locks()
+    key = _trusted()
+    key.building = {"Dataset"}
+    assert _run(_keeper(_Projector(locks, key)).keep("g1", "k1")) == "trusted"
+    assert key.texted == [] and locks.log == [] and set(key.tried) == {"ro"}
+
+
+def test_a_trusted_key_whose_lock_is_busy_stays_trusted_until_the_next_check(monkeypatch,
+                                                                            bumps):
+    monkeypatch.setattr(hk, "_LOCK_WAIT_S", 0.0)
+    locks = _Locks("gvproj:g1")
+    key = _trusted()
+    keeper = _keeper(_Projector(locks, key))
+    assert _run(keeper.keep("g1", "k1")) == "trusted"
+    assert key.texted == [] and "w" not in key.tried
+    locks.held.clear()
+    keeper._checked["g1"] -= hk._DRIFT_EVERY_S
+    assert _run(keeper.keep("g1", "k1")) == "trusted"
+    assert key.texted == ["Dataset"]
+
+
+@pytest.mark.parametrize("kw, outcome", [
+    ({"live": None}, "gone"),
+    ({"live": ("k2", None, False)}, "gone"),
+    ({"stopping": lambda: True}, "stopping"),
+], ids=["no longer keepable", "moved", "worker stopping"])
+def test_a_trusted_key_whose_words_index_may_not_be_made_now_says_why(bumps, kw, outcome):
+    key = _trusted()
+    assert _run(_keeper(_Projector(_Locks(), key), **kw).keep("g1", "k1")) == outcome
+    assert key.texted == [] and "w" not in key.tried
 
 
 @pytest.fixture

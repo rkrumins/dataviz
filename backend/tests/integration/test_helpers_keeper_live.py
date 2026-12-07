@@ -6,6 +6,8 @@
 * It writes an owned key whole and marks its stamp ready; a second look finds it trusted.
 * It lets a graph with versions to project go first, and leaves it busy past its wait.
 * It takes the graph's own projection lock: a pass holding it keeps the keeper out.
+* The words' full-text index (R6.6), dropped on a trusted key, is made again by the next check,
+  under the graph's lock; while a pass holds it, the key stays trusted and the check after makes it.
 
 Needs ``GRAPHVER_E2E=1`` (Postgres) and ``RUN_FALKOR_LIVE=1`` (FalkorDB).
 """
@@ -18,6 +20,7 @@ from sqlalchemy import func, select, update
 
 from backend.app.services.versioning import db, helpers_keeper as hk, models
 from backend.app.services.versioning.board_helpers import STAMP_READ, Stamp
+from backend.app.services.versioning.falkor_indexes import words_indexes
 from backend.app.services.versioning.models import GraphORM, JobORM, ProjectionStateORM
 from backend.app.services.versioning.projection import FalkorProjector
 
@@ -121,6 +124,29 @@ async def _run() -> None:
         assert all(r[2] == 1 for r in counts if r[0] != "urn:1")
         # Trusted now: the next look writes nothing and reports nothing.
         assert graphs["a_owned"] not in await keeper.run_once()
+
+        async def words():
+            return words_indexes((await g.query("CALL db.indexes()")).result_set)
+
+        assert "Dataset" in await words()
+        await g.query("CALL db.idx.fulltext.drop('Dataset')")
+        while "Dataset" in await words():             # the old one serves until it is built again
+            await asyncio.sleep(0.05)
+        hk._LOCK_WAIT_S = 1.0
+        try:
+            async with db.graphver_lock_session() as other:
+                lock = func.hashtext(f"gvproj:{graphs['a_owned']}")
+                assert await other.scalar(select(func.pg_try_advisory_lock(lock)))
+                keeper._checked[graphs["a_owned"]] -= hk._DRIFT_EVERY_S
+                assert await keeper.keep(graphs["a_owned"]) == "trusted"
+                assert "Dataset" not in await words()
+                await other.execute(select(func.pg_advisory_unlock(lock)))
+        finally:
+            hk._LOCK_WAIT_S = hk_wait
+        keeper._checked[graphs["a_owned"]] -= hk._DRIFT_EVERY_S
+        assert await keeper.keep(graphs["a_owned"]) == "trusted"
+        assert "Dataset" in await words()
+        assert Stamp.of_rows((await g.query(STAMP_READ)).result_set) == stamp
     finally:
         for key in keys.values():
             try:

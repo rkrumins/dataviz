@@ -6,7 +6,7 @@ lower case), lineage, parallel copies, self-loops, a shared child and a cycle. T
 ``backfill_key`` writes it whole in small windows, and every node's ``gxCc`` and ``gxPc`` must
 equal a recount of its children and parents (each once, however many relationships join them),
 each hold a generation and its name's words, and the stamp be ready, with the parent count's
-index made — also:
+index made, and the full-text index on the names' words (R6.6) — also:
 - when it is stopped part-way and run again (it goes on from its cursor);
 - when the projector's passes, keeping the helpers, write the key between its windows;
 - when a pass that keeps none writes between them (it marks the stamp dirty: from the first id
@@ -17,6 +17,11 @@ And the hourly drift check (``check_key``): what a script changes behind the pro
 trusted key, it finds, drawing its nodes by id; and the marks say whether they turned a stamp
 readers trusted.
 
+The words' full-text index, once built, finds a name by the start of each of its words exactly as
+the word search's Cypher form does, with no stemming and with stop words (FalkorDB keeps none by
+default, which the search depends on); the parent count's index still serves the roots after the
+label's index is built again with it; and dropped, the next look makes it again.
+
 Run:  RUN_FALKOR_LIVE=1 FALKORDB_HOST=localhost FALKORDB_PORT=6379 \\
       python -m pytest tests/integration/test_board_helpers_backfill_live.py -q
 """
@@ -26,12 +31,14 @@ import asyncio
 import contextlib
 import os
 import random
+import time
 import uuid
 
 import pytest
 
 from backend.app.services.versioning import helpers_keeper as hk
 from backend.app.services.versioning import projection as P
+from backend.app.services.versioning.falkor_indexes import words_indexes
 from backend.app.services.versioning.board_helpers import (
     DOUBT_OTHER, HELPERS, MARK_DIRTY, STAMP_READ, Helpers, Stamp, turned,
 )
@@ -120,9 +127,12 @@ async def _check(g, helpers=H):
     stamp = Stamp.of_rows(await _rows(g, STAMP_READ))
     assert stamp is not None and stamp.trusts(helpers) and stamp.epoch, (SEED, stamp)
     indexed = await _rows(g, "CALL db.indexes()")
+    words = words_indexes(indexed)
     for label in LABELS:
         assert any(label in map(str, row) and "gxPc" in str(row) for row in indexed), \
             (label, indexed)
+        # The words' full-text index, with no stop words: made, never waited on.
+        assert label in words and words[label][1], (label, indexed)
 
 
 def _key():
@@ -365,4 +375,72 @@ def test_a_mark_says_whether_it_turned_a_stamp_readers_trusted():
         assert Stamp.of_rows(await _rows(g, STAMP_READ)).trusts(H)
         assert await _rows(g, DOUBT_OTHER, {"d": Helpers.of([CONTAINS]).digest}) == [[True]]
         assert not Stamp.of_rows(await _rows(g, STAMP_READ)).trusts(H)
+    _run(body)
+
+
+# --- The words' full-text index (R6.6) ---------------------------------------------------------- #
+
+async def _built(g, wait_s=60.0):
+    """Until every label's words' full-text index is built."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        words = words_indexes(await _rows(g, "CALL db.indexes()"))
+        if all(words.get(label, (False,))[0] for label in LABELS):
+            return
+        assert time.monotonic() < deadline, ("the words' full-text index still building", words)
+        await asyncio.sleep(0.2)
+
+
+async def _found(g, label, query):
+    """What the index finds, and what the word search's Cypher form finds: every query word starts
+    a word of the name's words."""
+    words = query.split()
+    by_index = {r[0] for r in await _rows(
+        g, "CALL db.idx.fulltext.queryNodes($l, $q) YIELD node RETURN id(node)",
+        {"l": label, "q": " ".join(f"{w}*" for w in words)})}
+    by_cypher = {r[0] for r in await _rows(
+        g, f"MATCH (n:{label}) WHERE all(x IN $w WHERE (' ' + n.gxAlt) CONTAINS (' ' + x)) "
+           "RETURN id(n)", {"w": words})}
+    return by_index, by_cypher
+
+
+def test_the_words_index_finds_word_starts_and_is_made_again_once_dropped():
+    async def body(g, rng):
+        await _raw_key(g, rng)
+        await _rows(g, "CREATE (:Table {urn: 'urn:the', displayName: 'the_ledger_of_a_year'})")
+        assert await hk.backfill_key(g, H, width=WIDTH) == "ready"
+        await _check(g)
+        await _built(g)
+        for label in LABELS:
+            for query in ("led", "entr", "ledger entries", "customer acc", "http", "dim d", "caf",
+                          "orders", "x", "o", "the", "of", "a", "the ledger of a"):
+                by_index, by_cypher = await _found(g, label, query)
+                assert by_index == by_cypher, (SEED, label, query, by_index ^ by_cypher)
+        by_index, _ = await _found(g, "Table", "the ledger of a year")
+        assert by_index, "stop words kept out of the index: the word search would miss them"
+        # No stemming: a word is not found by another form of it.
+        assert await _rows(g, "CALL db.idx.fulltext.queryNodes('Table', 'entry') YIELD node "
+                              "RETURN id(node)") == []
+        # The label's index was built again with the words: the roots still come from it.
+        for label in LABELS:
+            plan = " | ".join((await g.explain(f"MATCH (n:{label}) WHERE n.gxPc = 0 "
+                                               "RETURN count(n)")).plan)
+            assert "Index Scan" in plan, plan
+            seek = await _rows(g, f"MATCH (n:{label}) WHERE n.gxPc = 0 RETURN count(n)")
+            scan = await _rows(g, f"MATCH (n:{label}) WHERE toInteger(n.gxPc) = 0 "
+                                  "RETURN count(n)")
+            assert seek == scan and seek[0][0] > 0, (label, seek, scan)
+        # Dropped: the label's index is built again without the words while the old one serves
+        # (both listed); once it is gone, the next look makes it again, in the same form (the
+        # label keeps its settings while it keeps the parent count's index).
+        await _rows(g, "CALL db.idx.fulltext.drop('Table')")
+        deadline = time.monotonic() + 60
+        while "Table" in words_indexes(await _rows(g, "CALL db.indexes()")):
+            assert time.monotonic() < deadline, "the dropped index still listed"
+            await asyncio.sleep(0.05)
+        await hk._words_index(g, hk._free)
+        await _check(g)
+        await _built(g)
+        by_index, by_cypher = await _found(g, "Table", "ledger entries")
+        assert by_index and by_index == by_cypher
     _run(body)
