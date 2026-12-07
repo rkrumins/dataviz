@@ -305,6 +305,18 @@ Every new capability ships behind its own switch, off by default.
     by finding every node through a scan of the whole graph, once per node, so on a large graph
     it never finished: it timed out on a graph holding a folder of 100,000 entities, which now
     takes 12 seconds. Each node is now found by its id.
+  - **The benchmark times the board's reads on its helpers:** `--helpers` writes the board's
+    helpers whole before anything is timed, as the keeper writes a platform key's, and
+    `GRAPH_HELPERS_READS=0` times the same graph's reads live. The Types tab's rows are asked as
+    the tab now asks them: counts by type, and a large type's pages 50 at a time in stored order.
+    At `--roots 10` (731,822 entities), one reader, with helpers against live: the top level's
+    pages 8–12 ms against 3.3–6.5 s; a 100,000-child container's pages 10–14 ms anywhere in it
+    against 50–210 ms; the Types tab's counts and pages 2–4 ms (1.7 s, 0.4 s and 0.9 s as it asked
+    before). Still over PS3's targets: a batch of 50 parents (350–540 ms against 60), ancestor
+    chains (70–140 ms against 30) and a 300-child page (11–16 ms against 8). The helpers add 59 MB
+    (+8%). A top-level page that lists fewer entities than the estate holds there now fails
+    rather than counting as fast: on a graph reloaded from disk it came back empty, because
+    FalkorDB 4.18 loses the zeros its indexes held when it reloads them.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

@@ -30,8 +30,10 @@ response cache bypassed, at 1, 4 and 8 concurrent readers (separate processes, a
   its own, as the first search after a write does — it pays the engine's once-per-version read
   of which labels keep raw properties; ``search.ancestors`` — ``/search/ancestor-counts`` for
   500 containers from a complete search's tally;
-* ``types.counts`` — ``/introspection``; ``types.page`` / ``types.page.deep`` — ``/nodes/page``
-  for one type, its first page (with its total) and a deep one.
+* ``types.counts`` — ``/types/counts``: how many of each type, counted live; ``types.page`` /
+  ``types.page.deep`` — ``/nodes/page`` for the largest type as the Types tab asks it: 50 a page,
+  in the order the store keeps it (the tab's order for a type of 25,000 or more), its first page
+  and one at the cursor the tab holds after 100,000 (or half the type).
 
 It reports p50 / p95 / max per request kind (a Markdown table; JSON with ``--out``), FalkorDB's
 memory (``INFO memory``, ``GRAPH.MEMORY USAGE``), the ``GRAPH.EXPLAIN`` plan of every distinct
@@ -53,6 +55,13 @@ graph, so they run last. ``--replay
 trace.json`` replays a harness provider trace (``__harness.report.trace``, the graph harness
 with ``?estate=scale&trace``), at its own pacing or as fast as it goes.
 
+``--helpers`` writes the board's helpers whole first (``helpers_keeper.backfill_key``, as the
+keeper writes a platform key's; a kept graph whose helpers are ready keeps them), so the reads
+that may take them do: the stored child counts, the top level and the chains by the stored
+parent count, a big container's pages from a sorted set on the cache. It reports how long that
+took and the memory after it. ``GRAPH_HELPERS_READS=0`` in the environment times the same
+graph's reads live. Not with ``--spikes``, which write and clear the same properties.
+
 FalkorDB is falkordblite's (``pip install 'falkordblite==0.10.0'``): its bundled redis-server and
 FalkorDB module, started on a local port with the production module arguments (docker-compose.yml)
 and the stock image's ``RESULTSET_SIZE`` (10,000), persistence off — unless ``--host/--port`` name
@@ -72,7 +81,11 @@ The whole estate (5.38M entities, 6.2M relationships: ~4 minutes to seed at ~23k
     python -m backend.scripts.bench_board_scale --spikes --keep --out board-5m.json
 
 ``--keep`` keeps the seeded graph (an RDB in ``--data-dir`` for falkordblite), so the next run
-with ``--keep`` skips seeding; ``--nodes`` stops the estate after that many entities.
+with ``--keep`` skips seeding; ``--nodes`` stops the estate after that many entities. The reads
+with the board's helpers, then the same graph's without them::
+
+    python -m backend.scripts.bench_board_scale --roots 10 --helpers --keep --out helpers.json
+    GRAPH_HELPERS_READS=0 python -m backend.scripts.bench_board_scale --roots 10 --helpers --keep --out live.json
 """
 from __future__ import annotations
 
@@ -111,6 +124,7 @@ TYPE_LEVEL = {"domain": 0, "folder": 1, "table": 2, "column": 3}
 ROOT_TYPES = ["domain"]
 PAGE = 100                                # CHILDREN_PAGE_SIZE (frontend/src/config/pagination.ts)
 TOP_PAGE = 200                            # EXPLORER_TOP_LEVEL_PAGE (frontend/src/store/graphExplorer.ts)
+TYPE_PAGE = 50                            # TYPE_PAGE (frontend/src/components/canvas/graph/navigator/TypesPanel.tsx)
 WIDE = "r:0/f:0"
 #: docker-compose.yml's falkordb/falkordb image.
 PRODUCTION_FALKORDB = "4.18.11"
@@ -229,6 +243,7 @@ class Sampler:
         self.rng = random.Random(seed)
         self.keep = keep
         self.top: List[Tuple[str, str]] = []                 # (name, urn)
+        self.top_kinds: Dict[str, int] = defaultdict(int)    # the top level's entities by type
         self.wide: List[Tuple[str, str]] = []                # (name, urn) of WIDE's children
         self.pools: Dict[str, List[str]] = defaultdict(list)
         self.seen: Dict[str, int] = defaultdict(int)
@@ -252,6 +267,7 @@ class Sampler:
         self.counts[n.kind] += 1
         if n.depth == 0:
             self.top.append((n.name, n.urn))
+            self.top_kinds[n.kind] += 1
         if n.parent == WIDE:
             self.wide.append((n.name, n.urn))
         bucket = "column" if n.kind == "column" else (str(n.depth) if n.depth <= 3 else "deep")
@@ -523,6 +539,10 @@ async def q_top(p, inp):
     res = await p.get_top_level_or_orphan_nodes(
         root_entity_types=ROOT_TYPES, entity_types=inp.get("types", LABELS), limit=TOP_PAGE,
         cursor=inp.get("cursor"), include_child_count=True, known_total_count=inp.get("total"))
+    # A short page is a wrong answer, not a fast one: after a restart, FalkorDB 4.18's indexes
+    # lost every 0 they held, and the top level sought by its stored parent count came back empty.
+    if len(res.nodes) < inp.get("expect", 0):
+        raise RuntimeError(f"the top level listed {len(res.nodes)} of the {inp['expect']} the estate holds there")
     return len(res.nodes)
 
 
@@ -616,14 +636,16 @@ async def q_search_ancestors(p, inp):
 
 
 async def q_type_counts(p, inp):
-    return len((await p.get_schema_stats(bypass_cache=True)).entity_type_stats)
+    return len((await p.count_entity_types()).counts)
 
 
 async def q_type_page(p, inp):
     from backend.common.models.graph import NodeQuery
 
-    page = await p.get_nodes_page(NodeQuery(entity_types=["table"], limit=PAGE,
-                                            offset=inp["offset"], include_child_count=True))
+    page = await p.get_nodes_page(NodeQuery(entity_types=["table"], limit=TYPE_PAGE, order="stored",
+                                            cursor=inp.get("cursor")))
+    if page.order != "stored":
+        raise RuntimeError("a page asked for in stored order came back by name")
     return len(page.nodes)
 
 
@@ -669,11 +691,13 @@ def build_inputs(estate: ScaleEstate, s: Sampler, sets: int, word: str) -> Dict[
     out: Dict[str, List[Dict[str, Any]]] = {}
     # The server's order: displayName, then urn, byte-wise.
     top = sorted(s.top)
-    out["top.first"] = [{}]
+    # ``expect``: how many the page must list, from the estate.
+    out["top.first"] = [{"expect": min(TOP_PAGE, len(top))}]
     # Deep in the top level, a whole page still to come.
-    out["top.cursor"] = [{"cursor": _encode_keyset_cursor(*top[i], "asc"), "total": len(top)}
+    out["top.cursor"] = [{"cursor": _encode_keyset_cursor(*top[i], "asc"), "total": len(top),
+                          "expect": min(TOP_PAGE, len(top) - i - 1)}
                          for i in sorted({int(len(top) * f) for f in (0.4, 0.6, 0.75)}) if i > 0]
-    out["top.type"] = [{"types": ["table"]}]
+    out["top.type"] = [{"types": ["table"], "expect": min(TOP_PAGE, s.top_kinds.get("table", 0))}]
     # Not the two domains holding the wide folders: a page's child counts would count those.
     domains = [u for _, u in top if u.startswith("r:") and u not in ("r:0", "r:1")]
     out["children.300"] = [{"urn": u} for u in domains[:20]]
@@ -731,9 +755,29 @@ def build_inputs(estate: ScaleEstate, s: Sampler, sets: int, word: str) -> Dict[
     # The containers whose counts the board asks: what it draws closed, 500 of them.
     out["search.ancestors"] = [{"word": word, "urns": every_domain + pick("folder1", 500 - len(every_domain))}]
     out["types.counts"] = [{}]
-    out["types.page"] = [{"offset": 0}]
-    out["types.page.deep"] = [{"offset": min(100_000, s.counts.get("table", 0) // 2)}]
+    out["types.page"] = [{}]
+    # At the cursor the Types tab holds once it has listed this many (``stored_cursors``).
+    out["types.page.deep"] = [{"listed": min(100_000, s.counts.get("table", 0) // 2)}]
     return {k: v for k, v in out.items() if v}
+
+
+async def stored_cursors(p, inputs: Dict[str, List[Dict[str, Any]]]) -> Dict[str, List[Dict[str, Any]]]:
+    """A deep page of a type in stored order is asked at the cursor the Types tab would hold: the
+    id of the last entity it listed, and how many it listed. Read here, before anything is timed
+    (one sort of the type's ids)."""
+    from backend.app.providers.falkordb_provider import _encode_stored_cursor
+
+    deep = []
+    for inp in inputs.get("types.page.deep", []):
+        listed = inp["listed"]
+        if listed < 1:
+            continue
+        res = await p._graph.ro_query("MATCH (n:table) WITH ID(n) AS i ORDER BY i SKIP $k LIMIT 1 "
+                                      "RETURN i", {"k": listed - 1})
+        if res.result_set:
+            deep.append({"cursor": _encode_stored_cursor(int(res.result_set[0][0]), listed)})
+    return {**{k: v for k, v in inputs.items() if k != "types.page.deep"},
+            **({"types.page.deep": deep} if deep else {})}
 
 
 async def keep_existing(p, inputs: Dict[str, List[Dict[str, Any]]]) -> Dict[str, List[Dict[str, Any]]]:
@@ -1752,6 +1796,8 @@ async def main() -> None:
                       help="Set FalkorDB's RESULTSET_SIZE (default: 10000, the stock image's, on falkordblite).")
     args.add_argument("--batch", type=int, default=5000, help="Rows per seeding statement.")
     args.add_argument("--aggregate", action="store_true", help="Materialize the roll-ups (the aggregation backfill) first.")
+    args.add_argument("--helpers", action="store_true",
+                      help="Write the board's helpers whole first, so the reads take them.")
     args.add_argument("--spikes", action="store_true")
     args.add_argument("--slow-ms", type=float, default=100,
                       help="Report each reader's statements slower than this (ms).")
@@ -1761,6 +1807,8 @@ async def main() -> None:
     args.add_argument("--replay-pace", choices=["original", "fast"], default="original")
     args.add_argument("--out", default=None, help="Write the report as JSON here.")
     opts = args.parse_args()
+    if opts.helpers and opts.spikes:
+        args.error("--spikes writes and clears the helpers' properties itself: run it without --helpers")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     for noisy in ("backend", "redis", "falkordb", "httpx"):
         logging.getLogger(noisy).setLevel(logging.ERROR)
@@ -1845,10 +1893,23 @@ async def main() -> None:
                 batch_size=1000, containment_edge_types=[CONTAINS], lineage_edge_types=[FLOWS_TO])
             report["aggregate"] = {"seconds": round(time.perf_counter() - started, 1), "stats": stats}
             log.info("aggregated in %.0fs", time.perf_counter() - started)
+        from backend.app.services.versioning.board_helpers import Helpers, reads_on
+
+        if opts.helpers:
+            from backend.app.services.versioning.helpers_keeper import backfill_key
+
+            started = time.perf_counter()
+            state = await backfill_key(graph, Helpers.of([CONTAINS]))
+            report["helpers"] = {"state": state, "seconds": round(time.perf_counter() - started, 1),
+                                 "memory": await memory(client, opts.graph)}
+            log.info("board helpers %s in %.0fs; reads take them: %s", state,
+                     time.perf_counter() - started, reads_on())
+        report["helpersReads"] = reads_on()
         sets = max(8, 8 * opts.rounds)
         inputs = build_inputs(estate, sampler, sets, opts.word)
         if opts.nodes:
             inputs = await keep_existing(p, inputs)
+        inputs = await stored_cursors(p, inputs)
 
         # Warm: every kind once, its statements recorded and explained.
         rec = Recorder(p, resultset_size or 0, keep_statements=True)
