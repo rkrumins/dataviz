@@ -317,6 +317,18 @@ Every new capability ships behind its own switch, off by default.
     (+8%). A top-level page that lists fewer entities than the estate holds there now fails
     rather than counting as fast: on a graph reloaded from disk it came back empty, because
     FalkorDB 4.18 loses the zeros its indexes held when it reloads them.
+  - **The top level stays whole when FalkorDB loads a graph again:** before 4.22.3, FalkorDB
+    loses an index's entries of 0 whenever it builds the index again from disk: on a restart, a
+    failover, a replica's full sync, or a copy of the graph (FalkorDB #3512). The top level found
+    by its stored parent count was looked up in such an index, so after a restart it came back
+    empty, and the board with it. The server's FalkorDB version is now read when a graph is first
+    reached, and read again from the new master after a failover. The top level is looked up in
+    the index only on 4.22.3 or later (not 6.x, which still loses them), and then from the master.
+    Anywhere else, or while the version can't be read, each type's top-level entities are found by
+    walking their parents, as on a graph without the helpers and at about that cost (seconds on a
+    large graph). Each such read is counted (`falkordb_roots_read_live_total`, by why), and logged
+    once every 10 minutes with the version found. The benchmark says which way it read the top
+    level, and loads another FalkorDB module from `FALKORDB_MODULE`.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

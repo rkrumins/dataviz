@@ -55,7 +55,7 @@ def test_the_cap_is_read_from_the_node_and_uncapped_or_unreadable_reads_as_none(
 def test_the_provider_reads_the_cap_when_it_connects_with_the_nodes_other_limits(monkeypatch):
     async def reading(db, **kw):
         return types.SimpleNamespace(endpoint="10.0.0.1:6379", timeout_max_ms=None, query_mem_capacity=None,
-                                     thread_count=None, timeout_default_ms=None)
+                                     thread_count=None, timeout_default_ms=None, graph_module_version=None)
 
     asked = []
 

@@ -5,29 +5,37 @@ is not top level is read. The search and the cursor test the name and the identi
 a WITH, so FalkorDB does not push a range on the name into the index scan beside its equality
 (R6.0: 2.9 ms against 1,455 at a cursor). With no entity type named, it looks in every label the
 key holds but the platform's own. Anywhere else the read is as before, less the platform's own
-nodes (a stamp, a projection's meta), which no read can show."""
+nodes (a stamp, a projection's meta), which no read can show.
+
+The index is sought only where the master's graph module keeps an index's zero entries when it
+builds the index again from an RDB (R6.3h, ``falkordb_engine``), and then on the master: on any
+other engine, or one whose version was not read, each label's roots are found walking their
+parents, their child counts still the stored ones, and each such read is counted."""
 import asyncio
 import re
 from types import SimpleNamespace
 
 import pytest
 
-from backend.app.providers.falkordb_provider import FalkorDBProvider, _encode_keyset_cursor
+from backend.app.providers.falkordb_provider import FalkorDBProvider, _encode_keyset_cursor, _read_consistency
 from backend.common.derived_artifacts import not_derived_clause
 
 LABELS = ["folder", "_GVHelperMeta", "Table", "_GVProjMeta", "we`ird"]
 
 
-def _reader(stored: bool, labels=LABELS):
-    """A provider that records each statement by its op, answers ``labels`` to ``db.labels()`` and
-    nothing to anything else, and is told whether its stamp trusts the helpers."""
+def _reader(stored: bool, labels=LABELS, version=42206):
+    """A provider that records each statement by its op and where it was sent, answers ``labels``
+    to ``db.labels()`` and nothing to anything else, is told whether its stamp trusts the helpers,
+    and has read its master's graph module ``version`` (4.22.6 unless told otherwise)."""
     p = FalkorDBProvider(host="x", graph_name="g")
     p._redis = None
     p.set_containment_edge_types(["CONTAINS"], from_ontology=True)
-    p.sent = {}
+    p._graph_module_version = version
+    p.sent, p.sent_to = {}, {}
 
     async def _ro(cypher, params=None, timeout=None, op=None):
         p.sent.setdefault(op, []).append((cypher, dict(params or {})))
+        p.sent_to.setdefault(op, []).append(_read_consistency.get())
         if op == "toplevel.labels":
             return SimpleNamespace(result_set=[[label] for label in labels])
         return SimpleNamespace(result_set=[])
@@ -153,3 +161,50 @@ def test_untrusted_with_no_type_named_the_platforms_own_nodes_are_left_out():
     p = _reader(stored=False)
     _top(p, entity_types=["folder"])
     assert not_derived_clause("n") not in _one(p, "toplevel.page")[0]
+
+
+def test_the_index_is_read_on_the_master():
+    """A replica may run an engine whose indexes lost their zeros, or have loaded the master's
+    RDB on one: only the master's version was read."""
+    p = _reader(stored=True)
+    _top(p)
+    assert p.sent_to == {"toplevel.labels": ["auto"], "toplevel.page": ["master"], "toplevel.count": ["master"]}
+
+
+def _walks(cypher):
+    return re.findall(r"MATCH \(n:(`(?:[^`]|``)*`|\w+)\) WHERE NOT \(n\)<-\[:CONTAINS\]-\(\) WITH ", cypher)
+
+
+@pytest.mark.parametrize("version", [None, 41803, 41811, 42006, 42201, 60201])
+@pytest.mark.parametrize("types", [None, ["folder", "Table"]])
+def test_where_the_engine_loses_index_zeros_each_labels_roots_are_found_walking_parents(
+        version, types, monkeypatch):
+    """Label by label (no node of another label is read), the search and the cursor as values, the
+    child counts the stored ones; read wherever reads go, and counted."""
+    from backend.app.jobs import metrics
+
+    counted = []
+    monkeypatch.setattr(metrics, "increment", lambda name, value=1.0, **labels: counted.append((name, labels)))
+    p = _reader(stored=True, version=version)
+    _top(p, entity_types=types, search_query="Ab", cursor=_encode_keyset_cursor("m", "u:5"))
+    page, _ = _one(p, "toplevel.page")
+    count, _ = _one(p, "toplevel.count")
+    labels = ["folder", "Table"] if types else ["`Table`", "`folder`", "`we``ird`"]
+    for cypher in (page, count):
+        assert _walks(cypher) == labels and "gxPc" not in cypher and "_GV" not in cypher, cypher
+    search = "(toLower(toString(name)) CONTAINS $search OR toLower(toString(u)) CONTAINS $search)"
+    after = "(name > $cursorName OR (name = $cursorName AND u > $cursorUrn))"
+    assert (f"WITH n, n.displayName AS name, n.urn AS u WHERE {search} AND {after} RETURN n" in page), page
+    assert page.endswith(" RETURN n, n.gxCc as childCount"), page
+    assert p.sent_to["toplevel.page"] == p.sent_to["toplevel.count"] == ["auto"]
+    reason = "unknown" if version is None else "unverified"
+    assert counted == [("falkordb_roots_read_live_total", {"reason": reason})]
+
+
+def test_a_key_whose_helpers_are_not_trusted_counts_no_such_read(monkeypatch):
+    from backend.app.jobs import metrics
+
+    counted = []
+    monkeypatch.setattr(metrics, "increment", lambda name, value=1.0, **labels: counted.append(name))
+    _top(_reader(stored=False, version=None))
+    assert "falkordb_roots_read_live_total" not in counted

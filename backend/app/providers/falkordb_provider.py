@@ -55,6 +55,7 @@ from backend.common.models.graph import (
     ChildrenBatchParent, TraceClosureResult, TraceFrontierNode, TypeCounts,
 )
 from .base import GraphDataProvider
+from .falkordb_engine import keeps_index_zeros, version_name
 from .index_policy import edge_index_ddl
 from backend.common.interfaces.provider import ProviderConfigurationError, children_batch_by_query
 from backend.common.derived_artifacts import (
@@ -2796,6 +2797,12 @@ class FalkorDBProvider(GraphDataProvider):
         # the env mirror ``FALKORDB_SERVER_TIMEOUT_MAX_MS`` is the cap.
         self._server_limits: Dict[str, Dict[str, Optional[int]]] = {}
         self._server_limits_seeded = False
+        # The graph module's version on the node reads and writes go to (the master), read with
+        # its limits as the provider connects and again after a failover, and the event that says
+        # that read is done: whether the top level may seek its roots in an index
+        # (``_roots_by_index``). None until read.
+        self._graph_module_version: Optional[int] = None
+        self._graph_module_read: Optional[asyncio.Event] = None
         self._proj_graph = None  # Dedicated projection graph (when mode = "dedicated")
         self._pool = None       # Graph query pool (used by FalkorDB)
         self._redis_pool = None  # Separate pool for Redis data-structure ops (caching, SADD, etc.)
@@ -3751,15 +3758,23 @@ class FalkorDBProvider(GraphDataProvider):
         if self._server_limits_seeded or self._db is None:
             return
         self._server_limits_seeded = True
+        generation, version_read = self._conn_generation, asyncio.Event()
+        self._graph_module_read = version_read
 
         async def _run():
             try:
                 from backend.app.providers.shard_capacity import read_shard_memory
-                reading = await read_shard_memory(
-                    self._db, mode=getattr(self._conn_cfg, "mode", None),
-                    graph_key=self._graph_name,
-                    timeout=float(os.getenv("FALKORDB_INIT_TIMEOUT", "3")),
-                )
+                try:
+                    reading = await read_shard_memory(
+                        self._db, mode=getattr(self._conn_cfg, "mode", None),
+                        graph_key=self._graph_name,
+                        timeout=float(os.getenv("FALKORDB_INIT_TIMEOUT", "3")),
+                    )
+                    # Unless a failover replaced the node meanwhile: the rebuild reads it again.
+                    if generation == self._conn_generation:
+                        self._graph_module_version = reading.graph_module_version
+                finally:
+                    version_read.set()
                 self.note_server_limits(
                     reading.endpoint,
                     timeout_max_ms=reading.timeout_max_ms,
@@ -3905,6 +3920,11 @@ class FalkorDBProvider(GraphDataProvider):
                 "FalkorDB %s: rebuilt client after failover (generation %d, %s).",
                 self._graph_name, self._conn_generation, self._conn_cfg.describe(),
             )
+            # The new master may run another graph module, under its own limits: what the old one
+            # said is forgotten, and both are read again (``_seed_server_limits``).
+            self._graph_module_version = None
+            self._server_limits_seeded = False
+            self._seed_server_limits()
             # Best-effort close of superseded clients AND pools. Closing the pool
             # alone is not enough in cluster mode: the client is a RedisCluster
             # holding a pool PER node, which the pinned pool does not own. In-flight
@@ -6510,6 +6530,51 @@ class FalkorDBProvider(GraphDataProvider):
         await self._refresh_if_graph_rebuilt()
         return helpers_ready(await self._helpers_stamp(), types)
 
+    async def _roots_by_index(self) -> bool:
+        """Whether the top level may seek its roots (``n.gxPc = 0``) in the stored parent count's
+        index: only where the master's graph module keeps an index's zero entries when it builds
+        the index again from an RDB (``falkordb_engine``). Before 4.22.3 a restart, a failover, a
+        replica's full sync or a GRAPH.COPY leaves that seek finding nothing, while the counts
+        themselves stay whole; a version not read counts as one that loses them. The version is
+        read as the provider connects (``_seed_server_limits``) and waited for here, bounded as
+        that read is: otherwise a provider's first top level would walk every node."""
+        read = getattr(self, "_graph_module_read", None)
+        if read is not None and not read.is_set():
+            try:
+                await asyncio.wait_for(read.wait(), timeout=float(os.getenv("FALKORDB_INIT_TIMEOUT", "3")))
+            except asyncio.TimeoutError:
+                pass
+        return keeps_index_zeros(getattr(self, "_graph_module_version", None))
+
+    def _note_roots_read_live(self) -> None:
+        """A top level read walking each entity's parents on a key whose helpers are trusted
+        (``_roots_by_index``): counted each time (``falkordb_roots_read_live_total``, by
+        ``reason``: the version ``unknown``, or ``unverified``) and logged once every
+        ``_ROW_CAP_LOG_EVERY_S``. Never raises."""
+        try:
+            from backend.app.jobs.metrics import increment
+
+            version = getattr(self, "_graph_module_version", None)
+            increment("falkordb_roots_read_live_total", reason="unknown" if version is None else "unverified")
+            now = time.monotonic()
+            last = getattr(self, "_roots_live_logged_at", None)
+            if last is not None and now - last < _ROW_CAP_LOG_EVERY_S:
+                return
+            self._roots_live_logged_at = now
+            logger.warning(
+                "graph %s: the top level is read walking each entity's parents, not sought in the "
+                "stored parent count's index: %s. Before 4.22.3 a FalkorDB index loses its zero "
+                "entries when it is built again from an RDB (a restart, a failover, a replica's full "
+                "sync: FalkorDB #3512), so the index would miss roots. Upgrade FalkorDB to 4.22.6. "
+                "Logged once every %d min; each read is counted in falkordb_roots_read_live_total.",
+                self._graph_name,
+                "the master's FalkorDB version could not be read" if version is None
+                else f"the master runs FalkorDB {version_name(version)}, not a version verified to keep them",
+                int(_ROW_CAP_LOG_EVERY_S // 60),
+            )
+        except Exception:  # pragma: no cover — telemetry must not mask results
+            pass
+
     async def _root_labels(self) -> List[str]:
         """Every label the key holds but the platform's own (``DERIVED_LABELS``), quoted: where a
         top level found by the stored parent count looks when the read names no entity types. A
@@ -8850,6 +8915,12 @@ class FalkorDBProvider(GraphDataProvider):
         # node whose stored parent count is 0, label by label through that count's index, and each
         # count the stored one; anywhere else both are read live, as below.
         stored = bool(containment_rel_types) and await self._stored_counts(containment)
+        # The roots are sought in that count's index only on an engine whose indexes keep their
+        # zero entries through a reload (``_roots_by_index``), and then on the master; on any other,
+        # each label's nodes with no parent are found walking their parents.
+        indexed = stored and await self._roots_by_index()
+        if stored and not indexed:
+            self._note_roots_read_live()
         # Align entity-type labels/roots to the source's observed spellings (labels are
         # case-sensitive too), so root classification and the label-union filter match.
         root_entity_types = self._alias_entity_types(root_entity_types)
@@ -8938,17 +9009,19 @@ class FalkorDBProvider(GraphDataProvider):
                 return "CALL { " + " UNION ".join(branches) + " }"
             return f"MATCH (n){where_clause}"
 
-        # The stored top level: each label's nodes with no parent, sought in the parent count's
-        # index, then the search and the cursor on the name and identity taken as values — a range
-        # beside the index's equality would be pushed into the index scan and walk it (R6.0).
+        # The stored top level: each label's nodes with no parent — sought in the parent count's
+        # index, or found walking their parents where it can't be trusted — then the search and the
+        # cursor on the name and identity taken as values: a range beside the index's equality
+        # would be pushed into the index scan and walk it (R6.0).
         root_labels = (safe_types if use_label_union else await self._root_labels()) if stored else []
         alias_search = (["(toLower(toString(name)) CONTAINS $search OR toLower(toString(u)) CONTAINS $search)"]
                         if search_query else [])
+        root_test = "n.gxPc = 0" if indexed else "NOT (n)<-[:" + containment_rel_types + "]-()"
 
         def _roots(filters: List[str]) -> str:
             where_clause = (" WHERE " + " AND ".join(filters)) if filters else ""
             return "CALL { " + " UNION ".join(
-                f"MATCH (n:{label}) WHERE n.gxPc = 0 WITH n, n.displayName AS name, {n_of} AS u"
+                f"MATCH (n:{label}) WHERE {root_test} WITH n, n.displayName AS name, {n_of} AS u"
                 f"{where_clause} RETURN n" for label in root_labels) + " }"
 
         # ── Page query ────────────────────────────────────────────────────
@@ -9002,10 +9075,12 @@ class FalkorDBProvider(GraphDataProvider):
                     raise  # connection refused / transient = surface it (breaker -> 503)
                 return None  # never-created / empty key = legitimately no data
 
-        page_result = await self._read_decoded_fresh(
-            _read_page,
-            lambda r: use_label_union and self._decoded_without(getattr(r, "result_set", None), safe_types),
-        )
+        # A replica may run an engine that lost the index's zeros: the index is read on the master.
+        with (read_from_master_only() if indexed else nullcontext()):
+            page_result = await self._read_decoded_fresh(
+                _read_page,
+                lambda r: use_label_union and self._decoded_without(getattr(r, "result_set", None), safe_types),
+            )
 
         nodes: List[GraphNode] = []
         root_type_count = 0
@@ -9076,8 +9151,10 @@ class FalkorDBProvider(GraphDataProvider):
 
             total_count: Optional[int] = 0
             try:
-                count_result = (await self._ro_query(count_cypher, params=count_params, timeout=ct, op="toplevel.count")
-                                if count_cypher is not None else None)
+                with (read_from_master_only() if indexed else nullcontext()):
+                    count_result = (await self._ro_query(count_cypher, params=count_params, timeout=ct,
+                                                         op="toplevel.count")
+                                    if count_cypher is not None else None)
                 if count_result and count_result.result_set:
                     first = count_result.result_set[0]
                     total_count = int(first[0] if isinstance(first, (list, tuple)) else first)

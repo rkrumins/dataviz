@@ -65,9 +65,13 @@ graph's reads live. Not with ``--spikes``, which write and clear the same proper
 FalkorDB is falkordblite's (``pip install 'falkordblite==0.10.0'``): its bundled redis-server and
 FalkorDB module, started on a local port with the production module arguments (docker-compose.yml)
 and the stock image's ``RESULTSET_SIZE`` (10,000), persistence off — unless ``--host/--port`` name
-a server. 0.10.0 bundles FalkorDB 4.18.3, production's major (docker-compose pins 4.18.11);
-0.12 and later bundle 6.2, whose planner reads several of these statements differently (the
-ancestor walk becomes an All Node Scan per urn), so the run warns when the major differs. A
+a server. ``FALKORDB_MODULE`` names another module for that redis-server to load (a FalkorDB
+release's ``falkordb-x64.so``). 0.10.0 bundles FalkorDB 4.18.3, production's major (docker-compose
+pins 4.18.11); 0.12 and later bundle 6.2, whose planner reads several of these statements
+differently (the ancestor walk becomes an All Node Scan per urn), so the run warns when the major
+differs. It warns too on an engine whose indexes lose their zero entries when they are built again
+from an RDB (before 4.22.3, and 6.x: ``falkordb_engine``): there the board reads its top level
+walking parents, not from the stored parent count's index, and the report says which (``roots``). A
 second, plain Redis is the provider's cache (the urn→label and chain caches), as in production;
 the urn→label cache is filled as the platform's write path fills it.
 
@@ -177,7 +181,8 @@ class LocalServer:
                "--dbfilename", self.dbfilename, "--daemonize", "no", "--protected-mode", "no",
                "--loglevel", "warning", "--logfile", logfile]
         if self.module_args is not None:
-            cmd += ["--loadmodule", redislite.__falkordb_module__, *self.module_args]
+            module = os.getenv("FALKORDB_MODULE") or redislite.__falkordb_module__
+            cmd += ["--loadmodule", module, *self.module_args]
         # Its own session: a Ctrl-C reaches this process, which stops the server itself.
         self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                      start_new_session=True)
@@ -1840,7 +1845,10 @@ async def main() -> None:
         if rs is not None:
             await client.execute_command("GRAPH.CONFIG", "SET", "RESULTSET_SIZE", rs)
         resultset_size = await config_int(client, "RESULTSET_SIZE")
-        version = falkordb_version(await client.execute_command("MODULE", "LIST"))
+        from backend.app.providers.falkordb_engine import graph_module_version, keeps_index_zeros, version_name
+
+        module_version = graph_module_version(await client.info("modules"))
+        version = version_name(module_version)
         report["server"] = {"host": host, "port": port, "embedded": embedded, "falkordb": version,
                             "resultsetSize": resultset_size,
                             "threadCount": await config_int(client, "THREAD_COUNT"),
@@ -1850,6 +1858,11 @@ async def main() -> None:
             log.warning("FalkorDB %s is not production's %s: plans differ between majors (on 6.x the "
                         "ancestor walk scans every node per urn). falkordblite 0.10.0 bundles 4.18.3.",
                         version, PRODUCTION_FALKORDB)
+        if not keeps_index_zeros(module_version):
+            log.warning("FalkorDB %s loses an index's zero entries when it builds the index again from an "
+                        "RDB (FalkorDB #3512, fixed in 4.22.3): the board reads its top level walking "
+                        "parents here, not from the stored parent count's index. FALKORDB_MODULE can name a "
+                        "4.22 release's falkordb-x64.so.", version)
 
         cfg = {"host": host, "port": port, "graph": opts.graph, "cache_url": cache_url,
                "resultset_size": resultset_size or 0, "slow_ms": opts.slow_ms}
@@ -1920,6 +1933,9 @@ async def main() -> None:
             log.info("warm %-22s %8.1f ms  rows=%s%s", kind, ms, rows, f"  {err}" if err else "")
         report["warm"] = warm
         report["warmAtRowCap"] = dict(rec.capped)
+        # How the top level found its roots: the stored parent count's index, or walking parents.
+        report["roots"] = "index" if any("n.gxPc = 0" in c for c in rec.statements) else "walking parents"
+        log.info("the top level's roots: %s", report["roots"])
         report["plans"] = await explain_all(p, rec.statements, resultset_size or 0)
         if opts.profile:
             report["profile"] = await profile_all(p, rec.statements)
@@ -1986,18 +2002,6 @@ def save(report: Dict[str, Any], path: Optional[str]) -> None:
     if path:
         with open(path, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=1, default=str)
-
-
-def falkordb_version(modules: Any) -> str:
-    """``MODULE LIST``'s graph module version (``41803`` → ``4.18.3``)."""
-    for m in modules or []:
-        entry = m if isinstance(m, dict) else dict(zip(m[::2], m[1::2]))
-        entry = {(k.decode() if isinstance(k, bytes) else k): v for k, v in entry.items()}
-        name = entry.get("name")
-        if (name.decode() if isinstance(name, bytes) else name) == "graph":
-            ver = int(entry.get("ver") or 0)
-            return f"{ver // 10000}.{ver // 100 % 100}.{ver % 100}"
-    return "unknown"
 
 
 async def connect_and_index(cfg: Dict[str, Any]) -> None:

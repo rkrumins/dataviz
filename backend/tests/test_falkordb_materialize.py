@@ -4000,7 +4000,7 @@ def test_the_window_is_asked_of_the_SERVER_not_the_graph_module(monkeypatch):
     async def _fake_read_shard_memory(db, **kw):
         return _types.SimpleNamespace(
             endpoint="10.0.0.1:6379", timeout_max_ms=None, query_mem_capacity=None,
-            thread_count=None, timeout_default_ms=None,
+            thread_count=None, timeout_default_ms=None, graph_module_version=None,
         )
 
     from backend.app.providers import shard_capacity as _sc
@@ -4016,6 +4016,7 @@ def test_the_window_is_asked_of_the_SERVER_not_the_graph_module(monkeypatch):
 
     p = object.__new__(mat_provider.FalkorDBProvider)
     p._server_limits_seeded = False
+    p._conn_generation = 0
     p._db = facade
     p._conn_cfg = _types.SimpleNamespace(mode="cluster")
     p._graph_name = "g1"

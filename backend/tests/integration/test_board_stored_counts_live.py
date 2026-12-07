@@ -19,7 +19,11 @@ do), the very next read counts live, and still answers the same.
 The top level, trusted, is each label's nodes whose stored parent count is 0 (R6.3b): the same
 entities as walking each node's parents, with no type named (every label the key holds but the
 platform's own) as with types named, at a cursor, by a search and descending; each statement
-seeks them in that count's index.
+seeks them in that count's index. Where the engine's indexes may have lost their zeros (R6.3h,
+``falkordb_engine``) each label's roots are found walking their parents instead, label by label,
+and answer the same. Each form is pinned here (these keys were never loaded again; the reload
+test is ``test_board_roots_reload_live.py``); the reads that compare answers take whichever form
+the server's version gives.
 
 Needs a FalkorDB at FALKORDB_HOST / FALKORDB_PORT (default localhost:6379) and RUN_FALKOR_LIVE=1;
 seeds its own graphs (deleted after) and keeps the provider's cache in database 1 of that server
@@ -111,6 +115,17 @@ def estate():
     asyncio.run(seed())
     yield cfg, est, sampler
     asyncio.run(_drop(cfg))
+
+
+def _pin_roots(monkeypatch, by_index):
+    """The top level's roots sought in the parent count's index, or found walking parents,
+    whatever the server's version."""
+    from backend.app.providers.falkordb_provider import FalkorDBProvider
+
+    async def _pinned(self):
+        return by_index
+
+    monkeypatch.setattr(FalkorDBProvider, "_roots_by_index", _pinned)
 
 
 async def _provider(cfg):
@@ -402,11 +417,15 @@ def test_parallel_copies_spellings_loops_and_cycles(hand, monkeypatch):
     assert doubled <= {"s:1", "s:2"}, doubled          # the children reached twice
 
 
-def test_the_top_level_by_the_stored_parent_count(hand, monkeypatch):
+@pytest.mark.parametrize("by_index", [True, False], ids=["sought in the index", "walking parents"])
+def test_the_top_level_by_the_stored_parent_count(hand, monkeypatch, by_index):
     """The entities no containment relationship of either spelling reaches: not one held only
     through the other spelling, nor one that holds itself, nor a cycle no way leads into; one with
     only a relationship of another type is. Never the platform's own nodes (the key's stamp).
-    With no type named and with types named, the same as walking each node's parents."""
+    With no type named and with types named, the same as walking each node's parents, whether
+    the roots are sought in the parent count's index or found walking parents."""
+    _pin_roots(monkeypatch, by_index)
+
     async def reads(p):
         kw = dict(limit=20, include_child_count=True)
         return [await p.get_top_level_or_orphan_nodes(**kw),
@@ -420,19 +439,21 @@ def test_the_top_level_by_the_stored_parent_count(hand, monkeypatch):
             await p.close()
 
     stored, sent, counted = asyncio.run(run())
-    assert sent and all("n.gxPc = 0" in c for c in sent), sent
+    assert sent and all(("n.gxPc = 0" in c) is by_index and ("NOT (n)<-[" in c) is not by_index
+                        and "gxCc" in c for c in sent), sent
     assert stored == counted
     for answer in stored:
         assert [n["urn"] for n in answer["nodes"]] == ["d:1", "d:2", "t:6"], answer
         assert answer["total_count"] == 3
 
 
-def test_the_top_level_seeks_its_roots_in_the_parent_counts_index(estate):
+def test_the_top_level_seeks_its_roots_in_the_parent_counts_index(estate, monkeypatch):
     """Each label's branch is an index scan on the parent count: no label scanned, no node's
     relationships walked, at a cursor and with a search too (tested past the WITH)."""
     from backend.scripts import bench_board_scale as bench
 
     cfg, est, s = estate
+    _pin_roots(monkeypatch, True)
 
     async def run():
         p = await _provider(cfg)
@@ -451,3 +472,30 @@ def test_the_top_level_seeks_its_roots_in_the_parent_counts_index(estate):
         assert ops.count("Node By Index Scan") == cypher.count("n.gxPc = 0"), f"{cypher}\n{ops}"
         assert not any(op in ops for op in ("All Node Scan", "Label Scan", "Conditional Traverse")), \
             f"{cypher}\n{ops}"
+
+
+def test_walking_parents_each_label_is_scanned_for_its_roots_never_every_node(estate, monkeypatch):
+    """Where the index can't be trusted, each label's branch scans that label and tests each of its
+    nodes for a parent: never every node of the key. The scan is seen, so a renamed operator
+    can't make the test above pass by finding none."""
+    from backend.scripts import bench_board_scale as bench
+
+    cfg, est, s = estate
+    _pin_roots(monkeypatch, False)
+
+    async def run():
+        p = await _provider(cfg)
+        try:
+            rec = bench.Recorder(p, 0, keep_statements=True)
+            await _top_level(p, est, s)
+            return [(c, (await p._graph.explain(c, seen["params"])).plan)
+                    for c, seen in rec.statements.items() if "NOT (n)<-[" in c and "gxCc" in c]
+        finally:
+            await p.close()
+
+    plans = asyncio.run(run())
+    assert plans
+    for cypher, plan in plans:
+        ops = "\n".join(plan)
+        assert ops.count("Node By Label Scan") == cypher.count("NOT (n)<-["), f"{cypher}\n{ops}"
+        assert "All Node Scan" not in ops and "gxPc" not in cypher, f"{cypher}\n{ops}"

@@ -14,7 +14,10 @@ written whole and trusted (``helpers_keeper.backfill_key``), where the reads tha
 find the top level or walk up take the stored counts — each of those sends at least one statement
 that reads them, so the stored path is the one explained. There, a container's pages also come from
 its sorted set on the cache (R6.5): the read that starts its build, the build, and the pages it
-serves are explained too.
+serves are explained too. The top level there is explained in both its forms, whatever the
+server's version picks (R6.3h): its roots sought in the parent count's index, and found walking
+their parents. A statement that reads every node is explained as well, and must be seen to: a
+renamed operator would otherwise let every read pass.
 
 Needs a FalkorDB: skipped unless one answers at ``FALKORDB_HOST`` / ``FALKORDB_PORT`` (default
 localhost:6379). It seeds its own graph (``boardplans_*``, deleted after) and keeps the provider's
@@ -159,6 +162,25 @@ async def _children_batch(p, e, s):
             include_lineage_edges=True, lineage_scope=scope)
 
 
+def _roots(p, by_index):
+    """The top level's roots sought in the parent count's index, or found walking parents,
+    whatever the server's version (``FalkorDBProvider._roots_by_index``)."""
+    async def _pinned():
+        return by_index
+
+    p._roots_by_index = _pinned
+
+
+async def _top_level_by_index(p, e, s):
+    _roots(p, True)
+    await _top_level(p, e, s)
+
+
+async def _top_level_walking_parents(p, e, s):
+    _roots(p, False)
+    await _top_level(p, e, s)
+
+
 async def _top_level(p, e, s):
     kw = dict(root_entity_types=["domain"], limit=20, include_child_count=True)
     first = await p.get_top_level_or_orphan_nodes(entity_types=["domain", "folder", "table", "column"], **kw)
@@ -232,7 +254,8 @@ READS = {
     "children page at a cursor and an offset": _children_offset_and_cursor,
     "children pages from a set": _children_from_a_set,
     "children batch": _children_batch,
-    "top-level page": _top_level,
+    "top-level page": _top_level_by_index,
+    "top-level page walking parents": _top_level_walking_parents,
     "ancestor chains": _ancestor_chains,
     "nodes by urn": _nodes_by_urn,
     "edges between": _edges_between,
@@ -244,8 +267,10 @@ READS = {
 # The reads that take the stored counts on a key whose helpers are trusted.
 ON_HELPERS = {"children page", "children page at a cursor and an offset", "children pages from a set",
               "children batch",
-              "top-level page", "ancestor chains", "nodes by urn", "a type's page",
-              "a type's page in stored order"}
+              "top-level page", "top-level page walking parents", "ancestor chains", "nodes by urn",
+              "a type's page", "a type's page in stored order"}
+#: What a read on the helpers must send to be the form it is named for.
+SENDS = {"top-level page": "n.gxPc = 0", "top-level page walking parents": "NOT (n)<-["}
 
 
 async def _explained(cfg, estate, sampler, read):
@@ -272,11 +297,30 @@ def test_board_read_plans_on_indexes(seeded, name):
     if on_helpers and name in ON_HELPERS:
         assert any("gxCc" in cypher or "gxPc" in cypher for cypher, _ in plans), \
             f"{name}: no statement read the stored counts"
+    if on_helpers and name in SENDS:
+        assert any(SENDS[name] in cypher for cypher, _ in plans), f"{name}: sent no {SENDS[name]!r}"
     if on_helpers and name == "children pages from a set":
         assert any("UNWIND $urns AS u" in cypher for cypher, _ in plans), f"{name}: no page came from the set"
     scans = [(cypher, plan) for cypher, plan in plans if any("All Node Scan" in line for line in plan)]
     assert not scans, f"{name}: {len(scans)} of {len(plans)} statements scan every node:\n" + "\n\n".join(
         f"{cypher}\n" + "\n".join(plan) for cypher, plan in scans)
+
+
+def test_a_statement_that_reads_every_node_is_seen_to(seeded):
+    """The control: the operator the reads above must not plan is named as this engine names it."""
+    from backend.scripts import bench_board_scale as bench
+
+    cfg, _estate, _sampler, _on_helpers = seeded
+
+    async def run():
+        p = await bench.connect(cfg)
+        try:
+            return (await p._graph.explain("MATCH (n) WHERE n.displayName = $name RETURN n", {"name": "x"})).plan
+        finally:
+            await p.close()
+
+    plan = asyncio.run(run())
+    assert any("All Node Scan" in line for line in plan), plan
 
 
 def test_the_helpers_keeper_seeks_the_nodes_it_reads_and_writes(seeded):
