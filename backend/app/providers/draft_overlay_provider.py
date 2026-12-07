@@ -699,10 +699,16 @@ class DraftOverlayProvider:
         """A page in MAIN's order: `has_more` and `next_offset` are the base's, so a
         draft that deletes rows can't end paging early and the draft's new nodes —
         on the first page only — can't push the next page past rows of main. That page holds
-        at most ``limit`` of them; the rest follow main's last page, at ``_TAIL_OFFSET``."""
+        at most ``limit`` of them; the rest follow main's last page, at ``_TAIL_OFFSET``.
+
+        With changes of its own, a type's pages are read by name whatever order was asked: what
+        it made has no place in the order the store keeps main's. The page says so
+        (``NodePage.order``), and a list paged in stored order starts again."""
         d = await self._delta_()
         if d.empty:
             return await self._base.get_nodes_page(query)
+        if query.order or query.cursor:
+            query = query.model_copy(update={"order": None, "cursor": None})
         offset, limit = query.offset or 0, query.limit or 100
         created = self._created_for(d, query)
         head = len(created) if query.urns else limit        # a lookup serves all it names at once

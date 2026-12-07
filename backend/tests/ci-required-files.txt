@@ -379,6 +379,7 @@ tests/test_transfer_jobs.py
 tests/test_trash_purge_state.py
 tests/test_type_change_roundtrip.py
 tests/test_type_counts.py
+tests/test_type_pages_stored.py
 tests/test_typed_compiler.py
 tests/test_typed_patch_merge.py
 tests/test_update_progress.py

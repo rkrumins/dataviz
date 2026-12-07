@@ -297,8 +297,9 @@ async def test_nodes_page_endpoint_returns_the_position(page_client):
     resp = await client.post("/api/v1/test-ws/graph/nodes/page",
                              json={"query": {"entityTypes": ["system"], "limit": 1, "offset": 7}})
     assert resp.status_code == 200, resp.text
+    # A page by name says so, and has no cursor: the next page starts at its offset.
     assert resp.json() == {"nodes": [resp.json()["nodes"][0]], "hasMore": True, "nextOffset": 8,
-                           "totalCount": None}
+                           "totalCount": None, "order": "name", "nextCursor": None}
     assert engine.queries[-1].entity_types == ["system"]
 
 

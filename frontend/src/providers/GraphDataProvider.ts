@@ -490,6 +490,14 @@ export interface NodeQuery {
 
     /** Pagination limit */
     limit?: number
+
+    /**
+     * 'stored': one entity type's entities in the order the server keeps them, a page at a time
+     * from `cursor` (the previous page's `nextCursor`) — for a type too large to sort by name on
+     * every page. A server that can't answers by name, and says so (`NodePage.order`).
+     */
+    order?: 'name' | 'stored'
+    cursor?: string
 }
 
 /** One page of a node query. `nextOffset` is where the next page starts, in the
@@ -518,6 +526,10 @@ export interface NodePage {
      *  null/absent = unknown (a later page, a draft with changes, an older server,
      *  a count over its time budget). */
     totalCount?: number | null
+    /** How the page is ordered (absent: by name). 'stored' only where it was asked for and
+     *  served; then the next page starts at `nextCursor`. */
+    order?: 'name' | 'stored'
+    nextCursor?: string | null
 }
 
 export interface EdgeQuery {

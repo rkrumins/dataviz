@@ -278,6 +278,13 @@ Every new capability ships behind its own switch, off by default.
     take in what it created and removed, marked "≈" where some of its changes can't be accounted
     exactly. Where the server can't count cheaply, the statistics answer, as before. The
     statistics' tag counts are now whole: on the stock image they stopped at 10,000 tagged entities.
+  - **A large type is listed in the order the store keeps it:** in the Types tab, a type of 25,000
+    or more is paged by a cursor in the order FalkorDB keeps it (`POST /nodes/page` with
+    `order: "stored"`), where every page by name sorted the whole type on the server first. A page
+    reads a window of ids at a time and costs the same wherever it falls in the list. The list says
+    how it is ordered, and its find box still finds by name. A draft with changes of its own, and a
+    graph read from version control's tables, answer by name and say so, and the tab lists by name.
+    Every page now says how it is ordered (`order`, `nextCursor`).
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

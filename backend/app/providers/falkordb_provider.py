@@ -279,6 +279,26 @@ def _decode_keyset_cursor(cursor: str, sort_direction: str = "asc") -> Tuple[str
     return str(data.get("n", "")), data.get("u") or None
 
 
+#: A type's pages in stored order (``FalkorDBProvider._stored_page``): the ids its first window
+#: spans, and how many ids a page reads past before it goes back with what it has.
+_STORED_FIRST_WINDOW = 4_096
+_STORED_SPAN = 1 << 20
+_STORED_CURSOR = re.compile(r"s1\.(-1|0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+
+
+def _encode_stored_cursor(after: int, listed: int) -> str:
+    """Where a type's next page in stored order starts: past internal id ``after``, with
+    ``listed`` of its entities listed before it."""
+    return f"s1.{after}.{listed}"
+
+
+def _decode_stored_cursor(cursor: str) -> Tuple[int, int]:
+    match = _STORED_CURSOR.fullmatch(cursor)
+    if match is None:
+        raise CursorMismatchError("a stored-order cursor that can't be read")
+    return int(match.group(1)), int(match.group(2))
+
+
 def _keyset_sort_key(node: Any) -> Tuple[bool, str, str]:
     """Sort rows the same way the ASC keyset does: (displayName, urn), nulls last."""
     name = getattr(node, "display_name", None)
@@ -7182,12 +7202,114 @@ class FalkorDBProvider(GraphDataProvider):
                     break
         return nodes
 
+    def _stored_order_label(self, query: NodeQuery) -> Optional[str]:
+        """The one label a type's page in stored order reads (``_stored_page``), or None where
+        that order can't serve the query, which is then read by name: not asked for, a type the
+        key holds under more than one label, a lookup by urn, a filter of any kind, or a later
+        page without the cursor the one before it gave."""
+        if (query.order != "stored" or not query.entity_types or query.urns or query.tags
+                or query.search_query or query.property_filters or query.tag_filters
+                or query.name_filter or (query.offset and not query.cursor)):
+            return None
+        labels = {_sanitize_label(t) for t in self._alias_entity_types([str(t) for t in query.entity_types])}
+        return labels.pop() if len(labels) == 1 else None
+
+    async def _any_node_past(self, node_id: int) -> bool:
+        """Whether the store holds a node of any type past internal id ``node_id``: a seek on
+        ids, which costs the same however large the store."""
+        res = await self._ro_query("MATCH (n) WHERE ID(n) > $id RETURN ID(n) LIMIT 1", {"id": node_id},
+                                   timeout=self._NODES_QUERY_TIMEOUT, op="nodes.end")
+        return bool(res.result_set)
+
+    async def _stored_page(self, query: NodeQuery, label: str) -> NodePage:
+        """A page of one type as the store keeps it: ascending internal id, from the cursor.
+
+        It reads a window of ids at a time and leaves no range open: FalkorDB sorts everything a
+        range holds before its LIMIT, so a window costs what it spans. A window that comes back
+        short has been read to its end, and the next spans four times as many ids, so a sparse
+        type costs a few statements. Past ``_STORED_SPAN`` ids the page goes back with what it
+        has, never empty while the type has more. The type is done once as many have been listed
+        as it holds (counted without a scan, as ``count_entity_types``), or once no node of any
+        type lies past the last window.
+
+        Under edits while paging, as with offset pages by name: an entity removed behind the
+        cursor leaves one at the end unlisted, and one made behind it is missed, until the list
+        starts again."""
+        limit = query.limit or 100
+        first = query.cursor is None
+        after, listed = (-1, 0) if first else _decode_stored_cursor(query.cursor)
+        try:
+            res = await self._ro_query(f"MATCH (n:{label}) RETURN count(n)",
+                                       timeout=self._NODES_QUERY_TIMEOUT, op="nodes.count")
+        except Exception as e:
+            if await self._is_verified_missing_graph(e):     # a key never made holds nothing
+                return NodePage(nodes=[], hasMore=False, nextOffset=listed,
+                                totalCount=0 if first else None, order="stored")
+            raise
+        held = int(res.result_set[0][0]) if res.result_set else 0
+
+        # Child counts as get_nodes reads them, for the page's rows only (after its LIMIT).
+        counted = ""
+        if query.include_child_count:
+            containment = list(self._get_containment_edge_types())
+            rels = "|".join(_sanitize_label(t) for t in containment)
+            if rels and await self._stored_counts(containment):
+                counted = f", {_stored_count('n')}"
+            elif rels:
+                counted = f", size([(n)-[:{rels}]->(child) | 1])"
+            else:
+                counted = ", 0"
+        cypher = (f"MATCH (n:{label}) WHERE ID(n) > $after AND ID(n) <= $upto "
+                  f"WITH n ORDER BY ID(n) LIMIT $need RETURN n, ID(n){counted}")
+
+        nodes: List[GraphNode] = []
+        read, spanned, width = 0, 0, _STORED_FIRST_WINDOW
+        done = listed >= held
+        while not done and read < limit:
+            params = {"after": after, "upto": after + width, "need": limit - read}
+            res = await self._read_decoded_fresh(
+                lambda q=params: self._ro_query(cypher, q, timeout=self._NODES_QUERY_TIMEOUT, op="nodes.page"),
+                lambda r: self._decoded_without(getattr(r, "result_set", None), [label]))
+            rows = res.result_set or []
+            for row in rows:
+                node = self._extract_node_from_result(row[0])
+                if node is None:
+                    continue
+                if len(row) > 2:
+                    node.child_count = int(row[2])
+                    if node.properties:
+                        node.properties["childCount"] = int(row[2])
+                nodes.append(node)
+            read += len(rows)
+            if len(rows) == params["need"]:          # the window holds more than the page took
+                after = int(rows[-1][1])
+                continue
+            after = params["upto"]                   # the window is read to its end
+            spanned += width
+            done = listed + read >= held or not await self._any_node_past(after)
+            if not done and read and spanned >= _STORED_SPAN:
+                break
+            width *= 4
+        listed += read
+        more = not done and listed < held
+        return NodePage(nodes=nodes, hasMore=more, nextOffset=listed,
+                        totalCount=held if first else None, order="stored",
+                        nextCursor=_encode_stored_cursor(after, listed) if more else None)
+
     async def get_nodes_page(self, query: NodeQuery) -> NodePage:
         """The interface's page and, on a FIRST page of entity types, how many
         nodes the whole query matches: a layer column's total. Best-effort and
         display-only, like the top-level count: None when it misses its short
         budget or the store refuses it. Later pages carry none (the client keeps the first page's); a
-        first page that holds everything is its own count."""
+        first page that holds everything is its own count.
+
+        A type's page asked for in stored order is read as the store keeps it where that order
+        can serve the query (``_stored_page``); otherwise by name, and the page says which."""
+        if query.order == "stored":
+            await self._ensure_connected()
+            label = self._stored_order_label(query)
+            if label is not None:
+                return await self._stored_page(query, label)
         page = await super().get_nodes_page(query)
         if query.offset or not query.entity_types or query.urns:
             return page

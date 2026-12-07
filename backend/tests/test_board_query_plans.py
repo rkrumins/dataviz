@@ -195,6 +195,19 @@ async def _type_page(p, e, s):
     await p.get_nodes_page(NodeQuery(entityTypes=["table"], searchQuery="t", offset=50, limit=50))
 
 
+async def _type_page_stored(p, e, s):
+    from backend.common.models.graph import NodeQuery
+
+    # As the Types tab pages a type of 25,000 or more: as the store keeps it, from its cursor; and
+    # the seek on ids a page sends once a window comes back short, to learn where the store ends.
+    page = await p.get_nodes_page(NodeQuery(entityTypes=["table"], order="stored", offset=0, limit=50))
+    assert page.order == "stored" and page.nodes
+    if page.has_more:
+        await p.get_nodes_page(NodeQuery(entityTypes=["table"], order="stored", cursor=page.next_cursor,
+                                         offset=page.next_offset, limit=50))
+    assert await p._any_node_past(-1)
+
+
 READS = {
     "children page": _children_page,
     "children page at a cursor and an offset": _children_offset_and_cursor,
@@ -205,11 +218,13 @@ READS = {
     "edges between": _edges_between,
     "type counts": _type_counts,
     "a type's page": _type_page,
+    "a type's page in stored order": _type_page_stored,
 }
 
 # The reads that take the stored counts on a key whose helpers are trusted.
 ON_HELPERS = {"children page", "children page at a cursor and an offset", "children batch",
-              "top-level page", "ancestor chains", "nodes by urn", "a type's page"}
+              "top-level page", "ancestor chains", "nodes by urn", "a type's page",
+              "a type's page in stored order"}
 
 
 async def _explained(cfg, estate, sampler, read):

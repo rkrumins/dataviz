@@ -294,6 +294,18 @@ jobs:
         run: |
           python -m pytest tests/integration/test_type_counts_live.py -q
 
+      # A type's pages in the order the store keeps it: every entity once, in id order, across
+      # other nodes and edits ahead of the cursor; a draft with changes by name.
+      - name: The board's type pages in stored order, live
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        env:
+          RUN_FALKOR_LIVE: "1"
+          FALKORDB_HOST: localhost
+          FALKORDB_PORT: "6379"
+        run: |
+          python -m pytest tests/integration/test_type_pages_stored_live.py -q
+
       # The board's reads plan on indexes: no statement any of them sends scans every node, on a
       # key that counts live and on one whose helpers are trusted.
       - name: The board's query plans

@@ -21,6 +21,9 @@ import { useBoardActions } from '../boardContext'
 const ROW_H = 32
 /** Entities a page of a type brings. */
 export const TYPE_PAGE = 50
+/** A type this large is listed in the order the server keeps it (unless searched): each page of
+ *  it by name would sort the whole type on the server. */
+export const STORED_FROM = 25_000
 
 function lookOf(type: { visual?: { icon?: string; color?: string } } | undefined, id: string) {
   return { icon: type?.visual?.icon ?? generateIconFallback(id), color: type?.visual?.color ?? generateColorFromType(id) }
@@ -97,7 +100,10 @@ export const TypesPanel = memo(function TypesPanel() {
   )
 })
 
-interface Pages { nodes: GraphNode[]; nextOffset: number; hasMore: boolean; total: number | null }
+interface Pages {
+  nodes: GraphNode[]; nextOffset: number; nextCursor: string | null; hasMore: boolean; total: number | null
+  order: 'name' | 'stored'
+}
 
 /** One type's entities, a page at a time from the server, and a find box over them. */
 function TypeEntities({ typeId, name, total, approximate, look, onBack }: {
@@ -112,27 +118,46 @@ function TypeEntities({ typeId, name, total, approximate, look, onBack }: {
   const [failed, setFailed] = useState(false)
   // Each ask is numbered: an answer to an ask overtaken (a new word, the type left) is dropped.
   const ask = useRef(0)
-  const load = useCallback(async (offset: number) => {
+  // How the list's pages are ordered, once its first page is in.
+  const listOrder = useRef<Pages['order'] | null>(null)
+  const stored = !asked && total != null && total >= STORED_FROM
+  const load = useCallback(async (offset: number, cursor: string | null) => {
     if (!provider) return
     const n = ++ask.current
     setLoading(true)
     setFailed(false)
     try {
-      const page = await provider.getNodesPage({ entityTypes: [typeId], ...(asked ? { searchQuery: asked } : {}), offset, limit: TYPE_PAGE })
+      const page = await provider.getNodesPage({
+        entityTypes: [typeId], ...(asked ? { searchQuery: asked } : {}),
+        ...(stored ? { order: 'stored' as const, ...(cursor ? { cursor } : {}) } : {}),
+        offset, limit: TYPE_PAGE,
+      })
       if (n !== ask.current) return
+      const order = page.order ?? 'name'
+      if (offset > 0 && order !== listOrder.current) {
+        // A page in another order than the list's (a draft's first change since answers by
+        // name): the list starts again, in that order.
+        listOrder.current = null
+        setPages(null)
+        void load(0, null)
+        return
+      }
+      listOrder.current = order
       setPages((cur) => ({
         nodes: offset === 0 || !cur ? page.nodes : [...cur.nodes, ...page.nodes],
         nextOffset: page.nextOffset,
+        nextCursor: page.nextCursor ?? null,
         hasMore: page.hasMore,
         total: offset === 0 ? page.totalCount ?? null : cur?.total ?? null,
+        order,
       }))
     } catch {
       if (n === ask.current) setFailed(true)
     } finally {
       if (n === ask.current) setLoading(false)
     }
-  }, [provider, typeId, asked])
-  useEffect(() => { setPages(null); void load(0) }, [load])
+  }, [provider, typeId, asked, stored])
+  useEffect(() => { listOrder.current = null; setPages(null); void load(0, null) }, [load])
 
   const nodes = pages?.nodes ?? []
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -173,6 +198,11 @@ function TypeEntities({ typeId, name, total, approximate, look, onBack }: {
             </button>
           )}
         </label>
+        {pages?.order === 'stored' && (
+          <p className="mt-1.5 px-0.5 text-[11px] text-ink-muted" data-type-order="stored">
+            Listed as stored, not by name: find one by its name above.
+          </p>
+        )}
       </div>
       <div ref={scrollRef} role="list" aria-label={name} className="relative flex-1 min-h-0 overflow-auto custom-scrollbar">
         <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
@@ -197,7 +227,7 @@ function TypeEntities({ typeId, name, total, approximate, look, onBack }: {
                     type="button"
                     className={cn('ml-3 h-7 px-2 rounded-md text-[11.5px] font-medium text-accent-lineage hover:bg-accent-lineage/10', loading && 'opacity-60')}
                     disabled={loading}
-                    onClick={() => void load(pages?.nextOffset ?? nodes.length)}
+                    onClick={() => void load(pages?.nextOffset ?? nodes.length, pages?.nextCursor ?? null)}
                   >
                     {loading ? 'Loading…' : 'Load more'}
                   </button>
@@ -213,7 +243,7 @@ function TypeEntities({ typeId, name, total, approximate, look, onBack }: {
           <p className="px-4 py-3 text-[12px] text-ink-muted">{asked ? `No ${name.toLowerCase()} match “${asked}”.` : `No ${name.toLowerCase()}.`}</p>
         )}
         {failed && (
-          <button type="button" className="mx-4 my-2 text-[11.5px] text-accent-lineage hover:underline" onClick={() => void load(pages?.nextOffset ?? 0)}>
+          <button type="button" className="mx-4 my-2 text-[11.5px] text-accent-lineage hover:underline" onClick={() => void load(pages?.nextOffset ?? 0, pages?.nextCursor ?? null)}>
             Couldn’t load — retry
           </button>
         )}

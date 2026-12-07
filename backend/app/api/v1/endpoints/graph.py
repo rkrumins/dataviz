@@ -3891,7 +3891,12 @@ async def query_nodes_page(
     Only what pages losslessly is accepted: entity types (optionally a search).
     Property / tag / name filters are applied AFTER the database's SKIP/LIMIT, so
     a filtered page's length says nothing about what follows; a URN lookup is not
-    a feed. Those stay on /nodes/query."""
+    a feed. Those stay on /nodes/query.
+
+    ``order: "stored"`` pages one type as the store keeps it, from the previous
+    page's ``nextCursor``, where the provider can (FalkorDB, outside a draft with
+    changes); otherwise the page is by name and says so (``order``). A cursor that
+    can't be read is a 400."""
     if not query.entity_types or query.urns or query.property_filters or query.tag_filters or query.name_filter:
         raise HTTPException(
             status_code=422,
@@ -3901,19 +3906,22 @@ async def query_nodes_page(
     async def compute() -> NodePage:
         return await engine.get_nodes_page(query)
 
-    scope = _cache_scope(engine)
-    if scope is None:
-        return await _bounded_compute(engine, compute)()
-    return await get_graph_cache().get_or_compute(
-        scope=scope,
-        endpoint=ENDPOINT_NODES_QUERY,
-        # Same namespace as /nodes/query, never the same key: the answers differ.
-        params={**_node_query_cache_params(query), "paged": True},
-        compute=_bounded_compute(engine, compute),
-        model_cls=NodePage,
-        on_stale=lambda: response.headers.__setitem__("X-Cache-Status", "stale-fallback"),
-        expected_compute_s=_compute_budget(ENDPOINT_NODES_QUERY),
-    )
+    try:
+        scope = _cache_scope(engine)
+        if scope is None:
+            return await _bounded_compute(engine, compute)()
+        return await get_graph_cache().get_or_compute(
+            scope=scope,
+            endpoint=ENDPOINT_NODES_QUERY,
+            # Same namespace as /nodes/query, never the same key: the answers differ.
+            params={**_node_query_cache_params(query), "paged": True},
+            compute=_bounded_compute(engine, compute),
+            model_cls=NodePage,
+            on_stale=lambda: response.headers.__setitem__("X-Cache-Status", "stale-fallback"),
+            expected_compute_s=_compute_budget(ENDPOINT_NODES_QUERY),
+        )
+    except CursorMismatchError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 def _node_query_cache_params(query) -> dict:
