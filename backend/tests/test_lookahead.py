@@ -130,9 +130,9 @@ async def test_a_cancelled_caller_leaves_no_read_running():
 
     async def caller():
         async with contextlib.aclosing(ahead(src.gen())) as read:
-            async for _item in read:
-                started.set()
-                await asyncio.sleep(10)
+            await anext(read)
+            started.set()
+            await asyncio.sleep(10)
 
     task = asyncio.ensure_future(caller())
     await started.wait()
@@ -148,9 +148,8 @@ async def test_a_cancelled_caller_leaves_no_read_running():
 async def test_an_error_on_an_item_never_asked_for_is_not_raised():
     src = _Source(3, fail_at=1, slow=0.0)
     async with contextlib.aclosing(ahead(src.gen())) as read:
-        async for item in read:
-            await asyncio.sleep(0.02)            # item 1's read fails meanwhile
-            break
+        item = await anext(read)
+        await asyncio.sleep(0.02)                # item 1's read fails meanwhile
     assert item == 0 and src.closed
 
 
