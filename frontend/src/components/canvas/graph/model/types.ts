@@ -120,6 +120,9 @@ export interface VisibleAlias extends ItemBase {
   of: string
   /** The container that draws that entity (null: the top of the board). */
   owner: string | null
+  /** A loop tile: the entity is on the way here — the focus, or a container this one is inside —
+   *  so it holds what this tile is in (a containment cycle). */
+  loop?: true
 }
 
 export type VisibleItem = VisibleEntity | VisibleRow | VisibleMore | VisibleSkeleton | VisibleAlias

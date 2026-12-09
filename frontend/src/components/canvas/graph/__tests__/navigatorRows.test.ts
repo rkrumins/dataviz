@@ -357,7 +357,8 @@ describe('the navigator’s rows, kept from one landing to the next', () => {
           const all = x.nodes.map((n) => n.id)
           const picked = new Set(all.length === 0 ? [] : open.map((i) => all[i % all.length]))
           const expanded = mostlyOpen ? new Set(all.filter((id) => !picked.has(id))) : picked
-          expect(navigatorRows(input(x, { expanded, query })).rows)
+          // Before R7.4 a loop's closing step listed nothing: all else is listed as it was.
+          expect(navigatorRows(input(x, { expanded, query })).rows.filter((r) => r.kind !== 'alias' || !r.loop))
             .toEqual(oncePerEntity(navigatorRowsBefore(input(x, { expanded, query })).rows, input(x, { expanded, query })))
         }
         let made = 0
@@ -428,5 +429,31 @@ describe('a chain deeper than the board opens', () => {
     const found = navigatorRows(deep(est, { query: 'c19999' }))
     expect(found.matches).toBe(1)
     expect(entityRows(found.rows)).toHaveLength(DEPTH_MAX + 1)
+  })
+})
+
+describe('a containment loop', () => {
+  const pick = (rows: readonly NavRow[]) => rows.map((r) => r.kind === 'alias'
+    ? ['alias', r.of, r.depth, r.owner, !!r.loop]
+    : r.kind === 'entity' ? ['entity', r.id, r.depth, r.place] : [r.kind, r.id])
+
+  it('lists where a loop closes as a row naming where the entity is listed, with nothing below it', () => {
+    const est: Estate = {
+      nodes: [node('r', 'container', 'r', 1), node('a', 'container', 'a', 1), node('b', 'container', 'b', 1)],
+      edges: [contains('r', 'a'), contains('a', 'b'), contains('b', 'a')],
+    }
+    const rows = navigatorRows(input(est, { expanded: new Set(['r', 'a', 'b']) })).rows
+    expect(pick(rows)).toEqual([
+      ['entity', 'r', 0, 'board'], ['entity', 'a', 1, 'board'], ['entity', 'b', 2, 'board'], ['alias', 'a', 3, 'r', true],
+    ])
+  })
+
+  it('focused inside a loop nothing else holds, lists the focus at the top, and the loop under it', () => {
+    const est: Estate = {
+      nodes: [node('a', 'container', 'a', 1), node('b', 'container', 'b', 1)],
+      edges: [contains('a', 'b'), contains('b', 'a')],
+    }
+    const rows = navigatorRows(input(est, { expanded: new Set(['b']), scope: ['a'], scopeRootId: 'a' })).rows
+    expect(pick(rows)).toEqual([['entity', 'a', 0, 'scope'], ['entity', 'b', 1, 'board'], ['alias', 'a', 2, null, true]])
   })
 })

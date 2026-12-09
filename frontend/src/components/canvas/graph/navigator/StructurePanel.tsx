@@ -503,10 +503,13 @@ const NavAliasRow = memo(function NavAliasRow({ row, focused, onGo, onFocusRow }
       aria-posinset={row.posInSet}
       aria-setsize={row.setSize}
       aria-selected={false}
-      aria-label={`${name}, listed ${where}`}
+      aria-label={row.loop ? `${name} holds this, listed ${where}` : `${name}, listed ${where}`}
       data-row={row.id}
       data-alias-of={row.of}
-      title={`${name} is in here too. It is listed ${where}, with what it holds.`}
+      {...(row.loop ? { 'data-alias-loop': '' } : {})}
+      title={row.loop
+        ? `${name} holds this, and this is inside it: a containment loop. It is listed ${where}, with what it holds.`
+        : `${name} is in here too. It is listed ${where}, with what it holds.`}
       className={cn(
         'gx-nav-row group/nav relative h-full mx-1.5 rounded-lg flex items-center gap-1.5 pr-2 cursor-pointer select-none',
         'hover:bg-black/[0.04] dark:hover:bg-white/[0.06]',
@@ -525,7 +528,7 @@ const NavAliasRow = memo(function NavAliasRow({ row, focused, onGo, onFocusRow }
       <span className="gx-nav-name flex-1 min-w-0 truncate text-[12.5px] text-ink-muted">{name}</span>
       {/* Where its row is, before its name gives way: what this row is for. */}
       <span className="flex-shrink-0 max-w-[55%] min-w-0 flex items-center gap-0.5 text-[11px] text-ink-muted/80">
-        <span className="truncate">{row.owner == null ? 'top level' : `in ${owner.name}`}</span>
+        <span className="truncate">{row.loop ? '↻ ' : ''}{row.owner == null ? 'top level' : `in ${owner.name}`}</span>
         <ChevronRight className="w-3 h-3 flex-shrink-0" aria-hidden />
       </span>
     </div>

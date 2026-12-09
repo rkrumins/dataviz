@@ -94,6 +94,28 @@ describe('what going to an entity changes', () => {
     expect(planIsDone(revealPlan('target', input({ windowOf: (id) => (id === 'c' ? plenty : FRAME) })), [])).toBe(true)
   })
 
+  it('focuses inside a first step the board cannot draw at its top — a loop — at once', () => {
+    // a and b hold each other: the way to a is b, which a holds, so b is never at the top.
+    const plan = revealPlan('a', input({
+      path: ['b'], expanded: new Set(), kidsOf: (id) => (id === 'b' ? ['a'] : ['b']), atTop: (id) => id !== 'b',
+    }))
+    expect(plan).toEqual({ scope: ['b'], open: [], widen: {}, keep: [] })
+    // At the top, as before.
+    expect(revealPlan('a', input({ path: ['b'], expanded: new Set(), kidsOf: () => ['a'], atTop: () => true })).scope).toEqual([])
+  })
+
+  it('focuses inside what brings a step 64 levels or more below the focus within reach', () => {
+    // p0 ⊃ p1 ⊃ … ⊃ p69 ⊃ target: drawn under p5, the target is 64 levels down, drawn closed.
+    const path = Array.from({ length: 70 }, (_, i) => `p${i}`)
+    const deep = (over: Partial<RevealInput> = {}) => input({
+      path, expanded: new Set(path), kidsOf: (id) => [path[path.indexOf(id) + 1] ?? 'target'], ...over,
+    })
+    expect(revealPlan('target', deep({ depthMax: 64 })).scope).toEqual(path.slice(0, 6))
+    // Focused deeper already, it stays.
+    expect(revealPlan('target', deep({ depthMax: 64, scope: path.slice(0, 30) })).scope).toEqual(path.slice(0, 30))
+    expect(revealPlan('target', deep({ depthMax: 70 })).scope).toEqual([])
+  })
+
   it('says when there is nothing left to change', () => {
     expect(planIsDone(revealPlan('target', input({ windowOf: () => ({ ...FRAME, window: 60 }) })), [])).toBe(true)
     expect(planIsDone(revealPlan('target', input()), [])).toBe(false)

@@ -8,9 +8,12 @@
  * widen a window that a Show more would reach the next step with — and keep a step no window
  * reaches (past the window's cap or the room the board has left, or brought by the reveal alone,
  * not by a page) beside its container's window, drawn after it, so going to the 50,000th child of a
- * container draws one card, not fifty thousand.
+ * container draws one card, not fifty thousand. Where the board could never draw the way down — it
+ * starts inside a containment loop, or ends 64 levels or more below the focus — focus inside, at
+ * once, as far as it takes.
  */
 import type { Box } from '../layout/board'
+import { DEPTH_MAX } from './types'
 
 export interface RevealInput {
   /** The containers above the entity, outermost first (as loaded). */
@@ -32,6 +35,11 @@ export interface RevealInput {
   /** The room the board has left (`DrawBudget.room`): windows widen no further than it between
    *  them, and a step past that is kept beside its window. Absent: no limit. */
   room?: number
+  /** Whether the board draws this entity at its top when focused nowhere: not one held by an entity
+   *  that is loaded too (a containment loop). Absent: any. */
+  atTop?: (id: string) => boolean
+  /** How many levels below the focus the board opens (`DEPTH_MAX`). */
+  depthMax?: number
 }
 
 export interface RevealPlan {
@@ -44,10 +52,15 @@ export interface RevealPlan {
   keep: Array<readonly [string | null, string]>
 }
 
-export function revealPlan(id: string, { path, scope, expanded, kidsOf, windowOf, revealOnly, kept, room }: RevealInput): RevealPlan {
+export function revealPlan(id: string, { path, scope, expanded, kidsOf, windowOf, revealOnly, kept, room, atTop, depthMax = DEPTH_MAX }: RevealInput): RevealPlan {
   let left = room ?? Infinity
   let depth = 0
   while (depth < scope.length && depth < path.length && scope[depth] === path[depth]) depth++
+  // Focused inside at once, deeper than the scope they share, where the board could never draw the
+  // way: its first step held by an entity loaded too (a loop), not at the top; or the entity 64
+  // levels or more below the focus, past what the board opens.
+  if (depth === 0 && path.length > 0 && atTop && !atTop(path[0])) depth = 1
+  depth = Math.max(depth, path.length - depthMax)
   const open: string[] = []
   const widen: Record<string, number> = {}
   const keep: Array<readonly [string | null, string]> = []

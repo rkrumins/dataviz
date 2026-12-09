@@ -46,6 +46,8 @@ export interface AliasNodeData extends Record<string, unknown> {
   kind: 'alias'
   of: string
   owner: string | null
+  /** A loop tile (`VisibleAlias.loop`). */
+  loop?: true
 }
 /** A chip at the board's edge: lineage with an entity outside the scope. */
 export interface StubNodeData extends Record<string, unknown> {
@@ -101,7 +103,7 @@ function itemKey(item: VisibleItem): string {
       ].join('|')
     case 'more': return `m|${item.hidden}|${item.depth}|${item.ownerId}|${item.shown ?? ''}|${item.left ?? 0}|${item.full ? 1 : 0}`
     case 'skeleton': return `s|${item.index}`
-    case 'alias': return `a|${item.of}|${item.owner ?? ''}|${item.depth}`
+    case 'alias': return `a|${item.of}|${item.owner ?? ''}|${item.depth}|${item.loop ? 1 : 0}`
     default: return 'r'
   }
 }
@@ -141,7 +143,7 @@ export function toFlowNodes(
           : item.kind === 'more'
             ? { kind: 'more', ownerId: item.ownerId, hidden: item.hidden, depth: item.depth, ...(item.capped ? { shown: item.shown } : {}), ...(item.left ? { left: item.left } : {}), ...(item.full ? { full: true } : {}) }
             : item.kind === 'alias'
-              ? { kind: 'alias', of: item.of, owner: item.owner }
+              ? { kind: 'alias', of: item.of, owner: item.owner, ...(item.loop ? { loop: true as const } : {}) }
               : { kind: 'skeleton', index: item.index }
       const node: BoardNode = {
         id,

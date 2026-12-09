@@ -130,14 +130,37 @@ describe('a child two open containers would draw', () => {
   })
 
   describe('cycles', () => {
-    it('an ancestor met again draws nothing — no alias', () => {
+    it('an ancestor met again is a loop tile: it names the entity, and where that is drawn', () => {
       const est: Estate = {
         nodes: [node('r', 'container', 'R', 1), node('a', 'container', 'A', 1), node('b', 'container', 'B', 1)],
         edges: [contains('r', 'a'), contains('a', 'b'), contains('b', 'a')],
       }
       const vt = tree(est, { expanded: new Set(['r', 'a', 'b']) })
-      expect(vt.children.get('b')).toEqual([])
-      expect(aliases(vt)).toEqual([])
+      expect(vt.children.get('b')).toEqual([aliasId('b', 'a')])
+      expect(vt.items.get(aliasId('b', 'a'))).toEqual({ kind: 'alias', id: aliasId('b', 'a'), parentId: 'b', depth: 3, of: 'a', owner: 'r', loop: true })
+      expect(entity(vt, 'a').parentId).toBe('r')
+    })
+
+    it('focused inside a loop, the focus is a loop tile where it is met again — never drawn inside itself', () => {
+      // a and b hold each other, and nothing else holds either.
+      const est: Estate = {
+        nodes: [node('a', 'container', 'A', 1), node('b', 'container', 'B', 1)],
+        edges: [contains('a', 'b'), contains('b', 'a')],
+      }
+      const vt = tree(est, { expanded: new Set(['a', 'b']), scopeRootId: 'a' })
+      expect(vt.roots).toEqual(['b'])
+      expect(vt.children.get('b')).toEqual([aliasId('b', 'a')])
+      expect(vt.items.get(aliasId('b', 'a'))).toMatchObject({ kind: 'alias', of: 'a', owner: null, loop: true, depth: 1 })
+      expect([...vt.items.values()].filter((i) => i.kind === 'entity').map((i) => i.id)).toEqual(['b'])
+    })
+
+    it('an entity that holds itself is its own loop tile', () => {
+      const est: Estate = { nodes: [node('x', 'container', 'X', 1)], edges: [contains('x', 'x')] }
+      const vt = tree(est, { expanded: new Set(['x']) })
+      expect(vt.roots).toEqual(['x'])
+      expect(entity(vt, 'x')).toMatchObject({ display: 'frame', hiddenChildren: 0, passThrough: false })
+      expect(vt.children.get('x')).toEqual([aliasId('x', 'x')])
+      expect(vt.items.get(aliasId('x', 'x'))).toMatchObject({ kind: 'alias', of: 'x', owner: null, loop: true, depth: 1 })
     })
 
     it('a cycle through two parents draws each entity once', () => {
@@ -174,13 +197,19 @@ describe('with nothing shared, the board is the one it always was', () => {
     ), { numRuns: 100 })
   })
 
-  it('and through a containment cycle', () => {
+  it('and through a containment cycle, but for the loop tile where the cycle closes', () => {
     const est: Estate = {
       nodes: [node('r', 'container', 'R', 1), node('a', 'container', 'A', 1), node('b', 'container', 'B', 2), node('c', 'container', 'C', 0)],
       edges: [contains('r', 'a'), contains('a', 'b'), contains('b', 'a'), contains('b', 'c')],
     }
     const over = { expanded: new Set(['r', 'a', 'b']) }
-    expect(tree(est, over)).toEqual(buildVisibleTreeBefore(input(est, over)))
+    const before = buildVisibleTreeBefore(input(est, over))
+    // Before, b drew nothing for a, while counting it among what it shows.
+    expect(before.children.get('b')).toEqual(['c'])
+    const loop = aliasId('b', 'a')
+    const items = new Map(before.items).set(loop, { kind: 'alias', id: loop, parentId: 'b', depth: 3, of: 'a', owner: 'r', loop: true })
+    const children = new Map(before.children).set('b', [loop, 'c'])
+    expect(tree(est, over)).toEqual({ ...before, items, children })
   })
 })
 

@@ -1489,6 +1489,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       room: L.visible.budget?.room,
       revealOnly: (id) => isRevealOnly(L.nodeIndex.get(id)),
       kept: (container, id) => !!keptHere.get(container ?? TOP)?.has(id),
+      // As the board's top: not an entity held by one loaded too (a containment loop).
+      atTop: (id) => { const p = L.containment.parentEdgeOf.get(id)?.source; return p === undefined || !L.nodeIndex.has(p) },
     })
     // Nothing left to change: what it waits for is loading (or never comes, and the timer gives up).
     if (planIsDone(plan, s.scope)) return

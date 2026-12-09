@@ -65,6 +65,8 @@ export interface AliasRow {
   posInSet: number
   setSize: number
   ancestors: readonly string[]
+  /** Where a containment loop closes: the entity is above this row, and holds it. */
+  loop?: true
 }
 
 export type NavRow = EntityRow | MoreRow | AliasRow
@@ -200,8 +202,13 @@ export function navigatorRows(input: NavigatorInput): Navigator {
     const listed = ids.filter((id) => (!keep || keep.has(id)) && listedHere(id))
     listed.forEach((id, i) => {
       const node = nodeIndex.get(id)
-      if (!node || visiting.has(id)) return
+      if (!node) return
       const at = ancestors.length > 0 ? ancestors[ancestors.length - 1] : null
+      if (visiting.has(id)) {
+        // Above this row, and holding it (a containment loop): a row naming where its own row is.
+        rows.push({ kind: 'alias', id: `alias:${at ?? '__top__'}:${id}`, of: id, owner: rowIn.get(id) ?? null, depth, posInSet: i + 1, setSize: listed.length, ancestors, loop: true })
+        return
+      }
       const listedIn = rowIn.get(id)
       const owner = listedIn !== undefined ? listedIn : ownerOf(id)
       if (owner !== undefined && owner !== at) {
@@ -239,6 +246,10 @@ export function navigatorRows(input: NavigatorInput): Navigator {
     })
   }
 
-  visit(topLevel(nodes, containment, nodeIndex), 0, NO_ANCESTORS, scope.length === 0)
+  // The focus's first step leads to it: held by an entity loaded too (a loop), it is listed at the
+  // top all the same.
+  const tops = topLevel(nodes, containment, nodeIndex)
+  const first = scope[0]
+  visit(first !== undefined && nodeIndex.has(first) && !tops.includes(first) ? [first, ...tops] : tops, 0, NO_ANCESTORS, scope.length === 0)
   return { rows, matches }
 }

@@ -360,8 +360,10 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     return want
   }
 
-  /** The entities on the way to the one walked or placed: met again, one draws nothing (a cycle). */
+  /** The entities on the way to the one walked or placed — the focus first: met again (a cycle),
+   *  one is a loop tile where it closes, never drawn inside itself. */
   const visiting = new Set<string>()
+  if (scopeRootId && nodeIndex.has(scopeRootId)) visiting.add(scopeRootId)
 
   // ── Pass 1: who draws each child ───────────────────────────────────────────
   // A child two open containers would draw (it has two parents, or one of them is the top of the
@@ -465,14 +467,20 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     } else if (open) {
       const drawn: string[] = []
       for (const kid of shown) {
+        const alias = aliasId(id, kid)
+        if (visiting.has(kid)) {
+          // On the way here (a containment cycle): a tile that says it holds this, and where it is
+          // drawn (the focus is drawn nowhere).
+          items.set(alias, { kind: 'alias', id: alias, parentId: id, depth: depth + 1, of: kid, owner: items.get(kid)?.parentId ?? null, loop: true })
+          drawn.push(alias)
+          continue
+        }
         const owner = ownerOf.get(kid)
         if (owner === undefined || owner === id) {
           place(kid, id, depth + 1)
-          // Placed here — not an entity already on the path to it (a containment cycle).
           if (items.get(kid)?.parentId === id) drawn.push(kid)
-        } else if (!visiting.has(kid)) {
+        } else {
           // Drawn where it is owned: here, a card that says so.
-          const alias = aliasId(id, kid)
           items.set(alias, { kind: 'alias', id: alias, parentId: id, depth: depth + 1, of: kid, owner: owner === TOP ? null : owner })
           drawn.push(alias)
         }

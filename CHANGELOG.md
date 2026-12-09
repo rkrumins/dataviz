@@ -615,6 +615,14 @@ Every new capability ships behind its own switch, off by default.
     cards, a pointed card and the overview now stack above the deepest frame the board opens (none
     64 levels down, R7.2), and the scale harness's geometry gate fails any frame stacked at or over
     the lines, or anything else under the cards.
+  - **Containment loops on the board (R7.4):** an entity a loop brings back on the way down — a
+    container inside something it holds, or an entity that holds itself — is drawn as a loop tile,
+    "↻ Holds this", which goes to it. Before, it was left out while its container still counted it
+    as shown, and the focus of a board focused inside a loop was drawn again inside itself. The
+    navigator lists such an entity as a row that names where it is, and lists the focus at its top
+    when the focus sits in a loop (it listed nothing). Going to an entity whose way down starts in a
+    loop, or lies 64 or more levels below the focus, now focuses inside as far as it takes at once,
+    where it waited two seconds and then focused inside the whole way.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

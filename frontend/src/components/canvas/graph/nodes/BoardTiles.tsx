@@ -169,17 +169,20 @@ export const AliasCard = memo(function AliasCard({ data }: NodeProps<BoardNode>)
   useEffect(() => () => { if (pointing.current) focus.show(null) }, [focus])
   if (!alias) return null
   const where = alias.owner == null ? 'at the top level' : `in ${owner.name}`
+  // A loop tile: what it names holds what the tile is in (a containment cycle).
+  const loop = !!alias.loop
   return (
     <button
       type="button"
       className="gx-alias nodrag nopan relative h-full w-full rounded-[14px] border border-dashed bg-canvas-elevated/80 flex items-center gap-2.5 px-2.5 text-left hover:bg-canvas-elevated transition-colors duration-150"
       style={{ borderColor: `${color}73` }}
       data-alias-of={alias.of}
+      {...(loop ? { 'data-alias-loop': '' } : {})}
       onPointerEnter={() => { pointing.current = true; focus.show(alias.of) }}
       onPointerLeave={() => { pointing.current = false; focus.show(null) }}
       onClick={(e) => { e.stopPropagation(); pointing.current = false; focus.show(null); actions.reveal(alias.of) }}
-      aria-label={`${name}, shown ${where} — go there`}
-      title={`${name} is in here too. It is shown ${where}: go there.`}
+      aria-label={loop ? `${name} holds this — go to it` : `${name}, shown ${where} — go there`}
+      title={loop ? `${name} holds this, and this is inside it: a containment loop. Go to it.` : `${name} is in here too. It is shown ${where}: go there.`}
     >
       <span className="gx-icon w-8 h-8 rounded-[10px] flex items-center justify-center flex-shrink-0" style={{ background: `linear-gradient(140deg, ${color}38 0%, ${color}12 100%)` }}>
         <DynamicIcon name={icon} className="w-4 h-4" style={{ color }} />
@@ -187,7 +190,7 @@ export const AliasCard = memo(function AliasCard({ data }: NodeProps<BoardNode>)
       <span className="min-w-0 flex-1">
         <span className="gx-tile-label block truncate text-[13px] font-medium text-ink">{name}</span>
         <span className="gx-detail flex items-center gap-0.5 min-w-0 text-[11px] text-ink-muted">
-          <span className="truncate">Shown {where}</span>
+          <span className="truncate">{loop ? '↻ Holds this' : `Shown ${where}`}</span>
           <ChevronRight className="w-3 h-3 flex-shrink-0" aria-hidden />
         </span>
       </span>
