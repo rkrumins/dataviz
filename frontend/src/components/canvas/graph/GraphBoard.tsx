@@ -39,7 +39,7 @@ import { probe } from '@/lib/probes'
 import { useSearchStore } from '@/store/searchStore'
 import { useBoardTokens } from './boardContext'
 import { useBoardFocus } from './state/boardFocus'
-import { NODE_TYPE, type BoardNode } from './toFlow'
+import { NODE_TYPE, Z, type BoardNode } from './toFlow'
 
 const nodeTypes: NodeTypes = {
   [NODE_TYPE.entity]: EntityNode,
@@ -355,7 +355,8 @@ export function GraphBoard({
     <div
       ref={boardRef}
       className="gx-board relative w-full h-full"
-      style={{ '--gx-title-lines': t.titleLines } as CSSProperties}
+      // A pointed card rises one above the cards (board.css).
+      style={{ '--gx-title-lines': t.titleLines, '--gx-z-hover': Z.card + 1 } as CSSProperties}
       data-testid="graph-board"
       onPointerOver={track}
       // The camera dragged across the bare board: the pointer stays the board's until it lets go, so

@@ -16,10 +16,9 @@ import { revealCamera } from '../model/reveal'
 import { placeLabels, type OverviewBlock } from '../model/overview'
 import { LOD_MAP, reducedMotion } from '../motion'
 import { useBoardFocus } from '../state/boardFocus'
+import { Z } from '../toFlow'
 import { ViewportPortal } from '../ViewportPortal'
 import { useStep } from './useStep'
-
-const Z_MAP = 40
 
 function figures(b: OverviewBlock): string {
   const parts = [`${formatCount(b.entities)} drawn`]
@@ -51,7 +50,7 @@ const Block = memo(function Block({ block, color, labelled, onGo }: { block: Ove
     <button
       type="button"
       className="gx-map-block nodrag nopan"
-      style={{ transform: `translate(${box.x}px, ${box.y}px)`, width: box.w, height: box.h, zIndex: Z_MAP, '--gx-type': color } as React.CSSProperties}
+      style={{ transform: `translate(${box.x}px, ${box.y}px)`, width: box.w, height: box.h, zIndex: Z.map, '--gx-type': color } as React.CSSProperties}
       data-map-block={block.id}
       data-labelled={labelled || undefined}
       aria-label={says}

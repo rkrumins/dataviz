@@ -7,13 +7,20 @@
  * - no node id is drawn twice;
  * - no two siblings share a spot;
  * - with the layout's boxes given, every node is drawn exactly where the layout put it (a stale
- *   node object would not be).
+ *   node object would not be);
+ * - with the board's layers given, every open frame stacks under the lines and everything else at
+ *   the cards' level or above (R7.3).
  *
  * Overlaps are found by a sort and sweep — O(n log n) plus what it finds — so a board of thousands
  * checks in a few milliseconds.
  */
-export interface GeoNode { id: string; parent: string | null; x: number; y: number; w: number; h: number }
-export type GeoProblemKind = 'duplicate' | 'overlap' | 'outside' | 'spot' | 'drift'
+export interface GeoNode {
+  id: string; parent: string | null; x: number; y: number; w: number; h: number
+  /** How the board stacks it (React Flow's z), and whether it is an open frame: checked against
+   *  `layers` when both are given. */
+  z?: number; frame?: boolean
+}
+export type GeoProblemKind = 'duplicate' | 'overlap' | 'outside' | 'spot' | 'drift' | 'stack'
 export interface GeoProblem { kind: GeoProblemKind; ids: string[] }
 
 export interface GeoOptions {
@@ -21,6 +28,9 @@ export interface GeoOptions {
   nested: boolean
   /** Where the layout put each node, in board coordinates: a drawn node anywhere else drifted. */
   expected?: ReadonlyMap<string, { x: number; y: number; w: number; h: number }>
+  /** The board's layers: every open frame stacks below `frames` (the lines run over it), and
+   *  everything else at `cards` or above. */
+  layers?: { frames: number; cards: number }
   /** At most this many problems are listed (the count is always exact). */
   limit?: number
 }
@@ -77,6 +87,14 @@ export function geometryCheck(nodes: readonly GeoNode[], opts: GeoOptions): { co
       const e = opts.expected.get(n.id)
       if (!e) continue
       if (Math.abs(n.x - e.x) > EPS || Math.abs(n.y - e.y) > EPS || Math.abs(n.w - e.w) > EPS || Math.abs(n.h - e.h) > EPS) report('drift', [n.id])
+    }
+  }
+
+  if (opts.layers) {
+    const { frames, cards } = opts.layers
+    for (const n of byId.values()) {
+      if (n.z === undefined) continue
+      if (n.frame ? n.z >= frames : n.z < cards) report('stack', [n.id])
     }
   }
   return { count, problems }

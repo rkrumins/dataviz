@@ -608,6 +608,13 @@ Every new capability ships behind its own switch, off by default.
     inside to open", and Open level leaves it, and anything open inside it, alone. The navigator
     opens rows as deep below the focus as the board does, and focuses inside a row past that. A
     board under 64 levels is unchanged.
+  - **Lines and cards over every open frame, however deep (R7.3):** React Flow stacks what a frame
+    holds above the frame, so a frame stacks at its depth. A frame 21 or more levels below the focus
+    stacked over the lineage lines (a line ran under its background), a pointed card in a frame 32
+    or more levels down sank under it, and the zoomed-out overview went under frames from 41. Lines,
+    cards, a pointed card and the overview now stack above the deepest frame the board opens (none
+    64 levels down, R7.2), and the scale harness's geometry gate fails any frame stacked at or over
+    the lines, or anything else under the cards.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

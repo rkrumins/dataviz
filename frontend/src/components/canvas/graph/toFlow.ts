@@ -5,7 +5,9 @@
  *
  * Stacking (`zIndexMode="manual"`; the board's line layers and its nodes share one stacking
  * context): open frames by depth, then the tree's structure lines, lineage lines and their labels,
- * then cards — lines run over frame backgrounds and under cards.
+ * then cards, then the overview — lines run over frame backgrounds and under cards. React Flow
+ * stacks a node at least one above what holds it, so a frame stacks at its depth: every other layer
+ * sits above the deepest frame the board opens (R7.2 opens none `DEPTH_MAX` levels below the focus).
  */
 import type { Node } from '@xyflow/react'
 import type { BoardLayout, Box } from './layout/board'
@@ -13,7 +15,7 @@ import type { BoardTokens } from './layout/tokens'
 import type { BoundaryStub } from './model/lines'
 import type { Arrangement, FlowDirection, VisibleEntity, VisibleItem, VisibleTree } from './model/types'
 
-export const Z = { structure: 15, line: 20, label: 22, lineEmphasis: 25, card: 30 } as const
+export const Z = { structure: 115, line: 120, label: 122, lineEmphasis: 125, card: 130, map: 140 } as const
 
 export interface EntityNodeData extends Record<string, unknown> {
   kind: 'entity'

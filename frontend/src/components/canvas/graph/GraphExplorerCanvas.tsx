@@ -188,7 +188,7 @@ import { BoardPorts, BoardPortsContext } from './state/boardPorts'
 import { BoardView, BoardViewContext } from './state/boardView'
 import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, withoutStaged, writeMine, type Camera } from './state/arrangement'
 import { createExplorerStore, directionOf, ExplorerStoreContext, KEPT_PER_CONTAINER, keptIndex, nextWindow, pinKey, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
-import { NODE_TYPE, newFlowCache, STUBS_PER_SIDE, toFlowNodes, toStubNodes, type BoardNode } from './toFlow'
+import { NODE_TYPE, newFlowCache, STUBS_PER_SIDE, toFlowNodes, toStubNodes, Z, type BoardNode } from './toFlow'
 import { geometryCheck } from './layout/geometryCheck'
 import { useStableCallback, useStableHandlers } from './useStableCallback'
 import { PROBES, probe } from '@/lib/probes'
@@ -1012,11 +1012,14 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         nested,
         nodes: rf.getNodes().map((n) => {
           const parent = nested ? n.parentId ?? null : null
+          // How React Flow stacks it, and whether it is an open frame (toFlow's rule).
+          const internal = rf.getInternalNode(n.id)
+          const stack = { z: internal?.internals.z, frame: nested && n.data.kind === 'entity' && n.data.entity.display === 'frame' }
           // Mid-glide, a moved card is where the glide draws it: React Flow has it where it goes.
           const b = now?.at(n.id)
-          if (b) return { id: n.id, parent, x: b.x, y: b.y, w: b.w, h: b.h }
-          const at = rf.getInternalNode(n.id)?.internals.positionAbsolute ?? n.position
-          return { id: n.id, parent, x: at.x, y: at.y, w: n.width ?? 0, h: n.height ?? 0 }
+          if (b) return { id: n.id, parent, x: b.x, y: b.y, w: b.w, h: b.h, ...stack }
+          const at = internal?.internals.positionAbsolute ?? n.position
+          return { id: n.id, parent, x: at.x, y: at.y, w: n.width ?? 0, h: n.height ?? 0, ...stack }
         }),
       }
     }
@@ -1026,7 +1029,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       && !useExplorerTopLevelFeed.getState().loading && !gliding()
     w.__gxCheck = () => {
       const { nested, nodes } = drawn()
-      return geometryCheck(nodes, { nested, expected: settledNow() ? latest.current.layout.absolute : undefined })
+      return geometryCheck(nodes, { nested, expected: settledNow() ? latest.current.layout.absolute : undefined, layers: { frames: Z.structure, cards: Z.card } })
     }
     w.__gxSample = (ms: number) => new Promise((resolve) => {
       let frames = 0

@@ -50,9 +50,10 @@
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.45), 0 16px 32px -14px rgb(0 0 0 / 0.75);
 }
 /* The pointed card rises above its neighbours, so the hover tools on its top edge are never
-   under the card above. Inline z-index is React Flow's: only !important outranks it. */
+   under the card above. Inline z-index is React Flow's: only !important outranks it. One above the
+   cards (`Z.card + 1`, set on the board by GraphBoard), so above every frame, its own included. */
 .gx-board .react-flow__node.gx-n-card:hover {
-  z-index: 31 !important;
+  z-index: var(--gx-z-hover) !important;
 }
 /* A table's last column, when nothing follows it, rounds with the card. */
 .gx-board .gx-rows-list > .gx-row:last-child {

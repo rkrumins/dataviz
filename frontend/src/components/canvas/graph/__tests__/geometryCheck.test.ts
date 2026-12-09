@@ -30,6 +30,18 @@ describe('the geometry gate', () => {
     expect(kinds([box('f', 0, 0, 300, 300), box('g', 400, 0, 300, 300), box('x', 10, 10, 50, 50, 'f'), box('y', 410, 10, 50, 50, 'g')])).toEqual([])
   })
 
+  it('finds a frame stacked at or over the lines, and anything else under the cards', () => {
+    const layers = { frames: 115, cards: 130 }
+    const at = (id: string, i: number, z: number | undefined, frame = false): GeoNode => ({ ...box(id, i * 200, 0), z, frame })
+    const kinds = (nodes: GeoNode[], withLayers = true) =>
+      geometryCheck(nodes, { nested: false, ...(withLayers ? { layers } : {}) }).problems.map((p) => `${p.kind}:${p.ids.join()}`)
+    expect(kinds([at('f', 0, 114, true), at('c', 1, 130), at('t', 2, 131)])).toEqual([])
+    expect(kinds([at('f', 0, 115, true), at('c', 1, 129)])).toEqual(['stack:f', 'stack:c'])
+    // What says nothing of its stacking is not checked; nor is anything without the layers.
+    expect(kinds([at('f', 0, undefined, true), at('c', 1, undefined)])).toEqual([])
+    expect(kinds([at('f', 0, 115, true), at('c', 1, 129)], false)).toEqual([])
+  })
+
   it('checks a board of 20,000 cards in a blink', () => {
     const nodes = Array.from({ length: 20_000 }, (_, i) => box(`n${i}`, (i % 200) * 110, Math.floor(i / 200) * 60))
     const started = performance.now()
