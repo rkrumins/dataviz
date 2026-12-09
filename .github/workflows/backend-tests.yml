@@ -477,7 +477,9 @@ jobs:
   full-suite:
     name: Full backend suite (informational)
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    # It took 49 min on main (Dec 2026), and the Graph board's branch was cancelled at 50 six times
+    # running, so it never reported.
+    timeout-minutes: 75
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4

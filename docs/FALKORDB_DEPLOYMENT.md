@@ -624,6 +624,12 @@ A customer's key never gets them, and its reads stay as they were.
   - At 5M entities this took about 18 minutes (1,063 s) on the benchmark's single server.
   - To run it by hand: `python -m backend.scripts.backfill_board_helpers --graph-id <id>`.
   - Until a key is ready, its reads count live.
+  - **Restart once after the first backfill.** On a key written before the helpers, the first
+    backfill adds four properties to every entity. The board's reads then stay slower until
+    FalkorDB next loads the key from disk. At 5M entities, the top level's first page took 13.7 ms
+    instead of 8.4, and a 100,000-child container's page at a cursor 16.2 ms instead of 11.5. So
+    once the upgrade's backfills finish, plan one restart of FalkorDB. At 5M it loaded the key in
+    43 s.
 - **Drift.** Once an hour, each ready key is checked: 1,000 random nodes are recounted, and no
   node may be missing its counts. A difference means something wrote the key behind the projector's
   back, such as a script. On any difference:
@@ -644,6 +650,20 @@ A customer's key never gets them, and its reads stay as they were.
 - **Big containers.** A container with more than 2,048 children is paged from a sorted set on the
   cache Redis (§7.3), built in the background and kept for an hour. Without a cache Redis, FalkorDB
   answers every page, as before.
+- **Known limits at 5M.** In the 5M-entity benchmark, three of the board's reads miss their
+  targets. They are listed under `missed` in `backend/scripts/board_budgets.json`, each left for a
+  follow-up (p50 / p95, one reader):
+  - **A page beside a busy table.** A page of a 300-child container that holds a table 20,818
+    lineage relationships point at took 14 / 123 ms, against 8 / 20. One statement walks all of
+    that table's incoming lineage to find the page's lineage among its siblings. Follow-up: walk
+    each sibling's outgoing relationships instead.
+  - **Ancestor chains not yet cached.** Chains for 1,000 entities took 89 / 101 ms, against
+    30 / 90, nearly all of it FalkorDB walking up. The board caches chains for 7 days. Follow-up:
+    trim the walk.
+  - **A search by words.** Its first page took 2.7 s, counting all its matches 31 s, and a search
+    inside a folder 24 s. With 4–8 board sessions, each search holds one of FalkorDB's query
+    threads that long, so the board's other reads queue behind it. Follow-up: the word list, so
+    that the full-text index answers a word start exactly.
 
 ---
 

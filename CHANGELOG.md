@@ -571,6 +571,18 @@ Every new capability ships behind its own switch, off by default.
     entities, the page holding a table that 20,000 lineage relationships point at took 37 ms
     instead of 64, with the same answers on five domains; the rest is the walk over that table's
     relationships.
+  - **Three 5M targets restated, and the misses agreed:** on the 5M key just written, the top
+    level's first page took 13.7 ms (p50) against PS3's 10, a page at a cursor 10.5 against 10,
+    and a 100,000-child container's page at a cursor 16.2 against 12. Loaded again from disk, the
+    same key answered in 8.4, 5.5 and 11.5 ms. A check on that key found why: the helpers' first
+    backfill adds four properties to every entity, and that alone slowed its reads (the
+    100,000-child page from 11.8 to 25.8 ms) until FalkorDB loaded the key again. With the
+    maintainer, those medians are now 16, 12 and 19 ms (the fresh numbers plus about 15%), and
+    `docs/FALKORDB_DEPLOYMENT.md` advises one restart after a key's first backfill. Three reads
+    stay short, agreed and left for the follow-ups `board_budgets.json` names: a page beside a
+    table 20,818 lineage relationships point at (14 / 123 ms against 8 / 20), ancestor chains not
+    yet cached (89 / 101 against 30 / 90), and a search by words, which takes seconds and, with
+    4–8 sessions, holds FalkorDB's query threads.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

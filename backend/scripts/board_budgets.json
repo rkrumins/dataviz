@@ -1,13 +1,13 @@
 {
-  "about": "Budgets for backend/scripts/bench_board_scale.py (the Graph board's reads on the scale estate, FalkorDB, warm, response cache bypassed). Targets are the PS3 exit's p50 / p95 in ms at 5M entities, one reader; 8 readers' p95 within 3x one reader's. Gates: no reply at the row cap, no All Node Scan in a board statement, helpers add at most 25% memory. The baseline is PS0's run at --roots 10 (731,822 entities, 841,319 relationships), FalkorDB 4.18.3 (falkordblite 0.10.0), 4 vCPU shared: [p50, p95(, errors)] per reader count. baseline5m is R6.7's run of the whole estate (5,326,381 entities, 6,129,904 relationships) on FalkorDB 4.22.6 with the helpers, on the same 4 vCPU, 2026-12-09: [p50, p95(, errors)] per reader count, the helpers' time and memory, and the graph read once more after loading it from disk (\"restart\": its load time, and whether each type's roots from the index equal a live count). children.batch was restated with the maintainer on 2026-12-09: \"restated\" holds what it was, what was measured, and why.",
+  "about": "Budgets for backend/scripts/bench_board_scale.py (the Graph board's reads on the scale estate, FalkorDB, warm, response cache bypassed). Targets are the PS3 exit's p50 / p95 in ms at 5M entities, one reader; 8 readers' p95 within 3x one reader's. Gates: no reply at the row cap, no All Node Scan in a board statement, helpers add at most 25% memory. The baseline is PS0's run at --roots 10 (731,822 entities, 841,319 relationships), FalkorDB 4.18.3 (falkordblite 0.10.0), 4 vCPU shared: [p50, p95(, errors)] per reader count. baseline5m is R6.7's run of the whole estate (5,326,381 entities, 6,129,904 relationships) on FalkorDB 4.22.6 with the helpers, on the same 4 vCPU, 2026-12-09: [p50, p95(, errors)] per reader count, the helpers' time and memory, and the graph read once more after loading it from disk (\"restart\": its load time, and whether each type's roots from the index equal a live count). children.batch, top.first, top.cursor and children.100k.cursor were restated with the maintainer on 2026-12-09: \"restated\" holds what each was, what was measured, and why. \"missed\" holds the targets the 5M run left missed, agreed with the maintainer the same day, each with its follow-up.",
   "phase": "PS0",
   "targets": {
     "top.first": [
-      10,
+      16,
       30
     ],
     "top.cursor": [
-      10,
+      12,
       30
     ],
     "top.type": [
@@ -19,7 +19,7 @@
       20
     ],
     "children.100k.cursor": [
-      12,
+      19,
       35
     ],
     "children.100k.offset": [
@@ -741,6 +741,147 @@
         "p95": 788
       },
       "why": "A batch is 50 parents' pages of up to 100 children each: up to 5,000 whole entities with their relationships, in one request. FalkorDB answers its statements in about 206 ms of the 517 ms it takes (median); the rest is the provider reading the replies and building each entity, its relationships and each parent's page in Python. The target is the larger p50 and p95 of the two runs (a freshly seeded graph, and the same graph loaded from disk) plus about 15%, to the nearest 10 ms. It holds at 5M if a batch costs the same there, which R6.7's run checks."
+    },
+    "top.first": {
+      "was": [
+        10,
+        30
+      ],
+      "on": "2026-12-09",
+      "measured": {
+        "falkordb": "4.22.6",
+        "estate": "the whole estate (5,326,381 entities)",
+        "helpers": true,
+        "readers": 1,
+        "fresh": {
+          "runs": 5,
+          "p50": 13.7,
+          "p95": 15.5
+        },
+        "reloaded": {
+          "runs": 3,
+          "p50": 8.4,
+          "p95": 9.7
+        },
+        "p50": 13.7,
+        "p95": 15.5
+      },
+      "why": "Measured on a freshly written key: seeded, its helpers backfilled, never loaded from disk. The same key loaded from disk answered in 8.4 ms (p95 9.7), within the target it had. What slows a fresh key is the backfill writing four properties onto every entity of a key written before the helpers: on the 5M key loaded from disk, adding four properties to every entity took a 100,000-child container's page at a cursor from 11.8 to 25.8 ms (p50), while FalkorDB's own time for the top level's statement stayed at about 2 ms; a burst of 9,000 new entities, deleted again, slowed nothing. The p50 target is the fresh median plus about 15%, to the nearest ms; the p95 target is unchanged, and met. One planned restart after a key's first backfill brings the reloaded numbers (docs/FALKORDB_DEPLOYMENT.md, section 7.5)."
+    },
+    "top.cursor": {
+      "was": [
+        10,
+        30
+      ],
+      "on": "2026-12-09",
+      "measured": {
+        "falkordb": "4.22.6",
+        "estate": "the whole estate (5,326,381 entities)",
+        "helpers": true,
+        "readers": 1,
+        "fresh": {
+          "runs": 5,
+          "p50": 10.5,
+          "p95": 13.1
+        },
+        "reloaded": {
+          "runs": 3,
+          "p50": 5.5,
+          "p95": 7.5
+        },
+        "p50": 10.5,
+        "p95": 13.1
+      },
+      "why": "Measured on a freshly written key: seeded, its helpers backfilled, never loaded from disk. The same key loaded from disk answered in 5.5 ms (p95 7.5), within the target it had. What slows a fresh key is the backfill writing four properties onto every entity of a key written before the helpers: on the 5M key loaded from disk, adding four properties to every entity took a 100,000-child container's page at a cursor from 11.8 to 25.8 ms (p50), while FalkorDB's own time for the top level's statement stayed at about 2 ms; a burst of 9,000 new entities, deleted again, slowed nothing. The p50 target is the fresh median plus about 15%, to the nearest ms; the p95 target is unchanged, and met. One planned restart after a key's first backfill brings the reloaded numbers (docs/FALKORDB_DEPLOYMENT.md, section 7.5)."
+    },
+    "children.100k.cursor": {
+      "was": [
+        12,
+        35
+      ],
+      "on": "2026-12-09",
+      "measured": {
+        "falkordb": "4.22.6",
+        "estate": "the whole estate (5,326,381 entities)",
+        "helpers": true,
+        "readers": 1,
+        "fresh": {
+          "runs": 5,
+          "p50": 16.2,
+          "p95": 20.5
+        },
+        "reloaded": {
+          "runs": 3,
+          "p50": 11.5,
+          "p95": 12.7
+        },
+        "p50": 16.2,
+        "p95": 20.5
+      },
+      "why": "Measured on a freshly written key: seeded, its helpers backfilled, never loaded from disk. The same key loaded from disk answered in 11.5 ms (p95 12.7), within the target it had. What slows a fresh key is the backfill writing four properties onto every entity of a key written before the helpers: on the 5M key loaded from disk, adding four properties to every entity took a 100,000-child container's page at a cursor from 11.8 to 25.8 ms (p50), while FalkorDB's own time for the top level's statement stayed at about 2 ms; a burst of 9,000 new entities, deleted again, slowed nothing. The p50 target is the fresh median plus about 15%, to the nearest ms; the p95 target is unchanged, and met. One planned restart after a key's first backfill brings the reloaded numbers (docs/FALKORDB_DEPLOYMENT.md, section 7.5)."
+    }
+  },
+  "missed": {
+    "about": "Targets the 5M run (baseline5m) left missed, agreed with the maintainer on 2026-12-09 and left for the follow-ups named. [p50, p95] ms, FalkorDB 4.22.6 with the helpers: fresh is the key as written, reloaded the same key loaded from disk (one reader each).",
+    "children.300": {
+      "target": [
+        8,
+        20
+      ],
+      "fresh": [
+        14.3,
+        123.4
+      ],
+      "reloaded": [
+        13.9,
+        39.6
+      ],
+      "why": "The slow page holds a table that 20,818 lineage relationships point at. One statement finds the page's lineage among its siblings by walking every one of them, to keep the 7 that come from its siblings.",
+      "followUp": "Read a small container's lineage among its siblings by walking each sibling's outgoing relationships, so a table many others feed costs no more than its siblings (one that feeds thousands still would)."
+    },
+    "chains.cold": {
+      "target": [
+        30,
+        90
+      ],
+      "fresh": [
+        89.3,
+        101.2
+      ],
+      "reloaded": [
+        70.4,
+        71.3
+      ],
+      "why": "Nearly all of it is FalkorDB walking up from 1,000 entities. Chains are cached for 7 days, and a cached read takes 11 / 13 ms.",
+      "followUp": "Trim the walk up: drop the test against loops on every route, with a fallback for loops."
+    },
+    "search": {
+      "targets": {
+        "search.count": [
+          150,
+          400
+        ],
+        "search.inside": [
+          80,
+          250
+        ]
+      },
+      "fresh": {
+        "search.first": [
+          2716,
+          3426
+        ],
+        "search.count": [
+          31395,
+          35381
+        ],
+        "search.inside": [
+          23969,
+          25897
+        ]
+      },
+      "why": "A search by words reads every candidate's name, since FalkorDB's full-text index can't answer word starts exactly on its own (docs/search-engine/S0_FINDINGS.md, section 18). With 4 and 8 sessions, each search holds one of FalkorDB's query threads for 20 s or more and the board's other reads wait behind it: the top level's first page went from 16 ms to 773 ms and 1,255 ms (p95), and 3 and 16 searches were refused as busy.",
+      "followUp": "The word list: each distinct word kept once, so the index answers a word start exactly."
     }
   }
 }
