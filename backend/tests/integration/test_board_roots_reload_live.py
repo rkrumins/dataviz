@@ -200,7 +200,7 @@ async def _restart(name):
                 await client.config_set("save", save)
                 return name
         except (redis.ConnectionError, redis.BusyLoadingError, OSError):
-            pass
+            pass                        # not up, or still loading: ask again
         finally:
             await client.aclose()
         assert time.monotonic() < deadline, "the server did not come back"

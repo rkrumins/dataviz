@@ -152,7 +152,7 @@ async def _run() -> None:
             try:
                 await falkor.select_graph(key).delete()
             except Exception:
-                pass
+                pass                    # clean-up only: a key already gone is fine
         await db.dispose_engine()
         await close_db()
 

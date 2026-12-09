@@ -6543,7 +6543,7 @@ class FalkorDBProvider(GraphDataProvider):
             try:
                 await asyncio.wait_for(read.wait(), timeout=float(os.getenv("FALKORDB_INIT_TIMEOUT", "3")))
             except asyncio.TimeoutError:
-                pass
+                pass                    # not read in time: an unknown version loses them
         return keeps_index_zeros(getattr(self, "_graph_module_version", None))
 
     async def _name_words(self) -> bool:

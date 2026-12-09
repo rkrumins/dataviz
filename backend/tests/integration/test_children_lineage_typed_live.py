@@ -31,11 +31,11 @@ SEED = [
     "CREATE INDEX FOR (n:container) ON (n.urn)",
     "CREATE INDEX FOR (n:dataset) ON (n.urn)",
     "CREATE (:container {urn: 'P', displayName: 'P'}), (:container {urn: 'Q', displayName: 'Q'}), "
-    "(:container {urn: 'K', displayName: 'k9 big'})",
+    + "(:container {urn: 'K', displayName: 'k9 big'})",
     "UNWIND range(0, 5) AS i CREATE (:dataset {urn: 'k' + toString(i), displayName: 'k' + toString(i)})",
     "CREATE (:dataset {urn: 'q0', displayName: 'q0'})",
     "MATCH (p:container {urn: 'P'}), (c) WHERE c.urn IN ['k0', 'k1', 'k2', 'k3', 'k4', 'k5', 'K'] "
-    "CREATE (p)-[:CONTAINS]->(c)",
+    + "CREATE (p)-[:CONTAINS]->(c)",
     "MATCH (q:container {urn: 'Q'}), (c:dataset {urn: 'q0'}) CREATE (q)-[:CONTAINS]->(c)",
     f"MATCH (k:container {{urn: 'K'}}) UNWIND range(0, {BIG - 1}) AS i "
     "CREATE (k)-[:CONTAINS]->(:dataset {urn: 'g' + toString(i), displayName: 'g' + toString(i)})",
@@ -152,6 +152,6 @@ def test_typed_lineage_answers_what_testing_each_type_answered_and_walks_less():
             try:
                 await p._graph.delete()
             except Exception:
-                pass
+                pass                    # clean-up only: a key already gone is fine
 
     asyncio.run(run())

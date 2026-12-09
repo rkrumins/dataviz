@@ -123,7 +123,7 @@ def test_where_the_keys_types_cannot_be_read_each_relationships_type_is_tested_a
 
 def test_with_no_lineage_vocabulary_every_other_type_is_read_as_before():
     p = _reader()
-    p._get_lineage_edge_types = lambda: set()
+    p._get_lineage_edge_types = set
     _run(p.get_children_with_edges("p1", ["HAS"], None))
     (cypher, params), = _ops(p, "children.lineage")
     assert "[lr]" in cypher and "NOT type(lr) IN $excludeTypes" in cypher, cypher

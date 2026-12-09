@@ -3164,7 +3164,8 @@ async def _helpers_state(svc: GraphVersioningService, graph_id: str,
     try:
         stamp, types = await asyncio.wait_for(read(), timeout=_HELPERS_READ_S)
     except Exception as exc:                             # an answer without them, never a failure
-        logger.debug("watermark of %s: board helpers not read: %s", graph_id, exc)
+        # Says what failed, not which graph: the id came in on the request (log injection).
+        logger.debug("watermark: board helpers not read: %s", exc)
         return off
     return {"ready": types is not None and helpers_ready(stamp, types),
             "version": None if stamp is None else stamp.version}

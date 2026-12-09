@@ -473,7 +473,7 @@ class ProjectionWorker:
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=config.HELPERS_SCAN_SECS)
             except asyncio.TimeoutError:
-                pass
+                pass                    # not stopped: the next scan is due
 
     async def _retire_loop(self) -> None:
         """Drop the old keys moved graphs have left, once each may go (doc 14 KeyMigration)."""
