@@ -16,6 +16,9 @@ from backend.common.name_words import (
 
 VECTORS = json.loads((Path(__file__).parent / "fixtures" / "name_words_vectors.json")
                      .read_text(encoding="utf-8"))
+#: What a search by words finds, held to the same cases as the front end's twin (``startsWords``).
+SEARCH_VECTORS = json.loads((Path(__file__).parent / "fixtures" / "name_words_search_vectors.json")
+                            .read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("case", VECTORS, ids=lambda c: repr(c["text"]))
@@ -65,3 +68,8 @@ def test_words_are_looked_for_in_names_only_whatever_their_case():
     assert "names only" in words_refusal("any", False)
     assert "names only" in words_refusal(None, False)
     assert "whatever their case" in words_refusal("name", True)
+
+
+@pytest.mark.parametrize("case", SEARCH_VECTORS, ids=lambda c: c["why"])
+def test_a_search_by_words_finds_a_name_as_the_shared_cases_say(case):
+    assert starts_words(name_words(case["name"]), query_words(case["query"])) is case["hit"]

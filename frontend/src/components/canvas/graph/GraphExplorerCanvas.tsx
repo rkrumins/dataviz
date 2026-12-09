@@ -172,6 +172,7 @@ import type { RevealOutcome as StepOutcome } from '@/hooks/useRevealNode'
 import { HeaderSearch } from '@/components/canvas/context-view/header/HeaderSearch'
 import { SearchMapPanel } from '@/components/canvas/search/SearchMapPanel'
 import { ViewRowSearchContext, ViewSearchSessionContext } from '@/components/canvas/search/session/ViewSearchSessionContext'
+import { DEFAULT_QUICK, WORDS_BY_CONTAINS_NOTE, type QuickQuery } from '@/components/canvas/search/session/quickPredicate'
 import { useViewSearchSessionController, type ViewSearchSession } from '@/components/canvas/search/session/useViewSearchSessionController'
 import { useSearchStore } from '@/store/searchStore'
 import type { AncestorRef } from '@/types/search'
@@ -214,6 +215,9 @@ function ExplorerHost({ className }: { className?: string }) {
 const EMPTY_SET: ReadonlySet<string> = new Set()
 /** The board places no hit by hand: every search is the whole graph's. */
 const NO_ASSIGNMENTS: Record<string, LayerAssignmentEntry> = {}
+/** The board's box finds entities by the words of their names (R6.6): every word typed starts a
+ *  word of the name. Descriptions and properties are a Look in away (everything, by Contains). */
+const BOARD_QUICK: QuickQuery = { ...DEFAULT_QUICK, lookIn: 'name', match: 'fulltext' }
 const NO_MATCHES: ReadonlyMap<string, number> = new Map()
 /** The most hits not loaded the navigator lists (the results beside the board list them all). */
 const NAV_FOUND_MAX = 500
@@ -1738,7 +1742,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   }, [expanded, scopeRootId])
   const search = useViewSearchSessionController({
     viewId: activeView?.id ?? '', layers: typeLayers, assignments: NO_ASSIGNMENTS, placementSpec: null, curated: false,
-    revealHit, prefetchHit, containerUrns: searchContainers,
+    revealHit, prefetchHit, containerUrns: searchContainers, defaultQuick: BOARD_QUICK,
   })
   const searchRef = useRef<ViewSearchSession>(search)
   useEffect(() => { searchRef.current = search })
@@ -2018,8 +2022,13 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       const node = nodeIndex.get(urn)
       return !!node && (!isRevealOnly(node) || browseVisible.items.has(urn))
     }
+    // By words, as the server answered: each word anywhere in a name where the graph's names aren't
+    // kept as words yet (its reply says so), so what it found loaded is listed here too.
+    const anywhere = view.kind === 'results' && resultMatchesQuick
+      && (view.result.scopeDiagnostics?.notes ?? []).includes(WORDS_BY_CONTAINS_NOTE)
     return {
       query: searchQuick.text,
+      words: searchQuick.match !== 'fulltext' ? undefined : anywhere ? 'anywhere' : 'start',
       onQuery: onNavQuery,
       found: hits.filter((h) => !listed(h.node.urn)).slice(0, NAV_FOUND_MAX).map((h) => ({
         urn: h.node.urn, name: h.node.displayName || h.node.urn, entityType: h.node.entityType, path: h.ancestorPath ?? [],
@@ -2029,7 +2038,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       onGo: onNavGo,
       onWarm: onNavWarm,
     }
-  }, [searchRun.view, resultMatchesQuick, searchQuick.text, nodeIndex, browseVisible, onNavQuery, onNavGo, onNavWarm])
+  }, [searchRun.view, resultMatchesQuick, searchQuick.text, searchQuick.match, nodeIndex, browseVisible, onNavQuery, onNavGo, onNavWarm])
 
 
   // ── Open levels ────────────────────────────────────────────────

@@ -99,7 +99,7 @@ const TEXT_FIELD: Record<string, string> = {
     any: 'any text field',
 }
 const TEXT_VERB: Record<string, string> = {
-    exact: 'is exactly', prefix: 'starts with', suffix: 'ends with',
+    exact: 'is exactly', prefix: 'starts with', suffix: 'ends with', fulltext: 'has words starting with',
 }
 
 /**

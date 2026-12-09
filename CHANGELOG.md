@@ -533,6 +533,18 @@ Every new capability ships behind its own switch, off by default.
     Rules, their counts, Connections searches, paths and the capped engine refuse it, as view
     rules already did. CI's live job checks every answer against the Python reference, page by
     page, and that no statement asks a full-text index.
+  - **Search by words on the board:** the new Graph canvas's search box now finds entities by the
+    words of their names: Look in is Name and Match is Words, so `ledg ent` finds
+    `ledger_entries` however deep it is. A description's, a tag's or a property's words are a
+    Look in away, by Contains; on the board both menus show to every reader, marked once changed
+    from Words in names, and Clear goes back to that. When the graph's names aren't kept as words
+    yet, so the answer matched each word anywhere in a name, an amber dot on Match says so and
+    its menu says why. The structure navigator, which shares the box, lists what is loaded as the
+    search matched it. Words is offered only in the board's box and, for a search that already is
+    one, in Refine; the other canvases' boxes are unchanged. When a search of several words finds
+    nothing, it offers no Contains (that would look for the text whole, not more of it). The
+    harness answers it by the same rule, and the front end's word matching and the note's words
+    are held to the back end's by shared cases.
   - **The batch's target, restated:** PS3 set a batch of 50 parents' pages at 60 / 150 ms
     (p50 / p95). Measured on FalkorDB 4.22.6 at `--roots 10`, with the helpers and one reader, a
     batch takes 609 / 788 ms on a freshly seeded graph and 448 / 624 ms on the same graph loaded

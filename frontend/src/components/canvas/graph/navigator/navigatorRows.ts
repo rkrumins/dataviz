@@ -4,8 +4,10 @@
  * list's), by name, then a row for what it has not loaded yet. Each row says where its entity is on
  * the board: drawn, behind its container's "+N more", a step of the focus, or outside it.
  *
- * A search keeps the rows whose names hold it and the containers above them, opened. Pure.
+ * A search keeps the rows whose names hold it (or, as the board's box searches, whose words start
+ * with its words) and the containers above them, opened. Pure.
  */
+import { wordsMatcher } from '@/lib/nameWords'
 import type { ContainmentIndex } from '@/lib/storeIndex'
 import type { LineageNode } from '@/store/canvas'
 import type { VisibleTree } from '../model/types'
@@ -80,6 +82,10 @@ export interface NavigatorInput {
   nameOf: (id: string) => string
   /** Search: blank for none. */
   query?: string
+  /** Search by the words of names, as the board's box does: every word typed starts a word of the
+   *  name (`start`), or is somewhere in it (`anywhere`: how the server answered, on a graph whose
+   *  names aren't kept as words yet). Otherwise a name holds the text. */
+  words?: 'start' | 'anywhere'
 }
 
 export interface Navigator {
@@ -131,6 +137,10 @@ function topLevel(nodes: readonly LineageNode[], containment: ContainmentIndex, 
 export function navigatorRows(input: NavigatorInput): Navigator {
   const { nodes, nodeIndex, containment, expanded, scope, visible, canContain, pagerHasMore, nameOf } = input
   const query = (input.query ?? '').trim().toLowerCase()
+  // By words, the text as typed: its capitals split words (`custOrd`), as the server reads it.
+  const holds = input.words
+    ? wordsMatcher(input.query, input.words === 'anywhere')
+    : (name: string) => name.toLowerCase().includes(query)
   const parentOf = (id: string) => {
     const p = containment.parentEdgeOf.get(id)?.source
     return p && nodeIndex.has(p) ? p : undefined
@@ -149,7 +159,7 @@ export function navigatorRows(input: NavigatorInput): Navigator {
     keep = new Set()
     matched = new Set()
     for (const n of nodes) {
-      if (!isDrawable(n.id, n) || !listedHere(n.id) || !nameOf(n.id).toLowerCase().includes(query)) continue
+      if (!isDrawable(n.id, n) || !listedHere(n.id) || !holds(nameOf(n.id))) continue
       matches++
       if (matched.size >= SEARCH_MAX) continue
       matched.add(n.id)

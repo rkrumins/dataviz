@@ -90,6 +90,31 @@ describe('ZeroResultsDiagnostic', () => {
 })
 
 
+describe('ZeroResultsDiagnostic — a search by words', () => {
+    function byWords(value: string): SearchQuery {
+        return { ...QUERY, predicate: { kind: 'text', target: 'name', match: 'fulltext', value } } as SearchQuery
+    }
+
+    it('says what it looked for, and offers Contains for one word', () => {
+        const onSwitchMatch = vi.fn()
+        renderCard(onSwitchMatch, EMPTY, byWords('ledg'))
+
+        expect(screen.getByText(/Nothing in this view has words starting with/)).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Contains' }))
+        expect(onSwitchMatch).toHaveBeenCalledWith('substring')
+    })
+
+    // Each word is looked for on its own; Contains would look for the text whole,
+    // which finds something else, not more.
+    it('offers several words no other match', () => {
+        renderCard(vi.fn(), EMPTY, byWords('ledg ent'))
+
+        expect(screen.getByText(/Nothing in this view has words starting with/)).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Contains' })).not.toBeInTheDocument()
+    })
+})
+
+
 describe('ZeroResultsDiagnostic — a search that ran out of time', () => {
     it('says it timed out instead of claiming nothing matched', () => {
         renderCard(undefined, { ...EMPTY, deadlineExceeded: true } as SearchResultPage)

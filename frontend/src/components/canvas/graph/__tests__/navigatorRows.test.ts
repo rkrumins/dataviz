@@ -113,6 +113,22 @@ describe('the navigator’s rows', () => {
     expect(entity(nav.rows, 'd0.s1')).toMatchObject({ open: true, match: false, posInSet: 1, setSize: 1 })
   })
 
+  it('matches names by their words while the board’s box does, and by what they hold otherwise', () => {
+    const names: Record<string, string> = { 'd0.s1.a2.t1.c0': 'general_ledger_entries', 'd1.s1.a2.t1.c0': 'pledged_amount' }
+    const nameOf = (id: string) => names[id] ?? id
+    const byWords = navigatorRows(input(EST, { query: 'ledg', words: 'start', nameOf }))
+    expect(byWords.matches).toBe(1)
+    expect(entity(byWords.rows, 'd0.s1.a2.t1.c0').match).toBe(true)
+    expect(ids(byWords.rows)).not.toContain('d1.s1.a2.t1.c0')
+    // "pledged" holds "ledg", but no word of it starts so.
+    expect(navigatorRows(input(EST, { query: 'ledg', nameOf })).matches).toBe(2)
+    // Several words in any order, read as typed: a capital starts a word, as the server reads it.
+    expect(navigatorRows(input(EST, { query: 'entGeneral', words: 'start', nameOf })).matches).toBe(1)
+    expect(navigatorRows(input(EST, { query: 'entgeneral', words: 'start', nameOf })).matches).toBe(0)
+    // Where the server matched each word anywhere in a name (its names not kept as words yet), so does the list.
+    expect(navigatorRows(input(EST, { query: 'edged led', words: 'anywhere', nameOf })).matches).toBe(1)
+  })
+
   it('lists 5,000 rows in time — and faster again once it knows what is loaded', () => {
     // The best of three, each first look over an estate of its own: a busy machine (the whole
     // suite at once) slows one look, not all three.

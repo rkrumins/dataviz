@@ -45,6 +45,7 @@ import {
 import { type FC, type ReactNode, useMemo, useState } from 'react'
 
 import { formatUrnLabel } from '@/lib/urnLabels'
+import { queryWords } from '@/lib/nameWords'
 import { cn } from '@/lib/utils'
 import { useGraphProvider } from '@/providers/GraphProviderContext'
 import { RemoteGraphProvider } from '@/providers/RemoteGraphProvider'
@@ -142,18 +143,27 @@ export const ZeroResultsDiagnostic: FC<ZeroResultsDiagnosticProps> = ({
 // The lead — the search, in the user's words, with the way out
 // ---------------------------------------------------------------------------
 
-/** The four ways to match a word, in the builder's own labels so the
+/** The ways to match a word, in the builder's own labels so the
  *  chip here and the row in Refine name the same thing. */
 const MATCH_MODES: ReadonlyArray<{ value: QuickMatch; label: string; verb: string }> = [
     { value: 'substring', label: 'Contains', verb: 'contains' },
     { value: 'prefix', label: 'Starts with', verb: 'starts with' },
     { value: 'suffix', label: 'Ends with', verb: 'ends with' },
     { value: 'exact', label: 'Is exactly', verb: 'is exactly' },
+    { value: 'fulltext', label: 'Words', verb: 'has words starting with' },
 ]
 
 /** The ways of matching that find all a way finds, and more. */
 const BROADER: Record<QuickMatch, readonly QuickMatch[]> = {
     exact: ['substring', 'prefix', 'suffix'], prefix: ['substring'], suffix: ['substring'], substring: [],
+    fulltext: ['substring'],
+}
+
+/** What finds all of `match` on `value`, and more. A search by words of several
+ *  words looks for each one on its own; Contains looks for the text whole, which
+ *  is something else, not more. */
+function broaderThan(match: QuickMatch, value: string): readonly QuickMatch[] {
+    return match === 'fulltext' && queryWords(value).length > 1 ? [] : BROADER[match]
 }
 
 
@@ -189,8 +199,8 @@ function MissLead({
     // lineage — has no word to re-match, so it gets the statement
     // without the chips. Only broader ways: a narrower match of nothing
     // finds nothing too.
-    const others = mode && onSwitchMatch
-        ? MATCH_MODES.filter((m) => BROADER[mode.value].includes(m.value))
+    const others = mode && text && onSwitchMatch
+        ? MATCH_MODES.filter((m) => broaderThan(mode.value, text.value).includes(m.value))
         : []
 
     return (

@@ -15,6 +15,8 @@ on a real FalkorDB, with no statement asking the index — is
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -413,3 +415,11 @@ class TestExplain:
         monkeypatch.setattr(p, "_get_containment_edge_types", lambda: ["CONTAINS"])
         out = await p.deep_search_explain(_query(_leaf("ledger")))
         assert "coalesce(n.gxAlt, '')" in out["cypher"]
+
+
+def test_the_note_a_search_matched_by_contains_carries_is_the_one_the_board_reads():
+    """The board marks its Match chip when a reply carries this note: its copy
+    (``frontend/src/components/canvas/search/session/quickPredicate.ts``) is held to the same
+    fixture."""
+    fixture = Path(__file__).parent / "fixtures" / "search_notes.json"
+    assert plan_mod.WORDS_BY_CONTAINS_NOTE == json.loads(fixture.read_text(encoding="utf-8"))["wordsByContains"]

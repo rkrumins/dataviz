@@ -45,6 +45,9 @@ export interface FoundHit { urn: string; name: string; entityType: string; path:
  *  loaded. */
 export interface NavigatorSearch {
   query: string
+  /** The box searches names by their words (the board's default): the list matches as the search
+   *  does (`NavigatorInput.words`). */
+  words?: NavigatorInput['words']
   onQuery: (text: string) => void
   /** Hits not loaded, in the server's order. */
   found: readonly FoundHit[]
@@ -116,9 +119,10 @@ export const StructurePanel = memo(function StructurePanel({
   // The board answers first: the list follows a beat behind what it shows.
   const deferredInput = useDeferredValue(input)
   const deferredQuery = useDeferredValue(query)
+  const words = search?.words
   const nav = useMemo(
-    () => navigatorRows({ ...deferredInput, nameOf: namesIn(deferredInput.nodeIndex, persona), query: deferredQuery }),
-    [deferredInput, persona, deferredQuery])
+    () => navigatorRows({ ...deferredInput, nameOf: namesIn(deferredInput.nodeIndex, persona), query: deferredQuery, words }),
+    [deferredInput, persona, deferredQuery, words])
   const rows = nav.rows
   // Past what is loaded: what the whole graph holds that matches.
   const found = search && deferredQuery.trim() ? search.found : NO_FOUND

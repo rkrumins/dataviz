@@ -454,9 +454,18 @@ const TEXT_TARGET_OPTIONS: { value: TextTarget; label: string; description?: str
 // `wildcard` value is filtered out of the wire payload — it's purely
 // a frontend mental model.
 //
-// ``fulltext`` and ``regex`` are intentionally absent (backend compiler
-// rejects both with CompileError until the server opts them in).
+// ``regex`` is intentionally absent (backend compiler rejects it with
+// CompileError until the server opts it in), and so is ``fulltext`` but for
+// a condition that already is one (``WORDS_MATCH_OPTION``).
 type TextUiMode = TextMatchMode | 'wildcard'
+
+/** A search by words (`fulltext`), offered only to a condition that already
+ *  is one — a board search opened in Refine — so it reads as what it is
+ *  rather than as no mode. The builder doesn't offer it otherwise: a view's
+ *  rules, which this row also edits, can't use it. */
+const WORDS_MATCH_OPTION: { value: TextUiMode; label: string; description?: string } = {
+    value: 'fulltext', label: 'Words', description: 'Every word starts a word of the name',
+}
 
 /** Shared with the canvas header's Match menu, so one match mode is
  *  spelled one way across the builder and the quick search box. */
@@ -557,7 +566,9 @@ function TextEditor({
                     <OperatorMenu
                         value={uiMode}
                         onChange={handleUiModeChange}
-                        options={TEXT_MATCH_OPTIONS}
+                        options={storedMatch === 'fulltext'
+                            ? [WORDS_MATCH_OPTION, ...TEXT_MATCH_OPTIONS]
+                            : TEXT_MATCH_OPTIONS}
                         ariaLabel="Match mode"
                     />
                 </Field>

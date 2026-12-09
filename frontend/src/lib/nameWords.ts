@@ -18,6 +18,10 @@ const DIGIT = /\p{Nd}/u
 const MARK = /\p{M}/u
 
 function kindOf(ch: string): Kind | null {
+  // ASCII by its code (most names are ASCII; the tests below cost most of a split): its only
+  // letters and digits are A-Z, a-z and 0-9, and it has no other kind.
+  const c = ch.charCodeAt(0)
+  if (c < 128) return c >= 97 && c <= 122 ? 'L' : c >= 65 && c <= 90 ? 'U' : c >= 48 && c <= 57 ? 'D' : null
   if (UPPER.test(ch)) return 'U'
   if (LOWER.test(ch)) return 'L'
   if (OTHER.test(ch)) return 'O'
@@ -78,4 +82,37 @@ export function nameWords(text: string | null | undefined): string[] {
 export function wordsField(text: string | null | undefined): string | null {
   const words = [...new Set(nameWords(text))]
   return words.length ? words.join(' ') : null
+}
+
+/** The words a word search looks for in what was typed: its words, each once, in order. */
+export function queryWords(text: string | null | undefined): string[] {
+  return [...new Set(nameWords(text))]
+}
+
+/** The word search's test: every word of `wanted` starts one of `words` (a name's, as
+ *  `nameWords` gives them). Nothing wanted matches nothing. */
+export function startsWords(words: readonly string[], wanted: readonly string[]): boolean {
+  return wanted.length > 0 && wanted.every((q) => words.some((w) => w.startsWith(q)))
+}
+
+/**
+ * The word search's test for many names: `startsWords` over each name's words, for the words in
+ * `text`. A word of a name is a piece of the name, lower-cased, so a name that doesn't hold every
+ * word wanted is left out before it is split — the split costs about ten times the test. Where a
+ * word wanted has a sigma, both sides are read with σ: lower-casing a whole name can spell a final
+ * sigma (ς) as σ where its word alone ends in ς. `anywhere` asks only that each word is somewhere in
+ * the name: how the server answers on a graph whose names aren't kept as words yet.
+ */
+export function wordsMatcher(
+  text: string | null | undefined, anywhere = false,
+): (name: string | null | undefined) => boolean {
+  const wanted = queryWords(text)
+  if (wanted.length === 0) return () => false
+  const fold = wanted.some((w) => /[σς]/u.test(w)) ? (s: string) => s.replace(/ς/gu, 'σ') : (s: string) => s
+  const pieces = wanted.map(fold)
+  return (name) => {
+    if (!name) return false
+    const lower = fold(name.toLowerCase())
+    return pieces.every((p) => lower.includes(p)) && (anywhere || startsWords(nameWords(name), wanted))
+  }
 }

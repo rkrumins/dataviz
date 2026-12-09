@@ -19,6 +19,7 @@ import { estateSearch } from '@/harness/graphSearch'
 import { RemoteGraphProvider } from '@/providers/RemoteGraphProvider'
 import { useSearchStore } from '@/store/searchStore'
 import { currentScope } from '@/components/canvas/search/searchRequest'
+import { WORDS_BY_CONTAINS_NOTE } from '@/components/canvas/search/session/quickPredicate'
 import { ProviderOverride } from '@/providers/GraphProviderContext'
 import { toCanvasNode } from '@/lib/canvasNodeMapper'
 import { useCanvasStore, type LineageEdge } from '@/store/canvas'
@@ -392,6 +393,56 @@ describe('GraphExplorerCanvas', () => {
     expect(report.childPages).toBe(0)
     cleanup()
     expect('maxDepth' in currentScope('v1')).toBe(false)
+  }, 20000)
+
+  it('searches names by their words, the structure as the server does, and shows every reader how to search otherwise', async () => {
+    usePersonaStore.setState({ mode: 'business' })
+    await mount(undefined, { search: true })
+    const asked = vi.spyOn(searching as { searchAdvanced: (q: unknown) => Promise<unknown> }, 'searchAdvanced')
+    // The board's default, said on its chips: names, by their words.
+    expect(screen.getByRole('button', { name: 'Look in: Name' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Match: Words' })).toBeInTheDocument()
+    await act(async () => { fireEvent.click(chevronOf('d:0')) })
+    await waitFor(() => expect(nodeEl('d:0/s:1')).not.toBeNull())
+    expect(nameOf('d:0/s:1')).toBe('General Ledger')
+    const box = screen.getByRole('combobox', { name: 'Search this view' })
+    await act(async () => {
+      box.focus()
+      fireEvent.change(box, { target: { value: 'led gen' } })
+    })
+    await waitFor(() => expect(asked).toHaveBeenCalled(), { timeout: 8000 })
+    type Leaf = { kind: string; children?: Leaf[] }
+    const leafOf = (p: Leaf): Leaf | undefined => p.kind === 'text' ? p : p.children?.map(leafOf).find(Boolean)
+    const { predicate } = asked.mock.calls[0][0] as { predicate: Leaf }
+    expect(leafOf(predicate)).toEqual({ kind: 'text', target: 'name', value: 'led gen', match: 'fulltext' })
+    // The structure lists what is loaded by the same words: "led gen" is in no name whole.
+    const panel = screen.getByRole('complementary', { name: 'Structure' })
+    await waitFor(() => expect(within(panel).queryAllByRole('treeitem').map((el) => el.getAttribute('data-row')))
+      .toEqual(['d:0', 'd:0/s:1']))
+  }, 20000)
+
+  it('on a graph whose names are not kept as words, says so on Match, and the structure lists what the server found', async () => {
+    await mount(undefined, { search: true })
+    // The server there: each word anywhere in a name (one word: Contains), and a note saying so.
+    const provider = searching as { searchAdvanced: (q: unknown) => Promise<Record<string, unknown>> }
+    const answer = provider.searchAdvanced
+    provider.searchAdvanced = async (q) => ({
+      ...(await answer(JSON.parse(JSON.stringify(q).replace('"match":"fulltext"', '"match":"substring"')))),
+      scopeDiagnostics: { notes: [WORDS_BY_CONTAINS_NOTE] },
+    })
+    await act(async () => { fireEvent.click(chevronOf('d:0')) })
+    await waitFor(() => expect(nodeEl('d:0/s:1')).not.toBeNull())
+    const box = screen.getByRole('combobox', { name: 'Search this view' })
+    await act(async () => {
+      box.focus()
+      fireEvent.change(box, { target: { value: 'edger' } })
+    })
+    const match = screen.getByRole('button', { name: 'Match: Words' })
+    await waitFor(() => expect(match.querySelector('[data-testid="setting-note-dot"]')).not.toBeNull(), { timeout: 8000 })
+    // "General Ledger" holds "edger", though no word of it starts so: found, and listed.
+    const panel = screen.getByRole('complementary', { name: 'Structure' })
+    await waitFor(() => expect(within(panel).queryAllByRole('treeitem').map((el) => el.getAttribute('data-row')))
+      .toEqual(['d:0', 'd:0/s:1']))
   }, 20000)
 
   it('says what a "+N more" hides of a search, shows those matches on request, and finds in what it stands for', async () => {

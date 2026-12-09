@@ -14,9 +14,13 @@
  *     opens on the committed draft and the panel must show the identical
  *     condition rows the header just ran.
  */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-import { DEFAULT_QUICK, buildQuickPredicate, matchesQuick, type QuickQuery } from '../quickPredicate'
+import {
+    DEFAULT_QUICK, WORDS_BY_CONTAINS_NOTE, buildQuickPredicate, matchesQuick, mergeQuick, type QuickQuery,
+} from '../quickPredicate'
 
 
 function quick(partial: Partial<QuickQuery> = {}): QuickQuery {
@@ -166,5 +170,79 @@ describe('matchesQuick', () => {
     it('still filters for the two look-ins a name CAN answer for', () => {
         expect(matchesQuick('Orders', quick({ text: 'customer', lookIn: 'name' }))).toBe(false)
         expect(matchesQuick('Orders', quick({ text: 'customer', lookIn: 'everything' }))).toBe(false)
+    })
+})
+
+
+describe('mergeQuick — a search by words looks in names', () => {
+    const byWords = quick({ lookIn: 'name', match: 'fulltext' })
+
+    it('choosing Words while looking everywhere looks in names', () => {
+        expect(mergeQuick(quick(), { match: 'fulltext' })).toEqual({ ...byWords })
+    })
+
+    it.each([
+        ['description', 'description' as const],
+        ['tags', 'tags' as const],
+        ['a property', { property: 'logicalType' } as const],
+        ['everything', 'everything' as const],
+    ])('looking in %s while matching by Words matches by Contains there', (_label, lookIn) => {
+        expect(mergeQuick(byWords, { lookIn })).toEqual({ ...byWords, lookIn, match: 'substring' })
+    })
+
+    it('a patch that asks for both keeps where it looks, by Contains', () => {
+        expect(mergeQuick(quick(), { lookIn: 'tags', match: 'fulltext' }))
+            .toEqual(quick({ lookIn: 'tags', match: 'substring' }))
+    })
+
+    it('keeps Words while the text or the scope changes', () => {
+        expect(mergeQuick(byWords, { text: 'ledg ent' })).toEqual({ ...byWords, text: 'ledg ent' })
+        const scope = { insideUrn: 'urn:db:orders', label: 'Orders' }
+        expect(mergeQuick(byWords, { scope })).toEqual({ ...byWords, scope })
+    })
+
+    it('leaves every other search as a plain patch would', () => {
+        const prev = quick({ lookIn: 'tags', match: 'prefix' })
+        expect(mergeQuick(prev, { text: 'orders' })).toEqual({ ...prev, text: 'orders' })
+        expect(mergeQuick(prev, { match: 'exact', lookIn: 'name' }))
+            .toEqual({ ...prev, match: 'exact', lookIn: 'name' })
+    })
+})
+
+
+describe('buildQuickPredicate — Words', () => {
+    it('asks for the words of the name, as typed', () => {
+        expect(buildQuickPredicate(quick({ lookIn: 'name', match: 'fulltext', text: 'ledg ent' }))).toEqual({
+            kind: 'text', target: 'name', value: 'ledg ent', match: 'fulltext',
+        })
+    })
+})
+
+
+describe('matchesQuick — Words', () => {
+    it.each([
+        ['general_ledger_entries', 'ledg ent', true],
+        ['general_ledger_entries', 'entries general', true],
+        ['general_ledger_entries', 'edger', false],
+        ['CustomerOrders', 'custOrd', true],
+        ['HTTPServer', 'tps', false],
+        ['customerID2024', 'id 20', true],
+        ['general_ledger_entries', '  -- ', false],
+    ] as const)('%s vs "%s" → %s', (name, text, expected) => {
+        expect(matchesQuick(name, quick({ lookIn: 'name', match: 'fulltext', text }))).toBe(expected)
+    })
+
+    it('an empty box still shows every loaded child', () => {
+        expect(matchesQuick('anything at all', quick({ lookIn: 'name', match: 'fulltext', text: ' ' }))).toBe(true)
+    })
+})
+
+
+describe('WORDS_BY_CONTAINS_NOTE', () => {
+    it('is the note the server puts on a search by words it matched by Contains', () => {
+        const notes = JSON.parse(readFileSync(
+            resolve(__dirname, '../../../../../../../backend/tests/fixtures/search_notes.json'), 'utf8',
+        )) as { wordsByContains: string }
+        expect(WORDS_BY_CONTAINS_NOTE).toBe(notes.wordsByContains)
     })
 })

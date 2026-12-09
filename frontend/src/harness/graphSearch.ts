@@ -1,6 +1,6 @@
 /**
- * The Graph harness's search server: `searchAdvanced` over a generated estate, by name — contains,
- * starts with, ends with or is exactly, as the box asks — over the whole estate or inside one
+ * The Graph harness's search server: `searchAdvanced` over a generated estate, by name — by its
+ * words, contains, starts with, ends with or is exactly, as the box asks — over the whole estate or inside one
  * container (`descendantOf`), each hit with its ancestors (root first) and the `ancestor` facet the
  * board badges containers with.
  *
@@ -9,6 +9,7 @@
  * what that walk found, and `truncated` says when it stopped early — as the live engine's scan does
  * when it runs out of time.
  */
+import { wordsMatcher } from '@/lib/nameWords'
 import type { GraphNode } from '@/providers/GraphDataProvider'
 import type { SearchQuery, SearchResultPage } from '@/types/search'
 import type { EstateModel } from './graphFixtures'
@@ -32,6 +33,8 @@ function readPredicate(p: unknown, out: { text: TextAsk | null; inside: string[]
 function matcher({ value, match }: TextAsk): (name: string) => boolean {
   const needle = value.trim().toLowerCase()
   switch (match) {
+    // A search by words, as the server answers it on a graph whose names are kept as words.
+    case 'fulltext': return wordsMatcher(value)
     case 'prefix': return (name) => name.toLowerCase().startsWith(needle)
     case 'suffix': return (name) => name.toLowerCase().endsWith(needle)
     case 'exact': return (name) => name.toLowerCase() === needle
