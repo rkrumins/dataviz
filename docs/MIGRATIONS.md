@@ -436,6 +436,41 @@ read, it saves nothing, and running it again compares afresh. The graphs' own va
 when the graph store can be read. A following release drops the old columns and the old
 endpoints.
 
+## The heads' identity and the staged import rows
+
+Two revisions change tables an import reads and writes while it runs.
+
+**`20261205_1000_gv_heads_identity`** adds six nullable identity columns to
+`graphver.entity_heads`, `graphs.heads_identity_at` and `graphs.heads_identity_cursor`, and a
+trigger, `trg_heads_identity`, that fills the columns for a writer that doesn't set them. It builds
+no index: the versioning worker builds the four partial indexes online and fills the columns of
+existing graphs in the background. Until a graph is done, its imports look entities up in the
+version log, as before. The release before it reads none of the columns, and the trigger fills them
+for its writes, so a rollback can keep this revision.
+
+**`20261206_1000_gv_import_payloads`** creates `graphver.import_row_payloads` and lets
+`import_rows.raw` be NULL. From this release on, a staged row's payload goes into the new table,
+and a row staged already resolved, with nothing to keep, gets none. A worker from the release
+before can't read rows staged this way:
+
+- if it takes over such an import while windows remain, it fails the import at its next window;
+- if it takes it over after them, it reads the rows as empty, so the import places none of its new
+  nodes in its view and reports none of its refused rows.
+
+So don't run older workers beside this release while imports run. To roll back:
+
+```bash
+# 1. Stop this release's versioning workers: each makes import_rows.raw nullable again as it starts.
+# 2. Copy the staged payloads back into import_rows.raw and drop import_row_payloads:
+synodic-upgrade downgrade --revision 20261205_1000_gv_heads_identity
+# 3. Start the older release. Imports in flight carry on under its workers.
+```
+
+The older release's upgrade Job doesn't know `20261205_1000_gv_heads_identity`, so it places the
+database at its own head from the lineage the database keeps, and leaves that revision's columns
+and trigger in place ([When a database was migrated by a build this one doesn't know](#when-a-database-was-migrated-by-a-build-this-one-doesnt-know)).
+Upgrading to this release again later runs both revisions again. Each is safe to run twice.
+
 ## Commands
 
 ```bash

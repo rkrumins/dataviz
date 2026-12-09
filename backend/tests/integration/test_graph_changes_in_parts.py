@@ -26,10 +26,15 @@ async def _upload(ie, uploads, *, gid, ds, owner, ops, part_bytes):
 
 
 async def _run(monkeypatch) -> None:
+    from backend.app.api.v1.endpoints import graph as graph_ep
     from backend.app.api.v1.endpoints.versioning import (_save_from_job, get_import_export_service,
                                                           get_versioning_service)
     from backend.app.services.versioning.import_export import uploads
+    from .test_api_graph_draft_journey import _StubCache
 
+    # The process-wide graph cache can hold a Redis client an earlier test's event loop made, and
+    # the save bumps it: "Event loop is closed". As the sibling API tests do.
+    monkeypatch.setattr(graph_ep, "get_graph_cache", lambda: _StubCache())
     await models.create_schema_and_partitions()
     svc, ie = get_versioning_service(), get_import_export_service()
     ds = "ds_" + os.urandom(4).hex()

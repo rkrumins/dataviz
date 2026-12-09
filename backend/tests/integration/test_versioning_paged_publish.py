@@ -106,6 +106,65 @@ async def _run() -> None:
     _, stats, root = await _same(svc, BASE, [])
     assert stats is None and root is None
 
+    # Each of the draft's heads is resolved once, and no value on main read twice, whichever pass
+    # takes it: the node pass stages the edges, changed (E0) and new (EA, EB), for the edge passes,
+    # and the gates judge against what the plan read. What they judge against is what
+    # _skeletons_at gives at the base, in one batch and in pages alike.
+    resolved, asked, judged, inside, publishing = [], [], [], [], []
+    real = (svc._heads_from_rows, svc._hashes_at, svc._skeleton_rows_at, svc._squash_paged,
+            svc._enforce_written, svc._squash_up_to_date)
+
+    async def heads_from_rows(conn, graph_id, heads):
+        resolved.extend(h[0] for h in heads if inside)
+        return await real[0](conn, graph_id, heads)
+
+    async def hashes_at(s, graph_id, branch_id, ids, seq):
+        asked.extend(i for i in ids if inside)
+        return await real[1](s, graph_id, branch_id, ids, seq)
+
+    async def skeleton_rows_at(s, graph_id, branch_id, ids, seq):
+        asked.extend(i for i in ids if inside)
+        return await real[2](s, graph_id, branch_id, ids, seq)
+
+    async def squash_paged(*args, **kw):
+        inside.append(True)
+        try:
+            return await real[3](*args, **kw)
+        finally:
+            inside.clear()
+
+    async def enforce_written(s, graph_id, branch_id, written, prior, *args, **kw):
+        if publishing:                                # the draft's publish, from main at its base
+            judged.append((graph_id, branch_id, publishing[0], list(written), dict(prior)))
+        return await real[4](s, graph_id, branch_id, written, prior, *args, **kw)
+
+    async def squash_up_to_date(s, graph, draft, main_id, actor, message, **kw):
+        if message == "draft":
+            publishing.append(graph.main_head_commit_seq)
+        try:
+            return await real[5](s, graph, draft, main_id, actor, message, **kw)
+        finally:
+            publishing.clear()
+
+    ops = [_node("A"), _upd("N1", description="x"), _del("N3"), _edge("EA", "A", "N1"),
+           _edge("EB", "N4", "N6"), _edge("E0", "N0", "N2", op="update"), _del("E6", "edge")]
+    (svc._heads_from_rows, svc._hashes_at, svc._skeleton_rows_at, svc._squash_paged,
+     svc._enforce_written, svc._squash_up_to_date) = (
+        heads_from_rows, hashes_at, skeleton_rows_at, squash_paged, enforce_written, squash_up_to_date)
+    try:
+        state, _, _ = await _same(svc, BASE, ops)
+    finally:
+        del (svc._heads_from_rows, svc._hashes_at, svc._skeleton_rows_at, svc._squash_paged,
+             svc._enforce_written, svc._squash_up_to_date)
+    assert state["E0"]["targetEntityId"] == "N2" and state["EA"] and state["EB"], state
+    assert len(resolved) == len(set(resolved)) and {o["entity_id"] for o in ops} <= set(resolved), \
+        sorted(resolved)
+    assert asked and len(asked) == len(set(asked)), sorted(asked)
+    assert len({gid for gid, *_ in judged}) == 2 and len(judged) > 2, judged   # one batch, pages
+    async with db.graphver_session() as s:
+        for gid, main, base, written, prior in judged:
+            assert prior == await svc._skeletons_at(s, gid, main, written, base), (written, prior)
+
     # A child moved to a new parent, its old link deleted: never "a second parent", whichever page
     # each lands on. Two new parents for one child: refused, whichever page each lands on.
     state, _, _ = await _same(svc, BASE, [

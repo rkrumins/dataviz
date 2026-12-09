@@ -823,7 +823,7 @@ def _lane(monkeypatch, proj, scan_secs):
         return None
 
     for name in ("_reclaim_pending", "_poll_loop", "_stream_loop", "_sweep_loop", "_capacity_loop",
-                 "_liveness_loop", "_retire_loop", "_tell_loop"):
+                 "_liveness_loop", "_retire_loop", "_tell_loop", "_heads_identity_loop"):
         monkeypatch.setattr(w, name, idle)
     monkeypatch.setattr(worker, "ensure_consumer_group", idle)
     return w

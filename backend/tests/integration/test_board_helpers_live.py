@@ -15,6 +15,9 @@ them. After each window:
 - every parent whose list of children changed (a child added or removed, renamed, re-keyed or
   re-typed) has moved on a generation;
 - every node written holds its name's words.
+The same churn runs again (a quarter of its windows) with every read of what an entity holds
+failing, so every node and relationship goes through the write that reports what it still
+holds and is written again.
 
 Run:  RUN_FALKOR_LIVE=1 FALKORDB_HOST=localhost FALKORDB_PORT=6379 \\
       python -m pytest tests/integration/test_board_helpers_live.py -q
@@ -359,14 +362,14 @@ def _check(before, after, where):
             assert n.gen != was.gen, (where, eid, "its children changed", was.kids, n.kids)
 
 
-async def _churn():
+async def _churn(windows: int = WINDOWS):
     g = _db().select_graph(f"gvt_helpers_{uuid.uuid4().hex[:8]}")
     rng = random.Random(SEED)
     key = _Key(g, P.FalkorProjector(lambda *a, **k: g), rng)
     HELPERS.set(H)
     try:
         await key.start()
-        for w in range(WINDOWS):
+        for w in range(windows):
             before = await _snapshot(key)
             ops = await key.window()
             _check(before, await _snapshot(key), f"seed {SEED}, window {w}: {ops}")
@@ -380,6 +383,39 @@ def test_the_helpers_follow_every_write_the_projector_makes(monkeypatch):
     monkeypatch.setattr(P, "_HUB_PAGE", 2)
     monkeypatch.setattr(config, "PROJECTION_QUARANTINE", True)
     asyncio.run(_churn())
+
+
+class _TimesOut:
+    """A graph client whose every query times out."""
+
+    async def query(self, *_a, **_k):
+        raise TimeoutError("timed out, for the test")
+
+    ro_query = query
+
+
+def test_the_helpers_follow_writes_whose_reads_failed(monkeypatch):
+    """Each entity whose read of what it holds fails (here, every one) is written by a statement
+    that reports what it still holds, then written again with that removed: those writes keep
+    the helpers as every other write does."""
+    real, failed, times_out = P.FalkorProjector._laddered, [], _TimesOut()
+
+    async def laddered(self, client, kind, cypher, rows, **kwargs):
+        if kind in ("node_keys", "edge_keys"):
+            failed.append(kind)
+            client = times_out
+        return await real(self, client, kind, cypher, rows, **kwargs)
+
+    async def no_wait(_s):
+        return None
+
+    monkeypatch.setattr(P.FalkorProjector, "_laddered", laddered)
+    monkeypatch.setattr(P, "_sleep", no_wait)
+    monkeypatch.setattr(config, "PROJECTION_FLOOR_RETRIES", 0)
+    monkeypatch.setattr(P, "_HUB_PAGE", 2)
+    monkeypatch.setattr(config, "PROJECTION_QUARANTINE", True)
+    asyncio.run(_churn(max(1, WINDOWS // 4)))
+    assert {"node_keys", "edge_keys"} <= set(failed), "no read was made to fail"
 
 
 def test_a_statement_held_without_the_helpers_doubts_them_when_replayed(monkeypatch):

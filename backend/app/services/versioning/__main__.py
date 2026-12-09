@@ -221,6 +221,7 @@ def main() -> None:
         level=os.getenv("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    config.tune_gc()
     asyncio.run(_amain())
 
 

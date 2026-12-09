@@ -2,6 +2,8 @@
  * createExport pins: it asks the server, with a POST, to prepare the export chosen (the format,
  * the view, the draft, new property columns, the file's name). Entities chosen on the canvas go in
  * the body, with everything inside them asked for, and planExport asks about them the same way.
+ * Only the entity types chosen are asked for, by both, and createExport sends the key that makes
+ * sending it again safe; a live export takes neither.
  * cancelExport asks the server, with a POST, to stop that export, and answers with its job.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -59,6 +61,20 @@ describe('createExport', () => {
     const live = new URL(exportStreamUrl({ ...target, graphId: null }, 'ndjson', { withPath: true }), 'http://app')
     expect(live.pathname).toBe('/api/v1/ws1/graph/export/stream')
     expect(live.searchParams.get('withPath')).toBe('true')
+  })
+
+  it('asks for only the types chosen, and sends the key that makes a retry safe', async () => {
+    vi.mocked(authFetch).mockResolvedValue({ jobId: 'j1', resultUri: 'r', status: 'pending' })
+    const target = { wsId: 'ws1', dataSourceId: 'ds1', graphId: 'g1', types: ['table', 'column'] }
+    await createExport(target, 'csv', {}, 'export_k1')
+    await planExport(target, 'csv')
+    const [created, planned] = vi.mocked(authFetch).mock.calls.map(([url]) => new URL(url, 'http://app'))
+    expect(created.searchParams.get('types')).toBe('table,column')
+    expect(created.searchParams.get('idempotencyKey')).toBe('export_k1')
+    expect(planned.searchParams.get('types')).toBe('table,column')
+    expect(planned.searchParams.has('idempotencyKey')).toBe(false)
+    const live = new URL(exportStreamUrl({ ...target, graphId: null }, 'csv'), 'http://app')
+    expect(live.searchParams.has('types')).toBe(false)
   })
 
   it('asks for a plan with a plain GET when nothing is chosen', async () => {

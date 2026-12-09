@@ -9,7 +9,8 @@ the same error; the
 merge of a draft's review goes the same way, and one its reviewer has not approved is refused
 before it is queued. And a job run again after its draft merged — its worker died after the
 squash, or a superseded attempt's squash landed under it — completes with that merge, publishing
-nothing twice, and what a publish sets off runs.
+nothing twice, and what a publish sets off runs. A job that finds main busy with another publish
+asks again, with backoff, until it lands, and is refused as busy only past its budget.
 The draft is ``publishing`` while its job is queued, ``open`` again when the job is refused, and
 ``merged`` when it lands.
 """
@@ -150,6 +151,37 @@ async def _run(monkeypatch) -> None:
     assert result == {"commitId": zombie[0], "revisionId": squashes[0]["commit_seq"], "outcome": "published"}
     assert (await ie.get_job(job["job_id"]))["status"] == "completed"
     assert set_off == [("promote", raced), ("nudge", gid)]
+
+    # Main busy with another publish past every retry of the squash's own: the job asks again, with
+    # backoff, until it lands — and, still busy past its budget, is refused as busy, the draft back.
+    from backend.app.services.versioning import config
+    from backend.app.services.versioning.errors import LockBusy
+    publish, busy = svc.publish, []
+
+    async def busy_twice(**kwargs):
+        if len(busy) < 2:
+            busy.append(kwargs["branch_id"])
+            raise LockBusy("main is busy with another change; try again shortly")
+        return await publish(**kwargs)
+    monkeypatch.setattr(svc, "publish", busy_twice)
+    waited = await svc.open_draft(graph_id=gid, owner="alice")
+    await svc.apply_ops(graph_id=gid, branch_id=waited, actor="alice", ops=[upd("A", displayName="waited")])
+    job = await ie.create_publish_job(workspace_id="ws1", data_source_id=ds, graph_id=gid,
+                                      branch_id=waited, actor="alice", message="waited")
+    result = await ie.run_publish(job["job_id"])
+    assert busy == [waited, waited] and result.get("outcome") == "published", result
+    assert await status(waited) == "merged"
+    busy.clear()
+    monkeypatch.setattr(config, "BOOTSTRAP_RETRY_BUDGET_SECS", 0)
+    gave_up = await svc.open_draft(graph_id=gid, owner="alice")
+    await svc.apply_ops(graph_id=gid, branch_id=gave_up, actor="alice", ops=[upd("B", displayName="gave up")])
+    job = await ie.create_publish_job(workspace_id="ws1", data_source_id=ds, graph_id=gid,
+                                      branch_id=gave_up, actor="alice", message="gave up")
+    result = await ie.run_publish(job["job_id"])
+    assert busy == [gave_up] and result["error"]["status"] == 503, result
+    assert result["error"]["detail"]["type"] == "lock_busy", result
+    assert (await ie.get_job(job["job_id"]))["status"] == "failed"
+    assert await status(gave_up) == "open", "a refused job hands the draft back"
     await db.dispose_engine()
 
 

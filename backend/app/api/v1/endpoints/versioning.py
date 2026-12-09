@@ -4342,21 +4342,22 @@ def export_scope_of(config, containment_types: List[str]) -> Optional[Dict[str, 
 
 
 async def _resolve_ontology_types(workspace_id, data_source_id):
-    """The CURRENT ontology's valid node + edge types for the **per-row import gate** — resolved
-    live from the ontology service (management DB), never a stored snapshot. Returns
-    ``{node_types, edge_types}`` or ``None`` (fail-open → gate skipped) when the ontology defines
-    no types. Runs in the worker's background context, so it opens its own session."""
-    try:
-        from backend.app.db.engine import get_async_session
-        from backend.app.ontology.adapters.sqlalchemy_repo import SQLAlchemyOntologyRepository
-        from backend.app.ontology.service import LocalOntologyService
+    """The CURRENT ontology's valid node + edge types for the **per-row import gate** — read live
+    from the management DB, never a stored snapshot. Returns ``{node_types, edge_types}``, or
+    ``None`` when the ontology defines no types (no gate). A read that fails raises, so the import
+    waits it out and a template goes without it (``ImportExportService.run_import``,
+    ``contract_context``): it reads the assigned ontology itself and merges it as
+    ``LocalOntologyService.resolve`` does, which takes a failed read for "none assigned". Runs in
+    the worker's background context, so it opens its own session."""
+    from backend.app.db.engine import get_async_session
+    from backend.app.ontology.adapters.sqlalchemy_repo import SQLAlchemyOntologyRepository
+    from backend.app.ontology.resolver import resolve_ontology
+    assigned = None
+    if workspace_id:
         async with get_async_session() as session:
-            resolved = await LocalOntologyService(SQLAlchemyOntologyRepository(session)).resolve(
-                workspace_id=workspace_id, data_source_id=data_source_id)
-        return import_contract_of(resolved)
-    except Exception:
-        logger.exception("ontology type resolution failed for import (ds=%s)", data_source_id)
-        return None
+            assigned = await SQLAlchemyOntologyRepository(session).get_for_data_source(
+                workspace_id, data_source_id)
+    return import_contract_of(resolve_ontology(system_default=None, assigned=assigned))
 
 
 def import_contract_of(resolved) -> Optional[dict]:

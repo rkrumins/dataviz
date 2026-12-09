@@ -855,8 +855,9 @@ async def _edges_at(snap: Snapshot, keys: List[str]) -> Dict[str, str]:
     triples = {k: t for k in keys if k not in at and (t := _triple(k)) is not None}
     if triples:
         nodes = await snap.nodes_by_urn({u for s, _t, g in triples.values() for u in (s, g)})
-        between = await snap.edges_between({nodes[s] for s, _t, _g in triples.values() if s in nodes},
-                                           {nodes[g] for _s, _t, g in triples.values() if g in nodes})
+        # Only the pairs the keys name: one probe each, whatever the ends' degree.
+        between = await snap.edges_by_pairs((nodes[s], nodes[g]) for s, _t, g in triples.values()
+                                            if s in nodes and g in nodes)
         by_type = {(s, g, t.upper()): eid for (s, g, t), eid in between.items()}
         for k, (s, t, g) in triples.items():
             eid = by_type.get((nodes.get(s), nodes.get(g), t.upper()))

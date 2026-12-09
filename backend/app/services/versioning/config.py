@@ -16,6 +16,7 @@ can import it.
 """
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import logging
@@ -766,6 +767,20 @@ DRAIN_SECS: float = float(os.getenv("GRAPHVER_DRAIN_SECS", "40"))
 # that never returns): its jobs would never finish while the heartbeat thread kept them leased,
 # so it dumps every thread's stack and exits for the orchestrator to restart it.
 JOB_WEDGE_SECS: float = float(os.getenv("GRAPHVER_JOB_WEDGE_SECS", "900"))
+# Allocations between the cyclic garbage collector's young collections in a versioning-worker
+# process (tune_gc); Python's own is 2,000 on 3.13. A job reads and writes thousands of rows at a
+# time, and at Python's own each batch outlived two young collections into the oldest generation,
+# whose collections walk the worker's whole heap: on a 100k + 100k round trip, 47 s of its 207 s.
+# At 50,000 the collector took 8 s of 168 s, at the same peak memory. 0 leaves Python's own.
+GC_YOUNG_THRESHOLD: int = int(os.getenv("GRAPHVER_GC_YOUNG_THRESHOLD", "50000"))
+
+
+def tune_gc() -> None:
+    """Set this process's young-generation GC threshold to ``GC_YOUNG_THRESHOLD``, leaving the
+    others as Python has them. The versioning worker calls it at start-up, and the bench, which
+    runs its jobs as the worker does."""
+    if GC_YOUNG_THRESHOLD > 0:
+        gc.set_threshold(GC_YOUNG_THRESHOLD, *gc.get_threshold()[1:])
 
 
 def lane_pool_size(lanes) -> int:

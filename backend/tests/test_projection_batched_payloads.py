@@ -10,9 +10,12 @@ key was dropped is indexed again.
 """
 import asyncio
 import contextlib
+from collections import Counter
 from types import SimpleNamespace
 
+from backend.app.providers.falkordb_provider import _is_native_value
 from backend.app.services.versioning import projection
+from backend.app.services.versioning.merkle import content_hash
 from backend.app.services.versioning.projection import FalkorProjector, _Pending
 
 
@@ -40,19 +43,34 @@ class _Svc:
     def __init__(self, payloads):
         self.payloads, self.reads = payloads, []
 
-    async def _payloads_by_version(self, s, refs):
+    async def _payloads_by_version(self, s, refs, hashes=None):
         refs = list(refs)
         self.reads.append(len(refs))
+        if hashes is not None:                    # the hash each version row stores
+            hashes.update({vid: content_hash(self.payloads[vid]) for _k, _g, vid in refs})
         return {vid: self.payloads[vid] for _k, _g, vid in refs}
 
 
-@contextlib.asynccontextmanager
-async def _session():
-    yield None
+class _Counts:
+    """A session answering ``_native_key_counts_sql`` as Postgres does, over the test's payloads
+    (integration/test_native_key_counts_sql.py holds the statement to the same rule)."""
+
+    def __init__(self, payloads):
+        self.payloads = payloads
+
+    async def execute(self, _stmt, params):
+        counts = Counter(k for vid in params["vids"]
+                         for k, v in (self.payloads[vid].get("properties") or {}).items()
+                         if v is not None and _is_native_value(v))
+        return SimpleNamespace(all=lambda: list(counts.items()))
 
 
 def _projector(svc):
-    p = FalkorProjector(graph_client_factory=lambda *a: None, session_factory=_session, batch_size=2)
+    @contextlib.asynccontextmanager
+    async def session():
+        yield _Counts(svc.payloads)
+
+    p = FalkorProjector(graph_client_factory=lambda *a: None, session_factory=session, batch_size=2)
     p._svc = svc
     return p
 

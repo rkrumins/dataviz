@@ -16,9 +16,11 @@ the full rebuild hurts at scale). A fork's commits and a draft's carry no root a
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Dict, Iterable, Optional, Tuple
 
-from sqlalchemy import insert, literal, select
+from sqlalchemy import Text, bindparam, func, literal, select, text, true
+from sqlalchemy.dialects.postgresql import ARRAY
 
 from . import config
 from .merkle import _EMPTY, _FANOUT, _leaf_hash, _leaf_path
@@ -26,7 +28,36 @@ from .models import MerkleNodeORM
 
 Path = Tuple[int, ...]
 
-_INSERT_ROWS = 2000
+#: Paths a commit writes per statement, an array a column (:data:`_INSERT_PATHS`).
+_INSERT_ROWS = 10000
+# A commit's changed paths, one INSERT a batch: an executemany sent a statement a path, and a
+# commit that changes most entities rewrites ~70k of them. A bucket goes as JSON text (an internal
+# path's as JSON ``null``, as the column has always stored it).
+_INSERT_PATHS = text(
+    f"INSERT INTO {MerkleNodeORM.__table__.fullname} (graph_id, branch_id, commit_id, commit_seq, "
+    "path, level, hash, bucket) SELECT :graph_id, :branch_id, :commit_id, :commit_seq, v.path, "
+    "v.level, v.hash, CAST(v.bucket AS jsonb) FROM unnest(CAST(:paths AS text[]), "
+    "CAST(:levels AS int[]), CAST(:hashes AS text[]), CAST(:buckets AS text[])) "
+    "AS v(path, level, hash, bucket)")
+#: Paths per as-of read (:meth:`MerkleStore._as_of_many`), bound as one array.
+_AS_OF_CHUNK = 20000
+
+
+def _as_of_stmt(with_bucket: bool):
+    """Each path bound in ``paths`` (an array) with its newest row on the branch at or before
+    ``seq``: ``(path, hash, bucket)`` — the bucket NULL unless ``with_bucket``."""
+    paths = func.unnest(bindparam("paths", type_=ARRAY(Text))).table_valued("p").render_derived(name="ps")
+    latest = (select(MerkleNodeORM.hash.label("h"),
+                     (MerkleNodeORM.bucket if with_bucket else literal(None)).label("b"))
+              .where(MerkleNodeORM.graph_id == bindparam("graph_id"),
+                     MerkleNodeORM.branch_id == bindparam("branch_id"),
+                     MerkleNodeORM.path == paths.c.p, MerkleNodeORM.commit_seq <= bindparam("seq"))
+              .order_by(MerkleNodeORM.commit_seq.desc()).limit(1).lateral("l"))
+    return select(paths.c.p, latest.c.h, latest.c.b).select_from(paths.join(latest, true()))
+
+
+_AS_OF_BUCKETS = _as_of_stmt(True)
+_AS_OF_HASHES = _as_of_stmt(False)
 
 
 def _path_str(path: Path) -> str:
@@ -56,8 +87,8 @@ def _touched(changes: Dict[str, Optional[str]], depth: int):
     return by_leaf, dirty_internal, need
 
 
-def _rebuilt(by_leaf, dirty_internal, parent: Dict[Path, dict], depth: int, keys: dict):
-    """The changed paths' new rows (``keys`` the commit's columns) and the new root."""
+def _rebuilt(by_leaf, dirty_internal, parent: Dict[Path, dict], depth: int):
+    """The changed paths' new rows, an array a column (:data:`_INSERT_PATHS`), and the new root."""
     new_hash: Dict[Path, str] = {}
     new_bucket: Dict[Path, dict] = {}
     for lp, ch in by_leaf.items():
@@ -86,15 +117,15 @@ def _rebuilt(by_leaf, dirty_internal, parent: Dict[Path, dict], depth: int, keys
                 else config.hash_parts(*(h.encode("ascii") for h in child_hashes))
             )
 
-    rows = []
+    rows = {"paths": [], "levels": [], "hashes": [], "buckets": []}
     for path, h in new_hash.items():
         prow = parent.get(path)
         if prow is not None and prow["hash"] == h:
             continue                       # unchanged subtree — inherit, write nothing
-        rows.append(dict(
-            **keys, path=_path_str(path), level=len(path), hash=h,
-            bucket=(new_bucket.get(path) if len(path) == depth else None),
-        ))
+        rows["paths"].append(_path_str(path))
+        rows["levels"].append(len(path))
+        rows["hashes"].append(h)
+        rows["buckets"].append(json.dumps(new_bucket.get(path) if len(path) == depth else None))
     return rows, new_hash.get((), _EMPTY)
 
 
@@ -119,13 +150,10 @@ class MerkleStore:
         # second of it — and runs in a worker thread: the event loop carries every other job.
         by_leaf, dirty_internal, need = await asyncio.to_thread(_touched, changes, depth)
         parent = await self._as_of_many(s, graph_id, branch_id, need, commit_seq - 1)
-        rows, root = await asyncio.to_thread(
-            _rebuilt, by_leaf, dirty_internal, parent, depth,
-            dict(graph_id=graph_id, branch_id=branch_id, commit_id=commit_id, commit_seq=commit_seq))
-        # Multi-row INSERTs, not an ORM object per row: a large commit changes tens of
-        # thousands of paths. 2,000 rows × 8 columns stays under asyncpg's bind cap.
-        for i in range(0, len(rows), _INSERT_ROWS):
-            await s.execute(insert(MerkleNodeORM.__table__), rows[i:i + _INSERT_ROWS])
+        rows, root = await asyncio.to_thread(_rebuilt, by_leaf, dirty_internal, parent, depth)
+        keys = dict(graph_id=graph_id, branch_id=branch_id, commit_id=commit_id, commit_seq=commit_seq)
+        for i in range(0, len(rows["paths"]), _INSERT_ROWS):
+            await s.execute(_INSERT_PATHS, {**keys, **{c: v[i:i + _INSERT_ROWS] for c, v in rows.items()}})
         return root
 
     async def root_at(self, s, graph_id: str, branch_id: str, seq: int) -> str:
@@ -155,24 +183,21 @@ class MerkleStore:
     # ---- internals -------------------------------------------------------- #
     async def _as_of_many(self, s, graph_id, branch_id, paths: Iterable[Path], seq: int,
                           *, with_bucket: bool = True) -> Dict[Path, dict]:
+        """Each path's newest row at or before ``seq``: one backward probe of ``ix_merkle_asof``
+        per path, stopping at the first row (a LATERAL ``LIMIT 1``), and only the winner's bucket
+        read. A ``DISTINCT ON (path)`` read and sorted every row each path ever had, buckets
+        included — and a commit that changes most entities rewrites nearly every leaf, so each such
+        publish made the next one's read longer. The paths go as one array per chunk."""
         path_strs = [_path_str(p) for p in paths]
         if not path_strs or seq < 1:
             return {}
-        # A large commit's `need` set can hold tens of thousands of paths; asyncpg caps
-        # bind params at 32767 per statement, so chunk the IN-list (the other predicates
-        # add only 3 params) and merge.
         out: Dict[Path, dict] = {}
-        CHUNK = 20000
-        for i in range(0, len(path_strs), CHUNK):
-            bucket_col = MerkleNodeORM.bucket if with_bucket else literal(None)
-            rows = (await s.execute(
-                select(MerkleNodeORM.path, MerkleNodeORM.hash, bucket_col).where(
-                    MerkleNodeORM.graph_id == graph_id, MerkleNodeORM.branch_id == branch_id,
-                    MerkleNodeORM.path.in_(path_strs[i:i + CHUNK]),
-                    MerkleNodeORM.commit_seq <= seq,
-                ).order_by(MerkleNodeORM.path, MerkleNodeORM.commit_seq.desc()).distinct(MerkleNodeORM.path)
-            )).all()
-            for p, h, b in rows:
+        conn = await s.connection()
+        for i in range(0, len(path_strs), _AS_OF_CHUNK):
+            stmt = _AS_OF_BUCKETS if with_bucket else _AS_OF_HASHES
+            for p, h, b in (await conn.execute(stmt, {
+                    "graph_id": graph_id, "branch_id": branch_id, "seq": seq,
+                    "paths": path_strs[i:i + _AS_OF_CHUNK]})).all():
                 out[_parse_path(p)] = {"hash": h, "bucket": b}
         return out
 

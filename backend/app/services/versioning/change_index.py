@@ -336,6 +336,13 @@ class IndexCache:
         while self._held > self._limit() and len(self._items) > 1:
             self._held -= self._items.popitem(last=False)[1].size
 
+    def discard(self, index: ChangeIndex) -> None:
+        """Forget ``index``, if this process keeps it."""
+        for key, held in list(self._items.items()):
+            if held is index:
+                del self._items[key]
+                self._held -= held.size
+
     def clear(self) -> None:
         self._items.clear()
         self._held = 0

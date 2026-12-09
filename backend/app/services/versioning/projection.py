@@ -29,9 +29,10 @@ import time
 from collections import Counter
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
-from typing import Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import (Awaitable, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set,
+                    Tuple)
 
-from sqlalchemy import Text, any_, bindparam, case, func, literal, null, or_, select, update
+from sqlalchemy import Text, any_, bindparam, case, func, literal, null, or_, select, text, update
 from sqlalchemy.dialects.postgresql import ARRAY
 
 from . import build_policy, candidates, config, db, keymigrate, residency_policy, update_progress
@@ -67,7 +68,8 @@ from .models import (
     _now,
 )
 from .service import (_HASH_EMPTY, _HASH_NONE, ConcurrencyError, GraphVersioningService,
-                      _is_edge_payload, bootstrap_unfinished)
+                      _is_edge_payload, _property_names_column, _skeleton_columns, _skeleton_of,
+                      bootstrap_unfinished)
 from backend.common.derived_artifacts import is_derived_label
 from backend.common.name_words import words_field
 
@@ -117,6 +119,12 @@ class _Pending(dict):
     def __init__(self, ref: Tuple[str, str, str], fields: Iterable[Tuple[str, Optional[str]]]):
         super().__init__((k, v) for k, v in fields if v)
         self.ref = ref
+
+
+class _Start(NamedTuple):
+    """What an entity a window writes was at the window's start (:meth:`FalkorProjector._window_starts`)."""
+    skeleton: Optional[dict]        # as ``_skeletons_at`` has it: None deleted, {} an empty payload
+    names: Optional[Set[str]]       # its property names, as asked; None when not asked, or deleted
 
 
 # (provider, graph name, label) this process has made the urn index of (``_ensure_urn_indexes``);
@@ -814,11 +822,30 @@ def _edge_fingerprint(rel_type: str, chash: str) -> int:
 
 
 # --- Cypher (mirrors falkordb_provider.save_custom_graph; reader-compatible) --- #
-def _node_merge_cypher(label: str, helpers: Optional[Helpers] = None) -> str:
+def _cypher_names(names) -> str:
+    """Platform property names (plain identifiers) as a Cypher list literal. A statement that
+    holds them takes no list parameter but its rows: the one a quarantine holds it by."""
+    return "[" + ", ".join(f"'{n}'" for n in sorted(names)) + "]"
+
+
+def _node_merge_cypher(label: str, helpers: Optional[Helpers] = None, *,
+                       report: bool = False) -> str:
     """With ``helpers`` (``board_helpers``): a new node starts its counts, every node keeps its
     name's words (``item.gxAlt``), and a node whose name changed moves its parents on a
-    generation, in the same statement."""
+    generation, in the same statement. ``report``: also return, for each node that once written
+    still holds a property the item doesn't write natively and the platform doesn't own (other
+    than its identity source), its urn and those properties' names. With both, the parents move
+    by a ``FOREACH`` that keeps every row for the report."""
     kept, moved = helpers is not None, counting(helpers)
+    renamed = "coalesce(was, '') <> coalesce(n.displayName, '')"
+    if moved and report:
+        tail = (f" WITH item, n, was, [(gp)-[gr]->(n) WHERE toUpper(type(gr)) IN {helpers.types}"
+                f" | gp] AS gps FOREACH (x IN CASE WHEN {renamed} THEN gps ELSE [] END |"
+                " SET x.gxGen = x.gxGen + 1)")
+    elif moved:
+        tail = f" WITH n, was WHERE {renamed} " + parents_moved(helpers)
+    else:
+        tail = ""
     return (
         f"UNWIND $batch AS item MERGE (n:{label} {{urn: item.urn}}) "
         + (NODE_CREATED if kept else "")
@@ -834,17 +861,25 @@ def _node_merge_cypher(label: str, helpers: Optional[Helpers] = None) -> str:
         + ("n.gxAlt = item.gxAlt, " if kept else "")
         + "n += item.nativeProps "
         "REMOVE n.properties"
-        + (" WITH n, was WHERE coalesce(was, '') <> coalesce(n.displayName, '') "
-           + parents_moved(helpers) if moved else "")
+        + tail
+        + (f" WITH item, n, [k IN keys(n) WHERE NOT k IN "
+           f"{_cypher_names(_projector_owned_property_names())} "
+           f"AND NOT k IN keys(item.nativeProps) AND k <> coalesce(n.urnSource, '') "
+           f"AND k <> coalesce(n.nameSource, '')] AS residue "
+           f"WHERE size(residue) > 0 RETURN item.urn, residue" if report else "")
     )
 
 
 def _edge_merge_cypher(rel_type: str, src_label: str, tgt_label: str, *,
-                       keep_id: bool = False, helpers: Optional[Helpers] = None) -> str:
+                       keep_id: bool = False, helpers: Optional[Helpers] = None,
+                       report: bool = False) -> str:
     """``keep_id``: a customer's graph keeps the id its relationship already has. An edge whose id
     was also a node's is ``edge:<id>`` in history (``bootstrap_worker._rekey``) and still ``<id>``
     there, and nothing may rename it under whatever else keys on it. With ``helpers``, a
-    containment relationship is counted where the MERGE makes it (``board_helpers``)."""
+    containment relationship is counted where the MERGE makes it (``board_helpers``).
+    ``report``: also return, as a second column, ``[eid, names]`` for each item whose
+    relationship once written still holds a property the item doesn't write natively and that
+    isn't the envelope, as :func:`_node_merge_cypher` does for nodes."""
     rid = "coalesce(r.id, item.eid)" if keep_id else "item.eid"
     # An edge's properties as a node's are: those the budget admits natively (``item.nativeProps``,
     # where every search operator reaches them), the rest in the bag; ``item.gone`` (nulls) removes
@@ -861,7 +896,11 @@ def _edge_merge_cypher(rel_type: str, src_label: str, tgt_label: str, *,
         f"SET r.id = {rid}, r.confidence = item.conf, r.properties = item.props, "
         f"r.gvHash = item.gvHash "
         f"SET r += item.nativeProps "
-        f"RETURN count(DISTINCT item.eid)"
+        + (f"WITH item, r, [k IN keys(r) WHERE NOT k IN {_cypher_names(_EDGE_ENVELOPE_KEYS)} "
+           f"AND NOT k IN keys(item.nativeProps)] AS residue "
+           f"RETURN count(DISTINCT item.eid), "
+           f"collect(CASE WHEN size(residue) > 0 THEN [item.eid, residue] END)" if report
+           else "RETURN count(DISTINCT item.eid)")
     )
 
 
@@ -992,6 +1031,22 @@ def _group(pairs) -> Dict[str, List[str]]:
 def _batches(seq, n):
     for i in range(0, len(seq), n):
         yield seq[i:i + n]
+
+
+def _native_key_counts_sql(kind: str):
+    """Each user property key the versions asked for (``:vids`` of graph ``:g``) hold a native
+    value under — a scalar, or a flat list of scalars (``_is_native_value``) — with how many hold
+    one: what :meth:`FalkorProjector._native_key_counts` counts, without a payload read out."""
+    table = (NodeVersionORM if kind == "node" else EdgeVersionORM).__table__.fullname
+    scalar = "('string', 'number', 'boolean')"
+    return text(
+        f"SELECT e.key, count(*) FROM {table} v CROSS JOIN LATERAL jsonb_each("
+        "CASE WHEN jsonb_typeof(v.payload -> 'properties') = 'object' THEN v.payload -> 'properties' "
+        "ELSE '{}'::jsonb END) AS e(key, value) "
+        f"WHERE v.graph_id = :g AND v.id = ANY(:vids) AND (jsonb_typeof(e.value) IN {scalar} "
+        "OR (jsonb_typeof(e.value) = 'array' AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(e.value) "
+        f"AS x(el) WHERE jsonb_typeof(x.el) NOT IN {scalar}))) GROUP BY e.key"
+    ).bindparams(bindparam("vids", type_=ARRAY(Text)))
 
 
 def _node_urn(entity_id: str, payload: Optional[dict]) -> str:
@@ -2215,8 +2270,11 @@ class FalkorProjector:
                 # only once the diff runs, so it computes (and reports) them itself. A window
                 # too large to hold is computed a page at a time as it is written (_apply_paged).
                 paged = False
+                starts: Dict[Tuple[str, str], Optional[_Start]] = {}
                 if from_seq > 0:
-                    changes = await self._compute_changes(s, graph, main_id, from_seq, to_seq)
+                    changes = await self._compute_changes(
+                        s, graph, main_id, from_seq, to_seq, starts=starts,
+                        names=self._start_names(owned, quarantine_next_at is None))
                     paged = changes is None
                     changes = changes or ([], [], [], [])
                 if paged or from_seq <= 0:
@@ -2236,13 +2294,14 @@ class FalkorProjector:
                                      if config.PROJECTION_PASS_MAX_SECS > 0 else None,
                                      structural=before[0], dropped=before[1], carried=before[2:])
                 total_items = sum(len(c) for c in changes)
-                prior = None
+                prior = before = None
                 if from_seq > 0 and not paged:
+                    update.count(total_items)          # its size, while it reads what it needs
                     structural, retypes, rekeys = await self._window_meta(
-                        s, graph, main_id, from_seq, changes)
-                    if not owned:
-                        prior = await self._properties_before(s, graph, main_id, from_seq,
-                                                              changes[0], changes[1])
+                        s, graph, main_id, from_seq, changes, starts=starts)
+                    prior, before = await self._before_window(
+                        s, graph, main_id, from_seq, to_seq, changes, owned=owned,
+                        skim=quarantine_next_at is None, starts=starts)
 
             # Ontology entity-type→level map so projected nodes carry n.level (parity with
             # save_custom_graph). Best-effort: {} when unavailable, leaving level unset.
@@ -2280,14 +2339,14 @@ class FalkorProjector:
             elif paged:
                 dropped, structural, paged_writes = await self._apply_paged(
                     client, graph_id, main_id, from_seq, to_seq, level_map=level_map,
-                    provider_id=provider_id, owned=owned, cursor=cursor)
+                    provider_id=provider_id, owned=owned, cursor=cursor,
+                    skim=quarantine_next_at is None)
             else:
                 await self._rekey_in_place(client, rekeys)
                 await self._relabel_in_place(client, retypes, levels=level_map)
-                update.count(total_items)
                 dropped = await self._apply(client, *changes, level_map=level_map,
                                             provider_id=provider_id, owned=owned,
-                                            prior=prior, progress=update.add) or 0
+                                            prior=prior, before=before, progress=update.add) or 0
             window_rollups_applied = False
             # Incremental :AGGREGATED rollup maintenance for a publish window, once its raw writes
             # have landed: a pass that stops part-way computes none. A full replay's rollups are
@@ -3177,10 +3236,14 @@ class FalkorProjector:
         cursor: Optional[_Cursor] = None
         async with self._session() as s:
             main_id = await self._svc._main_branch_id(s, graph_id)
-            changes = await self._compute_changes(s, graph, main_id, seq, head)
+            starts: Dict[Tuple[str, str], Optional[_Start]] = {}
+            changes = await self._compute_changes(s, graph, main_id, seq, head, starts=starts,
+                                                  names=self._start_names(True, True))
             if changes is not None:
                 _structural, retypes, rekeys = await self._window_meta(s, graph, main_id, seq,
-                                                                       changes)
+                                                                       changes, starts=starts)
+                _prior, before = await self._before_window(s, graph, main_id, seq, head, changes,
+                                                           owned=True, skim=True, starts=starts)
         update = _PASS_UPDATE.get()
         if changes is None:
             found = await _read_cursor(client)
@@ -3199,7 +3262,7 @@ class FalkorProjector:
             await self._relabel_in_place(client, retypes, levels=level_map)
             update.count(sum(len(c) for c in changes))
             await self._apply(client, *changes, level_map=level_map, provider_id=provider,
-                              owned=True, progress=update.add)
+                              owned=True, before=before, progress=update.add)
         stale = bool(state.get("rollupsStale"))
         if self._edge_types_resolver is not None:
             async with self._session() as s:
@@ -3681,11 +3744,14 @@ class FalkorProjector:
         return dict(sets[2])
 
     async def _compute_changes(
-        self, s, graph: GraphORM, main_id: str, from_seq: int, to_seq: int
+        self, s, graph: GraphORM, main_id: str, from_seq: int, to_seq: int, *,
+        starts: Optional[Dict[str, Optional["_Start"]]] = None, names: Optional[str] = None,
     ) -> Optional[Tuple[List[NodeUpsert], List[EdgeUpsert], List[Tuple[str, str]], List[object]]]:
         """The window ``(from_seq, to_seq]``'s ``(node upserts, edge upserts, node deletes, edge
         deletes)``; None for a window of more than ``PROJECTION_PAGED_ABOVE`` version rows, which
-        is too large to hold and is written a page at a time instead (:meth:`_apply_paged`)."""
+        is too large to hold and is written a page at a time instead (:meth:`_apply_paged`).
+        ``starts`` (an incremental window's), when given, is filled with what its upserted
+        entities were at ``from_seq``, with ``names`` (:meth:`_window_starts`)."""
         node_upserts: List[NodeUpsert] = []
         edge_upserts: List[EdgeUpsert] = []
         node_deletes: List[Tuple[str, str]] = []   # (urn, label)
@@ -3721,6 +3787,7 @@ class FalkorProjector:
         # never their payloads: every superseded row of the window was read whole before, and every
         # winner's payload held at once; ``_apply`` now reads the winners' a batch at a time.
         last: Dict[Tuple[str, str], Tuple[str, str, Optional[dict]]] = {}
+        multi: Set[str] = set()                          # entities with more than one row in it
         for model, kind in ((NodeVersionORM, "node"), (EdgeVersionORM, "edge")):
             named = ((model.urn, model.entity_type, null(), null()) if kind == "node" else
                      (null(), model.edge_type, model.source_entity_id, model.target_entity_id))
@@ -3732,24 +3799,30 @@ class FalkorProjector:
             )).all()
             type_key = "entityType" if kind == "node" else "edgeType"
             for eid, vid, op, urn, typ, src, tgt in rows:
+                if (kind, eid) in last:
+                    multi.add(eid)
                 last[(kind, eid)] = (kind, op, None if op == "delete" else _Pending(
                     (kind, graph.id, vid),
                     (("urn", urn), (type_key, typ), ("sourceEntityId", src), ("targetEntityId", tgt))))
         node_upserts, edge_upserts, node_deletes, edge_deletes = await self._changes_of(
-            s, graph, main_id, from_seq, last, urn_of, label_of, to_seq=to_seq)
+            s, graph, main_id, from_seq, last, urn_of, label_of, to_seq=to_seq,
+            starts=starts if starts is not None else {}, names=names, multi=multi)
         await self._merkle_augment_upserts(
             s, graph, main_id, from_seq, to_seq, last, urn_of, label_of,
             node_upserts, edge_upserts)
         return node_upserts, edge_upserts, node_deletes, edge_deletes
 
     async def _changes_of(self, s, graph, main_id, from_seq, last, urn_of, label_of, *,
-                          to_seq: int):
+                          to_seq: int, starts: Dict[str, Optional["_Start"]],
+                          names: Optional[str] = None, multi: Iterable[str] = ()):
         """The window's four lists (:meth:`_compute_changes`) from ``last`` — each entity's final
         row in it, ``(kind, op, _Pending | None)`` by ``(kind, entity_id)`` — with the urns and
         labels of the deleted entities and of the edges' ends resolved (``urn_of``/``label_of``
-        filled in on the way). An edge the window re-points or retypes is written where it now
-        points, and deleted where it was, as a deleted edge is: the write MERGEs by its type and
-        ends, and would leave its old relationship there beside it.
+        filled in on the way), and what each upserted entity was at ``from_seq`` (``starts``,
+        filled in too: :meth:`_window_starts`, with ``names``; ``multi``, the entities with more
+        than one row in the window). An edge the window re-points or retypes is written where it
+        now points, and deleted where it was, as a deleted edge is: the write MERGEs by its type
+        and ends, and would leave its old relationship there beside it.
 
         A deleted edge is deleted, anchored on its ends, wherever it may be in FalkorDB: where it
         was before the window, and wherever the window put it before deleting it (an earlier,
@@ -3787,9 +3860,13 @@ class FalkorProjector:
         held_in_window = (await self._edge_positions(s, graph.id, main_id, deleted_edge_ids,
                                                      from_seq, to_seq)
                           if deleted_edge_ids else {})
+        starts.update(await self._window_starts(
+            s, graph, main_id, from_seq, to_seq,
+            {"node": [eid for eid, _u, _p in node_upserts], "edge": [eid for eid, _p in live_edges]},
+            set(multi), names))
         # Where each written edge pointed before the window (its type and ends, no payload).
-        was = (await self._svc._skeletons_at(s, graph.id, main_id, [e for e, _p in live_edges],
-                                             from_seq) if live_edges else {})
+        was = {eid: start.skeleton for eid, _p in live_edges
+               if (start := starts.get(("edge", eid))) is not None}
         moved = [(eid, was[eid]) for eid, p in live_edges
                  if was.get(eid) and _is_edge_payload(was[eid])
                  and not _is_derived_edge_payload(was[eid])
@@ -3838,6 +3915,44 @@ class FalkorProjector:
                                  "rel": str(p.get("edgeType") or "REL"), "slb": slb, "tlb": tlb})
         return node_upserts, edge_upserts, node_deletes, edge_deletes
 
+    async def _window_starts(self, s, graph, main_id, from_seq: int, to_seq: int,
+                             ids_by_kind: Dict[str, List[str]], multi: Set[str],
+                             names: Optional[str]) -> Dict[Tuple[str, str], Optional["_Start"]]:
+        """What each of a window's upserted entities (``ids_by_kind``) was at its start,
+        ``from_seq``, by ``(kind, entity_id)`` — a :class:`_Start`, or None for one it had no row of
+        (made in the window) — read once for everything the window's planning asks of it: where an
+        edge pointed (:meth:`_changes_of`), what a node was called and typed
+        (:meth:`_window_meta`), and which properties each held (:meth:`_before_window`), as
+        ``names`` has it: ``"all"`` its property names, ``"native"`` only those FalkorDB holds
+        natively and those of the window's own earlier rows of an entity with more than one there
+        (``multi``) — which an earlier, unfinished pass may have written — or None, none. Each
+        changed in the window, so its own kind's version table is probed at ``from_seq`` straight
+        away (:meth:`~GraphVersioningService._window_starts`)."""
+        native = names == "native"
+
+        def columns(model, kind):
+            return (*_skeleton_columns(model, kind),
+                    *((_property_names_column(model, native),) if names else ()))
+
+        rows = await self._svc._window_starts(s, graph.id, main_id, ids_by_kind, from_seq, columns)
+        out: Dict[Tuple[str, str], Optional[_Start]] = {}
+        for kind, ids in ids_by_kind.items():
+            for eid in ids:
+                row = rows.get((kind, eid))
+                out[(kind, eid)] = None if row is None else _Start(
+                    _skeleton_of(kind, *row[:6]),
+                    (None if row[0] == "delete" else set(row[6] or ())) if names else None)
+        if native and multi:
+            for kind, ids in ids_by_kind.items():
+                later = await self._svc._property_names_after(
+                    s, graph.id, main_id, [e for e in ids if e in multi], from_seq, to_seq,
+                    native=True, kind=kind)
+                for eid, n in later.items():
+                    start = out.get((kind, eid))
+                    out[(kind, eid)] = _Start(start.skeleton if start else None,
+                                              ((start.names if start else None) or set()) | n)
+        return out
+
     async def _edge_positions(self, s, graph_id, main_id, eids, from_seq,
                               to_seq) -> Dict[str, Set[Tuple[str, str, str]]]:
         """For each of ``eids``, every ``(type, source, target)`` a version row inside the window
@@ -3879,36 +3994,47 @@ class FalkorProjector:
                 model.commit_seq > from_seq, model.commit_seq <= to_seq))).scalar_one()
         return n
 
-    async def _window_pages(self, s, graph, main_id, from_seq, to_seq, kind: str, after: str = ""):
+    async def _window_pages(self, graph, main_id, from_seq, to_seq, kind: str, after: str = "",
+                            names: Optional[str] = None):
         """:meth:`_compute_changes` of the window's ``kind`` entities (``node`` or ``edge``), a page
         of ``PROJECTION_PAGE`` version rows at a time (a keyset on their ids, from after ``after``):
-        each page's entities at their final row in the window, with the page's last version id
-        and how many version rows it held (the window's progress: its pages' rows add up to
-        :meth:`_window_rows`). An entity with rows on two pages comes up on both, at the same final
-        value — written twice, never stale."""
+        each page's entities at their final row in the window, what they were at its start
+        (:meth:`_window_starts`, with ``names``), the page's last version id and how many version
+        rows it held (the window's progress: its pages' rows add up to :meth:`_window_rows`). An
+        entity with rows on two pages comes up on both, at the same final value — written twice,
+        never stale. Each page is read in a session of its own, closed before it is yielded: the
+        window's rows never change, and no transaction stays open while the pages are written."""
         model = NodeVersionORM if kind == "node" else EdgeVersionORM
         named = ((model.urn, model.entity_type, null(), null()) if kind == "node" else
                  (null(), model.edge_type, model.source_entity_id, model.target_entity_id))
         type_key = "entityType" if kind == "node" else "edgeType"
         window = (model.graph_id == graph.id, model.branch_id == main_id,
                   model.commit_seq > from_seq, model.commit_seq <= to_seq)
-        final = (select(model.entity_id, model.id, model.op, *named)
+        # Each entity's final row, and how many rows it has in the window (a count before DISTINCT ON).
+        final = (select(model.entity_id, model.id, model.op, *named,
+                        func.count().over(partition_by=model.entity_id))
                  .where(*window, model.entity_id == any_(bindparam("ids", type_=ARRAY(Text))))
                  .order_by(model.entity_id, model.commit_seq.desc(), model.created_at.desc())
                  .distinct(model.entity_id))
         while True:
-            page = (await s.execute(select(model.id, model.entity_id).where(*window, model.id > after)
-                                    .order_by(model.id).limit(config.PROJECTION_PAGE))).all()
-            if not page:
-                return
-            last: Dict[Tuple[str, str], Tuple[str, str, Optional[dict]]] = {}
-            for eid, vid, op, urn, typ, src, tgt in (await s.execute(
-                    final, {"ids": sorted({e for _v, e in page})})).all():
-                last[(kind, eid)] = (kind, op, None if op == "delete" else _Pending(
-                    (kind, graph.id, vid),
-                    (("urn", urn), (type_key, typ), ("sourceEntityId", src), ("targetEntityId", tgt))))
-            yield (await self._changes_of(s, graph, main_id, from_seq, last, {}, {}, to_seq=to_seq),
-                   page[-1][0], len(page))
+            async with self._session() as s:
+                page = (await s.execute(select(model.id, model.entity_id).where(*window, model.id > after)
+                                        .order_by(model.id).limit(config.PROJECTION_PAGE))).all()
+                if not page:
+                    return
+                last: Dict[Tuple[str, str], Tuple[str, str, Optional[dict]]] = {}
+                multi: Set[str] = set()
+                for eid, vid, op, urn, typ, src, tgt, rows in (await s.execute(
+                        final, {"ids": sorted({e for _v, e in page})})).all():
+                    if rows > 1:
+                        multi.add(eid)
+                    last[(kind, eid)] = (kind, op, None if op == "delete" else _Pending(
+                        (kind, graph.id, vid),
+                        (("urn", urn), (type_key, typ), ("sourceEntityId", src), ("targetEntityId", tgt))))
+                starts: Dict[Tuple[str, str], Optional[_Start]] = {}
+                changes = await self._changes_of(s, graph, main_id, from_seq, last, {}, {}, to_seq=to_seq,
+                                                 starts=starts, names=names, multi=multi)
+            yield changes, starts, page[-1][0], len(page)
             if len(page) < config.PROJECTION_PAGE:
                 return
             after = page[-1][0]
@@ -3986,7 +4112,8 @@ class FalkorProjector:
     async def _window_is_structural(self, s, graph, main_id, from_seq, changes) -> bool:
         return (await self._window_meta(s, graph, main_id, from_seq, changes))[0]
 
-    async def _window_meta(self, s, graph, main_id, from_seq, changes):
+    async def _window_meta(self, s, graph, main_id, from_seq, changes, *,
+                           starts: Optional[Dict[Tuple[str, str], Optional[_Start]]] = None):
         """``(structural, retypes)`` for a publish window, from one read of the touched
         entities' values before it.
 
@@ -4002,7 +4129,10 @@ class FalkorProjector:
         second node under the new label and leave the old one behind.
 
         ``rekeys``: ``(old urn, new urn, old label)`` per entity whose urn changed — the node is
-        moved to its new urn in place first, for the same reason (:meth:`_rekey_in_place`)."""
+        moved to its new urn in place first, for the same reason (:meth:`_rekey_in_place`).
+
+        ``starts``: what the window's entities were at ``from_seq``, read with its changes
+        (:meth:`_window_starts`); only what it lacks is read here."""
         node_upserts, edge_upserts, _node_deletes, edge_deletes = changes
         if not (node_upserts or edge_upserts or edge_deletes):
             return False, [], []
@@ -4012,14 +4142,26 @@ class FalkorProjector:
             return cont is None or str(rel or "").upper() in cont
 
         structural = any(not isinstance(e, dict) or containment(e.get("rel")) for e in edge_deletes)
-        new_children = [_edge_endpoints(p or {})[1] for _e, _su, _tu, p, _sl, _tl in edge_upserts
-                        if containment((p or {}).get("edgeType"))]
-        ids = [eid for eid, _u, _p in node_upserts] + [c for c in new_children if c]
-        if not ids:
-            return structural, [], []
-        before = await self._svc._values_at(s, graph.id, main_id, list(dict.fromkeys(ids)), from_seq)
-        if any(before.get(c) is not None for c in new_children):
-            structural = True                            # an existing entity got a (new) parent
+        new_children = [c for _e, _su, _tu, p, _sl, _tl in edge_upserts
+                        if containment((p or {}).get("edgeType")) and (c := _edge_endpoints(p or {})[1])]
+        # What each was, by its version row's columns: its urn and type, never its payload.
+        known = starts or {}
+        before = {eid: start.skeleton for eid, _u, _p in node_upserts
+                  if (start := known.get(("node", eid))) is not None}
+        unread = [eid for eid, _u, _p in node_upserts if ("node", eid) not in known]
+        if unread:
+            before.update(await self._svc._skeletons_at(s, graph.id, main_id,
+                                                        list(dict.fromkeys(unread)), from_seq))
+        # An existing entity that got a (new) parent: whether any did — of those not read above, a
+        # batch at a time, so a window that re-parents many stops at the first it finds.
+        structural = structural or any(before.get(c) is not None for c in new_children)
+        seen = set(unread) | {eid for kind, eid in known if kind == "node"}
+        children = list(dict.fromkeys(c for c in new_children if c not in seen))
+        for chunk in _batches(children if not structural else [], _ENDPOINT_CHUNK):
+            held = await self._svc._skeletons_at(s, graph.id, main_id, list(chunk), from_seq)
+            if any(held.get(c) is not None for c in chunk):
+                structural = True
+                break
         retypes, rekeys = [], []
         for eid, urn, p in node_upserts:
             old = before.get(eid)
@@ -4049,13 +4191,58 @@ class FalkorProjector:
                                 .values(physical_types=types)
                                 .execution_options(synchronize_session=False))
 
-    async def _properties_before(self, s, graph, main_id, seq: int,
-                                 node_upserts, edge_upserts=()) -> Dict[str, Set[str]]:
-        """Each upserted node's and relationship's property names as of ``seq``: on a customer's
-        key, the only properties a pass may strip from it."""
+    async def _properties_before(self, s, graph, main_id, seq: int, node_upserts, edge_upserts=(),
+                                 *, upto: Optional[int] = None) -> Dict[str, Set[str]]:
+        """Each upserted node's and relationship's property names as of ``seq``, read in SQL, never
+        the payloads: on a customer's key, the only properties a pass may strip from it, so also
+        whether it may strip any (:meth:`_mark_removed_properties`).
+
+        With ``upto`` (a key the platform owns, written up to ``upto``): every name each may hold
+        natively there — native as of ``seq``, or in any version of the window up to ``upto``,
+        which a pass that stopped part-way, or crashed, may have written: so a write the names say
+        strips nothing may skip reading what it holds."""
         ids = [up[0] for up in (*node_upserts, *edge_upserts)]
-        vals = await self._svc._values_at(s, graph.id, main_id, ids, seq) if ids else {}
-        return {eid: set(((p or {}).get("properties") or {})) for eid, p in vals.items()}
+        names = await self._svc._property_names_at(
+            s, graph.id, main_id, ids, seq, native=upto is not None, through=upto) if ids else {}
+        return {eid: n or set() for eid, n in names.items()}
+
+    @staticmethod
+    def _start_names(owned: bool, skim: bool) -> Optional[str]:
+        """The property names :meth:`_before_window` needs of what a window's entities were at its
+        start (:meth:`_window_starts`): all of them on a customer's key, the native ones on one the
+        platform owns — none while ``skim`` is off."""
+        return "all" if not owned else ("native" if skim else None)
+
+    async def _before_window(self, s, graph, main_id, from_seq: int, to_seq: int, changes, *,
+                             owned: bool, skim: bool,
+                             starts: Optional[Dict[Tuple[str, str], Optional[_Start]]] = None):
+        """``(prior, before)`` for :meth:`_apply` of a window's ``changes``
+        (:meth:`_properties_before`). On a customer's key both are the names as of ``from_seq``: a
+        pass strips no other, so a write they say strips nothing reads nothing first, whatever the
+        key holds. On one the platform owns, no ``prior``; ``before`` is what each may hold
+        natively — or None, so every update reads what its node holds, unless ``skim``: off while
+        the graph has quarantined statements, which land out of order with what they held.
+
+        ``starts``: what the window's entities were, read with its changes with
+        :meth:`_start_names` (:meth:`_window_starts`), and the names of the window's own earlier
+        rows; only what it lacks is read here. A window's final row of an entity is not among them:
+        what it holds natively, its write sets — an admitted name never leaves the budget."""
+        if owned and not skim:
+            return None, None
+        known = starts or {}
+        names: Dict[str, Set[str]] = {}
+        unread: Tuple[list, list] = ([], [])
+        for i, (kind, ups) in enumerate((("node", changes[0]), ("edge", changes[1]))):
+            for up in ups:
+                if (kind, up[0]) not in known:
+                    unread[i].append(up)
+                elif (start := known[(kind, up[0])]) is not None and start.names:
+                    names[up[0]] = names.get(up[0], set()) | start.names
+        if unread[0] or unread[1]:
+            for eid, n in (await self._properties_before(
+                    s, graph, main_id, from_seq, *unread, upto=to_seq if owned else None)).items():
+                names[eid] = names.get(eid, set()) | n
+        return (None, names) if owned else (names, names)
 
     async def _compute_rollup_deltas(self, s, graph, main_id, from_seq, to_seq):
         """Net ``:AGGREGATED`` rollup adjustments implied by this window's committed changes:
@@ -4159,7 +4346,8 @@ class FalkorProjector:
             unsure = {i for i in need if i not in holding and len(some.get(i, ())) >= _KIDS_PROBE}
             if unsure:
                 holding |= await holders_of(await self._svc._incident_edge_ids(
-                    s, graph.id, main_id, unsure, sides=("source",), edge_types=cont_types), as_of)
+                    s, graph.id, main_id, unsure, sides=("source",), edge_types=cont_types,
+                    as_of_seq=as_of), as_of)
             for i in need:
                 kids[(i, as_of)] = i in holding
 
@@ -4583,6 +4771,24 @@ class FalkorProjector:
         statement per id — the per-endpoint reads were a 100k-edge window's 100k round trips. An
         id this does not resolve (no urn at all) is left to :meth:`_endpoint`'s own fallback."""
         want = [e for e in dict.fromkeys(entity_ids) if e and (e not in urn_of or e not in label_of)]
+        if want and at_seq is None:
+            await self._endpoints_from_heads(s, graph, main_id, want, urn_of, label_of)
+            want = [e for e in want if e not in urn_of or e not in label_of]
+        elif want:
+            # As of ``at_seq`` (a pass pinned there): a node whose head on main is at or before
+            # it is that head's version, read by id (``_newest_rows``), where the log's
+            # ``DISTINCT ON`` below read every version it ever had there: five round trips in, a
+            # 500k + 500k graph's seed spent 24 s on each page's ends, and was still at it after
+            # 17 minutes; it takes 145 s now. One with no urn there (deleted, or never given one)
+            # is left to the log, as is one main changed since.
+            rows = await self._svc._newest_rows(s.execute, graph.id, main_id, want, at_seq,
+                                                _skeleton_columns)
+            for eid, (kind, row) in rows.items():
+                skeleton = _skeleton_of(kind, *row) if kind == "node" else None
+                if skeleton and skeleton.get("urn"):
+                    urn_of.setdefault(eid, str(skeleton["urn"]))
+                    label_of.setdefault(eid, str(skeleton.get("entityType") or "Entity"))
+            want = [e for e in want if e not in urn_of or e not in label_of]
         at = (NodeVersionORM.commit_seq <= at_seq,) if at_seq is not None else ()
         for chunk in _batches(want, _ENDPOINT_CHUNK):
             rows = (await s.execute(
@@ -4596,6 +4802,28 @@ class FalkorProjector:
                 if urn:                                  # an empty one: _endpoint says what it is
                     urn_of.setdefault(eid, str(urn))
                     label_of.setdefault(eid, str(etype or "Entity"))
+
+    async def _endpoints_from_heads(self, s, graph: GraphORM, main_id: str, entity_ids: List[str],
+                                    urn_of: Dict[str, str], label_of: Dict[str, str]) -> None:
+        """:meth:`_prefetch_endpoints` for the ids whose head on ``main`` is a live node with a urn:
+        its newest version is that head, whose urn and type the head carries
+        (``heads_identity.py``) — a primary-key read, where the log's ``DISTINCT ON`` read every
+        version each node ever had on ``main``, one more each time it was published. A deleted
+        node (its last urn is in an older version), one with no urn, and a head that carries no
+        identity yet (a graph not backfilled) are left to the log."""
+        from . import heads_identity
+
+        if not heads_identity.reads_enabled():
+            return
+        stmt = select(EntityHeadORM.entity_id, EntityHeadORM.urn, EntityHeadORM.entity_type).where(
+            EntityHeadORM.graph_id == graph.id, EntityHeadORM.branch_id == main_id,
+            EntityHeadORM.entity_id == any_(bindparam("ids", type_=ARRAY(Text))),
+            EntityHeadORM.urn.is_not(None), EntityHeadORM.urn != "",
+            EntityHeadORM.is_tombstone.is_(False))
+        for chunk in _batches(entity_ids, _ENDPOINT_CHUNK):
+            for eid, urn, etype in (await s.execute(stmt, {"ids": list(chunk)})).all():
+                urn_of.setdefault(eid, str(urn))
+                label_of.setdefault(eid, str(etype or "Entity"))
 
     async def _pg_live_counts(self, graph_id, main_id, to_seq):
         """Node count + the count a FAITHFUL FalkorDB projection should hold, from ``entity_heads``,
@@ -5683,7 +5911,8 @@ class FalkorProjector:
         return _on_chunk
 
     async def _apply_paged(self, client, graph_id, main_id, from_seq, to_seq, *, level_map,
-                           provider_id, owned, cursor: Optional[_Cursor] = None) -> Tuple[int, bool, int]:
+                           provider_id, owned, cursor: Optional[_Cursor] = None,
+                           skim: bool = True) -> Tuple[int, bool, int]:
         """:meth:`_apply` of a window too large to hold (more than ``PROJECTION_PAGED_ABOVE``
         version rows), computed and written a page at a time (:meth:`_window_pages`): every page
         of its nodes, each relabelled first as one window's are, then every page of its edges, so
@@ -5697,43 +5926,45 @@ class FalkorProjector:
         (:class:`_PassPartial`). One that resumes starts after the last page that landed, from
         what its cursor says those pages did, so the pass that publishes the window bumps the
         graph's generation for a retype an earlier pass made, and verifies a write it dropped.
-        Its progress is the window's version rows."""
+        Its progress is the window's version rows. ``skim``: as :meth:`_before_window` has it."""
         dropped, structural, written = ((cursor.dropped, cursor.structural, 0) if cursor
                                         else (0, False, 0))
         async with self._session() as s:
             graph = await s.get(GraphORM, graph_id)
             total = await self._window_rows(s, graph, main_id, from_seq, to_seq)
         progress = self._progress_writer(graph_id, total, cursor) if total else None
-        async with self._session() as s:
-            graph = await s.get(GraphORM, graph_id)
-            for kind in ("node", "edge"):
-                after = cursor.start(kind, ("node", "edge")) if cursor else ""
-                if after is None:
-                    continue                             # a resumed pass had finished these
-                async for changes, last_id, rows in self._window_pages(
-                        s, graph, main_id, from_seq, to_seq, kind, after=after):
+        for kind in ("node", "edge"):
+            after = cursor.start(kind, ("node", "edge")) if cursor else ""
+            if after is None:
+                continue                                 # a resumed pass had finished these
+            async for changes, starts, last_id, rows in self._window_pages(
+                    graph, main_id, from_seq, to_seq, kind, after=after,
+                    names=self._start_names(owned, skim)):
+                async with self._session() as s:         # a page's reads, closed before it lands
                     moved, retypes, rekeys = await self._window_meta(s, graph, main_id, from_seq,
-                                                                     changes)
-                    structural = structural or moved
-                    prior = None if owned else await self._properties_before(
-                        s, graph, main_id, from_seq, changes[0], changes[1])
-                    await self._rekey_in_place(client, rekeys)
-                    await self._relabel_in_place(client, retypes, levels=level_map)
-                    dropped += await self._apply(client, *changes, level_map=level_map,
-                                                 provider_id=provider_id, owned=owned,
-                                                 prior=prior) or 0
-                    written += sum(len(c) for c in changes)
-                    if progress:
-                        await progress(rows)
-                    if cursor is not None:
-                        await cursor.page_done(kind, last_id, written, structural=structural,
-                                               dropped=dropped)
+                                                                     changes, starts=starts)
+                    prior, before = await self._before_window(
+                        s, graph, main_id, from_seq, to_seq, changes, owned=owned, skim=skim,
+                        starts=starts)
+                structural = structural or moved
+                await self._rekey_in_place(client, rekeys)
+                await self._relabel_in_place(client, retypes, levels=level_map)
+                dropped += await self._apply(client, *changes, level_map=level_map,
+                                             provider_id=provider_id, owned=owned,
+                                             prior=prior, before=before) or 0
+                written += sum(len(c) for c in changes)
+                if progress:
+                    await progress(rows)
+                if cursor is not None:
+                    await cursor.page_done(kind, last_id, written, structural=structural,
+                                           dropped=dropped)
         return dropped, structural, written
 
     async def _apply(self, client, node_upserts, edge_upserts, node_deletes, edge_deletes,
                      progress=None, level_map: Optional[Dict[str, int]] = None,
                      provider_id: Optional[str] = None, known_empty: bool = False,
-                     owned: bool = True, prior: Optional[Dict[str, Set[str]]] = None) -> int:
+                     owned: bool = True, prior: Optional[Dict[str, Set[str]]] = None,
+                     before: Optional[Dict[str, Set[str]]] = None) -> int:
         """Apply one pass: nodes in (grouped by label), edges in (grouped by
         type + endpoint labels — the per-label URN indexes drive every node
         match), edges out, nodes out.
@@ -5752,8 +5983,12 @@ class FalkorProjector:
         node can carry a property its payload lost — the read for them is skipped. ``owned`` is the
         key's ``owns_falkor_graph``: a customer's graph keeps its relationships' ids. ``prior``
         (a customer's key): each node's property names before this pass, the only ones it may
-        strip (:meth:`_mark_removed_properties`). Returns how many edges did not land: an
-        endpoint that isn't there matches nothing."""
+        strip (:meth:`_mark_removed_properties`). ``before`` (a window's pass, on any key): the
+        property names each upserted entity may hold (:meth:`_before_window`), so only one that
+        may lose one is read from FalkorDB first. On a key the platform owns, an entity whose read
+        failed is written by a statement that also reports what it still holds that it shouldn't,
+        and written again with that removed. Returns how many edges did not land: an endpoint that
+        isn't there matches nothing."""
         await self._ensure_urn_indexes(client, provider_id, [
             *(p.get("entityType") or "Entity" for _e, _u, p in node_upserts),
             *(lbl for *_rest, slb, tlb in edge_upserts for lbl in (slb, tlb)),
@@ -5798,25 +6033,61 @@ class FalkorProjector:
             by_label.setdefault(spelled_label(up[2].get("entityType")), []).append(up)
         keep = _projector_owned_property_names()
         helpers = HELPERS.get()
+        # An entity whose read failed (``_mark_removed_*``) keeps what it lost. On a key the
+        # platform owns it is written by a statement that also reports what it still holds that it
+        # shouldn't, then written again with that removed. Every other write goes as it is:
+        # reporting on each would cost every landing a walk of every written entity's keys (a
+        # seventh of the 100k round trip's landing, measured).
+        left: Dict[str, dict] = {}
+
+        def leftover(key: str, item: dict, names) -> None:
+            item["gone"] = {**(item["gone"] if key in left else {}), **dict.fromkeys(names)}
+            left[key] = item
+
+        def node_leftovers(part, res) -> None:
+            by_urn = {item["urn"]: item for item in part}
+            for urn, names in (getattr(res, "result_set", None) or []):
+                if urn in by_urn:
+                    leftover(urn, by_urn[urn], names)
+
+        def split(chunk: list, missed: Set[str], key: str) -> Tuple[list, list]:
+            # (what to write as ever, what its read missed) — the latter on a key the platform owns
+            if not missed or prior is not None:
+                return chunk, []
+            return ([i for i in chunk if i[key] not in missed],
+                    [i for i in chunk if i[key] in missed])
+
         for label, ups in by_label.items():
             for batch in _batches(ups, self._batch):
                 chunk = []
-                for eid, urn, p in await self._loaded(batch, 2):
+                rows, stored = await self._loaded(batch, 2)
+                for i, (eid, urn, p) in enumerate(rows):
                     item = _node_item(eid, urn, p, level_map, native_keys)
-                    # The fingerprint a later reconcile compares against, so it can
-                    # tell an up-to-date node from one it must rewrite.
+                    # The fingerprint a later reconcile compares against, so it can tell an
+                    # up-to-date node from one it must rewrite: from the hash its version row
+                    # stores, as the reconcile's own is.
                     item["gvHash"] = _node_fingerprint(
-                        label, content_hash(p), (level_map or {}).get(p.get("entityType")))
+                        label, stored.get(i) or content_hash(p),
+                        (level_map or {}).get(p.get("entityType")))
                     if helpers is not None:
                         item["gxAlt"] = words_field(item["displayName"])
                     chunk.append(item)
+                missed: Set[str] = set()
                 if known_empty:
                     for item in chunk:
                         item["gone"] = {}
                 else:
-                    await self._mark_removed_properties(client, label, chunk, keep, prior)
+                    missed = await self._mark_removed_properties(client, label, chunk, keep,
+                                                                 prior, before)
+                chunk, unread = split(chunk, missed, "urn")
+                left.clear()
                 await self._laddered(client, "node_merge", _node_merge_cypher(label, helpers),
                                      chunk, progress=progress)
+                await self._laddered(client, "node_merge",
+                                     _node_merge_cypher(label, helpers, report=True),
+                                     unread, progress=progress, on_result=node_leftovers)
+                await self._laddered(client, "node_merge", _node_merge_cypher(label, helpers),
+                                     list(left.values()))
 
         by_rel: Dict[Tuple[str, str, str], list] = {}
         for up in edge_upserts:
@@ -5830,21 +6101,35 @@ class FalkorProjector:
             landed = getattr(res, "result_set", None) or []
             if landed and landed[0]:
                 dropped += len(part) - int(landed[0][0] or 0)
+                by_eid = {item["eid"]: item for item in part}
+                for eid, names in (landed[0][1] if len(landed[0]) > 1 else None) or ():
+                    if eid in by_eid:
+                        leftover(eid, by_eid[eid], names)
 
         for (rel, sl, tl), ups in by_rel.items():
             cypher = _edge_merge_cypher(rel, sl, tl, keep_id=not owned, helpers=helpers)
             for batch in _batches(ups, self._batch):
                 chunk = []
-                for eid, su, tu, p, _slb, _tlb in await self._loaded(batch, 3):
+                rows, stored = await self._loaded(batch, 3)
+                for i, (eid, su, tu, p, _slb, _tlb) in enumerate(rows):
                     item = _edge_item(eid, su, tu, p, native_keys)
-                    item["gvHash"] = _edge_fingerprint(rel, content_hash(p))
+                    item["gvHash"] = _edge_fingerprint(rel, stored.get(i) or content_hash(p))
                     item["rel"] = rel                    # for its quarantine key; the cypher has it
                     chunk.append(item)
+                missed = set()
                 if not known_empty:
-                    await self._mark_removed_edge_properties(client, rel, sl, tl, chunk, prior)
+                    missed = await self._mark_removed_edge_properties(client, rel, sl, tl, chunk,
+                                                                      prior, before)
                 chunk = await self._hold_waiting_edges(client, cypher, chunk, sl, tl)
+                chunk, unread = split(chunk, missed, "eid")
+                left.clear()
                 await self._laddered(client, "edge_merge", cypher, chunk,
                                      on_result=count_landed, progress=progress)
+                await self._laddered(client, "edge_merge",
+                                     _edge_merge_cypher(rel, sl, tl, keep_id=not owned,
+                                                        helpers=helpers, report=True),
+                                     unread, on_result=count_landed, progress=progress)
+                await self._laddered(client, "edge_merge", cypher, list(left.values()))
 
         await self._run_edge_deletes(client, edge_deletes, progress=progress)
 
@@ -5920,11 +6205,12 @@ class FalkorProjector:
     async def _native_key_counts(self, upserts, *, at: int, edges: bool = False) -> Counter:
         """What ``_admit_native_keys`` counts over ``upserts`` (the payload in slot ``at``) — each
         property key once per item or relationship whose value for it could be stored natively —
-        with a pending payload read a batch at a time and let go, so the admission sees every one
-        without holding every payload: one count per key, whatever the window's size. A relationship's envelope names (``id``, ``confidence``,
-        ``properties``, ``gvHash``) are never native: its bag keeps them."""
+        a pending payload counted where it is stored (``_native_key_counts_sql``): its keys come
+        back, never the payload, so the admission sees every one without reading any: one count
+        per key, whatever the window's size. A relationship's envelope names (``id``,
+        ``confidence``, ``properties``, ``gvHash``) are never native: its bag keeps them."""
         counts: Counter = Counter()
-        pending = []
+        pending: Dict[Tuple[str, str], List[str]] = {}
 
         def count(p) -> None:
             counts.update(k for k, v in ((p or {}).get("properties") or {}).items()
@@ -5934,28 +6220,41 @@ class FalkorProjector:
         for up in upserts:
             p = up[at]
             if isinstance(p, _Pending):
-                pending.append(p.ref)
+                kind, gid, vid = p.ref
+                pending.setdefault((kind, gid), []).append(vid)
             else:
                 count(p)
-        for refs in _batches(pending, self._batch):
-            async with self._session() as s:
-                payload_of = await self._svc._payloads_by_version(s, refs)
-            for p in payload_of.values():
-                count(p)
+        for (kind, gid), vids in pending.items():
+            stmt = _native_key_counts_sql(kind)
+            for chunk in _batches(vids, _ENDPOINT_CHUNK):
+                async with self._session() as s:
+                    rows = (await s.execute(stmt, {"g": gid, "vids": list(chunk)})).all()
+                counts.update({k: n for k, n in rows if not (edges and k in _EDGE_ENVELOPE_KEYS)})
         return counts
 
-    async def _loaded(self, batch: list, at: int) -> list:
-        """``batch``'s upserts with each pending payload (slot ``at``) read, in one statement."""
+    async def _loaded(self, batch: list, at: int) -> Tuple[list, Dict[int, str]]:
+        """``batch``'s upserts with each pending payload (slot ``at``) read, in one statement, and
+        the content hash its version row stores, by the upsert's place in ``batch``."""
         refs = [up[at].ref for up in batch if isinstance(up[at], _Pending)]
         if not refs:
-            return batch
+            return batch, {}
+        hashes: Dict[str, str] = {}
         async with self._session() as s:
-            payload_of = await self._svc._payloads_by_version(s, refs)
-        return [(*up[:at], payload_of.get(up[at].ref[2]), *up[at + 1:])
-                if isinstance(up[at], _Pending) else up for up in batch]
+            payload_of = await self._svc._payloads_by_version(s, refs, hashes=hashes)
+        rows, stored = [], {}
+        for i, up in enumerate(batch):
+            if not isinstance(up[at], _Pending):
+                rows.append(up)
+                continue
+            vid = up[at].ref[2]
+            rows.append((*up[:at], payload_of.get(vid), *up[at + 1:]))
+            if hashes.get(vid):
+                stored[i] = hashes[vid]
+        return rows, stored
 
     async def _mark_removed_properties(self, client, label: str, chunk: list, keep,
-                                       prior: Optional[Dict[str, Set[str]]] = None) -> None:
+                                       prior: Optional[Dict[str, Set[str]]] = None,
+                                       before: Optional[Dict[str, Set[str]]] = None) -> Set[str]:
         """Give each item a ``gone`` map of the user properties its node still carries but
         the committed payload no longer has — ``n += nativeProps`` only ever adds, so a
         property removed from an entity used to stay on its node (in Properties, matching
@@ -5966,19 +6265,36 @@ class FalkorProjector:
         property its ``urnSource`` / ``nameSource`` stamp says its urn / name was filled from
         (a source whose identity column is ``id`` keeps its ``id``). With ``prior`` (a customer's
         key), only a property the node's payload had before is removed: what history never held,
-        something else wrote, and it stays."""
+        something else wrote, and it stays.
+
+        With ``before`` (a window's pass: the names each node may hold, :meth:`_before_window`),
+        only a node that may lose one is read: one whose every such name is the platform's or is
+        written again natively holds nothing this write leaves behind — every update of a value
+        that keeps its keys, an import's whole round trip.
+
+        Returns the urns of the nodes it could not read: their ``gone`` is empty, so they keep
+        what they lost, unless their write finds it (:meth:`_apply`, on a key the platform owns)."""
         for item in chunk:
             item["gone"] = {}
+        if before is not None:
+            chunk = [item for item in chunk if set(before.get(item["entityId"]) or ())
+                     - keep - set(item["nativeProps"] or {})]
+            if not chunk:
+                return set()
         held: Dict[str, Set[str]] = {}
+        missed: Set[str] = set()
 
         def collect(_part, res) -> None:
             for u, ks, *identity in (getattr(res, "result_set", None) or []):
                 held[str(u)] = set(ks or []) - {k for k in identity if isinstance(k, str) and k}
 
         async def unread(urn, exc) -> bool:
-            # The read only finds properties to remove: a node it cannot read keeps them this pass.
-            logger.warning("projection: could not read the properties of %s (%s); any it lost "
-                           "stay on it until it is written again", urn, exc)
+            # The read only finds properties to remove: a node it cannot read keeps them, unless
+            # its write finds them (a key the platform owns).
+            logger.warning("projection: could not read the properties of %s (%s); %s", urn, exc,
+                           "its write looks for any it lost" if prior is None
+                           else "any it lost stay on it until it is written again")
+            missed.add(str(urn))
             return True
 
         await self._laddered(client, "node_keys",
@@ -5992,26 +6308,39 @@ class FalkorProjector:
             if prior is not None:
                 stale &= prior.get(item["entityId"], set())
             item["gone"] = {k: None for k in stale}
+        return missed
 
     async def _mark_removed_edge_properties(self, client, rel: str, sl: str, tl: str, chunk: list,
-                                            prior: Optional[Dict[str, Set[str]]] = None) -> None:
+                                            prior: Optional[Dict[str, Set[str]]] = None,
+                                            before: Optional[Dict[str, Set[str]]] = None
+                                            ) -> Set[str]:
         """Give each edge item a ``gone`` map of the native properties its relationship holds but
         the committed payload doesn't hold natively — as :meth:`_mark_removed_properties` does for
         a node: ``r += nativeProps`` only adds, so a property removed from an edge (or one its
         value moved into the bag) would otherwise stay on the relationship, and in its Properties
         and search. The envelope is never removed. With ``prior`` (a customer's key), only a
-        property the edge's payload had before is removed: what something else wrote stays."""
+        property the edge's payload had before is removed: what something else wrote stays. With
+        ``before``, only an edge that may lose one is read, as for a node. Returns the ids of the
+        edges it could not read, as a node's read returns its urns."""
         for item in chunk:
             item["gone"] = {}
+        if before is not None:
+            chunk = [item for item in chunk if set(before.get(item["eid"]) or ())
+                     - _EDGE_ENVELOPE_KEYS - set(item["nativeProps"] or {})]
+            if not chunk:
+                return set()
         held: Dict[Tuple[str, str], Set[str]] = {}
+        missed: Set[Tuple[str, str]] = set()
 
         def collect(_part, res) -> None:
             for src, tgt, ks in (getattr(res, "result_set", None) or []):
                 held.setdefault((str(src), str(tgt)), set()).update(ks or [])
 
-        async def unread(_item, exc) -> bool:
+        async def unread(row, exc) -> bool:
             logger.warning("projection: could not read the properties of a %s relationship (%s); "
-                           "any it lost stay on it until it is written again", rel, exc)
+                           "%s", rel, exc, "its write looks for any it lost" if prior is None
+                           else "any it lost stay on it until it is written again")
+            missed.add((str(row["src"]), str(row["tgt"])))
             return True
 
         await self._laddered(client, "edge_keys",
@@ -6026,6 +6355,7 @@ class FalkorProjector:
             if prior is not None:
                 stale &= prior.get(item["eid"], set())
             item["gone"] = {k: None for k in stale}
+        return {item["eid"] for item in chunk if (str(item["src"]), str(item["tgt"])) in missed}
 
     async def _run_edge_deletes(self, client, edge_deletes, progress=None) -> None:
         """Typed + endpoint-anchored deletes, each ``{eid, src, tgt, rel, slb, tlb}``: both ends
