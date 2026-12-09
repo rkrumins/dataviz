@@ -4,7 +4,7 @@
  * data type.
  */
 import { useMemo, useRef, type CSSProperties } from 'react'
-import { Binary, Braces, CalendarClock, ChevronRight, CircleDot, Hash, Loader2, ShieldAlert, ToggleLeft, Type, type LucideIcon } from 'lucide-react'
+import { Binary, Braces, CalendarClock, ChevronRight, CircleDot, Focus, Hash, Loader2, ShieldAlert, ToggleLeft, Type, type LucideIcon } from 'lucide-react'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { PersonChip } from '@/components/ui/PersonChip'
 import { UserAvatar } from '@/components/ui/UserAvatar'
@@ -49,9 +49,12 @@ export function ExpandPill({ id, name, entity, noun }: { id: string; name: strin
           ? 'bg-accent-lineage/12 text-accent-lineage ring-accent-lineage/25'
           : 'bg-black/[0.035] dark:bg-white/[0.06] text-ink-secondary ring-black/[0.06] dark:ring-white/[0.08] hover:bg-accent-lineage/10 hover:text-accent-lineage hover:ring-accent-lineage/25',
       )}
-      aria-label={entity.expanded ? `Close ${name}` : `Open ${name}`}
+      // Too deep to open here: it opens where the board is focused inside it.
+      aria-label={entity.tooDeep ? `Focus inside ${name} to open it` : entity.expanded ? `Close ${name}` : `Open ${name}`}
       aria-expanded={entity.expanded}
-      title={count != null && count > 0 ? `${count.toLocaleString()} ${noun}` : undefined}
+      title={entity.tooDeep
+        ? `${count != null && count > 0 ? `${count.toLocaleString()} ${noun} · ` : ''}Focus inside to open`
+        : count != null && count > 0 ? `${count.toLocaleString()} ${noun}` : undefined}
       onClick={(e) => { e.stopPropagation(); actions.toggle(id) }}
       onDoubleClick={(e) => e.stopPropagation()}
       onPointerEnter={() => {
@@ -63,6 +66,7 @@ export function ExpandPill({ id, name, entity, noun }: { id: string; name: strin
       {count != null && count > 0 && <span className="gx-pill-count pointer-events-none">{formatCount(count)}</span>}
       {busy
         ? <Loader2 className="w-3.5 h-3.5 animate-spin pointer-events-none" />
+        : entity.tooDeep ? <Focus className="w-3.5 h-3.5 pointer-events-none" />
         : <ChevronRight className={cn('w-3.5 h-3.5 pointer-events-none transition-transform duration-200', entity.expanded && 'rotate-90')} />}
     </button>
   )

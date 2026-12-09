@@ -600,6 +600,14 @@ Every new capability ships behind its own switch, off by default.
     731,822-entity key with every count live, each read the change touches (the top level, a
     300-child page, the page holding the 100k folder, that folder's pages, the batch, nodes by
     urn) took the same time before and after, within run-to-run noise.
+  - **Opened no deeper than 64 levels below the focus (R7.2):** a chain of containers opened one
+    inside another far enough (20,000 levels) overflowed the browser's stack ("Maximum call stack
+    size exceeded") and broke the board and the navigator. The board now opens no container 64
+    levels or more below the top, or below the container focused inside: one that deep is drawn
+    closed, its pill offers to focus inside it (which opens it there), its menu offers "Focus
+    inside to open", and Open level leaves it, and anything open inside it, alone. The navigator
+    opens rows as deep below the focus as the board does, and focuses inside a row past that. A
+    board under 64 levels is unchanged.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

@@ -216,8 +216,12 @@ export const StructurePanel = memo(function StructurePanel({
     switch (e.key) {
       case 'ArrowRight':
         e.preventDefault()
-        if (e.shiftKey) { if (row.isContainer) onOpenLevel(row.id) }
-        else if (!row.open) { if (row.isContainer && row.place !== 'scope') actions.toggle(row.id) }
+        // Too deep to open here: → opens it where the board is focused inside it.
+        if (e.shiftKey) { if (row.isContainer && !row.tooDeep) onOpenLevel(row.id) }
+        else if (!row.open) {
+          if (row.tooDeep) actions.focusInside(row.id)
+          else if (row.isContainer && row.place !== 'scope') actions.toggle(row.id)
+        }
         else if (itemIds[at + 1] && (rows[rowAt.get(itemIds[at + 1])!] as EntityRow | AliasRow).ancestors.at(-1) === row.id) focusRow(itemIds[at + 1])
         return
       case 'ArrowLeft':
@@ -436,7 +440,10 @@ const NavEntityRow = memo(function NavEntityRow({ row, selected, focused, loadin
       onPointerEnter={() => focus.show(row.id)}
       onPointerLeave={() => focus.show(null)}
       onClick={(e) => { onFocusRow(row.id); onGo(row.id, e.metaKey || e.ctrlKey || e.shiftKey) }}
-      onDoubleClick={() => { if (row.isContainer && row.place !== 'scope') actions.toggle(row.id) }}
+      onDoubleClick={() => {
+        if (row.tooDeep) actions.focusInside(row.id)
+        else if (row.isContainer && row.place !== 'scope') actions.toggle(row.id)
+      }}
     >
       <Rails ancestors={row.ancestors} />
       {inView && <span aria-hidden className="gx-nav-inview absolute -left-1.5 top-[7px] bottom-[7px] w-[3px] rounded-full bg-accent-lineage/75" />}
@@ -447,9 +454,9 @@ const NavEntityRow = memo(function NavEntityRow({ row, selected, focused, loadin
           tabIndex={-1}
           aria-hidden
           className="gx-nav-chevron w-5 h-5 flex-shrink-0 rounded-md flex items-center justify-center text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/[0.1] disabled:opacity-40 disabled:hover:bg-transparent"
-          title={row.place === 'scope' ? 'The board is focused inside it' : row.open ? 'Close' : 'Open'}
+          title={row.place === 'scope' ? 'The board is focused inside it' : row.tooDeep ? 'Focus inside to open' : row.open ? 'Close' : 'Open'}
           disabled={row.place === 'scope'}
-          onClick={(e) => { e.stopPropagation(); actions.toggle(row.id) }}
+          onClick={(e) => { e.stopPropagation(); if (row.tooDeep) actions.focusInside(row.id); else actions.toggle(row.id) }}
         >
           {loading && row.open
             ? <Loader2 className="w-3.5 h-3.5 animate-spin" />

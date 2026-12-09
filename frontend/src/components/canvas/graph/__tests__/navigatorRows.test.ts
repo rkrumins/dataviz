@@ -9,8 +9,9 @@ import { containmentIndexOf, nodeIndexOf } from '@/lib/storeIndex'
 import type { LineageNode } from '@/store/canvas'
 import { NAME_ORDER } from '../model/serverOrder'
 import { stableOrder } from '../model/visibleModel'
+import { DEPTH_MAX } from '../model/types'
 import { navigatorRows, type EntityRow, type NavigatorInput, type NavRow } from '../navigator/navigatorRows'
-import { CAN_CONTAIN, contains, containsAgain, estate, landed, node, released, tree, type Estate } from './fixtures'
+import { CAN_CONTAIN, chain, contains, containsAgain, estate, landed, node, released, tree, type Estate } from './fixtures'
 import { navigatorRowsBefore } from './navigatorRowsBefore'
 
 function input(est: Estate, over: Partial<NavigatorInput> & { windows?: Record<string, number>; scopeRootId?: string } = {}): NavigatorInput {
@@ -395,5 +396,37 @@ describe('the navigator’s rows, kept from one landing to the next', () => {
           look(drawn)
         }
       }), { numRuns: 200 })
+  })
+})
+
+describe('a chain deeper than the board opens', () => {
+  /** The whole chain open, listed as nothing is drawn: only the navigator walks it. */
+  const deep = (est: Estate, over: Partial<NavigatorInput> = {}): NavigatorInput => ({
+    nodes: est.nodes,
+    nodeIndex: nodeIndexOf(est.nodes),
+    containment: containmentIndexOf(est.edges, ['CONTAINS']),
+    expanded: new Set(est.nodes.map((n) => n.id)),
+    scope: [],
+    visible: { roots: [], items: new Map(), children: new Map() },
+    canContain: (t) => CAN_CONTAIN[t] ?? [],
+    pagerHasMore: () => false,
+    nameOf: (id) => id,
+    ...over,
+  })
+  const entityRows = (rows: readonly NavRow[]) => rows.filter((r): r is EntityRow => r.kind === 'entity')
+
+  it('lists a chain of 20,000 open containers to 64 levels below the focus, the last too deep to open there', () => {
+    const est = chain(20_000)
+    const rows = entityRows(navigatorRows(deep(est)).rows)
+    expect(rows).toHaveLength(DEPTH_MAX + 1)
+    expect(rows.at(-1)).toMatchObject({ id: `c${DEPTH_MAX}`, depth: DEPTH_MAX, open: false, tooDeep: true })
+    expect(rows.slice(0, -1).every((r) => r.open && !r.tooDeep)).toBe(true)
+    // Focused ten levels down: the levels count from the focus.
+    const scoped = entityRows(navigatorRows(deep(est, { scope: est.nodes.slice(0, 10).map((n) => n.id) })).rows)
+    expect(scoped.at(-1)).toMatchObject({ id: `c${10 + DEPTH_MAX}`, depth: 10 + DEPTH_MAX, open: false, tooDeep: true })
+    // A search for its deepest member keeps the way to it, listed as far as the cap.
+    const found = navigatorRows(deep(est, { query: 'c19999' }))
+    expect(found.matches).toBe(1)
+    expect(entityRows(found.rows)).toHaveLength(DEPTH_MAX + 1)
   })
 })

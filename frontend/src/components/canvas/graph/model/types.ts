@@ -74,6 +74,10 @@ export interface VisibleEntity extends ItemBase {
    *  every match; `partial`: columns remain on the server, found there only as far as it was asked.
    *  Absent: not narrowed. */
   narrowed?: 'complete' | 'partial'
+  /** A container `DEPTH_MAX` levels below the focus (or deeper): drawn closed whatever was opened,
+   *  as the board opens nothing there. Focus inside opens it. Absent: not that deep, or nothing to
+   *  open. */
+  tooDeep?: boolean
 }
 
 export interface VisibleRow extends ItemBase {
@@ -143,6 +147,12 @@ export interface DrawBudget {
    *  holds) and its tile, and what it got. */
   grants: ReadonlyMap<string, { want: number; got: number }>
 }
+
+/** How many levels below the focus the board opens: a container that deep is drawn closed
+ *  (`VisibleEntity.tooDeep`), and Focus inside goes on from there. So whatever walks what is
+ *  drawn — the model, the layouts, the lines — walks no deeper, and a frame's place in the board's
+ *  stacking order (its depth) stays below every other layer. */
+export const DEPTH_MAX = 64
 
 /** Id of a container's "+N more" tile; `null` owner = the top of the board. */
 /** The key the top of the board goes by where a container's id would (tiles, pins, kept children). */

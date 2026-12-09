@@ -14,7 +14,7 @@
 import { PassingNodes, type ContainmentIndex } from '@/lib/storeIndex'
 import type { LineageNode } from '@/store/canvas'
 import {
-  TOP, aliasId, moreTileId, skeletonId,
+  DEPTH_MAX, TOP, aliasId, moreTileId, skeletonId,
   type DrawBudget, type EntityDisplay, type VisibleEntity, type VisibleItem, type VisibleTree,
 } from './types'
 import { serverOrder } from './serverOrder'
@@ -72,6 +72,10 @@ export interface VisibleModelInput {
    *  past the room draws what fits of its window, or only its tile, which says the board is full.
    *  Children kept beside a window are drawn past it. Absent: no limit. */
   drawMax?: number
+  /** How many levels below the top of the board (or the container focused inside) a container may
+   *  be drawn open: one that deep is drawn closed and too deep (`VisibleEntity.tooDeep`). Absent:
+   *  `DEPTH_MAX`. */
+  depthMax?: number
 }
 
 /** A table's columns narrowed by name: whether a column matches, and the columns the server found
@@ -273,6 +277,7 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
   const {
     nodes, nodeIndex, containment, expanded, windows, loading, failed, pagerHasMore,
     scopeRootId, canContain, frameWindow, rowsWindow, skeletonMax = 6, topMore, windowMax, kept, filter, narrowed, drawMax,
+    depthMax = DEPTH_MAX,
   } = input
   const items = new Map<string, VisibleItem>()
   const children = new Map<string, string[]>()
@@ -323,13 +328,14 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
   }
 
   const wants = new Map<string, Want>()
-  const wantOf = (id: string, node: LineageNode): Want => {
-    const known = wants.get(id)
+  /** What a container would draw — `shut`: as if closed, where it is too deep to open. */
+  const wantOf = (id: string, node: LineageNode, shut = false): Want => {
+    const known = shut ? undefined : wants.get(id)
     if (known) return known
     const loadedKids = kidsOf(id)
     const count = childCountOf(node)
     const isContainer = loadedKids.length > 0 || (count == null ? typeHolds(node) : count > 0)
-    const open = isContainer && expanded.has(id)
+    const open = isContainer && !shut && expanded.has(id)
     // In order only where it shows them: a closed card needs how many, not which first.
     const kids = open ? sortedKids(id, loadedKids) : loadedKids
     // Told by what pages brought: one child a reveal keeps says too little (a folder of a hundred
@@ -350,7 +356,7 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     // drawn beside it, in order.
     const shown = !open ? [] : windowOf(passing, window, nodeIndex, keptHere, foundHere)
     const want: Want = { count, isContainer, open, kids, leavesOnly, display, window, keptHere, narrow, filteredOut: kids.length - passing.length, passing, shown }
-    wants.set(id, want)
+    if (!shut) wants.set(id, want)
     return want
   }
 
@@ -377,19 +383,24 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     if (!all) shared.set(kid, [first, by])
     else if (!all.includes(by)) all.push(by)
   }
-  const walked = new Set<string>()
-  /** As `place` walks the board: each open container once, never into one on the way to it. */
-  const walk = (id: string): void => {
+  /** The fewest levels the walk came to each entity by. */
+  const walkedAt = new Map<string, number>()
+  /** As `place` walks the board: each open container once — again when a shorter way comes to it,
+   *  so whatever `place` draws above the cap was walked — never into one on the way to it, and
+   *  never into one at the cap. */
+  const walk = (id: string, depth: number): void => {
     const node = nodeIndex.get(id)
-    if (!node || walked.has(id)) return
-    walked.add(id)
+    const before = walkedAt.get(id)
+    if (!node || (before !== undefined && before <= depth)) return
+    walkedAt.set(id, depth)
+    if (depth >= depthMax) return
     const want = wantOf(id, node)
     if (!want.open) return
     visiting.add(id)
     for (const kid of want.shown) {
       if (visiting.has(kid)) continue
       claim(kid, id)
-      if (want.display === 'frame') walk(kid)
+      if (want.display === 'frame') walk(kid, depth + 1)
     }
     visiting.delete(id)
   }
@@ -405,9 +416,12 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     const node = nodeIndex.get(id)
     if (!node || visiting.has(id)) return
     visiting.add(id)
-    const want = wantOf(id, node)
+    // At the cap a container is drawn closed, whatever was opened — also one the walk came to by a
+    // shorter way than the one it is drawn on (its owner sits deeper). Focus inside opens it.
+    const tooDeep = depth >= depthMax
+    const want = wantOf(id, node, tooDeep)
     const { count, isContainer, open, kids, leavesOnly, display, window, keptHere, narrow, filteredOut } = want
-    const short = cut?.get(id)
+    const short = open ? cut?.get(id) : undefined
     const shown = short?.list ?? want.shown
     const isLoading = loading.has(id)
     const isFailed = failed.has(id)
@@ -438,6 +452,7 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
       ...(full ? { cutTo: short!.to } : {}),
       ...(filteredOut > 0 ? { filteredOut } : {}),
       ...(narrow ? { narrowed: pagerHasMore(id) === false ? 'complete' as const : 'partial' as const } : {}),
+      ...(tooDeep && isContainer ? { tooDeep: true } : {}),
     }
     items.set(id, entity)
 
@@ -530,7 +545,7 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     else tops.push(id)
   }
   for (const id of tops) claim(id, TOP)
-  for (const id of tops) walk(id)
+  for (const id of tops) walk(id, 0)
 
   // ── The budget: how much of what each would draw the board has room for ────
   let budget: DrawBudget | undefined

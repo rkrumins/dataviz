@@ -33,6 +33,17 @@ export function containsAgain(parent: string, child: string): LineageEdge {
 
 export interface Estate { nodes: LineageNode[]; edges: LineageEdge[] }
 
+/** `c0 ⊃ c1 ⊃ … ⊃ c{n-1}`: containers each holding the next, every count known. */
+export function chain(n: number, prefix = 'c'): Estate {
+  const nodes: LineageNode[] = []
+  const edges: LineageEdge[] = []
+  for (let i = 0; i < n; i++) {
+    nodes.push(node(`${prefix}${i}`, 'container', `${prefix}${i}`, i < n - 1 ? 1 : 0))
+    if (i > 0) edges.push(contains(`${prefix}${i - 1}`, `${prefix}${i}`))
+  }
+  return { nodes, edges }
+}
+
 /** domain d{i} → system s → application a → table t → column c, `fan` children each, every count
  *  known. */
 export function estate(domains: number, fan: number): Estate {

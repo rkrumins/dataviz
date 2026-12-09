@@ -10,7 +10,7 @@
 import { wordsMatcher } from '@/lib/nameWords'
 import type { ContainmentIndex } from '@/lib/storeIndex'
 import type { LineageNode } from '@/store/canvas'
-import type { VisibleTree } from '../model/types'
+import { DEPTH_MAX, type VisibleTree } from '../model/types'
 import { PassingInOrder, isDrawable, isRevealOnly, sameNodes, serialOf, stableOrder } from '../model/visibleModel'
 
 /** Where a row's entity is: drawn on the board; behind its open container's "+N more"; a container
@@ -34,6 +34,9 @@ export interface EntityRow {
   ancestors: readonly string[]
   /** A search is on, and its name holds it. */
   match: boolean
+  /** A container as many levels below the focus as the board opens (`depthMax`), or more: listed
+   *  closed — Focus inside opens it. Absent: not that deep, or nothing to open. */
+  tooDeep?: boolean
 }
 
 /** What an open container has not loaded yet. */
@@ -86,6 +89,8 @@ export interface NavigatorInput {
    *  name (`start`), or is somewhere in it (`anywhere`: how the server answered, on a graph whose
    *  names aren't kept as words yet). Otherwise a name holds the text. */
   words?: 'start' | 'anywhere'
+  /** How many levels below the focus the list opens, as the board does. Absent: `DEPTH_MAX`. */
+  depthMax?: number
 }
 
 export interface Navigator {
@@ -135,7 +140,7 @@ function topLevel(nodes: readonly LineageNode[], containment: ContainmentIndex, 
 }
 
 export function navigatorRows(input: NavigatorInput): Navigator {
-  const { nodes, nodeIndex, containment, expanded, scope, visible, canContain, pagerHasMore, nameOf } = input
+  const { nodes, nodeIndex, containment, expanded, scope, visible, canContain, pagerHasMore, nameOf, depthMax = DEPTH_MAX } = input
   const query = (input.query ?? '').trim().toLowerCase()
   // By words, the text as typed: its capitals split words (`custOrd`), as the server reads it.
   const holds = input.words
@@ -173,6 +178,8 @@ export function navigatorRows(input: NavigatorInput): Navigator {
 
   const steps = new Set(scope)
   const scopeRoot = scope.length > 0 ? scope[scope.length - 1] : null
+  // The list opens as deep as the board does below the focus: the focus's steps come first.
+  const openAbove = scope.length + depthMax
   const rows: NavRow[] = []
   const visiting = new Set<string>()
 
@@ -207,13 +214,15 @@ export function navigatorRows(input: NavigatorInput): Navigator {
       const c = node.data?.childCount
       const count = typeof c === 'number' && Number.isFinite(c) ? c : null
       const isContainer = raw.some(drawable) || (count == null ? canContain(String(node.data?.type ?? '')).length > 0 : count > 0)
-      const open = isContainer && (keep ? raw.some((k) => keep!.has(k) && drawable(k)) : expanded.has(id) || steps.has(id))
+      const tooDeep = isContainer && depth >= openAbove
+      const open = isContainer && !tooDeep && (keep ? raw.some((k) => keep!.has(k) && drawable(k)) : expanded.has(id) || steps.has(id))
       const place: RowPlace = steps.has(id) ? 'scope'
         : visible.items.has(id) ? 'board'
         : inScope ? 'hidden' : 'outside'
       rows.push({
         kind: 'entity', id, depth, open, isContainer, count, place,
         posInSet: i + 1, setSize: listed.length, ancestors, match: matched?.has(id) ?? false,
+        ...(tooDeep ? { tooDeep: true } : {}),
       })
       if (!open) return
       const all = sortedKids(raw, nodeIndex, serial)

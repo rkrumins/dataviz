@@ -10,6 +10,7 @@ import { containmentIndexOf, nodeIndexOf } from '@/lib/storeIndex'
 import { generateColorFromType } from '@/lib/type-visuals'
 import { useCanvasStore } from '@/store/canvas'
 import { installJsdomLayout } from '@/test/canvasHarness'
+import { BoardActionsContext, type BoardActions } from '../boardContext'
 import { StructurePanel, type StructurePanelProps } from '../navigator/StructurePanel'
 import { CAN_CONTAIN, contains, node, tree, type Estate } from './fixtures'
 
@@ -132,3 +133,29 @@ function reactProps(el: Element): Record<string, unknown> {
   const key = Object.keys(el).find((k) => k.startsWith('__reactProps$'))!
   return (el as unknown as Record<string, Record<string, unknown>>)[key]
 }
+
+describe('a row too deep to open there', () => {
+  it('focuses inside it, from its chevron or a double click', () => {
+    const deep: Estate = {
+      nodes: [node(FINANCE, 'domain', 'Finance', 1), node(PAYMENTS, 'system', 'Payments Hub', 3)],
+      edges: [contains(FINANCE, PAYMENTS)],
+    }
+    const actions: BoardActions = {
+      toggle: vi.fn(), showMore: vi.fn(), openDetails: vi.fn(), retry: vi.fn(), prefetch: vi.fn(), focusInside: vi.fn(),
+      reach: vi.fn(), openMenu: vi.fn(), reveal: vi.fn(), unfold: vi.fn(), searchInside: vi.fn(), showMatches: vi.fn(),
+      filterColumns: vi.fn(), trace: vi.fn(), grip: vi.fn(), connect: vi.fn(),
+    }
+    const base = props(deep)
+    render(
+      <BoardActionsContext.Provider value={actions}>
+        <StructurePanel {...base} input={{ ...base.input, expanded: new Set([FINANCE, PAYMENTS]), depthMax: 1 }} />
+      </BoardActionsContext.Provider>,
+    )
+    const row = screen.getAllByRole('treeitem').find((r) => r.dataset.row === PAYMENTS)!
+    expect(row.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(row.querySelector('.gx-nav-chevron')!)
+    fireEvent.doubleClick(row)
+    expect(vi.mocked(actions.focusInside).mock.calls).toEqual([[PAYMENTS], [PAYMENTS]])
+    expect(actions.toggle).not.toHaveBeenCalled()
+  })
+})

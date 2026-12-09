@@ -1882,6 +1882,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       // In a trace, a card opens and closes in the trace alone — once the trace is drawn.
       if (tracingRef.current && !traceRef.current.drawn) return
       const L = latest.current
+      // Too deep to open here: it opens where the board is focused inside it.
+      const item = L.visible.items.get(id)
+      if (!tracingRef.current && item?.kind === 'entity' && item.tooDeep) { actions.focusInside(id); return }
       const before = boxOf(L.layout, L.visible, id)
       if (before) anchor.current = { id, before }
       following.current = null
@@ -2046,12 +2049,18 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     const c = nodeIndex.get(id)?.data?.childCount
     return typeof c === 'number' ? c : undefined
   }
+  // What the board draws too deep to open is closed to Open level too — and what is open inside
+  // it is not walked: it opens nothing there.
+  const tooDeepHere = (id: string) => {
+    const item = browseVisible.items.get(id)
+    return item?.kind === 'entity' && !!item.tooDeep
+  }
   const expandBelow = useExpandBelow({
     expanded,
-    childrenOf: (id) => childrenOf(containment, id),
+    childrenOf: (id) => tooDeepHere(id) ? NO_IDS : childrenOf(containment, id),
     isContainer: (id) => {
       const item = browseVisible.items.get(id)
-      return item?.kind === 'entity' ? item.isContainer : false
+      return item?.kind === 'entity' ? item.isContainer && !item.tooDeep : false
     },
     open: (ids) => explorer.getState().open(ids),
     parentOf: (id) => containment.parentEdgeOf.get(id)?.source,
@@ -2402,6 +2411,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       return [item.expanded
         ? { id: 'gx-close', label: 'Close', icon: 'ChevronsUp', onClick: () => { close(); actions.toggle(item.id) } }
         : { id: 'gx-open', label: 'Open', icon: 'ChevronsDown', onClick: () => { close(); actions.toggle(item.id) } }]
+    }
+    // Too deep to open here: it opens where the board is focused inside it.
+    if (item.tooDeep) {
+      return [...rename, { id: 'gx-focus', label: 'Focus inside to open', icon: 'Focus', onClick: () => { close(); actions.focusInside(item.id) } }]
     }
     const canFocus = item.deep
     const canTidy = item.expanded && arrangement === 'nested'
