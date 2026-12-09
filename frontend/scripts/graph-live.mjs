@@ -88,12 +88,11 @@ async function setUp(context) {
   if (!provider) {
     provider = (await call(context, 'POST', '/admin/providers', { data: { name: 'Local FalkorDB', providerType: 'falkordb', host: 'localhost', port: 6379 } })).body
   }
-  const ontology = (await call(context, 'GET', '/admin/ontologies')).body.find((o) => o.isSystem)
-  if (!ontology) throw new Error('no system ontology: the API seeds one at startup')
-
   const workspaces = (await call(context, 'GET', '/admin/workspaces')).body
   let workspace = workspaces.find((w) => w.name === NAME)
   if (!workspace) {
+    const ontology = (await call(context, 'GET', '/admin/ontologies')).body.find((o) => o.isSystem)
+    if (!ontology) throw new Error('no system ontology: the API seeds one at startup')
     workspace = (await call(context, 'POST', '/admin/workspaces', {
       data: { name: NAME, dataSources: [{ providerId: provider.id, graphName: GRAPH, ontologyId: ontology.id, label: 'Nexus Lineage' }] },
     })).body
@@ -166,6 +165,74 @@ async function setUp(context) {
   }
   if (!versioned) throw new Error('enabling version control did not finish in 5 minutes')
   return { workspace, source, view, aggregated }
+}
+
+/** The board's reads through the API: the top level, then every container's children page by page,
+ *  each entity with its child count, in the order the server pages them. */
+async function boardReads(context, { workspace, source }) {
+  const out = { top: [], kids: {} }
+  const count = (n) => n.childCount ?? '?'
+  for (let cursor = null; ;) {
+    const q = `dataSourceId=${source.id}&limit=1000&includeChildCount=true${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
+    const { body } = await call(context, 'GET', `/${workspace.id}/graph/nodes/top-level?${q}`)
+    out.top.push(...body.nodes.map((n) => `${n.urn}|${count(n)}`))
+    if (!body.hasMore) break
+    cursor = body.nextCursor
+  }
+  let frontier = out.top.map((s) => s.split('|')).filter(([, c]) => c !== '0').map(([urn]) => ({ urn, offset: 0 }))
+  while (frontier.length) {
+    const next = []
+    for (let i = 0; i < frontier.length; i += 50) {
+      const parents = frontier.slice(i, i + 50)
+      const { body } = await call(context, 'POST', `/${workspace.id}/graph/nodes/children-batch?dataSourceId=${source.id}`,
+        { data: { parents, limit: 200, includeLineageEdges: false } })
+      for (const p of parents) {
+        const page = body.results[p.urn] ?? { children: [], hasMore: false }
+        const list = (out.kids[p.urn] ??= [])
+        for (const n of page.children) {
+          list.push(`${n.urn}|${count(n)}`)
+          if (count(n) !== 0 && !(n.urn in out.kids)) next.push({ urn: n.urn, offset: 0 })
+        }
+        if (page.hasMore) next.push({ urn: p.urn, offset: page.nextOffset ?? p.offset + page.children.length })
+      }
+    }
+    frontier = next
+  }
+  return out
+}
+
+/** The walk's graph moved onto a key the platform owns, where the projector keeps the stored helpers
+ *  the board reads (R6): its reads must answer as they did on the key it came from. One way — a later
+ *  run finds the graph adopted (409) and compares the helpers' answers with themselves. */
+async function adoptOntoPlatformKey(context, setup) {
+  const { workspace, source } = setup
+  const resolved = (await call(context, 'GET', `/${workspace.id}/versioning/resolve?dataSourceId=${source.id}`)).body
+  const graphId = resolved.graphId ?? resolved.graph_id
+  const watermark = async () => (await call(context, 'GET', `/${workspace.id}/versioning/graphs/${graphId}/watermark`)).body
+  const before = await watermark()
+  const read = await boardReads(context, setup)
+  const adopted = await call(context, 'POST', `/admin/versioning/graphs/${graphId}/adopt`, { expect: [200, 202, 409] })
+  const already = adopted.status === 409
+  if (already && (adopted.body?.detail?.type ?? adopted.body?.type) !== 'already_adopted') {
+    throw new Error(`adoption refused: ${JSON.stringify(adopted.body).slice(0, 300)}`)
+  }
+  let after
+  for (const deadline = Date.now() + 600_000; ;) {
+    after = await watermark()
+    if (after.fresh && after.status === 'idle' && after.helpers?.ready) break
+    if (Date.now() > deadline) throw new Error(`no helpers 10 minutes after adopting: ${JSON.stringify(after).slice(0, 400)}`)
+    await new Promise((r) => setTimeout(r, 2000))
+  }
+  ok(already ? `already on a platform key (${after.projectionKey}), helpers ready`
+    : `moved from ${before.projectionKey} (helpers ${before.helpers?.ready ? 'ready' : 'none'}) to ${after.projectionKey}, helpers ready`)
+  const again = await boardReads(context, setup)
+  const differ = Object.keys({ ...read.kids, ...again.kids })
+    .filter((urn) => (read.kids[urn] ?? []).join() !== (again.kids[urn] ?? []).join())
+  if (read.top.join() !== again.top.join()) fail(`the top level differs after adopting: ${read.top.length} entities before, ${again.top.length} after`)
+  if (differ.length) fail(`${differ.length} containers' children differ after adopting, first ${differ[0]}`)
+  if (read.top.join() === again.top.join() && !differ.length) {
+    ok(`the same top level (${again.top.length}) and children of ${Object.keys(again.kids).length} containers, in order, with their counts`)
+  }
 }
 
 // ── The walk ─────────────────────────────────────────────────────────────────────────────────────
@@ -1047,6 +1114,8 @@ try {
   const setup = await setUp(context)
   ok(`signed in; view ${setup.view.id} on ${GRAPH}; preview on; aggregation ${setup.aggregated ? 'ready' : 'NOT ready'}`)
   if (!setup.aggregated) fail('aggregation did not finish: roll-up lines between closed containers will be missing')
+  step('Adopt onto a platform key: the board reads the same')
+  await adoptOntoPlatformKey(context, setup).catch((e) => fail(e instanceof Error ? e.message : String(e)))
   const page = await context.newPage()
   const { problems, refusals } = watchProblems(page)
   await walk(page, setup)
