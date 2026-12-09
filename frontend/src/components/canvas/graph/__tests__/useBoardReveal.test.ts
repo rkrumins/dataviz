@@ -130,3 +130,18 @@ describe('warming a hit up', () => {
     expect(p.getNodes.mock.calls.length + p.getEdgesBetween.mock.calls.length).toBe(asked)
   })
 })
+
+describe('a reveal answered by the hundred thousand', () => {
+  it('lands every edge the server sends between the path’s entities', async () => {
+    const p = provider()
+    const plenty = Array.from({ length: 200_000 }, (_, i) => ge('a', 'c', `LINK_${i}`))
+    const between = p.getEdgesBetween.getMockImplementation()!
+    p.getEdgesBetween.mockImplementation(async (urns: string[]) => [...await between(urns), ...plenty])
+    const { reveal, goThere } = mountHook(p)
+    let outcome
+    await act(async () => { outcome = await reveal.revealPath('hit') })
+    expect(outcome).toEqual({ landedOn: 'hit', urn: 'hit', displayName: 'hit' })
+    expect(goThere).toHaveBeenCalledWith('hit', ['a', 'b', 'c'])
+    expect(useCanvasStore.getState().edges).toHaveLength(200_000 + 4)
+  })
+})

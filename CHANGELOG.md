@@ -623,6 +623,9 @@ Every new capability ships behind its own switch, off by default.
     when the focus sits in a loop (it listed nothing). Going to an entity whose way down starts in a
     loop, or lies 64 or more levels below the focus, now focuses inside as far as it takes at once,
     where it waited two seconds and then focused inside the whole way.
+  - **A trace or a reveal of very many (R7.5):** a trace whose board held more than about 150,000
+    entities at its top, or a reveal answered with as many relationships, failed with "Maximum call
+    stack size exceeded": each list was added in a single call. They are added one at a time.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

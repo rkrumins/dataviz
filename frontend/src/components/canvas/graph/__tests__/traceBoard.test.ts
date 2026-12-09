@@ -339,3 +339,32 @@ describe('a card on the trace’s board', () => {
     expect(a.input.nodeIndex.get('orders')!.data.childCount).toBe(2)
   })
 })
+
+describe('a trace of very many', () => {
+  it('takes a lane of 200,000 roots, its top drawing the nearest 200 and the rest behind its "+N more"', () => {
+    const cards = new Map<string, TraceCard>()
+    const roots: TraceCard[] = []
+    for (let i = 0; i < 200_000; i++) {
+      const id = `r${pad(i, 6)}`
+      const hop = 1 + (i % 5)
+      const card: TraceCard = {
+        id, urn: id, label: id, type: 'table', parentId: null, depth: 0, childCount: 0, onLineage: 0,
+        expanded: false, hop, hopUp: null, hopDown: hop, role: 'down', data: {},
+      }
+      cards.set(id, card)
+      roots.push(card)
+    }
+    const view: TraceView = {
+      lanes: [{ layerId: TRACE_LAYER_ID, roots, cards, childrenOf: new Map() }],
+      visible: new Set(cards.keys()), wires: [], outsideView: 0, counts: { up: 0, down: roots.length },
+    }
+    const frame = traceFrame(view, { expanded: new Set(), windows: {}, seeds: [], drawMax: 4_000, canContain: () => [] })
+    expect(frame.roots).toHaveLength(200_000)
+    expect(frame.input.topMore).toEqual({ hidden: 199_800 })
+    const tree = buildVisibleTree(frame.input)
+    expect(tree.roots).toHaveLength(201)
+    expect(tree.roots.at(-1)).toBe(moreTileId(null))
+    // Nearest the focus first: every one drawn is a hop away.
+    expect(tree.roots.slice(0, -1).every((id) => cards.get(id)!.hop === 1)).toBe(true)
+  })
+})

@@ -120,7 +120,7 @@ export function traceFrame(view: TraceView, opts: TraceFrameOptions): TraceFrame
         parentEdgeOf.set(card.id, { id: `contains:${card.parentId}>${card.id}`, source: card.parentId, target: card.id } as LineageEdge)
       }
     }
-    roots.push(...lane.roots)
+    for (const root of lane.roots) roots.push(root)   // a lane can hold more than a spread takes
   }
   const nearer = (a: TraceCard, b: TraceCard) =>
     (nearest.get(a.id) ?? Infinity) - (nearest.get(b.id) ?? Infinity) || serverOrder(a.label, a.id, b.label, b.id)

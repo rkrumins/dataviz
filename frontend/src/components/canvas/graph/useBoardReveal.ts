@@ -154,9 +154,13 @@ export function useBoardReveal({ provider, containmentTypes, lineageTypes, goThe
     if (fetched.status === 'fulfilled') fetched.value.forEach(add)
     else console.warn('[board reveal] path entities failed for', targets.map((t) => t.urn), fetched.reason)
     const edges: LineageEdge[] = []
-    if (between.status === 'fulfilled') edges.push(...between.value.map((e) => toCanvasEdge(e)))
-    else store.noteEdgeFetchFailure(between.reason instanceof Error ? between.reason.message : undefined)
-    if (flows.status === 'fulfilled' && flows.value) edges.push(...flows.value.edges)
+    // One by one: an answer can hold more than a spread takes.
+    if (between.status === 'fulfilled') {
+      for (const e of between.value) edges.push(toCanvasEdge(e))
+    } else store.noteEdgeFetchFailure(between.reason instanceof Error ? between.reason.message : undefined)
+    if (flows.status === 'fulfilled' && flows.value) {
+      for (const e of flows.value.edges) edges.push(e)
+    }
     if (nodes.length > 0 || edges.length > 0) store.addGraph(nodes, edges)
     if (flows.status === 'fulfilled' && flows.value) store.markLineagePartial(flows.value.partial)
   }, [])
