@@ -126,7 +126,16 @@ RUN_FALKOR_LIVE=1 FALKORDB_HOST=localhost FALKORDB_PORT=6379 \
   python -m pytest tests/integration/test_aggregation_pipeline_live.py -q
 ```
 
-CI runs `test_search_semantics_live.py`, `test_search_engine_live.py`, `test_raw_properties_live.py` and `test_search_export_live.py` from the same folder the same way.
+CI runs the job's other live files the same way, each step naming its own (`live-engine` in `.github/workflows/backend-tests.yml`). The board's stored helpers have one step:
+
+```bash
+RUN_FALKOR_LIVE=1 FALKORDB_HOST=localhost FALKORDB_PORT=6379 python -m pytest \
+  tests/integration/test_board_helpers_live.py tests/integration/test_board_helpers_backfill_live.py \
+  tests/integration/test_board_stored_counts_live.py tests/integration/test_children_lineage_typed_live.py \
+  tests/integration/test_ancestor_chains_stored_live.py tests/integration/test_search_words_live.py -q
+```
+
+`test_board_helpers_live.py` is the churn test: 2,000 random windows of writes (`HELPERS_CHURN_WINDOWS` and `HELPERS_CHURN_SEED` change the run), after each of which every stored count must equal a recount. Tests that need a cache Redis use database 1 of the same server unless `BOARD_PLANS_CACHE_URL` names another. `test_helpers_keeper_live.py` also needs Postgres (`GRAPHVER_E2E=1`), so it runs with the versioned-graph files.
 
 > **Tip:** If your development stack is running, its FalkorDB already holds port 6379. Start the test one with `FALKORDB_PORT=6390 docker compose -f docker-compose.test.yml up -d falkordb` and pass `FALKORDB_PORT=6390` to the tests.
 
@@ -166,6 +175,20 @@ Three scripts drive the new Graph canvas (`graphExplorerEnabled`) in Chromium wi
 - It signs in as `GRAPH_LIVE_EMAIL` (default `admin@nexuslineage.local`) with `GRAPH_LIVE_PASSWORD` (default `ADMIN_PASSWORD`). If the account must change its password first, set `GRAPH_LIVE_NEW_PASSWORD`; the script changes it once and signs in with it from then on.
 - The stats service is running if you want the Types tab's counts.
 - Once the walk has turned version control on, Postgres holds the graph and FalkorDB is a copy of it. If FalkorDB comes back empty after a restart, don't seed it again (the seed makes new ids, which the version history doesn't know): rebuild it from Postgres as an admin with `POST /api/v1/{ws_id}/versioning/graphs/{graph_id}/projection/rebuild`, and wait until `GET …/graphs/{graph_id}/watermark` reads fresh and idle.
+
+### The board's reads at scale
+
+`backend/scripts/bench_board_scale.py` seeds FalkorDB with the same scale estate the harness draws, then times the board's own requests at each number of readers you pass. It prints each request's p50 / p95 / max beside its target in `backend/scripts/board_budgets.json`. It starts its own FalkorDB (falkordblite) unless you pass `--host`. No workflow runs it. Run it on a quiet machine, from the repository root:
+
+```bash
+PYTHONPATH=. python backend/scripts/bench_board_scale.py --helpers --readers 1,4,8 --out board.json
+```
+
+- **The estate's size.** `--roots 10` seeds about 730,000 entities in well under a minute. Without `--roots` it seeds the whole estate: 5,326,381 entities and 6,129,904 relationships in about 10 minutes, and `--helpers` writes them in about 18 more. FalkorDB's process then holds about 10 GB, so give it a machine with 16 GB and nothing else running. The three levels of readers take about 45 minutes.
+- **`--helpers`** writes the board's stored helpers on the key first, so the reads use them. Leave it out to time the reads that count live.
+- **`--keep --data-dir <dir>`** keeps the seeded key. A later run with the same directory loads it instead of seeding, which is a restart: its load time is the report's `server.startS`.
+- **`--profile`** saves each statement's `GRAPH.PROFILE`.
+- **The engine.** falkordblite 0.10.0 runs FalkorDB 4.18.3, but the platform pins 4.22.6. To time 4.22.6, download `falkordb-x64.so` from FalkorDB's v4.22.6 release and name it in `FALKORDB_MODULE`.
 
 ### Documentation checks
 

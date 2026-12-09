@@ -553,6 +553,17 @@ Every new capability ships behind its own switch, off by default.
     700 / 910 ms, the larger of each plus about 15%, and `board_budgets.json` says what it was and
     why. The benchmark reads its targets from that file instead of a copy of its own, which had
     drifted from it.
+  - **The board's reads at 5 million entities:** the benchmark's whole estate (5,326,381
+    entities, 6,129,904 relationships) on FalkorDB 4.22.6 with the helpers, one reader, warm,
+    p50 / p95 ms: the top level's first page 14 / 16 and a page at a cursor 10 / 13; a
+    100,000-child container's pages 13–16 / 20–24; a batch of 50 parents 564 / 611; a type's
+    pages 4 / 5; cold ancestor chains 89 / 101; a 300-child page 14 / 123 (the slow one holds
+    a table 20,000 lineage relationships point at); a search by words 24–31 s, as its index
+    isn't read yet. Writing the helpers took 18 minutes and added 5–6% memory. Loaded again
+    from disk (43 s), each type's roots read from the index equal a live count.
+    `board_budgets.json` keeps the run as `baseline5m`, and `docs/TESTING_AND_CI.md` says how
+    to run it. The benchmark now waits out a long save and a long load: redis-py 8 gives up on
+    a reply after 5 seconds and sends the command again.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

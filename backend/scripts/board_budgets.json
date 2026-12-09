@@ -1,5 +1,5 @@
 {
-  "about": "Budgets for backend/scripts/bench_board_scale.py (the Graph board's reads on the scale estate, FalkorDB, warm, response cache bypassed). Targets are the PS3 exit's p50 / p95 in ms at 5M entities, one reader; 8 readers' p95 within 3x one reader's. Gates: no reply at the row cap, no All Node Scan in a board statement, helpers add at most 25% memory. The baseline is PS0's run at --roots 10 (731,822 entities, 841,319 relationships), FalkorDB 4.18.3 (falkordblite 0.10.0), 4 vCPU shared: [p50, p95(, errors)] per reader count. The full 5M baseline follows. children.batch was restated with the maintainer on 2026-12-09: \"restated\" holds what it was, what was measured, and why.",
+  "about": "Budgets for backend/scripts/bench_board_scale.py (the Graph board's reads on the scale estate, FalkorDB, warm, response cache bypassed). Targets are the PS3 exit's p50 / p95 in ms at 5M entities, one reader; 8 readers' p95 within 3x one reader's. Gates: no reply at the row cap, no All Node Scan in a board statement, helpers add at most 25% memory. The baseline is PS0's run at --roots 10 (731,822 entities, 841,319 relationships), FalkorDB 4.18.3 (falkordblite 0.10.0), 4 vCPU shared: [p50, p95(, errors)] per reader count. baseline5m is R6.7's run of the whole estate (5,326,381 entities, 6,129,904 relationships) on FalkorDB 4.22.6 with the helpers, on the same 4 vCPU, 2026-12-09: [p50, p95(, errors)] per reader count, the helpers' time and memory, and the graph read once more after loading it from disk (\"restart\": its load time, and whether each type's roots from the index equal a live count). children.batch was restated with the maintainer on 2026-12-09: \"restated\" holds what it was, what was measured, and why.",
   "phase": "PS0",
   "targets": {
     "top.first": [
@@ -330,6 +330,388 @@
           1231,
           2792
         ]
+      }
+    }
+  },
+  "baseline5m": {
+    "on": "2026-12-09",
+    "estate": {
+      "domain": 300,
+      "table": 4168694,
+      "folder": 190367,
+      "column": 967020
+    },
+    "relationships": {
+      "CONTAINS": 5325095,
+      "FLOWS_TO": 804809
+    },
+    "falkordb": "4.22.6",
+    "helpers": true,
+    "seedSeconds": 549.8,
+    "helpersSeconds": 1062.8,
+    "memoryMb": {
+      "afterSeed": 5168.7,
+      "withHelpers": 5456.4,
+      "atEnd": 5430.6
+    },
+    "helperMemoryGrowth": 0.056,
+    "byReaders": {
+      "1": {
+        "top.first": [
+          14,
+          16
+        ],
+        "top.cursor": [
+          10,
+          13
+        ],
+        "top.type": [
+          10,
+          12
+        ],
+        "children.300": [
+          14,
+          123
+        ],
+        "children.100k.first": [
+          15,
+          24
+        ],
+        "children.100k.cursor": [
+          16,
+          20
+        ],
+        "children.100k.offset": [
+          13,
+          24
+        ],
+        "search.inside": [
+          23969,
+          25897
+        ],
+        "children.batch": [
+          564,
+          611
+        ],
+        "chains.cold": [
+          89,
+          101
+        ],
+        "chains.cached": [
+          11,
+          13
+        ],
+        "nodes.byurn": [
+          50,
+          68
+        ],
+        "edges.between": [
+          24,
+          25
+        ],
+        "edges.prime": [
+          3,
+          10
+        ],
+        "agg.lineage": [
+          57,
+          67
+        ],
+        "search.first": [
+          2716,
+          3426
+        ],
+        "search.count": [
+          31395,
+          35381
+        ],
+        "search.ancestors": [
+          5,
+          6
+        ],
+        "types.counts": [
+          2,
+          5
+        ],
+        "types.page": [
+          4,
+          5
+        ],
+        "types.page.deep": [
+          4,
+          4
+        ]
+      },
+      "4": {
+        "top.first": [
+          16,
+          773
+        ],
+        "top.cursor": [
+          12,
+          253
+        ],
+        "top.type": [
+          17,
+          1139
+        ],
+        "children.300": [
+          26,
+          639
+        ],
+        "children.100k.first": [
+          26,
+          478
+        ],
+        "children.100k.cursor": [
+          18,
+          1602
+        ],
+        "children.100k.offset": [
+          46,
+          967
+        ],
+        "search.inside": [
+          54804,
+          58890
+        ],
+        "children.batch": [
+          909,
+          1720
+        ],
+        "chains.cold": [
+          182,
+          757
+        ],
+        "chains.cached": [
+          9,
+          17
+        ],
+        "nodes.byurn": [
+          138,
+          531
+        ],
+        "edges.between": [
+          37,
+          220
+        ],
+        "edges.prime": [
+          4,
+          444
+        ],
+        "agg.lineage": [
+          97,
+          959
+        ],
+        "search.first": [
+          3188,
+          4166,
+          1
+        ],
+        "search.count": [
+          72209,
+          84921
+        ],
+        "search.ancestors": [
+          4,
+          8,
+          2
+        ],
+        "types.counts": [
+          6,
+          528
+        ],
+        "types.page": [
+          4,
+          264
+        ],
+        "types.page.deep": [
+          16,
+          1071
+        ]
+      },
+      "8": {
+        "top.first": [
+          77,
+          1255
+        ],
+        "top.cursor": [
+          49,
+          1188
+        ],
+        "top.type": [
+          132,
+          3074
+        ],
+        "children.300": [
+          220,
+          852
+        ],
+        "children.100k.first": [
+          352,
+          1551
+        ],
+        "children.100k.cursor": [
+          100,
+          2615
+        ],
+        "children.100k.offset": [
+          555,
+          2943
+        ],
+        "search.inside": [
+          120639,
+          136619,
+          2
+        ],
+        "children.batch": [
+          1649,
+          3038
+        ],
+        "chains.cold": [
+          523,
+          2549
+        ],
+        "chains.cached": [
+          18,
+          39
+        ],
+        "nodes.byurn": [
+          302,
+          1561
+        ],
+        "edges.between": [
+          73,
+          336
+        ],
+        "edges.prime": [
+          92,
+          776
+        ],
+        "agg.lineage": [
+          324,
+          1913
+        ],
+        "search.first": [
+          3546,
+          6132,
+          6
+        ],
+        "search.count": [
+          187809,
+          198775,
+          2
+        ],
+        "search.ancestors": [
+          3,
+          19,
+          6
+        ],
+        "types.counts": [
+          317,
+          1761
+        ],
+        "types.page": [
+          106,
+          1229
+        ],
+        "types.page.deep": [
+          81,
+          1647
+        ]
+      }
+    },
+    "restart": {
+      "loadSeconds": 42.8,
+      "rootsFromIndex": true,
+      "rootsEqualLive": true,
+      "byReaders": {
+        "1": {
+          "top.first": [
+            9,
+            9
+          ],
+          "top.cursor": [
+            10,
+            10
+          ],
+          "top.type": [
+            6,
+            6
+          ],
+          "children.300": [
+            65,
+            65
+          ],
+          "children.100k.first": [
+            9,
+            9
+          ],
+          "children.100k.cursor": [
+            16,
+            16
+          ],
+          "children.100k.offset": [
+            10,
+            10
+          ],
+          "search.inside": [
+            18670,
+            18670
+          ],
+          "children.batch": [
+            360,
+            360
+          ],
+          "chains.cold": [
+            71,
+            71
+          ],
+          "chains.cached": [
+            8,
+            8
+          ],
+          "nodes.byurn": [
+            50,
+            50
+          ],
+          "edges.between": [
+            22,
+            22
+          ],
+          "edges.prime": [
+            2,
+            2
+          ],
+          "agg.lineage": [
+            55,
+            55
+          ],
+          "search.first": [
+            1085,
+            1085
+          ],
+          "search.count": [
+            24322,
+            24322
+          ],
+          "search.ancestors": [
+            4,
+            4
+          ],
+          "types.counts": [
+            2,
+            2
+          ],
+          "types.page": [
+            4,
+            4
+          ],
+          "types.page.deep": [
+            2,
+            2
+          ]
+        }
       }
     }
   },

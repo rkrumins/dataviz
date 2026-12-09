@@ -23,8 +23,9 @@ response cache bypassed, at 1, 4 and 8 concurrent readers (separate processes, a
   folders of the domains opened: 150) — what it serves without the roll-up backfill, unless
   ``--aggregate`` runs the backfill first;
 * ``search.first`` / ``search.count`` / ``search.inside`` — ``/search/advanced`` as the board
-  sends it (``searchOptions.ts``: a word in any text, pages of 1,000, the ancestor facet, ancestor
-  paths, a candidate cap of 50,000; ``waitMs`` 800), in the scope the server stamps for a Graph
+  sends it (its box's default: a word's start in names, ``match`` ``fulltext``; ``searchOptions.ts``:
+  pages of 1,000, the ancestor facet, ancestor paths, a candidate cap of 50,000; ``waitMs`` 800),
+  in the scope the server stamps for a Graph
   view the wizard made (the view's types, no roots, 64 deep): its first answer, the answer with
   the exact count, and the same word inside ``r:0/f:0``. Each search runs on a data version of
   its own, as the first search after a write does — it pays the engine's once-per-version read
@@ -170,6 +171,8 @@ class LocalServer:
             raise SystemExit("falkordblite is not installed: pip install 'falkordblite==0.10.0' "
                              "(or pass --host/--port)") from None
         import redis
+        from redis.backoff import NoBackoff
+        from redis.retry import Retry
 
         os.makedirs(self.data_dir, exist_ok=True)
         logfile = os.path.join(self.data_dir, f"{self.dbfilename}.log")
@@ -183,7 +186,10 @@ class LocalServer:
         # Its own session: a Ctrl-C reaches this process, which stops the server itself.
         self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                      start_new_session=True)
-        client = redis.Redis(host="127.0.0.1", port=self.port)
+        # A server loading a large graph can leave a PING unanswered past the read deadline
+        # (FalkorDB builds its indexes as the load ends): that is still loading, not a failure.
+        client = redis.Redis(host="127.0.0.1", port=self.port, socket_timeout=5,
+                             retry=Retry(NoBackoff(), 0))
         deadline = time.monotonic() + timeout_s
         while True:
             if self.proc.poll() is not None:
@@ -191,17 +197,22 @@ class LocalServer:
             try:
                 client.ping()
                 return self
-            except (redis.BusyLoadingError, redis.ConnectionError):
+            except (redis.BusyLoadingError, redis.ConnectionError, redis.TimeoutError):
                 if time.monotonic() > deadline:
                     raise SystemExit(f"redis-server did not answer in {timeout_s:.0f}s: see {logfile}") from None
                 time.sleep(0.2)
 
     def stop(self, *, save: bool = False) -> None:
         import redis
+        from redis.backoff import NoBackoff
+        from redis.retry import Retry
 
         if self.proc is None or self.proc.poll() is not None:
             return
-        client = redis.Redis(host="127.0.0.1", port=self.port)
+        # No read deadline and no retry: a SAVE at 5M entities takes most of a minute, and redis-py
+        # gives a reply up after 5 s by default, then sends the command again.
+        client = redis.Redis(host="127.0.0.1", port=self.port, socket_timeout=None,
+                             retry=Retry(NoBackoff(), 0))
         try:
             if save:
                 client.save()
@@ -500,13 +511,14 @@ SEARCH_MAX_DEPTH = 64
 
 
 def _search_query(word: str, inside: Optional[str] = None, *, wait_ms: int = PROGRESS_WAIT_MS):
-    """As the board's header search sends it (``buildQuickPredicate``, ``requestPredicate``,
-    ``SEARCH_OPTIONS``), in the scope the server stamps on it (``_stamp_resolved_scope``) for a
-    Graph view the wizard made: its config names every type and no roots, and the board asks for
-    64 levels — so the view's search reads its types by ID band, and a search inside is rooted."""
+    """As the board's header search sends it (``buildQuickPredicate`` with its default, words in
+    names: ``GraphExplorerCanvas.tsx`` ``BOARD_QUICK``; ``requestPredicate``, ``SEARCH_OPTIONS``),
+    in the scope the server stamps on it (``_stamp_resolved_scope``) for a Graph view the wizard
+    made: its config names every type and no roots, and the board asks for 64 levels — so the
+    view's search reads its types by ID band, and a search inside is rooted."""
     from backend.common.models.search import SearchQuery, SearchScope
 
-    leaf = {"kind": "text", "target": "any", "value": word, "match": "substring"}
+    leaf = {"kind": "text", "target": "name", "value": word, "match": "fulltext"}
     children = [leaf] if inside is None else [leaf, {"kind": "descendantOf", "urns": [inside]}]
     scope = SearchScope(view_id="bench", scope_mode="view", max_depth=SEARCH_MAX_DEPTH,
                         entity_types=list(LABELS))
@@ -1823,12 +1835,17 @@ async def main() -> None:
     embedded = opts.host is None
     data_dir = opts.data_dir if opts.keep else tempfile.mkdtemp(prefix="bench_board_scale_")
     try:
+        start_s = None
         if embedded:
             threads = str(os.cpu_count() or 4)
+            started = time.perf_counter()
             falkor = LocalServer(data_dir, ["THREAD_COUNT", threads, *MODULE_ARGS], "board.rdb").start()
+            # Until it answers: on a graph kept by an earlier run (--keep), loading it from its RDB.
+            start_s = round(time.perf_counter() - started, 1)
             servers.append(falkor)
             host, port = "127.0.0.1", falkor.port
-            log.info("falkordblite on port %d (THREAD_COUNT %s, data in %s)", port, threads, data_dir)
+            log.info("falkordblite on port %d in %.1fs (THREAD_COUNT %s, data in %s)", port, start_s,
+                     threads, data_dir)
         else:
             host, port = opts.host, opts.port
         cache_url = opts.cache_url
@@ -1847,7 +1864,7 @@ async def main() -> None:
         module_version = graph_module_version(await client.info("modules"))
         version = version_name(module_version)
         report["server"] = {"host": host, "port": port, "embedded": embedded, "falkordb": version,
-                            "resultsetSize": resultset_size,
+                            "startS": start_s, "resultsetSize": resultset_size,
                             "threadCount": await config_int(client, "THREAD_COUNT"),
                             "cacheSize": await config_int(client, "CACHE_SIZE")}
         log.info("FalkorDB %s (RESULTSET_SIZE %s)", version, resultset_size)

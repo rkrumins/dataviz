@@ -594,6 +594,57 @@ always on (the legacy bulk/streaming strategies and their
 rollback). Sizing, tuning knobs and provider-protection parameters live in
 `docs/AGGREGATION_PIPELINE.md`.
 
+### 7.5 The Graph board's stored helpers
+
+On a key the platform owns (a versioned graph's projection), every node carries four reserved
+properties: its child count, its parent count, a generation, and its name's words. The key also
+holds one stamp node. These let the board's reads answer without walking the graph: the top level,
+child counts, ancestor chains, and a big container's pages. What each property holds is in
+[DATA_ARCHITECTURE.md → Stored helpers](DATA_ARCHITECTURE.md#stored-helpers-keys-the-platform-owns).
+A customer's key never gets them, and its reads stay as they were.
+
+- **Engine.** The top level is found in a range index on the parent count (`gxPc = 0`). FalkorDB
+  before 4.22.3 loses that index's zero entries whenever it rebuilds the index from an RDB: on a
+  restart, a failover, or a replica's full sync (FalkorDB #3512). The top level would then come
+  back empty.
+  - The provider reads the graph module's version from `INFO modules` when it connects, and again
+    after a failover.
+  - It uses the index only on versions from 4.22.3 up to, but not including, 6.x
+    (`falkordb_engine.KEEPS_INDEX_ZEROS`), and only on the master.
+  - On any other version it walks each type for its roots. That is correct but slower: seconds on
+    a big key. It is counted in `falkordb_roots_read_live_total`.
+  - The platform pins 4.22.6 (§5c). In the 5M-entity benchmark, a restart loaded the key in 43 s,
+    and each type's roots read from the index equalled a live count.
+- **Memory.** In the 5M-entity benchmark on FalkorDB 4.22.6, the helpers added about 260–290 MB
+  to the 5,169 MB the graph used without them (5–6%), each type's full-text index on the words
+  included.
+- **Backfill.** The versioning worker writes the helpers whole on any owned key that has no current
+  stamp. It checks every `GRAPHVER_HELPERS_SCAN_SECS` (120 s) and works one key at a time, a window
+  of nodes at a time, pausing so reads come first.
+  - At 5M entities this took about 18 minutes (1,063 s) on the benchmark's single server.
+  - To run it by hand: `python -m backend.scripts.backfill_board_helpers --graph-id <id>`.
+  - Until a key is ready, its reads count live.
+- **Drift.** Once an hour, each ready key is checked: 1,000 random nodes are recounted, and no
+  node may be missing its counts. A difference means something wrote the key behind the projector's
+  back, such as a script. On any difference:
+  - the stamp is marked dirty, so reads go live at once;
+  - the drift is counted in `graphver_helpers_drift_total`;
+  - the key is written whole again.
+- **Switch.** Setting `GRAPH_HELPERS_READS=0` on the API and restarting it sends every read live,
+  without a deploy.
+- **Full-text index.** Each type gets a full-text index on the words, made but not read yet. A word
+  start in FalkorDB's index reaches only the first 94 words that begin with it, and words of
+  deleted names hold those places for a while. So a search by words reads the names themselves
+  (`docs/search-engine/S0_FINDINGS.md`, §18).
+- **Row cap.** FalkorDB drops the rows of a reply past its `RESULTSET_SIZE` without saying so.
+  Board statements ask for at most 10,000 rows, or for the server's cap when that is lower (read
+  at connect). A reply exactly at the cap is counted in `falkordb_replies_at_row_cap_total` (by
+  `op`) and logged once per `op` every 10 minutes. Version control itself needs `RESULTSET_SIZE -1`
+  ([NATIVE_QUERIES.md](NATIVE_QUERIES.md)).
+- **Big containers.** A container with more than 2,048 children is paged from a sorted set on the
+  cache Redis (§7.3), built in the background and kept for an hour. Without a cache Redis, FalkorDB
+  answers every page, as before.
+
 ---
 
 ## Sizing & protection parameters
