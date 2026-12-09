@@ -20,6 +20,16 @@ from backend.app.providers.falkordb_provider import FalkorDBProvider
 from backend.app.services.versioning.board_helpers import HELPERS_VERSION, Helpers
 from backend.common.adapters.timeout_redis import TimeoutRedis
 
+@pytest.fixture(autouse=True)
+def _deadlines_no_runner_misses(monkeypatch):
+    """The cache's deadlines (``READ_S`` 0.25 s, ``WRITE_S`` 2 s) bound a real Redis. A runner paused
+    for longer (a busy CI machine, the garbage collector) runs fakeredis past them, and a test then
+    sees the cache given up instead of what it tests: no build, the store answering. Each test here
+    gets deadlines no pause reaches; the deadline's own test sets its own."""
+    monkeypatch.setattr(kids, "READ_S", 30.0)
+    monkeypatch.setattr(kids, "WRITE_S", 30.0)
+
+
 H = Helpers.of(["CONTAINS"])
 TRUSTED = [HELPERS_VERSION, H.digest, True, False, None, "e1"]
 #: Names whose order the cache must keep as the store does: capitals first, digits one by one,
@@ -395,6 +405,35 @@ class _Broken:
         raise ConnectionError("the cache is down")
 
 
+class _Slow:
+    """A cache whose every read answers ``delay`` seconds late (no set, when it answers);
+    ``answered`` counts the reads that were waited for."""
+
+    def __init__(self, delay):
+        self.delay, self.calls, self.answered = delay, 0, 0
+
+    def pipeline(self, *a, **k):
+        self.calls += 1
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    def zrange(self, *a, **k):
+        pass
+
+    def zrangebylex(self, *a, **k):
+        pass
+
+    async def execute(self):
+        await asyncio.sleep(self.delay)
+        self.answered += 1
+        return [[], []]
+
+
 def test_a_failing_cache_reads_the_store_and_is_left_alone_a_while(monkeypatch):
     async def run():
         store = Store(n=2100)
@@ -408,6 +447,24 @@ def test_a_failing_cache_reads_the_store_and_is_left_alone_a_while(monkeypatch):
         monkeypatch.setattr(kids, "time", SimpleNamespace(monotonic=lambda: later))
         await _page(p, offset=700)
         assert broken.calls == 2
+
+    asyncio.run(run())
+
+
+def test_a_cache_slower_than_its_deadline_reads_the_store_and_is_left_alone_a_while(monkeypatch):
+    monkeypatch.setattr(kids, "READ_S", 0.05)
+
+    async def run():
+        store = Store(n=2100)
+        slow = _Slow(delay=0.5)
+        p, live = _provider(store, slow), _provider(store)
+        _same(await _page(p, offset=500), await _page(live, offset=500))
+        assert slow.calls == 1 and slow.answered == 0         # given up at the deadline
+        assert "children.page" in p.ops
+        await p._children_sets().settle()
+        assert "children.set.build" not in p.ops          # given up: no build starts
+        await _page(p, offset=600)
+        assert slow.calls == 1                            # left alone
 
     asyncio.run(run())
 
