@@ -356,6 +356,14 @@ Every new capability ships behind its own switch, off by default.
     Rules, their counts, Connections searches, paths and the capped engine refuse it, as view
     rules already did. CI's live job checks every answer against the Python reference, page by
     page, and that no statement asks a full-text index.
+  - **The batch's target, restated:** PS3 set a batch of 50 parents' pages at 60 / 150 ms
+    (p50 / p95). Measured on FalkorDB 4.22.6 at `--roots 10`, with the helpers and one reader, a
+    batch takes 609 / 788 ms on a freshly seeded graph and 448 / 624 ms on the same graph loaded
+    from disk. FalkorDB answers its statements in about 206 ms of a median 517 ms; the rest is the
+    provider building up to 5,000 whole entities in Python. With the maintainer, the target is now
+    700 / 910 ms, the larger of each plus about 15%, and `board_budgets.json` says what it was and
+    why. The benchmark reads its targets from that file instead of a copy of its own, which had
+    drifted from it.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

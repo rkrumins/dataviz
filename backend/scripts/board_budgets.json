@@ -1,5 +1,5 @@
 {
-  "about": "Budgets for backend/scripts/bench_board_scale.py (the Graph board's reads on the scale estate, FalkorDB, warm, response cache bypassed). Targets are the PS3 exit's p50 / p95 in ms at 5M entities, one reader; 8 readers' p95 within 3x one reader's. Gates: no reply at the row cap, no All Node Scan in a board statement, helpers add at most 25% memory. The baseline is PS0's run at --roots 10 (731,822 entities, 841,319 relationships), FalkorDB 4.18.3 (falkordblite 0.10.0), 4 vCPU shared: [p50, p95(, errors)] per reader count. The full 5M baseline follows.",
+  "about": "Budgets for backend/scripts/bench_board_scale.py (the Graph board's reads on the scale estate, FalkorDB, warm, response cache bypassed). Targets are the PS3 exit's p50 / p95 in ms at 5M entities, one reader; 8 readers' p95 within 3x one reader's. Gates: no reply at the row cap, no All Node Scan in a board statement, helpers add at most 25% memory. The baseline is PS0's run at --roots 10 (731,822 entities, 841,319 relationships), FalkorDB 4.18.3 (falkordblite 0.10.0), 4 vCPU shared: [p50, p95(, errors)] per reader count. The full 5M baseline follows. children.batch was restated with the maintainer on 2026-12-09: \"restated\" holds what it was, what was measured, and why.",
   "phase": "PS0",
   "targets": {
     "top.first": [
@@ -27,8 +27,8 @@
       45
     ],
     "children.batch": [
-      60,
-      150
+      700,
+      910
     ],
     "chains.cold": [
       30,
@@ -41,6 +41,10 @@
     "search.inside": [
       80,
       250
+    ],
+    "search.ancestors": [
+      30,
+      100
     ],
     "types.counts": [
       5,
@@ -327,6 +331,34 @@
           2792
         ]
       }
+    }
+  },
+  "restated": {
+    "children.batch": {
+      "was": [
+        60,
+        150
+      ],
+      "on": "2026-12-09",
+      "measured": {
+        "falkordb": "4.22.6",
+        "estate": "--roots 10 (731,822 entities)",
+        "helpers": true,
+        "readers": 1,
+        "fresh": {
+          "batches": 20,
+          "p50": 609,
+          "p95": 788
+        },
+        "reloaded": {
+          "batches": 20,
+          "p50": 448,
+          "p95": 624
+        },
+        "p50": 609,
+        "p95": 788
+      },
+      "why": "A batch is 50 parents' pages of up to 100 children each: up to 5,000 whole entities with their relationships, in one request. FalkorDB answers its statements in about 206 ms of the 517 ms it takes (median); the rest is the provider reading the replies and building each entity, its relationships and each parent's page in Python. The target is the larger p50 and p95 of the two runs (a freshly seeded graph, and the same graph loaded from disk) plus about 15%, to the nearest 10 ms. It holds at 5M if a batch costs the same there, which R6.7's run checks."
     }
   }
 }

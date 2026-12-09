@@ -139,14 +139,10 @@ OWNERS = ["usr_ada", "data-platform", "usr_grace", "finance-data"]
 MODULE_ARGS = ["OMP_THREAD_COUNT", "1", "TIMEOUT_DEFAULT", "30000", "TIMEOUT_MAX", "180000",
                "MAX_QUEUED_QUERIES", "64", "QUERY_MEM_CAPACITY", "536870912", "CACHE_SIZE", "256",
                "EFFECTS_THRESHOLD", "0"]
-#: The PS3 exit budget per request at 5M (plan, "Targets and budgets"), p50 / p95 ms.
-TARGETS = {
-    "top.first": (10, 30), "top.cursor": (10, 30), "top.type": (10, 30),
-    "children.300": (8, 20), "children.100k.cursor": (12, 35), "children.100k.offset": (15, 45),
-    "children.batch": (60, 150), "chains.cold": (30, 90),
-    "search.count": (150, 400), "search.inside": (80, 250), "search.ancestors": (30, 100),
-    "types.counts": (5, 15), "types.page": (10, 30), "types.page.deep": (10, 30),
-}
+#: The PS3 exit budget per request at 5M, p50 / p95 ms: board_budgets.json's targets.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "board_budgets.json"),
+          encoding="utf-8") as _budgets:
+    TARGETS = {kind: tuple(budget) for kind, budget in json.load(_budgets)["targets"].items()}
 log = logging.getLogger("bench_board_scale")
 
 
