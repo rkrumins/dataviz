@@ -392,10 +392,9 @@ def _uncounted(value):
 
 def test_parallel_copies_spellings_loops_and_cycles(hand, monkeypatch):
     """The same pages as counting, and each count a recount of the node's children (every
-    spelling; each child once, however many relationships reach it), as the top level and an
-    entity's details count them live. A page and get_children count a child's own children per
-    relationship that reached it, so a child reached twice shows twice its count there: the stored
-    count does not."""
+    spelling; each child once, however many relationships reach it) — stored or counted live, on
+    every read: the top level, a page, a batch, get_children, an entity's details and nodes by urn
+    (R7.1: a live count counts each child once, as the stored one does)."""
     async def run():
         p = await _provider(hand)
         try:
@@ -411,10 +410,9 @@ def test_parallel_copies_spellings_loops_and_cycles(hand, monkeypatch):
     (stored, sent, counted), truth = asyncio.run(run())
     assert sent and all("gxCc" in c for c in sent)
     assert _uncounted(stored) == _uncounted(counted)
-    seen = _counts(stored)
-    assert seen and all(got == {truth[urn]} for urn, got in seen.items()), (seen, truth)
-    doubled = {urn for urn, got in _counts(counted).items() if got != {truth[urn]}}
-    assert doubled <= {"s:1", "s:2"}, doubled          # the children reached twice
+    for answer in (stored, counted):
+        seen = _counts(answer)
+        assert seen and all(got == {truth[urn]} for urn, got in seen.items()), (seen, truth)
 
 
 @pytest.mark.parametrize("by_index", [True, False], ids=["sought in the index", "walking parents"])

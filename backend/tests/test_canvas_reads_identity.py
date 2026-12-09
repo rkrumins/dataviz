@@ -60,7 +60,7 @@ def _recording_provider(ident=None, projection_mode=None):
             return _Result([[u] for u in (params or {}).get("urns", [])])
         if "collect([c, type(r), properties(r)])" in cypher:
             return _Result([[*_CHILDREN[0], 0]])
-        if "count(gc) as childCount" in cypher:
+        if "count(DISTINCT gc) as childCount" in cypher:
             return _Result(_CHILDREN)
         if cypher.rstrip().endswith("RETURN count(r)"):
             return _Result([[1]])
@@ -467,6 +467,17 @@ for _name in ("nodes.top_roots", "nodes.top_search_cursor", "nodes.layer_cursor"
 _GOLDEN_CONFORMING["children.siblings"] = [
     q.replace("WHERE p.urn = $parent MATCH ", "WHERE p.urn = $parent WITH p MATCH ")
     for q in _GOLDEN_CONFORMING["children.siblings"]]
+
+#: Each child counted once, however many containment relationships join the two: a parent holding
+#: a child by two (``CONTAINS`` and ``contains``) counted it twice, and a pager waited for a child no
+#: page would bring (R7.1). A type's page counts after its window, then puts its rows back in order.
+_TYPE_PAGE_COUNT = " RETURN n, size([(n)-[:HAS]->(child) | 1]) as childCount"
+for _name in _GOLDEN_CONFORMING:
+    _GOLDEN_CONFORMING[_name] = [
+        q.replace("count(gc)", "count(DISTINCT gc)").replace("count(child)", "count(DISTINCT child)")
+        .replace(_TYPE_PAGE_COUNT, " OPTIONAL MATCH (n)-[:HAS]->(child) WITH n, count(DISTINCT child) AS childCount"
+                 " ORDER BY n.displayName, n.urn, id(n) RETURN n, childCount")
+        for q in _GOLDEN_CONFORMING[_name]]
 
 @pytest.mark.parametrize("name", list(_CALLS))
 def test_a_conforming_source_runs_the_historical_cypher_byte_for_byte(name):

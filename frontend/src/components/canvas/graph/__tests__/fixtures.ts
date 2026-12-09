@@ -25,6 +25,12 @@ export function contains(parent: string, child: string): LineageEdge {
   return { id: `c:${parent}>${child}`, source: parent, target: child, data: { edgeType: 'CONTAINS' } } as LineageEdge
 }
 
+/** A second containment edge between the same two entities, under another spelling of the type: the
+ *  same child, held twice. */
+export function containsAgain(parent: string, child: string): LineageEdge {
+  return { id: `c2:${parent}>${child}`, source: parent, target: child, data: { edgeType: 'contains' } } as LineageEdge
+}
+
 export interface Estate { nodes: LineageNode[]; edges: LineageEdge[] }
 
 /** domain d{i} → system s → application a → table t → column c, `fan` children each, every count

@@ -46,17 +46,23 @@ interface Facts {
   fills: (readonly number[])[]
 }
 
-/** The loaded containment tree of a run of edge arrays, for one set of containment types. */
+/** The loaded containment tree of a run of edge arrays, for one set of containment types. A parent
+ *  holds a child once, by its first edge to it (two containment types between the same two entities
+ *  are one child, as the server counts them), and an entity that holds itself is its own child but
+ *  never placed by that edge. */
 interface Tree {
   /** How many of the run's edges it has read. */
   read: number
-  /** child → the position of the first containment edge to it. */
+  /** child → the position of the first containment edge to it from another entity. */
   first: Map<string, number>
   /** Those positions, rising: how many children a version places. */
   firstAt: number[]
   /** parent → its children in edge order — a new array whenever more arrive, so one handed out
    *  never changes — and the position of each one's edge. */
   kids: Map<string, { ids: readonly string[]; at: number[] }>
+  /** child → the parents that hold it besides the one its first edge names (itself, when it holds
+   *  itself): only such children are here. */
+  others: Map<string, Set<string>>
 }
 
 const NODE_FACTS = new WeakMap<readonly LineageNode[], Facts>()
@@ -312,16 +318,25 @@ export interface ContainmentIndex {
 
 const EMPTY_CHILDREN: readonly string[] = []
 
-/** Read the run's edges the tree has not read yet, from a version that holds them. */
+/** Read the run's edges the tree has not read yet, from a version that holds them. An edge between
+ *  two entities already joined is skipped: the first one holds, so every version, reading only what
+ *  lies below its length, reads what a version of its own length read whole would. */
 function readTree(tree: Tree, edges: readonly LineageEdge[], containmentTypes: readonly string[]): void {
   const types = [...containmentTypes]
   const grown = new Map<string, string[]>()
   for (let i = tree.read; i < edges.length; i++) {
     const e = edges[i]
     if (!e.source || !e.target || !isContainmentEdgeType(normalizeEdgeType(e), types)) continue
-    if (!tree.first.has(e.target)) {
+    const placed = e.source === e.target ? undefined : tree.first.get(e.target)
+    if (placed === undefined && e.source !== e.target) {
       tree.first.set(e.target, i)
       tree.firstAt.push(i)
+    } else {
+      if (placed !== undefined && edges[placed].source === e.source) continue
+      let also = tree.others.get(e.target)
+      if (also?.has(e.source)) continue
+      if (!also) tree.others.set(e.target, (also = new Set()))
+      also.add(e.source)
     }
     let kids = tree.kids.get(e.source)
     if (!kids) tree.kids.set(e.source, (kids = { ids: EMPTY_CHILDREN, at: [] }))
@@ -337,7 +352,8 @@ function readTree(tree: Tree, edges: readonly LineageEdge[], containmentTypes: r
   tree.read = edges.length
 }
 
-/** child → the edge that places it, in one version: its first containment edge there. */
+/** child → the edge that places it, in one version: its first containment edge there from another
+ *  entity. */
 class ParentEdges extends View<string, LineageEdge> {
   constructor(
     private readonly edges: readonly LineageEdge[],
@@ -415,7 +431,7 @@ export function containmentIndexOf(edges: readonly LineageEdge[], containmentTyp
       let tree = facts.trees.get(key)
       if (!tree) {
         if (edges.length > 0) probe.count('index.full')
-        facts.trees.set(key, (tree = { read: 0, first: new Map(), firstAt: [], kids: new Map() }))
+        facts.trees.set(key, (tree = { read: 0, first: new Map(), firstAt: [], kids: new Map(), others: new Map() }))
       }
       if (tree.read < edges.length) readTree(tree, edges, containmentTypes)
       const made = { parentEdgeOf: new ParentEdges(edges, tree), childrenOf: new Children(edges.length, tree) }

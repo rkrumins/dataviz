@@ -6978,7 +6978,7 @@ class FalkorDBProvider(GraphDataProvider):
         if ct and await self._stored_counts(_ct_types):
             count_clause = f" RETURN n, {_stored_count('n')} as childCount"
         elif ct:
-            count_clause = f" OPTIONAL MATCH (n)-[:{ct}]->(child) RETURN n, count(child) as childCount"
+            count_clause = f" OPTIONAL MATCH (n)-[:{ct}]->(child) RETURN n, count(DISTINCT child) as childCount"
         else:
             count_clause = " RETURN n"
 
@@ -7109,7 +7109,7 @@ class FalkorDBProvider(GraphDataProvider):
                 if include_child_count and containment_rel_types:
                     return (f"{base} WITH n "
                             f"OPTIONAL MATCH (n)-[:{containment_rel_types}]->(child) "
-                            f"RETURN n, count(child) as childCount")
+                            f"RETURN n, count(DISTINCT child) as childCount")
                 if include_child_count:
                     return f"{base} RETURN n, 0 as childCount"
                 return f"{base} RETURN n"
@@ -7187,17 +7187,25 @@ class FalkorDBProvider(GraphDataProvider):
             if include_child_count:
                 containment = list(self._get_containment_edge_types())
                 containment_rel_types = "|".join([_sanitize_label(t) for t in containment])
-                if containment_rel_types:
-                    # Counted with a pattern comprehension, not OPTIONAL MATCH +
-                    # count(): the aggregation reorders the page's rows, and a
-                    # caller that trims a page (get_nodes_page probes one row past
-                    # it) would drop an arbitrary row instead of the last one.
-                    count = (_stored_count("n") if await self._stored_counts(containment)
-                             else f"size([(n)-[:{containment_rel_types}]->(child) | 1])")
+                if containment_rel_types and await self._stored_counts(containment):
                     cypher = (
                         f"CALL {{ {inner} }} "
                         f"WITH n ORDER BY n.displayName, {n_of}, id(n) SKIP $skip LIMIT $limit "
-                        f"RETURN n, {count} as childCount"
+                        f"RETURN n, {_stored_count('n')} as childCount"
+                    )
+                elif containment_rel_types:
+                    # Each child once, however many containment relationships reach it. The
+                    # count's aggregation reorders the page's rows, and a caller that trims a page
+                    # (get_nodes_page probes one row past it) would drop an arbitrary row instead
+                    # of the last one: so the page is put back in its order on a WITH after the
+                    # count (FalkorDB drops an ORDER BY on an aggregating RETURN).
+                    cypher = (
+                        f"CALL {{ {inner} }} "
+                        f"WITH n ORDER BY n.displayName, {n_of}, id(n) SKIP $skip LIMIT $limit "
+                        f"OPTIONAL MATCH (n)-[:{containment_rel_types}]->(child) "
+                        f"WITH n, count(DISTINCT child) AS childCount "
+                        f"ORDER BY n.displayName, {n_of}, id(n) "
+                        f"RETURN n, childCount"
                     )
                 else:
                     cypher = (
@@ -7225,7 +7233,7 @@ class FalkorDBProvider(GraphDataProvider):
                     clauses.append(f"RETURN n, {_stored_count('n')} as childCount")
                 elif containment_rel_types:
                     clauses.append(f"OPTIONAL MATCH (n)-[:{containment_rel_types}]->(child)")
-                    clauses.append("RETURN n, count(child) as childCount")
+                    clauses.append("RETURN n, count(DISTINCT child) as childCount")
                 else:
                     clauses.append("RETURN n, 0 as childCount")
             else:
@@ -7323,19 +7331,23 @@ class FalkorDBProvider(GraphDataProvider):
             raise
         held = int(res.result_set[0][0]) if res.result_set else 0
 
-        # Child counts as get_nodes reads them, for the page's rows only (after its LIMIT).
-        counted = ""
+        # Child counts as get_nodes reads them, for the page's rows only (after its LIMIT): each
+        # child once, the rows put back in id order after the count (its aggregation reorders
+        # them, and the page goes on from its last row's id).
+        tail, counted = "", ""
         if query.include_child_count:
             containment = list(self._get_containment_edge_types())
             rels = "|".join(_sanitize_label(t) for t in containment)
             if rels and await self._stored_counts(containment):
                 counted = f", {_stored_count('n')}"
             elif rels:
-                counted = f", size([(n)-[:{rels}]->(child) | 1])"
+                tail = (f" OPTIONAL MATCH (n)-[:{rels}]->(child)"
+                        " WITH n, count(DISTINCT child) AS childCount ORDER BY ID(n)")
+                counted = ", childCount"
             else:
                 counted = ", 0"
         cypher = (f"MATCH (n:{label}) WHERE ID(n) > $after AND ID(n) <= $upto "
-                  f"WITH n ORDER BY ID(n) LIMIT $need RETURN n, ID(n){counted}")
+                  f"WITH n ORDER BY ID(n) LIMIT $need{tail} RETURN n, ID(n){counted}")
 
         nodes: List[GraphNode] = []
         read, spanned, width = 0, 0, _STORED_FIRST_WINDOW
@@ -8111,7 +8123,7 @@ class FalkorDBProvider(GraphDataProvider):
         count_tail = (f"RETURN DISTINCT c, {_stored_count('c')} as childCount"
                       if await self._stored_counts(rel_list) else
                       "OPTIONAL MATCH (c)-[rc]->(gc) WHERE type(rc) IN $relTypes "
-                      "RETURN c, count(gc) as childCount")
+                      "RETURN c, count(DISTINCT gc) as childCount")
 
         if len(rel_list) == 1:
             rel = _sanitize_label(rel_list[0])
@@ -8249,7 +8261,7 @@ class FalkorDBProvider(GraphDataProvider):
         # merge (the same child by equal relationships) one row.
         count_head = (f"RETURN DISTINCT c, {_stored_count('c')} as childCount"
                       if await self._stored_counts(rel_list) else
-                      f"OPTIONAL MATCH (c)-[rc:{rel_alt}]->(gc) RETURN c, count(gc) as childCount")
+                      f"OPTIONAL MATCH (c)-[rc:{rel_alt}]->(gc) RETURN c, count(DISTINCT gc) as childCount")
         cypher = (
             f"MATCH {p_anchor}-[r:{rel_alt}]->(c) "
             f"WHERE {_ident_match(ident, 'p', 'parent', '=')} {search_where}{cursor_where}"
@@ -8471,7 +8483,7 @@ class FalkorDBProvider(GraphDataProvider):
         alone: List[ChildrenBatchParent] = []
         count_head = (f"RETURN c, {_stored_count('c')} AS childCount"
                       if await self._stored_counts(rel_list) else
-                      f"OPTIONAL MATCH (c)-[:{rel_alt}]->(gc) RETURN c, count(gc) AS childCount")
+                      f"OPTIONAL MATCH (c)-[:{rel_alt}]->(gc) RETURN c, count(DISTINCT gc) AS childCount")
         # The source's identity, as the single read matches, orders and returns it.
         ident = self._identity_property()
         c_of = _ident_of(ident, "c")
@@ -9057,7 +9069,7 @@ class FalkorDBProvider(GraphDataProvider):
                 # so the pre-aggregation window order is lost. Materializing the
                 # count into a WITH first, then ordering that WITH, restores the
                 # displayName-ordered output the keyset cursor depends on.
-                + f" WITH n, count(child) as childCount ORDER BY n.displayName {dir_kw}, {n_of} {dir_kw}"
+                + f" WITH n, count(DISTINCT child) as childCount ORDER BY n.displayName {dir_kw}, {n_of} {dir_kw}"
                 + " RETURN n, childCount"
             )
         else:
@@ -15511,7 +15523,7 @@ class FalkorDBProvider(GraphDataProvider):
                 cy = (
                     f"MATCH {anchor} WHERE {seek} "
                     f"OPTIONAL MATCH (n)-[:{ct_alt_count}]->(child) "
-                    "RETURN n, count(child) as childCount"
+                    "RETURN n, count(DISTINCT child) as childCount"
                 )
             else:
                 cy = f"MATCH {anchor} WHERE {seek} RETURN n"

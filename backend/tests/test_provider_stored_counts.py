@@ -111,7 +111,7 @@ def test_a_stamp_that_cannot_be_understood_counts_live_and_fails_no_read(row):
 
     reader._ro_query = _ro
     asyncio.run(READS["the top level"](reader))
-    assert any("count(child)" in c for c in reader.sent), reader.sent
+    assert any("count(DISTINCT child)" in c for c in reader.sent), reader.sent
 
 
 def test_a_stamp_that_cannot_be_read_counts_live():
@@ -218,7 +218,10 @@ def test_a_stamp_read_while_the_generation_moved_is_not_kept():
 
 # ── each read's statement ───────────────────────────────────────────────────────────────────
 
-LIVE_COUNTS = ("count(child)", "count(gc)", "(child) | 1]")
+#: A live count: each child once, however many relationships join the two (R7.1). The forms
+#: before it counted each relationship; a read on the helpers sends neither.
+LIVE_COUNTS = ("count(DISTINCT child)", "count(DISTINCT gc)")
+PER_RELATIONSHIP = ("count(child)", "count(gc)", "(child) | 1]")
 
 
 def _reader(stored: bool):
@@ -308,7 +311,7 @@ def test_a_read_the_stamp_trusts_takes_the_stored_count_and_counts_nothing(name)
     assert counting, f"{name}: sent no statement with a child count"
     for cypher in counting:
         assert ".gxCc as childCount" in cypher or ".gxCc AS childCount" in cypher, cypher
-        assert not any(live in cypher for live in LIVE_COUNTS), cypher
+        assert not any(live in cypher for live in LIVE_COUNTS + PER_RELATIONSHIP), cypher
 
 
 @pytest.mark.parametrize("name", list(READS))

@@ -10,7 +10,7 @@ import type { LineageNode } from '@/store/canvas'
 import { NAME_ORDER } from '../model/serverOrder'
 import { stableOrder } from '../model/visibleModel'
 import { navigatorRows, type EntityRow, type NavigatorInput, type NavRow } from '../navigator/navigatorRows'
-import { CAN_CONTAIN, contains, estate, landed, node, released, tree, type Estate } from './fixtures'
+import { CAN_CONTAIN, contains, containsAgain, estate, landed, node, released, tree, type Estate } from './fixtures'
 import { navigatorRowsBefore } from './navigatorRowsBefore'
 
 function input(est: Estate, over: Partial<NavigatorInput> & { windows?: Record<string, number>; scopeRootId?: string } = {}): NavigatorInput {
@@ -219,6 +219,15 @@ describe('an entity two open containers hold', () => {
     expect(rows.find((r) => r.id === 'alias:d1:x')).toMatchObject({ kind: 'alias', of: 'x', owner: null, depth: 1 })
   })
 
+  it('lists a child its parent holds twice once', () => {
+    const est = { nodes: EST.nodes, edges: [...EST.edges, containsAgain('d0', 'd0.s1'), containsAgain('d0.s1', 'd0.s1.a0')] }
+    const { rows } = navigatorRows(input(est, { expanded: new Set(['d0', 'd0.s1']) }))
+    const listed = ids(rows)
+    expect(new Set(listed).size).toBe(listed.length)
+    expect(rows.filter((r) => r.kind === 'entity' && r.id === 'd0.s1')).toHaveLength(1)
+    expect(rows.some((r) => r.kind === 'alias')).toBe(false)
+  })
+
   it('lists every entity once, its row where its other rows say, whatever holds what', () => {
     fc.assert(fc.property(
       fc.array(fc.tuple(fc.nat(60), fc.nat(60)), { maxLength: 12 }),
@@ -229,14 +238,22 @@ describe('an entity two open containers hold', () => {
       (extra, open, mostlyOpen, query, cuts) => {
         const base = estate(2, 2)
         const all = base.nodes.map((n) => n.id)
-        // More containment between them (at most one edge a pair: a doubled edge is another matter).
+        // More containment between them: a second parent, or the same parent again under another
+        // spelling of the type.
         const pairs = new Set(base.edges.map((e) => `${e.source}>${e.target}`))
+        const doubled = new Set<string>()
         const edges = [...base.edges]
         for (const [a, b] of extra) {
           const [s, t] = [all[a % all.length], all[b % all.length]]
-          if (s === t || pairs.has(`${s}>${t}`)) continue
-          pairs.add(`${s}>${t}`)
-          edges.push(contains(s, t))
+          const pair = `${s}>${t}`
+          if (s === t || doubled.has(pair)) continue
+          if (pairs.has(pair)) {
+            doubled.add(pair)
+            edges.push(containsAgain(s, t))
+          } else {
+            pairs.add(pair)
+            edges.push(contains(s, t))
+          }
         }
         const picked = new Set(open.map((i) => all[i % all.length]))
         const expanded = mostlyOpen ? new Set(all.filter((id) => !picked.has(id))) : picked

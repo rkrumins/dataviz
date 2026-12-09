@@ -171,8 +171,11 @@ def test_a_type_already_listed_whole_answers_at_once():
 
 
 @pytest.mark.parametrize("trusted, include, counted", [
-    (True, True, "RETURN n, ID(n), n.gxCc"),
-    (False, True, "RETURN n, ID(n), size([(n)-[:CONTAINS]->(child) | 1])"),
+    (True, True, "LIMIT $need RETURN n, ID(n), n.gxCc"),
+    # Each child once, however many containment relationships reach it; the rows put back in id
+    # order after the count, which reorders them (R7.1).
+    (False, True, "LIMIT $need OPTIONAL MATCH (n)-[:CONTAINS]->(child) WITH n, count(DISTINCT child) AS "
+                  "childCount ORDER BY ID(n) RETURN n, ID(n), childCount"),
     (True, False, "LIMIT $need RETURN n, ID(n)"),
 ])
 def test_child_counts_are_read_as_get_nodes_reads_them_after_the_limit(trusted, include, counted):
@@ -181,7 +184,7 @@ def test_child_counts_are_read_as_get_nodes_reads_them_after_the_limit(trusted, 
     [(cypher, _)] = store.sent("nodes.page")
     assert cypher.endswith(counted)
     assert cypher.startswith("MATCH (n:Table) WHERE ID(n) > $after AND ID(n) <= $upto "
-                             "WITH n ORDER BY ID(n) LIMIT $need RETURN")
+                             "WITH n ORDER BY ID(n) LIMIT $need ")
     assert [n.child_count for n in page.nodes] == ([i % 3 for i in range(5)] if include else [None] * 5)
 
 

@@ -12,7 +12,7 @@ import { layoutNested, layoutTree, type BoardLayout } from '../layout/board'
 import { boardTokens } from '../layout/tokens'
 import { aliasId, type VisibleAlias, type VisibleEntity, type VisibleTree } from '../model/types'
 import { newFlowCache, toFlowNodes } from '../toFlow'
-import { contains, estate, input, node, tree, type Estate } from './fixtures'
+import { contains, containsAgain, estate, input, node, tree, type Estate } from './fixtures'
 import { buildVisibleTreeBefore } from './visibleModelBefore'
 
 const t = boardTokens('comfortable')
@@ -184,6 +184,29 @@ describe('with nothing shared, the board is the one it always was', () => {
   })
 })
 
+describe('a child its parent holds twice', () => {
+  it('is drawn once, and the board holds in every arrangement', () => {
+    // CONTAINS and contains between the same two entities: one child, as the server counts it.
+    const est: Estate = {
+      nodes: [node('d', 'domain', 'D', 2), node('s0', 'system', 'S0', 1), node('s1', 'system', 'S1', 0), node('a', 'application', 'A', 0)],
+      edges: [contains('d', 's0'), contains('d', 's1'), containsAgain('d', 's0'), contains('s0', 'a'), containsAgain('s0', 'a')],
+    }
+    const vt = tree(est, { expanded: new Set(['d', 's0']) })
+    expect(vt.children.get('d')).toEqual(['s0', 's1'])
+    expect(entity(vt, 'd')).toMatchObject({ hiddenChildren: 0 })
+    expect(aliases(vt)).toEqual([])
+    for (const arrangement of ['nested', 'tree'] as const) {
+      const layout = arrangement === 'nested'
+        ? layoutNested({ tree: vt, tokens: t, direction: 'LR' })
+        : layoutTree({ tree: vt, tokens: t, direction: 'TB' })
+      const ids = drawnIds(vt, layout, arrangement)
+      expect(new Set(ids).size).toBe(ids.length)
+      const geo: GeoNode[] = ids.map((id) => ({ id, parent: arrangement === 'nested' ? vt.items.get(id)?.parentId ?? null : null, ...layout.absolute.get(id)! }))
+      expect(geometryCheck(geo, { nested: arrangement === 'nested' }).problems).toEqual([])
+    }
+  })
+})
+
 describe('shared children, at random', () => {
   // The estate, with extra containment edges from containers to entities a level below elsewhere —
   // and a few anywhere, cycles among them.
@@ -201,13 +224,20 @@ describe('shared children, at random', () => {
     { weight: 1, arbitrary: fc.tuple(fc.constantFrom(...containers), fc.constantFrom(...containers)) },
   )
   const sharedEstate = fc.array(extraEdge, { maxLength: 12 }).map((extra): Estate => {
-    // Each pair once: a second parent, never the same one twice.
+    // A second parent, or the same parent again under another spelling of the type.
     const pairs = new Set(BASE.edges.map((e) => `${e.source}>${e.target}`))
+    const doubled = new Set<string>()
     const edges = [...BASE.edges]
     for (const [p, k] of extra) {
-      if (p === k || pairs.has(`${p}>${k}`)) continue
-      pairs.add(`${p}>${k}`)
-      edges.push(contains(p, k))
+      const pair = `${p}>${k}`
+      if (p === k || doubled.has(pair)) continue
+      if (pairs.has(pair)) {
+        doubled.add(pair)
+        edges.push(containsAgain(p, k))
+      } else {
+        pairs.add(pair)
+        edges.push(contains(p, k))
+      }
     }
     return { nodes: BASE.nodes, edges }
   })

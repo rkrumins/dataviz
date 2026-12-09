@@ -583,6 +583,23 @@ Every new capability ships behind its own switch, off by default.
     table 20,818 lineage relationships point at (14 / 123 ms against 8 / 20), ancestor chains not
     yet cached (89 / 101 against 30 / 90), and a search by words, which takes seconds and, with
     4–8 sessions, holds FalkorDB's query threads.
+  - **A child held twice is one child (R7.1):** two containment relationships between the same
+    two entities — two containment types, two spellings of one, or parallel copies — drew the
+    child twice on the board (at one spot, under one id, its other place left empty) and listed it
+    twice in the navigator; where the server counted the relationships, a container showed a
+    "+1 more" that no page could fill, or stopped loading pages before its last child. The
+    containment index every canvas shares now holds each child once for each parent, by its first
+    edge, and an entity that holds itself stays among its own children but is never placed by that
+    edge, so it no longer counts as its own parent. Every child count FalkorDB reads live counts
+    distinct children (`count(DISTINCT …)`), as the helpers already did, and so do the Postgres
+    readers of a draft or a past version (an entity, a children page, the top level). With the
+    preview off this fixes, on every canvas, on keys without helpers and in drafts: a container's
+    count and its "+N more" over a child held twice, whether all its pages are loaded, and the
+    entity drawer's count of loaded children; and an entity whose only containment is to itself
+    is no longer read as its own parent. Distinct counts cost nothing measurable: on the kept
+    731,822-entity key with every count live, each read the change touches (the top level, a
+    300-child page, the page holding the 100k folder, that folder's pages, the batch, nodes by
+    urn) took the same time before and after, within run-to-run noise.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

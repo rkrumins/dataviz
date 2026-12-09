@@ -204,6 +204,11 @@ _GOLDEN_CONFORMING = {'get_node.labeled': ['MATCH (n:Col {urn: $urn}) OPTIONAL M
             'MATCH (n:Col) WHERE n.urn IN $urns OPTIONAL MATCH (n)-[:HAS]->(child) RETURN n, '
             'count(child) as childCount']}
 
+#: Each child counted once, however many containment relationships join the two (R7.1).
+for _name in _GOLDEN_CONFORMING:
+    _GOLDEN_CONFORMING[_name] = [q.replace("count(child)", "count(DISTINCT child)")
+                                 for q in _GOLDEN_CONFORMING[_name]]
+
 
 @pytest.mark.parametrize("name", list(_CALLS))
 def test_a_conforming_source_runs_the_historical_cypher_byte_for_byte(name):

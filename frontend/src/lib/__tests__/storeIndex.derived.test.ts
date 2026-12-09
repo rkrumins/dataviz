@@ -35,12 +35,18 @@ function wholeNodes(nodes: readonly LineageNode[]) {
   }
   return built
 }
+/** Each parent holds a child once, by its first edge to it; an entity that holds itself is its own
+ *  child, but that edge never places it. */
 function wholeTree(edges: readonly LineageEdge[], containmentTypes: readonly string[]) {
   const parentEdgeOf = new Map<string, LineageEdge>()
   const kids = new Map<string, string[]>()
+  const pairs = new Set<string>()
   for (const e of edges) {
     if (!e.source || !e.target || !isContainmentEdgeType(normalizeEdgeType(e), [...containmentTypes])) continue
-    if (!parentEdgeOf.has(e.target)) parentEdgeOf.set(e.target, e)
+    const pair = `${e.source}\u0000${e.target}`
+    if (pairs.has(pair)) continue
+    pairs.add(pair)
+    if (e.source !== e.target && !parentEdgeOf.has(e.target)) parentEdgeOf.set(e.target, e)
     const held = kids.get(e.source)
     if (held) held.push(e.target)
     else kids.set(e.source, [e.target])

@@ -7422,17 +7422,17 @@ class GraphVersioningService:
         ``_incident_live_edges`` scan over the page's ids; ``childCount`` is always set (0 when
         there are no containment children), matching FalkorDB's ``0 as childCount``."""
         ids = {nd["entityId"] for nd in node_dicts}
-        counts: Dict[str, int] = {}
+        kids: Dict[str, set] = {}
         if cset and ids:
             inc = await self._incident_live_edges(s, graph_id, branch_id, ids, as_of_seq)
             for _eid, p in inc.items():
                 if (p.get("edgeType") or "").upper() not in cset:
                     continue
-                a, _b = _edge_src_tgt(p)
+                a, b = _edge_src_tgt(p)
                 if a in ids:
-                    counts[a] = counts.get(a, 0) + 1
+                    kids.setdefault(a, set()).add(b)     # each child once, as FalkorDB counts it
         for nd in node_dicts:
-            _set_child_count(nd, counts.get(nd["entityId"], 0))
+            _set_child_count(nd, len(kids.get(nd["entityId"], ())))
 
     async def get_nodes_from_state(
         self, *, graph_id: str, branch_id: Optional[str] = None,
@@ -7655,7 +7655,7 @@ class GraphVersioningService:
             page_ids = {eid for eid, _ in page}
 
             lineage: List[Tuple[str, dict]] = []
-            child_cc: Dict[str, int] = {}
+            child_kids: Dict[str, set] = {}
             if page_ids and (include_lineage_edges or include_child_count):
                 scope = page_ids | {parent}
                 if lineage_scope == "siblings":
@@ -7667,7 +7667,7 @@ class GraphVersioningService:
                     a, b = _edge_src_tgt(p)
                     if et in cset:
                         if include_child_count and a in page_ids:
-                            child_cc[a] = child_cc.get(a, 0) + 1
+                            child_kids.setdefault(a, set()).add(b)   # each child once
                         continue
                     if include_lineage_edges and (lset is None or et in lset) and a in scope and b in scope:
                         lineage.append((eid, p))
@@ -7685,7 +7685,7 @@ class GraphVersioningService:
         children_out = [_graphnode_dict(eid, urn_of.get(eid, f"gv:{eid}"), p) for eid, p in page]
         if include_child_count:
             for nd in children_out:
-                _set_child_count(nd, child_cc.get(nd["entityId"], 0))
+                _set_child_count(nd, len(child_kids.get(nd["entityId"], ())))
         cont_out = [_graphedge_dict(cont_edge[eid][0], cont_edge[eid][1], urn_of) for eid, _ in page]
         lin_out = [_graphedge_dict(eid, p, urn_of) for eid, p in lineage]
         has_more = offset + len(page) < total
@@ -7774,7 +7774,7 @@ class GraphVersioningService:
                          if p is not None and not _is_edge_payload(p) and matches(p)}
                 inc = await self._incident_live_edges(s, graph_id, branch_id, set(nodes), as_of_seq)
                 has_incoming_cont: set = set()
-                child_count: Dict[str, int] = {}
+                child_kids: Dict[str, set] = {}
                 for eid, p in inc.items():
                     if (p.get("edgeType") or "").upper() not in cset:
                         continue
@@ -7782,7 +7782,7 @@ class GraphVersioningService:
                     if b in nodes:
                         has_incoming_cont.add(b)
                     if include_child_count and a in nodes:
-                        child_count[a] = child_count.get(a, 0) + 1
+                        child_kids.setdefault(a, set()).add(b)   # each child once
                 top = [(eid, p) for eid, p in nodes.items() if eid not in has_incoming_cont]
                 past_cursor = (
                     [kv for kv in top if (kv[1].get("displayName") or "") > cursor]
@@ -7803,7 +7803,7 @@ class GraphVersioningService:
         for eid, p in page:
             nd = _graphnode_dict(eid, p.get("urn") or f"gv:{eid}", p)
             if include_child_count:
-                _set_child_count(nd, child_count.get(eid, 0))
+                _set_child_count(nd, len(child_kids.get(eid, ())))
             out_nodes.append(nd)
             if rset and p.get("entityType") in rset:
                 root_count += 1

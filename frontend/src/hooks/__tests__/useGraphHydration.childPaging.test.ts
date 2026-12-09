@@ -196,6 +196,38 @@ describe('loadChildren — lossless paging', () => {
     expect(loadedKids()).toContain(kid(0))
   })
 
+  it('counts a child its parent holds by two containment edges once, so the rest still loads', async () => {
+    // The server counts children, not relationships: P holds two, c000 under CONTAINS and contains.
+    const parent = {
+      id: PARENT, position: { x: 0, y: 0 },
+      data: { label: 'P', urn: PARENT, type: 'table', childCount: 2 },
+    } as LineageNode
+    const first = { id: kid(0), position: { x: 0, y: 0 }, data: { label: 'c0', urn: kid(0), type: 'column' } } as LineageNode
+    useCanvasStore.setState({
+      nodes: [parent, first],
+      edges: [
+        { id: 'c-0', source: PARENT, target: kid(0), data: { edgeType: 'CONTAINS' } },
+        { id: 'c2-0', source: PARENT, target: kid(0), data: { edgeType: 'contains' } },
+      ] as never,
+      _nodeIndex: new Set([PARENT, kid(0)]),
+      _edgeIndex: new Set(['c-0', 'c2-0']),
+      childPaging: {},
+      visibleEdges: [],
+    })
+    mockProvider.getChildrenWithEdges.mockImplementation((async () => ({
+      children: [0, 1].map((i) => ({ urn: kid(i), displayName: `c${i}`, entityType: 'column' })),
+      containmentEdges: [0, 1].map((i) => ({ id: `c-${i}`, sourceUrn: PARENT, targetUrn: kid(i), edgeType: 'CONTAINS' })),
+      lineageEdges: [],
+      totalChildren: 2,
+      hasMore: false,
+      nextOffset: 2,
+    })) as never)
+    const { result } = renderHook(() => useGraphHydration())
+    await act(async () => { await result.current.loadChildren(PARENT) })
+    expect(mockProvider.getChildrenWithEdges).toHaveBeenCalledTimes(1)
+    expect(loadedKids()).toEqual([kid(0), kid(1)])
+  })
+
   it('walks past a page whose rows are already held', async () => {
     // Page 1's rows are held (a search reveal) — the first page brings nothing
     // new; stopping there would leave the "load more" row where it was: a

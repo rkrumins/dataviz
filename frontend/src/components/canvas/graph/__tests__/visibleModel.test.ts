@@ -434,8 +434,10 @@ describe('the top of the board, followed from one landing to the next', () => {
       const urn = n.data?.urn as string | undefined
       if (urn && urn !== n.id && !index.has(urn)) index.set(urn, n)
     }
+    // Placed by its first containment edge from another entity: one that holds itself is not its
+    // own parent (R7.1).
     const parentOf = new Map<string, string>()
-    for (const e of v.edges) if (!parentOf.has(e.target)) parentOf.set(e.target, e.source)
+    for (const e of v.edges) if (e.source !== e.target && !parentOf.has(e.target)) parentOf.set(e.target, e.source)
     const ids = new Set<string>()
     for (const n of v.nodes) {
       if (n.id.startsWith('logical:') || n.data?.type === 'ghost' || (n.data?.viaReveal === true && !kept.has(n.id))) continue
