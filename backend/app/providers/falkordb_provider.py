@@ -8346,7 +8346,9 @@ class FalkorDBProvider(GraphDataProvider):
 
             # Siblings scope: the page is the near end in BOTH directions; the far
             # end must be the parent or share it (pattern predicate over the same
-            # containment alternation step 1 used).
+            # containment alternation step 1 used). `WITH p` binds the parent once:
+            # without it FalkorDB plans the two MATCH clauses as a Cartesian Product
+            # that seeks the parent again for every row of the second (R6.7).
             async def _sibling_lineage_for(label: str, bucket: List[str], outgoing: bool) -> list:
                 a_anchor = f"(a:{label})" if label else "(a)"
                 hop = f"{a_anchor}-{lr_pattern}->(b)" if outgoing else f"(b)-{lr_pattern}->{a_anchor}"
@@ -8354,7 +8356,7 @@ class FalkorDBProvider(GraphDataProvider):
                 ret = f"{a_id}, {b_id}" if outgoing else f"{b_id}, {a_id}"
                 try:
                     res = await self._ro_query(
-                        f"MATCH {p_anchor} WHERE {_ident_match(ident, 'p', 'parent', '=')} "
+                        f"MATCH {p_anchor} WHERE {_ident_match(ident, 'p', 'parent', '=')} WITH p "
                         f"MATCH {hop} "
                         f"WHERE {_ident_match(ident, 'a', 'bucketUrns')} {lineage_where}"
                         f"AND (b = p OR (p)-[:{rel_alt}]->(b)) "

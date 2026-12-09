@@ -564,6 +564,13 @@ Every new capability ships behind its own switch, off by default.
     `board_budgets.json` keeps the run as `baseline5m`, and `docs/TESTING_AND_CI.md` says how
     to run it. The benchmark now waits out a long save and a long load: redis-py 8 gives up on
     a reply after 5 seconds and sends the command again.
+  - **A page's lineage among its siblings reads the parent once:** with the board's scope, the
+    statement that finds a page's lineage to its siblings named the parent in one MATCH and the
+    page's entities in a second, and FalkorDB planned the two as a Cartesian Product that sought
+    the parent again for every row. The parent is now bound once (`WITH p`). At 5 million
+    entities, the page holding a table that 20,000 lineage relationships point at took 37 ms
+    instead of 64, with the same answers on five domains; the rest is the walk over that table's
+    relationships.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

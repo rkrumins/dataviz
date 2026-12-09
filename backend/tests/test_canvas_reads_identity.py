@@ -462,6 +462,12 @@ for _name in ("nodes.top_roots", "nodes.top_search_cursor", "nodes.layer_cursor"
                   f"AND u {c} $cursorUrn))")
         for q in _GOLDEN_CONFORMING[_name] for c in ("<" if "DESC" in q else ">",)]
 
+#: The siblings' lineage binds the parent once: two MATCH clauses were planned as a Cartesian
+#: Product that sought the parent again for every row (R6.7).
+_GOLDEN_CONFORMING["children.siblings"] = [
+    q.replace("WHERE p.urn = $parent MATCH ", "WHERE p.urn = $parent WITH p MATCH ")
+    for q in _GOLDEN_CONFORMING["children.siblings"]]
+
 @pytest.mark.parametrize("name", list(_CALLS))
 def test_a_conforming_source_runs_the_historical_cypher_byte_for_byte(name):
     p, rec = _recording_provider()
