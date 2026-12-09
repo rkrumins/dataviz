@@ -876,3 +876,37 @@ count is exact.
 
 No statement came near the per-unit budget, so the hub's band was read whole.
 The hub split by edge-ID band (§16) is the fallback for one that does.
+
+## 18. A search by words: why each type's full-text index isn't read
+
+R6.6 keeps each name's words on the entity (`gxAlt`, `name_words` of its
+`displayName`) and makes one full-text index per type on them, with no stemming
+and no stop words (`words_index_ddl`). Asked for word starts (`led* ent*`), the
+index answers in milliseconds. But on FalkorDB 4.18.3 and 4.22.6 alike it can
+leave names out, and nothing in its reply says so:
+
+- **A start reaches 94 words.** A prefix expands to at most the first 94
+  distinct words below it, in code-point order, at any length: 2, 3 or 4
+  letters. With 95 to 300 words below a start, it found the names of 94 of
+  them. Names per word aren't limited (10 words × 30 names: all 300). R6.0's
+  573,324 tables had no 3- or 4-letter start with more than 52 words, which is
+  why only starts of 1 or 2 letters looked short there.
+- **Words of deleted or renamed names keep their places** until FalkorDB cleans
+  its word list, and count toward the 94. With 150 deleted words ahead of 50
+  live ones, the index found none of the 50, still none after 40 s on 4.22.6
+  (4.18.3 had cleaned them by then). Renamed ones were gone within 40 s on both.
+- **A word holding a character past U+FFFF is never found**, by any start
+  (Deseret, mathematical letters, CJK Extension B to G): the index reads 16-bit
+  characters. Letters, digits and marks of the BMP inside a word are found.
+
+So a search by words reads names, as a search by Contains does: its words are
+tested on `gxAlt` in each statement, in the units any search uses (ranges, a
+walk under a view's roots, clamped ranges). The answer and its count are exact
+for starts of any length, at Contains' cost. The index stays made, and unread.
+
+Reading it exactly needs a list of the words that exist: one node per distinct
+word (22.9 MB for R6.0's 54,729 words), added before the names that use them and
+never removed. The list splits a wide start into narrower ones the index answers
+whole, asks the index for live words only, and says when a start is too wide to
+split. `tests/integration/test_search_words_live.py` watches every statement a
+search sends: none asks the index.

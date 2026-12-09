@@ -476,8 +476,33 @@ Reporting layer" on the demo platform graph, cut to its first edge:
 **Text targets**: `name` (display name or qualified name), `qualifiedName`,
 `description`, `tags`, `property` (with `propertyKey`), `any` (the entity's
 searchable text, name and qualified name). **Match modes**: `substring`,
-`prefix`, `suffix`, `exact`. `fulltext` and `regex` are part of the model but
-refused (`400`).
+`prefix`, `suffix`, `exact`, and `fulltext`, a search by words (below).
+`regex` is part of the model but refused (`400`).
+
+**A search by words** (`match: "fulltext"`): every word of the value starts a
+word of the entity's own display name, whatever its case. Words are split at
+spaces, punctuation, `snake_case`, `camelCase` and digits, so `"ledg ent"` finds
+`ledger_entries` and `LedgerEntries`, and `"edger"` finds neither. A value with
+no words matches nothing.
+
+- Target `name` only, and never `caseSensitive`.
+- Answered in a search's own results, its count, facets and export, and its
+  statement (`/search/explain`), on the uncapped engine. A rule, a rule's
+  counts, a Connections search, a path and `DEEP_SEARCH_ENGINE=legacy` refuse
+  it (`400`), so a draft's Review counts what the draft changed as main's
+  (`inexact`).
+- It reads the words the board's helpers keep of each name (`gxAlt`), tested
+  in each statement as a search by Contains reads names, so its answer and its
+  count are exact, however short a word. Each type's full-text index on those
+  words is made but not read yet: it can leave names out without saying so
+  (`docs/search-engine/S0_FINDINGS.md` §18). It costs what a search by
+  Contains costs.
+- On a graph whose helpers aren't trusted (not yet backfilled, a customer's
+  graph, or `GRAPH_HELPERS_READS=0`), each word matches anywhere in the name
+  instead, and a note says so.
+- By relevance: the name with exactly those words first, then one that begins
+  with them, then one with each as a whole word, then one where each starts a
+  word.
 
 ### Property operators
 
@@ -643,7 +668,7 @@ primary data source; one outside the workspace is `404`) and `branchId`.
 
 | Status | When |
 | --- | --- |
-| `400` | A rule of the query broken (caps, types, values, placement, `fulltext`/`regex`, `subAggregation`, a Connections search that isn't the whole query), an unbounded text-only query, a View of another data source, an entity type the View doesn't show |
+| `400` | A rule of the query broken (caps, types, values, placement, `regex`, `fulltext` where only a search's own results answer it, `subAggregation`, a Connections search that isn't the whole query), an unbounded text-only query, a View of another data source, an entity type the View doesn't show |
 | `401` | Not signed in |
 | `403` | No access to the workspace's data; a share link leaving its View, or following lineage or relationships ("This link can't follow lineage or relationships: they lead outside its view."); the CSRF header missing; an export feature off (`feature_disabled`); an expired download link |
 | `404` | The View (`view_not_found: …`) or the data source isn't there |
@@ -1155,8 +1180,9 @@ curl -s -b "$JAR" -o pii.csv \
   JSON doesn't match at either end. It runs on the uncapped engine, so not with
   `DEEP_SEARCH_ENGINE=legacy` or on a branch the projection hasn't caught up
   with. Its order is fixed, and it has no facets.
-- **`fulltext` and `regex` text matches** and **`subAggregation`** are in the
-  model but refused.
+- **`regex` text matches** and **`subAggregation`** are in the model but
+  refused. **`fulltext`** (a search by words) is answered only in a search's
+  own results, on the uncapped engine.
 - **A draft's matches aren't searchable**: searches and exports read the
   published graph. Counts, chips and the catalog are the draft's — main's answer
   corrected for each entity the draft changed, in Python on the draft's values

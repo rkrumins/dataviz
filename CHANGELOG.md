@@ -331,15 +331,31 @@ Every new capability ships behind its own switch, off by default.
     level, and loads another FalkorDB module from `FALKORDB_MODULE`.
   - **Each type's names indexed by their words, for the board's word search:** on a graph whose
     helpers the keeper writes, each type now gets a full-text index on its entities' name words
-    (the helpers' split words), with no stemming and no stop words, so a word start finds exactly
-    the names whose words start with it. The keeper makes it once the helpers are written, and at
-    its hourly check on any type that has none (a graph made ready before, a type new since, an
-    index dropped). It never waits for the index to fill, and the helpers' readiness never waits
-    on it: if the index can't be made, that is logged and tried again at the next check. Nothing
-    reads it yet; the board's search by words, next, will read a type's index once it is built.
-    On FalkorDB 4.22.6, at `--roots 10` (731,822 entities), the 573,000 tables' index fills in 6–8
-    seconds in the background, lookups by urn are as fast meanwhile, and every type's index adds
-    7 MB to a 592 MB graph.
+    (the helpers' split words), with no stemming and no stop words. The keeper makes it once the
+    helpers are written, and at its hourly check on any type that has none (a graph made ready
+    before, a type new since, an index dropped). It never waits for the index to fill, and the
+    helpers' readiness never waits on it: if the index can't be made, that is logged and tried
+    again at the next check. Nothing reads it: asked for a word start, it can leave names out
+    without saying so (it reaches only the first 94 words a start begins, and words of deleted
+    names keep their places for a while — `docs/search-engine/S0_FINDINGS.md` §18). Reading it
+    exactly needs a list of the words that exist, a follow-up. On FalkorDB 4.22.6, at
+    `--roots 10` (731,822 entities), the 573,000 tables' index fills in 6–8 seconds in the
+    background, lookups by urn are as fast meanwhile, and every type's index adds 7 MB to a
+    592 MB graph.
+  - **Search by words, on the back end:** a search can ask for entities by the words of their
+    name (`match: "fulltext"`, on the name only): every word typed starts a word of the entity's
+    own name, whatever its case, a name split at spaces, punctuation, `snake_case`, `camelCase`
+    and digits, so `ledg ent` finds `ledger_entries` and `LedgerEntries`. It reads the words the
+    helpers keep of each name, tested in each statement, so its answers and its count are exact
+    for word starts of any length. It costs what a search by Contains costs: each type's index of
+    the words isn't read yet (above). On a graph whose helpers aren't trusted, each word matches
+    anywhere in the name instead, and a note says so. By relevance, names with exactly those
+    words come first. The stub provider answers it by the same rule. A draft's Review takes
+    main's answer for the entities the draft changed, and says so; a bulk edit checks its matches
+    again by Contains, each word anywhere in the name.
+    Rules, their counts, Connections searches, paths and the capped engine refuse it, as view
+    rules already did. CI's live job checks every answer against the Python reference, page by
+    page, and that no statement asks a full-text index.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

@@ -258,6 +258,8 @@ jobs:
       # it answers counting them. And a page's lineage, typed with the key's own spellings,
       # answers what testing each relationship's type answered, walking a fraction of it. And
       # each ancestor chain, read from the ways up that can be the longest, is as long as today's.
+      # And a search by words, read from the words the helpers keep of each name, finds exactly
+      # what the Python reference finds, page by page, with no statement asking a full-text index.
       - name: The board's stored helpers follow every write, are written whole, and are read
         if: ${{ !cancelled() }}
         working-directory: backend
@@ -270,7 +272,8 @@ jobs:
             tests/integration/test_board_helpers_backfill_live.py \
             tests/integration/test_board_stored_counts_live.py \
             tests/integration/test_children_lineage_typed_live.py \
-            tests/integration/test_ancestor_chains_stored_live.py -q
+            tests/integration/test_ancestor_chains_stored_live.py \
+            tests/integration/test_search_words_live.py -q
 
       # The server's row cap (RESULTSET_SIZE), set low: the provider reads it as it connects, a
       # children batch reads every page whole in statements below it, and a reply that reaches

@@ -348,6 +348,7 @@ tests/test_search_view_model.py
 tests/test_search_view_scope.py
 tests/test_search_view_writes.py
 tests/test_search_views_api.py
+tests/test_search_words.py
 tests/test_seed_memory.py
 tests/test_seed_templates.py
 tests/test_server_order.py

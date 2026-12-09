@@ -5,7 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from backend.common.name_words import name_words, words_field
+from backend.common.name_words import (
+    name_word_spans,
+    name_words,
+    query_words,
+    starts_words,
+    words_field,
+    words_refusal,
+)
 
 VECTORS = json.loads((Path(__file__).parent / "fixtures" / "name_words_vectors.json")
                      .read_text(encoding="utf-8"))
@@ -27,3 +34,34 @@ def test_the_vectors_cover_what_the_splitter_promises():
 def test_the_field_keeps_each_word_once_in_order():
     assert words_field("dim_customer_dim") == "dim customer"
     assert name_words("dim_customer_dim") == ["dim", "customer", "dim"]
+
+
+@pytest.mark.parametrize("case", VECTORS, ids=lambda c: repr(c["text"]))
+def test_each_word_is_where_its_span_says(case):
+    """A match is highlighted where the word sits: each span is one run of the text, in order,
+    and lower-cased is the word."""
+    text = case["text"] or ""
+    spans = name_word_spans(case["text"])
+    assert [text[a:b].lower() for a, b in spans] == case["words"]
+    assert all(a < b <= c for (a, b), (c, _) in zip(spans, spans[1:]))
+
+
+def test_a_query_is_split_as_a_name_is_each_word_once():
+    assert query_words("Ledger ledger_ENTRIES") == ["ledger", "entries"]
+    assert query_words("  -- ") == [] and query_words(None) == []
+
+
+def test_every_word_looked_for_must_start_a_word_of_the_name():
+    words = name_words("general_ledger_entries")
+    assert starts_words(words, ["ledg", "ent"])
+    assert starts_words(words, ["entries", "general"])           # in any order
+    assert not starts_words(words, ["edger"])                    # inside a word: no
+    assert not starts_words(words, ["ledger", "orders"])         # every one of them
+    assert not starts_words(words, [])                           # nothing looked for: nothing
+
+
+def test_words_are_looked_for_in_names_only_whatever_their_case():
+    assert words_refusal("name", False) is None
+    assert "names only" in words_refusal("any", False)
+    assert "names only" in words_refusal(None, False)
+    assert "whatever their case" in words_refusal("name", True)

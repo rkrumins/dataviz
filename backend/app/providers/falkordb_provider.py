@@ -6546,6 +6546,16 @@ class FalkorDBProvider(GraphDataProvider):
                 pass
         return keeps_index_zeros(getattr(self, "_graph_module_version", None))
 
+    async def _name_words(self) -> bool:
+        """Whether a search by words reads the words the board's helpers keep of each name
+        (``gxAlt``): the key's stamp trusts its helpers (``_stored_counts``, for the source's
+        containment types). Otherwise it matches each word anywhere in the name."""
+        try:
+            types = self._get_containment_edge_types() or []
+        except Exception:  # noqa: BLE001 — not configured: no helpers to trust
+            return False
+        return await self._stored_counts(types)
+
     def _note_roots_read_live(self) -> None:
         """A top level read walking each entity's parents on a key whose helpers are trusted
         (``_roots_by_index``): counted each time (``falkordb_roots_read_live_total``, by
@@ -7621,10 +7631,12 @@ class FalkorDBProvider(GraphDataProvider):
     @_snapshots_identity
     async def deep_search_explain(self, query):
         """Compile-only path. Mirrors ``deep_search`` (lazy import to
-        avoid the circular load order)."""
+        avoid the circular load order), a search by words as this key's
+        searches answer it."""
         from .falkordb_deep_search import explain_deep_search
+        from .falkordb_search.engine import words_by
         await self._ensure_connected()
-        return explain_deep_search(self, query)
+        return explain_deep_search(self, query, words_by=await words_by(self))
 
     @_search_reads
     async def deep_search_discover(self, *, sample_per_label: int = 200):

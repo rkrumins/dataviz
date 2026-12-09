@@ -14,7 +14,7 @@ function, held to the same vectors (``backend/tests/fixtures/name_words_vectors.
 from __future__ import annotations
 
 import unicodedata
-from typing import List, Optional
+from typing import List, Optional, Sequence, Tuple
 
 _UPPER = "U"
 _LOWER = "L"
@@ -38,26 +38,28 @@ def _kind(ch: str) -> Optional[str]:
     return None
 
 
-def name_words(text: Optional[str]) -> List[str]:
-    """``text``'s words, lower-cased, in order (repeats kept)."""
-    words: List[str] = []
-    cur: List[str] = []
-    kinds: List[str] = []         # the kind of each letter or digit in ``cur`` (marks not)
+def name_word_spans(text: Optional[str]) -> List[Tuple[int, int]]:
+    """Where each of ``text``'s words sits, in order (repeats kept): ``(start, end)``, so that
+    ``text[start:end]`` lower-cased is the word (:func:`name_words`). A word is one run of the
+    text: what is between two words is never part of either."""
+    spans: List[Tuple[int, int]] = []
+    pos: List[int] = []           # where each letter, digit and mark of the current word sits
+    kinds: List[str] = []         # the kind of each letter or digit in it (marks not)
 
     def flush() -> None:
-        if cur:
-            words.append("".join(cur).lower())
-        cur.clear()
+        if pos:
+            spans.append((pos[0], pos[-1] + 1))
+        pos.clear()
         kinds.clear()
 
-    for ch in text or "":
+    for i, ch in enumerate(text or ""):
         kind = _kind(ch)
         if kind is None:
             flush()
             continue
         if kind == _MARK:
-            if cur:
-                cur.append(ch)
+            if pos:
+                pos.append(i)
             continue
         if kinds:
             prev = kinds[-1]
@@ -67,20 +69,36 @@ def name_words(text: Optional[str]) -> List[str]:
                 flush()
             elif kind == _LOWER and prev == _UPPER and len(kinds) > 1 and kinds[-2] == _UPPER:
                 # ``HTTPServer``: the run's last capital starts the next word.
-                last = cur.pop()
+                last = pos.pop()
                 marks = []
-                while cur and _kind(last) == _MARK:
+                while pos and _kind(text[last]) == _MARK:
                     marks.append(last)
-                    last = cur.pop()
+                    last = pos.pop()
                 kinds.pop()
                 flush()
-                cur.append(last)
-                cur.extend(reversed(marks))
+                pos.append(last)
+                pos.extend(reversed(marks))
                 kinds.append(_UPPER)
-        cur.append(ch)
+        pos.append(i)
         kinds.append(kind)
     flush()
-    return words
+    return spans
+
+
+def name_words(text: Optional[str]) -> List[str]:
+    """``text``'s words, lower-cased, in order (repeats kept)."""
+    return [text[start:end].lower() for start, end in name_word_spans(text)]
+
+
+def query_words(text: Optional[str]) -> List[str]:
+    """The words a word search looks for in what was typed: its words, each once, in order."""
+    return list(dict.fromkeys(name_words(text)))
+
+
+def starts_words(words: Sequence[str], wanted: Sequence[str]) -> bool:
+    """The word search's test: every word of ``wanted`` starts one of ``words`` (a name's, as
+    :func:`name_words` gives them). Nothing wanted matches nothing."""
+    return bool(wanted) and all(any(w.startswith(q) for w in words) for q in wanted)
 
 
 def words_field(text: Optional[str]) -> Optional[str]:
@@ -88,3 +106,14 @@ def words_field(text: Optional[str]) -> Optional[str]:
     None for a name with no words."""
     words = list(dict.fromkeys(name_words(text)))
     return " ".join(words) if words else None
+
+
+def words_refusal(target: Optional[str], case_sensitive: bool) -> Optional[str]:
+    """Why a search by words (``match='fulltext'``) can't be answered as asked, or None: it looks
+    in an entity's own name only, and words are matched whatever their case."""
+    if target != "name":
+        return ("A search by words looks in names only: set target to 'name', or match by "
+                "'substring' to look elsewhere.")
+    if case_sensitive:
+        return "A search by words matches words whatever their case: leave caseSensitive off."
+    return None

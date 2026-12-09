@@ -49,6 +49,7 @@ from typing import Any, Awaitable, Callable, Dict, FrozenSet, List, Optional, Se
 from backend.app.providers.falkordb_deep_search import (
     KEY_COMPARISON_NOTE,
     _build_within_hops_continuation,
+    _collect_text_leaves,
     _conjuncts,
     _placements_of,
     _ref_urns,
@@ -66,7 +67,7 @@ from backend.app.providers.falkordb_search.keys import SortSpec
 from backend.app.providers.falkordb_search.raw_properties import RawLeaf, probe_condition
 from backend.app.services.deep_search import CompileError
 from backend.app.services.native_query.parse_cost import grouped
-from backend.common.models.search import anchor_groups
+from backend.common.models.search import TextPredicate, anchor_groups
 
 #: The most rows FalkorDB sends in one reply on its stock image
 #: (``RESULTSET_SIZE``): it cuts a reply there without saying so, so a
@@ -94,6 +95,9 @@ REACH_STEP = 20_000
 #: Members a ``members`` unit reads: one range of ``label_ord`` in the database,
 #: one ``n.urn IN`` list in the graph — a lookup each in the label's urn index.
 MEMBER_CHUNK = 2_000
+#: Said with a search by words matched by Contains (``_Compiler.words_by``).
+WORDS_BY_CONTAINS_NOTE = ("This graph's names aren't kept as words yet, so the search by words "
+                          "matched each word anywhere in a name.")
 
 Run = Callable[[str, Dict[str, Any]], Awaitable[Any]]
 
@@ -293,6 +297,8 @@ async def make_plan(provider, query, compiler, *, run: Run, width: int,
     # Values kept raw (``raw_leaves`` collects them) aren't compared key to key.
     if compiler.compares_keys and compiler.raw_leaves is not None:
         notes.append(KEY_COMPARISON_NOTE)
+    if compiler.words_by == "contains" and _by_words(query.predicate):
+        notes.append(WORDS_BY_CONTAINS_NOTE)
     # A traced relationship's walk is its whole test: only its plan reads it.
     if compiler.hoisted_trace is None:
         named = await named_plan(run, provider, query, compiler, labels, containment,
@@ -413,6 +419,12 @@ def _range_units(labels: Sequence[str], stats: Dict[str, Tuple[int, int]],
                               size=max(1, count // pieces),
                               span=0 if hi is not None else max(step, total - (lo or 0))))
     return units
+
+
+def _by_words(predicate) -> bool:
+    """Whether ``predicate`` holds a search by words."""
+    return any(isinstance(p, TextPredicate) and p.match == "fulltext"
+               for _, p in _collect_text_leaves(predicate))
 
 
 async def _resolve_clamps(run: Run, labels: Sequence[str], root_sets: List[List[str]],
