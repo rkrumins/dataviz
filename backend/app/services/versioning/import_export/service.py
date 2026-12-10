@@ -40,7 +40,8 @@ from .formats import get_adapter
 from .import_worker import (BY_URN, IdentifierMatchedNothing, ImportWorker, ReplaceBlocked,
                             ReplaceRowsRefused, TooManyRows, _normalize_page,
                             _label as _row_label, _record_pages, by_urn_cause, lease_job,
-                            refused_budget, refused_digest, staged_payloads, within_budget)
+                            refused_budget, refused_digest, staged_payloads, tally_structure,
+                            within_budget)
 from . import property_job
 from .property_job import PropertyJobStopped, PropertyJobWorker
 from .resolve import _ALREADY_GONE, _STATUS
@@ -1682,12 +1683,14 @@ class ImportExportService:
             lookups["node_eids"] = set(lookups.get("node_eids") or ()) | more["node_eids"]
             lookups["edge_to_eid"] = more["edge_to_eid"]
             lookups["edge_eids"] = more["edge_eids"]
+            lookups["links"] = more.get("links") or {}
         lookups.update(created_from={}, keys=worker._keys)
         _ops, resolutions = await asyncio.to_thread(worker.resolve, nodes + edges, lookups)
         summary = {"new": 0, "updated": 0, "unchanged": 0, "deleted": 0, "invalid": 0,
                    "skipped": skipped}
         for res in resolutions:
             summary[_STATUS[res["resolved_op"]]] += 1
+        tally_structure(summary, resolutions)        # what the rows would do to the structure
         by_index = {r["_row_index"]: r for r in rows}
         changed = [res for res in resolutions if res["resolved_op"] != "unchanged"]
         sample = [{"rowIndex": res["_row_index"], "kind": by_index[res["_row_index"]]["kind"],

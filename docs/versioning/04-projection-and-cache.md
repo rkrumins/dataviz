@@ -94,7 +94,10 @@ through the projector automatically.
 - **A page's payloads are read once, and leave Postgres only to be written.** The native key counts
   the admission checks (`_admit_native_keys`) are counted in SQL (`_native_key_counts_sql`), and
   `gvHash` is the version's stored `content_hash` (what the reconcile's fingerprints compare), not
-  one recomputed from the payload. A paged window holds a Postgres session while it reads a page,
+  one recomputed from the payload, in a window and in a seed or rebuild alike. Recomputed, it
+  differed for a payload number that jsonb spells differently (`1e16` reads back as
+  `10000000000000000`, `-0.0` as `0.0`), so every later reconcile rewrote such an entity
+  (`test_jsonb_number_spellings.py`). A paged window holds a Postgres session while it reads a page,
   never while the page's statements run in FalkorDB.
 - **Deletes** are label-anchored too, and none scans the graph:
   - `_delete_nodes_cypher`: label + urn, `DETACH DELETE`.
@@ -295,6 +298,25 @@ a page at a time (`_apply_paged`), and so is a rebuild of a graph too large to h
   matching nothing. An end whose head on main is at or before that seq is read from the head's
   version, by id; only one main changed since, or one with no urn there, is read from the log,
   whose `DISTINCT ON` reads every version the node ever had on main.
+- **The next page is read while this one is written** ([Read ahead while
+  writing](/guide/versioned-graph-settings#updates-readahead), on; a system administrator sets it
+  live, and `GRAPHVER_PROJECTION_LOOKAHEAD` is its default).
+  Postgres reads and FalkorDB writes used to take turns, page after page.
+  - **What is read ahead.** A paged window reads its next page one step early: the page's
+    versions, what they move, retype or re-key, and their payloads from before the window. A
+    streamed rebuild reads its next page of main's heads early, in a session of its own.
+  - **What stays in order.** Every FalkorDB write, every other FalkorDB read and the cursor. A pass
+    holds at most one page more than before.
+  - **Connections.** A pass reading ahead holds a second graphver connection, taken from the pool's
+    overflow (`GRAPHVER_POOL_MAX_OVERFLOW`), which no lane's share of the pool counts on. Past that
+    many such passes in one process, a pass reads each page when it needs it, as with the switch
+    off.
+  - **Stopping.** A pass that stops at its time box, fails or is cancelled cancels the read in
+    flight and returns its connection before it ends.
+  - **Measured.** At 100k + 100k, a round trip's landing took 18.0 s instead of 26.8 s and peaked
+    at 459 MB instead of 540 MB; a seed into a new key took 24.9 s instead of 27.7 s. At
+    500k + 500k, a landing of 1,000,000 changes took 148.8 s instead of 190.8 s, and a seed 119.7 s
+    instead of 128.5 s ([09](09-scale-limits-and-roadmap.md) §2).
 - **Progress.** A paged window reports it too (`progress_done` / `progress_total`), in version
   rows.
 
@@ -1106,6 +1128,17 @@ batches (O(batch) memory, safe on a million-node graph) at three levels: **count
 `pg_live_counts`/`falkor_counts`), an **id-set diff** (a sorted merge, `reconcile.py:142`, of
 keyset-paginated PG `entity_heads` under `COLLATE "C"` vs a FalkorDB scan — `_stream_pg_nodes`,
 `:266`), and an optional **deep field check** (`_field_mismatches`, `:412`).
+
+A full seed of a graph up to `GRAPHVER_PROJECTION_VERIFY_DEEP_MAX_ENTITIES` (500,000) entities
+checks its fields the same way before it publishes (`_full_seed_content_error`, through
+`ProjectionReconciler.content_drift`).
+- **Paging.** The FalkorDB side pages with `SKIP`/`LIMIT`, so every page sorts the whole key again.
+  [Items per check step](/guide/versioned-graph-settings#updates-checkpagesize) sets how many
+  times: 25,000 rows (5,000 before) unless `GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE` says otherwise,
+  from 1,000 to 100,000, set live by a system administrator. At 100k + 100k, pages of 5,000 took
+  14.6 s of a 41 s seed, and pages of 50,000 took 4.3 s.
+- **Reading ahead.** Each side's next page is read while one is merged ([Read ahead while
+  writing](/guide/versioned-graph-settings#updates-readahead)), on the pass's own connection.
 
 > **Limitation (collation parity).** The sorted merge assumes FalkorDB's string `ORDER BY` matches
 > Postgres `COLLATE "C"` byte order (`reconcile.py:88-95`) — true for ASCII ids; non-ASCII ids could

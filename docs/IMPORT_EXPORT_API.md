@@ -252,9 +252,14 @@ file of every column with a worked row of each type.
 | Add a property | Add a `prop.<name>` column, or export with `props=<name>` to get one | Sets it where a row gives a value |
 | Add a node | A row with no `entity_id`: its `entityType`, a key, and its fields | Makes it under an id derived from its key. It keeps the urn it gives; with none, its id is its urn |
 | Add an edge | A row with `kind` `edge`, its `edgeType`, and its two ends | Makes it under an id derived from its ends and type, or finds the edge already there |
+| Move a node under another parent | A containment row (`CONTAINS` parent → child, `BELONGS_TO` child → parent) naming its new parent | Moves it, as "Move to" does: its links to any other parent go. A node sits in one place, so a later row placing it somewhere else is refused (`placed_already`) |
 | Delete a node or an edge | Set `_op` to `delete` on its row | Deletes it. A node goes with the edges on it and what it contains (its containment subtree, by the ontology's containment types). Under `replace`, a node the file leaves out goes, but nothing a row names goes with it |
 | Re-point an edge | Set `_op` to `delete` on its row, and add a row for the new edge | Deletes one, makes the other |
 
+- **An edge row needs only its type and its two ends**, containment and lineage alike. It finds
+  the edge of that type between those ends (of copies an external graph held twice, the lowest id,
+  every run), whatever properties either carries, and changes only the properties it gives: a row
+  without any leaves the edge's as they are, under `upsert` and `replace` alike.
 - **Delete a node's edge rows with it.** Remove them from the file, or set `_op` to `delete` on
   them too. An edge row left as it was is refused when the import runs, `end_not_found`: its end is
   gone by then. The dry run reads edges against the graph as it stands, so it doesn't catch this.
@@ -364,6 +369,9 @@ loop, and [Building a Connector](/docs/connector-guide#5-sending-the-file) cover
 | `errorMessage`, `summary.failure` | Why a job failed: `{code, action, phase, reason}` |
 | `summary.refused` | The rows it refused: how many for each reason (`byCode`) and of each kind (`byKind`: `node`, `edge`), the first 20 with where each is in the file (`at`: a line, a sheet's row, an item) and why (`rows`), and what to do about each reason (`fixes`). By a property alone, `hints.by_urn` counts the rows `prop.<name>,urn` would find by their urn |
 | `summary.edgesCascaded` | A replace's: the edges that went with the nodes it deleted, beyond the edges it deleted itself. They are those reaching outside its scope (a view's, or a keyed replace's) |
+| `summary.moved`, `linksRemoved` | The containment rows that moved their node under another parent (among `updated`), and the node's links to other parents those moves removed |
+| `summary.parallelCopies` | Copies of the edges the rows matched (the same ends and type) that no row names: `upsert` leaves them, `replace` deletes them (among `deleted`) |
+| `summary.heldBack`, `landedOnRetry` | The containment rows held back until the rest of the file was in, and those that applied then; the rest are refused (`write_refused`) |
 | `queuedAhead`, `stale`, `attempt` | While queued, the jobs before it; a worker gone quiet (another takes the job over and resumes it: wait); which attempt this is |
 
 `GET …/imports/{jobId}/preview` lists up to 200 rows that changed something, each with its `op`,
@@ -1054,15 +1062,19 @@ dropped in silence. The reasons below are the ones the API gives.
 | An edge end that names no node | Refused | `end_not_found`: *"its target urn:svc:ledger_v2 names no node the graph holds or the file makes"* |
 | An edge row kept in a file that deletes one of its nodes | Refused when the import runs. The dry run doesn't catch it | `end_not_found`, as above |
 | An edge whose end is a node of the file whose own row was refused | Refused. Fix that node row, and the edge finds its end | `end_refused`: the reason names the end, and the node row with its code |
+| Two containment rows placing one node in two places | The first applies; the later is refused. The same row twice is one placement | `placed_already`: *"row 4 of this file already places t2, in s1 by CONTAINS — a node sits in one place: give it one containment row"* |
 | An exported edge given other ends or another type | Refused, rather than made a second edge | `edge_moved`: *"its ends or type differ from edge urn:uuid:…'s — to re-point an edge, mark its row _op=delete and add a new row without an entity_id"* |
 | `_op` is anything but blank, `upsert` or `delete` | Refused: the columns are usually shifted | `invalid_row`: *"unexpected _op value 'remove' — the _op column only accepts blank or 'delete'; …"* |
 | A strict ontology's write gate refuses a row when the draft commits | Refused; the window's other rows apply | `write_refused` |
+| A containment row that would close a loop or give a node a second parent, still once the rest of the file is in | Refused; the file's other rows apply | `write_refused`: *"This move would create a containment loop."* |
 
 **Rows that aren't refused:**
 
 | Situation | What happens |
 |---|---|
 | A row that changes nothing | `unchanged`: no version, no commit |
+| A containment row whose node sits under another parent in the graph | The node moves there and leaves the other parent (`updated`; `summary.moved`) |
+| A containment row the write gate refuses for a loop or a second parent, where a later row of the file clears it (a restructure on its way) | Held back until the rest of the file is in (under `replace`, its deletes too), then applied (`summary.heldBack`, `landedOnRetry`) |
 | A delete of what isn't there (deleted already, or never there), named by a key the identifier reads | `unchanged`, with *"nothing to delete: it isn't in the graph (deleted already, or never there)"*. The dry run counts such rows in a hint. So a delta sent twice is safe |
 | A matched row whose `urn` you edited | Its other cells apply; the urn stays, with *"urn '…' isn't stored: an import never changes a node's urn — keep your own id in another property"* |
 | By `entity_id`, a `urn:uuid:` entity id no item holds (an export from another environment) | A new node under that id, so an item keeps one id across environments |

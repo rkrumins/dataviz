@@ -83,11 +83,14 @@ class EntityRule:
 class EdgeRule:
     """Per-edge-type rules. Empty ``source_types``/``target_types`` = unrestricted. ``fields``:
     property key → the :class:`FieldRule` a publish holds the relationship's values to, as an
-    entity type's."""
+    entity type's. ``child_is_source``: a containment type that points child -> parent, as the
+    ontology declares its direction; None — not declared — reads it by its name
+    (``view_placement.child_is_source``: ``BELONGS_TO``)."""
     source_types: FrozenSet[str] = frozenset()
     target_types: FrozenSet[str] = frozenset()
     is_containment: bool = False
     fields: Mapping[str, FieldRule] = field(default_factory=dict)
+    child_is_source: Optional[bool] = None
 
 
 @dataclass(frozen=True)
@@ -106,6 +109,18 @@ class OntologyRules:
     # Entity types allowed at the TOP level (with no containment parent). Empty = unconstrained;
     # otherwise any other type must sit inside a parent (see GraphVersioningService._enforce_written).
     root_entity_types: FrozenSet[str] = frozenset()
+
+    def containment_directions(self) -> Dict[str, bool]:
+        """``{TYPE: child is source}`` for every containment type these rules name: a
+        ``BELONGS_TO`` points child -> parent, a ``CONTAINS`` parent -> child."""
+        from backend.app.services.view_placement import child_is_source
+        types = set(self.containment_edge_types) | {k for k, r in self.edge_types.items() if r.is_containment}
+        out: Dict[str, bool] = {}
+        for t in types:
+            rule = self.edge_types.get(t.upper())
+            declared = rule.child_is_source if rule is not None else None
+            out[t.upper()] = child_is_source(t, None) if declared is None else declared
+        return out
 
     def is_root_type(self, name: Optional[str]) -> bool:
         """Whether an entity of this type may be at the top level (case-insensitive)."""
@@ -196,6 +211,7 @@ def validate_entities_rich(
     if rules is None:
         return []
     out: List[dict] = []
+    dirs = rules.containment_directions()
     for eid, kind, payload, op in entities:
         if op != "create" or payload is None:
             continue
@@ -246,16 +262,19 @@ def validate_entities_rich(
                     "reason": f"'{tgt_type}' is not a valid target for relationship '{edt}'. "
                               f"Allowed targets: {sorted(rule.target_types)}",
                 })
-            # Containment: the parent's (source's) can_contain must allow the child type.
+            # Containment: the parent's can_contain must allow the child type — the parent is the
+            # source of a parent -> child type, the target of a child -> parent one (BELONGS_TO).
             if (rule.is_containment or edt_upper in rules.containment_edge_types) \
                     and src_type is not None and tgt_type is not None:
-                canonical_parent = rules.canonical_entity_type(src_type)
+                up = dirs.get(edt_upper, False)
+                parent_type, child_type = (tgt_type, src_type) if up else (src_type, tgt_type)
+                canonical_parent = rules.canonical_entity_type(parent_type)
                 parent_rule = rules.entity_types.get(canonical_parent) if canonical_parent else None
                 if parent_rule is not None and parent_rule.can_contain \
-                        and not _type_in(tgt_type, parent_rule.can_contain):
+                        and not _type_in(child_type, parent_rule.can_contain):
                     out.append({
                         "entity_id": eid, "kind": "edge", "rule": "containment_not_allowed",
-                        "reason": f"Ontology does not allow '{src_type}' to contain '{tgt_type}'. "
+                        "reason": f"Ontology does not allow '{parent_type}' to contain '{child_type}'. "
                                   f"Allowed children: {sorted(parent_rule.can_contain)}",
                     })
     return out

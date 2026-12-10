@@ -178,7 +178,7 @@ class _Snapshot:
 
 
 def _windowed(worker, rows_by_start):
-    async def window(_job_id, kind, after):
+    async def window(_job_id, kind, after, held=False):
         return [dict(row) for row in rows_by_start.get((kind, after), [])]
 
     async def lookups(_snap, _rows):
@@ -381,17 +381,21 @@ async def test_the_windows_run_nodes_then_edges_then_stop():
     worker = ImportWorker(versioning=None, store=None)
     asked = []
 
-    async def window(_job_id, kind, after):
-        asked.append((kind, after))
+    async def window(_job_id, kind, after, held=False):
+        asked.append((kind, after, held))
         return []
     worker._window = window
     _at(worker, "node:12")
     assert await worker._next_window("vjob_1", _Snapshot(), "g1", "br1", "u") is False
-    assert asked == [("node", 12), ("edge", -1)], "past the last node row: the edges, from the first"
+    assert asked == [("node", 12, False), ("edge", -1, False)], \
+        "past the last node row: the edges, from the first"
     asked.clear()
     _at(worker, "replace")
     assert await worker._next_window("vjob_1", _Snapshot(), "g1", "br1", "u") is False
     assert asked == [], "every window done"
+    _at(worker, "held:7")
+    assert await worker._next_window("vjob_1", _Snapshot(), "g1", "br1", "u") is False
+    assert asked == [("edge", 7, True)], "the retry: the edge rows held back, after its cursor"
 
 
 async def test_a_superseded_window_raises_rather_than_carry_on(monkeypatch):

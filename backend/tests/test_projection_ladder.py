@@ -214,7 +214,7 @@ def _rebuilding(monkeypatch, written):
     p = FalkorProjector(graph_client_factory=lambda *_a: None, session_factory=session,
                         batch_size=50)
 
-    async def payloads(_s, refs):
+    async def payloads(_s, refs, hashes=None):
         return {ref[2]: {"urn": "urn:h", "entityType": "Dataset"} for ref in refs}
 
     async def apply(_client, node_upserts, *_a, **_k):

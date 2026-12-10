@@ -89,12 +89,53 @@ five times the changes.
   Python 3.13, a 100k + 100k round trip spent 8 s collecting instead of 47 s and took 168 s instead
   of 207 s, at the same peak memory. Production images run Python 3.15, where this hasn't been
   measured.
+- **A landing or a seed reads its next page from Postgres while it writes the one before.** A
+  window landed a page at a time, a streamed seed or rebuild, and a full seed's deep verify now
+  read one page ahead, the first two on a second connection. FalkorDB's writes, and its other
+  reads, stay in their order, and a time box, a failure or a cancel stops the read in flight. On
+  the 100k + 100k round trip the landing took 18.0 s instead of 26.8 s and peaked at 459 MB instead
+  of 540 MB, and a seed of a new key took 24.9 s instead of 27.7 s. At 500k + 500k a landing of
+  1,000,000 changes took 148.8 s instead of 190.8 s, and a seed 119.7 s instead of 128.5 s
+  (`GRAPHVER_PROJECTION_LOOKAHEAD`).
+- **A full seed's deep verify reads FalkorDB 25,000 rows a page, not 5,000.** Each page sorts the
+  whole key again: at 100k + 100k the verify took about 5 s of the seed instead of 14.6 s
+  (`GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE`).
 - **Import and export tests now gate the merge.** The versioned-graph E2E job runs the import and
   export files named in `backend/tests/ci-import-export-e2e-files.txt` first, and a failure there
   fails the job. The rest of its list runs after them and stays informational.
 
 ### Fixed
 
+- **An import that puts a node under another parent moves it, instead of refusing it every run.**
+  An edge row was matched alone, as an exact (source, target, type) or a new edge, while the write
+  gate allows one parent per child. A file placing a child under another parent than the graph's
+  was refused ("This entity already has a parent"), and a replace with a refused row deletes
+  nothing. So a periodic replace of an external graph enabled for version control, by
+  `prop.<name>` with bare `source_entity_id`/`target_entity_id` edge rows, changed nothing, run
+  after run.
+  - A containment row places its child, by its type's direction: in its parent, by its type, and
+    nowhere else. A child elsewhere is moved, as "Move to" moves it, and its other links go. A
+    child an earlier row of the file placed elsewhere refuses the row, naming that row
+    (`placed_already`).
+  - Every other edge row matches one edge per (source, target, type): of the parallel copies an
+    enable kept, the lowest id, every run. A view-scoped replace now deletes the copies no row
+    matched, as a whole-graph replace does.
+  - A restructure that passes through a loop on its way lands. A containment row the gate refuses
+    for a loop or a second parent waits until the rest of the file is in (in a replace, until its
+    deletes are done too), then is tried again; one refused again names the loop.
+  - By `prop.<name>`, an edge end whose `source_entity_id` names no node is read as the property's
+    value, so an edges-only file finds its ends.
+  - An edge row needs only its type and ends. One without properties leaves the matched edge's as
+    they are, in add/update and replace alike, and the same file again writes nothing.
+  - The job's summary counts what changed the structure: `moved`, `linksRemoved`,
+    `parallelCopies`, `heldBack` and `landedOnRetry`. `docs/versioning/08-import-export.md` §3g has
+    the rules and every case.
+- **Writes judge containment by its type's direction.** A `CONTAINS` edge points parent → child,
+  and a `BELONGS_TO` edge, or a containment type the ontology declares child → parent, points the
+  other way. The write gate, its loop check, moves, deletes and the parent rule took every link's
+  target as its child. So in a `BELONGS_TO` hierarchy every child after a parent's first was
+  refused as a second parent, and a deleted container left its children behind. Parent → child
+  graphs are judged exactly as before.
 - **A large import's batch writes cost what their batch holds, whatever Postgres plans.** Recording
   a window's resolutions and swapping the draft's heads each join a batch of 5,000 to a table that
   grows during the job.
@@ -129,6 +170,11 @@ five times the changes.
   type gate and the team keys. The read is now waited out, as the node identity's is, and an
   outage that outlasts the wait fails the job, which can be resumed. The import template and
   record schema go without the ontology instead.
+- **A reconcile no longer rewrites an entity whose payload holds a number jsonb spells
+  differently.** Postgres keeps a JSON number as `numeric`, so `1e16` reads back as
+  `10000000000000000` and `-0.0` as `0.0`. A seed or rebuild fingerprinted what it wrote from the
+  payload it read back, while every later reconcile compared against the hash Postgres stores, so
+  each one wrote such an entity again. Both now use the stored hash.
 - **An edit of an entity holding a number like `1e16` or `-0.0` now lands.** Postgres gives such
   numbers back spelled differently (`10000000000000000`, `0.0`), so the hash of what an edit read
   never matched the one the entity's head stored. A second edit of the entity, an import over a
@@ -171,6 +217,18 @@ five times the changes.
   and `checkpoint_timeout=15min` they wrote 1.8 GB and forced none, and took 6% and 8% less time.
   The `docker-compose.yml` Postgres and the scale workflow's now run with those settings; a
   deployment's values are in `docs/INFRASTRUCTURE_LAUNCH_SCALE.md` §5.2.
+- **A projection pass reading ahead uses the versioning pool's overflow.** Its second connection
+  comes from `GRAPHVER_POOL_MAX_OVERFLOW` (5 by default), which a worker process used to open
+  rarely; the pool's ceiling is unchanged. Past that many passes at once in a process, a pass
+  reads each page when it needs it. `GRAPHVER_PROJECTION_LOOKAHEAD=0` turns reading ahead off.
+- **`GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE`** (default `25000`) is the rows a page of the full
+  seed's deep verify reads from FalkorDB. Larger pages sort the key fewer times and hold more in
+  memory.
+- **Both can be set live.** A system administrator turns reading ahead off or on, and sets the
+  deep verify's page from 1,000 to 100,000 rows, for the platform in Admin → Versioned graphs →
+  Settings → Updates & loading (**Read ahead while writing**, **Items per check step**). The worker
+  uses a change on its next pass, with no restart. The two variables give only the defaults; a
+  page size outside 1,000 to 100,000 is held to the range.
 
 ### Known limitations
 
@@ -185,6 +243,25 @@ five times the changes.
   updates that keep the entity's property names, since those updates no longer read the entity
   first. It goes when the entity next loses a property, or with a rebuild seeded into a new key
   (Rebuilds and moves too on).
+- **FalkorDB clamps an integer past 64 bits** to 9223372036854775807, and jsonb gives a float of
+  2^63 or more back as an integer. On a relationship, a full seed's field check then reports the
+  difference and the seed doesn't publish the key; reads keep going to Postgres.
+- **At 500k + 500k, two reads cost what the graph's history holds.** Every verify counts the live
+  relationships by joining their heads to the whole partition of relationship versions: 3–10 s,
+  and 48 s from a cold cache, against 0.5 s at 100k + 100k. And once Postgres's
+  statistics know a window's size, the window's first page of node versions, and of relationship
+  versions, reads past all of the graph's earlier versions: 9.4 s and 5.7 s.
+  `docs/versioning/09-scale-limits-and-roadmap.md` §10, Further work, items 9 and 10, has where to
+  start.
+- **A replace may delete before it refuses a row it held back.** Before deleting, it refuses the
+  held rows whose loop the links its own rows matched close. A loop it can't see from there,
+  through links outside the replace's scope or one two held rows close together, is found by the
+  retry after the deletes. That row is refused then, and an import that publishes itself leaves
+  its draft for review.
+- **A trace read from a version's state, and the roll-up deltas a landing computes, still read
+  every containment link's target as the child** (`_containment_ancestors`,
+  `_containment_descendants`). In a `BELONGS_TO` hierarchy they read the containment upside down;
+  writes and imports judge it by direction.
 
 ## [Unreleased] — A place to start, people to ask, and data you can trust
 

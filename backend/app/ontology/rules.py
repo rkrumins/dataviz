@@ -14,6 +14,7 @@ from typing import Dict, Iterable
 from backend.app.services.versioning.ontology import (
     JUDGED_TYPES, EdgeRule, EntityRule, FieldRule, OntologyRules,
 )
+from backend.app.services.view_placement import child_is_source
 
 from .models import FieldData, ResolvedOntology
 
@@ -67,6 +68,8 @@ def resolved_ontology_to_rules(resolved: ResolvedOntology) -> OntologyRules:
             target_types=frozenset(entry.target_types or []),
             is_containment=bool(entry.is_containment),
             fields=field_rules(entry.fields, edges=True),
+            child_is_source=(child_is_source(type_id, getattr(entry, "direction", None))
+                             if entry.is_containment else None),
         )
         for type_id, entry in (resolved.relationship_type_definitions or {}).items()
     }
