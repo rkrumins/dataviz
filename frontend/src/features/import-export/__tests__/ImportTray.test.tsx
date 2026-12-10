@@ -27,12 +27,14 @@ vi.mock('../rereadImportedDraft', () => ({ rereadImportedDraft: vi.fn() }))
 
 import { getImport, getImportPreview, getImportSettings, listRunningImports } from '@/services/importExportApiService'
 import { useNotificationStore } from '@/components/ui/notifications'
+import { useBranchDeepLink } from '@/features/versioning/hooks/useBranchDeepLink'
 import { useAuthStore } from '@/store/auth'
 import { useBranchStore } from '@/store/branchStore'
 import { useVersioningPanelStore } from '@/store/versioningPanelStore'
 import { useWorkspacesStore } from '@/store/workspaces'
 import { refreshImports, useBackgroundImports } from '../backgroundImports'
 import { ImportTray } from '../ImportTray'
+import { rereadImportedDraft } from '../rereadImportedDraft'
 
 const row = (extra: Partial<RunningImport> = {}): RunningImport => ({
   jobId: 'j1', jobType: 'ingest', status: 'running', graphId: 'g1', branchId: 'br1', branchName: 'Import',
@@ -53,6 +55,28 @@ function Where() {
 }
 function show(path = '/home') {
   return render(<MemoryRouter initialEntries={[path]}><ImportTray /><Where /></MemoryRouter>)
+}
+
+// The canvas's link to its draft, kept as the branch switcher keeps it, and mounted again with the
+// canvas as a draft is read again. Its switches are capped, so a run of a flip-flop ends.
+const switches: string[] = []
+const draft = (branchId: string) => ({ branchId, kind: 'draft', status: 'open' }) as never
+function DraftLink() {
+  const current = useBranchStore((s) => s.currentBranchId)
+  const scope = useBranchStore((s) => s.viewId)
+  useBranchDeepLink({
+    enabled: true, branches: [draft('br_a'), draft('br1')], currentBranchId: current,
+    scopeViewId: scope, activeViewId: 'v1',
+    switchToDraft: (id, view) => {
+      switches.push(id)
+      if (switches.length < 6) useBranchStore.getState().switchToDraft(id, view)
+    },
+  })
+  return null
+}
+function Canvas() {
+  const epoch = useBranchStore((s) => s.draftEpoch)
+  return <DraftLink key={epoch} />
 }
 
 beforeEach(() => {
@@ -125,16 +149,26 @@ describe('ImportTray', () => {
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Imports' })).not.toBeInTheDocument())
   })
 
-  it('switches the canvas to the draft when Review changes is asked on its own view', async () => {
+  it.each([
+    ['Published', '/views/v1', null],
+    ['another draft', '/views/v1?branch=br_a', 'br_a'],
+    ['the draft itself', '/views/v1?branch=br1', 'br1'],
+  ])('takes the canvas from %s to the draft when Review changes is asked on its own view, and stays', async (_, path, from) => {
+    // Regression (from another draft): the canvas, read again, mounted with its link still naming
+    // the draft it was on, and the link and the store then undid each other about once a second.
     list.mockResolvedValueOnce([row()]).mockResolvedValue([])
+    vi.mocked(rereadImportedDraft).mockImplementation(() => useBranchStore.getState().bumpDraftEpoch())
+    useBranchStore.setState({ viewId: 'v1', currentBranchId: from, originatingViewId: from && 'v1' })
+    switches.length = 0
     const user = userEvent.setup()
-    show('/views/v1')
+    render(<MemoryRouter initialEntries={[path]}><ImportTray /><Canvas /><Where /></MemoryRouter>)
     await within(await screen.findByRole('region', { name: 'Imports' })).findByText(/Applying the changes/)
     act(() => refreshImports())           // the next read: it has ended
 
     await user.click(await within(tray()).findByRole('button', { name: 'Review changes' }))
-    expect(screen.getByTestId('where')).toHaveTextContent(/^\/views\/v1$/)
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/views/v1?branch=br1'))
     expect(useBranchStore.getState().currentBranchId).toBe('br1')
+    expect(switches.filter((id) => id !== 'br1')).toEqual([])   // never back to the draft it left
     expect(useVersioningPanelStore.getState().requestedTab).toBe('changes')
   })
 

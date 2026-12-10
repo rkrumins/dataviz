@@ -21,6 +21,7 @@ import { cn } from '@/lib/utils'
 import { useAppNotifications } from '@/components/ui/notifications'
 import { remember, remembered, resumeNote, type ImportSummary } from '@/services/importExportApiService'
 import { useAuthStore } from '@/store/auth'
+import { useBranchStore } from '@/store/branchStore'
 import { useWorkspacesStore } from '@/store/workspaces'
 import { useVersioningPanelStore } from '@/store/versioningPanelStore'
 import {
@@ -30,7 +31,6 @@ import {
 import { ProgressRing } from './ExportProgress'
 import { ImportDialog } from './ImportDialog'
 import { rereadImportedDraft } from './rereadImportedDraft'
-import { reviewImportedChanges } from './reviewImportedChanges'
 import { failureText } from './useImportRun'
 
 /** When the tray was minimised: it stays a pill until an import newer than that starts. */
@@ -221,8 +221,10 @@ function endedText(row: FinishedImport, changes: number): string {
   return `Finished: ${did.join(', ')}`
 }
 
-/** The draft an import wrote into, with its Changes open: switched to on the view it shows in,
- *  else that view opened on it, else its data source's drafts. */
+/** The draft an import wrote into, with its Changes open: read again when the canvas is on it,
+ *  else its view opened on it through its link, else its data source's drafts. Through the link on
+ *  the view the person is on too: the canvas's link and its draft move together, where switching
+ *  the draft alone left the link naming the draft it left, and the canvas went back to that one. */
 function useOpenImportedDraft(): (row: TrayImport) => void {
   const navigate = useNavigate()
   // Where the person is when they ask, not when the toast that asks was raised.
@@ -231,12 +233,13 @@ function useOpenImportedDraft(): (row: TrayImport) => void {
   useEffect(() => { here.current = pathname }, [pathname])
   return useCallback((row: TrayImport) => {
     if (!row.branchId) return
-    if (row.viewId && here.current === `/views/${row.viewId}`) {
-      reviewImportedChanges(row.branchId, row.viewId)
-      rereadImportedDraft()
-    } else if (row.viewId) {
+    if (row.viewId) {
       useVersioningPanelStore.getState().openPanel('changes')
-      navigate(`/views/${encodeURIComponent(row.viewId)}?branch=${encodeURIComponent(row.branchId)}`)
+      if (here.current === `/views/${row.viewId}` && useBranchStore.getState().currentBranchId === row.branchId) {
+        rereadImportedDraft()
+      } else {
+        navigate(`/views/${encodeURIComponent(row.viewId)}?branch=${encodeURIComponent(row.branchId)}`)
+      }
     } else if (row.dataSourceId) {
       navigate(`/workspaces/${encodeURIComponent(row.wsId)}?ds=${encodeURIComponent(row.dataSourceId)}&dstab=versioning`)
     }

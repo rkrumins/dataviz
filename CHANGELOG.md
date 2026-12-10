@@ -44,6 +44,13 @@ saw it again. No one else saw it at all, even while it wrote into a draft they w
   a draft takes one import at a time. On Published, where each import makes a draft of its own, it
   lists the imports running into the graph, each to follow, above the form.
 
+### Fixed
+
+- **A link to another draft of the view you are on no longer flips the canvas between the two.**
+  The canvas's link and its draft each wrote back the other's old value, about once a second for
+  good, and the canvas read both drafts at every turn. Review changes on an import into another
+  draft of the view showed it, as did any link in the app to such a draft.
+
 ### Upgrading
 
 - **One online migration**, `20261210_1000_gv_import_notices`: a partial index the notices sweep
@@ -54,6 +61,9 @@ saw it again. No one else saw it at all, even while it wrote into a draft they w
 - **The tray follows the workspace you are in.** An import running in another workspace shows once
   you switch to it; if it ends first, its Inbox notice tells you (for imports of a minute or more,
   and failures).
+- **A short import started elsewhere** (another tab, the API) that ends before the tray next reads
+  (every minute while no import runs) never shows in this tab. If it failed, its Inbox notice says
+  so.
 - **Cancelling an import** is still not offered: an import runs to its end once its file is up.
 
 ## [Unreleased] — Round trips that cost what they change
