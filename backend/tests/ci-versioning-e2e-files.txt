@@ -82,6 +82,7 @@ tests/integration/test_import_idempotency_live.py
 tests/integration/test_import_identifier.py
 tests/integration/test_import_in_memory.py
 tests/integration/test_import_matching_identity.py
+tests/integration/test_import_notices_e2e.py
 tests/integration/test_import_one_active.py
 tests/integration/test_import_payloads_schema.py
 tests/integration/test_import_pointers.py
@@ -145,6 +146,7 @@ tests/integration/test_review_reviewers.py
 tests/integration/test_revision_overlay_reads.py
 tests/integration/test_rollup_delta_staging.py
 tests/integration/test_route_cache_e2e.py
+tests/integration/test_running_imports.py
 tests/integration/test_seed_identity.py
 tests/integration/test_settings_consumers_live.py
 tests/integration/test_settings_import_live.py
