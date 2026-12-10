@@ -43,3 +43,31 @@ export const useExplorerTopLevelFeed = create<TopLevelFeedState>()((set) => ({
   set: (feed) => set(feed),
   reset: (viewId) => set({ ...EMPTY, viewId }),
 }))
+
+interface BoardOptOutState {
+  /** Views opened on the current Graph canvas instead of the new one. */
+  views: ReadonlySet<string>
+  optOut: (viewId: string) => void
+  optIn: (viewId: string) => void
+}
+
+/**
+ * Views a reader sent back to the current Graph canvas after the new one ran into a problem
+ * ("Open on the current Graph canvas"), until they ask for the new one again. Kept in memory
+ * for this visit only: a reload tries the new canvas again.
+ */
+export const useBoardOptOut = create<BoardOptOutState>()((set) => ({
+  views: new Set<string>(),
+  optOut: (viewId) => set((s) => (s.views.has(viewId) ? s : { views: new Set(s.views).add(viewId) })),
+  optIn: (viewId) => set((s) => {
+    if (!s.views.has(viewId)) return s
+    const views = new Set(s.views)
+    views.delete(viewId)
+    return { views }
+  }),
+}))
+
+/** Whether the reader sent this view back to the current Graph canvas. */
+export function useBoardOptedOut(viewId: string | null | undefined): boolean {
+  return useBoardOptOut((s) => viewId != null && s.views.has(viewId))
+}

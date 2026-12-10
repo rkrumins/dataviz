@@ -820,6 +820,21 @@ Every new capability ships behind its own switch, off by default.
     and the card was no longer drawn. The board now pans that card back into view, and it keeps
     focus. Zooming back in no longer leaves outlines — keyboard focus, a change, a search match —
     as thick as they were zoomed out.
+  - **The new Graph canvas falls over on its own, and says so (R8.3):** an error in the board used
+    to reach the view's own boundary: "This view encountered an error", the raw message, and a
+    Retry that brought the same error back; and the board's code, loaded once a deploy had
+    replaced it, stayed broken until the page was reloaded. The board now has its own fallback,
+    under the versioning bar and the restored-draft banner, which stay up. It says "The new Graph
+    canvas ran into a problem", keeps the raw message behind Details (with Copy details), and
+    offers **Reload the canvas**, which mounts it afresh, and **Open on the current Graph
+    canvas**, which opens that view on the current canvas for the rest of the visit, with a notice
+    over it and **Back to the new Graph canvas**. Anything staged in a draft is kept. The board's
+    code is fetched again if it fails to arrive, then the page reloads once; if it still can't be
+    downloaded, the fallback offers **Reload the page**. Each error is reported to telemetry as a
+    new `client.error` event — where it broke, the error's name, its message with URNs, email
+    addresses, ids and long numbers taken out, and the names of the components it broke in, at
+    most three a page load — and Admin → Telemetry lists them under "Errors — what broke, and how
+    often". Its "events total" still counts the docs and tour signals only.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

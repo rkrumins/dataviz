@@ -764,6 +764,36 @@ async def test_telemetry_keeps_a_workspace_only_when_the_caller_can_read_it(
     assert sorted(got, key=str) == sorted(["ws_a", None], key=str)
 
 
+async def test_a_client_error_is_recorded_as_sent(test_client, db_session, restore_identity):
+    """The new Graph canvas reports its own errors; the row keeps what it sent."""
+    _as(MEMBER, "usr_dan")
+    sent = {"surface": "graph-board", "viewId": "view_a", "name": "TypeError",
+            "message": "Cannot read properties of undefined (reading 'x')",
+            "components": ["EntityNode", "GraphBoard"]}
+    r = await test_client.post("/api/v1/telemetry/events", json={
+        "type": "client.error", "payload": sent})
+    assert r.status_code == 204
+    rows = (await db_session.execute(
+        select(ProductEventORM.actor_id, ProductEventORM.payload).where(
+            ProductEventORM.event_type == "client.error"))).all()
+    assert [(actor, json.loads(payload)) for actor, payload in rows] == [("usr_dan", sent)]
+
+
+async def test_telemetry_refuses_an_unknown_type_and_a_payload_past_its_cap(
+    test_client, db_session, restore_identity,
+):
+    _as(MEMBER, "usr_dan")
+    unknown = await test_client.post("/api/v1/telemetry/events", json={
+        "type": "client.crash", "payload": {"surface": "graph-board"}})
+    assert unknown.status_code == 422
+    # A report is cut to 200 characters on the client; the server's own cap still holds.
+    too_big = await test_client.post("/api/v1/telemetry/events", json={
+        "type": "client.error", "payload": {"message": "x" * 2_100}})
+    assert too_big.status_code == 422
+    assert (await db_session.execute(select(ProductEventORM.id).where(
+        ProductEventORM.event_type.in_(["client.crash", "client.error"])))).all() == []
+
+
 async def test_app_section_names_a_known_section_only(test_client, db_session):
     for section in ("analytics", "../etc"):
         r = await test_client.post("/api/v1/telemetry/events", json={

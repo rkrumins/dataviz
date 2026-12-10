@@ -1,7 +1,7 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import { CREATED_ROOTS_LOADED, useCanvasStore, type ChildPageLanding, type ChildPageState, type LineageEdge, type LineageNode, type TypeFeedState } from '@/store/canvas'
 import { featureEnabled, useFeature } from '@/store/features'
-import { EXPLORER_TOP_LEVEL_PAGE, GRAPH_EXPLORER_FEATURE, opensGraphCanvas, useExplorerTopLevelFeed } from '@/store/graphExplorer'
+import { EXPLORER_TOP_LEVEL_PAGE, GRAPH_EXPLORER_FEATURE, opensGraphCanvas, useBoardOptedOut, useExplorerTopLevelFeed } from '@/store/graphExplorer'
 import type { ViewFeedPage } from '@/types/searchView'
 import { httpStatusOf } from '@/services/graphRequestFailure'
 import { probe } from '@/lib/probes'
@@ -702,6 +702,8 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
     // The new Graph canvas (preview) starts from the top level alone; read reactively, so switching
     // it re-runs the load for an open view.
     const graphExplorerOn = useFeature(GRAPH_EXPLORER_FEATURE)
+    // Unless the reader sent this view back to the current Graph canvas: it loads as that one does.
+    const boardOptedOut = useBoardOptedOut(activeView?.id)
     const lastSubsetNonceRef = useRef(0)
     // The view a subset feed's next page is asked for, read when the page is
     // fetched (after commit), so it is set in an effect, not during render.
@@ -924,7 +926,7 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
         // scope changes the provider, which changes providerVersion.
         // A subset view also re-reads its layers when its search changes or someone asks
         // for answers on the current data (subsetRefreshNonce).
-        const isExplorerView = graphExplorerOn && opensGraphCanvas(layoutType)
+        const isExplorerView = graphExplorerOn && !boardOptedOut && opensGraphCanvas(layoutType)
         const initKey = `${providerVersion}:${activeView?.id ?? 'default'}:${layoutType}${subsetKey}${isExplorerView ? '|explorer' : ''}`
 
         if (initializedKeyRef.current === initKey) return
@@ -1644,7 +1646,7 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
             }
         }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [enableHydration, provider, providerVersion, activeView?.id, activeView?.layout.type, rootTypesKey, schemaTypesKey, isSchemaReady, committedDeltaKey, retryEpoch, subsetKey, atRevision, graphExplorerOn])
+    }, [enableHydration, provider, providerVersion, activeView?.id, activeView?.layout.type, rootTypesKey, schemaTypesKey, isSchemaReady, committedDeltaKey, retryEpoch, subsetKey, atRevision, graphExplorerOn, boardOptedOut])
 
     // Explicit, user-triggered retry (the overlay's "Retry" button, or when a
     // background tab is brought back to the foreground). Re-arms a fresh round

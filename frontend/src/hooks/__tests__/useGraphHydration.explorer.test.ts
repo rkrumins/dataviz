@@ -10,7 +10,7 @@
  * With it off the load is exactly as before, and the Hierarchy never takes the
  * new path.
  */
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { mockProvider, view } = vi.hoisted(() => ({
@@ -55,7 +55,7 @@ vi.mock('@/config/polling', () => ({
 import { useGraphHydration } from '../useGraphHydration'
 import { useCanvasStore } from '@/store/canvas'
 import { useFeaturesStore } from '@/store/features'
-import { useExplorerTopLevelFeed } from '@/store/graphExplorer'
+import { useBoardOptOut, useExplorerTopLevelFeed } from '@/store/graphExplorer'
 
 const domain = (i: number) => ({ urn: `urn:d${i}`, entityType: 'domain', displayName: `Domain ${i}`, childCount: 6 })
 
@@ -70,6 +70,7 @@ describe('hydration for the new Graph canvas', () => {
     view.containment = ['CONTAINS']
     useCanvasStore.getState().setGraph([], [])
     useExplorerTopLevelFeed.getState().reset(null)
+    useBoardOptOut.setState({ views: new Set() })
     mockProvider.getTopLevelNodes.mockImplementation(async () => ({
       nodes: [domain(1), domain(2)], totalCount: 340, hasMore: true, nextCursor: 'Domain 2',
       rootTypeCount: 2, orphanCount: 0,
@@ -119,6 +120,26 @@ describe('hydration for the new Graph canvas', () => {
     expect(mockProvider.getNodesPage).toHaveBeenCalled()
     expect(mockProvider.getChildrenWithEdges).toHaveBeenCalled()
     expect(mockProvider.getEdgesBetween).toHaveBeenCalled()
+  })
+
+  it('loads a view sent back to the current Graph canvas as that canvas does, and again for the board', async () => {
+    setExplorer(true)
+    const { result } = renderHook(() => useGraphHydration({ hydrate: true }))
+    await waitFor(() => expect(result.current.hydrationStatus).toBe('ready'))
+    expect(mockProvider.getTopLevelNodes).toHaveBeenCalledTimes(1)
+    expect(mockProvider.getNodesPage).not.toHaveBeenCalled()
+
+    // "Open on the current Graph canvas": the current canvas's load, roots and all beneath them.
+    act(() => useBoardOptOut.getState().optOut('v-graph'))
+    await waitFor(() => expect(mockProvider.getNodesPage).toHaveBeenCalled())
+    await waitFor(() => expect(result.current.hydrationStatus).toBe('ready'))
+    expect(mockProvider.getChildrenWithEdges).toHaveBeenCalled()
+    expect(mockProvider.getTopLevelNodes).toHaveBeenCalledTimes(1)
+
+    // "Back to the new Graph canvas": the top level alone, as before.
+    act(() => useBoardOptOut.getState().optIn('v-graph'))
+    await waitFor(() => expect(mockProvider.getTopLevelNodes).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(result.current.hydrationStatus).toBe('ready'))
   })
 
   it('leaves the Hierarchy on its own load with the preview on', async () => {
