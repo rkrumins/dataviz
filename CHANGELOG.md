@@ -120,6 +120,13 @@ five times the changes.
   draft's. A layout edit made before the draft's layout arrived was built on Published's, and could
   be saved over the draft's, dropping what it placed. The canvas now waits for the draft's layout
   before it loads. An edit made before then isn't saved, and a notice says to make it again.
+- **A View opens with a page of what it places, not all of it.** Every entity a View's layout
+  places loaded with the View, 100 to a request. An import that placed 180,000 new roots made each
+  open send 1,800 requests before the View drew. A View now loads 2,000 of them (`PINS_LOADED`):
+  the entities columns are anchored to first, then a placement from each column in turn, those
+  placed by hand before those an import placed. The rest load from each column's Load more, and
+  the column's total counts them. The check for top-level entities a View doesn't place waits
+  until they have all loaded.
 - **An import that puts a node under another parent moves it, instead of refusing it every run.**
   An edge row was matched alone, as an exact (source, target, type) or a new edge, while the write
   gate allows one parent per child. A file placing a child under another parent than the graph's

@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
-import { CREATED_ROOTS_LOADED, useCanvasStore, type ChildPageLanding, type ChildPageState, type LineageEdge, type LineageNode, type TypeFeedState } from '@/store/canvas'
+import { CREATED_ROOTS_LOADED, PINS_LOADED, useCanvasStore, type ChildPageLanding, type ChildPageState, type LineageEdge, type LineageNode, type TypeFeedState } from '@/store/canvas'
 import { featureEnabled } from '@/store/features'
 import type { ViewFeedPage } from '@/types/searchView'
 import { httpStatusOf } from '@/services/graphRequestFailure'
@@ -567,6 +567,50 @@ export function closedScopeLoadUrns(
     return [...new Set([...assignedUrns, ...delta])]
 }
 
+/** The feed key of a column's pins that didn't load with the view. */
+export const pinsFeedKey = (layerId: string) => `pins:${layerId}`
+
+/**
+ * PURE: which of a view's pins load with it (`now`, at most `size` but for the anchors), and which
+ * wait for their column's Load more (`later`, by layer, in order).
+ *
+ * The anchors come first: an anchored column draws its anchor's children. Then a pin of each
+ * column in turn, in layer order, so every column gets some — pins placed by hand before those an
+ * import placed. A pin to a column the layout no longer lists comes after those it lists.
+ */
+export function pinsPage(
+    layout: { layers: ViewLayerConfig[]; assignments: Record<string, { layerId?: string; assignedBy?: string } | undefined> },
+    size: number,
+): { now: string[]; later: Map<string, string[]> } {
+    const anchors = new Set(layout.layers.map(l => l?.anchorUrn).filter((u): u is string => !!u))
+    const queues = new Map<string, { hand: string[]; imported: string[] }>(
+        layout.layers.filter(l => !!l?.id).map(l => [l.id, { hand: [], imported: [] }]))
+    const now: string[] = []
+    for (const [urn, entry] of Object.entries(layout.assignments)) {
+        const layerId = entry?.layerId
+        if (!layerId) continue
+        if (anchors.has(urn)) { now.push(urn); continue }
+        let queue = queues.get(layerId)
+        if (!queue) queues.set(layerId, (queue = { hand: [], imported: [] }))
+        ;(entry.assignedBy === 'import' ? queue.imported : queue.hand).push(urn)
+    }
+    const lists = [...queues].map(([layerId, q]) => ({ layerId, urns: [...q.hand, ...q.imported], taken: 0 }))
+    for (let i = 0; now.length < size; i++) {
+        const turn = lists.filter(l => i < l.urns.length)
+        if (turn.length === 0) break
+        for (const list of turn) {
+            if (now.length >= size) break
+            now.push(list.urns[i])
+            list.taken = i + 1
+        }
+    }
+    const later = new Map<string, string[]>()
+    for (const list of lists) {
+        if (list.taken < list.urns.length) later.set(list.layerId, list.urns.slice(list.taken))
+    }
+    return { now, later }
+}
+
 /** The types ONE layer claims by rule, as written: `layer.entityTypes` and its
  *  rules' `entityTypes`. Shared with the canvas's per-column paging so what a
  *  view loads and what a column pages can never disagree. */
@@ -1044,8 +1088,12 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
                     const createdRoots = new Set(createdRootsAll.slice(0, CREATED_ROOTS_LOADED))
                     useCanvasStore.getState().setCreatedRootsNotLoaded(
                         loadByUrn ? createdRootsAll.length - createdRoots.size : 0)
-                    const urnArray = closedScopeLoadUrns(assignedUrns, createdRoots, isDraft)
-                    deltaLoadedCount = urnArray.length - assignedUrns.size
+                    // A page of the placements, too: the rest wait for their column's Load more
+                    // (a feed per column, seeded below).
+                    const pins = pinsPage(normLayout, PINS_LOADED)
+                    const pinsNow = new Set(pins.now)
+                    const urnArray = closedScopeLoadUrns(pinsNow, createdRoots, isDraft)
+                    deltaLoadedCount = urnArray.length - pinsNow.size
 
                     // Track every node fetch that FAILED (vs legitimately returned
                     // []). A failed batch is tolerated when others succeeded, but
@@ -1227,12 +1275,21 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
                     // from another environment keeps these, marked not found (the canvas shows
                     // them; see CanvasStatusChips). Either scope asks for every placement by URN
                     // that nothing else brought, so what isn't here now was looked for and absent.
+                    // Those still waiting for their column's Load more haven't been looked for.
                     if (activeView?.id) {
                         const returned = new Set(allNodes.map(n => n.urn))
                         useCanvasStore.getState().setPlacementsNotFound({
                             viewId: activeView.id,
-                            urns: [...assignedUrns].filter(u => !returned.has(u) && !failedUrns.has(u) && !isTempUrn(u)),
+                            urns: [...pinsNow].filter(u => !returned.has(u) && !failedUrns.has(u) && !isTempUrn(u)),
                         })
+                    }
+                    // A subset view's layers are its search's matches: it loads no pins by URN.
+                    if (!subsetSearch) {
+                        for (const [layerId, urns] of pins.later) {
+                            typeFeedSeeds.push([pinsFeedKey(layerId), {
+                                entityTypes: [], offset: 0, hasMore: true, total: urns.length, pins: { layerId, urns },
+                            }])
+                        }
                     }
 
                     // ── Anchored columns ──────────────────────────────
@@ -1871,6 +1928,48 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
                 // A new graph was set while the page was in flight: it belongs to the old one.
                 const stale = () => signal.aborted || useCanvasStore.getState().graphGeneration !== generation
                 try {
+                    if (feed.pins) {
+                        // A column's pins that didn't load with the view: the next PINS_LOADED of
+                        // them, by URN — less any held already (a type page, a reveal brought it).
+                        const { urns } = feed.pins
+                        const end = Math.min(urns.length, feed.offset + PINS_LOADED)
+                        const heldBefore = useCanvasStore.getState()._nodeIndex
+                        const ask = urns.slice(feed.offset, end).filter(u => !heldBefore.has(u))
+                        const batches: string[][] = []
+                        for (let i = 0; i < ask.length; i += 100) batches.push(ask.slice(i, i + 100))
+                        const settled = await mapWithConcurrency(batches, HYDRATION_CONCURRENCY,
+                            batch => provider.getNodes({ urns: batch, limit: batch.length }))
+                        if (stale()) return
+                        const page = settled.flatMap(o => (o.status === 'fulfilled' ? o.value : []))
+                        const pageUrns = page.map(n => n.urn)
+                        const edges = await edgesForPage(pageUrns, [], stale)
+                        if (edges === null) return
+                        const store = useCanvasStore.getState()
+                        const seen = new Set<string>()
+                        const fresh = page.filter(n => !store._nodeIndex.has(n.urn) && !seen.has(n.urn) && !!seen.add(n.urn))
+                        const nodes = fresh.map(n => toCanvasNode(n))
+                        const pageEdges = edges.map(e => toCanvasEdge(e))
+                        const failed = settled.find((o): o is PromiseRejectedResult => o.status === 'rejected')
+                        if (failed || (store.typeFeeds[feedKey]?.offset ?? feed.offset) !== feed.offset) {
+                            // What answered lands; the position stands — a Retry asks again for
+                            // what didn't (or another instance of this hook moved it on meanwhile).
+                            store.addGraph(nodes, pageEdges)
+                            if (failed) throw failed.reason
+                            return
+                        }
+                        store.addFeedPage(feedKey, { ...feed, offset: end, hasMore: end < urns.length }, nodes, pageEdges)
+                        // Asked for and not returned: placements that point at nothing.
+                        const returned = new Set(pageUrns)
+                        const gone = ask.filter(u => !returned.has(u) && !isTempUrn(u))
+                        const viewId = activeViewIdRef.current
+                        if (gone.length > 0 && viewId) {
+                            const before = useCanvasStore.getState().placementsNotFound
+                            useCanvasStore.getState().setPlacementsNotFound({
+                                viewId, urns: [...(before?.viewId === viewId ? before.urns : []), ...gone],
+                            })
+                        }
+                        return
+                    }
                     if (feed.search) {
                         // A subset view's layer: its next page of matches, or more of a
                         // scan still running — the server's search, never a type's page.

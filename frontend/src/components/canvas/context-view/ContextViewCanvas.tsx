@@ -83,7 +83,7 @@ import { connectedEdgeTypes, deriveConnectableEdges } from '@/services/ontologyP
 import { useGraphProvider } from '@/providers'
 import type { AggregatedEdgeInfo, GraphNode, TraceV2Result, UnplacedTopLevelResult } from '@/providers/GraphDataProvider'
 import { RemoteGraphProvider } from '@/providers/RemoteGraphProvider'
-import { claimedFeedTypes, layerClaimedTypes, subsetFeedKey, useGraphHydration } from '@/hooks/useGraphHydration'
+import { claimedFeedTypes, layerClaimedTypes, pinsFeedKey, subsetFeedKey, useGraphHydration } from '@/hooks/useGraphHydration'
 import { toCanvasNode } from '@/lib/canvasNodeMapper'
 import { ENTITY_COLUMNS_MAX } from '@/components/views/ViewWizard/useTopLevelEntities'
 import { placedOfTypes, rootTypesToCheck } from './unplacedRoots'
@@ -4692,12 +4692,17 @@ export function ContextViewCanvas({
   // never loads more.
   const typeFeeds = useCanvasStore(s => s.typeFeeds)
   // A subset view's layer pages its own feed (`layer:<id>`): its search's matches.
+  // A column's pins that didn't load with the view are a feed of their own (`pins:<id>`), last.
   const feedTypesByLayer = useMemo(() => {
     const out = new Map<string, string[]>()
+    const withPins = (layerId: string, keys: string[]) => {
+      const all = typeFeeds[pinsFeedKey(layerId)] ? [...keys, pinsFeedKey(layerId)] : keys
+      if (all.length > 0) out.set(layerId, all)
+    }
     if (fedView) {
       for (const layer of sortedLayers) {
         const key = subsetFeedKey(layer.id)
-        if (typeFeeds[key]) out.set(layer.id, [key])
+        withPins(layer.id, typeFeeds[key] ? [key] : [])
       }
       return out
     }
@@ -4705,10 +4710,9 @@ export function ContextViewCanvas({
     if (feedTypes.length === 0) return out
     const byFold = new Map(feedTypes.map(t => [t.toLowerCase(), t]))
     for (const layer of sortedLayers) {
-      const types = [...new Set(layerClaimedTypes(layer)
+      withPins(layer.id, [...new Set(layerClaimedTypes(layer)
         .map(t => byFold.get(String(t).toLowerCase()))
-        .filter((t): t is string => !!t))]
-      if (types.length > 0) out.set(layer.id, types)
+        .filter((t): t is string => !!t))])
     }
     return out
   }, [typeFeeds, sortedLayers, fedView])
@@ -4743,14 +4747,18 @@ export function ContextViewCanvas({
       if (open.length === 0) continue
       const keys = open.map(t => `TYPE:${t}`)
       const feedSearch = typeFeeds[types[0]]?.search
+      const byType = types.filter(t => !typeFeeds[t]?.pins)
+      const pins = typeFeeds[pinsFeedKey(layerId)]
       out.set(layerId, {
         loading: keys.some(k => loadingNodes.has(k)),
         failed: keys.some(k => failedNodes.has(k)),
         remaining: feedSearch
           ? (feedSearch.countStatus === 'exact' && typeFeeds[types[0]].total != null
             ? Math.max(0, (typeFeeds[types[0]].total ?? 0) - feedSearch.delivered) : null)
-          : feedRemainder(types, typeFeeds, loadedByType),
-        types: feedSearch ? [] : open,
+          // A column that loads by type: its types' totals count its pins of those types already.
+          : byType.length > 0 ? feedRemainder(byType, typeFeeds, loadedByType)
+          : pins?.hasMore ? Math.max(0, (pins.total ?? 0) - pins.offset) : 0,
+        types: feedSearch ? [] : open.filter(t => !typeFeeds[t]?.pins),
       })
     }
     return out
@@ -7739,8 +7747,11 @@ export function ContextViewCanvas({
   // ask, once, whether to keep it complete (below); a reader is never asked or offered anything.
   const coverage = activeView?.coverage
   const rootsRead = coverage === 'complete' || (coverage === undefined && viewCaps.canEdit)
+  // Pins still to load (a column's Load more) have no type here yet, so the read would count them as
+  // not placed: it waits until every one has loaded.
+  const pinsPending = useMemo(() => Object.values(typeFeeds).some((f) => !!f.pins && f.hasMore), [typeFeeds])
   const rootsAsk = useMemo(() => {
-    if (!rootsRead || !placementsCheck || placementsCheck.viewId !== activeViewId || hydrationStatus !== 'ready' || serverPlaced) return null
+    if (!rootsRead || !placementsCheck || placementsCheck.viewId !== activeViewId || hydrationStatus !== 'ready' || serverPlaced || pinsPending) return null
     const assignments = activeReferenceLayout.assignments
     const typeOf = (urn: string) => nodeMap.get(urn)?.data?.type as string | undefined
     const entityTypes = rootTypesToCheck({
@@ -7751,7 +7762,7 @@ export function ContextViewCanvas({
     })
     if (entityTypes.length === 0) return null
     return { token: placementsCheck, entityTypes, placedUrns: placedOfTypes(assignments, typeOf, entityTypes) }
-  }, [rootsRead, placementsCheck, activeViewId, hydrationStatus, serverPlaced, activeReferenceLayout, nodeMap, creationRootTypes, sortedLayers, activeEntityScope, schemaEntityTypes])
+  }, [rootsRead, placementsCheck, activeViewId, hydrationStatus, serverPlaced, pinsPending, activeReferenceLayout, nodeMap, creationRootTypes, sortedLayers, activeEntityScope, schemaEntityTypes])
   const rootsAskRef = useRef(rootsAsk)
   useEffect(() => { rootsAskRef.current = rootsAsk })
   const [unplaced, setUnplaced] = useState<{ token: object; result: UnplacedTopLevelResult } | null>(null)
