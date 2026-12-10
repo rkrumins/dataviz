@@ -476,7 +476,8 @@ describe('GraphExplorerCanvas', () => {
     expect(nodeEl(target)!.querySelector('.gx-card')).toHaveClass('gx-match')
     // Find in these: the box, scoped to the container the tile stands for.
     await act(async () => { fireEvent.click(nodeEl(`more:${zone}`)!.querySelector('.gx-more__find')!) })
-    await waitFor(() => expect(screen.getByText(/inside/i)).toBeInTheDocument())
+    // The box says what it is scoped inside (a card's hidden description may also say "1 match inside").
+    await waitFor(() => expect(screen.getByText(/^inside /i)).toBeInTheDocument())
   }, 30000)
 
   it('names where the selection sits, and pointing at a step lights that island', async () => {

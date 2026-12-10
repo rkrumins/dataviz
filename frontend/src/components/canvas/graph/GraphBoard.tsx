@@ -370,6 +370,7 @@ export function GraphBoard({
       onPointerLeave={() => { boardRef.current?.removeAttribute('data-gx-yield'); passing.current = null; focus.point(null) }}
     >
       <ReactFlow<BoardNode, Edge>
+        aria-label="Graph board"
         nodes={shown}
         edges={NO_EDGES}
         onNodesChange={onNodesChange}

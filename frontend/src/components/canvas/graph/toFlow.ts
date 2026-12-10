@@ -14,6 +14,7 @@ import type { BoardLayout, Box } from './layout/board'
 import type { BoardTokens } from './layout/tokens'
 import type { BoundaryStub } from './model/lines'
 import type { Arrangement, FlowDirection, VisibleEntity, VisibleItem, VisibleTree } from './model/types'
+import { descIdOf, nameIdOf } from './a11y/ids'
 
 export const Z = { structure: 115, line: 120, label: 122, lineEmphasis: 125, card: 130, map: 140 } as const
 
@@ -108,6 +109,28 @@ function itemKey(item: VisibleItem): string {
   }
 }
 
+/** What a node says to a screen reader: an entity is named and described by its own render
+ *  (`CardA11y`), a tile by its button; a skeleton, and a pass-through that draws nothing, are hidden
+ *  and no tab stop. Made only of what the node's key holds, so it never goes stale. */
+function a11yOf(item: VisibleItem, id: string, isFrame: boolean): Pick<BoardNode, 'ariaRole' | 'focusable' | 'domAttributes'> {
+  if (item.kind === 'skeleton' || (isFrame && item.kind === 'entity' && item.passThrough)) {
+    return { focusable: false, domAttributes: { 'aria-hidden': true } }
+  }
+  if (item.kind === 'entity') {
+    return {
+      ariaRole: 'group',
+      domAttributes: {
+        'aria-roledescription': item.isContainer ? 'container' : 'card',
+        'aria-labelledby': nameIdOf(id),
+        'aria-describedby': descIdOf(id),
+      },
+    }
+  }
+  return { ariaRole: 'group', domAttributes: TILE_A11Y(id) }
+}
+/** A tile: named by its button; React Flow's "node" and its key hints say nothing true of it. */
+const TILE_A11Y = (id: string) => ({ 'aria-roledescription': undefined, 'aria-describedby': undefined, 'aria-labelledby': nameIdOf(id) })
+
 export function toFlowNodes(
   tree: VisibleTree,
   layout: BoardLayout,
@@ -166,6 +189,7 @@ export function toFlowNodes(
         ...(isFrame ? { dragHandle: '.gx-frame__header' } : {}),
         connectable: false,
         selectable: item.kind === 'entity',
+        ...a11yOf(item, id, isFrame),
         data,
       }
       entry = { key, dataKey, value: node }
@@ -192,7 +216,8 @@ export function toFlowNodes(
         dataKey,
         value: {
           id: deck.id, type: NODE_TYPE.deck, position: { x: box.x, y: box.y }, width: box.w, height: box.h, measured: { width: box.w, height: box.h },
-          zIndex: Z.card, className: 'gx-n-card', draggable: false, connectable: false, selectable: false, data,
+          zIndex: Z.card, className: 'gx-n-card', draggable: false, connectable: false, selectable: false,
+          ariaRole: 'group', domAttributes: TILE_A11Y(deck.id), data,
         },
       }
       cache.nodes.set(deck.id, entry)
@@ -223,6 +248,11 @@ export function toStubNodes(stubs: readonly BoundaryStub[], layout: BoardLayout,
       out.push({
         id: s.id, type: NODE_TYPE.stub, position: { x, y }, width: w, height: h, measured: { width: w, height: h },
         zIndex: Z.card, draggable: false, connectable: false, selectable: false,
+        // A fold chip has no button: its words are its data's.
+        ariaRole: 'group',
+        ...(s.folded
+          ? { ariaLabel: `${s.folded} more beside the board, ${s.weight} ${s.weight === 1 ? 'flow' : 'flows'} ${side}`, domAttributes: { 'aria-roledescription': undefined, 'aria-describedby': undefined } }
+          : { domAttributes: TILE_A11Y(s.id) }),
         data: { kind: 'stub', side, entity: s.entity, weight: s.weight, ...(s.folded ? { folded: s.folded } : {}) },
       })
       y += h + STUB_GAP

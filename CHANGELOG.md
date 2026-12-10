@@ -734,6 +734,16 @@ Every new capability ships behind its own switch, off by default.
     ranges from level 1, and containment without loops, answer as before. The check makes those
     statements longer (the largest the test sends parses at 3,124 against 1,992, where the
     service allows 200,000) and its 192 cases about a tenth slower on its small key.
+  - **The board's cards named for a screen reader (R8.2):** a screen reader met each card, island
+    and section of the new Graph canvas as an unnamed "group". The board is now named "Graph
+    board", and each card by its name as the card shows it (the business label in the Business
+    view). Each is described by what it is and how it stands, as its type line, pill, marks and
+    ports show it — "System, open, 6 applications, selected, 2 matches inside, edited in this
+    draft, 3 flows in, 2 out" — and a staged rename reads true at once. A "+N more" tile, a deck,
+    an alias or loop tile and a boundary chip are named by their buttons; a loading skeleton, and
+    an open container that only passes its one child through, draw nothing to name and are
+    hidden. Keyboard focus draws a ring around the card, as wide on screen at every zoom and kept
+    in forced colours, and the focused card rises above its neighbours as a pointed one does.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

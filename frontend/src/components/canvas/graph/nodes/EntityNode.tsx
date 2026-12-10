@@ -54,6 +54,7 @@ import { useChangeMark } from './useChangeMark'
 import { ruleAttributes, useRowRuleLooks, useRuleLook } from './useRuleLook'
 import { RuleChipRow } from '../../property-manager/DisplayRuleTagChips'
 import type { DisplayRuleTag } from '@/store/displayRuleMatchStore'
+import { CardA11y } from './CardA11y'
 
 /** How an entity reads: its name for this persona, its identifier, its type's look, and the
  *  system it lives in — and whether the reader shows its type's icon and names its type (the
@@ -90,6 +91,18 @@ function useEntityLook(id: string, node: LineageNode | undefined) {
   }
 }
 type Look = ReturnType<typeof useEntityLook>
+
+/** What a card's hidden description says of an entity, from what each view reads already
+ *  (`CardA11y`). */
+const a11yState = (entity: VisibleEntity, look: Look, noun: string) => ({
+  type: look.typeName,
+  container: entity.isContainer,
+  open: entity.expanded,
+  count: entity.childCount ?? (entity.loadedChildren > 0 ? entity.loadedChildren : null),
+  noun,
+  failed: entity.failed && entity.loadedChildren === 0,
+  empty: entity.empty,
+})
 
 function useChildNoun(childType: string | undefined, count: number): string {
   const type = useViewEntityType(childType ?? '')
@@ -521,6 +534,7 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
       {...painted.attrs}
     >
       {rule.look.frameKind && <span className="gx-rule-frame" aria-hidden />}
+      <CardA11y id={id} name={look.name} {...a11yState(entity, look, noun)} selected={selected} match={mark.match} matchesInside={mark.below} trace={traced?.role} change={change} changedInside={changedInside} />
       {mark.below > 0 && <MatchBadge id={id} count={mark.below} className="gx-match-corner" />}
       {changedInside && <ChangedInside />}
       {look.showsIcon && <IconTile icon={look.icon} color={look.color} />}
@@ -649,6 +663,7 @@ function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; 
       {...painted.attrs}
     >
       {rule.look.frameKind && <span className="gx-rule-frame" aria-hidden />}
+      <CardA11y id={id} name={look.name} {...a11yState(entity, look, noun)} selected={selected} match={mark.match} matchesInside={mark.below} change={change} />
       {/* Its header is the island, to a link drawn onto it (a drop in its body lands on nothing). */}
       <div id={`layer-node-${id}`} className="gx-frame__header gx-island__head relative flex items-center gap-3" style={{ height: chrome.header, paddingInline: chrome.pad }}>
         {look.showsIcon && <IconTile icon={look.icon} color={look.color} size={twoLines ? (entity.level === 1 ? 'lg' : 'md') : 'sm'} />}
@@ -700,6 +715,7 @@ function SectionView({ id, data, selected }: { id: string; data: EntityNodeData;
       {...painted.attrs}
     >
       {rule.look.frameKind && <span className="gx-rule-frame" aria-hidden />}
+      <CardA11y id={id} name={look.name} {...a11yState(entity, look, noun)} selected={selected} match={mark.match} matchesInside={mark.below} change={change} />
       <div id={`layer-node-${id}`} className="gx-frame__header gx-section__head relative flex items-center gap-2" style={{ height: chrome.header, paddingInline: chrome.pad }}>
         {look.showsIcon && <IconTile icon={look.icon} color={look.color} size="sm" />}
         <div className="gx-tab min-w-0 flex-1 flex items-center gap-2">
@@ -775,6 +791,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
       {...painted.attrs}
     >
       {rule.look.frameKind && <span className="gx-rule-frame" aria-hidden />}
+      <CardA11y id={id} name={look.name} {...a11yState(entity, look, noun)} selected={selected} match={mark.match} matchesInside={mark.below} trace={traced?.role} change={change} changedInside={changedBehind} />
       {mark.below > 0 && <MatchBadge id={id} count={mark.below} className="gx-match-corner" />}
       {changedBehind && <ChangedInside />}
       <div className="gx-rows-head relative flex items-center gap-2.5 px-2.5" style={{ height: t.cardH }}>
@@ -900,6 +917,7 @@ function SummaryView({ id, data, selected }: { id: string; data: EntityNodeData;
       {...painted.attrs}
     >
       {rule.look.frameKind && <span className="gx-rule-frame" aria-hidden />}
+      <CardA11y id={id} name={look.name} {...a11yState(entity, look, noun)} selected={selected} match={mark.match} matchesInside={mark.below} change={change} />
       {mark.below > 0 && <MatchBadge id={id} count={mark.below} className="gx-match-corner" />}
       <div className="gx-summary__head relative flex items-center gap-3 px-3 rounded-t-[15px]" style={{ height: t.heroH - KPI_ROW_H }}>
         {look.showsIcon && <IconTile icon={look.icon} color={look.color} />}

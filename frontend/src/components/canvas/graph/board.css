@@ -9,6 +9,18 @@
   /* React Flow's own selection outline: the board draws its own. */
   outline: none;
 }
+/* Keyboard focus: a ring around what has it, as wide on screen at every zoom, drawn as an outline
+   so forced colours keep it. Its own element over the card's edge: a card's outline is a change's,
+   a search's or a drop target's. */
+.gx-board .react-flow__node:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: calc(-4px * var(--gx-inv-zoom, 1));
+  border-radius: 17px;
+  outline: calc(2.5px * var(--gx-inv-zoom, 1)) solid rgb(var(--nx-accent-lineage-rgb));
+  pointer-events: none;
+  z-index: 1;
+}
 
 /* ── Cards ───────────────────────────────────────────────────── */
 
@@ -49,10 +61,12 @@
   border-color: rgb(255 255 255 / 0.16);
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.45), 0 16px 32px -14px rgb(0 0 0 / 0.75);
 }
-/* The pointed card rises above its neighbours, so the hover tools on its top edge are never
-   under the card above. Inline z-index is React Flow's: only !important outranks it. One above the
-   cards (`Z.card + 1`, set on the board by GraphBoard), so above every frame, its own included. */
-.gx-board .react-flow__node.gx-n-card:hover {
+/* The pointed card, and the one with keyboard focus, rises above its neighbours, so the tools on its
+   top edge and its focus ring are never under the card above. Inline z-index is React Flow's: only
+   !important outranks it. One above the cards (`Z.card + 1`, set on the board by GraphBoard), so
+   above every frame, its own included. */
+.gx-board .react-flow__node.gx-n-card:hover,
+.gx-board .react-flow__node.gx-n-card:focus-within {
   z-index: var(--gx-z-hover) !important;
 }
 /* A table's last column, when nothing follows it, rounds with the card. */

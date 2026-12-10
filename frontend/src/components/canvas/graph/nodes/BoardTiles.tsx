@@ -27,6 +27,7 @@ import { useBoardEntity, useTracing } from '../state/boardTrace'
 import { sameBoardNode, type BoardNode, type StubNodeData } from '../toFlow'
 import { ChangedInside } from './CardParts'
 import { PortRails } from './PortRails'
+import { nameIdOf } from '../a11y/ids'
 
 /** What a container's "+N more" stands for, as a noun: the one type it holds, plural ("tables") —
  *  else "items". */
@@ -83,6 +84,7 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
     <div className="relative h-full w-full">
       <button
         type="button"
+        id={nameIdOf(id)}
         className={cn('gx-more nodrag nopan relative h-full w-full rounded-[14px] border flex items-center gap-3 px-3 text-left disabled:cursor-default', !top && !tracing && 'pr-11', matches > 0 && 'gx-more--matches', lightClass(light))}
         data-tile-id={id}
         data-capped={capped || undefined}
@@ -157,7 +159,7 @@ export const SkeletonCard = memo(function SkeletonCard({ data }: NodeProps<Board
 /** A child another open container draws (it has two parents): drawn once, there, and here as a
  *  card saying so — its glyph, its name, where it is. Pointed at, it lights that card and the way
  *  to it; a click goes there. No ports: no line ends here. */
-export const AliasCard = memo(function AliasCard({ data }: NodeProps<BoardNode>) {
+export const AliasCard = memo(function AliasCard({ id, data }: NodeProps<BoardNode>) {
   const actions = useBoardActions()
   const focus = useBoardFocus()
   const alias = data.kind === 'alias' ? data : null
@@ -174,6 +176,7 @@ export const AliasCard = memo(function AliasCard({ data }: NodeProps<BoardNode>)
   return (
     <button
       type="button"
+      id={nameIdOf(id)}
       className="gx-alias nodrag nopan relative h-full w-full rounded-[14px] border border-dashed bg-canvas-elevated/80 flex items-center gap-2.5 px-2.5 text-left hover:bg-canvas-elevated transition-colors duration-150"
       style={{ borderColor: `${color}73` }}
       data-alias-of={alias.of}
@@ -243,6 +246,7 @@ function Stub({ id, data }: { id: string; data: StubNodeData }) {
   return (
     <button
       type="button"
+      id={nameIdOf(id)}
       className={cn(
         'gx-stub nodrag nopan relative h-full w-full rounded-xl border bg-canvas-elevated/95 flex items-center gap-2.5 px-2.5',
         'shadow-[0_1px_2px_rgb(0_0_0/0.06)] hover:shadow-[0_6px_16px_-6px_rgb(0_0_0/0.25)] transition-shadow duration-150',

@@ -19,6 +19,7 @@ import { useStep } from '../chrome/useStep'
 import { lightClass, useBoardFocus, useEntityLight } from '../state/boardFocus'
 import { useHiddenMatches } from '../state/boardMatches'
 import { sameBoardNode, type BoardNode, type DeckNodeData } from '../toFlow'
+import { nameIdOf } from '../a11y/ids'
 
 /** The glyphs fanned on a deck. */
 const FAN = 3
@@ -121,6 +122,7 @@ export const DeckTile = memo(function DeckTile({ id, data }: NodeProps<BoardNode
     <Popover.Root open={open} onOpenChange={(o) => { setOpen(o); if (!o) { setQuery(''); focus.show(null) } }}>
       <Popover.Trigger asChild>
         <button
+          id={nameIdOf(id)}
           type="button"
           className={cn('gx-deck nodrag nopan relative h-full w-full rounded-[14px] border flex items-center gap-3 px-3 text-left', matches > 0 && 'gx-has-match', lightClass(light))}
           data-tile-id={id}
