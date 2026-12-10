@@ -638,7 +638,8 @@ async function walk(page, { view }) {
     })
     if (!at) throw new Error('nothing open with its header on screen')
     await page.mouse.click(at.x, at.y, { button: 'right' })
-    await page.getByRole('button', { name: 'Focus inside', exact: true }).click()
+    // The board's menu reads as a menu: its items are menu items.
+    await page.getByRole('menuitem', { name: 'Focus inside', exact: true }).click()
     const open = at.id
     // The board glides to the container first, then becomes what it holds: the path says so.
     const path = page.locator('nav[aria-label="Where the board is"]')
@@ -1079,7 +1080,7 @@ async function walk(page, { view }) {
     const title = await node(page, draft.silver).locator('.gx-island__title, .gx-section__title').first().boundingBox()
     if (!title) throw new Error('SILVER\'s title is not on screen')
     await page.mouse.click(title.x + Math.min(title.width / 2, 24), title.y + title.height / 2, { button: 'right' })
-    await page.getByRole('button', { name: 'Add Child Entity', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Add Child Entity', exact: true }).click()
     const types = page.getByPlaceholder('Search entity types...')
     await types.waitFor({ timeout: 10_000 })
     await types.fill('dataset')
