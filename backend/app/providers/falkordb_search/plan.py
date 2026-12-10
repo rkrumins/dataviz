@@ -51,6 +51,7 @@ from backend.app.providers.falkordb_deep_search import (
     _build_within_hops_continuation,
     _collect_text_leaves,
     _conjuncts,
+    _distinct_nodes,
     _placements_of,
     _ref_urns,
     _scope_urn_sets_with_depths,
@@ -683,6 +684,10 @@ async def _anchor_ids(run: Run, labels: Sequence[str], entry: Dict[str, Any]
         elif roots:
             levels = f"[:{rel}*{int(group['lo'])}..{int(group['hi'])}]"
             step = f"(_a)-{levels}->(_w)" if group.get("up") else f"(_w)-{levels}->(_a)"
+            # From level 2, a route that passes no entity twice: FalkorDB
+            # follows trails, so a loop would bring one in.
+            if int(group["lo"]) > 1:
+                step = f"_ap = {step} WHERE {_distinct_nodes('_ap', '_ap')}"
             res = await run(
                 "UNWIND $_ids AS _wi MATCH (_w) WHERE ID(_w) = _wi "
                 f"MATCH {step} "

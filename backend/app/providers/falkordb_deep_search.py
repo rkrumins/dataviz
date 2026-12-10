@@ -1089,11 +1089,12 @@ class _Compiler:
         left, right = _AXIS_ARROWS[p.axis]
         pattern = f"({v}){left}[:{rel}{steps}]{right}({r})"
         where = [f"ID({r}) <> ID({v})"]
-        # A route never passes an entity twice. FalkorDB already never walks
-        # on from one it has visited, but a route may end on one; that adds
-        # no relative while the range starts at one hop (a shorter route
+        # A route never passes an entity twice, along lineage or down and up
+        # the tree alike: FalkorDB follows trails — never a relationship
+        # twice, but an entity again — so a loop could bring one in. That
+        # adds no relative while the range starts at one hop (a shorter route
         # reaches it), and a wrong one past it.
-        simple = p.axis in LINEAGE_AXES and lo > 1
+        simple = lo > 1
         if p.edge is not None or simple:
             pattern = f"_xp{k} = {pattern}"
         if simple:
@@ -2090,8 +2091,13 @@ def within_hops_parts(
                     k = f"{idx}_{j}"
                     chain = (f"(anchor)-[:{crel}*{max(1, lo)}..{hi}]->(_whX{k})" if g.get("up")
                              else f"(anchor)<-[:{crel}*{max(1, lo)}..{hi}]-(_whX{k})")
-                    one.append(f"ANY(_whB{k} IN [{chain} WHERE {_ident_match(ident, f'_whX{k}', p)} | true] "
-                               f"WHERE _whB{k})")
+                    test = _ident_match(ident, f'_whX{k}', p)
+                    # From level 2, a chain that passes no entity twice (a
+                    # loop would bring one in).
+                    if lo > 1:
+                        chain = f"_whQ{k} = {chain}"
+                        test += f" AND {_distinct_nodes(f'_whQ{k}', f'_whq{k}')}"
+                    one.append(f"ANY(_whB{k} IN [{chain} WHERE {test} | true] WHERE _whB{k})")
                 tests.append(" OR ".join(one))
             where = (" WHERE " + " AND ".join(conds)) if conds else ""
             parts.append(
@@ -2103,12 +2109,15 @@ def within_hops_parts(
             crel = "|".join(_sanitize_label(t) for t in entry.get("containment") or ())
             top = max(int(g["hi"]) for g in groups)
             alts: List[str] = []
-            for g in groups:
+            for j, g in enumerate(groups):
                 p = f"_whUrns{pid}"
                 pid += 1
                 params[p] = list(g["urns"])
+                # From level 2, a chain up that passes no entity twice.
+                once = (f" AND {_distinct_nodes(f'_whC{idx}', f'_whc{idx}_{j}')}"
+                        if int(g["lo"]) > 1 else "")
                 alts.append(f"({_ident_match(ident, f'_whG{idx}', p)} AND length(_whC{idx}) >= {int(g['lo'])} "
-                            f"AND length(_whC{idx}) <= {int(g['hi'])})")
+                            f"AND length(_whC{idx}) <= {int(g['hi'])}{once})")
             parts.append(
                 f"MATCH {pattern} MATCH _whC{idx} = (anchor)<-[:{crel}*0..{top}]-(_whG{idx}) "
                 f"WHERE " + " AND ".join(["(" + " OR ".join(alts) + ")"] + conds)

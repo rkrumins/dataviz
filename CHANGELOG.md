@@ -644,6 +644,19 @@ Every new capability ships behind its own switch, off by default.
     nothing hanging below the top level, an open card that holds nothing is drawn as a summary
     card, wider than a closed one, and the grid spaced every card at a closed card's width, so it
     overlapped the card beside it. Each column is now as wide as the widest card.
+  - **Containment ranges from level 2 pass no entity twice (R7.9):** where containment loops — two
+    folders inside each other — a search for what lies two or more levels inside an entity, or
+    above it, could go round the loop: with L1 and L2 inside each other and L3 in L1, "inside L1,
+    from level 2" found L3, by L1 → L2 → L1 → L3. FalkorDB 4.20 and later follow a range by
+    trails, which never take a relationship twice but may pass an entity again (4.18 could already
+    end a route on an entity it had passed). Every engine now counts a route only when it passes no
+    entity twice, as lineage ranges past one hop already did, and so does the reference the engines
+    are held to; a new live test in CI's live job holds them to it over loops, diamonds and
+    folders with two parents (45 of its 192 cases differed before). With the preview off this
+    fixes saved searches, views and rules that ask for ancestors or descendants from level 2;
+    ranges from level 1, and containment without loops, answer as before. The check makes those
+    statements longer (the largest the test sends parses at 3,124 against 1,992, where the
+    service allows 200,000) and its 192 cases about a tenth slower on its small key.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a
