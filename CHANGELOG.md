@@ -770,6 +770,12 @@ Every new capability ships behind its own switch, off by default.
     in a draft — and they stay while Tab moves into them. An open container's link handle shows in
     its header, and a section's header tools show, the same way. A card a click focused shows
     them only under the pointer, as before.
+  - **The board says what changed (R8.2):** a screen reader hears what each action did — "Finance
+    opened, 8 inside", "Finance closed", "Showing 24 of 340 in Orders", where a go-to landed
+    ("Now at Orders, in Sales"), where focusing inside or backing out left the board, the
+    arrangement, a trace begun and left, and a selection of several ("3 selected"). Focus moves
+    aren't said, since each card is read as it takes focus, and neither is what a notice or the
+    trace's progress already says.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

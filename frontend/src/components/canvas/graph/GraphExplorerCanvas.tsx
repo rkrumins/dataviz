@@ -136,6 +136,8 @@ import { overviewBlocks, type OverviewBlock } from './model/overview'
 import { nudgeCamera, planIsDone, revealCamera, revealPlan } from './model/reveal'
 import { BoardCursor, BoardCursorContext } from './state/boardCursor'
 import { BoardTabStop } from './a11y/BoardTabStop'
+import { BoardAnnouncer } from './state/boardAnnouncer'
+import { BoardStatus } from './a11y/BoardStatus'
 import { readingOrder, type ReadingOrder } from './a11y/readingOrder'
 import { useBoardKeys } from './a11y/useBoardKeys'
 import { moreTileId, type VisibleTree } from './model/types'
@@ -301,6 +303,8 @@ interface PendingReveal {
 
 /** What an entity is called on the board, for a note about where a reveal landed. */
 const nameOf = (node: LineageNode | undefined, id: string) => String(node?.data?.label ?? id)
+/** The arrangements by the names the board's switch gives them. */
+const ARRANGEMENT_NAMES = { nested: 'Islands', flow: 'Flow', tree: 'Tree' } as const
 
 // ── The functions the board reads while it renders ───────────────
 // Each is made here, outside any render, from what it reads: memoised across renders, a function
@@ -851,6 +855,22 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const showDirection = usePreferencesStore((s) => s.showEdgeDirection)
   const frostedCards = usePreferencesStore((s) => s.frostedCards) ?? false
   const selectedIds = useCanvasStore((s) => s.selectedNodeIds)
+  // ── What the board says: its status region (BoardAnnouncer) ────
+  const [announcer] = useState(() => new BoardAnnouncer())
+  const say = announcer.say
+  /** An entity's name as the board has it loaded — or the trace has it. */
+  const nameAt = useStableCallback((id: string) => nameOf(latest.current.nodeIndex.get(id) ?? traceRef.current.entities.get(id), id))
+  // A selection of several, said as it changes ("3 selected"); one card's is read with the card. The
+  // count last said is kept, so the selection a trace gives back on its way out is not said again.
+  const heardSelection = useRef(selectedIds.length)
+  useEffect(() => {
+    const n = selectedIds.length
+    const was = heardSelection.current
+    heardSelection.current = n
+    if (n === was || tracingRef.current) return
+    if (n >= 2) say(`${n.toLocaleString()} selected`)
+    else if (n === 0 && was >= 2) say('Nothing selected')
+  }, [selectedIds.length, say])
   // Tree: a line to a card a row folded away meets its deck.
   const onBoard = useMemo(() => (layout.foldedTo ? foldIntoDecks(drawn, layout.foldedTo) : drawn), [drawn, layout])
   // A trace's lines are what it shows: drawn at rest, whatever the board does with its own.
@@ -1424,6 +1444,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       const root = path.at(-1)
       if (root && childrenOf(latest.current.containment, root).length === 0) void latest.current.loadChildren(root)
       pendingFrame.current = { pulse: opts.pulse ?? (cameFrom && !path.includes(cameFrom) ? cameFrom : undefined) }
+      if (root !== cameFrom) say(root ? `Now inside ${nameAt(root)}` : 'Now at the top level')
     }
     // The new board is framed once more when its lineage lands, unless the reader moves first.
     reframed.current = false
@@ -1599,7 +1620,16 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     pendingReveal.current?.landed?.(LANDED_NOWHERE)
     // Under Show only or Hide, what the reader goes to is drawn all the same (a trace's own aside).
     if (!tracingRef.current) keepRevealed([id])
-    const pending: PendingReveal = { id, path, landed: resolve }
+    // Where it landed, said: the entity and what holds it (in a trace, the entity alone).
+    const landed = (outcome: RevealOutcome) => {
+      if (outcome.landedOn === 'hit' && outcome.urn) {
+        const at = nameAt(outcome.urn)
+        const parent = tracingRef.current ? undefined : latest.current.containment.parentEdgeOf.get(outcome.urn)?.source
+        say(tracingRef.current ? `Now at ${at}` : parent ? `Now at ${at}, in ${nameAt(parent)}` : `Now at ${at}, at the top level`)
+      }
+      resolve(outcome)
+    }
+    const pending: PendingReveal = { id, path, landed }
     pendingReveal.current = pending
     // The reader asked for the camera: the board is not framed over it when its lineage lands.
     cameraTouched.current = true
@@ -1612,11 +1642,11 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       // (a trace never focuses inside).
       if (!tracingRef.current && isDrawable(id, L.nodeIndex.get(id))) {
         goTo(path ?? pathTo(id), { pulse: id })
-        resolve({ landedOn: 'hit', urn: id, displayName: nameOf(L.nodeIndex.get(id), id) })
+        landed({ landedOn: 'hit', urn: id, displayName: nameOf(L.nodeIndex.get(id), id) })
         return
       }
       const deepest = [...(path ?? pathTo(id))].reverse().find((step) => revealBoxOf(step))
-      resolve(deepest ? { landedOn: 'ancestor', urn: deepest, displayName: nameOf(L.nodeIndex.get(deepest), deepest) } : LANDED_NOWHERE)
+      landed(deepest ? { landedOn: 'ancestor', urn: deepest, displayName: nameOf(L.nodeIndex.get(deepest), deepest) } : LANDED_NOWHERE)
     }, REVEAL_GIVE_UP_MS)
   }))
   // ── Trace: in and out ──────────────────────────────────────────
@@ -1681,12 +1711,14 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     browseSnap.current = null
     setHeldSelection(null)
     if (snap) {
-      // Put back as it was, opening nothing.
+      // Put back as it was, opening nothing — the reader's own selection, not one to say again.
+      heardSelection.current = snap.nodes.length
       useCanvasStore.setState({ selectedNodeIds: snap.nodes, selectedEdgeIds: snap.edges })
       if (snap.camera && rf) void rf.setViewport(snap.camera, { duration: reducedMotion() ? 0 : MORPH_MS, ease: easeOut, interpolate: 'linear' })
       // A board never framed before the trace is framed once it is drawn again.
       else pendingFrame.current = {}
     }
+    say('Left the trace')
     return true
   })
   // ── The trace's session: its history in this view, links, kept traces and the dock ──
@@ -1726,7 +1758,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     if (picked.length === 0) return
     const L = latest.current
     const urnOf = (id: string) => String((L.nodeIndex.get(id) ?? traceRef.current.entities.get(id))?.data?.urn ?? id)
-    startSession(picked.slice(0, MAX_TRACE_SEEDS).map(urnOf), direction, () => {
+    const seeds = picked.slice(0, MAX_TRACE_SEEDS)
+    startSession(seeds.map(urnOf), direction, () => {
+      say(seeds.length === 1 ? `Tracing ${nameAt(seeds[0])}` : `Tracing ${seeds.length.toLocaleString()} entities`)
       if (picked.length > MAX_TRACE_SEEDS) {
         notify('warning', `Tracing the first ${MAX_TRACE_SEEDS} of ${picked.length.toLocaleString()} selected entities.`)
       }
@@ -1937,17 +1971,34 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       const before = boxOf(L.layout, L.visible, id)
       if (before) anchor.current = { id, before }
       following.current = null
-      if (tracingRef.current) { toggleInTrace(id); return }
+      // Said: opened, with how many it holds where that is known (in a trace, on the lineage) — or closed.
+      const opened = () => {
+        const count = item?.kind === 'entity' ? item.childCount : null
+        say(count != null ? `${nameAt(id)} opened, ${count.toLocaleString()} inside` : `${nameAt(id)} opened`)
+      }
+      if (tracingRef.current) {
+        const wasOpen = item?.kind === 'entity' && item.expanded
+        toggleInTrace(id)
+        if (wasOpen) say(`${nameAt(id)} closed`)
+        else opened()
+        return
+      }
       const open = explorer.getState().toggle(id)
       if (open) {
         if (childrenOf(L.containment, id).length === 0) void L.loadChildren(id)
+        opened()
       } else {
         L.cancelChildLoad(id)
+        say(`${nameAt(id)} closed`)
       }
     },
     showMore: (ownerId) => {
       // In a trace, the trace's own windows.
-      if (tracingRef.current) { traceRef.current.showMore(ownerId); return }
+      if (tracingRef.current) {
+        traceRef.current.showMore(ownerId)
+        say(ownerId == null ? 'Showing more at the top level' : `Showing more in ${nameAt(ownerId)}`)
+        return
+      }
       const L = latest.current
       const room = L.visible.budget?.room ?? Infinity
       if (ownerId == null) {
@@ -1969,6 +2020,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         }
         if (root) void L.loadChildren(root)
         else void loadMoreTopLevel()
+        say(root ? `Showing more in ${nameAt(root)}` : 'Showing more at the top level')
         return
       }
       const item = L.visible.items.get(ownerId)
@@ -1988,6 +2040,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       }
       const next = explorer.getState().showMore(ownerId, display, loaded)
       if (next > loaded && L.pagerHasMore(ownerId) !== false) void L.loadChildren(ownerId)
+      const total = item?.kind === 'entity' && item.childCount != null ? Math.max(item.childCount, item.loadedChildren) : null
+      say(total != null
+        ? `Showing ${Math.min(next, total).toLocaleString()} of ${total.toLocaleString()} in ${nameAt(ownerId)}`
+        : `Showing ${next.toLocaleString()} in ${nameAt(ownerId)}`)
     },
     openDetails: (id) => {
       useCanvasStore.getState().selectNode(id)
@@ -2689,6 +2745,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         drag, the toolbar, a chevron — not only a pan or a zoom of the board). */}
     <div className={cn('w-full h-full relative flex flex-col', className)}
       onPointerDownCapture={letGo} onKeyDownCapture={letGo}>
+      {/* What the board's actions changed, said to a screen reader: the same region in and out of a
+          trace. */}
+      <BoardStatus announcer={announcer} />
       <CanvasToolRow
         lead={(
           <BoardLead
@@ -2705,6 +2764,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
               anchor.current = still && before ? { id: still, before, morph: true } : null
               following.current = null
               explorer.getState().setArrangement(a)
+              say(`Arranged as ${ARRANGEMENT_NAMES[a]}`)
             }}
             onOpenLevel={() => expandBelow.expand(rootEntities, false)}
             onCloseAll={() => {
@@ -2879,7 +2939,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
               glide={glide}
               keys={boardKeys}
             >
-              <BoardTabStop board={tabStopBoard} />
+              <BoardTabStop board={tabStopBoard} onGaveUp={(id) => say(`Couldn’t bring ${nameAt(id)} into view — focus is on the board`)} />
               {namedLanes.length > 0 && <LaneLabels lanes={namedLanes} />}
               {shownArrangement === 'flow' && layout.columns && <FlowHeaders columns={layout.columns} grid={layout.grid} />}
               <OverviewLayer blocks={overview} colorOf={overviewColor} />

@@ -9,6 +9,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { changeOf, chevronOf, mount, nodeEl, press, resetBoard, settled } from './boardEditKit'
 import { expectNoAxe, type KnownFinding } from '@/test/axe'
 import { useCanvasStore } from '@/store/canvas'
+import { revealNodeOnCanvas } from '@/store/canvasReveal'
 import { nameOf } from '@/harness/graphFixtures'
 import { stageNodeEdit } from '@/features/versioning/model/stageNodeEdit'
 import { descIdOf, nameIdOf } from '../a11y/ids'
@@ -280,6 +281,58 @@ describe('one tab stop, and the keys', () => {
     const { timings } = gx.read()
     expect(timings['board.toFlow']).toBeUndefined()
     expect(timings['board.layout']).toBeUndefined()
+  })
+})
+
+describe('what the board says', () => {
+  const region = () => document.querySelector<HTMLElement>('[data-gx-status]')
+  const said = (text: string) => waitFor(() => expect(region()?.textContent).toBe(text))
+
+  it('says what opening, closing and showing more did, and the arrangement', async () => {
+    // 14 systems: the domain's window draws 12, and its tile shows the rest.
+    await mount({ draft: false, more: { systems: 14 } })
+    expect(region()).toHaveAttribute('role', 'status')
+    const finance = nameOf('d:0')
+    await act(async () => { fireEvent.click(chevronOf('d:0')) })
+    await said(`${finance} opened, 14 inside`)
+    await waitFor(() => expect(nodeEl('more:d:0')).not.toBeNull())
+    await settled()
+    await act(async () => { fireEvent.click(nodeEl('more:d:0')!.querySelector<HTMLElement>('button[aria-label^="Show more"]')!) })
+    await said(`Showing 14 of 14 in ${finance}`)
+    await act(async () => { fireEvent.click(chevronOf('d:0')) })
+    await said(`${finance} closed`)
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Flow' })) })
+    await said('Arranged as Flow')
+  })
+
+  it('says where a go-to landed, and where focusing inside and backing out leave the board', async () => {
+    await mount({ draft: false })
+    await act(async () => { revealNodeOnCanvas('d:2/s:1') })
+    await said(`Now at ${nameOf('d:2/s:1')}, in ${nameOf('d:2')}`)
+    await act(async () => { fireEvent.contextMenu(nodeEl('d:1')!) })
+    await act(async () => { fireEvent.click(screen.getByText('Focus inside')) })
+    await said(`Now inside ${nameOf('d:1')}`)
+    await act(async () => { fireEvent.click(screen.getByTitle('Back out to the whole graph')) })
+    await said('Now at the top level')
+  })
+
+  it('says a selection of several, and a trace begun and left — from the one region throughout', async () => {
+    await mount({ draft: false })
+    const el = region()
+    await act(async () => { useCanvasStore.getState().setSelection(['d:0', 'd:1', 'd:2']) })
+    await said('3 selected')
+    await press('t')
+    await said('Tracing 3 entities')
+    await waitFor(() => expect(document.querySelector('[data-trace-role="focus"]')).not.toBeNull(), { timeout: 8000 })
+    expect(region()).toBe(el)
+    await press('Escape')
+    await said('Left the trace')
+    // The selection the trace gave back is the reader's own: not said again.
+    await act(() => new Promise((r) => setTimeout(r, 300)))
+    expect(region()?.textContent).toBe('Left the trace')
+    expect(region()).toBe(el)
+    await act(async () => { useCanvasStore.getState().setSelection([]) })
+    await said('Nothing selected')
   })
 })
 
