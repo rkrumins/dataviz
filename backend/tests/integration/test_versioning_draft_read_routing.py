@@ -231,8 +231,11 @@ async def _run_large() -> None:
     ContextEngine._resolve_ontology = _noop
     data_source_repo.get_data_source_orm = _no_ds
     try:
-        # Two changes: overlaid on main's reader.
+        # Two changes: overlaid on main's reader. The draft's freshness, which its canvas polls, says
+        # where its reads go, as each step below does; main's says nothing.
         assert isinstance((await _for_workspace(ds, small)).provider, DraftOverlayProvider)
+        assert (await svc.branch_freshness(graph_id=gid, branch_id=small))["reads_from"] == "overlay"
+        assert (await svc.branch_freshness(graph_id=gid, branch_id=main))["reads_from"] is None
 
         # Four: read from Postgres a page at a time, its patch set never built; its search runs on
         # main's reader, and says so.
@@ -240,6 +243,7 @@ async def _run_large() -> None:
         e = await _for_workspace(ds, large)
         assert isinstance(e.provider, VersionedBranchProvider)
         assert e.provider._branch == large and e._branch_id == large
+        assert (await svc.branch_freshness(graph_id=gid, branch_id=large))["reads_from"] == "postgres"
         assert isinstance(e.provider._search_base, VersionedBranchProvider)
         assert e.provider._search_base._branch == main
         assert e.provider.is_overlay and e.provider.search_scope_note == DRAFT_SEARCH_NOTE
@@ -256,10 +260,12 @@ async def _run_large() -> None:
         # A published draft reads as main: an empty patch set, overlaid whatever it changed.
         await svc.publish(graph_id=gid, branch_id=large, actor="u", message="publish")
         assert isinstance((await _for_workspace(ds, large)).provider, DraftOverlayProvider)
+        assert (await svc.branch_freshness(graph_id=gid, branch_id=large))["reads_from"] == "overlay"
 
         # What main changed since a draft branched counts too, as the overlay rewinds it: the
         # small draft's two changes and the five main took in since make seven.
         assert isinstance((await _for_workspace(ds, small)).provider, VersionedBranchProvider)
+        assert (await svc.branch_freshness(graph_id=gid, branch_id=small))["reads_from"] == "postgres"
 
         # Over a published graph past DRAFT_PG_MAIN_MAX (main holds six now), its top level, type
         # lists and search would read too much of main from Postgres: it stays overlaid.
@@ -286,7 +292,7 @@ def test_a_draft_past_the_cutoff_is_read_from_postgres_a_page_at_a_time():
     """A draft that changed more than ``DRAFT_OVERLAY_MAX`` entities, counting what main changed
     since it branched, is read from Postgres a page at a time and never overlaid, unless main holds
     more than ``DRAFT_PG_MAIN_MAX``; a published draft, and a fork's, are overlaid whatever their
-    size."""
+    size. The draft's freshness says which, as its reads do."""
     asyncio.run(_run_large())
 
 

@@ -428,7 +428,8 @@ export function CanvasVersioningBar({
         <DigestChip workspaceId={workspaceId} graphId={graphId} onOpen={() => setDigestOpen(true)} />
         <RefreshingBadge workspaceId={workspaceId} graphId={graphId} />
         {/* Which store serves reads: says nothing while published is on FalkorDB. */}
-        <ReadRouteChip workspaceId={workspaceId} graphId={graphId} isDraft={isDraft} />
+        <ReadRouteChip workspaceId={workspaceId} graphId={graphId} isDraft={isDraft}
+          draftReadsFrom={freshness.data?.readsFrom} />
         {/* Publish → rollup visibility for hand-built models: when the published head
             advances, poll aggregation readiness and show Syncing → Synced. */}
         <AggregationSyncChip dataSourceId={dataSourceId} mainHeadSeq={mainHead} enabled={isBlankModel} />

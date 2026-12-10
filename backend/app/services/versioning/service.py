@@ -11071,7 +11071,7 @@ class GraphVersioningService:
         ``saved_since`` {commits, changes, by (most commits first, then the latest), capped} —
         ``viewer``'s own commits aside, and of others' only the newest ``_SAVED_SINCE_SCAN``. With
         ``viewer``, what they may do with it (``access``), so a write lost to a change of level
-        shows on the next poll."""
+        shows on the next poll. For a draft, where its canvas reads go (``reads_from``)."""
         async with self._session() as s:
             graph = await s.get(GraphORM, graph_id)
             branch = await s.get(BranchORM, branch_id)
@@ -11127,7 +11127,14 @@ class GraphVersioningService:
                 groups = await self._viewer_groups(s, viewer, graph_id=graph_id)
                 role = (await self._my_roles(s, [branch], viewer.actor, groups)).get(branch.id)
                 out["access"] = self._access(branch, role, viewer)
-            return out
+            draft = branch.kind != "main"
+        # Where the draft's canvas reads go, as its reads decide it (:meth:`draft_reads_from`). Kept
+        # per the draft's version: a poll counts again only once the draft or main has moved.
+        out["reads_from"] = await self.draft_reads_from(
+            graph_id=graph_id, branch_id=branch_id,
+            version=await self.overlay_version(graph_id=graph_id, branch_id=branch_id),
+        ) if draft else None
+        return out
 
     async def draft_people(self, *, graph_id: str, branch_id: str, limit: int = 200) -> dict:
         """Who to tell what became of a draft: its ``people`` — its owner, its members (people; a

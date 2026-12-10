@@ -2,7 +2,8 @@
  * ReadRouteChip — says which store the canvas is reading from, from the watermark's `readRoute`
  * (the server's own routing rule). Published on FalkorDB is the steady state and says nothing, so
  * the bar can stay empty on main; Postgres while the projection catches up, and every draft
- * (always an overlay on whatever serves main), do. The Business view names no store: it says
+ * (an overlay on whatever serves main, or past the cutoff its freshness names, read from Postgres),
+ * do. The Business view names no store: it says
  * nothing while FalkorDB serves published, draft or not, and only that reads may be slower while
  * Postgres stands in. The watermark hook is mocked.
  */
@@ -81,6 +82,20 @@ describe('ReadRouteChip', () => {
     wm = { ...WM, providerId: null, providerName: null }
     render(<ReadRouteChip workspaceId="ws1" graphId="g1" isDraft />)
     expect(screen.getByText('Serving from FalkorDB · Default graph store · draft overlay')).toBeInTheDocument()
+  })
+
+  it('says a draft too large to lay over published is served from Postgres, and why', async () => {
+    render(<ReadRouteChip workspaceId="ws1" graphId="g1" isDraft draftReadsFrom="postgres" />)
+    const chip = screen.getByText('Serving from Postgres (large draft)')
+    expect(document.body.textContent).not.toMatch(/FalkorDB|overlay/)
+    await userEvent.setup().hover(chip)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      'This draft changed too much to be laid over published as it is read')
+  })
+
+  it('says a draft the server lays over published is a draft overlay', () => {
+    render(<ReadRouteChip workspaceId="ws1" graphId="g1" isDraft draftReadsFrom="overlay" />)
+    expect(screen.getByText('Serving from FalkorDB · Falkor West · draft overlay')).toBeInTheDocument()
   })
 
   it('overlays a draft on Postgres while published catches up', () => {
