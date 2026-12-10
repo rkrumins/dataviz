@@ -40,6 +40,11 @@ export interface BoardActions {
   /** Its link handle is pressed at a point on screen: a new link is drawn from it (a change to the
    *  data) — dragged to its target, or, a click, armed until the target is clicked. */
   connect: (id: string, at: { x: number; y: number }) => void
+  /** Its grip is pressed from the keyboard: where to move it is asked (Move to another parent). */
+  moveTo?: (id: string) => void
+  /** Its link handle is pressed from the keyboard, at a point on screen: what to link it to is
+   *  asked (Link to…). */
+  linkTo?: (id: string, at: { x: number; y: number }) => void
 }
 
 const noop = () => {}

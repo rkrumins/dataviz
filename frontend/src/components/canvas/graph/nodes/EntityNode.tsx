@@ -55,6 +55,7 @@ import { ruleAttributes, useRowRuleLooks, useRuleLook } from './useRuleLook'
 import { RuleChipRow } from '../../property-manager/DisplayRuleTagChips'
 import type { DisplayRuleTag } from '@/store/displayRuleMatchStore'
 import { CardA11y } from './CardA11y'
+import { RowsList } from './RowsList'
 import { useCardKeyed, useCardTab } from '../state/boardCursor'
 
 /** How an entity reads: its name for this persona, its identifier, its type's look, and the
@@ -104,6 +105,8 @@ const a11yState = (entity: VisibleEntity, look: Look, noun: string) => ({
   failed: entity.failed && entity.loadedChildren === 0,
   empty: entity.empty,
 })
+
+const upperFirst = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 function useChildNoun(childType: string | undefined, count: number): string {
   const type = useViewEntityType(childType ?? '')
@@ -273,9 +276,10 @@ function CardNote({ id, entity }: { id: string; entity: VisibleEntity }) {
 const TOOL = 'nodrag nopan w-[22px] h-[22px] rounded-md flex items-center justify-center text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/10'
 const INLINE_TOOL = 'bg-canvas-elevated/90 shadow-sm'
 
-/** Drag an entity by it to move it inside another — a change to the data (edit/useGripMove.ts).
- *  Offered while the board takes edits; React Flow never drags a card by it (`nodrag`), so a plain
- *  drag of the card still only arranges the view. */
+/** Drag an entity by it to move it inside another — a change to the data (edit/useGripMove.ts) —
+ *  or press it from the keyboard, which asks where to (Move to another parent). Offered while the
+ *  board takes edits; React Flow never drags a card by it (`nodrag`), so a plain drag of the card
+ *  still only arranges the view. */
 function Grip({ id, name, className }: { id: string; name: string; className: string }) {
   const tab = useCardTab()
   const actions = useBoardActions()
@@ -286,7 +290,11 @@ function Grip({ id, name, className }: { id: string; name: string; className: st
       aria-label={`Move ${name} to another parent`}
       title="Drag to move it inside another entity, or to the top level"
       onPointerDown={(e) => { e.stopPropagation(); actions.grip(id, e) }}
-      onClick={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation()
+        // Enter or Space on it — a click no pointer made: where to move it is asked instead.
+        if (e.detail === 0) actions.moveTo?.(id)
+      }}
     >
       <GripVertical className="w-3.5 h-3.5" />
     </button>
@@ -767,6 +775,8 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
   const entity = data.entity
   const facts = useFacts(node, t.facts)
   const noun = useChildNoun(look.childNoun, entity.childCount ?? entity.loadedChildren)
+  // Its rows' list is named for what they are, however many ("Columns of orders").
+  const listNoun = useChildNoun(look.childNoun, 2)
   // Rows the search's Show only or Hide left out, and the rows Show more can still bring.
   const left = entity.filteredOut ?? 0
   const beyond = entity.hiddenChildren == null ? null : entity.hiddenChildren - left
@@ -823,8 +833,10 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
         <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} editable={!change?.startsWith('removed')} filterable />
         <PortRails end={id} />
       </div>
-      <div className="gx-rows-list">
-        {entity.rows.map((rowId, i) => <ColumnRow key={rowId} id={rowId} index={i} color={look.color} card={id} rule={rowRules[i]} icon={look.showsIcon} identity={look.identityProperty} />)}
+      <RowsList
+        rows={entity.rows} label={`${upperFirst(listNoun)} of ${look.name}`} tab={tab}
+        row={(rowId, i, active) => <ColumnRow key={rowId} id={rowId} index={i} color={look.color} card={id} rule={rowRules[i]} icon={look.showsIcon} identity={look.identityProperty} active={active} />}
+      >
         {entity.rows.length === 0 && entity.loading && [0, 1, 2].map((i) => (
           <div key={i} className="flex items-center gap-2 px-3 border-t border-black/[0.045] dark:border-white/[0.05]" style={{ height: t.rowH }}>
             <span className="h-2 rounded-full bg-black/[0.07] dark:bg-white/[0.08] animate-pulse" style={{ width: `${55 - i * 12}%` }} />
@@ -840,7 +852,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
             {exact ? 'No columns match' : columnFilter?.found ? 'No loaded column matches' : 'Looking for matching columns…'}
           </div>
         )}
-      </div>
+      </RowsList>
       {(entity.hiddenChildren == null || entity.hiddenChildren > 0 || entity.failed) && (
         <div className="gx-detail absolute inset-x-0 bottom-0 flex items-center px-3 rounded-b-[13px] border-t border-black/[0.05] dark:border-white/[0.06] bg-black/[0.015] dark:bg-white/[0.02]" style={{ height: t.rowsFooter }}>
           {entity.failed ? (

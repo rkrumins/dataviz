@@ -792,6 +792,19 @@ Every new capability ships behind its own switch, off by default.
     landing on a hit warms its way up, Enter goes there, and the keys follow it to its row once it
     is loaded. The Structure and Types tabs each name a panel that is there. After a rename, from
     F2 or a card's menu, focus goes back where it was: the card, or the navigator's list.
+  - **Decks, a table's columns, and a card's grip and link handle from the keyboard (R8.2):** a
+    deck's list (Tree's stack of folded cards) is read as a list of its cards, named by its
+    heading: from its find box or the list itself, ↑ and ↓ move through it, Enter shows the card in
+    its row, and → or Shift+Enter shows it and opens it. A table's columns are read as a list,
+    "Columns of accounts", each column named with its type and marks. → steps into it from the
+    table's card, at the selected column or the first; ↑ and ↓, Home and End move and select (with
+    Ctrl or ⌘, only move); Space adds a column to the selection; ← goes back to the card. F2, T,
+    Delete and the other keys act on the column the list stands on. A click on a column now puts
+    the keys there too — before, they stayed with the table's card, so F2 or Delete after clicking
+    a column could act on the table. In a draft, Enter on a card's grip asks where to move it, and
+    Enter on its link handle opens "Link to…"; a column's link handle is for the pointer only (C,
+    or the menu's "Link to…", link from the keyboard). When "Move to another parent" or "Link to…"
+    closes, focus goes back to the card, from the menu as from these keys.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

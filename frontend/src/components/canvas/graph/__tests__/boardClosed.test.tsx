@@ -56,7 +56,7 @@ describe('a deck', () => {
     // Open, its list finds them by name.
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: /more/ }))
-    await user.type(await screen.findByRole('textbox', { name: /Find in these/ }), 'ledg')
+    await user.type(await screen.findByRole('combobox', { name: /Find in these/ }), 'ledg')
     const list = screen.getByRole('listbox')
     await waitFor(() => expect(within(list).getAllByRole('option').map((o) => o.getAttribute('data-deck-row'))).toEqual(['s:7']))
   })

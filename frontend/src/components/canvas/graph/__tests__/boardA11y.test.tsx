@@ -4,7 +4,7 @@
  * rule.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { changeOf, chevronOf, mount, nodeEl, press, resetBoard, settled, stageSystem } from './boardEditKit'
@@ -468,6 +468,42 @@ describe('focus kept after an action', () => {
     expect(await (window as unknown as { __gxSettled: () => Promise<boolean> }).__gxSettled()).toBe(true)
   }, { timeout: 15_000 })
 
+  it('gives focus back to the card once Move to another parent… or Link to…, asked from its keys, closes', async () => {
+    await mount({ draft: true })
+    await open('d:0')
+    const id = 'd:0/s:1'
+    /** The card focused from the keys: its tools show, and Tab reaches them. */
+    const keyed = async () => {
+      await act(async () => { fireEvent.keyDown(document.body, { key: 'Tab' }) })
+      await focusOn(id)
+    }
+    const tool = (selector: string) => waitFor(() => {
+      const el = nodeEl(id)!.querySelector<HTMLElement>(selector)
+      expect(el).not.toBeNull()
+      return el!
+    })
+    // Enter on its grip: the dialog takes focus, and the card's tools go with the card's focus.
+    await keyed()
+    const grip = await tool('[aria-label$="to another parent"]')
+    await act(async () => { grip.focus() })
+    await act(async () => { fireEvent.click(grip, { detail: 0 }) })
+    const dialog = await screen.findByRole('dialog', { name: `Move ${nameOf(id)} to another parent` })
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true))
+    await act(async () => { fireEvent.keyDown(document.activeElement!, { key: 'Escape' }) })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /to another parent/ })).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(nodeEl(id)))
+    // Enter on its link handle: Link to…, whose Esc gives focus back to the card too.
+    await keyed()
+    const handle = await tool('button[data-connect-handle]')
+    await act(async () => { handle.focus() })
+    await act(async () => { fireEvent.click(handle, { detail: 0 }) })
+    const find = await screen.findByPlaceholderText('Search entities…')
+    await waitFor(() => expect(find).toHaveFocus())
+    await act(async () => { fireEvent.keyDown(find, { key: 'Escape' }) })
+    await waitFor(() => expect(screen.queryByPlaceholderText('Search entities…')).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(nodeEl(id)))
+  }, 30000)
+
   it('gives an opened or closed card’s focus to its pill as drawn anew, in Islands and in Tree', async () => {
     await mount({ draft: false })
     const user = userEvent.setup()
@@ -616,4 +652,114 @@ describe('focus kept after an action', () => {
     await settled()
     expect(document.activeElement).toBe(document.body)
   })
+})
+
+describe('a table’s columns', () => {
+  /** Open the way down to a table, then the table: its columns are drawn as its rows. */
+  async function openTable(): Promise<{ table: string; rows: string[] }> {
+    await open('d:0', 'd:0/s:0', 'd:0/s:0/a:0', 'd:0/s:0/a:0/c:0', 'd:0/s:0/a:0/c:0/n:0')
+    const table = document.querySelector('.react-flow__node[data-id^="d:0/s:0/a:0/c:0/n:0/t:"]')!.getAttribute('data-id')!
+    await act(async () => { fireEvent.click(chevronOf(table)) })
+    await waitFor(() => expect(nodeEl(table)!.querySelectorAll('[data-row-id]').length).toBeGreaterThan(3))
+    await settled()
+    const rows = [...nodeEl(table)!.querySelectorAll<HTMLElement>('[data-row-id]')].map((r) => r.dataset.rowId!)
+    return { table, rows }
+  }
+  const listOf = (table: string) => within(nodeEl(table)!).getByRole('listbox')
+  /** The column the list stands on: its active option. */
+  const activeIn = (list: HTMLElement) => document.getElementById(list.getAttribute('aria-activedescendant') ?? '')?.dataset.rowId
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+  it('lists them as the options of a list named for them, each selected as the board selects it — no control inside one', async () => {
+    await mount({ draft: true })
+    const { table, rows } = await openTable()
+    const list = screen.getByRole('listbox', { name: `Columns of ${nameOf(table)}` })
+    expect(list).toBe(nodeEl(table)!.querySelector('.gx-rows-list'))
+    expect(list).toHaveAttribute('aria-multiselectable', 'true')
+    const options = within(list).getAllByRole('option')
+    expect(options.map((o) => o.dataset.rowId)).toEqual(rows)
+    // Each is named by its column's name, then its data type.
+    expect(within(list).getByRole('option', { name: new RegExp(`^${escapeRe(nameOf(rows[0]))}, \\S`) })).toBe(options[0])
+    expect(options.every((o) => o.getAttribute('aria-selected') === 'false')).toBe(true)
+    await act(async () => { useCanvasStore.getState().selectNode(rows[1]) })
+    expect(options[1]).toHaveAttribute('aria-selected', 'true')
+    expect(options[0]).toHaveAttribute('aria-selected', 'false')
+    // A column under the pointer shows its link handle: for the pointer alone, as an option may hold no
+    // control (C, or the menu's Link to…, link from the keyboard). Pointed at once the board holds
+    // still: the selection opened its details, and the board's hover waits while cards glide.
+    await waitFor(async () => {
+      expect(await (window as unknown as { __gxSettled: () => Promise<boolean> }).__gxSettled()).toBe(true)
+    }, { timeout: 25_000 })
+    await act(async () => { fireEvent.pointerOver(options[2]) })
+    const handle = await waitFor(() => { const h = options[2].querySelector<HTMLElement>('[data-connect-handle]'); expect(h).not.toBeNull(); return h! }, { timeout: 5000 })
+    expect(handle.tagName).not.toBe('BUTTON')
+    expect(handle.tabIndex).toBe(-1)
+    // The board alone: the column selected opened its details, whose inline editors are the details
+    // drawer's own (shared with every canvas).
+    await expectNoAxe(document.querySelector('[data-testid="graph-board"]')!)
+  }, 30000)
+
+  it('from the table, → goes into its columns: the arrows move and select (Ctrl: move alone), Space adds, ← goes back', async () => {
+    await mount({ draft: false })
+    const { table, rows } = await openTable()
+    await focusOn(table)
+    await key('ArrowRight')
+    const list = listOf(table)
+    expect(document.activeElement).toBe(list)
+    expect(activeIn(list)).toBe(rows[0])
+    expect(selection()).toEqual([rows[0]])
+    await key('ArrowDown')
+    expect(activeIn(list)).toBe(rows[1])
+    expect(selection()).toEqual([rows[1]])
+    await key('ArrowDown', { ctrlKey: true })
+    expect(activeIn(list)).toBe(rows[2])
+    expect(selection()).toEqual([rows[1]])
+    await key(' ')
+    expect(selection()).toEqual([rows[1], rows[2]])
+    await key('End')
+    expect(activeIn(list)).toBe(rows[rows.length - 1])
+    expect(selection()).toEqual([rows[rows.length - 1]])
+    await key('Home')
+    expect(activeIn(list)).toBe(rows[0])
+    expect(selection()).toEqual([rows[0]])
+    // Held, the selection waits for the key's release.
+    await key('ArrowDown', { repeat: true })
+    expect(activeIn(list)).toBe(rows[1])
+    expect(selection()).toEqual([rows[0]])
+    await keyUp('ArrowDown')
+    expect(selection()).toEqual([rows[1]])
+    await key('ArrowLeft')
+    expect(document.activeElement).toBe(nodeEl(table))
+    // In again, it stands where the selection is.
+    await key('ArrowRight')
+    expect(document.activeElement).toBe(list)
+    expect(activeIn(list)).toBe(rows[1])
+  }, 30000)
+
+  it('puts them in the tab order with the table alone; Tab from the table goes on into them', async () => {
+    await mount({ draft: false })
+    const { table } = await openTable()
+    expect(listOf(table).tabIndex).toBe(-1)
+    await act(async () => { useCanvasStore.getState().selectNode(table) })
+    await waitFor(() => expect(listOf(table).tabIndex).toBe(0))
+  }, 30000)
+
+  it('a key that acts on what is selected acts on the column the list stands on: F2 renames it in place', async () => {
+    await mount({ draft: true })
+    const { table, rows } = await openTable()
+    await focusOn(table)
+    await key('ArrowRight')
+    await key('ArrowDown', { ctrlKey: true })
+    expect(selection()).toEqual([rows[0]])
+    await key('F2')
+    expect(selection()).toEqual([rows[1]])
+    const input = await screen.findByPlaceholderText('Enter name...')
+    await waitFor(() => expect(input).toHaveFocus())
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'Named from its list' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+    await waitFor(() => expect(nodeEl(table)!.querySelector(`[data-row-id="${CSS.escape(rows[1])}"]`)!.textContent).toContain('Named from its list'))
+    await waitFor(() => expect(listOf(table)).toHaveFocus())
+  }, 30000)
 })

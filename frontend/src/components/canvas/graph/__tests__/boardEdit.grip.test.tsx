@@ -5,7 +5,7 @@
  * leaves the selection as it was; and the grip is offered only where the board takes edits.
  */
 import 'fake-indexeddb/auto'
-import { act, fireEvent, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { nameOf } from '@/harness/graphFixtures'
@@ -172,6 +172,21 @@ describe('the grip: move an entity inside another', () => {
     await press('t')
     await waitFor(() => expect(chip()).toBeNull())
     await release()
+    expect(staged()).toHaveLength(0)
+  }, 30000)
+
+  it('from the keyboard: Enter on its grip asks where to move it — a pointer’s click on it asks nothing', async () => {
+    await mount({ draft: true })
+    await openDomain('d:0')
+    const id = 'd:0/s:1'
+    await pointAt(id)
+    const grip = await waitFor(() => { const g = gripOf(id); expect(g).not.toBeNull(); return g! })
+    // A pointer's click on it ends a press (a drag that went nowhere): nothing to ask.
+    await act(async () => { fireEvent.click(grip, { detail: 1 }) })
+    expect(screen.queryByRole('dialog', { name: /to another parent/ })).toBeNull()
+    // Enter or Space on it: a click no pointer made.
+    await act(async () => { fireEvent.click(grip, { detail: 0 }) })
+    expect(await screen.findByRole('dialog', { name: `Move ${nameOf(id)} to another parent` })).toBeInTheDocument()
     expect(staged()).toHaveLength(0)
   }, 30000)
 

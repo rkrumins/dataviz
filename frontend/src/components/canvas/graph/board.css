@@ -21,6 +21,15 @@
   pointer-events: none;
   z-index: 1;
 }
+/* A table's columns from the keyboard (nodes/RowsList.tsx): the list holds focus and rings the
+   column it stands on, inside the row, which its list clips. */
+.gx-board .gx-rows-list:focus {
+  outline: none;
+}
+.gx-board .gx-rows-list:focus-visible .gx-row[data-gx-active] {
+  outline: calc(2px * var(--gx-inv-zoom, 1)) solid rgb(var(--nx-accent-lineage-rgb));
+  outline-offset: calc(-2px * var(--gx-inv-zoom, 1));
+}
 
 /* ── Cards ───────────────────────────────────────────────────── */
 

@@ -136,6 +136,21 @@ describe('drawing a link from a card', () => {
     expect(pill()).toBeNull()
   }, 30000)
 
+  it('from the keyboard: Enter on a card’s link handle opens Link to… from it — a pointer’s click arms it as before', async () => {
+    await mount({ draft: true })
+    await openDomain('d:0')
+    const id = 'd:0/s:0'
+    await pointAt(id)
+    const handle = await waitFor(() => { const h = handleOf(id); expect(h).not.toBeNull(); return h! })
+    expect(handle.tagName).toBe('BUTTON')
+    await act(async () => { fireEvent.click(handle, { detail: 1 }) })
+    expect(screen.queryByPlaceholderText('Search entities…')).toBeNull()
+    await act(async () => { fireEvent.click(handle, { detail: 0 }) })
+    expect(await screen.findByRole('heading', { name: /^Link / })).toBeInTheDocument()
+    expect(screen.getByPlaceholderText('Search entities…')).toBeInTheDocument()
+    expect(staged()).toHaveLength(0)
+  }, 30000)
+
   it('C turns the Connect tool on and off — and with one entity selected, arms from it', async () => {
     await mount({ draft: true })
     declare('FEEDS')

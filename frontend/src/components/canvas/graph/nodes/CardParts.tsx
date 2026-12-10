@@ -25,6 +25,8 @@ import { useBoardEntity, useTraceMark } from '../state/boardTrace'
 import { columnType, dataTypeFamily, isPersonalData, type CardFacts, type DataTypeFamily } from './cardFacts'
 import { PortRails } from './PortRails'
 import { useChangeMark } from './useChangeMark'
+import { describeRow } from './describeCard'
+import { rowElementId } from '../a11y/ids'
 import { ruleAttributes, type RuleLook } from './useRuleLook'
 import { RuleChipRow } from '../../property-manager/DisplayRuleTagChips'
 import type { DisplayRuleTag } from '@/store/displayRuleMatchStore'
@@ -129,7 +131,9 @@ const FAMILY: Record<DataTypeFamily, { icon: LucideIcon; tone: string; says: str
  *  (`icon`, its card's to read). The rules' look is its card's to read (`useRowRuleLooks`: one
  *  selector for all its rows); a change mark outranks it. Its card passes the data source's
  *  identifier property (`identity`), which a row would otherwise read from three stores. */
-export function ColumnRow({ id, index, color, card, rule, icon = true, identity }: { id: string; index: number; color: string; card: string; rule?: RuleLook; icon?: boolean; identity?: string }) {
+/** One of a table's columns: an option of its card's list (RowsList), selected as the board selects
+ *  it, named by `describeRow`; `active`, the one the list stands on. */
+export function ColumnRow({ id, index, color, card, rule, icon = true, identity, active = false }: { id: string; index: number; color: string; card: string; rule?: RuleLook; icon?: boolean; identity?: string; active?: boolean }) {
   const node = useBoardEntity(id)
   const selected = useCanvasStore((s) => s.selectedNodeIds.includes(id))
   const match = useIsMatch(id)
@@ -150,6 +154,9 @@ export function ColumnRow({ id, index, color, card, rule, icon = true, identity 
   const painted = ruleAttributes(change ? undefined : rule?.look)
   return (
     <div
+      role="option"
+      aria-selected={selected}
+      aria-label={describeRow({ name, dataType: raw, personal: pii, match, trace: traced?.role, change })}
       className={cn(
         'gx-row relative flex items-center gap-2 pl-3 pr-2.5 text-[12px] text-ink/90 border-t border-black/[0.045] dark:border-white/[0.05]',
         selected && 'bg-accent-lineage/10 text-ink',
@@ -157,8 +164,9 @@ export function ColumnRow({ id, index, color, card, rule, icon = true, identity 
         match && 'gx-match',
       )}
       style={{ height: t.rowH, ...painted.style }}
-      id={`layer-node-${id}`}
+      id={rowElementId(id)}
       data-row-id={id}
+      data-gx-active={active || undefined}
       data-row-index={index}
       data-trace-role={traced?.role}
       data-gx-change={change}
@@ -202,11 +210,15 @@ function RowName({ name, technical, at }: { name: string; technical?: TechnicalI
 /** Draws a new link from an entity: drag from it onto another card or column — or click it, then
  *  click the target (edit/BoardConnect.tsx). On the right edge of what holds it; `nodrag nopan`, so
  *  React Flow neither drags the card nor pans the board by it. */
-export function ConnectHandle({ id }: { id: string }) {
+export function ConnectHandle({ id, pointerOnly = false }: { id: string; pointerOnly?: boolean }) {
   const actions = useBoardActions()
   return (
     <span className="nodrag nopan">
-      <NodeConnectionHandle visible onBeginConnect={(at) => actions.connect(id, at)} />
+      <NodeConnectionHandle
+        visible pointerOnly={pointerOnly}
+        onBeginConnect={(at) => actions.connect(id, at)}
+        onActivate={actions.linkTo && ((at) => actions.linkTo?.(id, at))}
+      />
     </span>
   )
 }
@@ -221,7 +233,9 @@ export function LinkHandle({ id, keyboard = false }: { id: string; keyboard?: bo
 }
 
 function PointedLinkHandle({ id }: { id: string }) {
-  return useIsPointedAt(id) ? <ConnectHandle id={id} /> : null
+  // A column's: inside its option, which may hold no control — C, or its menu's Link to…, link
+  // from the keyboard.
+  return useIsPointedAt(id) ? <ConnectHandle id={id} pointerOnly /> : null
 }
 
 function KeyedLinkHandle({ id }: { id: string }) {

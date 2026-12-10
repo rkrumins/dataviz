@@ -942,6 +942,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   /** Link to… is open: its popover is mounted only then (closed, it read the whole store on every
    *  landing). */
   const linkOpen = useCreateLinkStore((s) => s.isOpen)
+  const askOpen = moveParentFor != null || linkOpen
   const onLineContextMenu = useCallback((line: BoardLine, event: React.MouseEvent) => {
     setMenuLine(line)
     openContextMenu.current(event, { type: 'edge', id: line.id, source: line.sourceEntity, target: line.targetEntity })
@@ -1004,6 +1005,22 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const focusAfter = useStableCallback((id: string | null | undefined, from: Element | null = focusFrom()) => {
     if (id && from) cursor.focus(id, from)
   })
+  /** The card a dialog was asked for (Move to another parent…, Link to…): once it closes, and gave
+   *  focus back to nothing — what opened it (a menu item, the card's own tools) went with the card's
+   *  focus — the card has it back. */
+  const askedFor = useRef<string | null>(null)
+  useEffect(() => {
+    if (askOpen) return
+    const id = askedFor.current
+    askedFor.current = null
+    if (!id) return
+    // After the dialog's own return of focus, a tick after it closes.
+    const t = setTimeout(() => {
+      const now = document.activeElement
+      if (!now || now === document.body) focusAfter(id, document.body)
+    }, 0)
+    return () => clearTimeout(t)
+  }, [askOpen, focusAfter])
   const [boardPorts] = useState(() => new BoardPorts())
   useEffect(() => { boardPorts.set(ports) }, [boardPorts, ports])
   useEffect(() => { focus.select(selectedIds) }, [focus, selectedIds])
@@ -2116,6 +2133,18 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     openMenu: (id, event) => openMenu.current(id, event),
     grip: (id, event) => gripStart.current(id, event),
     connect: (id, at) => connectApi.current?.begin(id, at),
+    // The grip and the link handle pressed from the keyboard: what the menu's Move to another
+    // parent… and Link to… ask.
+    moveTo: (id) => {
+      if (!canWrite()) return
+      askedFor.current = id
+      setMoveParentFor(id)
+    },
+    linkTo: (id, at) => {
+      if (!canWrite()) return
+      askedFor.current = id
+      useCreateLinkStore.getState().open({ sourceUrn: String(latest.current.nodeIndex.get(id)?.data?.urn ?? id), anchor: at })
+    },
     // An alias or loop tile, the selection trail (the navigator's own keeps its focus): focus goes
     // on to the entity, once it is drawn there.
     reveal: (id) => {
@@ -3184,6 +3213,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         onConnect={editable ? (id) => { if (canWrite()) connectApi.current?.arm(id, interactions.state.contextMenu.position) } : undefined}
         onLinkNode={editable ? (id) => {
           if (!canWrite()) return
+          askedFor.current = id
           useCreateLinkStore.getState().open({
             sourceUrn: String(latest.current.nodeIndex.get(id)?.data?.urn ?? id),
             anchor: interactions.state.contextMenu.position,
@@ -3191,7 +3221,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         } : undefined}
         onDuplicateWithOptions={editable ? (id) => { if (canWrite()) dup.setDuplicateFor(id) } : undefined}
         onMoveToParent={editable && menuTarget?.type === 'node' && nodeIndex.has(menuTarget.id)
-          ? (id) => { if (canWrite()) setMoveParentFor(id) } : undefined}
+          ? (id) => { if (canWrite()) { askedFor.current = id; setMoveParentFor(id) } } : undefined}
         moveToParentHint={dataTagText(draft.reach)}
         deleteFromData={deletes.menuItem}
         // A line: what it stands for; a line that is one relationship can also go, or turn round.

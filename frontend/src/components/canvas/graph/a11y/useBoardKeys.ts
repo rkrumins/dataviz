@@ -62,7 +62,8 @@ const ON_ONE = new Set(['Enter', 'F2', 'f', 'c'])
 /** Keys that act on every entity selected: the focused card joins them only if it isn't one. */
 const ON_ALL = new Set(['Delete', 'Backspace', 't'])
 
-function selectOnly(id: string) {
+/** `id` becomes the selection, alone. */
+export function selectOnly(id: string) {
   const s = useCanvasStore.getState()
   if (s.selectedNodeIds.length === 1 && s.selectedNodeIds[0] === id) return
   s.selectNode(id)
@@ -129,7 +130,18 @@ export function useBoardKeys(o: BoardKeysOptions): BoardKeys {
             if (!e.repeat) o.toggle(at)
             return
           }
-          if (item.display === 'rows') return
+          if (item.display === 'rows') {
+            // A table: into its columns' list (nodes/RowsList.tsx), on the one selected — else where
+            // the list last stood — which is selected, as a step in is.
+            const list = card?.querySelector<HTMLElement>('[role="listbox"][data-gx-part="rows"]')
+            if (!list) return
+            const selected = useCanvasStore.getState().selectedNodeIds
+            const to = item.rows.find((id) => selected.includes(id))
+              ?? document.getElementById(list.getAttribute('aria-activedescendant') ?? '')?.dataset.rowId
+            if (to) selectOnly(to)
+            list.focus({ preventScroll: true })
+            return
+          }
           const ord = o.order()
           const i = ord.at.get(at)
           const first = i == null ? undefined : ord.ids[i + 1]

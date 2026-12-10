@@ -72,3 +72,23 @@ export function describeCard(s: CardState): string {
   }
   return parts.join(', ')
 }
+
+/** What a screen reader says of a table's column, as its option's name: what it is called, its data
+ *  type, whether it holds personal data, and how it stands (whether it is selected, the option says
+ *  itself) — the words a sighted reader takes from its row. */
+export function describeRow(s: {
+  name: string
+  dataType?: string | null
+  personal?: boolean
+  match?: boolean
+  trace?: TraceRole
+  change?: ChangeMark
+}): string {
+  const parts = [s.name]
+  if (s.dataType) parts.push(s.dataType)
+  if (s.personal) parts.push('personal data')
+  if (s.match) parts.push('matches the search')
+  if (s.trace) parts.push(TRACE[s.trace])
+  if (s.change) parts.push(CHANGE[s.change])
+  return parts.join(', ')
+}
