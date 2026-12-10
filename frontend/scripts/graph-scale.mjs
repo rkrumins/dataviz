@@ -52,8 +52,8 @@
  * Per step it records click → next paint (Event Timing), the longest task, the board's probes
  * (store merges, index rebuilds, visible tree, lines, layout, toFlow, rows primed), React Flow
  * nodes, DOM nodes and the heap after a GC — into .harness/scale-results.json, and against
- * scripts/graph-budgets.json (deterministic gates fail the run; timings are recorded and, once a
- * budget says `enforce`, gated too).
+ * scripts/graph-budgets.json (deterministic gates fail the run; timings are recorded, and on CI a
+ * run of every fixture also fails past a timing's `ci` ceiling).
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -1114,6 +1114,8 @@ try {
 // Printed as met or missed, never gated: a shared runner's timings are too noisy. The release bar is
 // a local run on the production build. A miss agreed with the maintainer (`missed` in the budgets)
 // reads as one while it stays within the worst run agreed, and as MISSED past it.
+// On CI, a run of every fixture as the pull request's job runs it (none named, no `--steps`) fails
+// past a timing's ceiling (`ci`): set from CI's own runs, it catches a regression there, not a miss.
 {
   const rows = Object.values(results).flat()
   const sorted = (xs) => xs.filter((x) => typeof x === 'number').sort((a, b) => a - b)
@@ -1134,16 +1136,22 @@ try {
     ['revealDeepMs', 'go to an entity 20 levels down', reveal(20)],
     ['revealDeep30Ms', 'go to an entity 30 levels down', reveal(30)],
   ]
-  console.log(`\nAgainst ${BUDGETS.phase}'s targets (reported, not gated):`)
+  const gated = Boolean(process.env.CI) && !NAMES.length && !STEPS
+  console.log(`\nAgainst ${BUDGETS.phase}'s targets (reported, not gated${gated ? '; on CI, each timing past its ceiling fails the run' : ''}):`)
   for (const [key, what, value] of measured) {
     const target = BUDGETS.timings[key]?.[BUDGETS.phase]
     if (target == null || (value == null && !rows.length)) continue
+    const ceiling = BUDGETS.timings[key]?.ci
+    if (gated && value != null && ceiling != null && value > ceiling) {
+      failures.push(`timings: ${what}: ${value}, past its CI ceiling of ${ceiling}`)
+    }
     const agreed = BUDGETS.missed?.[key]
     const verdict = value == null ? 'not measured'
       : value <= target ? 'met'
       : agreed && value <= agreed.measured[1] ? 'agreed miss'
       : 'MISSED'
-    const note = agreed && value != null && value > target ? `; agreed ${agreed.measured.join('–')} at ${agreed.at}` : ''
+    const note = (agreed && value != null && value > target ? `; agreed ${agreed.measured.join('–')} at ${agreed.at}` : '')
+      + (gated && ceiling != null ? `; CI ceiling ${ceiling}` : '')
     console.log(`  ${verdict.padEnd(12)} ${what}: ${value ?? '–'} (≤ ${target}${note})`)
   }
 }

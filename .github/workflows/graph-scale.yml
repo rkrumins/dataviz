@@ -5,9 +5,13 @@
 #
 # What blocks: the no-overlap gate at every settled step (no two siblings overlapping, children
 # inside their frame, no id drawn twice, every card where the layout put it), the page throwing,
-# and the heap ceilings (frontend/scripts/graph-budgets.json). Timings are recorded, uploaded
-# (frontend/.harness/scale-results.json) and printed as met or missed against the phase's targets,
-# never gated: a shared runner's timing is noisier than a developer's machine.
+# the heap ceilings, and each timing past its CI ceiling (frontend/scripts/graph-budgets.json,
+# `ci`: set from CI's own runs, so it catches a regression on these runners, not a miss of the
+# target). Timings are recorded, uploaded (frontend/.harness/scale-results.json) and printed as met
+# or missed against the phase's targets, which a shared runner can't hold the board to.
+#
+# It reports on every pull request, so it can be made a required check: a pull request that
+# changes none of the files the fixtures measure passes at once, and says so.
 #
 # Nightly (and on demand with `nightly`): a churn of 1,000 random steps seeded by the date, which
 # a run replays with the seed it prints (`-- scale-churn --steps=1000 --seed=N`), and the board's
@@ -16,18 +20,6 @@ name: graph-scale
 
 on:
   pull_request:
-    paths:
-      - "frontend/src/components/canvas/graph/**"
-      - "frontend/src/store/canvas.ts"
-      - "frontend/src/lib/storeIndex.ts"
-      - "frontend/src/lib/probes.ts"
-      - "frontend/src/hooks/useGraphHydration.ts"
-      - "frontend/src/hooks/useAggregatedLineage.ts"
-      - "frontend/src/harness/graph*"
-      - "frontend/src/harness/scaleEstateSpec.json"
-      - "frontend/scripts/graph-scale.mjs"
-      - "frontend/scripts/graph-budgets.json"
-      - "frontend/vite.harness.config.ts"
   workflow_dispatch:
     inputs:
       nightly:
@@ -52,12 +44,33 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      # The files the fixtures measure: the board, the store and hooks it reads through, its
+      # harness, these budgets and this workflow. A pull request that touches none of them passes
+      # here without running the fixtures; any other event runs them.
+      - name: Does this change touch what the fixtures measure?
+        id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          touched=$(git diff --name-only "$BASE_SHA" HEAD | grep -E '^(frontend/src/components/canvas/graph/|frontend/src/store/canvas\.ts$|frontend/src/lib/(storeIndex|probes)\.ts$|frontend/src/hooks/(useGraphHydration|useAggregatedLineage)\.ts$|frontend/src/harness/(graph|scaleEstateSpec\.json$)|frontend/scripts/graph-(scale\.mjs|budgets\.json)$|frontend/vite\.harness\.config\.ts$|\.github/workflows/graph-scale\.yml$)' || true)
+          if [ -n "$touched" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            printf 'Files the fixtures measure, changed here:\n%s\n' "$touched"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Graph board at scale::Nothing the scale fixtures measure changed, so they didn't run."
+          fi
       - uses: actions/setup-node@v4
+        if: steps.changes.outputs.run == 'true'
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install dependencies
+        if: steps.changes.outputs.run == 'true'
         working-directory: frontend
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
@@ -67,12 +80,13 @@ jobs:
           npm ci
           npm install --no-save --no-audit --no-fund playwright-core@1.63.0
       - name: Run the scale fixtures
+        if: steps.changes.outputs.run == 'true'
         working-directory: frontend
         env:
           CHROMIUM_PATH: /usr/bin/google-chrome
         run: npm run harness:graph:scale
       - name: Keep the screenshots and timings
-        if: always()
+        if: always() && steps.changes.outputs.run == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: graph-scale

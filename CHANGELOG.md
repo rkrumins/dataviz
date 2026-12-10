@@ -851,6 +851,15 @@ Every new capability ships behind its own switch, off by default.
     five agreed misses join `frontend/scripts/graph-budgets.json` under `missed`, and
     `graph-scale.mjs` prints each as an agreed miss while it stays within the worst run agreed, and
     as MISSED past it. The release notes are `docs/RELEASE_NOTES_2026-12-10_graph-board-preview.md`.
+  - **"Graph board at scale" catches regressions in its timings, and reports on every pull request
+    (R8.6):** each timing in `frontend/scripts/graph-budgets.json` has a CI ceiling (`ci`): the
+    larger of its target and the worst of 24 CI runs plus 25%, rounded up (first screen 2,710 ms,
+    press to paint 380, the longest task 190, the lines at 100,000 loaded 114, a pan frame 84, Fit
+    510; the rest at their targets). On CI, a run of every fixture fails past one; the targets still
+    print as met or missed for the local run on the production build, which is the release bar. The
+    workflow no longer filters pull requests by path: it looks at what the pull request changed,
+    and passes at once, with a notice, when that is none of what the fixtures measure, so the check
+    can be made required. The nightly churn is not held to the ceilings.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

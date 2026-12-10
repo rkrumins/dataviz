@@ -1,5 +1,5 @@
 {
-  "about": "Budgets for scripts/graph-scale.mjs (the Graph board at scale, production build, latency 40 ms). The gates fail a run: no overlaps, no id drawn twice, no drift, the heap ceilings, no more React Flow nodes than `drawnCap` (the board's budget, `DRAW_MAX` 4,000, with up to 500 children kept beside windows and the chips at the board's edges), no page landing that takes room from a container, and no index built whole for scale-100k's page of 100 (`index.full`: a landing derives the indexes from what it adds). Timings print as met or missed against the phase's targets (`phase`) and are not enforced: a shared runner's timings are too noisy, so the release bar is a local run on the production build. See the PS section of the plan.",
+  "about": "Budgets for scripts/graph-scale.mjs (the Graph board at scale, production build, latency 40 ms). The gates fail a run: no overlaps, no id drawn twice, no drift, the heap ceilings, no more React Flow nodes than `drawnCap` (the board's budget, `DRAW_MAX` 4,000, with up to 500 children kept beside windows and the chips at the board's edges), no page landing that takes room from a container, and no index built whole for scale-100k's page of 100 (`index.full`: a landing derives the indexes from what it adds). Timings print as met or missed against the phase's targets (`phase`), which are not enforced: a shared runner's timings are too noisy, so the release bar is a local run on the production build. On CI, a run of every fixture (no fixture named, no `--steps`) fails past a timing's `ci` ceiling: the larger of the phase's target and the worst of 24 CI runs (2026-12-05 to 2026-12-10) plus 25%, rounded up, so it catches a regression on CI's runners rather than a miss of the target. See the PS section of the plan.",
   "phase": "PS2",
   "churnSteps": 300,
   "churnHeapMb": 60,
@@ -14,42 +14,51 @@
     "firstScreenMs": {
       "PS1": 2200,
       "PS2": 1300,
-      "enforce": false
+      "enforce": false,
+      "ci": 2710
     },
     "clickToPaintMs": {
       "PS1": 120,
       "PS2": 60,
-      "enforce": false
+      "enforce": false,
+      "ci": 380
     },
     "longestTaskPerStepMs": {
       "PS1": 250,
       "PS2": 80,
-      "enforce": false
+      "enforce": false,
+      "ci": 190
     },
     "mergePer100RowsMs": {
       "PS2": 12,
-      "enforce": false
+      "enforce": false,
+      "ci": 12
     },
     "projectLinesMs": {
       "PS2": 15,
-      "enforce": false
+      "enforce": false,
+      "ci": 114
     },
     "panFrameP95Ms": {
       "PS2": 16.7,
-      "enforce": false
+      "enforce": false,
+      "ci": 84
     },
     "fitAllMs": {
       "PS2": 150,
-      "enforce": false
+      "enforce": false,
+      "ci": 510
     },
     "revealDeepMs": {
       "PS1": 1500,
       "PS2": 1000,
-      "enforce": false
+      "enforce": false,
+      "ci": 1000
     },
     "revealDeep30Ms": {
       "PS2": 1200,
-      "enforce": false
+      "enforce": false,
+      "ci": 1200
     }
   },
   "baseline": {

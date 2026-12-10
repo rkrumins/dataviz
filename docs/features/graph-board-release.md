@@ -104,12 +104,15 @@ required; these are the names CI shows:
 Like every pull request, it also answers to Schema, Guards, the security scan and dependency
 review.
 
+**Ready to be required: Graph board at scale.** It fails on the gates above (overlaps, an entity
+drawn twice, drift, the heap, the drawing budget) and on any timing past its CI ceiling: the larger
+of the target and the worst of 24 CI runs plus 25% (`ci` in `frontend/scripts/graph-budgets.json`),
+so it catches a regression on CI's runners rather than the misses above. It reports on every pull
+request: one that changes none of what it measures passes at once and says so. It also runs
+nightly from `main` once this release is merged.
+
 **Reported, not blocking:**
 
-- **Graph board at scale**: fails on the gates above (overlaps, an entity drawn twice, drift, the
-  heap, the drawing budget), and prints its timings. It runs when a pull request changes the board,
-  the canvas store, the hydration hook or the board's harness, and nightly from `main` once this
-  release is merged.
 - **Live FalkorDB pipeline (informational)**: the live tests against FalkorDB 4.22.6, the stored
   helpers' tests among them. Whether it becomes required is still the maintainer's call.
 - **Full backend suite (informational)**, and **versioning-scale**: a versioned graph of millions,
