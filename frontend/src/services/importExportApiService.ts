@@ -207,6 +207,7 @@ export function jobProgressText(job: Job | null | undefined): string | null {
     case 'nodes':
     case 'edges': return total ? `Applying the changes… ${processed} of ${total.toLocaleString()} rows` : 'Applying the changes…'
     case 'replace': return 'Removing what the file no longer holds…'
+    case 'changes': return 'Preparing the list of changes…'
     case 'bundle': return 'Packing the views…'
     case 'data': {
       const written = job.summary as ExportSummary | null

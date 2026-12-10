@@ -423,6 +423,7 @@ import { Kbd } from '@/components/ui/Kbd'
 import { useStagedChangesStore, type StagedChange } from '@/store/stagedChangesStore'
 import { StagedChangesPanel } from './StagedChangesPanel'
 import { ImportDialog } from '@/features/import-export/ImportDialog'
+import { reviewImportedChanges } from '@/features/import-export/reviewImportedChanges'
 import { ExportDialog } from '@/features/import-export/ExportDialog'
 import type { ImportSummary } from '@/services/importExportApiService'
 import { ExportViewDialog } from '@/features/view-transfer/ExportViewDialog'
@@ -432,7 +433,6 @@ import { fallbackNameFromUrn } from '@/components/views/ViewWizard/useWizardEnti
 import { ViewEditorContext } from '@/components/layout/viewEditorContext'
 import { invalidateAggregatedEdges } from '@/hooks/useAggregatedLineage'
 import { releaseProviderCaches } from '@/providers/providerPool'
-import { useVersioningPanelStore } from '@/store/versioningPanelStore'
 import { TraceBottomDock } from '../trace/TraceBottomDock'
 import type { TraceSeed } from '../trace/TraceSeedsPopover'
 import { TraceWalkIndicator } from './TraceWalkIndicator'
@@ -8936,9 +8936,9 @@ export function ContextViewCanvas({
             viewId={activeView?.id}
             types={importTypes}
             onClose={() => { setShowImportDialog(false); void refreshAfterImport() }}
-            onReviewChanges={() => {
+            onReviewChanges={(draftId) => {
               setShowImportDialog(false)
-              useVersioningPanelStore.getState().openPanel('changes')
+              reviewImportedChanges(draftId, activeView?.id)
               void refreshAfterImport(false)
             }}
             onImported={(summary) => {

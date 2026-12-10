@@ -21,6 +21,7 @@ import { useFeature } from '@/store/features'
 import { usePreferencesStore } from '@/store/preferences'
 import { useActiveView } from '@/store/schema'
 import { useVersioningPanelStore } from '@/store/versioningPanelStore'
+import { reviewImportedChanges } from '@/features/import-export/reviewImportedChanges'
 import { useWorkspacesStore } from '@/store/workspaces'
 import { useGraphProviderIfAvailable } from '@/providers/GraphProviderContext'
 import { releaseProviderCaches } from '@/providers/providerPool'
@@ -218,9 +219,9 @@ export function CanvasToolRow({
           branchId={branchId ?? undefined}
           viewId={viewId ?? undefined}
           onClose={() => { setImporting(false); rereadAfterImport() }}
-          onReviewChanges={() => {
+          onReviewChanges={(draftId) => {
             setImporting(false)
-            useVersioningPanelStore.getState().openPanel('changes')
+            reviewImportedChanges(draftId, viewId)
             rereadAfterImport()
           }}
           onImported={() => { importedRef.current = true }}
