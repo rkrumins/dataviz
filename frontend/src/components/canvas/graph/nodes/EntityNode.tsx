@@ -55,7 +55,7 @@ import { ruleAttributes, useRowRuleLooks, useRuleLook } from './useRuleLook'
 import { RuleChipRow } from '../../property-manager/DisplayRuleTagChips'
 import type { DisplayRuleTag } from '@/store/displayRuleMatchStore'
 import { CardA11y } from './CardA11y'
-import { useCardTab } from '../state/boardCursor'
+import { useCardKeyed, useCardTab } from '../state/boardCursor'
 
 /** How an entity reads: its name for this persona, its identifier, its type's look, and the
  *  system it lives in — and whether the reader shows its type's icon and names its type (the
@@ -296,11 +296,13 @@ function Grip({ id, name, className }: { id: string; name: string; className: st
 function HoverTools({ id, name, deep, holds = deep, edge = true, editable = false, filterable = false }: { id: string; name: string; deep: boolean; holds?: boolean; edge?: boolean; editable?: boolean; filterable?: boolean }) {
   const tab = useCardTab()
   const actions = useBoardActions()
-  // Drawn for the card under the pointer only: a board of hundreds of cards carries none of them.
+  // Drawn for the card under the pointer, or holding keyboard focus, only: a board of hundreds of
+  // cards carries none of them.
   const pointed = useIsPointedAt(id)
+  const keyed = useCardKeyed()
   const tracing = useTracing()
   const writable = useBoardWritable()
-  if (!pointed) return null
+  if (!pointed && !keyed) return null
   return (
     <>
       <span
@@ -693,7 +695,7 @@ function IslandView({ id, data, selected }: { id: string; data: EntityNodeData; 
         <MenuButton id={id} name={look.name} />
         <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
         <PortRails end={id} />
-        {!change?.startsWith('removed') && <LinkHandle id={id} />}
+        {!change?.startsWith('removed') && <LinkHandle id={id} keyboard />}
       </div>
       <span className="gx-far-title" aria-hidden>{look.name}</span>
       <FrameNote id={id} entity={entity} top={chrome.header} />
@@ -743,7 +745,7 @@ function SectionView({ id, data, selected }: { id: string; data: EntityNodeData;
         <MenuButton id={id} name={look.name} />
         <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
         <PortRails end={id} />
-        {!change?.startsWith('removed') && <LinkHandle id={id} />}
+        {!change?.startsWith('removed') && <LinkHandle id={id} keyboard />}
       </div>
       <span className="gx-far-title" aria-hidden>{look.name}</span>
       <FrameNote id={id} entity={entity} top={chrome.header} />

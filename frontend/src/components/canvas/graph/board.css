@@ -182,7 +182,8 @@
   transition: opacity 120ms ease;
 }
 .gx-board .gx-section__head:hover .gx-head-tools,
-.gx-board .gx-section__head:focus-within .gx-head-tools {
+.gx-board .gx-section__head:focus-within .gx-head-tools,
+.gx-board .react-flow__node:focus-visible .gx-section__head .gx-head-tools {
   opacity: 1;
 }
 

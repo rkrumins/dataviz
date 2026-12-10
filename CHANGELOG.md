@@ -765,6 +765,11 @@ Every new capability ships behind its own switch, off by default.
     still takes focus, so its reason is read. Each button that opens a card's menu says so, and
     takes focus into the menu and back. "Search inside" joins a container's menu, so every tool a
     card shows when pointed at is in it. A right-click on a card now also puts focus in its menu.
+  - **A card's tools for the keyboard too (R8.2):** the card holding keyboard focus shows the tools
+    the pointer brings up — Focus inside, Search inside, Trace, Details, its grip and link handle
+    in a draft — and they stay while Tab moves into them. An open container's link handle shows in
+    its header, and a section's header tools show, the same way. A card a click focused shows
+    them only under the pointer, as before.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

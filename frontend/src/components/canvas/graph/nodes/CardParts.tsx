@@ -28,7 +28,7 @@ import { useChangeMark } from './useChangeMark'
 import { ruleAttributes, type RuleLook } from './useRuleLook'
 import { RuleChipRow } from '../../property-manager/DisplayRuleTagChips'
 import type { DisplayRuleTag } from '@/store/displayRuleMatchStore'
-import { useCardTab } from '../state/boardCursor'
+import { useCardKeyed, useCardTab } from '../state/boardCursor'
 
 /** The open/close pill: how many it holds, and a chevron. `nodrag`: React Flow would otherwise
  *  take a press that wanders a pixel for a node drag, and the click would never arrive. */
@@ -210,13 +210,21 @@ export function ConnectHandle({ id }: { id: string }) {
 
 /** The link handle where nothing else asks whether the pointer is on it: an open container's
  *  header, a column row. Offered while the board takes edits — and only then does each one listen
- *  for the pointer (a read-only board may hold thousands of rows). */
-export function LinkHandle({ id }: { id: string }) {
-  return useBoardWritable() ? <PointedLinkHandle id={id} /> : null
+ *  for the pointer (a read-only board may hold thousands of rows). `keyboard`: also while what it
+ *  is drawn in holds keyboard focus — an open container's header (a row takes none of its own). */
+export function LinkHandle({ id, keyboard = false }: { id: string; keyboard?: boolean }) {
+  if (!useBoardWritable()) return null
+  return keyboard ? <KeyedLinkHandle id={id} /> : <PointedLinkHandle id={id} />
 }
 
 function PointedLinkHandle({ id }: { id: string }) {
   return useIsPointedAt(id) ? <ConnectHandle id={id} /> : null
+}
+
+function KeyedLinkHandle({ id }: { id: string }) {
+  const pointed = useIsPointedAt(id)
+  const keyed = useCardKeyed()
+  return pointed || keyed ? <ConnectHandle id={id} /> : null
 }
 
 /** A container holding a change of the draft that it doesn't show — closed, or past its window: on

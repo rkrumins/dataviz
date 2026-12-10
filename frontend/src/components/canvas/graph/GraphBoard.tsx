@@ -41,18 +41,23 @@ import { probe } from '@/lib/probes'
 import { useSearchStore } from '@/store/searchStore'
 import { useBoardTokens } from './boardContext'
 import { useBoardFocus } from './state/boardFocus'
-import { CardTabContext, useIsActive } from './state/boardCursor'
+import { CardKeyedContext, CardTabContext, KEY_FOCUS, TAB_STOP, useCursorOn } from './state/boardCursor'
 import { NODE_TYPE, Z, type BoardNode } from './toFlow'
 
 /**
  * A card's own controls — its pill, its tools, a tile's buttons — are in the tab order while the
  * card is the board's tab stop, and out of it otherwise: Tab goes from the card to its controls
- * and on out of the board, never through every card's. The controls read `useCardTab()`. A move of
- * the stop re-renders the two cards' controls, and nothing else.
+ * and on out of the board, never through every card's. The controls read `useCardTab()`. Its tools
+ * show while it holds keyboard focus (`useCardKeyed()`), as for the pointer. A key that moves the
+ * stop or focus re-renders the two cards' controls, and nothing else.
  */
 function CardTab({ id, children }: { id: string; children: ReactNode }) {
-  const active = useIsActive(id)
-  return <CardTabContext.Provider value={active ? 0 : -1}>{children}</CardTabContext.Provider>
+  const at = useCursorOn(id)
+  return (
+    <CardTabContext.Provider value={at & TAB_STOP ? 0 : -1}>
+      <CardKeyedContext.Provider value={(at & KEY_FOCUS) !== 0}>{children}</CardKeyedContext.Provider>
+    </CardTabContext.Provider>
+  )
 }
 
 function withCardTab<P extends { id: string }>(Node: ComponentType<P>): ComponentType<P> {

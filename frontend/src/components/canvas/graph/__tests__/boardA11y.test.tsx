@@ -283,6 +283,62 @@ describe('one tab stop, and the keys', () => {
   })
 })
 
+describe('a card’s tools, on keyboard focus', () => {
+  const tools = (id: string) => nodeEl(id)?.querySelector<HTMLElement>('.gx-actions') ?? null
+  const handle = (id: string) => nodeEl(id)?.querySelector<HTMLElement>('[data-connect-handle]') ?? null
+  /** Focus a card as the keyboard does — a key, then focus — or as a click does. */
+  const byKeys = async (id: string) => {
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'Tab' }) })
+    await focusOn(id)
+  }
+  const byPointer = async (id: string) => {
+    await act(async () => { fireEvent.mouseDown(document.body) })
+    await focusOn(id)
+  }
+
+  it('shows a card’s tools and its link handle while it holds keyboard focus, and moves them with it', async () => {
+    await mount({ draft: true })
+    expect(tools('d:0')).toBeNull()
+    await byKeys('d:0')
+    expect(tools('d:0')).not.toBeNull()
+    expect(handle('d:0')).not.toBeNull()
+    await key('ArrowDown')
+    const next = focused()!
+    expect(next).not.toBe('d:0')
+    expect(tools('d:0')).toBeNull()
+    expect(handle('d:0')).toBeNull()
+    expect(tools(next)).not.toBeNull()
+    // Tab on into its tools: they stay, and so does focus.
+    const trace = tools(next)!.querySelector<HTMLElement>('[aria-label^="Trace"]')!
+    expect(trace.tabIndex).toBe(0)
+    await act(async () => {
+      fireEvent.keyDown(document.activeElement!, { key: 'Tab' })
+      trace.focus()
+    })
+    expect(tools(next)).not.toBeNull()
+    expect(document.activeElement).toBe(trace)
+  })
+
+  it('shows none for a card a click focused, nor once focus has left the board', async () => {
+    await mount({ draft: true })
+    await byPointer('d:0')
+    expect(focused()).toBe('d:0')
+    expect(tools('d:0')).toBeNull()
+    await byKeys('d:1')
+    expect(tools('d:1')).not.toBeNull()
+    await act(async () => { (document.activeElement as HTMLElement).blur() })
+    expect(tools('d:1')).toBeNull()
+  })
+
+  it('shows an open container’s link handle in its header while it holds keyboard focus', async () => {
+    await mount({ draft: true })
+    await open('d:0')
+    expect(handle('d:0')).toBeNull()
+    await byKeys('d:0')
+    expect(handle('d:0')).not.toBeNull()
+  })
+})
+
 describe('a card’s menu from the keyboard', () => {
   const menu = () => document.querySelector<HTMLElement>('[data-canvas-context-menu]')
   const items = () => [...menu()!.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemcheckbox"]')]

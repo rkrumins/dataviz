@@ -62,19 +62,27 @@ export function useBoardCursor(): BoardCursor {
   return useContext(BoardCursorContext) ?? NO_CURSOR
 }
 
-/** Whether `id` is the board's tab stop: its own controls take Tab only then (CardTabContext). */
-export function useIsActive(id: string): boolean {
-  const cursor = useBoardCursor()
-  return useSyncExternalStore(cursor.subscribe, () => cursor.active === id, () => false)
-}
+/** `id` is the board's tab stop: its own controls take Tab only then (CardTabContext). */
+export const TAB_STOP = 1
+/** `id` holds keyboard focus: its tools show, as for the pointer (CardKeyedContext). */
+export const KEY_FOCUS = 2
 
-/** Whether `id` holds keyboard focus: its tools show, as for the pointer. */
-export function useHasKeyFocus(id: string): boolean {
+/** Where the keyboard stands on `id` — `TAB_STOP` and `KEY_FOCUS` — in one read, so a card
+ *  listens to the cursor once for both. */
+export function useCursorOn(id: string): number {
   const cursor = useBoardCursor()
-  return useSyncExternalStore(cursor.subscribe, () => cursor.keyed === id, () => false)
+  return useSyncExternalStore(
+    cursor.subscribe,
+    () => (cursor.active === id ? TAB_STOP : 0) | (cursor.keyed === id ? KEY_FOCUS : 0),
+    () => 0,
+  )
 }
 
 /** A card's own controls (its pill, its tools, a tile's buttons): in the tab order on the board's
  *  tab stop alone, so Tab goes from the card to its controls and out of the board. */
 export const CardTabContext = createContext<0 | -1>(-1)
 export const useCardTab = () => useContext(CardTabContext)
+
+/** Whether this card holds keyboard focus — it, or one of its own controls. */
+export const CardKeyedContext = createContext(false)
+export const useCardKeyed = () => useContext(CardKeyedContext)
