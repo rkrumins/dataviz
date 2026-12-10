@@ -29,7 +29,7 @@ import { formatIdentifier, identifierLabel, parseIdentifier, type Match } from '
 import { matchTypes, whereOf, type FileRead, type TypeMap, type TypeRef } from './fileRows'
 import { downloadSimpleTemplate, useFileIntake, type FileIntake } from './useFileIntake'
 import { blocked, byUrnFix, heldForRows, matchedNothing, refusedOf, useImportRun } from './useImportRun'
-import { importProgress, importTold, startedByMe, useShownImport } from './backgroundImports'
+import { importProgress, importTold, refreshImports, startedByMe, useShownImport } from './backgroundImports'
 import { ImportOptions, matchNote } from './ImportOptions'
 import { InformationalColumnsNote } from './InformationalColumnsNote'
 import { IdentifierStep } from './IdentifierStep'
@@ -99,6 +99,9 @@ export function ImportDialog({ wsId, graphId, branchId, viewId, types, jobId, on
   }, [follow, wsId, graphId, branchId, jobId])
   // While this shows an import the imports tray leaves it out; how it ended is told here alone.
   useShownImport(run.jobId)
+  // Read the running imports now, not at the tray's next read: the tray and the canvas chip hold
+  // this one as soon as the dialog closes.
+  useEffect(() => { if (run.jobId) refreshImports() }, [run.jobId])
   const ended = run.phase === 'done' || run.phase === 'failed'
   useEffect(() => { if (ended && run.jobId) importTold(run.jobId) }, [ended, run.jobId])
   // Each import that ended well is reported once, whether started here or followed.

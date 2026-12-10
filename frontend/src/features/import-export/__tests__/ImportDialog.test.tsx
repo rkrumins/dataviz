@@ -45,6 +45,7 @@ import {
   getImportPreview, getImportSettings, importInParts, listRunningImports, pollJob, triggerBrowserDownload,
   type ImportSettings, type RunningImport,
 } from '@/services/importExportApiService'
+import { followImports, useBackgroundImports } from '../backgroundImports'
 import { ImportDialog } from '../ImportDialog'
 
 let unmount = () => {}
@@ -484,6 +485,31 @@ describe('ImportDialog · an import already running', () => {
     expect(await screen.findByText(/closing it stops the upload/)).toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: 'Close' })).toHaveLength(1)   // no ✕ while it uploads
     expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled()
+  })
+
+  it('an import it starts is in the tray at once, not at the tray\'s next read a minute later', async () => {
+    // The tray follows the workspace and read it before this import began: nothing was running then.
+    let started = false
+    vi.mocked(listRunningImports).mockImplementation(async (_ws, filter) =>
+      (!filter && started ? [{ ...RUNNING, jobId: 'j1', branchId: 'br1' }] : []))
+    vi.mocked(importInParts).mockImplementation(async () => {
+      started = true
+      return { jobId: 'j1', branchId: 'br1', sourceUri: 's', status: 'pending' }
+    })
+    ticking({ jobId: 'j1', branchId: 'br1' })
+    useBackgroundImports.setState({ running: [], finished: [], shown: [], showing: null })
+    const stop = followImports('ws1')
+    try {
+      await waitFor(() => expect(listRunningImports).toHaveBeenCalledWith('ws1'))
+      const view = openOn()
+      await userEvent.upload(view.container.querySelector('input[type="file"]') as HTMLInputElement, file('graph.csv', 2048))
+      await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
+      expect(await screen.findByText(/You can close this/)).toBeInTheDocument()
+
+      await waitFor(() => expect(useBackgroundImports.getState().running.map((r) => r.jobId)).toEqual(['j1']))
+    } finally {
+      stop()
+    }
   })
 
   it('opened on a draft an import is running into, shows that import instead of the form', async () => {
