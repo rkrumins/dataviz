@@ -87,7 +87,7 @@ which one it uses.
 | If you want to… | choose… | because it shows… |
 | --- | --- | --- |
 | read a pipeline from source to consumer | **Context View** — the recommended default | entities sorted into columns you define, with lineage drawn between them |
-| explore how things connect | **Graph** | entities and their relationships, positioned freely |
+| explore how things connect | **Graph** | entities and their relationships, positioned freely — or, on [the new Graph canvas](/guide/graph-board) (a preview), the top level first, each entity opening in place to show what it holds |
 | see what sits inside what | **Hierarchy** | entities nested inside their parents, as a tree you expand and collapse |
 
 [Navigating Layers](/guide/navigating-layers) explains a Context View's columns.

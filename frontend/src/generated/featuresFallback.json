@@ -1719,7 +1719,7 @@
       "type": "boolean",
       "default": false,
       "options": null,
-      "helpUrl": null,
+      "helpUrl": "/guide/graph-board",
       "adminHint": "Safe to switch on and off at any time: it decides which canvas a Graph view opens on. Try it on a view with deep containment (domains holding systems holding applications) before turning it on for everyone.",
       "impactWhenOff": "Graph views open on the current Graph canvas, as before. Nothing saved in a view is changed either way. This is a preview; it ships off until you switch it on.",
       "impactWhenOn": null,
@@ -1727,11 +1727,14 @@
       "deprecated": false,
       "stage": "experimental",
       "implemented": true,
-      "enforcedServerSide": false,
+      "enforcedServerSide": true,
       "posture": "capability",
-      "serverGates": [],
+      "serverGates": [
+        "PUT /views/{view_id}/arrangement \u2014 a Graph view's default arrangement on the new Graph canvas"
+      ],
       "uiSurfaces": [
-        "The rebuilt Graph canvas for Graph views: top level first, entities opened in place"
+        "The rebuilt Graph canvas for Graph views: top level first, entities opened in place",
+        "Its Arrange menu: save the board as the view's default, go back to it, clear it"
       ],
       "stillAllowed": [
         "Every Graph view, on the current Graph canvas"

@@ -3,10 +3,12 @@
  * Explorer, Activity and Templates pages list theirs. Only what the board answers to — its edit
  * keys only where it takes edits — written the way this platform writes them.
  *
- * `?` on the board opens this list rather than the app's Help, so the list leads there.
+ * `?` on the board opens this list rather than the app's Help, so the list leads there — and to
+ * this canvas's own guide page, in a tab of its own so the board stays as it is.
  */
 import { Keyboard } from 'lucide-react'
 import { KeyboardShortcutsDialog, type ShortcutGroup } from '@/components/explorer/KeyboardShortcutsDialog'
+import { DocsLink } from '@/components/help/DocsLink'
 import { HoverTip } from '@/components/ui/HoverTip'
 import { Kbd } from '@/components/ui/Kbd'
 import { formatShortcut, isApplePlatform } from '@/lib/platform'
@@ -98,16 +100,19 @@ export function BoardShortcuts({ open, onClose, writable }: {
       footer={(
         <div className="flex items-center justify-between gap-3 text-[11px] text-ink-muted">
           <span>On the board, <Kbd shortcut="?" /> opens this list rather than Help.</span>
-          <button
-            type="button"
-            className="shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium text-accent-lineage hover:bg-accent-lineage/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-lineage/40"
-            onClick={() => {
-              onClose()
-              useHelpPanelStore.getState().openHelp()
-            }}
-          >
-            Open Help
-          </button>
+          <span className="flex shrink-0 items-center gap-1">
+            <DocsLink slug="graph-board" newTab label="Guide to this canvas" className="px-2.5 py-1 text-xs font-medium" />
+            <button
+              type="button"
+              className="shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium text-accent-lineage hover:bg-accent-lineage/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-lineage/40"
+              onClick={() => {
+                onClose()
+                useHelpPanelStore.getState().openHelp()
+              }}
+            >
+              Open Help
+            </button>
+          </span>
         </div>
       )}
     />

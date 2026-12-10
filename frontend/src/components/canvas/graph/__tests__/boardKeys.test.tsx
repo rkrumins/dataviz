@@ -178,6 +178,15 @@ describe('? — the board’s keys', () => {
     expect(useHelpPanelStore.getState().open).toBe(true)
     await waitFor(() => expect(shortcuts()).toBeNull())
   })
+
+  it('leads to this canvas’s guide page, in a tab of its own so the board stays as it is', async () => {
+    await mount({ draft: false })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Keyboard shortcuts' })) })
+    const dialog = await screen.findByRole('dialog', { name: 'Keyboard shortcuts' })
+    const guide = within(dialog).getByRole('link', { name: /Guide to this canvas/ })
+    expect(guide).toHaveAttribute('href', '/guide/graph-board')
+    expect(guide).toHaveAttribute('target', '_blank')
+  })
 })
 
 describe('the board’s keys from the navigator', () => {

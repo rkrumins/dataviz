@@ -1584,7 +1584,7 @@ SEED_DEFINITIONS: list[dict[str, Any]] = [
         "type": "boolean",
         "default_value": json.dumps(False),
         "options": None,
-        "help_url": None,
+        "help_url": "/guide/graph-board",
         "admin_hint": (
             "Safe to switch on and off at any time: it decides which canvas a Graph view opens "
             "on. Try it on a view with deep containment (domains holding systems holding "

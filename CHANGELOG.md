@@ -835,6 +835,14 @@ Every new capability ships behind its own switch, off by default.
     addresses, ids and long numbers taken out, and the names of the components it broke in, at
     most three a page load — and Admin → Telemetry lists them under "Errors — what broke, and how
     often". Its "events total" still counts the docs and tour signals only.
+  - **The new Graph canvas has its own guide page (R8.4):** "The New Graph Canvas (Preview)"
+    (`/guide/graph-board`) says how to open it level by level, find and go to any entity, read its
+    lineage, trace from it, arrange it and keep it, edit on it in a draft, use it from the keyboard,
+    and what isn't there yet. The switch's "Learn more", the view page's help and the board's
+    keyboard shortcuts lead to it. Five pages that said only a Context View traces with its dock,
+    has the Lens or takes edits, or that a Graph view is "positioned freely", now say what holds
+    with the preview on; the Context View's banners are listed for the new canvas too; and the API
+    guide documents `PUT /views/{id}/arrangement`.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a
