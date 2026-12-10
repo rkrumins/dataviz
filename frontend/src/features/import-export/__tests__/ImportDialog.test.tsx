@@ -43,7 +43,7 @@ vi.mock('@/services/importExportApiService', async (importOriginal) => ({
 
 import {
   getImportPreview, getImportSettings, importInParts, listRunningImports, pollJob, triggerBrowserDownload,
-  type ImportSettings,
+  type ImportSettings, type RunningImport,
 } from '@/services/importExportApiService'
 import { ImportDialog } from '../ImportDialog'
 
@@ -463,8 +463,8 @@ describe('ImportDialog', () => {
 })
 
 describe('ImportDialog · an import already running', () => {
-  const RUNNING = { jobId: 'j9', jobType: 'ingest', graphId: 'g1', branchId: 'br_draft', branchName: 'Import',
-    status: 'running', phase: 'nodes', processed: 4000, total: 10000, startedBy: 'u2', startedByName: 'Grace' } as const
+  const RUNNING: RunningImport = { jobId: 'j9', jobType: 'ingest', graphId: 'g1', branchId: 'br_draft', branchName: 'Import',
+    status: 'running', phase: 'nodes', processed: 4000, total: 10000, startedBy: 'u2', startedByName: 'Grace' }
   const ticking = (job: Partial<Job>) => vi.mocked(pollJob).mockImplementation(async (_fetcher, opts) => {
     opts?.onTick?.({ ...RUNNING, ...job } as Job)
     return new Promise<Job>(() => {})   // still running
@@ -487,7 +487,7 @@ describe('ImportDialog · an import already running', () => {
   })
 
   it('opened on a draft an import is running into, shows that import instead of the form', async () => {
-    vi.mocked(listRunningImports).mockResolvedValue([RUNNING as never])
+    vi.mocked(listRunningImports).mockResolvedValue([RUNNING])
     ticking({})
     const view = openOn({ branchId: 'br_draft' })
 
@@ -499,8 +499,8 @@ describe('ImportDialog · an import already running', () => {
 
   it('on Published, lists the imports running into the graph, and follows one on asking', async () => {
     vi.mocked(listRunningImports).mockResolvedValue([
-      RUNNING as never,
-      { ...RUNNING, jobId: 'j10', branchId: 'br_other', branchName: 'Q3 refresh', status: 'pending', queuedAhead: 1 } as never,
+      RUNNING,
+      { ...RUNNING, jobId: 'j10', branchId: 'br_other', branchName: 'Q3 refresh', status: 'pending', queuedAhead: 1 },
     ])
     ticking({})
     openOn()
@@ -518,7 +518,7 @@ describe('ImportDialog · an import already running', () => {
 
   it('opened on one import, follows it to its end and offers no other import; a good end is reported', async () => {
     vi.mocked(pollJob).mockResolvedValue({ ...RUNNING, status: 'completed',
-      summary: { new: 3, updated: 1, deleted: 0, invalid: 0 } } as Job)
+      summary: { new: 3, updated: 1, deleted: 0, unchanged: 0, invalid: 0 } } as Job)
     vi.mocked(getImportPreview).mockResolvedValue({ sample: [] } as never)
     const onImported = vi.fn()
     openOn({ branchId: 'br_draft', jobId: 'j9', onImported })
