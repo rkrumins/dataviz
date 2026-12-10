@@ -9,6 +9,46 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — A draft of a million changes opens on the canvas
+
+A draft that an import of half a million rows left unpublished never opened. Every web process
+first built all of the draft's changes in memory, about 2 KB a change, and the canvas's first
+reads waited on that: half a minute and 3 GB at a million changes.
+
+### Changed
+
+- **A large draft is read from Postgres a page at a time.** Past `GRAPHVER_DRAFT_OVERLAY_MAX`
+  (200,000 changes, counting what was published since the draft was made), the canvas no longer
+  draws a draft over the published graph. It reads the draft from Postgres: each read finds its
+  page through the draft's head pointers and loads only what it shows. At 500,000 and 1,000,000
+  changes the first view takes about 3 s instead of 31 to 66 s, an expand of a container of
+  167,000 children 1.8 s, and a web process about 140 MB instead of 1.7 to 3.3 GB (doc 09,
+  "Opening a draft of a million changes").
+- **Its search runs on the published graph, and says so,** as an overlaid draft's does. Counts,
+  rule membership and the property catalog are the published graph's own, so an import still
+  running into the draft never makes them count again.
+- **Containment walks, traces and expands read only the edges they follow.** Each step used to
+  read every edge of a node, of any type and in either direction; it now reads those of the types
+  and the side it follows.
+
+### Upgrading
+
+- Two settings, both read at start: `GRAPHVER_DRAFT_OVERLAY_MAX` (default 200,000), the changes
+  past which a draft is read from Postgres, and `GRAPHVER_DRAFT_PG_MAIN_MAX` (default 1,000,000),
+  the entities the published graph may hold for that. Nothing else to do: no migration, and drafts
+  under the cutoff read as before.
+
+### Known limitations
+
+- **A draft of a published graph of more than 1,000,000 entities is still overlaid,** at any size.
+  Read from Postgres, a draft's top level, a type's list and simple search go through the published
+  graph's nodes too, which takes longer the larger it is: 12 s with a cold cache at 1,000,000,
+  against the 15 s a statement may take. Reading the published graph's part of those three from
+  FalkorDB, as the overlay does, would lift the limit.
+- **A first view can still take 8 to 12 s:** 7.8 s for a draft whose one top-level container holds
+  167,000 children (its lineage roll-up), and 12 s (5 s cached) for a draft that rewrote every node
+  of a published graph of 1,000,000 entities. Simple search on such a draft takes 6.7 s.
+
 ## [Unreleased] — Round trips that cost what they change
 
 Exporting a versioned graph, changing a property on every node and relationship, and importing it

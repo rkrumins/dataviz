@@ -717,6 +717,24 @@ NOTES: dict[str, tuple[str, str | None]] = {
         "export still reach it.",
         None,
     ),
+    "GRAPHVER_DRAFT_OVERLAY_MAX": (
+        "Changes a draft may hold, counting what was published since it was made, for the canvas "
+        "to draw it over the published graph: each web process builds the whole of them before its "
+        "first read, about 30 s and 3 GB at 1,000,000. Past it the draft is read from Postgres a "
+        "page at a time, each read loading only what it shows (about 140 MB a process and a first "
+        "view in about 3 s at 1,000,000), and its search shows the published graph's results, "
+        "said so. Keep it at most `GRAPHVER_OVERLAY_CACHE_ENTRIES`.",
+        None,
+    ),
+    "GRAPHVER_DRAFT_PG_MAIN_MAX": (
+        "Entities the published graph may hold for a draft past `GRAPHVER_DRAFT_OVERLAY_MAX` to be "
+        "read from Postgres. Read there, a draft's top level, type lists and search go through the "
+        "published graph's nodes too, which takes longer the larger it is: 12 s with a cold cache "
+        "at the default, 1,000,000, against the 15 s each statement may take "
+        "(`GRAPHVER_READ_STATEMENT_TIMEOUT_MS`). A draft of a larger graph is drawn over the "
+        "published graph at any size, as before.",
+        None,
+    ),
     "GRAPHVER_CHANGE_INDEX_STATEMENT_TIMEOUT_MS": (
         "Longest, in milliseconds, one statement building a change list or the history calendar "
         "may run before Postgres cancels it and the reader is told to try again (503 "
