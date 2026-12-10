@@ -72,10 +72,12 @@ const Block = memo(function Block({ block, color, labelled, onGo }: { block: Ove
   )
 })
 
-export const OverviewLayer = memo(function OverviewLayer({ blocks, colorOf }: {
+export const OverviewLayer = memo(function OverviewLayer({ blocks, colorOf, onWent }: {
   blocks: readonly OverviewBlock[]
   /** A block's colour: its entity's type colour, else the board's accent. */
   colorOf: (block: OverviewBlock) => string
+  /** A block was gone to (focus goes on to what it holds: the layer goes as the camera nears it). */
+  onWent?: (block: OverviewBlock) => void
 }) {
   const rf = useReactFlow()
   // Zero while the board is nearer than the map; else the zoom, in hundredths (labels are placed
@@ -87,6 +89,7 @@ export const OverviewLayer = memo(function OverviewLayer({ blocks, colorOf }: {
   const go = (b: OverviewBlock) => {
     const cam = revealCamera(b.box, { w: view.w, h: view.h, zoom: rf.getZoom() })
     void rf.setCenter(cam.x, cam.y, { zoom: cam.zoom, duration: reducedMotion() ? 0 : 450 })
+    onWent?.(b)
   }
   return (
     <ViewportPortal>

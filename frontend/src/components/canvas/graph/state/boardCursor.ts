@@ -10,6 +10,10 @@ export interface FocusWish {
   id: string
   /** Taken at: a wish too old to keep is given up (BoardTabStop). */
   at: number
+  /** Where focus was when an action the reader took asked for this (`focusAfter`): the card takes
+   *  focus only while focus is there still, on the board, or fallen to the page — never from where
+   *  the reader has taken it since. None: the board's own keys asked, and it is always taken. */
+  from?: Element
 }
 
 export class BoardCursor {
@@ -39,10 +43,10 @@ export class BoardCursor {
     this.keyed = id
     this.emit()
   }
-  /** Focus `id` once it is drawn: the tab stop moves there at once. */
-  focus(id: string) {
+  /** Focus `id` once it is drawn: the tab stop moves there at once. `from`: see `FocusWish`. */
+  focus(id: string, from?: Element) {
     this.active = id
-    this.want = { id, at: performance.now() }
+    this.want = { id, at: performance.now(), from }
     this.emit()
   }
   /** The wish is met, or given up (nothing renders it: no one is told). */

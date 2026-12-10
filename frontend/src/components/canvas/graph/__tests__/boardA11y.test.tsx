@@ -5,8 +5,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 
-import { changeOf, chevronOf, mount, nodeEl, press, resetBoard, settled } from './boardEditKit'
+import { changeOf, chevronOf, mount, nodeEl, press, resetBoard, settled, stageSystem } from './boardEditKit'
 import { expectNoAxe, type KnownFinding } from '@/test/axe'
 import { useCanvasStore } from '@/store/canvas'
 import { revealNodeOnCanvas } from '@/store/canvasReveal'
@@ -464,5 +465,137 @@ describe('a card’s menu from the keyboard', () => {
     await key('Escape')
     await waitFor(() => expect(menu()).toBeNull())
     await waitFor(() => expect(document.activeElement).toBe(button))
+  })
+})
+
+describe('focus kept after an action', () => {
+  /** Until the board has settled: nothing on its way, no glide, its lineage in. */
+  const still = () => waitFor(async () => {
+    expect(await (window as unknown as { __gxSettled: () => Promise<boolean> }).__gxSettled()).toBe(true)
+  }, { timeout: 15_000 })
+
+  it('gives an opened or closed card’s focus to its pill as drawn anew, in Islands and in Tree', async () => {
+    await mount({ draft: false })
+    const user = userEvent.setup()
+    for (const arrangement of ['Islands', 'Tree']) {
+      if (arrangement === 'Tree') await user.click(screen.getByRole('radio', { name: 'Tree' }))
+      await settled()
+      await user.click(chevronOf('d:1'))
+      await waitFor(() => expect(chevronOf('d:1').getAttribute('aria-expanded')).toBe('true'))
+      await settled()
+      await waitFor(() => expect(document.activeElement).toBe(chevronOf('d:1')))
+      await user.click(chevronOf('d:1'))
+      await waitFor(() => expect(chevronOf('d:1').getAttribute('aria-expanded')).toBe('false'))
+      await settled()
+      await waitFor(() => expect(document.activeElement).toBe(chevronOf('d:1')))
+    }
+  })
+
+  it('gives an opened card’s focus to the first of its cards in Flow, which draws them in its place', async () => {
+    await mount({ draft: false })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('radio', { name: 'Flow' }))
+    await settled()
+    await user.click(chevronOf('d:1'))
+    await waitFor(() => expect(nodeEl('d:1')).toBeNull())
+    await waitFor(() => expect(focused()?.startsWith('d:1/')).toBe(true))
+  })
+
+  it('gives focus to the container just left, backing out', async () => {
+    await mount({ draft: false })
+    const user = userEvent.setup()
+    await act(async () => { fireEvent.contextMenu(nodeEl('d:1')!) })
+    await user.click(screen.getByText('Focus inside'))
+    await waitFor(() => expect(nodeEl('d:1')).toBeNull())
+    await settled()
+    await user.click(screen.getByTitle('Back out to the whole graph'))
+    await waitFor(() => expect(focused()).toBe('d:1'))
+  })
+
+  it('goes with an alias tile to the card it stands for, focus and all', async () => {
+    await mount({ draft: false, more: { shared: 1 } })
+    await open('d:0', 'd:0/s:0', 'd:0/s:1')
+    const tile = await waitFor(() => {
+      // The board's tile (the navigator lists one too, which keeps its own focus).
+      const t = document.querySelector<HTMLElement>('.react-flow__node .gx-alias')
+      expect(t).not.toBeNull()
+      return t!
+    })
+    const of = tile.getAttribute('data-alias-of')!
+    await userEvent.setup().click(tile)
+    await waitFor(() => expect(focused()).toBe(of), { timeout: 5000 })
+  })
+
+  it('goes with an overview block to what it stands for, focus and all', async () => {
+    await mount({ draft: false })
+    const user = userEvent.setup()
+    // Far enough out that the board reads as a map.
+    for (let i = 0; i < 40 && !document.querySelector('[data-map-block]'); i++) {
+      await user.click(screen.getByRole('button', { name: 'Zoom out' }))
+      await act(() => new Promise((r) => setTimeout(r, 120)))
+    }
+    const block = document.querySelector<HTMLElement>('[data-map-block="d:2"]')!
+    await user.click(block)
+    await waitFor(() => expect(focused()).toBe('d:2'))
+  })
+
+  it('gives focus to what was traced once the trace is drawn, and back to the card it was on after', async () => {
+    await mount({ draft: false })
+    await open('d:0')
+    await focusOn('d:0/s:1')
+    await act(async () => { useCanvasStore.getState().selectNode('d:0/s:1') })
+    // Focus on the page (the reader clicked away), then T.
+    await act(async () => { (document.activeElement as HTMLElement).blur() })
+    await press('t')
+    await waitFor(() => expect(document.querySelector('[data-trace-role="focus"]')).not.toBeNull(), { timeout: 8000 })
+    // Its card — or, opened in the trace (Flow draws it as its cards), the first of them.
+    await waitFor(() => expect(focused() === 'd:0/s:1' || focused()?.startsWith('d:0/s:1/')).toBe(true))
+    // Elsewhere in the trace, then out through the dock.
+    const traced = focused()
+    await key('ArrowDown', { ctrlKey: true })
+    expect(focused()).not.toBe(traced)
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Exit trace' }))
+    await waitFor(() => expect(document.querySelector('[data-trace-role]')).toBeNull())
+    await waitFor(() => expect(focused()).toBe('d:0/s:1'))
+  })
+
+  it('gives focus to the card picked from a deck', async () => {
+    await mount({ draft: false })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('radio', { name: 'Tree' }))
+    await user.click(chevronOf('d:0'))
+    await waitFor(() => expect(nodeEl('deck:d:0')).not.toBeNull())
+    await still()
+    await user.click(nodeEl('deck:d:0')!.querySelector('.gx-deck')!)
+    const list = await screen.findByRole('listbox', { name: /More systems/ })
+    const row = list.querySelector<HTMLElement>('[role="option"]')!
+    const pick = row.getAttribute('data-deck-row')!
+    await user.click(row)
+    await waitFor(() => expect(focused()).toBe(pick))
+  }, 25_000)
+
+  it('gives focus to the next card when the one it was on goes', async () => {
+    await mount({ draft: true })
+    await open('d:0')
+    const made = await stageSystem('d:0', 'Ledger Two')
+    await waitFor(() => expect(nodeEl(made)).not.toBeNull())
+    await focusOn(made)
+    await key('Delete')
+    await waitFor(() => expect(nodeEl(made)).toBeNull())
+    await waitFor(() => expect(focused()?.startsWith('d:0')).toBe(true))
+  })
+
+  it('pulls no focus back to the board once the reader took it off', async () => {
+    await mount({ draft: false })
+    await open('d:0')
+    await focusOn('d:0/s:1')
+    // Off the board, to the page.
+    await act(async () => { screen.getByRole('button', { name: 'Zoom in' }).focus() })
+    await act(async () => { (document.activeElement as HTMLElement).blur() })
+    // The card it had been on goes: its container closes.
+    await act(async () => { fireEvent.click(chevronOf('d:0')) })
+    await waitFor(() => expect(nodeEl('d:0/s:1')).toBeNull())
+    await settled()
+    expect(document.activeElement).toBe(document.body)
   })
 })

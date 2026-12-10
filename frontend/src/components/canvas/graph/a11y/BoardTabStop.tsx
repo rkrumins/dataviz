@@ -8,14 +8,21 @@
  * takes the stop: Tab into it hands focus on to the card (useBoardKeys).
  *
  * It also focuses a card asked for (`cursor.focus`) once it is drawn, and gives up after
- * `GIVE_UP_MS`: focus goes to the board, and `onGaveUp` says so. And it keeps focus on the board
- * when the focused card goes: drawn again (culled by a pan, or remounted), it gets focus back;
- * gone from the board (closed, deleted, folded into a deck), its nearest sibling or what holds it
- * takes focus — never the camera's move, and never a selection.
+ * `GIVE_UP_MS`: focus goes to the board, and `onGaveUp` says so — unless the action that asked came
+ * from where focus no longer is (the reader took it elsewhere meanwhile), which is left alone. And
+ * it keeps focus on the board when what had it goes:
+ *  - a control in a card (its pill, as the card becomes a frame or a frame a card): the card's
+ *    control of the same part (`data-gx-part`), else the card;
+ *  - the card, drawn again (culled by a pan, or remounted): it gets focus back;
+ *  - the card, gone from the board (closed, deleted, folded into a deck) or drawn as nothing (a
+ *    pass-through): what it holds drawn in its place (Flow draws an open container as its cards),
+ *    else its nearest sibling, else what holds it.
+ * Never the camera's move, never a selection — and only while focus is the board's: once the
+ * reader takes it off the board, what had it no longer pulls it back.
  */
 import { useEffect } from 'react'
 import { useStore } from '@xyflow/react'
-import { useBoardCursor } from '../state/boardCursor'
+import { useBoardCursor, type FocusWish } from '../state/boardCursor'
 import { useStableCallback } from '../useStableCallback'
 import type { VisibleTree } from '../model/types'
 import type { Box } from '../layout/board'
@@ -46,21 +53,33 @@ export function BoardTabStop({ board, onGaveUp }: BoardTabStopProps) {
     if (!pane) return
     let stop: HTMLElement | null = null
     let timer: ReturnType<typeof setTimeout> | null = null
-    // The card with focus, and where it was: if it goes, what is nearest it takes focus.
-    let watched: { id: string; el: HTMLElement; parent: string | null; at: Box | undefined } | null = null
+    // The card with focus, the control in it that has it (`inner`: the card itself, else one of its
+    // own), and where the card was: if either goes, what is nearest takes focus.
+    let watched: {
+      id: string; el: HTMLElement; inner: HTMLElement; part: string | null; parent: string | null; at: Box | undefined
+    } | null = null
     const focus = (el: HTMLElement) => el.focus({ preventScroll: true })
     const toPane = () => {
       pane.setAttribute('tabindex', '0')
       focus(pane)
     }
-    const giveUp = (id: string) => {
+    /** Focus fell to the page: what had it went. */
+    const fell = () => document.activeElement == null || document.activeElement === document.body
+    /** A card asked for may take focus: the board's own keys asked, or focus is where the action that
+     *  asked found it, or fell to the page, or is on the board. */
+    const mayTake = (want: FocusWish) => {
+      const now = document.activeElement
+      return want.from === undefined || now === want.from || fell() || pane.contains(now)
+    }
+    const giveUp = (want: FocusWish) => {
       timer = null
-      if (cursor.want?.id !== id || nodeElement(pane, id)) return
+      if (cursor.want !== want || nodeElement(pane, want.id)) return
       cursor.settle()
+      if (!mayTake(want)) return
       // Drawn after all, while the board still has focus: it has it then.
-      cursor.hold(id)
+      cursor.hold(want.id)
       toPane()
-      gaveUp(id)
+      gaveUp(want.id)
     }
     const apply = () => {
       const id = cursor.active
@@ -76,9 +95,9 @@ export function BoardTabStop({ board, onGaveUp }: BoardTabStopProps) {
         if (w) {
           cursor.settle()
           cursor.hold(null)
-          focus(w)
+          if (mayTake(want)) focus(w)
         } else if (!timer) {
-          timer = setTimeout(() => giveUp(want.id), Math.max(0, GIVE_UP_MS - (performance.now() - want.at)))
+          timer = setTimeout(() => giveUp(want), Math.max(0, GIVE_UP_MS - (performance.now() - want.at)))
         }
       } else if (cursor.holding && document.activeElement === pane) {
         // The card the board held focus for is drawn again: it has it back.
@@ -94,23 +113,37 @@ export function BoardTabStop({ board, onGaveUp }: BoardTabStopProps) {
         pane.removeAttribute('tabindex')
       }
     }
-    // The focused card went: drawn again later (a pan culled it), the board holds focus for it;
-    // gone, its nearest sibling drawn, else the nearest container drawn that held it, else the board.
+    // What had focus went. A control in a card that is still there: the card's control of the same
+    // part takes it, else the card. The card: drawn again later (a pan culled it), the board holds
+    // focus for it; gone (or drawn as nothing), what it holds drawn in its place, else its nearest
+    // sibling drawn, else the nearest container drawn that held it, else the board.
     const keep = () => {
       const w = watched
-      if (!w || w.el.isConnected) return
-      watched = null
-      const now = document.activeElement
-      if (now && now !== document.body && now !== w.el) return
-      const back = nodeElement(pane, w.id)
-      if (back) { focus(back); return }
-      const { tree, boxOf } = boardNow()
-      if (boxOf(w.id)) {
-        cursor.hold(w.id)
-        toPane()
+      if (!w) return
+      const connected = w.el.isConnected
+      // A pass-through draws nothing of its own: the one it holds carries its name.
+      const blank = connected && w.el.getAttribute('aria-hidden') === 'true'
+      if (connected && !blank) {
+        if (w.inner === w.el || w.inner.isConnected || !fell()) return
+        const again = w.part ? w.el.querySelector<HTMLElement>(`[data-gx-part="${w.part}"]`) : null
+        focus(again ?? w.el)
         return
       }
-      const next = nearest(tree, boxOf, w.parent, w.at, (id) => nodeElement(pane, id) != null)
+      if (!connected && !fell()) return
+      if (blank && !fell() && !w.el.contains(document.activeElement)) return
+      watched = null
+      const { tree, boxOf } = boardNow()
+      if (!connected) {
+        const back = nodeElement(pane, w.id)
+        if (back) { focus(back); return }
+        if (boxOf(w.id)) {
+          cursor.hold(w.id)
+          toPane()
+          return
+        }
+      }
+      const drawn = (id: string) => nodeElement(pane, id) != null
+      const next = firstInside(tree, boxOf, w.id, drawn) ?? nearest(tree, boxOf, w.parent, w.at, drawn)
       if (next) {
         cursor.setActive(next)
         focus(nodeElement(pane, next)!)
@@ -121,12 +154,22 @@ export function BoardTabStop({ board, onGaveUp }: BoardTabStopProps) {
       toPane()
     }
     const onFocusIn = (e: FocusEvent) => {
-      const el = (e.target as HTMLElement).closest<HTMLElement>('.react-flow__node')
+      const inner = e.target as HTMLElement
+      const el = inner.closest<HTMLElement>('.react-flow__node')
       if (!el || !pane.contains(el)) return
       const id = el.dataset.id
       if (!id) return
       const { tree, boxOf } = boardNow()
-      watched = { id, el, parent: tree.items.get(id)?.parentId ?? null, at: boxOf(id) }
+      const part = inner === el ? null : inner.closest<HTMLElement>('[data-gx-part]')?.dataset.gxPart ?? null
+      watched = { id, el, inner, part, parent: tree.items.get(id)?.parentId ?? null, at: boxOf(id) }
+    }
+    // Focus taken off the board — not by what had it going, which leaves it on the page: what had it
+    // no longer pulls focus back to the board.
+    const onFocusOut = (e: FocusEvent) => {
+      const was = e.target as Element
+      queueMicrotask(() => {
+        if (was.isConnected && !pane.contains(document.activeElement)) watched = null
+      })
     }
     const observer = new MutationObserver(() => {
       keep()
@@ -134,12 +177,14 @@ export function BoardTabStop({ board, onGaveUp }: BoardTabStopProps) {
     })
     observer.observe(pane, { childList: true, subtree: true })
     pane.addEventListener('focusin', onFocusIn)
+    pane.addEventListener('focusout', onFocusOut)
     const off = cursor.subscribe(apply)
     apply()
     return () => {
       off()
       observer.disconnect()
       pane.removeEventListener('focusin', onFocusIn)
+      pane.removeEventListener('focusout', onFocusOut)
       if (timer) clearTimeout(timer)
     }
   }, [pane, cursor, boardNow, gaveUp])
@@ -164,6 +209,23 @@ function stopsIn(tree: VisibleTree, ids: readonly string[], depth = 0): string[]
     else if (depth < 64 && tree.items.get(id)?.kind === 'entity') out.push(...stopsIn(tree, tree.children.get(id) ?? [], depth + 1))
   }
   return out
+}
+
+/** What `id` holds that the board draws: the first, top to bottom then left to right. */
+function firstInside(
+  tree: VisibleTree,
+  boxOf: (id: string) => Box | undefined,
+  id: string,
+  ok: (id: string) => boolean,
+): string | null {
+  let first: string | null = null
+  let at: Box | undefined
+  for (const kid of stopsIn(tree, tree.children.get(id) ?? [])) {
+    const box = boxOf(kid)
+    if (!box || !ok(kid)) continue
+    if (!at || box.y < at.y || (box.y === at.y && box.x < at.x)) { first = kid; at = box }
+  }
+  return first
 }
 
 /** What takes focus from a card that went: among what held it (`parent`, then what holds that…),

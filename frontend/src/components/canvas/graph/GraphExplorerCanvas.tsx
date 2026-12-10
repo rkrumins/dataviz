@@ -992,6 +992,18 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   useEffect(() => { focus.setLines(onBoard) }, [focus, onBoard])
   // Where the keyboard is: the card Tab lands on, the card with its focus (a11y/useBoardKeys.ts).
   const [cursor] = useState(() => new BoardCursor())
+  /** Where focus is as the reader acts — or nothing, when it is the navigator's, which keeps its own
+   *  (the page, the board, its chrome and a menu it opened all hand it on). */
+  const focusFrom = useStableCallback((): Element | null => {
+    const el = document.activeElement ?? document.body
+    return el.closest('[data-panel="graph-navigator"]') ? null : el
+  })
+  /** After an action the reader took, focus goes on to `id` once it is drawn — but not from the
+   *  navigator, nor once the reader has taken focus elsewhere (BoardTabStop). `from`: where focus
+   *  was when they acted (an action that lands later passes what it found then). */
+  const focusAfter = useStableCallback((id: string | null | undefined, from: Element | null = focusFrom()) => {
+    if (id && from) cursor.focus(id, from)
+  })
   const [boardPorts] = useState(() => new BoardPorts())
   useEffect(() => { boardPorts.set(ports) }, [boardPorts, ports])
   useEffect(() => { focus.select(selectedIds) }, [focus, selectedIds])
@@ -1156,9 +1168,23 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   }, [layout, visible, rf, tracedUrn])
   // A trace is framed once, when it is first drawn: what was traced and the hops either side of it.
   const frameTrace = useRef(false)
+  /** Where focus was as the reader asked for a trace: once the trace is drawn, focus goes on to what
+   *  was traced (`focusAfter`). Undefined: no trace asked for, since. */
+  const traceFocusFrom = useRef<Element | null | undefined>(undefined)
   useEffect(() => {
     if (!frameTrace.current || !rf || !traceLayout || !traceHops || !traceTree) return
     frameTrace.current = false
+    // What was traced takes focus (if the reader asked for the trace from where focus is the board's
+    // to move on): its card — or, opened in the trace (Flow draws it as its cards), the first of them.
+    const from = traceFocusFrom.current
+    traceFocusFrom.current = undefined
+    if (from !== undefined) {
+      const traced = traceRef.current.walk.tracedUrn
+      const drawn = (id: string) => traceLayout.absolute.has(id) && traceTree.items.get(id)?.kind === 'entity'
+      const y = (id: string) => traceLayout.absolute.get(id)!.y
+      focusAfter(traced && drawn(traced) ? traced
+        : [...traceHops].filter(([id, hop]) => hop === 0 && drawn(id)).map(([id]) => id).sort((a, b) => y(a) - y(b))[0], from)
+    }
     const near = [...traceLayout.absolute].filter(([id]) => Math.abs(traceHops.get(id) ?? 0) <= 1).map(([, b]) => b)
     const boxes = near.length > 0 ? near : [...traceLayout.absolute.values()]
     if (boxes.length === 0) return
@@ -1183,7 +1209,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     const duration = reducedMotion() ? 0 : MORPH_MS
     cameraAim.current = { at, until: performance.now() + duration }
     void rf.setViewport(at, { duration, ease: easeOut, interpolate: 'linear' })
-  }, [rf, traceLayout, traceHops, traceTree])
+  }, [rf, traceLayout, traceHops, traceTree, focusAfter])
   // The first board of a view is framed once — and once more when its lineage first lands and
   // re-sorts it, unless the reader has moved the camera by then. After that the camera moves only
   // when asked.
@@ -1433,11 +1459,21 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     return up
   }, [])
   const pendingFrame = useRef<{ pulse?: string } | null>(null)
-  const goTo = useStableCallback((path: readonly string[], opts: { diveInto?: string; pulse?: string } = {}) => {
+  const goTo = useStableCallback((path: readonly string[], opts: {
+    diveInto?: string
+    pulse?: string
+    /** Focus goes on to this, drawn in the new scope. */
+    focusOn?: string
+    /** Backing out: focus goes on to the container left (or, past one that won't be drawn closed,
+     *  the deepest that will be). */
+    focusLeft?: boolean
+  } = {}) => {
     if (tracingRef.current) return
     const L = latest.current
     const box = opts.diveInto ? L.layout.absolute.get(opts.diveInto) : undefined
-    const cameFrom = explorer.getState().scope.at(-1)
+    const before = explorer.getState().scope
+    const cameFrom = before.at(-1)
+    const from = opts.focusOn || opts.focusLeft ? focusFrom() : null
     const apply = () => {
       diving.current = false
       explorer.getState().setScope(path)
@@ -1445,6 +1481,16 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       if (root && childrenOf(latest.current.containment, root).length === 0) void latest.current.loadChildren(root)
       pendingFrame.current = { pulse: opts.pulse ?? (cameFrom && !path.includes(cameFrom) ? cameFrom : undefined) }
       if (root !== cameFrom) say(root ? `Now inside ${nameAt(root)}` : 'Now at the top level')
+      if (opts.focusOn) focusAfter(opts.focusOn, from)
+      else if (opts.focusLeft && cameFrom && !path.includes(cameFrom)) {
+        // The steps backed out of: the first is drawn in the new scope, each after it only while what
+        // holds it is open.
+        const left = before.slice(path.length)
+        const open = explorer.getState().expanded
+        let to = left[0]
+        for (let i = 1; i < left.length && open.has(left[i - 1]); i++) to = left[i]
+        focusAfter(to, from)
+      }
     }
     // The new board is framed once more when its lineage lands, unless the reader moves first.
     reframed.current = false
@@ -1651,7 +1697,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   }))
   // ── Trace: in and out ──────────────────────────────────────────
   /** The board as the reader left it for a trace — its camera and selection — put back on exit. */
-  const browseSnap = useRef<{ camera: Camera | null; nodes: string[]; edges: string[] } | null>(null)
+  const browseSnap = useRef<{ camera: Camera | null; nodes: string[]; edges: string[]; active: string | null } | null>(null)
   /** Stops Open level (defined below). */
   const cancelOpenLevel = useRef<() => void>(() => {})
   /** The trace dock opened up (its tabs), or just its title bar. */
@@ -1662,6 +1708,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
    *  board locks at once — before the walk's first render — and what it had in flight is dropped,
    *  so nothing lands behind the trace; then `then` runs. */
   const enterTrace = useStableCallback((then: () => void) => {
+    const from = focusFrom()
     // A trace closes the drawer: a drawer move, held — whole — while it has edits not staged yet.
     useCanvasStore.getState().requestDrawerMove(() => {
       const store = useCanvasStore.getState()
@@ -1670,9 +1717,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         // A board not framed yet (a trace a link opened as the view opened) goes back to where it
         // would have opened: its saved place, else framed on the way out.
         const camera = framed.current ? rf?.getViewport() : start?.viewport
-        browseSnap.current = { camera: camera ?? null, nodes: store.selectedNodeIds, edges: store.selectedEdgeIds }
+        browseSnap.current = { camera: camera ?? null, nodes: store.selectedNodeIds, edges: store.selectedEdgeIds, active: cursor.active }
         setHeldSelection(store.selectedNodeIds)
       }
+      traceFocusFrom.current = from
       tracingRef.current = true
       cancelOpenLevel.current()
       const L = latest.current
@@ -1703,6 +1751,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     following.current = null
     frameTrace.current = false
     cameraAim.current = null
+    traceFocusFrom.current = undefined
     traceRef.current.exit()
     // The next trace's dock opens as its title bar.
     setDockExpanded(false)
@@ -1717,6 +1766,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       if (snap.camera && rf) void rf.setViewport(snap.camera, { duration: reducedMotion() ? 0 : MORPH_MS, ease: easeOut, interpolate: 'linear' })
       // A board never framed before the trace is framed once it is drawn again.
       else pendingFrame.current = {}
+      // Focus goes back to the card it was on before the trace.
+      focusAfter(snap.active)
     }
     say('Left the trace')
     return true
@@ -2059,19 +2110,27 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       void L.loadChildren(id)
     },
     focusInside: (id) => goTo([...pathTo(id), id], { diveInto: id }),
-    reach: (id) => goTo(pathTo(id), { pulse: id }),
+    // A boundary chip's entity: focus goes on to it.
+    reach: (id) => goTo(pathTo(id), { pulse: id, focusOn: id }),
     openMenu: (id, event) => openMenu.current(id, event),
     grip: (id, event) => gripStart.current(id, event),
     connect: (id, at) => connectApi.current?.begin(id, at),
-    reveal: (id) => { void reveal(id) },
+    // An alias or loop tile, the selection trail (the navigator's own keeps its focus): focus goes
+    // on to the entity, once it is drawn there.
+    reveal: (id) => {
+      const from = focusFrom()
+      void reveal(id).then((landed) => { if (landed.landedOn === 'hit') focusAfter(id, from) })
+    },
     unfold: (id, openIt) => {
       if (tracingRef.current) return
+      const from = focusFrom()
       setUnfolded((cur) => (cur.has(id) ? cur : new Set([...cur, id])))
       const { selectedNodeIds, selectNode: select } = useCanvasStore.getState()
       if (selectedNodeIds.length !== 1 || selectedNodeIds[0] !== id) select(id)
       if (openIt && !explorer.getState().expanded.has(id)) explorer.getState().toggle(id)
       if (openIt && childrenOf(latest.current.containment, id).length === 0) void latest.current.loadChildren(id)
-      void reveal(id)
+      // The card picked from a deck takes focus, there in the row.
+      void reveal(id).then((landed) => { if (landed.landedOn === 'hit') focusAfter(id, from) })
     },
     searchInside: (id) => {
       if (tracingRef.current) return
@@ -2306,6 +2365,20 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     if (own) return own
     const chip = keyboard.current.flowNodes.find((n) => n.id === id && n.data.kind === 'stub')
     return chip && chip.width != null && chip.height != null ? { x: chip.position.x, y: chip.position.y, w: chip.width, h: chip.height } : undefined
+  })
+  /** An overview block gone to: focus goes on to what it stands for — else the first card in it. */
+  const overviewWent = useStableCallback((block: OverviewBlock) => {
+    const item = block.entity ? latest.current.visible.items.get(block.entity) : undefined
+    const own = item?.kind === 'entity' && !(item.passThrough && item.display === 'frame') ? block.entity : undefined
+    const b = block.box
+    const inBlock = (id: string) => {
+      const at = stopBox(id)
+      if (!at) return false
+      const x = at.x + at.w / 2
+      const y = at.y + at.h / 2
+      return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h
+    }
+    focusAfter(own ?? readingOrderNow().ids.find(inBlock))
   })
   const boardKeys = useBoardKeys({
     cursor,
@@ -2752,7 +2825,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         lead={(
           <BoardLead
             navigator={{ open: showNavigator, onToggle: () => setShowNavigator(!showNavigator) }}
-            path={<BoardPath scope={scope} onGo={(depth) => goTo(scope.slice(0, depth))} />}
+            path={<BoardPath scope={scope} onGo={(depth) => goTo(scope.slice(0, depth), { focusLeft: true })} />}
             arrangement={arrangement}
             onArrangement={(a) => {
               if (a === arrangement) return
@@ -2942,7 +3015,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
               <BoardTabStop board={tabStopBoard} onGaveUp={(id) => say(`Couldn’t bring ${nameAt(id)} into view — focus is on the board`)} />
               {namedLanes.length > 0 && <LaneLabels lanes={namedLanes} />}
               {shownArrangement === 'flow' && layout.columns && <FlowHeaders columns={layout.columns} grid={layout.grid} />}
-              <OverviewLayer blocks={overview} colorOf={overviewColor} />
+              <OverviewLayer blocks={overview} colorOf={overviewColor} onWent={overviewWent} />
               <ZoomPill>
                 {!traceOn && (
                   <BoardLegend

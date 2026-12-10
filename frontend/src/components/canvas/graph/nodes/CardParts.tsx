@@ -54,6 +54,9 @@ export function ExpandPill({ id, name, entity, noun }: { id: string; name: strin
       // Too deep to open here: it opens where the board is focused inside it.
       aria-label={entity.tooDeep ? `Focus inside ${name} to open it` : entity.expanded ? `Close ${name}` : `Open ${name}`}
       aria-expanded={entity.expanded}
+      // The same part wherever the card draws it: a card that becomes a frame (or a frame a card)
+      // gives the focus its old pill had to its new one (BoardTabStop).
+      data-gx-part="pill"
       title={entity.tooDeep
         ? `${count != null && count > 0 ? `${count.toLocaleString()} ${noun} · ` : ''}Focus inside to open`
         : count != null && count > 0 ? `${count.toLocaleString()} ${noun}` : undefined}

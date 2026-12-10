@@ -5,7 +5,7 @@
  * window's cap or with the board full, focus inside, where every one of them is drawn (at the top
  * of a full board, a search finds one).
  */
-import { memo, useMemo, useState } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import type { NodeProps } from '@xyflow/react'
 import { ChevronRight, EyeOff, Focus, Layers, Plus, Search } from 'lucide-react'
@@ -95,6 +95,8 @@ export const DeckTile = memo(function DeckTile({ id, data }: NodeProps<BoardNode
   const matches = useHiddenMatches(id)
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
+  // A card picked from the list takes focus, there in the row: the list doesn't give it back to the deck.
+  const picked = useRef(false)
   const deck = data.kind === 'deck' ? data : null
   const folded = deck?.folded ?? NO_FOLDED
   const count = folded.length + (deck?.hidden ?? 0)
@@ -116,6 +118,7 @@ export const DeckTile = memo(function DeckTile({ id, data }: NodeProps<BoardNode
   if (!deck) return null
   const unknown = deck.hidden == null
   const pick = (target: string, openIt: boolean) => {
+    picked.current = true
     setOpen(false)
     focus.show(null)
     actions.unfold(target, openIt)
@@ -166,6 +169,11 @@ export const DeckTile = memo(function DeckTile({ id, data }: NodeProps<BoardNode
           collisionPadding={16}
           className="z-50 w-[300px] max-h-[min(380px,var(--radix-popover-content-available-height))] flex flex-col rounded-2xl bg-canvas-elevated/95 backdrop-blur-xl border border-black/[0.08] dark:border-white/[0.08] shadow-2xl shadow-black/20 dark:shadow-black/50 p-1.5 animate-in fade-in zoom-in-95 duration-150"
           onPointerLeave={() => focus.show(null)}
+          onCloseAutoFocus={(e) => {
+            if (!picked.current) return
+            picked.current = false
+            e.preventDefault()
+          }}
         >
           <div className="px-2 pt-1.5 pb-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-muted">
             {count.toLocaleString()}{unknown ? '+' : ''} more {noun}

@@ -776,6 +776,14 @@ Every new capability ships behind its own switch, off by default.
     arrangement, a trace begun and left, and a selection of several ("3 selected"). Focus moves
     aren't said, since each card is read as it takes focus, and neither is what a notice or the
     trace's progress already says.
+  - **Focus kept after an action (R8.2):** focus no longer falls to the page when an action
+    redraws what had it. A card's pill keeps focus as the card opens into a frame and closes
+    again; in Flow, opening hands it to the first card inside. Backing out from the crumbs puts
+    it on the container left. An alias, loop or boundary tile, the selection trail, an overview
+    block and a deck's pick move it to the card they lead to. A trace moves it to what was traced
+    and, on leaving, back to the card it was on. A card that goes (deleted, closed, folded into a
+    deck) passes it to what it holds, else its nearest neighbour. Focus in the navigator stays
+    there, and once the reader moves focus off the board, nothing pulls it back.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a
