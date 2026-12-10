@@ -11,6 +11,8 @@
  *   ... -- --unminified                         build without minifying (readable profiles)
  *   ... -- --css='.gx-line__flow{display:none}' add a stylesheet (try a rule's effect on the timings)
  *   ... -- --steps=200                          scale-churn: this many steps
+ *   ... -- --seed=20261210                      scale-churn: the seed of its random steps (printed:
+ *                                               a run replays with the seed it printed)
  *   ... -- --profile=200-220                    scale-churn: a CPU profile over those steps, its
  *                                               time by file and by function
  *   ... -- --trace=200-205                      scale-churn: a performance trace over those steps,
@@ -41,7 +43,11 @@
  *   scale-trace      a wide trace: a whole domain of the default estate traced (its 1,200 columns that
  *                    carry lineage, and what they feed) — drawn within the board's cap, holding the
  *                    gate, and Esc gives the board back as it was
- *   scale-churn      300 seeded random actions; the gate at every settle, glides sampled
+ *   scale-churn      300 seeded random actions — open, close, Show more, switch arrangement, Close
+ *                    all, go to an entity 1–6 levels below a top-level one (drawn within 8 s), Focus
+ *                    inside an open frame, back out through a crumb of the path, and in Islands drag a
+ *                    closed card — the gate at every settle; every fifth glide sampled, its crossings
+ *                    of a gliding card over a still one recorded (not gated)
  *
  * Per step it records click → next paint (Event Timing), the longest task, the board's probes
  * (store merges, index rebuilds, visible tree, lines, layout, toFlow, rows primed), React Flow
@@ -61,6 +67,8 @@ const DEV = args.includes('--dev')
 const BUILD = !args.includes('--no-build')
 const UNMINIFIED = args.includes('--unminified')
 const STEPS = Number(args.find((a) => a.startsWith('--steps='))?.slice(8) ?? 0) || null
+/** scale-churn's seed: `--seed=N` replays a run (each run prints the seed it used). */
+const SEED = Number(args.find((a) => a.startsWith('--seed='))?.slice(7)) || 20261201
 const TRACE = (() => {
   const m = /^--trace=(\d+)-(\d+)$/.exec(args.find((a) => a.startsWith('--trace=')) ?? '')
   return m ? { from: Number(m[1]), to: Number(m[2]) } : null
@@ -131,8 +139,13 @@ async function press(page, locator) {
   await page.mouse.up()
 }
 
+/** The camera at rest, with no framing of the board due: a settled board can still be framed once
+ *  more when its lineage lands, which would move the camera from under a card centred for a press. */
+const cameraStill = (page) => page.evaluate(() => window.__gxCameraStill?.())
+
 /** Bring something of a node into view (a wide band's pill can sit off screen), then press it. */
 async function pressIn(page, id, selector) {
+  await cameraStill(page)
   await page.evaluate(({ id }) => {
     const n = window.__rf.getInternalNode(id)
     if (!n) return
@@ -503,6 +516,84 @@ const tracer = {
   },
 }
 
+/** An entity `depth` levels below a top-level entity that holds any, its way down picked by
+ *  `rolls` (in the page). */
+function pickBelow({ rolls, depth }) {
+  const e = window.__harness.estate
+  const tops = e.topLevel()
+  const from = Math.floor(rolls[0] * tops.length)
+  let u = tops[from]
+  for (let k = 1; k < tops.length && !e.childrenOf(u).length; k++) u = tops[(from + k) % tops.length]
+  for (let d = 1; d <= depth; d++) {
+    const kids = e.childrenOf(u)
+    if (!kids.length) break
+    u = kids[Math.floor(rolls[d] * kids.length)]
+  }
+  return u
+}
+
+/** Drawn: as a card, or as a row of its table's card (in the page). */
+const isShown = (u) => !!(window.__rf.getInternalNode(u) || document.querySelector(`[data-row-id="${CSS.escape(u)}"]`))
+
+/** A node's top-left in view, at a zoom that shows its tools (a frame's header is at its top). */
+async function toHead(page, id) {
+  await cameraStill(page)
+  await page.evaluate((id) => {
+    const n = window.__rf.getInternalNode(id)
+    if (n) window.__rf.setCenter(n.internals.positionAbsolute.x + 132, n.internals.positionAbsolute.y + 38, { zoom: 0.8 })
+  }, id)
+  await page.waitForTimeout(120)
+  const box = await page.locator(`.react-flow__node[data-id="${id.replace(/[\\"]/g, '\\$&')}"]`).first().boundingBox()
+  if (!box) throw new Error(`${id} is not on screen`)
+  return box
+}
+
+/** Focus inside a container from its own tools: a frame's header (a section's shows while pointed
+ *  at; a wide island's sits off screen until the board moves), or a summary card's (drawn for the
+ *  card under the pointer). */
+async function focusInside(page, id) {
+  const box = await toHead(page, id)
+  await page.mouse.move(box.x + 48, box.y + 16)
+  const button = page.locator(`.react-flow__node[data-id="${id.replace(/[\\"]/g, '\\$&')}"] button[aria-label^="Focus inside"]`).first()
+  await button.waitFor({ state: 'attached', timeout: 2_000 })
+  const b = await button.boundingBox()
+  const vp = page.viewportSize()
+  if (b && (b.x < 380 || b.x > vp.width - 40 || b.y < 70 || b.y > vp.height - 40)) {
+    await page.evaluate(({ dx, dy }) => {
+      const v = window.__rf.getViewport()
+      window.__rf.setViewport({ ...v, x: v.x + dx, y: v.y + dy })
+    }, { dx: vp.width * 0.6 - b.x, dy: vp.height * 0.5 - b.y })
+    await page.waitForTimeout(120)
+  }
+  await press(page, button)
+}
+
+/** Drag a card by (dx, dy) on screen, from its glyph, as a hand drags it (Islands pins it there). */
+async function dragBy(page, id, dx, dy) {
+  const card = await toHead(page, id)
+  const glyph = await page.locator(`.react-flow__node[data-id="${id.replace(/[\\"]/g, '\\$&')}"] .gx-icon`).first().boundingBox()
+  const x = glyph ? glyph.x + glyph.width / 2 : card.x + 24
+  const y = glyph ? glyph.y + glyph.height / 2 : card.y + card.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  for (let i = 1; i <= 12; i++) await page.mouse.move(x + (dx * i) / 12, y + (dy * i) / 12)
+  await page.mouse.up()
+}
+
+/** The path's crumbs that back out of the focus (the whole graph, each container), and its fold. */
+const CRUMBS = 'nav[aria-label="Where the board is"] button'
+
+/** Back out through the `k`-th of the path's crumbs; a fold's menu, through one of the steps it
+ *  holds (`then`, a roll). */
+async function backOut(page, k, then) {
+  const crumb = page.locator(CRUMBS).nth(k)
+  if ((await crumb.getAttribute('aria-label')) !== 'More of the path') return press(page, crumb)
+  await crumb.click()
+  const items = page.getByRole('menuitem')
+  await items.first().waitFor({ timeout: 2_000 })
+  await items.nth(Math.floor(then * (await items.count()))).click()
+}
+
 /** A seeded random number generator, so a churn run can be replayed. */
 function rng(seed) {
   let s = seed >>> 0 || 1
@@ -863,7 +954,8 @@ try {
     }
 
     if (fixture === 'scale-churn') {
-      const random = rng(20261201)
+      const random = rng(SEED)
+      console.log(`  seed ${SEED} (--seed=${SEED} replays this run)`)
       await loadTopUntil(page, fixture, 'r:5')
       await step(page, fixture, 'open r:5', () => pressIn(page, 'r:5', '.gx-chevron'))
       // A folder two open folders hold is drawn once — in the one whose containment of it landed
@@ -898,27 +990,75 @@ try {
         else ok('pressing the alias centres the board on the folder')
       }
       for (let i = 1; i <= (STEPS ?? BUDGETS.churnSteps); i++) {
-        const nodes = await page.evaluate(() => window.__rf.getNodes().map((n) => ({ id: n.id, type: n.type, open: n.data?.entity?.expanded ?? false, container: n.data?.entity?.isContainer ?? false })))
+        const nodes = await page.evaluate(() => window.__rf.getNodes().map((n) => {
+          const e = n.data?.kind === 'entity' ? n.data.entity : null
+          return { id: n.id, open: e?.expanded ?? false, container: e?.isContainer ?? false, deep: e?.deep ?? false, display: e?.display, arrangement: n.data?.arrangement }
+        }))
         const roll = random()
         const containers = nodes.filter((n) => n.container)
         const tiles = nodes.filter((n) => n.id.startsWith('more:'))
+        // Open containers whose tools focus inside them (Flow draws none: they give way).
+        const frames = nodes.filter((n) => n.open && n.deep && n.display === 'frame')
+        const closed = nodes.filter((n) => n.display === 'card' && !n.open)
+        const islands = nodes.some((n) => n.arrangement === 'nested')
         let label
         let act
-        if (roll < 0.45 && containers.length) {
+        let after = null
+        if (roll < 0.36 && containers.length) {
           const pick = containers[Math.floor(random() * containers.length)]
           label = `${pick.open ? 'close' : 'open'} ${pick.id}`
           act = () => pressIn(page, pick.id, '.gx-chevron')
-        } else if (roll < 0.6 && tiles.length) {
+        } else if (roll < 0.48 && tiles.length) {
           const pick = tiles[Math.floor(random() * tiles.length)]
           label = `show more ${pick.id}`
           act = () => pressIn(page, pick.id, 'button.gx-more')
-        } else if (roll < 0.7) {
+        } else if (roll < 0.56) {
           const radio = ['Islands', 'Tree', 'Flow'][Math.floor(random() * 3)]
           label = `switch to ${radio}`
           act = () => page.getByRole('radio', { name: radio }).click()
-        } else if (roll < 0.75 && await page.getByRole('button', { name: /Close all/ }).first().isEnabled()) {
+        } else if (roll < 0.6 && await page.getByRole('button', { name: /Close all/ }).first().isEnabled()) {
           label = 'close all'
           act = () => page.getByRole('button', { name: /Close all/ }).first().click()
+        } else if (roll < 0.7) {
+          // Go to an entity 1–6 levels below a top-level one: drawn within 8 s.
+          const depth = 1 + Math.floor(random() * 6)
+          const target = await page.evaluate(pickBelow, { rolls: Array.from({ length: 7 }, () => random()), depth })
+          label = `go to ${target}`
+          let drawnMs = null
+          act = async () => {
+            const t0 = Date.now()
+            await page.evaluate((u) => window.__harness.reveal(u), target)
+            drawnMs = await page.waitForFunction(isShown, target, { timeout: 8_000 }).then(() => Date.now() - t0, () => null)
+          }
+          after = () => { if (drawnMs == null) fail(fixture, `${label}: not drawn within 8 s`) }
+        } else if (roll < 0.76 && frames.length) {
+          const pick = frames[Math.floor(random() * frames.length)]
+          label = `focus inside ${pick.id}`
+          act = () => focusInside(page, pick.id)
+          // Focused: the path names it, the step the board is at.
+          after = async () => {
+            const at = await page.locator('nav[aria-label="Where the board is"] [aria-current="location"]').first().getAttribute('title').catch(() => null)
+            const name = await page.evaluate((u) => window.__harness.estate.nameOf(u), pick.id)
+            if (at !== name) fail(fixture, `${label}: the board is at ${at ?? 'the whole graph'}, not inside it`)
+          }
+        } else if (roll < 0.82 && await page.locator(CRUMBS).count()) {
+          const k = Math.floor(random() * (await page.locator(CRUMBS).count()))
+          const then = random()
+          label = `back out: ${(await page.locator(CRUMBS).nth(k).getAttribute('title')) ?? 'a folded step'}`
+          act = () => backOut(page, k, then)
+        } else if (roll < 0.9 && islands && closed.length) {
+          const pick = closed[Math.floor(random() * closed.length)]
+          const dx = Math.round((random() * 2 - 1) * 160)
+          const dy = Math.round((random() * 2 - 1) * 160)
+          label = `drag ${pick.id} by ${dx}, ${dy}`
+          const at = () => page.evaluate((u) => window.__rf.getInternalNode(u)?.internals.positionAbsolute ?? null, pick.id)
+          let before = null
+          act = async () => { before = await at(); await dragBy(page, pick.id, dx, dy) }
+          // Recorded, not gated: where it lands is the pin, pushed off whatever it would cover.
+          after = async () => {
+            const now = await at()
+            if (before && now) console.log(`    ${pick.id} moved by ${Math.round(now.x - before.x)}, ${Math.round(now.y - before.y)} on the board`)
+          }
         } else if (containers.length) {
           const pick = containers[Math.floor(random() * containers.length)]
           label = `open ${pick.id} (again)`
@@ -926,18 +1066,26 @@ try {
         } else continue
         if (PROFILE && i === PROFILE.from) await profiler.start(page)
         if (TRACE && i === TRACE.from) await tracer.start(page)
-        // Every fifth step, sample the glide too.
+        // Every fifth step, sample the glide too: what the gate finds mid-glide, and the crossings
+        // of a gliding card over a still one — recorded, not gated (R7.8).
         if (i % 5 === 0) {
           const sample = page.evaluate(() => window.__gxSample(400))
-          await step(page, fixture, `${i}. ${label}`, act).catch((e) => fail(fixture, `${label}: ${e.message}`))
+          const row = await step(page, fixture, `${i}. ${label}`, act).catch((e) => fail(fixture, `${label}: ${e.message}`))
           const s = await sample
-          if (s.worst > 0) console.log(`    mid-glide: up to ${s.worst} overlapping pairs over ${s.frames} frames (reported, not gated until PS4)`)
+          if (row) row.glide = s
+          if (s.worst > 0 || s.crossings > 0) console.log(`    mid-glide over ${s.frames} frames: up to ${s.worst} problems, ${s.crossings} crossings of a gliding card over a still one (recorded, not gated)`)
         } else {
           await step(page, fixture, `${i}. ${label}`, act).catch((e) => fail(fixture, `${label}: ${e.message}`))
         }
+        await after?.()
         if (PROFILE && i === PROFILE.to) await profiler.stop(`steps ${PROFILE.from}–${PROFILE.to}`)
         if (TRACE && i === TRACE.to) await tracer.stop(`steps ${TRACE.from}–${TRACE.to}`)
       }
+      // The glides sampled: how many crossed a still card at all. A gate only once runs show none.
+      const glides = results[fixture].filter((r) => r.glide)
+      const crossed = glides.filter((r) => r.glide.crossings > 0)
+      const most = Math.max(0, ...glides.map((r) => r.glide.crossings))
+      console.log(`  · mid-glide: ${crossed.length} of ${glides.length} sampled glides crossed a still card (at most ${most} pairs in a frame)`)
     }
 
     // The page serves the estate too, and keeps what it works out (child lists, splits): the
@@ -993,7 +1141,7 @@ try {
   }
 }
 
-writeFileSync(`${OUT}/scale-results.json`, `${JSON.stringify({ build: DEV ? 'dev' : 'prod', latency: LATENCY, at: new Date().toISOString(), results }, null, 1)}\n`)
+writeFileSync(`${OUT}/scale-results.json`, `${JSON.stringify({ build: DEV ? 'dev' : 'prod', latency: LATENCY, seed: SEED, at: new Date().toISOString(), results }, null, 1)}\n`)
 console.log(`\nResults: ${OUT}/scale-results.json`)
 if (failures.length) {
   console.error(`\n${failures.length} failure(s):\n  ${failures.join('\n  ')}`)

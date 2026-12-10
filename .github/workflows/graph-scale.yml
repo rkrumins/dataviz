@@ -8,6 +8,10 @@
 # and the heap ceilings (frontend/scripts/graph-budgets.json). Timings are recorded, uploaded
 # (frontend/.harness/scale-results.json) and printed as met or missed against the phase's targets,
 # never gated: a shared runner's timing is noisier than a developer's machine.
+#
+# Nightly (and on demand with `nightly`): a churn of 1,000 random steps seeded by the date, which
+# a run replays with the seed it prints (`-- scale-churn --steps=1000 --seed=N`), and the board's
+# property suite at 500 runs. GitHub runs a schedule only from the default branch.
 name: graph-scale
 
 on:
@@ -25,9 +29,16 @@ on:
       - "frontend/scripts/graph-budgets.json"
       - "frontend/vite.harness.config.ts"
   workflow_dispatch:
+    inputs:
+      nightly:
+        description: "The nightly run: 1,000 churn steps seeded by the date, and the property suite at 500 runs"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "23 2 * * *"
 
 concurrency:
-  group: graph-scale-${{ github.ref }}
+  group: graph-scale-${{ github.ref }}-${{ (github.event_name == 'schedule' || inputs.nightly) && 'nightly' || 'gate' }}
   cancel-in-progress: true
 
 permissions:
@@ -36,6 +47,7 @@ permissions:
 jobs:
   scale:
     name: Graph board at scale
+    if: github.event_name != 'schedule' && !inputs.nightly
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -65,6 +77,46 @@ jobs:
         with:
           name: graph-scale
           # .harness is a hidden folder, which the action leaves out unless told.
+          include-hidden-files: true
+          path: |
+            frontend/.harness/graph-scale-*.png
+            frontend/.harness/scale-results.json
+
+  nightly:
+    name: Graph board at scale, nightly
+    if: github.event_name == 'schedule' || inputs.nightly
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        working-directory: frontend
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: |
+          npm ci
+          npm install --no-save --no-audit --no-fund playwright-core@1.63.0
+      - name: The property suite, 500 runs
+        working-directory: frontend
+        env:
+          GX_PROP_RUNS: "500"
+        run: npx vitest run src/components/canvas/graph/__tests__/scale
+      - name: The churn, 1,000 steps seeded by the date
+        if: always()
+        working-directory: frontend
+        env:
+          CHROMIUM_PATH: /usr/bin/google-chrome
+        run: npm run harness:graph:scale -- scale-churn --steps=1000 --seed=$(date -u +%Y%m%d)
+      - name: Keep the screenshots and timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: graph-scale-nightly
           include-hidden-files: true
           path: |
             frontend/.harness/graph-scale-*.png

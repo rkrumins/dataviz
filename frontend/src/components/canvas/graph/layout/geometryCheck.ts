@@ -99,3 +99,24 @@ export function geometryCheck(nodes: readonly GeoNode[], opts: GeoOptions): { co
   }
   return { count, problems }
 }
+
+/** Mid-glide: how many pairs of a gliding box and a still one cross, neither holding the other.
+ *  Few boxes glide at once (the 150 nearest the view, `glideSet`), so each is held against every
+ *  still one. */
+export function glideCrossings(nodes: readonly GeoNode[], gliding: ReadonlySet<string>): number {
+  const byId = new Map(nodes.map((n) => [n.id, n]))
+  const holds = (outer: string, inner: GeoNode): boolean => {
+    for (let at = inner.parent; at != null; at = byId.get(at)?.parent ?? null) if (at === outer) return true
+    return false
+  }
+  let count = 0
+  for (const a of nodes) {
+    if (!gliding.has(a.id)) continue
+    for (const b of nodes) {
+      if (gliding.has(b.id)) continue
+      const cross = a.x < b.x + b.w - EPS && b.x < a.x + a.w - EPS && a.y < b.y + b.h - EPS && b.y < a.y + a.h - EPS
+      if (cross && !holds(a.id, b) && !holds(b.id, a)) count += 1
+    }
+  }
+  return count
+}

@@ -189,7 +189,7 @@ import { BoardView, BoardViewContext } from './state/boardView'
 import { arrangementOf, forgetMine, readMine, sameBoard, sanitizeArrangement, withoutStaged, writeMine, type Camera } from './state/arrangement'
 import { createExplorerStore, directionOf, ExplorerStoreContext, KEPT_PER_CONTAINER, keptIndex, nextWindow, pinKey, WINDOW, useExplorer, useExplorerApi } from './state/explorerStore'
 import { NODE_TYPE, newFlowCache, STUBS_PER_SIDE, toFlowNodes, toStubNodes, Z, type BoardNode } from './toFlow'
-import { geometryCheck } from './layout/geometryCheck'
+import { geometryCheck, glideCrossings } from './layout/geometryCheck'
 import { useStableCallback, useStableHandlers } from './useStableCallback'
 import { PROBES, probe } from '@/lib/probes'
 
@@ -999,17 +999,26 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // The board's glides: React Flow has each change's final places at once; the glide, where each
   // moved card is drawn on its way there.
   const [glide] = useState(() => new Glide())
+  /** Going inside a container: the camera dives into it, then the board focuses there (`goTo`). */
+  const diving = useRef(false)
+  /** The camera is moving (a fit, a follow, a hand), or the board's second framing is due
+   *  (`reframed`): either way it is not where it will come to rest. */
+  const cameraMoving = useRef(false)
+  const reframeDue = useRef(false)
   // For the scale harness (scripts/graph-scale.mjs): the no-overlap gate over what the board draws
   // (and, settled, that React Flow draws exactly where the layout put it), a sampler for glides,
-  // and a promise that the board has settled — no page in flight, no glide, lineage landed.
+  // a promise that the board has settled — no page in flight, no glide, no dive into a container
+  // under way, lineage landed — and one that its camera has come to rest.
   useEffect(() => {
     if (!PROBES || !rf) return
     const w = window as unknown as Record<string, unknown>
     const drawn = () => {
       const nested = explorer.getState().arrangement === 'nested'
       const now = glide.current()
+      const gliding = new Set<string>()
       return {
         nested,
+        gliding,
         nodes: rf.getNodes().map((n) => {
           const parent = nested ? n.parentId ?? null : null
           // How React Flow stacks it, and whether it is an open frame (toFlow's rule).
@@ -1017,7 +1026,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
           const stack = { z: internal?.internals.z, frame: nested && n.data.kind === 'entity' && n.data.entity.display === 'frame' }
           // Mid-glide, a moved card is where the glide draws it: React Flow has it where it goes.
           const b = now?.at(n.id)
-          if (b) return { id: n.id, parent, x: b.x, y: b.y, w: b.w, h: b.h, ...stack }
+          if (b) {
+            gliding.add(n.id)
+            return { id: n.id, parent, x: b.x, y: b.y, w: b.w, h: b.h, ...stack }
+          }
           const at = internal?.internals.positionAbsolute ?? n.position
           return { id: n.id, parent, x: at.x, y: at.y, w: n.width ?? 0, h: n.height ?? 0, ...stack }
         }),
@@ -1026,21 +1038,25 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     const gliding = () => glide.active
     // A top-level page in flight counts: until it lands, the lineage it will ask for is not asked.
     const settledNow = () => w.__gxLineageSettled === true && (latest.current.loadingNodes?.size ?? 0) === 0
-      && !useExplorerTopLevelFeed.getState().loading && !gliding()
+      && !useExplorerTopLevelFeed.getState().loading && !gliding() && !diving.current
     w.__gxCheck = () => {
       const { nested, nodes } = drawn()
       return geometryCheck(nodes, { nested, expected: settledNow() ? latest.current.layout.absolute : undefined, layers: { frames: Z.structure, cards: Z.card } })
     }
+    // Over a glide: the most problems the gate finds in a frame, and the most crossings between a
+    // gliding card and a still one (R7.8: recorded, not gated).
     w.__gxSample = (ms: number) => new Promise((resolve) => {
       let frames = 0
       let worst = 0
+      let crossings = 0
       const until = performance.now() + ms
       const tick = () => {
-        const { nested, nodes } = drawn()
+        const { nested, nodes, gliding } = drawn()
         worst = Math.max(worst, geometryCheck(nodes, { nested }).count)
+        if (gliding.size > 0) crossings = Math.max(crossings, glideCrossings(nodes, gliding))
         frames += 1
         if (performance.now() < until) requestAnimationFrame(tick)
-        else resolve({ frames, worst })
+        else resolve({ frames, worst, crossings })
       }
       requestAnimationFrame(tick)
     })
@@ -1050,6 +1066,20 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       let calm = 0
       const poll = () => {
         calm = settledNow() ? calm + 1 : 0
+        if (calm >= 2) resolve(true)
+        else if (performance.now() > until) resolve(false)
+        else setTimeout(poll, 50)
+      }
+      poll()
+    })
+    // The camera at rest, with no framing due: what the harness waits for before it moves the camera
+    // itself (a settled board can still be framed once more when its lineage lands). Apart from
+    // settling, so the timings the budgets hold stay the board's own work.
+    w.__gxCameraStill = (timeoutMs = 5_000) => new Promise((resolve) => {
+      const until = performance.now() + timeoutMs
+      let calm = 0
+      const poll = () => {
+        calm = !cameraMoving.current && !reframeDue.current ? calm + 1 : 0
         if (calm >= 2) resolve(true)
         else if (performance.now() > until) resolve(false)
         else setTimeout(poll, 50)
@@ -1145,11 +1175,16 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   useEffect(() => {
     if (reframed.current || !lineageSettled || !rf || !framed.current) return
     reframed.current = true
+    reframeDue.current = true
     // After the re-sort's glide, so the frame is the board's final shape.
     const timer = setTimeout(() => {
+      reframeDue.current = false
       if (!cameraTouched.current) void rf.fitView({ padding: 0.12, maxZoom: 1.1, duration: reducedMotion() ? 0 : 300 })
     }, TWEEN_MS + 40)
-    return () => clearTimeout(timer)
+    return () => {
+      clearTimeout(timer)
+      reframeDue.current = false
+    }
   }, [lineageSettled, rf])
   /** The reader acted — a press or a key anywhere on the board: an entity just gone to stops
    *  pulling the camera back to it, and the board is not framed again when its lineage lands. */
@@ -1241,6 +1276,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   }, [visible, layout, rf, loadInView, publishInView])
 
   const onMoveEnd = useStableCallback((event: MouseEvent | TouchEvent | null, viewport: Camera) => {
+    cameraMoving.current = false
     // A trace's camera is its own: the board's is kept to come back to.
     if (tracingRef.current) return
     camera.current = viewport
@@ -1377,6 +1413,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     const box = opts.diveInto ? L.layout.absolute.get(opts.diveInto) : undefined
     const cameFrom = explorer.getState().scope.at(-1)
     const apply = () => {
+      diving.current = false
       explorer.getState().setScope(path)
       const root = path.at(-1)
       if (root && childrenOf(latest.current.containment, root).length === 0) void latest.current.loadChildren(root)
@@ -1387,6 +1424,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     cameraTouched.current = false
     following.current = null
     if (rf && box && !reducedMotion()) {
+      diving.current = true
       void rf.fitBounds({ x: box.x, y: box.y, width: box.w, height: Math.min(box.h, 400) }, { padding: 0.2, duration: 220 })
       setTimeout(apply, 220)
     } else {
@@ -2748,6 +2786,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
               onPaneClick={clearSelection}
               onPaneContextMenu={onPaneContextMenu}
               onMoveStart={(event) => {
+                cameraMoving.current = true
                 if (!event) return
                 cameraTouched.current = true
                 following.current = null

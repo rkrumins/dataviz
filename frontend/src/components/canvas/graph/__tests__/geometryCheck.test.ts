@@ -4,7 +4,7 @@
  */
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { geometryCheck, type GeoNode } from '../layout/geometryCheck'
+import { geometryCheck, glideCrossings, type GeoNode } from '../layout/geometryCheck'
 import { layoutNested, layoutTree, type BoardLayout } from '../layout/board'
 import { boardTokens } from '../layout/tokens'
 import type { VisibleTree } from '../model/types'
@@ -47,6 +47,19 @@ describe('the geometry gate', () => {
     const started = performance.now()
     expect(geometryCheck(nodes, { nested: false }).count).toBe(0)
     expect(performance.now() - started).toBeLessThan(200)
+  })
+
+  it('counts, mid-glide, a gliding box crossing a still one — not what holds it, nor another glider', () => {
+    const nodes = [
+      box('f', 0, 0, 400, 300), box('a', 20, 40, 100, 50, 'f'), box('b', 60, 60, 100, 50, 'f'),
+      box('s', 500, 0), box('g', 450, 20, 100, 50), box('h', 470, 30, 100, 50),
+    ]
+    // a crosses b, and g and h each cross s: 3. g and h cross each other too, both gliding: not counted.
+    expect(glideCrossings(nodes, new Set(['a', 'g', 'h']))).toBe(3)
+    // A frame gliding over its own children, still, crosses nothing they share; nor do they cross it.
+    expect(glideCrossings(nodes, new Set(['f']))).toBe(0)
+    expect(glideCrossings(nodes, new Set(['b']))).toBe(1)
+    expect(glideCrossings(nodes, new Set())).toBe(0)
   })
 })
 
