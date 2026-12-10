@@ -127,7 +127,10 @@ function a11yOf(item: VisibleItem, id: string, isFrame: boolean): Pick<BoardNode
         'aria-labelledby': nameIdOf(id),
         'aria-describedby': descIdOf(id),
         tabIndex: -1,
-      },
+        // The card's element is its menu's trigger: a menu opened on it (Shift+F10, a right-click)
+        // takes the keyboard in, and gives it back when it closes (CanvasContextMenu).
+        'data-canvas-menu-trigger': '',
+      } as BoardNode['domAttributes'],
     }
   }
   return { ariaRole: 'group', domAttributes: TILE_A11Y(id) }

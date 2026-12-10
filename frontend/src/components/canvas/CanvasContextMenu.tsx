@@ -211,6 +211,11 @@ export interface CanvasContextMenuProps {
         editingPaused: boolean
         onExit: () => void
     }
+    /** Read as a menu (the Graph board's): its list is `role="menu"`, named by its header; its items
+     *  are menu items — a switch on an item's row a checkbox item, a divider a separator — which ↑,
+     *  ↓, Home and End move through; and a disabled item still takes focus, so its reason is read.
+     *  Without it, the menu keeps its plain buttons, as every other canvas has them. */
+    menuRole?: boolean
 }
 
 // ============================================
@@ -257,9 +262,26 @@ export function CanvasContextMenu({
     expandActions = [],
     selectLayer = null,
     trace,
+    menuRole = false,
 }: CanvasContextMenuProps) {
     const menuRef = useRef<HTMLDivElement>(null)
     const listRef = useRef<HTMLDivElement>(null)
+    const headerId = React.useId()
+    // ↑ ↓ Home End move through the items of a menu read as one (`menuRole`), round from either end.
+    const moveInMenu = (e: React.KeyboardEvent) => {
+        if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return
+        const items = [...(listRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemcheckbox"]') ?? [])]
+        if (items.length === 0) return
+        e.preventDefault()
+        e.stopPropagation()
+        const i = items.indexOf(document.activeElement as HTMLElement)
+        const to = e.key === 'Home' ? 0
+            : e.key === 'End' ? items.length - 1
+            : e.key === 'ArrowDown' ? (i + 1) % items.length
+            : i <= 0 ? items.length - 1 : i - 1
+        items[to].focus()
+    }
     const [submenu, setSubmenu] = React.useState<'layer' | 'narrow' | null>(null)
     const showLayerSubmenu = submenu === 'layer'
     const showNarrowSubmenu = submenu === 'narrow'
@@ -792,6 +814,7 @@ export function CanvasContextMenu({
                     // The wheel scrolls the menu, never the canvas behind it (React
                     // passes events up the component tree, portal or not).
                     onWheel={(e) => e.stopPropagation()}
+                    onKeyDown={menuRole ? moveInMenu : undefined}
                 >
                     {/* Menu Header */}
                     {target.type === 'layer' && layerMenu ? (
@@ -834,7 +857,7 @@ export function CanvasContextMenu({
                         </div>
                     ) : (
                         <div className="flex-none px-3 py-1.5 border-b border-glass-border bg-black/5 dark:bg-white/5">
-                            <span className="text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
+                            <span id={headerId} className="text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
                                 {showNarrowSubmenu && target.type === 'node' ? 'Narrow to this — how far?' :
                                     showLayerSubmenu && target.type === 'node' ? 'Move to Layer' :
                                     target.type === 'node' ? 'Node Actions' :
@@ -933,13 +956,21 @@ export function CanvasContextMenu({
                             <p className="px-3 pt-2 pb-1 mt-1 border-t border-glass-border text-[11px] leading-snug text-ink-muted">{guide.footer}</p>
                         </div>
                     ) : (
-                        <div className="py-1">
+                        <div
+                            className="py-1"
+                            role={menuRole ? 'menu' : undefined}
+                            aria-labelledby={menuRole && target.type !== 'layer' ? headerId : undefined}
+                            aria-label={menuRole && target.type === 'layer' ? layerMenu?.name : undefined}
+                        >
                             {actions().map((action, index) => (
                                 <React.Fragment key={action.id}>
-                                    <div className="flex items-center">
+                                    <div className="flex items-center" role={menuRole ? 'none' : undefined}>
                                     <button
-                                        onClick={action.onClick}
-                                        disabled={action.disabled}
+                                        role={menuRole ? 'menuitem' : undefined}
+                                        // In a menu a disabled item still takes focus (its hint says why), and does nothing.
+                                        onClick={menuRole && action.disabled ? undefined : action.onClick}
+                                        disabled={menuRole ? undefined : action.disabled}
+                                        aria-disabled={menuRole && action.disabled ? true : undefined}
                                         className={cn(
                                             "flex-1 min-w-0 flex items-center justify-between gap-3 px-3 py-2 text-sm transition-colors",
                                             action.disabled
@@ -969,7 +1000,7 @@ export function CanvasContextMenu({
                                     {action.toggle && (
                                         <button
                                             type="button"
-                                            role="switch"
+                                            role={menuRole ? 'menuitemcheckbox' : 'switch'}
                                             aria-checked={action.toggle.checked}
                                             aria-label={action.toggle.label}
                                             onClick={() => action.toggle!.onChange(!action.toggle!.checked)}
@@ -993,7 +1024,7 @@ export function CanvasContextMenu({
                                     )}
                                     </div>
                                     {action.dividerAfter && index < actions().length - 1 && (
-                                        <div className="border-t border-glass-border my-1" />
+                                        <div className="border-t border-glass-border my-1" role={menuRole ? 'separator' : undefined} />
                                     )}
                                 </React.Fragment>
                             ))}

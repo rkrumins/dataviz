@@ -2279,6 +2279,12 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       }
       selectNode(id, true)
     },
+    // Shift+F10, or the menu key: the card's menu, where a right-click near its top-left would open it.
+    menu: (id, el) => {
+      const r = el.getBoundingClientRect()
+      const at = { clientX: r.left + Math.min(16, r.width / 2), clientY: r.top + Math.min(36, r.height) }
+      openMenu.current(id, { ...at, preventDefault: () => {}, stopPropagation: () => {} } as unknown as React.MouseEvent)
+    },
   })
   const tabStopBoard = useStableCallback(() => ({ tree: latest.current.visible, boxOf: stopBox }))
   // The card Tab lands on, while focus is elsewhere: the one selected last, if drawn — else the
@@ -2524,14 +2530,19 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         ? { id: 'gx-close', label: 'Close', icon: 'ChevronsUp', onClick: () => { close(); actions.toggle(item.id) } }
         : { id: 'gx-open', label: 'Open', icon: 'ChevronsDown', onClick: () => { close(); actions.toggle(item.id) } }]
     }
+    // Every tool the card shows when pointed at is here too, for the keyboard: Search inside with them.
+    const searchItem = {
+      id: 'gx-search-inside', label: 'Search inside', icon: 'Search',
+      onClick: () => { close(); actions.searchInside(item.id) },
+    } satisfies ContextMenuAction
     // Too deep to open here: it opens where the board is focused inside it.
     if (item.tooDeep) {
-      return [...rename, { id: 'gx-focus', label: 'Focus inside to open', icon: 'Focus', onClick: () => { close(); actions.focusInside(item.id) } }]
+      return [...rename, { id: 'gx-focus', label: 'Focus inside to open', icon: 'Focus', onClick: () => { close(); actions.focusInside(item.id) } }, searchItem]
     }
     const canFocus = item.deep
     const canTidy = item.expanded && arrangement === 'nested'
     const focusItem = {
-      id: 'gx-focus', label: 'Focus inside', icon: 'Focus', dividerAfter: !canTidy,
+      id: 'gx-focus', label: 'Focus inside', icon: 'Focus',
       onClick: () => { close(); actions.focusInside(item.id) },
     } satisfies ContextMenuAction
     const tidyItem = {
@@ -2550,7 +2561,6 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
           { id: 'gx-open-level', label: 'Open the next level inside', icon: 'ListTree', onClick: () => { close(); expandBelow.expand([item.id], false) } },
           { id: 'gx-open-all', label: 'Open every level inside', icon: 'ArrowDownToLine', onClick: () => { close(); expandBelow.expand([item.id], true) } },
         ]
-    if (!canFocus && !canTidy) levels[levels.length - 1] = { ...levels[levels.length - 1], dividerAfter: true }
     const items: ContextMenuAction[] = [
       item.expanded
         ? { id: 'gx-close', label: 'Close', icon: 'ChevronsUp', onClick: () => { close(); actions.toggle(item.id) } }
@@ -2560,6 +2570,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         : []),
       ...levels,
       ...(canFocus ? [focusItem] : []),
+      { ...searchItem, dividerAfter: !canTidy },
       ...(canTidy ? [tidyItem] : []),
     ]
     return [...rename, ...items]
@@ -3037,6 +3048,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         onCreateNode={editable ? createHere : undefined}
         createNodeInside={scopeRootId ? nameOf(nodeIndex.get(scopeRootId), scopeRootId) : undefined}
         onSelectAll={interactions.selectAll}
+        menuRole
       />
       {/* Rename in place (F2, or the card's menu): the save stages the new name. */}
       <InlineNodeEditor

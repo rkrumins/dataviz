@@ -758,6 +758,13 @@ Every new capability ships behind its own switch, off by default.
     takes focus, and when the card with focus goes — closed, deleted, folded into a deck — focus
     moves to the card nearest it, never to the page. React Flow's own keys, and its spoken hint
     about selecting and moving nodes, are off on the board.
+  - **A card's menu from the keyboard (R8.2):** Shift+F10 or the menu key opens the focused card's
+    menu at the card, as a right-click there does. Focus goes to its first item; ↑ and ↓, Home and
+    End move through it; Esc closes it and gives focus back to the card. The board's menu is read
+    as a menu of items — a switch on an item's row as a checkbox — and an item that can't be chosen
+    still takes focus, so its reason is read. Each button that opens a card's menu says so, and
+    takes focus into the menu and back. "Search inside" joins a container's menu, so every tool a
+    card shows when pointed at is in it. A right-click on a card now also puts focus in its menu.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

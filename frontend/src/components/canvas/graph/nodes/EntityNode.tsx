@@ -190,6 +190,7 @@ function PathStep({ id }: { id: string }) {
       className={cn('gx-step nodrag nopan truncate min-w-0 max-w-[110px] hover:text-ink transition-colors', pathClass(where))}
       data-menu-id={id}
       title={name}
+      aria-haspopup="menu" data-canvas-menu-trigger
       onClick={(e) => { e.stopPropagation(); actions.openMenu(id, e) }}
     >
       {name}
@@ -381,6 +382,7 @@ function MoreTool({ id, name, className }: { id: string; name: string; className
       className={className}
       aria-label={`More for ${name}`}
       title="More"
+      aria-haspopup="menu" data-canvas-menu-trigger
       onClick={(e) => { e.stopPropagation(); actions.openMenu(id, e) }}
     >
       <Ellipsis className="w-3.5 h-3.5" />
@@ -404,7 +406,8 @@ function ChainStep({ id }: { id: string }) {
         className={cn('gx-step nodrag nopan truncate min-w-0 max-w-[200px] text-ink-secondary hover:text-ink transition-colors', pathClass(where))}
         data-menu-id={id}
         title={name}
-        onClick={(e) => { e.stopPropagation(); actions.openMenu(id, e) }}
+        aria-haspopup="menu" data-canvas-menu-trigger
+      onClick={(e) => { e.stopPropagation(); actions.openMenu(id, e) }}
       >
         {name}
       </button>
@@ -423,6 +426,7 @@ function MenuButton({ id, name }: { id: string; name: string }) {
       className="gx-tab-tool nodrag nopan flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
       aria-label={`More for ${name}`}
       title="More"
+      aria-haspopup="menu" data-canvas-menu-trigger
       onClick={(e) => { e.stopPropagation(); actions.openMenu(id, e) }}
     >
       <Ellipsis className="w-4 h-4" />

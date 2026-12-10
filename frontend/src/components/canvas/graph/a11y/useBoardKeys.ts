@@ -11,13 +11,15 @@
  *    open one; ← closes an open container, or steps out to what holds it. In Flow, where no open
  *    container is drawn, ← closes the one the card is drawn out of.
  *  - Space adds the card to the selection, or takes it off. Enter or Space on a tile presses it.
+ *  - Shift+F10, or the menu key, opens the card's menu at the card (the menu takes focus, and gives
+ *    it back when it closes); the contextmenu event the browser sends after either is swallowed.
  *  - Enter, F2, F and C act on the one entity selected, Delete, Backspace and T on every one: the
  *    focused card is selected first (alone, unless the selection already holds it, for the keys
  *    that act on all of it), then the key goes on to the canvas's keys (useCanvasKeyboard).
  * A card that isn't on screen is brought there by the camera's least move first.
  */
 import { useRef } from 'react'
-import type { FocusEvent, KeyboardEvent } from 'react'
+import type { FocusEvent, KeyboardEvent, MouseEvent } from 'react'
 import { useCanvasStore } from '@/store/canvas'
 import { useStableHandlers } from '../useStableCallback'
 import type { BoardCursor } from '../state/boardCursor'
@@ -40,6 +42,8 @@ export interface BoardKeysOptions {
   reach: (id: string) => void
   /** Space: `id` joins the selection, or leaves it. */
   pick: (id: string) => void
+  /** Shift+F10, or the menu key: the card's menu, opened at its element. */
+  menu: (id: string, el: HTMLElement) => void
 }
 
 export interface BoardKeys {
@@ -47,7 +51,11 @@ export interface BoardKeys {
   onKeyUp: (e: KeyboardEvent<HTMLElement>) => void
   onFocus: (e: FocusEvent<HTMLElement>) => void
   onBlur: (e: FocusEvent<HTMLElement>) => void
+  onContextMenuCapture: (e: MouseEvent<HTMLElement>) => void
 }
+
+/** How long after Shift+F10 or the menu key the browser's own contextmenu event is taken as theirs. */
+const MENU_ECHO_MS = 600
 
 /** Keys that act on the one entity selected: the focused card becomes the selection. */
 const ON_ONE = new Set(['Enter', 'F2', 'f', 'c'])
@@ -63,6 +71,8 @@ function selectOnly(id: string) {
 export function useBoardKeys(o: BoardKeysOptions): BoardKeys {
   // A key held down: the card it stopped on, selected when it is let go.
   const pending = useRef<string | null>(null)
+  // Until when a contextmenu event is the echo of a key that opened the menu already.
+  const echoUntil = useRef(0)
   return useStableHandlers<BoardKeys>({
     onKeyDown: (e) => {
       const target = e.target as HTMLElement
@@ -135,6 +145,14 @@ export function useBoardKeys(o: BoardKeysOptions): BoardKeys {
           if (up) move(up)
           return
         }
+        case 'F10':
+        case 'ContextMenu': {
+          if ((e.key === 'F10' && !e.shiftKey) || mod || pane || !entity || !card) return
+          take()
+          echoUntil.current = performance.now() + MENU_ECHO_MS
+          o.menu(at, card)
+          return
+        }
         case ' ':
         case 'Enter': {
           if (mod || pane) return
@@ -184,6 +202,12 @@ export function useBoardKeys(o: BoardKeysOptions): BoardKeys {
     onBlur: (e) => {
       const to = e.relatedTarget as Node | null
       if (!to || !e.currentTarget.contains(to)) o.cursor.setKeyed(null)
+    },
+    onContextMenuCapture: (e) => {
+      if (performance.now() > echoUntil.current) return
+      echoUntil.current = 0
+      e.preventDefault()
+      e.stopPropagation()
     },
   })
 }

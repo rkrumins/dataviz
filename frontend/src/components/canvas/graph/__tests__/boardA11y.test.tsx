@@ -152,17 +152,17 @@ describe('describeCard', () => {
   })
 })
 
-describe('one tab stop, and the keys', () => {
-  /** The board's cards and tiles in the tab order. */
-  const stops = () => [...document.querySelectorAll<HTMLElement>('.react-flow__node[tabindex="0"]')].map((n) => n.dataset.id)
-  const focused = () => (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.react-flow__node')?.dataset.id ?? null
-  const selection = () => useCanvasStore.getState().selectedNodeIds
-  /** A key pressed where focus is, as the reader presses it. */
-  const key = (k: string, mods: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; repeat?: boolean } = {}) =>
-    act(async () => { fireEvent.keyDown(document.activeElement ?? document.body, { key: k, ...mods }) })
-  const keyUp = (k: string) => act(async () => { fireEvent.keyUp(document.activeElement ?? document.body, { key: k }) })
-  const focusOn = (id: string) => act(async () => { nodeEl(id)!.focus() })
+/** The board's cards and tiles in the tab order. */
+const stops = () => [...document.querySelectorAll<HTMLElement>('.react-flow__node[tabindex="0"]')].map((n) => n.dataset.id)
+const focused = () => (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.react-flow__node')?.dataset.id ?? null
+const selection = () => useCanvasStore.getState().selectedNodeIds
+/** A key pressed where focus is, as the reader presses it. */
+const key = (k: string, mods: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; repeat?: boolean } = {}) =>
+  act(async () => { fireEvent.keyDown(document.activeElement ?? document.body, { key: k, ...mods }) })
+const keyUp = (k: string) => act(async () => { fireEvent.keyUp(document.activeElement ?? document.body, { key: k }) })
+const focusOn = (id: string) => act(async () => { nodeEl(id)!.focus() })
 
+describe('one tab stop, and the keys', () => {
   it('puts one card of the board in the tab order, and its controls alone with it', async () => {
     await mount({ draft: false })
     await open('d:0')
@@ -280,5 +280,80 @@ describe('one tab stop, and the keys', () => {
     const { timings } = gx.read()
     expect(timings['board.toFlow']).toBeUndefined()
     expect(timings['board.layout']).toBeUndefined()
+  })
+})
+
+describe('a card’s menu from the keyboard', () => {
+  const menu = () => document.querySelector<HTMLElement>('[data-canvas-context-menu]')
+  const items = () => [...menu()!.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemcheckbox"]')]
+  const labels = () => items().map((el) => el.textContent ?? '')
+  /** The menu's own listeners start a tick after it opens. */
+  const tick = () => act(() => new Promise((r) => setTimeout(r, 0)))
+
+  it('opens on Shift+F10 at the card, takes focus to its first item, moves with the arrows, and gives focus back on Esc', async () => {
+    await mount({ draft: false })
+    await focusOn('d:0')
+    await key('F10', { shiftKey: true })
+    await waitFor(() => expect(menu()).not.toBeNull())
+    const list = menu()!.querySelector('[role="menu"]')
+    expect(list).not.toBeNull()
+    expect(list!.getAttribute('aria-labelledby')).toBeTruthy()
+    await waitFor(() => expect(document.activeElement).toBe(items()[0]))
+    await key('ArrowDown')
+    expect(document.activeElement).toBe(items()[1])
+    await key('End')
+    expect(document.activeElement).toBe(items()[items().length - 1])
+    await key('ArrowDown')
+    expect(document.activeElement).toBe(items()[0])
+    await key('ArrowUp')
+    expect(document.activeElement).toBe(items()[items().length - 1])
+    await key('Home')
+    expect(document.activeElement).toBe(items()[0])
+    expect(menu()!.querySelectorAll('[role="separator"]').length).toBeGreaterThan(0)
+    await tick()
+    await key('Escape')
+    await waitFor(() => expect(menu()).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(nodeEl('d:0')))
+  })
+
+  it('opens on the menu key too, and the contextmenu event that follows it moves nothing', async () => {
+    await mount({ draft: false })
+    await focusOn('d:1')
+    await key('ContextMenu')
+    await waitFor(() => expect(menu()).not.toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(items()[0]))
+    const at = { left: menu()!.style.left, top: menu()!.style.top }
+    await act(async () => { fireEvent.contextMenu(nodeEl('d:1')!, { clientX: 300, clientY: 300 }) })
+    expect({ left: menu()!.style.left, top: menu()!.style.top }).toEqual(at)
+    expect(document.activeElement).toBe(items()[0])
+  })
+
+  it('holds every tool the card shows when pointed at', async () => {
+    await mount({ draft: true })
+    await focusOn('d:0')
+    await key('F10', { shiftKey: true })
+    await waitFor(() => expect(menu()).not.toBeNull())
+    for (const label of ['View & Edit', 'Focus inside', 'Search inside', 'Trace Lineage', 'Move to another parent…', 'Link to…']) {
+      expect(labels().some((l) => l.startsWith(label)), label).toBe(true)
+    }
+    // Search inside does what its tool does: the search box, scoped to the card.
+    await act(async () => { fireEvent.click(items().find((el) => el.textContent?.startsWith('Search inside'))!) })
+    await waitFor(() => expect(screen.getByText(/^inside /i)).toBeInTheDocument())
+  })
+
+  it('gives each menu button its menu, and focus back to it', async () => {
+    await mount({ draft: false })
+    await open('d:0')
+    const button = nodeEl('d:0')!.querySelector<HTMLElement>('[aria-haspopup="menu"]')
+    expect(button).not.toBeNull()
+    expect(button!.hasAttribute('data-canvas-menu-trigger')).toBe(true)
+    await act(async () => { button!.focus() })
+    await act(async () => { fireEvent.click(button!) })
+    await waitFor(() => expect(menu()).not.toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(items()[0]))
+    await tick()
+    await key('Escape')
+    await waitFor(() => expect(menu()).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(button))
   })
 })

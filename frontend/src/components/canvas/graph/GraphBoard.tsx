@@ -403,6 +403,7 @@ export function GraphBoard({
       onKeyUp={keys?.onKeyUp}
       onFocus={keys?.onFocus}
       onBlur={keys?.onBlur}
+      onContextMenuCapture={keys?.onContextMenuCapture}
     >
       <span id={keysHelp} hidden>{KEYS_HELP}</span>
       <ReactFlow<BoardNode, Edge>
