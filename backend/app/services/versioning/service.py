@@ -44,12 +44,12 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import aliased
 
-from . import build_policy, candidates, config, db, keymigrate
+from . import build_policy, candidates, config, db, draft_heads, keymigrate
 from .changeset import Delta, fold_batch_ops, materialize, net_delta, diff_states
 from backend.common.property_patch import apply_patch, compose_patches, strip_deletes
 from backend.common.service_accounts import is_service_account
 from .entity_serde import edge_payload_from_parts
-from . import change_sets, draft_heads
+from . import change_sets
 from .change_index import (ROOT, ChangeIndex, ChangeIndexBuilder, ChangeOrigin, ChangeTree, IndexCache,
                            TreeHierarchy, classify, compact_entries, entry_dict, restore_closure, review_closure,
                            review_requirements, stat_changes)
