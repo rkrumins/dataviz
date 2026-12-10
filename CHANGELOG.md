@@ -39,6 +39,14 @@ five times the changes.
 
 ### Changed
 
+- **An "Add more data" import into a View that shows entities by type no longer pins what the View
+  already shows.** Such an import used to pin every new top-level entity to a layer in the draft's
+  copy of the View: one more entry in the layout that every open of the draft reads, and sends back
+  whole with every layout edit. It now pins only what neither a layer's rule nor the entity's own
+  `layerAssignment` places. A Replace import still pins everything it adds, because what a View has
+  pinned is what its next Replace may delete and what its export takes. So a Replace from the View
+  after an Add more doesn't remove what that Add more added, and is refused if the View has nothing
+  pinned. A View that lists its own entities is pinned as before.
 - **An import no longer slows down as the graph's history grows.**
   - `entity_heads` now carries what each entity is: a node's urn, qualified name and type, and a
     relationship's ends and type. Partial indexes cover those columns. An import finds nodes by urn

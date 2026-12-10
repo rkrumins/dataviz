@@ -129,6 +129,12 @@ so you see them on the canvas straight away. A View that lists its own entities
 draws the first 200 of them; the draft bar's **+N new** chip says how many more
 there are and opens **Changes**, which lists every one.
 
+In a View that shows entities by type, **Add more data** places only what no
+layer's rule already shows. **Replace** places everything it adds, because what
+a View has placed is what its next Replace may delete and what its export takes.
+So a Replace from the View doesn't remove what an earlier Add more added there,
+and is refused while the View has nothing placed.
+
 ### Editing an export offline
 
 To change what's already there, export it and edit the export: each of its rows
