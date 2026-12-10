@@ -106,5 +106,58 @@
     "churnHeapMb": 139,
     "settledOverlaps": 0,
     "midGlideOverlapPairsMax": 86
+  },
+  "missed": {
+    "about": "PS2's targets that the local production build still misses (ranges over four runs, latency 40 ms, 4 vCPU), agreed with the maintainer on 2026-12-10 as known misses: none is lowered, and each has its follow-up. graph-scale.mjs prints one as an agreed miss while it stays within the worst run agreed (`measured`'s second number), and as MISSED past it.",
+    "clickToPaintMs": {
+      "target": 60,
+      "measured": [
+        232,
+        280
+      ],
+      "at": "100,000 loaded",
+      "why": "It follows what is drawn, not what is loaded: at 1,300 drawn an open paints in 232 ms with 1,400 loaded and with 101,500 alike. The board's own steps take about 58 ms of it (visible tree 10, lines 31, layout 15, toFlow 1); React's commit and the browser's drawing of the cards take the rest.",
+      "followUp": "Open level in slices across frames, and fewer elements per card."
+    },
+    "longestTaskPerStepMs": {
+      "target": 80,
+      "measured": [
+        98,
+        141
+      ],
+      "at": "100,000 loaded",
+      "why": "As press → paint: it follows the cards drawn, and the commit that draws them is one task.",
+      "followUp": "Open level in slices across frames, and fewer elements per card."
+    },
+    "projectLinesMs": {
+      "target": 15,
+      "measured": [
+        41.8,
+        54.4
+      ],
+      "at": "100,000 loaded",
+      "why": "It follows the roll-up cells among what is drawn, not what is loaded: 32.7 ms with 1,400 loaded and 31.8 ms with 101,500, at 1,300 drawn.",
+      "followUp": "A tighter roll-up pass, or one per changed container."
+    },
+    "panFrameP95Ms": {
+      "target": 16.7,
+      "measured": [
+        50,
+        66.7
+      ],
+      "at": "4,000 drawn",
+      "why": "The browser drawing thousands of cards far out.",
+      "followUp": "Zoomed far out, draw the cards on one canvas layer instead of thousands of React cards."
+    },
+    "fitAllMs": {
+      "target": 150,
+      "measured": [
+        286,
+        367
+      ],
+      "at": "4,000 drawn",
+      "why": "As the pan: the browser drawing thousands of cards far out.",
+      "followUp": "Zoomed far out, draw the cards on one canvas layer instead of thousands of React cards."
+    }
   }
 }

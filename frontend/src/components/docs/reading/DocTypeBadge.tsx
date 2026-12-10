@@ -77,6 +77,7 @@ export const DOC_TYPES: Record<string, DocType> = {
   'versioning-change-streams': 'explanation',
   'versioning-parallel-relationships': 'explanation',
   'testing-and-ci': 'reference',
+  'graph-board-release': 'reference',
   configuration: 'reference',
   'sso-backchannel-contract': 'reference',
   'domain-ownership': 'reference',

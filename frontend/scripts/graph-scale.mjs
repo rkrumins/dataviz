@@ -1112,7 +1112,8 @@ try {
 
 // ── Against the phase's targets ────────────────────────────────────
 // Printed as met or missed, never gated: a shared runner's timings are too noisy. The release bar is
-// a local run on the production build.
+// a local run on the production build. A miss agreed with the maintainer (`missed` in the budgets)
+// reads as one while it stays within the worst run agreed, and as MISSED past it.
 {
   const rows = Object.values(results).flat()
   const sorted = (xs) => xs.filter((x) => typeof x === 'number').sort((a, b) => a - b)
@@ -1137,7 +1138,13 @@ try {
   for (const [key, what, value] of measured) {
     const target = BUDGETS.timings[key]?.[BUDGETS.phase]
     if (target == null || (value == null && !rows.length)) continue
-    console.log(`  ${(value == null ? 'not measured' : value <= target ? 'met' : 'MISSED').padEnd(12)} ${what}: ${value ?? '–'} (≤ ${target})`)
+    const agreed = BUDGETS.missed?.[key]
+    const verdict = value == null ? 'not measured'
+      : value <= target ? 'met'
+      : agreed && value <= agreed.measured[1] ? 'agreed miss'
+      : 'MISSED'
+    const note = agreed && value != null && value > target ? `; agreed ${agreed.measured.join('–')} at ${agreed.at}` : ''
+    console.log(`  ${verdict.padEnd(12)} ${what}: ${value ?? '–'} (≤ ${target}${note})`)
   }
 }
 

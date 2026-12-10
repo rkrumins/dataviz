@@ -82,6 +82,7 @@ export const filenameMap: Record<string, string> = {
   'features/view-portability.md': 'feature-view-portability',
   'features/search-and-rules-reference.md': 'feature-search-and-rules-reference',
   'features/feature-flags.md': 'feature-flags-lifecycle',
+  'features/graph-board-release.md': 'graph-board-release',
   'aggregation-reconciliation.md': 'feature-aggregation-reconciliation',
   'external-change-notification.md': 'feature-external-change-notification',
   // Versioning suite (subfolder; the chapters link each other by basename and

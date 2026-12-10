@@ -843,6 +843,14 @@ Every new capability ships behind its own switch, off by default.
     has the Lens or takes edits, or that a Graph view is "positioned freely", now say what holds
     with the preview on; the Context View's banners are listed for the new canvas too; and the API
     guide documents `PUT /views/{id}/arrangement`.
+  - **What it takes for the new Graph canvas to leave preview (R8.5):** "New Graph Canvas: Release
+    Criteria" (`docs/features/graph-board-release.md`, in the developer docs) sets out every target
+    it was measured against, met, restated or missed, with each agreed miss's follow-up; the checks
+    that gate a merge; the pilot, on a deployment of its own with the switch on; the four things
+    that must hold before it is on by default in production; and how to take it back. The browser's
+    five agreed misses join `frontend/scripts/graph-budgets.json` under `missed`, and
+    `graph-scale.mjs` prints each as an agreed miss while it stays within the worst run agreed, and
+    as MISSED past it. The release notes are `docs/RELEASE_NOTES_2026-12-10_graph-board-preview.md`.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a
