@@ -14,7 +14,7 @@ import { useSearchStore } from '@/store/searchStore'
 import { mount, press, resetBoard, settled } from './boardEditKit'
 
 /** What the zoom pill says: the camera's zoom. */
-const zoom = () => screen.getByRole('button', { name: 'Zoom to 100%' }).textContent
+const zoom = () => screen.getByRole('button', { name: /zoom to 100%$/ }).textContent
 const shortcuts = () => screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })
 const drawerOpen = () => !!useCanvasStore.getState().drawerNodeId
 
@@ -50,6 +50,15 @@ describe('⌘0 and ⌘1–3', () => {
     await press('0', { metaKey: true })
     await waitFor(() => expect(zoom()).toBe(fitted))
   }, 20000)
+
+  it('names the zoom pill’s percentage with what it shows, so saying it reaches it', async () => {
+    await mount({ draft: false })
+    await settled()
+    // The board frames itself first (a fit, on the frame after its cards are drawn).
+    await waitFor(() => expect(zoom()).not.toBe('100%'))
+    await press('2', { metaKey: true })
+    await waitFor(() => expect(screen.getByRole('button', { name: '75% — zoom to 100%' })).toHaveTextContent('75%'))
+  })
 })
 
 describe('Esc', () => {
@@ -124,6 +133,26 @@ describe('? — the board’s keys', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Keyboard shortcuts' })
     expect(within(dialog).getByText('New entity')).toBeInTheDocument()
     expect(within(dialog).getByText('Rename the one selected')).toBeInTheDocument()
+  })
+
+  it('lists the keys on a card: moving, opening, selecting, its menu, a deck', async () => {
+    await mount({ draft: false })
+    await press('?', { shiftKey: true })
+    const dialog = await screen.findByRole('dialog', { name: 'Keyboard shortcuts' })
+    for (const label of ['To the board, then a card’s tools', 'The card before or after', 'The first or the last card', 'Open a card, or step inside it',
+      'Close a card, or step out of it', 'Add it to the selection, or take it out', 'The card’s menu', 'Pick from a deck']) {
+      expect(within(dialog).getByText(label)).toBeInTheDocument()
+    }
+    expect(within(dialog).getByText('A table’s columns too')).toBeInTheDocument()
+    expect(within(dialog).queryByText('Move it to another parent')).toBeNull()
+  })
+
+  it('lists, in a draft, the keys on a card’s grip and link handle', async () => {
+    await mount({ draft: true })
+    await press('?', { shiftKey: true })
+    const dialog = await screen.findByRole('dialog', { name: 'Keyboard shortcuts' })
+    expect(within(dialog).getByText('Move it to another parent')).toBeInTheDocument()
+    expect(within(dialog).getByText('Link it to…')).toBeInTheDocument()
   })
 
   it('while the list is open, Esc closes it and nothing else', async () => {

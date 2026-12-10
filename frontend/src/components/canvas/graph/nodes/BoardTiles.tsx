@@ -82,6 +82,12 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
   // The board has no room left at the top: a search finds what it stands for.
   const searchTop = top && !!more.full && !tracing
   const Icon = onlyLeft ? EyeOff : capped && !tracing ? Focus : searchTop ? Search : Plus
+  // What it shows, in two lines — and its name, those same words, so saying what it shows reaches it.
+  const label = onlyLeft ? `${left.toLocaleString()} ${top ? '' : `${noun} `}left out`
+    : capped ? (of ?? (none ? `More ${noun}` : 'As many as fit')) : brings == null ? `More ${top ? '' : noun}`.trim() : `+${brings} more ${top ? '' : noun}`.trim()
+  const detail = onlyLeft ? 'Left out by the search'
+    : `${atCap ? 'As many as a trace draws' : capped ? (more.full ? 'The board is full · Focus inside' : 'Focus inside to see them all')
+      : searchTop ? 'The board is full · Search to find one' : top && !tracing ? 'Load more' : 'Show more'}${leftNote}`
   return (
     <div className="relative h-full w-full">
       <button
@@ -94,25 +100,16 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
         data-matches={matches || undefined}
         disabled={atCap || onlyLeft}
         onClick={(e) => { e.stopPropagation(); if (capped) actions.focusInside(more.ownerId!); else actions.showMore(more.ownerId) }}
-        aria-label={onlyLeft ? `${left.toLocaleString()} ${top ? '' : `${noun} `}left out by the search`
-          : atCap ? (of ?? 'Showing as many as a trace draws')
-          : capped ? `${of ?? 'Showing as many as fit'} — ${more.full ? 'the board is full: ' : ''}focus inside to see them all`
-          : searchTop ? `${brings ?? 'More'} top-level entities not shown — the board is full: search to find one${leftNote}`
-          : top && !tracing ? `Load more top-level entities${leftNote}` : `Show more (${brings ?? 'more'} not shown${leftNote})`}
+        aria-label={`${label}, ${detail}`}
       >
         <span className="gx-more__icon w-8 h-8 rounded-[10px] flex items-center justify-center flex-shrink-0 bg-accent-lineage/10 text-accent-lineage">
           <Icon className="w-4 h-4" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="gx-tile-label block truncate text-[13px] font-semibold text-ink">
-            {onlyLeft ? `${left.toLocaleString()} ${top ? '' : `${noun} `}left out`
-              : capped ? (of ?? (none ? `More ${noun}` : 'As many as fit')) : brings == null ? `More ${top ? '' : noun}`.trim() : `+${brings} more ${top ? '' : noun}`.trim()}
-          </span>
-          <span className="gx-detail block truncate text-[11px] text-ink-muted">
-            {onlyLeft ? 'Left out by the search'
-              : `${atCap ? 'As many as a trace draws' : capped ? (more.full ? 'The board is full · Focus inside' : 'Focus inside to see them all')
-                : searchTop ? 'The board is full · Search to find one' : top && !tracing ? 'Load more' : 'Show more'}${leftNote}`}
-          </span>
+          <span className="gx-tile-label block truncate text-[13px] font-semibold text-ink">{label}</span>
+          {/* Two words apart where its text is read whole (as axe reads a name's visible text). */}
+          {' '}
+          <span className="gx-detail block truncate text-[11px] text-ink-muted">{detail}</span>
         </span>
       </button>
       {/* The search's matches it stands for: shown beside the window on request. */}

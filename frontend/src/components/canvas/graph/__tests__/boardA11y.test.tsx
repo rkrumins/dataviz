@@ -14,7 +14,7 @@ import { revealNodeOnCanvas } from '@/store/canvasReveal'
 import { nameOf } from '@/harness/graphFixtures'
 import { stageNodeEdit } from '@/features/versioning/model/stageNodeEdit'
 import { descIdOf, nameIdOf } from '../a11y/ids'
-import { describeCard } from '../nodes/describeCard'
+import { describeCard, describeRow } from '../nodes/describeCard'
 import { layoutNested } from '../layout/board'
 import { boardTokens } from '../layout/tokens'
 import { newFlowCache, toFlowNodes } from '../toFlow'
@@ -83,6 +83,16 @@ describe('names and roles', () => {
     await waitFor(() => expect(groupNamed(nameOf('d:0/s:1'), /, selected/)).toBe(nodeEl('d:0/s:1')))
   })
 
+  it('names each pill with the count it shows, so speaking what it shows reaches it', async () => {
+    await mount({ draft: false })
+    expect(screen.getByRole('button', { name: `Open ${nameOf('d:0')}, 8 systems` })).toBe(chevronOf('d:0'))
+    await open('d:0', 'd:0/s:0')
+    expect(screen.getByRole('button', { name: `Close ${nameOf('d:0')}, 8 systems` })).toBe(chevronOf('d:0'))
+    const pills = [...document.querySelectorAll<HTMLElement>('.gx-chevron')].filter((p) => p.querySelector('.gx-pill-count'))
+    expect(pills.length).toBeGreaterThan(8)
+    for (const pill of pills) expect(pill.getAttribute('aria-label')).toContain(pill.querySelector('.gx-pill-count')!.textContent)
+  })
+
   it('reads a rename as soon as it is staged', async () => {
     await mount({ draft: true })
     await open('d:0')
@@ -97,7 +107,8 @@ describe('names and roles', () => {
     const tile = document.querySelector<HTMLElement>('[data-tile-id^="more:"]')!.closest('.react-flow__node')!
     expect(tile.getAttribute('aria-labelledby')).toBe(nameIdOf(tile.getAttribute('data-id')!))
     expect(tile).not.toHaveAttribute('aria-roledescription')
-    expect(screen.getByRole('group', { name: /^Show more \(28 not shown\)$/ })).toBe(tile)
+    // Named by what it shows, so saying what it shows reaches it.
+    expect(screen.getByRole('group', { name: /^\+28 more [a-z]+, Show more$/ })).toBe(tile)
     // A table opens to its columns: a container, named and described as any card.
     const table = document.querySelector('.react-flow__node[data-id^="d:0/s:0/a:0/c:0/n:0/t:"]')!.getAttribute('data-id')!
     await act(async () => { fireEvent.click(chevronOf(table)) })
@@ -145,6 +156,12 @@ describe('describeCard', () => {
     expect(describeCard({ ...base, changedInside: true, flows: { in: 3, out: 2 } })).toBe('System, closed, 6 applications, changed inside, 3 flows in, 2 out')
     expect(describeCard({ ...base, flows: { in: 0, out: 1 } })).toBe('System, closed, 6 applications, 1 flow out')
     expect(describeCard({ ...base, flows: { in: 0, out: 0 } })).toBe('System, closed, 6 applications')
+  })
+
+  it('reads a column row as it shows: its name, the identifier under it, its type — then how it stands', () => {
+    expect(describeRow({ name: 'id', dataType: 'bigint' })).toBe('id, bigint')
+    expect(describeRow({ name: 'id', id: 'urn:col:orders.id', dataType: 'bigint', personal: true, trace: 'focus' }))
+      .toBe('id, urn:col:orders.id, bigint, personal data, the trace’s focus')
   })
 })
 
@@ -292,7 +309,7 @@ describe('what the board says', () => {
     await said(`${finance} opened, 14 inside`)
     await waitFor(() => expect(nodeEl('more:d:0')).not.toBeNull())
     await settled()
-    await act(async () => { fireEvent.click(nodeEl('more:d:0')!.querySelector<HTMLElement>('button[aria-label^="Show more"]')!) })
+    await act(async () => { fireEvent.click(nodeEl('more:d:0')!.querySelector<HTMLElement>('button.gx-more')!) })
     await said(`Showing 14 of 14 in ${finance}`)
     await act(async () => { fireEvent.click(chevronOf('d:0')) })
     await said(`${finance} closed`)

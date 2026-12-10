@@ -14,11 +14,15 @@
  *  - a control in a card (its pill, as the card becomes a frame or a frame a card): the card's
  *    control of the same part (`data-gx-part`), else the card;
  *  - the card, drawn again (culled by a pan, or remounted): it gets focus back;
+ *  - the card, culled by the board narrowing beside it (a selection opens the details drawer, and
+ *    a key selects): it is brought back into view, and so gets focus back; a card asked for whose
+ *    camera move the board's narrowing undid is reached again;
  *  - the card, gone from the board (closed, deleted, folded into a deck) or drawn as nothing (a
  *    pass-through): what it holds drawn in its place (Flow draws an open container as its cards),
  *    else its nearest sibling, else what holds it.
- * Never the camera's move, never a selection — and only while focus is the board's: once the
- * reader takes it off the board, what had it no longer pulls it back.
+ * Never against the camera's move — a card the reader panned away from waits to be drawn again —
+ * never a selection, and only while focus is the board's: once the reader takes it off the board,
+ * what had it no longer pulls it back.
  */
 import { useEffect } from 'react'
 import { useStore } from '@xyflow/react'
@@ -41,13 +45,16 @@ export interface BoardTabStopProps {
   board: () => { tree: VisibleTree; boxOf: (id: string) => Box | undefined }
   /** A card asked for was not drawn in time. */
   onGaveUp?: (id: string) => void
+  /** Bring a card on screen, with the camera's least move. */
+  reach?: (id: string) => void
 }
 
-export function BoardTabStop({ board, onGaveUp }: BoardTabStopProps) {
+export function BoardTabStop({ board, onGaveUp, reach }: BoardTabStopProps) {
   const cursor = useBoardCursor()
   const pane = useStore((s) => s.domNode)
   const boardNow = useStableCallback(board)
   const gaveUp = useStableCallback((id: string) => onGaveUp?.(id))
+  const reachNow = useStableCallback((id: string) => reach?.(id))
 
   useEffect(() => {
     if (!pane) return
@@ -57,7 +64,10 @@ export function BoardTabStop({ board, onGaveUp }: BoardTabStopProps) {
     // own), and where the card was: if either goes, what is nearest takes focus.
     let watched: {
       id: string; el: HTMLElement; inner: HTMLElement; part: string | null; parent: string | null; at: Box | undefined
+      size: string
     } | null = null
+    /** The board's size, as laid out: a change culls cards with no camera move. */
+    const sizeOf = () => `${pane.clientWidth}x${pane.clientHeight}`
     const focus = (el: HTMLElement) => el.focus({ preventScroll: true })
     const toPane = () => {
       pane.setAttribute('tabindex', '0')
@@ -139,6 +149,8 @@ export function BoardTabStop({ board, onGaveUp }: BoardTabStopProps) {
         if (boxOf(w.id)) {
           cursor.hold(w.id)
           toPane()
+          // Culled by the board narrowing, not by a pan: back into view, and focus comes with it.
+          if (sizeOf() !== w.size) reachNow(w.id)
           return
         }
       }
@@ -161,7 +173,7 @@ export function BoardTabStop({ board, onGaveUp }: BoardTabStopProps) {
       if (!id) return
       const { tree, boxOf } = boardNow()
       const part = inner === el ? null : inner.closest<HTMLElement>('[data-gx-part]')?.dataset.gxPart ?? null
-      watched = { id, el, inner, part, parent: tree.items.get(id)?.parentId ?? null, at: boxOf(id) }
+      watched = { id, el, inner, part, parent: tree.items.get(id)?.parentId ?? null, at: boxOf(id), size: sizeOf() }
     }
     // Focus taken off the board — not by what had it going, which leaves it on the page: what had it
     // no longer pulls focus back to the board.
@@ -176,6 +188,17 @@ export function BoardTabStop({ board, onGaveUp }: BoardTabStopProps) {
       apply()
     })
     observer.observe(pane, { childList: true, subtree: true })
+    // The board narrowed (or grew) while a card asked for isn't drawn yet: the move that was to
+    // bring it on screen was made for the old size, so it is made again for this one.
+    let size = sizeOf()
+    const resized = new ResizeObserver(() => {
+      const now = sizeOf()
+      if (now === size) return
+      size = now
+      const want = cursor.want
+      if (want && !nodeElement(pane, want.id)) reachNow(want.id)
+    })
+    resized.observe(pane)
     pane.addEventListener('focusin', onFocusIn)
     pane.addEventListener('focusout', onFocusOut)
     const off = cursor.subscribe(apply)
@@ -183,11 +206,12 @@ export function BoardTabStop({ board, onGaveUp }: BoardTabStopProps) {
     return () => {
       off()
       observer.disconnect()
+      resized.disconnect()
       pane.removeEventListener('focusin', onFocusIn)
       pane.removeEventListener('focusout', onFocusOut)
       if (timer) clearTimeout(timer)
     }
-  }, [pane, cursor, boardNow, gaveUp])
+  }, [pane, cursor, boardNow, gaveUp, reachNow])
   return null
 }
 

@@ -87,6 +87,14 @@
  *             board back as it was
  *   shortcuts `?` lists the board's keys (no edit keys on Published) and Esc closes only the list;
  *             ⌘0 frames the board again from 200%
+ *   keyboard  Tab from the page's start reaches the board on one card, ringed: the ring 2–3.5 px
+ *             wide on screen at 100%, zoomed out to 55% and 25%, and at 100% again after zooming
+ *             out (`graph-keyboard-{mid,far,near}.png`); ↓ moves the focus and the selection to the
+ *             next card; Shift+F10 opens its menu, and Esc gives the focus back to it
+ * `top`, `deep`, `navigator`, `trace` (while traced) and `keyboard` also run axe over the page, and
+ * fail on anything serious or critical it finds — but for what is known and shared with the Context
+ * View (KNOWN_AXE), which is said. Colour contrast is left out: the app's muted text is one shared
+ * token, a follow-up of its own.
  *
  * Every fixture checks the board's geometry — no two siblings overlap, every child sits inside
  * its frame, no two cards share a spot — and its budgets: the slowest layout, and the longest task
@@ -95,10 +103,11 @@
  * starts its own.
  */
 import { spawn } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 
 const { chromium } = createRequire(import.meta.url)('playwright')
+const AXE = readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'), 'utf8')
 const PORT = 5199
 const OUT = '.harness'
 const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
@@ -107,7 +116,7 @@ const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
     'focus:dark', 'arrange', 'restore', 'where', 'where:tree', 'where:flow', 'where:dark', 'reveal', 'search', 'search:dark', 'types', 'types:dark',
     'navigator', 'navigator:dark', 'navigator:business', 'morph', 'overview', 'overview:tree', 'overview:flow', 'overview:dark', 'trace', 'trace:dark',
     'edit', 'edit:dark', 'grip', 'connect', 'review', 'rules', 'rules:dark', 'status', 'empty', 'empty:failed', 'filter', 'isolate',
-    'shortcuts', 'alias', 'alias:dark', 'pause', 'map', 'map:dark']
+    'shortcuts', 'keyboard', 'alias', 'alias:dark', 'pause', 'map', 'map:dark']
 /** The board's Edge density per fixture (Display › Lines); the rest keep its default, Adaptive. */
 const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto', flow: 'auto', 'flow-columns': 'auto', hover: 'stubs' }
 
@@ -349,6 +358,47 @@ async function budgets(page, fixture) {
   else ok(`last layout ${layout.toFixed(1)} ms`)
   if (longest > BUDGET.longTaskMs) fail(fixture, `a ${longest.toFixed(0)} ms task (budget ${BUDGET.longTaskMs})`)
   else ok(`longest task ${longest.toFixed(0)} ms`)
+}
+
+/** Found by axe in what the board shares with the Context View, older than the board and left to a
+ *  follow-up of their own: excused where they are, and said. */
+const KNOWN_AXE = [
+  {
+    rule: 'label-content-name-mismatch', where: '[data-trace-control]',
+    why: 'the trace dock’s buttons named in other words than they show (“id COLUMN”, “Export & save”, “Recent 1”)',
+  },
+]
+
+/** What axe finds on the page as it stands: anything serious or critical fails, but for what
+ *  KNOWN_AXE excuses. Colour contrast is left out (the app's muted text is one shared token, a
+ *  follow-up of its own), and so are landmarks, which the harness's page has none of. axe's own
+ *  work is no task of the board's. */
+async function axeCheck(page, fixture) {
+  const before = await page.evaluate(() => window.__longest ?? 0)
+  await page.evaluate(AXE)
+  const { found, excused } = await page.evaluate(async (known) => {
+    const r = await window.axe.run(document, {
+      resultTypes: ['violations'],
+      rules: { 'color-contrast': { enabled: false }, region: { enabled: false } },
+    })
+    const found = []
+    const excused = new Set()
+    for (const v of r.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical')) {
+      const left = v.nodes.filter((n) => {
+        const el = document.querySelector(n.target[0])
+        const k = known.find((k) => k.rule === v.id && el?.matches(k.where))
+        if (k) excused.add(k.why)
+        return !k
+      })
+      if (left.length) found.push(`${v.id} (${v.impact}) ×${left.length} at ${left.slice(0, 2).map((n) => n.target.join(' ')).join(' | ')}`)
+    }
+    return { found, excused: [...excused] }
+  }, KNOWN_AXE)
+  await page.waitForTimeout(150)
+  await page.evaluate((v) => { window.__longest = v }, before)
+  for (const why of excused) console.log(`  · known, not the board's own: ${why}`)
+  if (found.length) fail(fixture, `axe: ${found.join('; ')}`)
+  else ok('axe finds nothing serious or critical')
 }
 
 const browser = await chromium.launch()
@@ -1192,6 +1242,7 @@ try {
       if (!(await page.getByRole('region', { name: 'Trace dock' }).isVisible().catch(() => false))) fail(spec, 'no trace dock at the board’s foot')
       else ok('the trace’s dock sits at the board’s foot')
       await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-traced.png` })
+      await axeCheck(page, spec)
       await page.keyboard.press('Escape')
       await page.waitForFunction(() => !document.querySelector('[data-trace-role]'), null, { timeout: 10_000 })
         .catch(() => fail(spec, 'Esc did not leave the trace'))
@@ -1649,6 +1700,67 @@ try {
       await page.waitForTimeout(400)
     }
 
+    if (name === 'keyboard') {
+      await settled(page)
+      await page.waitForTimeout(700)
+      // From the page's start, Tab as a reader does until the board takes focus: on a card.
+      const focusedCard = () => page.evaluate(() => {
+        const el = document.activeElement
+        return el?.classList.contains('react-flow__node') ? el.getAttribute('data-id') : null
+      })
+      let presses = 0
+      let card = null
+      while (!card && presses < 80) {
+        await page.keyboard.press('Tab')
+        presses += 1
+        card = await focusedCard()
+      }
+      if (!card) fail(spec, `${presses} presses of Tab never reached a card`)
+      else ok(`Tab reaches the board in ${presses} presses, on ${card}`)
+      if (card) {
+        // The ring's width on screen: its outline, times the zoom.
+        const ring = () => page.evaluate(() => {
+          const el = document.activeElement
+          if (!el?.classList.contains('react-flow__node')) return null
+          const width = parseFloat(getComputedStyle(el, '::after').outlineWidth)
+          return { shown: el.matches(':focus-visible'), px: width * window.__rf.getViewport().zoom }
+        })
+        // At 100% (before any zoom out), 55%, 25% — and at 100% again, after them.
+        for (const [zoom, label] of [[1, null], [0.55, 'mid'], [0.25, 'far'], [1, 'near']]) {
+          await centreOn(page, card, zoom)
+          await page.waitForTimeout(250)
+          const r = await ring()
+          if (!r?.shown) fail(spec, `at ${Math.round(zoom * 100)}% the card lost its ring (${JSON.stringify(r)})`)
+          else if (r.px < 2 || r.px > 3.5) fail(spec, `at ${Math.round(zoom * 100)}% the ring is ${r.px.toFixed(2)} px wide on screen`)
+          else ok(`at ${Math.round(zoom * 100)}%${label === 'near' ? ' again' : ''}, the ring is ${r.px.toFixed(2)} px wide on screen`)
+          if (label) {
+            const box = await page.locator(`.react-flow__node[data-id="${CSS_ESCAPE(card)}"]`).boundingBox()
+            const pad = 48
+            if (box) await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-${label}.png`, clip: { x: box.x - pad, y: box.y - pad, width: box.width + 2 * pad, height: box.height + 2 * pad } })
+          }
+        }
+        // ↓ takes the focus — and the selection — to the next card, bringing it on screen first.
+        await page.keyboard.press('ArrowDown')
+        await page.waitForFunction((id) => {
+          const el = document.activeElement
+          return el?.classList.contains('react-flow__node') && el.getAttribute('data-id') !== id
+        }, card, { timeout: 5000 }).catch(() => {})
+        await page.waitForTimeout(300)
+        const next = await focusedCard()
+        const selected = next && await page.locator(`.react-flow__node[data-id="${CSS_ESCAPE(next)}"] .gx-selected`).count()
+        if (!next || next === card || !selected) fail(spec, `↓ left the focus on ${next}, selected: ${!!selected}`)
+        else ok(`↓ takes the focus and the selection on, to ${next}`)
+        // Shift+F10: its menu, focus in it; Esc: back to the card.
+        await page.keyboard.press('Shift+F10')
+        const inMenu = await page.waitForFunction(() => !!document.activeElement?.closest('[role="menu"]'), null, { timeout: 5000 }).then(() => true, () => false)
+        if (!inMenu) fail(spec, 'Shift+F10 put no focus in a menu')
+        else ok('Shift+F10 opens the card’s menu, focus in it')
+        await page.keyboard.press('Escape')
+        await page.waitForFunction((id) => document.activeElement?.getAttribute('data-id') === id, next, { timeout: 5000 })
+          .then(() => ok('Esc gives the focus back to the card'), () => fail(spec, 'Esc did not give the focus back to the card'))
+      }
+    }
+
     if (name === 'map') {
       // The board's own map: its boxes, and the camera's frame, which follows the camera; a click
       // on a card there goes to the card.
@@ -1692,7 +1804,7 @@ try {
       await page.locator('section[aria-label="Map of the board"]').first().screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-close.png` })
     }
 
-    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'search', 'types', 'navigator', 'morph', 'overview', 'trace', 'edit', 'grip', 'connect', 'empty', 'filter', 'isolate', 'shortcuts', 'alias', 'pause', 'map'].includes(name)) {
+    if (!['zoom', 'huge', 'top', 'lines', 'system', 'columns', 'flow', 'flow-columns', 'dive', 'links', 'hover', 'focus', 'arrange', 'restore', 'where', 'reveal', 'search', 'types', 'navigator', 'morph', 'overview', 'trace', 'edit', 'grip', 'connect', 'empty', 'filter', 'isolate', 'shortcuts', 'keyboard', 'alias', 'pause', 'map'].includes(name)) {
       // Tree: the whole board; Islands: the opened domain (Flow frames itself: it draws no domain).
       await page.evaluate((tree) => window.__rf.fitView(tree ? { padding: 0.04 } : { nodes: [{ id: 'd:0' }], padding: 0.04 }), name === 'tree')
       await page.waitForTimeout(400)
@@ -1703,6 +1815,7 @@ try {
       await page.waitForTimeout(300)
     }
     await budgets(page, spec)
+    if (['top', 'deep', 'navigator', 'keyboard'].includes(name)) await axeCheck(page, spec)
     if (errors.length) fail(spec, `console errors: ${errors.slice(0, 3).join(' | ')}`)
     await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}.png` })
     await page.close()

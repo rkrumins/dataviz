@@ -742,8 +742,10 @@ Every new capability ships behind its own switch, off by default.
     draft, 3 flows in, 2 out" — and a staged rename reads true at once. A "+N more" tile, a deck,
     an alias or loop tile and a boundary chip are named by their buttons; a loading skeleton, and
     an open container that only passes its one child through, draw nothing to name and are
-    hidden. Keyboard focus draws a ring around the card, as wide on screen at every zoom and kept
-    in forced colours, and the focused card rises above its neighbours as a pointed one does.
+    hidden. Keyboard focus draws a ring around the card, kept in forced colours: about 3 px on
+    screen however far out the board is zoomed, and with the card as it is zoomed in — 2 px at its
+    thinnest, where the cards show in full, 3 px at 100%. The focused card rises above its
+    neighbours as a pointed one does.
   - **The board from the keyboard (R8.2):** the board was a tab stop for every card it drew — up
     to 4,000 presses of Tab to get past it — and no key moved from one card to the next. It is now
     one stop, on the card last selected (or the first): Tab reaches it, then that card's own
@@ -805,6 +807,19 @@ Every new capability ships behind its own switch, off by default.
     Enter on its link handle opens "Link to…"; a column's link handle is for the pointer only (C,
     or the menu's "Link to…", link from the keyboard). When "Move to another parent" or "Link to…"
     closes, focus goes back to the card, from the menu as from these keys.
+  - **The card keys in the `?` sheet, names that say what they show, and focus kept as the drawer
+    opens (R8.2):** the board's `?` sheet listed none of the keys for its cards. A new group, "On
+    the board's cards", lists Tab, the arrows, Home and End, Space, Shift+F10 and a deck's keys,
+    and in a draft the Edit group adds Enter on a card's grip (move it to another parent) and on
+    its link handle ("Link to…"); the sheet scrolls in a short window. A card's pill, a "+N more"
+    tile, the zoom percentage and a column showing its ID were named in other words than they
+    show, so someone using voice control couldn't reach them by saying what they saw. Each is now
+    named with what it shows — "Open Finance, 8 systems", "+28 more tables, Show more", "85% —
+    zoom to 100%", "id, urn:col:orders.id, bigint". Where selecting opens the details drawer, ↓
+    onto a card near the board's right edge lost focus to the board: the drawer narrowed the board
+    and the card was no longer drawn. The board now pans that card back into view, and it keeps
+    focus. Zooming back in no longer leaves outlines — keyboard focus, a change, a search match —
+    as thick as they were zoomed out.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

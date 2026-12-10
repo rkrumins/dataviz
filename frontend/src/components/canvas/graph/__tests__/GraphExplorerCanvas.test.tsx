@@ -160,7 +160,7 @@ describe('GraphExplorerCanvas', () => {
     expect(report.childPages).toBe(1)
     // Drawn inside the frame: React Flow sub-flow children.
     expect(document.querySelectorAll('.react-flow__node').length).toBe(3 + shape.systems)
-    expect(screen.getByRole('button', { name: 'Close Finance' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Close Finance, 8 systems' })).toBeInTheDocument()
   }, 20000)
 
   it('closes what it opened, and goes back to the top level from Close all', async () => {

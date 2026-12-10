@@ -30,6 +30,19 @@ function boardGroups(writable: boolean, apple: boolean): ShortcutGroup[] {
       ],
     },
     {
+      title: 'On the board’s cards',
+      items: [
+        { keys: ['Tab'], label: 'To the board, then a card’s tools', hint: 'The card selected, else the first' },
+        { keys: ['↑', '↓'], label: 'The card before or after', hint: `Selecting it; with ${formatShortcut('mod', apple)}, only moving` },
+        { keys: ['Home', 'End'], label: 'The first or the last card' },
+        { keys: ['→'], label: 'Open a card, or step inside it', hint: 'A table’s columns too' },
+        { keys: ['←'], label: 'Close a card, or step out of it' },
+        { keys: k('space'), label: 'Add it to the selection, or take it out' },
+        { keys: k('shift+f10'), label: 'The card’s menu', hint: 'Or the menu key' },
+        { keys: ['↑', '↓', ...k('enter')], label: 'Pick from a deck', hint: '→ picks it and opens it' },
+      ],
+    },
+    {
       title: 'Select and view',
       items: [
         { keys: k('mod+a'), label: 'Select everything drawn' },
@@ -59,6 +72,8 @@ function boardGroups(writable: boolean, apple: boolean): ShortcutGroup[] {
         { keys: k('mod+d'), label: 'Duplicate', hint: `${formatShortcut('mod+shift+d', apple)} to choose what comes with it` },
         { keys: [apple ? '⌫' : 'Delete'], label: 'Delete from the data' },
         { keys: k('c'), label: 'Link from the one selected', hint: 'With nothing selected, the Connect tool' },
+        { keys: k('enter'), label: 'Move it to another parent', hint: 'On a card’s grip' },
+        { keys: k('enter'), label: 'Link it to…', hint: 'On a card’s link handle' },
         { keys: k('mod+z'), label: 'Undo', hint: `${formatShortcut('mod+shift+z', apple)} to redo` },
       ],
     })
@@ -77,8 +92,9 @@ export function BoardShortcuts({ open, onClose, writable }: {
       isOpen={open}
       onClose={onClose}
       sections={boardGroups(writable, isApplePlatform())}
-      // Four groups, and Ctrl/Shift chips off Apple: wider than the Explorer's card.
-      className="max-w-2xl"
+      // Five groups, and Ctrl/Shift chips off Apple: wider than the Explorer's card, and taller
+      // than a short window — it scrolls there.
+      className="max-w-2xl max-h-[calc(100dvh-2rem)] overflow-y-auto"
       footer={(
         <div className="flex items-center justify-between gap-3 text-[11px] text-ink-muted">
           <span>On the board, <Kbd shortcut="?" /> opens this list rather than Help.</span>

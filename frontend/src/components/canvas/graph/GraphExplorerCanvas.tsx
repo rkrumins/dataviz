@@ -2410,25 +2410,27 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     }
     focusAfter(own ?? readingOrderNow().ids.find(inBlock))
   })
+  // A card off screen: the camera's least move brings it on — for a key, and for the keeper when the
+  // board narrows beside the card with focus (BoardTabStop).
+  const reachCard = useStableCallback((id: string) => {
+    const board = boardEl()
+    const box = stopBox(id)
+    if (!rf || !board || !box) return
+    // The board's size as React Flow measures it (its layout box, not its transformed rect).
+    const w = board.offsetWidth
+    const h = board.offsetHeight
+    if (w === 0 || h === 0) return
+    const view = rf.getViewport()
+    const to = nudgeCamera(box, { ...view, w, h })
+    if (to) void rf.setViewport({ ...to, zoom: view.zoom }, { duration: reducedMotion() ? 0 : 200 })
+  })
   const boardKeys = useBoardKeys({
     cursor,
     order: readingOrderNow,
     item: (id) => latest.current.visible.items.get(id),
     flow: () => keyboard.current.flow,
     toggle: (id) => actions.toggle(id),
-    // A card off screen: the camera's least move brings it on.
-    reach: (id) => {
-      const board = boardEl()
-      const box = stopBox(id)
-      if (!rf || !board || !box) return
-      // The board's size as React Flow measures it (its layout box, not its transformed rect).
-      const w = board.offsetWidth
-      const h = board.offsetHeight
-      if (w === 0 || h === 0) return
-      const view = rf.getViewport()
-      const to = nudgeCamera(box, { ...view, w, h })
-      if (to) void rf.setViewport({ ...to, zoom: view.zoom }, { duration: reducedMotion() ? 0 : 200 })
-    },
+    reach: reachCard,
     pick: (id) => {
       // Picking the other side of a bulk link: Space adds a card to it (or takes it off), as a click.
       const bulk = useBulkLinkStore.getState()
@@ -3062,7 +3064,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
               glide={glide}
               keys={boardKeys}
             >
-              <BoardTabStop board={tabStopBoard} onGaveUp={(id) => say(`Couldn’t bring ${nameAt(id)} into view — focus is on the board`)} />
+              <BoardTabStop board={tabStopBoard} reach={reachCard} onGaveUp={(id) => say(`Couldn’t bring ${nameAt(id)} into view — focus is on the board`)} />
               {namedLanes.length > 0 && <LaneLabels lanes={namedLanes} />}
               {shownArrangement === 'flow' && layout.columns && <FlowHeaders columns={layout.columns} grid={layout.grid} />}
               <OverviewLayer blocks={overview} colorOf={overviewColor} onWent={overviewWent} />

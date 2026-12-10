@@ -43,6 +43,9 @@ export function ExpandPill({ id, name, entity, noun }: { id: string; name: strin
   // Loading what an OPEN card holds shows; a prefetch behind a closed one does not — and the icon
   // takes no pointer, so a swap mid-press can never steal the click from the button.
   const busy = entity.expanded && entity.loading && entity.loadedChildren === 0
+  // Its name holds the count it shows, as shown ("1.2k"), so saying what it shows reaches it.
+  const shown = count != null && count > 0 ? formatCount(count) : null
+  const does = entity.tooDeep ? `Focus inside ${name} to open it` : entity.expanded ? `Close ${name}` : `Open ${name}`
   return (
     <button
       type="button" tabIndex={tab}
@@ -54,7 +57,7 @@ export function ExpandPill({ id, name, entity, noun }: { id: string; name: strin
           : 'bg-black/[0.035] dark:bg-white/[0.06] text-ink-secondary ring-black/[0.06] dark:ring-white/[0.08] hover:bg-accent-lineage/10 hover:text-accent-lineage hover:ring-accent-lineage/25',
       )}
       // Too deep to open here: it opens where the board is focused inside it.
-      aria-label={entity.tooDeep ? `Focus inside ${name} to open it` : entity.expanded ? `Close ${name}` : `Open ${name}`}
+      aria-label={shown ? `${does}, ${shown} ${noun}` : does}
       aria-expanded={entity.expanded}
       // The same part wherever the card draws it: a card that becomes a frame (or a frame a card)
       // gives the focus its old pill had to its new one (BoardTabStop).
@@ -70,7 +73,7 @@ export function ExpandPill({ id, name, entity, noun }: { id: string; name: strin
       }}
       onPointerLeave={() => { if (timer.current) clearTimeout(timer.current) }}
     >
-      {count != null && count > 0 && <span className="gx-pill-count pointer-events-none">{formatCount(count)}</span>}
+      {shown && <span className="gx-pill-count pointer-events-none">{shown}</span>}
       {busy
         ? <Loader2 className="w-3.5 h-3.5 animate-spin pointer-events-none" />
         : entity.tooDeep ? <Focus className="w-3.5 h-3.5 pointer-events-none" />
@@ -156,7 +159,7 @@ export function ColumnRow({ id, index, color, card, rule, icon = true, identity,
     <div
       role="option"
       aria-selected={selected}
-      aria-label={describeRow({ name, dataType: raw, personal: pii, match, trace: traced?.role, change })}
+      aria-label={describeRow({ name, id: technical?.value, dataType: raw, personal: pii, match, trace: traced?.role, change })}
       className={cn(
         'gx-row relative flex items-center gap-2 pl-3 pr-2.5 text-[12px] text-ink/90 border-t border-black/[0.045] dark:border-white/[0.05]',
         selected && 'bg-accent-lineage/10 text-ink',
@@ -178,6 +181,7 @@ export function ColumnRow({ id, index, color, card, rule, icon = true, identity,
       <RowName name={name} technical={technical} at={t.rowId} />
       {rule && rule.tags.length > 0 && <RuleChipRow tags={rule.tags} size="dot" max={3} className="gx-row-detail flex-shrink-0" />}
       {pii && <ShieldAlert className="gx-row-detail w-3 h-3 flex-shrink-0 text-rose-500" aria-label="Personal data" />}
+      {raw && ' '}
       {raw && (
         <span className="gx-row-detail flex-shrink-0 max-w-[45%] truncate font-mono text-[10px] leading-[18px] h-[18px] px-1.5 rounded bg-black/[0.035] dark:bg-white/[0.06] text-ink-muted" title={raw}>
           {raw}
@@ -198,6 +202,8 @@ function RowName({ name, technical, at }: { name: string; technical?: TechnicalI
   return (
     <span className={cn('flex min-w-0 flex-1', at === 'below' ? 'flex-col justify-center gap-0.5' : 'items-baseline gap-1.5')}>
       <span className="gx-row-name truncate min-w-0 leading-[16px]" title={name}>{name}</span>
+      {/* Words apart where the row's text is read whole: a flex box draws no space of its own. */}
+      {technical && ' '}
       {technical && (
         <span className={cn('gx-row-id gx-row-detail truncate min-w-0 font-mono text-[10px] leading-[12px] text-ink-muted/75', at === 'beside' && 'flex-1 max-w-max')} style={ID_STYLE} title={`${technical.property}: ${technical.value}`}>
           {technical.value}

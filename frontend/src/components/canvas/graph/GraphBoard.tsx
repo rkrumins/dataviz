@@ -220,6 +220,12 @@ function LevelOfDetail({ target }: { target: React.RefObject<HTMLDivElement | nu
         el.style.setProperty('--gx-inv-zoom', String(step))
       }
       if (next !== band) {
+        // Near, no text is sized from it, but outlines are (keyboard focus, a change, a match): they
+        // go back to their width at 100%, not the one the last step out left.
+        if (next === 'near' && band != null) {
+          lastStep = -1
+          el.style.removeProperty('--gx-inv-zoom')
+        }
         band = next
         el.setAttribute('data-lod', next)
       }

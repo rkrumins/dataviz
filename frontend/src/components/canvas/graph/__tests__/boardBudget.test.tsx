@@ -94,7 +94,7 @@ describe('the board’s drawing budget', () => {
     await open('d:1')
     await waitFor(() => expect(kidsOf('d:1')).toHaveLength(3))
     expect(fullTile('d:1')).toBe(true)
-    expect(tileOf('d:1')).toHaveAccessibleName('Showing 3 of 30 — the board is full: focus inside to see them all')
+    expect(tileOf('d:1')).toHaveAccessibleName('Showing 3 of 30, The board is full · Focus inside')
     expect(nodeEl('more:d:1')).toHaveTextContent('The board is full · Focus inside')
     expect(kidsOf('d:0')).toHaveLength(12)
     // Show more where the board has no room for it: refused, said, and nothing moves.
@@ -130,7 +130,7 @@ describe('the board’s drawing budget', () => {
     budget.drawMax = 230
     await mount({ draft: false, more: { ...WIDE, domains: 200 } })
     await act(async () => { useExplorerTopLevelFeed.getState().set({ hasMore: true, total: 250, cursor: 'next' }) })
-    await waitFor(() => expect(tileOf('__top__')).toHaveAccessibleName('Load more top-level entities'))
+    await waitFor(() => expect(tileOf('__top__')).toHaveAccessibleName('+50 more, Load more'))
     await act(async () => { fireEvent.click(tileOf('__top__')!) })
     expect(notices()).toContain(BOARD_FULL)
     await settled()
@@ -144,7 +144,7 @@ describe('the board’s drawing budget', () => {
     // 149 drawn: the tile stands for the 51 it had no room for and the 50 not loaded.
     await waitFor(() => expect(fullTile('__top__')).toBe(true))
     expect(ids().filter((id) => !id.includes('/') && !id.startsWith('more:'))).toHaveLength(149)
-    expect(tileOf('__top__')).toHaveAccessibleName('101 top-level entities not shown — the board is full: search to find one')
+    expect(tileOf('__top__')).toHaveAccessibleName('+101 more, The board is full · Search to find one')
     await act(async () => { fireEvent.click(tileOf('__top__')!) })
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('combobox', { name: 'Search this view' })))
     expect(calls.filter((c) => c.method === 'getTopLevelNodes')).toHaveLength(0)

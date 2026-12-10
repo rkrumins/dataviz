@@ -1,7 +1,7 @@
 /**
  * The board's zoom, bottom left: out, how far in (press it for 100%), in — and fit the board.
- * The percentage is written straight into its label from React Flow's store, so zooming
- * re-renders nothing. Whatever it is given (the legend) sits beside it.
+ * The percentage is written straight into its label (and its name) from React Flow's store, so
+ * zooming re-renders nothing. Whatever it is given (the legend) sits beside it.
  */
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { Panel, useReactFlow, useStoreApi } from '@xyflow/react'
@@ -21,6 +21,8 @@ export function ZoomPill({ children }: { children?: ReactNode }) {
       if (text === last || !label.current) return
       last = text
       label.current.textContent = text
+      // Its name holds what it shows, so saying what it shows reaches it.
+      label.current.setAttribute('aria-label', `${text} — zoom to 100%`)
     }
     write()
     return store.subscribe(write)
@@ -36,7 +38,6 @@ export function ZoomPill({ children }: { children?: ReactNode }) {
           ref={label}
           type="button"
           className="nodrag nopan h-7 min-w-[48px] px-1 rounded-lg text-[12px] font-medium tabular-nums text-ink-secondary hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors"
-          aria-label="Zoom to 100%"
           title="Zoom to 100%"
           onClick={() => void rf.zoomTo(1, { duration: ms(250) })}
         />

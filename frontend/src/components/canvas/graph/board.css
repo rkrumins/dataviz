@@ -9,15 +9,17 @@
   /* React Flow's own selection outline: the board draws its own. */
   outline: none;
 }
-/* Keyboard focus: a ring around what has it, as wide on screen at every zoom, drawn as an outline
-   so forced colours keep it. Its own element over the card's edge: a card's outline is a change's,
+/* Keyboard focus: a ring around what has it, drawn as an outline so forced colours keep it — about
+   3 px on screen once the board is zoomed out (the inverse zoom holds it; the browser rounds an
+   outline down to whole pixels), and with the card as it is zoomed in: 2 px at the edge where cards
+   show in full, 3 px at 100%. Its own element over the card's edge: a card's outline is a change's,
    a search's or a drop target's. */
 .gx-board .react-flow__node:focus-visible::after {
   content: '';
   position: absolute;
   inset: calc(-4px * var(--gx-inv-zoom, 1));
   border-radius: 17px;
-  outline: calc(2.5px * var(--gx-inv-zoom, 1)) solid rgb(var(--nx-accent-lineage-rgb));
+  outline: calc(3px * var(--gx-inv-zoom, 1)) solid rgb(var(--nx-accent-lineage-rgb));
   pointer-events: none;
   z-index: 1;
 }

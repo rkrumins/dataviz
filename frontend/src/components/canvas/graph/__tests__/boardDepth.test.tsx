@@ -60,7 +60,8 @@ describe('a container at the depth cap', () => {
     await toTheCap()
     const pill = chevronOf(APP)
     expect(pill.getAttribute('aria-expanded')).toBe('false')
-    expect(pill.getAttribute('aria-label')).toMatch(/^Focus inside .+ to open it$/)
+    // Named with what it does, then the count it shows.
+    expect(pill.getAttribute('aria-label')).toMatch(/^Focus inside .+ to open it, \d[\d,]* \S+$/)
     await act(async () => { fireEvent.click(pill) })
     await waitFor(() => expect(explorerOf().getState().scope).toEqual(['d:0', SYSTEM, APP]))
     expect(explorerOf().getState().expanded.has(APP)).toBe(false)

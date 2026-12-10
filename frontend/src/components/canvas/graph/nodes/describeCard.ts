@@ -78,6 +78,8 @@ export function describeCard(s: CardState): string {
  *  itself) — the words a sighted reader takes from its row. */
 export function describeRow(s: {
   name: string
+  /** The identifier the row shows under or beside its name (the Technical view, IDs on). */
+  id?: string
   dataType?: string | null
   personal?: boolean
   match?: boolean
@@ -85,6 +87,7 @@ export function describeRow(s: {
   change?: ChangeMark
 }): string {
   const parts = [s.name]
+  if (s.id) parts.push(s.id)
   if (s.dataType) parts.push(s.dataType)
   if (s.personal) parts.push('personal data')
   if (s.match) parts.push('matches the search')
