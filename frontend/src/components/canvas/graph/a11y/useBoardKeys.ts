@@ -68,6 +68,17 @@ function selectOnly(id: string) {
   s.selectNode(id)
 }
 
+/** The key acts on what is selected (once it goes on to the canvas's keys). */
+export const actsOnSelection = (key: string) => ON_ONE.has(key) || ON_ALL.has(key)
+
+/** A key that acts on what is selected, pressed where the keys are on `id` (a card, or the
+ *  navigator's row): `id` is selected first — alone, unless the key acts on every entity selected
+ *  and the selection holds it already. */
+export function selectForKey(key: string, id: string) {
+  if (ON_ONE.has(key)) selectOnly(id)
+  else if (ON_ALL.has(key) && !useCanvasStore.getState().selectedNodeIds.includes(id)) selectOnly(id)
+}
+
 export function useBoardKeys(o: BoardKeysOptions): BoardKeys {
   // A key held down: the card it stopped on, selected when it is let go.
   const pending = useRef<string | null>(null)
@@ -171,8 +182,7 @@ export function useBoardKeys(o: BoardKeysOptions): BoardKeys {
         }
       }
       if (pane || !entity || mod) return
-      if (ON_ONE.has(e.key)) selectOnly(at)
-      else if (ON_ALL.has(e.key) && !useCanvasStore.getState().selectedNodeIds.includes(at)) selectOnly(at)
+      selectForKey(e.key, at)
     },
     onKeyUp: () => {
       const to = pending.current

@@ -1,14 +1,14 @@
 /**
  * The board from a keyboard and a screen reader. First, what an automated check (axe) finds on
- * each of its surfaces: nothing, but for the findings listed as still to fix, each with the change
- * that takes it away. jsdom can't judge colour contrast; the browser fixtures run that rule.
+ * each of its surfaces: nothing. jsdom can't judge colour contrast; the browser fixtures run that
+ * rule.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { changeOf, chevronOf, mount, nodeEl, press, resetBoard, settled, stageSystem } from './boardEditKit'
-import { expectNoAxe, type KnownFinding } from '@/test/axe'
+import { expectNoAxe } from '@/test/axe'
 import { useCanvasStore } from '@/store/canvas'
 import { revealNodeOnCanvas } from '@/store/canvasReveal'
 import { nameOf } from '@/harness/graphFixtures'
@@ -19,11 +19,6 @@ import { layoutNested } from '../layout/board'
 import { boardTokens } from '../layout/tokens'
 import { newFlowCache, toFlowNodes } from '../toFlow'
 import { chain, node as estateNode, tree } from './fixtures'
-
-/** Still to fix. */
-const KNOWN: KnownFinding[] = [
-  { rule: 'aria-valid-attr-value', where: '[role="tab"]', why: 'the navigator’s tabs name panels it never draws (R8.2, the navigator)' },
-]
 
 beforeEach(() => { vi.useRealTimers(); localStorage.clear() })
 afterEach(() => resetBoard())
@@ -41,12 +36,12 @@ async function open(...ids: string[]) {
 describe('what axe finds on the board', () => {
   it('in Islands with three levels open, and in a card’s menu', async () => {
     await mount({ draft: true })
-    await expectNoAxe(document.body, KNOWN)
+    await expectNoAxe(document.body)
     await open('d:0', 'd:0/s:0', 'd:0/s:0/a:0')
-    await expectNoAxe(document.body, KNOWN)
+    await expectNoAxe(document.body)
     await act(async () => { fireEvent.contextMenu(nodeEl('d:0/s:0/a:0')!) })
     await waitFor(() => expect(document.querySelector('[data-canvas-context-menu]')).not.toBeNull())
-    await expectNoAxe(document.body, KNOWN)
+    await expectNoAxe(document.body)
   })
 
   it('in Flow and in Tree', async () => {
@@ -55,7 +50,7 @@ describe('what axe finds on the board', () => {
     for (const arrangement of ['Flow', 'Tree']) {
       await act(async () => { fireEvent.click(screen.getByRole('radio', { name: arrangement })) })
       await settled()
-      await expectNoAxe(document.body, KNOWN)
+      await expectNoAxe(document.body)
     }
   })
 
@@ -66,8 +61,7 @@ describe('what axe finds on the board', () => {
     await press('t')
     await waitFor(() => expect(document.querySelector('[data-trace-role="focus"]')).not.toBeNull(), { timeout: 8000 })
     await settled()
-    // The navigator gives way to the trace, and with it the one finding still known.
-    await expectNoAxe(document.body, [])
+    await expectNoAxe(document.body)
   })
 })
 
@@ -499,6 +493,30 @@ describe('focus kept after an action', () => {
     await user.click(chevronOf('d:1'))
     await waitFor(() => expect(nodeEl('d:1')).toBeNull())
     await waitFor(() => expect(focused()?.startsWith('d:1/')).toBe(true))
+  })
+
+  it('gives focus back to the card once it is renamed, from F2 or from its menu', async () => {
+    await mount({ draft: true })
+    await open('d:0')
+    const rename = async (to: string) => {
+      const input = await screen.findByPlaceholderText('Enter name...')
+      await waitFor(() => expect(input).toHaveFocus())
+      await act(async () => {
+        fireEvent.change(input, { target: { value: to } })
+        fireEvent.keyDown(input, { key: 'Enter' })
+      })
+      await waitFor(() => expect(nodeEl('d:0/s:1')!.textContent).toContain(to))
+    }
+    await focusOn('d:0/s:1')
+    await key('F2')
+    await rename('Ledger, by key')
+    await waitFor(() => expect(focused()).toBe('d:0/s:1'))
+    // From the menu: the item is gone once the box is open, so focus goes to the card renamed.
+    await focusOn('d:0/s:1')
+    await key('F10', { shiftKey: true })
+    await act(async () => { fireEvent.click(await screen.findByRole('menuitem', { name: /^Rename/ })) })
+    await rename('Ledger, from the menu')
+    await waitFor(() => expect(focused()).toBe('d:0/s:1'))
   })
 
   it('gives focus to the container just left, backing out', async () => {

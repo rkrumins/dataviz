@@ -11,7 +11,7 @@ import { generateColorFromType } from '@/lib/type-visuals'
 import { useCanvasStore } from '@/store/canvas'
 import { installJsdomLayout } from '@/test/canvasHarness'
 import { BoardActionsContext, type BoardActions } from '../boardContext'
-import { StructurePanel, type StructurePanelProps } from '../navigator/StructurePanel'
+import { StructurePanel, type FoundHit, type StructurePanelProps } from '../navigator/StructurePanel'
 import { CAN_CONTAIN, contains, node, tree, type Estate } from './fixtures'
 
 const FINANCE = 'urn:li:domain:finance'
@@ -125,6 +125,43 @@ describe('StructurePanel', () => {
     fireEvent.change(screen.getByRole('searchbox', { name: 'Find in what’s loaded' }), { target: { value: 'pay' } })
     expect(first).not.toHaveBeenCalled()
     expect(second).toHaveBeenCalledWith('pay')
+  })
+
+  it('reaches what it found elsewhere with the keys: landing on one warms its way, Enter goes there', () => {
+    const trades: FoundHit = {
+      urn: 'urn:li:table:trades', name: 'Trades', entityType: 'table',
+      path: [{ urn: SALES, displayName: 'Sales', entityType: 'domain' }, { urn: 'urn:li:system:crm', displayName: 'CRM', entityType: 'system' }],
+    }
+    const onGo = vi.fn()
+    const onWarm = vi.fn()
+    const search = (found: FoundHit[]) => ({ query: 'a', onQuery: vi.fn(), found, total: 4, running: false, onGo, onWarm })
+    const view = render(<StructurePanel {...props()} search={search([trades])} />)
+    const list = screen.getByRole('tree')
+    const id = `gx-nav-found:${trades.urn}`
+    act(() => { fireEvent.keyDown(list, { key: 'End' }) })
+    expect(list).toHaveAttribute('aria-activedescendant', id)
+    const item = document.getElementById(id)!
+    expect(item).toHaveAttribute('role', 'treeitem')
+    expect(item).toHaveAccessibleName('Trades, found elsewhere in the graph, in Sales › CRM')
+    expect(onWarm).toHaveBeenCalledWith(trades)
+    // Up to what is loaded, and back.
+    act(() => { fireEvent.keyDown(list, { key: 'ArrowUp' }) })
+    expect(list).toHaveAttribute('aria-activedescendant', `gx-nav-${SALES}`)
+    act(() => { fireEvent.keyDown(list, { key: 'ArrowDown' }) })
+    expect(list).toHaveAttribute('aria-activedescendant', id)
+    // The board's keys that act on the selection have nothing to act on here: nothing past the list
+    // hears them.
+    const heard = vi.fn()
+    window.addEventListener('keydown', heard)
+    act(() => { fireEvent.keyDown(list, { key: 't' }) })
+    window.removeEventListener('keydown', heard)
+    expect(heard).not.toHaveBeenCalled()
+    act(() => { fireEvent.keyDown(list, { key: 'Enter' }) })
+    expect(onGo).toHaveBeenCalledWith(trades)
+    // Loaded, it is listed with the rest — and the keys are on its row.
+    const loaded: Estate = { nodes: [...est.nodes, node(trades.urn, 'table', 'Trades', 0)], edges: est.edges }
+    view.rerender(<StructurePanel {...props(loaded)} search={search([])} />)
+    expect(list).toHaveAttribute('aria-activedescendant', `gx-nav-${trades.urn}`)
   })
 })
 

@@ -1708,7 +1708,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
    *  board locks at once — before the walk's first render — and what it had in flight is dropped,
    *  so nothing lands behind the trace; then `then` runs. */
   const enterTrace = useStableCallback((then: () => void) => {
-    const from = focusFrom()
+    // Focus goes on to the trace from wherever it was — the navigator too, which gives way to it.
+    const from = document.activeElement ?? document.body
     // A trace closes the drawer: a drawer move, held — whole — while it has edits not staged yet.
     useCanvasStore.getState().requestDrawerMove(() => {
       const store = useCanvasStore.getState()
@@ -2527,6 +2528,26 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   }
   // Rename: F2 and the card's menu.
   const startRename = useBoardRename({ canWrite, entityOf: (id) => latest.current.nodeIndex.get(id), reveal, startInlineEdit: interactions.startInlineEdit })
+  /** Where focus was as a rename began (F2: on the card, or in the navigator's list). */
+  const renameFrom = useRef<Element | null>(null)
+  const renameInPlace = useStableCallback((id: string) => {
+    renameFrom.current = document.activeElement
+    void startRename(id)
+  })
+  // The box closed, and focus fell with it (the reader didn't take it elsewhere): back where it was
+  // as the rename began, else (a menu's item, gone) to the card renamed.
+  const editing = interactions.state.inlineEdit.nodeId
+  const wasEditing = useRef<string | null>(null)
+  useEffect(() => {
+    const was = wasEditing.current
+    wasEditing.current = editing
+    if (editing || !was) return
+    const from = renameFrom.current
+    renameFrom.current = null
+    if (document.activeElement && document.activeElement !== document.body) return
+    if (from instanceof HTMLElement && from !== document.body && from.isConnected) from.focus()
+    else focusAfter(was, document.body)
+  }, [editing, focusAfter])
   // Keys that change data ask the board when pressed: nothing where it takes no edits (Published,
   // no edit mode, a draft read-only for the reader) — nor from the press of T, in a trace.
   const keys = interactions.keyboardHandlers
@@ -2552,7 +2573,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       // F2: rename the one entity selected, in place.
       onRename: writeKey(() => {
         const selected = useCanvasStore.getState().selectedNodeIds
-        if (selected.length === 1) void startRename(selected[0])
+        if (selected.length === 1) renameInPlace(selected[0])
       }),
       onDuplicate: writeKey(keys.onDuplicate),
       onDuplicateWithOptions: writeKey(keys.onDuplicateWithOptions),
@@ -2649,7 +2670,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     const close = interactions.closeContextMenu
     // Rename leads, for every entity the board may edit — a table's column too.
     const rename: ContextMenuAction[] = canEditGraph && !tracing && nodeIndex.has(menuTarget.id)
-      ? [{ id: 'gx-rename', label: 'Rename', icon: 'PencilLine', shortcut: 'F2', dividerAfter: true, onClick: () => { close(); void startRename(menuTarget.id) } }]
+      ? [{ id: 'gx-rename', label: 'Rename', icon: 'PencilLine', shortcut: 'F2', dividerAfter: true, onClick: () => { close(); renameInPlace(menuTarget.id) } }]
       : []
     const item = visible.items.get(menuTarget.id)
     if (item?.kind !== 'entity' || !item.isContainer) return rename
@@ -2703,7 +2724,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       ...(canTidy ? [tidyItem] : []),
     ]
     return [...rename, ...items]
-  }, [menuTarget, visible, interactions.closeContextMenu, actions, expandBelow, arrangement, tidy, tracing, canEditGraph, nodeIndex, startRename])
+  }, [menuTarget, visible, interactions.closeContextMenu, actions, expandBelow, arrangement, tidy, tracing, canEditGraph, nodeIndex, renameInPlace])
   // A selection right-clicked: what its entities share, side by side (and, in a draft, edited).
   const selectionMenuActions = useMemo<ContextMenuAction[]>(() => {
     if (tracing || menuTarget?.type !== 'node') return []

@@ -417,7 +417,7 @@ describe('GraphExplorerCanvas', () => {
     expect(leafOf(predicate)).toEqual({ kind: 'text', target: 'name', value: 'led gen', match: 'fulltext' })
     // The structure lists what is loaded by the same words: "led gen" is in no name whole.
     const panel = screen.getByRole('complementary', { name: 'Structure' })
-    await waitFor(() => expect(within(panel).queryAllByRole('treeitem').map((el) => el.getAttribute('data-row')))
+    await waitFor(() => expect(within(panel).queryAllByRole('treeitem').filter((el) => !el.dataset.found).map((el) => el.dataset.row))
       .toEqual(['d:0', 'd:0/s:1']))
   }, 20000)
 
@@ -441,7 +441,7 @@ describe('GraphExplorerCanvas', () => {
     await waitFor(() => expect(match.querySelector('[data-testid="setting-note-dot"]')).not.toBeNull(), { timeout: 8000 })
     // "General Ledger" holds "edger", though no word of it starts so: found, and listed.
     const panel = screen.getByRole('complementary', { name: 'Structure' })
-    await waitFor(() => expect(within(panel).queryAllByRole('treeitem').map((el) => el.getAttribute('data-row')))
+    await waitFor(() => expect(within(panel).queryAllByRole('treeitem').filter((el) => !el.dataset.found).map((el) => el.dataset.row))
       .toEqual(['d:0', 'd:0/s:1']))
   }, 20000)
 

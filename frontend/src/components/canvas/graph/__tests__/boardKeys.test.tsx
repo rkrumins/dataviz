@@ -150,3 +150,82 @@ describe('? — the board’s keys', () => {
     await waitFor(() => expect(shortcuts()).toBeNull())
   })
 })
+
+describe('the board’s keys from the navigator', () => {
+  const navTree = () => screen.getByRole('tree', { name: 'Everything loaded' })
+  /** A key pressed in the navigator's list, where its keys are. */
+  const navKey = (key: string, mods: { shiftKey?: boolean; metaKey?: boolean } = {}) =>
+    act(async () => { fireEvent.keyDown(navTree(), { key, ...mods }) })
+  /** The row the list's keys are on. */
+  const onRow = () => navTree().getAttribute('aria-activedescendant')?.replace(/^gx-nav-/, '') ?? null
+  const selection = () => useCanvasStore.getState().selectedNodeIds
+
+  /** Focus in the list, on its second row — something other than what the board has selected. */
+  async function intoTheList() {
+    await act(async () => { navTree().focus() })
+    await navKey('Home')
+    await navKey('ArrowDown')
+    const row = onRow()!
+    expect(row).toBeTruthy()
+    return row
+  }
+
+  it('T traces the row the keys are on — not what was selected before', async () => {
+    await mount({ draft: false })
+    await settled()
+    await act(async () => { useCanvasStore.getState().selectNode('d:0') })
+    const row = await intoTheList()
+    expect(row).not.toBe('d:0')
+    await navKey('t')
+    expect(selection()).toEqual([row])
+    await waitFor(() => expect(document.querySelector('[data-trace-role="focus"]')).not.toBeNull(), { timeout: 8000 })
+    const traced = [...document.querySelectorAll('[data-trace-role="focus"]')].map((el) => el.closest<HTMLElement>('.react-flow__node')!.dataset.id!)
+    expect(traced.every((id) => id === row || id.startsWith(`${row}/`))).toBe(true)
+  }, 20000)
+
+  it('F2 renames the row the keys are on, and the list has the focus again once it is named', async () => {
+    await mount({ draft: true })
+    await settled()
+    const row = await intoTheList()
+    await navKey('F2')
+    expect(selection()).toEqual([row])
+    const input = await screen.findByPlaceholderText('Enter name...')
+    await waitFor(() => expect(input).toHaveFocus())
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'Named from the list' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+    await waitFor(() => expect(document.querySelector(`.react-flow__node[data-id="${CSS.escape(row)}"]`)!.textContent).toContain('Named from the list'))
+    await waitFor(() => expect(navTree()).toHaveFocus())
+  }, 20000)
+
+  it('? lists the board’s keys, and Esc reaches the board', async () => {
+    await mount({ draft: false })
+    await settled()
+    await intoTheList()
+    const heard = vi.fn()
+    window.addEventListener('keydown', heard)
+    await navKey('?', { shiftKey: true })
+    window.removeEventListener('keydown', heard)
+    await screen.findByRole('dialog', { name: 'Keyboard shortcuts' })
+    expect(heard).not.toHaveBeenCalled()
+    await press('Escape')
+    await waitFor(() => expect(shortcuts()).toBeNull())
+    // Esc in the list goes on to the board: it lets go of the selection.
+    await act(async () => { useCanvasStore.getState().selectNode('d:1') })
+    await act(async () => { navTree().focus() })
+    await navKey('Escape')
+    expect(selection()).toEqual([])
+  }, 15000)
+
+  it('keeps the keys its list takes: they reach nothing past it', async () => {
+    await mount({ draft: false })
+    await settled()
+    await intoTheList()
+    const heard = vi.fn()
+    window.addEventListener('keydown', heard)
+    for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End', ' ', 'Enter']) await navKey(key)
+    window.removeEventListener('keydown', heard)
+    expect(heard).not.toHaveBeenCalled()
+  })
+})

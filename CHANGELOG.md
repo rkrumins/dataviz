@@ -784,6 +784,14 @@ Every new capability ships behind its own switch, off by default.
     and, on leaving, back to the card it was on. A card that goes (deleted, closed, folded into a
     deck) passes it to what it holds, else its nearest neighbour. Focus in the navigator stays
     there, and once the reader moves focus off the board, nothing pulls it back.
+  - **The board's keys from the navigator (R8.2):** the navigator no longer keeps the board's keys
+    to itself. In its list, T traces, F opens the Lens on, F2 renames, C starts a link from, and
+    Delete or Backspace deletes, the row the keys are on — selected first, as a card is — and `?`,
+    `/`, Esc and ⌘0–3 do what they do on the board. The keys the list takes (the arrows, Home, End,
+    Space, Enter) go no further. What a search found elsewhere in the graph is reached with ↓ too:
+    landing on a hit warms its way up, Enter goes there, and the keys follow it to its row once it
+    is loaded. The Structure and Types tabs each name a panel that is there. After a rename, from
+    F2 or a card's menu, focus goes back where it was: the card, or the navigator's list.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

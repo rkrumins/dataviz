@@ -10,27 +10,29 @@
  *  - a search keeps what matches and the containers above it — and, sharing the board's search
  *    box, lists below it what the whole graph holds that is not loaded ("Found elsewhere", with each
  *    one's path): a click goes there on the board, however deep.
- * One virtualised list and a WAI-ARIA tree: one tab stop; ↑ ↓ Home End move, → opens (or steps
- * in), ← closes (or steps out), ⇧→ opens the next level inside, Enter selects and goes there,
- * Space adds to the selection.
+ * One virtualised list and a WAI-ARIA tree: one tab stop; ↑ ↓ Home End move (on to what was found
+ * elsewhere too), → opens (or steps in), ← closes (or steps out), ⇧→ opens the next level inside,
+ * Enter selects and goes there, Space adds to the selection. The keys the list takes go no further;
+ * the board's own keys go on to the board, on the row the keys are on — T, F, F2, C, Delete and
+ * Backspace select it first, as on a card — and `/`, `?`, Esc and ⌘0–3 as anywhere on the board.
  */
 import { createContext, memo, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ChevronRight, EyeOff, Globe2, ListTree, Loader2, PanelLeftClose, RotateCw, Search, Shapes, X } from 'lucide-react'
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/Tabs'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import { useViewEntityType } from '@/hooks/useViewSchema'
 import { generateColorFromType, generateIconFallback } from '@/lib/type-visuals'
 import { ResizeHandle } from '@/components/canvas/search/panel/ResizeHandle'
 import { useHostRect } from '@/components/canvas/search/studio/useHostRect'
 import { resolveEntityName } from '@/lib/entityDisplayName'
-import { keyboardScopeProps } from '@/lib/keyboardScope'
 import { cn } from '@/lib/utils'
 import { useCanvasStore, type LineageNode } from '@/store/canvas'
 import { usePersonaMode } from '@/store/persona'
 import { useBoardActions } from '../boardContext'
 import { useStepOf } from '../chrome/useStep'
 import { useStableCallback } from '../useStableCallback'
+import { actsOnSelection, selectForKey } from '../a11y/useBoardKeys'
 import { pathClass, useBoardFocus, usePathLight } from '../state/boardFocus'
 import { useInView } from '../state/boardView'
 import { navigatorRows, SEARCH_MAX, type AliasRow, type EntityRow, type MoreRow, type NavigatorInput } from './navigatorRows'
@@ -60,7 +62,7 @@ export interface NavigatorSearch {
 }
 
 /** The list's rows past what is loaded: the "Found elsewhere" heading and its hits. */
-type FoundRow = { kind: 'found-head'; id: string } | { kind: 'found'; id: string; hit: FoundHit }
+type FoundRow = { kind: 'found-head'; id: string } | { kind: 'found'; id: string; hit: FoundHit; posInSet: number }
 
 /** Its width: the narrowest and widest it may be, and the least the board keeps beside it. */
 export const NAVIGATOR_MIN = 240
@@ -133,12 +135,12 @@ export const StructurePanel = memo(function StructurePanel({
   const listRows = useMemo<Array<EntityRow | MoreRow | AliasRow | FoundRow>>(() => (found.length === 0 ? rows : [
     ...rows,
     { kind: 'found-head', id: '__found__' },
-    ...found.map((hit): FoundRow => ({ kind: 'found', id: `found:${hit.urn}`, hit })),
+    ...found.map((hit, i): FoundRow => ({ kind: 'found', id: `found:${hit.urn}`, hit, posInSet: i + 1 })),
   ]), [rows, found])
-  // The tree's items, which the keys walk: the entities, and the rows standing for one listed
-  // elsewhere.
-  const itemIds = useMemo(() => rows.flatMap((r) => (r.kind === 'more' ? [] : [r.id])), [rows])
-  const rowAt = useMemo(() => new Map(rows.map((r, i) => [r.id, i])), [rows])
+  // The tree's items, which the keys walk: the entities, the rows standing for one listed
+  // elsewhere, and what was found elsewhere in the graph.
+  const itemIds = useMemo(() => listRows.flatMap((r) => (r.kind === 'more' || r.kind === 'found-head' ? [] : [r.id])), [listRows])
+  const rowAt = useMemo(() => new Map(listRows.map((r, i) => [r.id, i])), [listRows])
   const selected = useMemo(() => new Set(selectedIds), [selectedIds])
 
   // ── Width: dragged at its right edge, never crowding the board ──
@@ -185,7 +187,11 @@ export const StructurePanel = memo(function StructurePanel({
     setFocusedId(id)
     setKeyNav(true)
     const index = rowAt.get(id)
-    if (index !== undefined) virtualizer.scrollToIndex(index, { align: 'auto' })
+    if (index === undefined) return
+    virtualizer.scrollToIndex(index, { align: 'auto' })
+    // What was found elsewhere: the keys landing on it warm its way up, as pointing at it does.
+    const row = listRows[index]
+    if (row?.kind === 'found') search?.onWarm(row.hit)
   })
   const go = useStableCallback((id: string, add: boolean) => {
     if (add) { useCanvasStore.getState().selectNode(id, true); return }
@@ -193,56 +199,82 @@ export const StructurePanel = memo(function StructurePanel({
     if (selectedNodeIds.length !== 1 || selectedNodeIds[0] !== id) selectNode(id)
     actions.reveal(id)
   })
+  /** Go to what was found elsewhere: the board loads it and goes there, and the keys follow it to
+   *  its row here once it is listed. */
+  const goFound = useStableCallback((hit: FoundHit) => {
+    setFocusedId(hit.urn)
+    search?.onGo(hit)
+  })
   const onKeyDown = useStableCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
     if (itemIds.length === 0) return
     const at = focusedId ? itemIds.indexOf(focusedId) : -1
     const last = itemIds.length - 1
+    // A key the list takes is its own: nothing past it hears it — the board's keys listen on the
+    // page, and its pan waits on Space.
+    const take = () => { e.preventDefault(); e.stopPropagation() }
     switch (e.key) {
-      case 'ArrowDown': e.preventDefault(); focusRow(itemIds[at < 0 ? 0 : Math.min(at + 1, last)]); return
-      case 'ArrowUp': e.preventDefault(); focusRow(itemIds[at < 0 ? 0 : Math.max(at - 1, 0)]); return
-      case 'Home': e.preventDefault(); focusRow(itemIds[0]); return
-      case 'End': e.preventDefault(); focusRow(itemIds[last]); return
+      case 'ArrowDown': take(); focusRow(itemIds[at < 0 ? 0 : Math.min(at + 1, last)]); return
+      case 'ArrowUp': take(); focusRow(itemIds[at < 0 ? 0 : Math.max(at - 1, 0)]); return
+      case 'Home': take(); focusRow(itemIds[0]); return
+      case 'End': take(); focusRow(itemIds[last]); return
     }
     if (at < 0 || e.target !== e.currentTarget) return
-    const item = rows[rowAt.get(itemIds[at])!] as EntityRow | AliasRow
+    const item = listRows[rowAt.get(itemIds[at])!] as EntityRow | AliasRow | Extract<FoundRow, { kind: 'found' }>
+    // The board's keys (T, F, F2, C, Delete, Backspace) go on to the board, on the entity the row
+    // stands for: it is selected first, as the card the keys are on is.
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey
+    if (item.kind === 'found') {
+      // Not loaded: Enter goes there. Nothing here is selected, so the board's keys that act on
+      // the selection stop here — they would act on something else.
+      switch (e.key) {
+        case 'Enter': take(); goFound(item.hit); return
+        case ' ': case 'ArrowRight': case 'ArrowLeft': take(); return
+      }
+      if (plain && actsOnSelection(e.key)) take()
+      return
+    }
     if (item.kind === 'alias') {
       // It holds nothing here: → does nothing, ← goes to its container, and Enter goes to the
       // entity — its own row here, and its card on the board.
       switch (e.key) {
-        case 'ArrowRight': e.preventDefault(); return
-        case 'ArrowLeft': e.preventDefault(); focusRow(item.ancestors.at(-1)); return
-        case 'Enter': e.preventDefault(); e.stopPropagation(); focusRow(item.of); go(item.of, false); return
-        case ' ': e.preventDefault(); go(item.of, true); return
+        case 'ArrowRight': take(); return
+        case 'ArrowLeft': take(); focusRow(item.ancestors.at(-1)); return
+        case 'Enter': take(); focusRow(item.of); go(item.of, false); return
+        case ' ': take(); go(item.of, true); return
       }
+      if (plain) selectForKey(e.key, item.of)
       return
     }
     const row = item
     switch (e.key) {
       case 'ArrowRight':
-        e.preventDefault()
+        take()
         // Too deep to open here: → opens it where the board is focused inside it.
         if (e.shiftKey) { if (row.isContainer && !row.tooDeep) onOpenLevel(row.id) }
         else if (!row.open) {
           if (row.tooDeep) actions.focusInside(row.id)
           else if (row.isContainer && row.place !== 'scope') actions.toggle(row.id)
         }
-        else if (itemIds[at + 1] && (rows[rowAt.get(itemIds[at + 1])!] as EntityRow | AliasRow).ancestors.at(-1) === row.id) focusRow(itemIds[at + 1])
+        else {
+          const next = itemIds[at + 1] === undefined ? undefined : listRows[rowAt.get(itemIds[at + 1])!]
+          if ((next?.kind === 'entity' || next?.kind === 'alias') && next.ancestors.at(-1) === row.id) focusRow(next.id)
+        }
         return
       case 'ArrowLeft':
-        e.preventDefault()
+        take()
         if (row.open && row.place !== 'scope') actions.toggle(row.id)
         else focusRow(row.ancestors.at(-1))
         return
       case 'Enter':
-        e.preventDefault()
-        e.stopPropagation()
+        take()
         go(row.id, false)
         return
       case ' ':
-        e.preventDefault()
+        take()
         go(row.id, true)
         return
     }
+    if (plain) selectForKey(e.key, row.id)
   })
 
   const loaded = deferredInput.nodes.length
@@ -251,7 +283,6 @@ export const StructurePanel = memo(function StructurePanel({
       ref={asideRef}
       aria-label="Structure"
       data-panel="graph-navigator"
-      {...keyboardScopeProps('graph-navigator')}
       className="gx-navigator relative h-full flex-shrink-0 flex flex-col border-r border-black/[0.06] dark:border-white/[0.07] bg-canvas-elevated/80 backdrop-blur-xl"
       style={{ width: shownWidth }}
     >
@@ -270,13 +301,15 @@ export const StructurePanel = memo(function StructurePanel({
           <PanelLeftClose className="w-4 h-4" />
         </button>
       </header>
-      <Tabs value={tab} onValueChange={(v) => setTab(v as 'structure' | 'types')}>
+      <Tabs value={tab} onValueChange={(v) => setTab(v as 'structure' | 'types')} className="flex-1 min-h-0 flex flex-col">
         <TabsList aria-label="Browse by" className="mx-3 mb-2">
           <TabsTrigger value="structure" icon={ListTree} className="h-7 text-[12px]">Structure</TabsTrigger>
           <TabsTrigger value="types" icon={Shapes} className="h-7 text-[12px]">Types</TabsTrigger>
         </TabsList>
-      </Tabs>
-      {tab === 'types' ? <TypesPanel /> : (<>
+      {/* Each tab's panel, which its tab names (the other is there, empty and hidden: only the shown
+          one is laid out). Each begins with something to focus, so the panel itself is no tab stop. */}
+      <TabsContent value="types" tabIndex={-1} className="flex-1 min-h-0 flex-col data-[state=active]:flex"><TypesPanel /></TabsContent>
+      <TabsContent value="structure" tabIndex={-1} className="flex-1 min-h-0 flex-col data-[state=active]:flex">
       <div className="px-3 pb-2 flex-shrink-0">
         <label className="relative flex items-center">
           <Search className="absolute left-2.5 w-3.5 h-3.5 text-ink-muted pointer-events-none" aria-hidden />
@@ -334,7 +367,14 @@ export const StructurePanel = memo(function StructurePanel({
                     <Globe2 className="w-3 h-3" aria-hidden /> Found elsewhere in the graph
                   </div>
                 ) : row.kind === 'found' ? (
-                  <NavFoundRow hit={row.hit} query={deferredQuery} onGo={search!.onGo} onWarm={search!.onWarm} />
+                  <NavFoundRow
+                    row={row}
+                    setSize={found.length}
+                    focused={keyNav && focusedId === row.id}
+                    query={deferredQuery}
+                    onGo={goFound}
+                    onWarm={search!.onWarm}
+                  />
                 ) : row.kind === 'alias' ? (
                   <NavAliasRow row={row} focused={keyNav && focusedId === row.id} onGo={go} onFocusRow={setFocusedId} />
                 ) : row.kind === 'entity' ? (
@@ -359,7 +399,8 @@ export const StructurePanel = memo(function StructurePanel({
           <p className="px-4 py-6 text-[12px] text-ink-muted">Nothing loaded yet.</p>
         )}
       </div>
-      </>)}
+      </TabsContent>
+      </Tabs>
       <ResizeHandle
         width={shownWidth}
         min={NAVIGATOR_MIN}
@@ -552,8 +593,16 @@ const NavAliasRow = memo(function NavAliasRow({ row, focused, onGo, onFocusRow }
   )
 })
 
-/** A hit the board has not loaded: its name, and where it sits; a click goes there. */
-function NavFoundRow({ hit, query, onGo, onWarm }: { hit: FoundHit; query: string; onGo: (hit: FoundHit) => void; onWarm: (hit: FoundHit) => void }) {
+/** A hit the board has not loaded: its name, and where it sits; a click (or Enter) goes there. */
+function NavFoundRow({ row, setSize, focused, query, onGo, onWarm }: {
+  row: Extract<FoundRow, { kind: 'found' }>
+  setSize: number
+  focused: boolean
+  query: string
+  onGo: (hit: FoundHit) => void
+  onWarm: (hit: FoundHit) => void
+}) {
+  const { hit } = row
   // Not loaded: its look is its type's, as the server named it.
   const type = useViewEntityType(hit.entityType)
   const icon = type?.visual?.icon ?? generateIconFallback(hit.entityType)
@@ -563,10 +612,19 @@ function NavFoundRow({ hit, query, onGo, onWarm }: { hit: FoundHit; query: strin
   const shortWhere = crumbs.map((c) => ('ellipsis' in c ? '…' : c.ancestor.displayName || c.ancestor.urn)).join(' › ')
   return (
     <div
-      role="none"
+      id={`gx-nav-${row.id}`}
+      role="treeitem"
+      aria-level={1}
+      aria-posinset={row.posInSet}
+      aria-setsize={setSize}
+      aria-selected={false}
+      aria-label={`${hit.name}, found elsewhere in the graph${where ? `, in ${where}` : ''}`}
       data-found={hit.urn}
       title={where ? `${hit.name} — in ${where}` : hit.name}
-      className="gx-nav-found relative h-full mx-1.5 px-2 rounded-lg flex items-center gap-1.5 cursor-pointer select-none hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+      className={cn(
+        'gx-nav-found relative h-full mx-1.5 px-2 rounded-lg flex items-center gap-1.5 cursor-pointer select-none hover:bg-black/[0.04] dark:hover:bg-white/[0.06]',
+        focused && 'ring-2 ring-inset ring-accent-lineage/45',
+      )}
       onPointerEnter={() => onWarm(hit)}
       onClick={() => onGo(hit)}
     >
