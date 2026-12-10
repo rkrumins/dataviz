@@ -127,6 +127,38 @@ describe('the keeper, when the card with focus is no longer drawn', () => {
     await waitFor(() => expect(document.activeElement).toBe(drawn('b')))
   })
 
+  it('leaves the camera where a pan put it, though the board had narrowed beside the card before', async () => {
+    // A click selects the card and the details drawer opens beside the board, which narrows; the
+    // card stays in view. A pan takes it off screen later: the reader's move, which the keeper holds.
+    const reach = vi.fn((id: string) => { void flow.rf!.setViewport({ x: -BOXES[id].x, y: 0, zoom: 1 }) })
+    mount(reach)
+    await waitFor(() => expect(drawn('b')).not.toBeNull())
+    await act(async () => { drawn('b')!.focus() })
+    await narrow(700)
+    expect(drawn('b')).not.toBeNull()
+    await pan(-600)
+    await waitFor(() => expect(drawn('b')).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(pane()))
+    expect(reach).not.toHaveBeenCalled()
+    expect(flow.rf!.getViewport()).toEqual({ x: -600, y: 0, zoom: 1 })
+  })
+
+  it('leaves the camera where a pan put it, past the edge the board narrowed to before', async () => {
+    // As above, the pan leaving the card just past the board's new edge, where its old size would
+    // still show it.
+    const reach = vi.fn((id: string) => { void flow.rf!.setViewport({ x: -BOXES[id].x, y: 0, zoom: 1 }) })
+    mount(reach)
+    await waitFor(() => expect(drawn('b')).not.toBeNull())
+    await act(async () => { drawn('b')!.focus() })
+    await narrow(450)
+    expect(drawn('b')).not.toBeNull()
+    await pan(200)
+    await waitFor(() => expect(drawn('b')).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(pane()))
+    expect(reach).not.toHaveBeenCalled()
+    expect(flow.rf!.getViewport()).toEqual({ x: 200, y: 0, zoom: 1 })
+  })
+
   it('brings back into view a card the board narrowed beside, and focus with it', async () => {
     const reach = vi.fn((id: string) => { void flow.rf!.setViewport({ x: -BOXES[id].x, y: 0, zoom: 1 }) })
     mount(reach)

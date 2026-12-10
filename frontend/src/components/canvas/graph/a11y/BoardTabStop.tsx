@@ -15,18 +15,20 @@
  *    control of the same part (`data-gx-part`), else the card;
  *  - the card, drawn again (culled by a pan, or remounted): it gets focus back;
  *  - the card, culled by the board narrowing beside it (a selection opens the details drawer, and
- *    a key selects): it is brought back into view, and so gets focus back; a card asked for whose
- *    camera move the board's narrowing undid is reached again;
+ *    a key selects) — one the board, as big as when the card was last in view, would still show:
+ *    it is brought back into view, and so gets focus back; a card asked for whose camera move the
+ *    board's narrowing undid is reached again;
  *  - the card, gone from the board (closed, deleted, folded into a deck) or drawn as nothing (a
  *    pass-through): what it holds drawn in its place (Flow draws an open container as its cards),
  *    else its nearest sibling, else what holds it.
- * Never against the camera's move — a card the reader panned away from waits to be drawn again, and
+ * Never against the camera's move — a card the reader panned away from waits to be drawn again, though
+ * the board had narrowed beside it before (a click that opened the drawer, then a pan), and
  * while the board moves its own camera (a trace's way back) a card is reached only from where that
  * move lands, if it isn't drawn there — never a selection, and only while focus is the board's: once
  * the reader takes it off the board, what had it no longer pulls it back.
  */
 import { useEffect } from 'react'
-import { useStore } from '@xyflow/react'
+import { useStore, useStoreApi } from '@xyflow/react'
 import { useBoardCursor, type FocusWish } from '../state/boardCursor'
 import { useStableCallback } from '../useStableCallback'
 import type { VisibleTree } from '../model/types'
@@ -55,6 +57,7 @@ export interface BoardTabStopProps {
 export function BoardTabStop({ board, onGaveUp, reach, moving }: BoardTabStopProps) {
   const cursor = useBoardCursor()
   const pane = useStore((s) => s.domNode)
+  const store = useStoreApi()
   const boardNow = useStableCallback(board)
   const gaveUp = useStableCallback((id: string) => onGaveUp?.(id))
   const reachNow = useStableCallback((id: string) => reach?.(id))
@@ -66,13 +69,23 @@ export function BoardTabStop({ board, onGaveUp, reach, moving }: BoardTabStopPro
     let timer: ReturnType<typeof setTimeout> | null = null
     let landing: ReturnType<typeof setTimeout> | null = null
     // The card with focus, the control in it that has it (`inner`: the card itself, else one of its
-    // own), and where the card was: if either goes, what is nearest takes focus.
+    // own), and where the card was: if either goes, what is nearest takes focus. `size` is the
+    // board's size when the card was last in view.
     let watched: {
       id: string; el: HTMLElement; inner: HTMLElement; part: string | null; parent: string | null; at: Box | undefined
-      size: string
+      size: Size
     } | null = null
     /** The board's size, as laid out: a change culls cards with no camera move. */
-    const sizeOf = () => `${pane.clientWidth}x${pane.clientHeight}`
+    const sizeOf = (): Size => ({ w: pane.clientWidth, h: pane.clientHeight })
+    const same = (a: Size, b: Size) => a.w === b.w && a.h === b.h
+    /** Whether a board `size` big would show `box`, the camera where it is now (React Flow draws a
+     *  card any part of which is in view). */
+    const inView = (box: Box, size: Size) => {
+      const [x, y, zoom] = store.getState().transform
+      const left = box.x * zoom + x
+      const top = box.y * zoom + y
+      return left < size.w && left + box.w * zoom > 0 && top < size.h && top + box.h * zoom > 0
+    }
     const focus = (el: HTMLElement) => el.focus({ preventScroll: true })
     const toPane = () => {
       pane.setAttribute('tabindex', '0')
@@ -162,11 +175,13 @@ export function BoardTabStop({ board, onGaveUp, reach, moving }: BoardTabStopPro
       if (!connected) {
         const back = nodeElement(pane, w.id)
         if (back) { focus(back); return }
-        if (boxOf(w.id)) {
+        const box = boxOf(w.id)
+        if (box) {
           cursor.hold(w.id)
           toPane()
-          // Culled by the board narrowing, not by a pan: back into view, and focus comes with it.
-          if (sizeOf() !== w.size) reachCard(w.id)
+          // Culled by the board narrowing, not by a pan — the board as big as when the card was last
+          // in view would show it still: back into view, and focus comes with it.
+          if (!same(sizeOf(), w.size) && inView(box, w.size)) reachCard(w.id)
           return
         }
       }
@@ -204,13 +219,17 @@ export function BoardTabStop({ board, onGaveUp, reach, moving }: BoardTabStopPro
       apply()
     })
     observer.observe(pane, { childList: true, subtree: true })
-    // The board narrowed (or grew) while a card asked for isn't drawn yet: the move that was to
-    // bring it on screen was made for the old size, so it is made again for this one.
+    // The board narrowed (or grew). The card with focus still in view at its new size: a culling
+    // later is a pan's, not this narrowing's. A card asked for that isn't drawn yet: the move that was
+    // to bring it on screen was made for the old size, so it is made again for this one.
     let size = sizeOf()
     const resized = new ResizeObserver(() => {
       const now = sizeOf()
-      if (now === size) return
+      if (same(now, size)) return
       size = now
+      const w = watched
+      const box = w ? boardNow().boxOf(w.id) : undefined
+      if (w && box && inView(box, now)) w.size = now
       const want = cursor.want
       if (want && !nodeElement(pane, want.id)) reachCard(want.id)
     })
@@ -228,9 +247,11 @@ export function BoardTabStop({ board, onGaveUp, reach, moving }: BoardTabStopPro
       if (timer) clearTimeout(timer)
       if (landing) clearTimeout(landing)
     }
-  }, [pane, cursor, boardNow, gaveUp, reachNow, movingFor])
+  }, [pane, store, cursor, boardNow, gaveUp, reachNow, movingFor])
   return null
 }
+
+interface Size { w: number; h: number }
 
 /** Whether the keyboard stops on `id`: not a row or a skeleton, nor a pass-through (an open
  *  container drawing only the one it holds, whose header the one inside carries). Decks and chips

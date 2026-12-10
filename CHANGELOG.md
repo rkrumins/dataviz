@@ -868,6 +868,14 @@ Every new capability ships behind its own switch, off by default.
     moves its own camera, the keeper now reaches no card against it; it waits until the move has
     landed, and moves the camera only if the card still isn't drawn there. Found by the real-app
     walk; a test holds it.
+  - **A pan away from a clicked card stays where it was put (R8.7):** clicking a card gives it
+    keyboard focus, and the details drawer opening beside the board narrows it. The keeper of
+    keyboard focus (R8.2) compared the board's size with its size when the card took focus, so once
+    a later pan took the card off screen, it took the culling for the narrowing's and brought the
+    camera back to the card: a reader couldn't pan away from a card they had clicked. It now brings
+    a card back only when the board, as big as when the card was last in view, would still show it,
+    and a narrowing that leaves the card in view resets that size. Found by the visual fixtures
+    (`where:flow`); two tests hold it.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a
