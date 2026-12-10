@@ -588,7 +588,8 @@ class ImportExportService:
                 b = drafts.get(r.branch_id)
                 actor = r.provenance.get("actor") if isinstance(r.provenance, dict) else None
                 out.append({
-                    "jobId": r.id, "graphId": r.graph_id, "dataSourceId": r.data_source_id,
+                    "jobId": r.id, "jobType": r.job_type, "graphId": r.graph_id,
+                    "dataSourceId": r.data_source_id,
                     "branchId": r.branch_id, "branchName": b.name if b else None,
                     "branchOwner": b.owner if b else None,
                     "viewId": (b.originating_view_id if b else None) or r.scope_view_id,

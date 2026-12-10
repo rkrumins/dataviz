@@ -19,8 +19,9 @@ import {
 import { cn } from '@/lib/utils'
 import { Backdrop } from '@/components/ui/Backdrop'
 import {
-  getImportSettings, jobProgressText, queuePosition, resumeNote, templateDownloadUrl, triggerBrowserDownload,
-  type ImportFormat, type ImportPreviewRow, type ImportSettings, type ImportSummary, type Job, type ReconcileMode,
+  getImportSettings, jobProgressText, listRunningImports, queuePosition, resumeNote, templateDownloadUrl,
+  triggerBrowserDownload, type ImportFormat, type ImportPreviewRow, type ImportSettings, type ImportSummary, type Job,
+  type ReconcileMode, type RunningImport,
 } from '@/services/importExportApiService'
 import { prettyBytes } from './format'
 import { RefusedRowsPanel } from './RefusedRowsPanel'
@@ -28,6 +29,7 @@ import { formatIdentifier, identifierLabel, parseIdentifier, type Match } from '
 import { matchTypes, whereOf, type FileRead, type TypeMap, type TypeRef } from './fileRows'
 import { downloadSimpleTemplate, useFileIntake, type FileIntake } from './useFileIntake'
 import { blocked, byUrnFix, heldForRows, matchedNothing, refusedOf, useImportRun } from './useImportRun'
+import { importProgress, importTold, startedByMe, useShownImport } from './backgroundImports'
 import { ImportOptions, matchNote } from './ImportOptions'
 import { InformationalColumnsNote } from './InformationalColumnsNote'
 import { IdentifierStep } from './IdentifierStep'
@@ -47,6 +49,9 @@ export interface ImportDialogProps {
   viewId?: string
   /** The graph's data model: the simple files' types are matched to it, and the ones it lacks named. */
   types?: GraphTypes
+  /** An import to show instead of starting one (the imports tray opens it on one): how it is
+   *  getting on, or how it ended. */
+  jobId?: string
   onClose: () => void
   onReviewChanges?: (branchId: string) => void
   /** The import committed to the draft — with what it did. */
@@ -68,9 +73,41 @@ function typeMapOf(read: FileRead | null, types?: GraphTypes): TypeMap {
   }
 }
 
-export function ImportDialog({ wsId, graphId, branchId, viewId, types, onClose, onReviewChanges, onImported }: ImportDialogProps) {
+export function ImportDialog({ wsId, graphId, branchId, viewId, types, jobId, onClose, onReviewChanges, onImported }: ImportDialogProps) {
   const intake = useFileIntake()
   const run = useImportRun()
+  // An import already running into this draft is shown, not started again beside it (a draft takes
+  // one at a time). Into Published, where each import makes a draft of its own, the imports running
+  // into the graph are listed above the form.
+  const [elsewhere, setElsewhere] = useState<RunningImport[]>([])
+  const { follow } = run
+  useEffect(() => {
+    if (jobId) {
+      void follow({ wsId, graphId }, jobId, branchId ?? null)
+      return
+    }
+    let live = true
+    listRunningImports(wsId, { graphId, branchId })
+      .then((rows) => {
+        if (!live) return
+        const into = branchId ? rows.find((r) => r.branchId === branchId) : undefined
+        if (into) void follow({ wsId, graphId }, into.jobId, into.branchId ?? null)
+        else setElsewhere(rows)
+      })
+      .catch(() => { /* the form, as before */ })
+    return () => { live = false }
+  }, [follow, wsId, graphId, branchId, jobId])
+  // While this shows an import the imports tray leaves it out; how it ended is told here alone.
+  useShownImport(run.jobId)
+  const ended = run.phase === 'done' || run.phase === 'failed'
+  useEffect(() => { if (ended && run.jobId) importTold(run.jobId) }, [ended, run.jobId])
+  // Each import that ended well is reported once, whether started here or followed.
+  const reported = useRef<string | null>(null)
+  useEffect(() => {
+    if (run.phase !== 'done' || !run.job || reported.current === run.job.jobId) return
+    reported.current = run.job.jobId
+    onImported?.((run.job.summary as ImportSummary | undefined) ?? null)
+  }, [run.phase, run.job, onImported])
   const [reconcileMode, setReconcileMode] = useState<ReconcileMode>('upsert')
   // What its rows find their items by: null takes the graph's default, which the server applies.
   const [match, setMatch] = useState<Match | null>(null)
@@ -97,24 +134,25 @@ export function ImportDialog({ wsId, graphId, branchId, viewId, types, onClose, 
   async function start(past?: { branchId: string; refused?: boolean; identifier?: string }) {
     const up = intake.upload(typeMap, identifier.read)
     if (!up) return
-    const done = await run.start({ wsId, graphId }, up.file, {
+    await run.start({ wsId, graphId }, up.file, {
       format: up.format, reconcileMode, branchId: past?.branchId ?? branchId, viewId,
       identifier: past?.identifier ?? (match ? formatIdentifier(match) : undefined),
       allowMassDelete: !!past && !past.refused && !past.identifier,
       maxRefusedRows: past?.refused ? '-1' : undefined,
       replaceScope: reconcileMode === 'replace' && keyedOnly ? 'keyed' : undefined,
     })
-    if (done && done.status !== 'failed' && done.status !== 'cancelled') {
-      onImported?.((done.summary as ImportSummary | undefined) ?? null)
-    }
   }
 
   const ready = !!intake.read && !intake.reading && !intake.warning && !note?.block
     && (!inPlayground || !!identifier.check?.ok)
+  // Once its file is up the import runs on the server without this dialog: it may close.
+  const closable = phase !== 'running' || !!run.jobId
+  // Sending the file again (past a guard, without refused rows, by another key) needs it here.
+  const resendable = intake.files.length > 0
 
   return (
     <>
-    <Backdrop open={true} onClick={phase === 'running' ? undefined : onClose} zClassName="z-50" className="bg-black/50 backdrop-blur-sm" />
+    <Backdrop open={true} onClick={closable ? onClose : undefined} zClassName="z-50" className="bg-black/50 backdrop-blur-sm" />
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-none">
       <div className="relative bg-canvas-elevated border border-glass-border rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col animate-in zoom-in-95 fade-in duration-200 overflow-hidden pointer-events-auto">
         {/* Header */}
@@ -130,8 +168,8 @@ export function ImportDialog({ wsId, graphId, branchId, viewId, types, onClose, 
               </p>
             </div>
           </div>
-          {phase !== 'running' && (
-            <button onClick={onClose} className="p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-ink-muted transition-colors">
+          {closable && (
+            <button onClick={onClose} aria-label="Close" className="p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-ink-muted transition-colors">
               <X className="w-5 h-5" />
             </button>
           )}
@@ -139,6 +177,12 @@ export function ImportDialog({ wsId, graphId, branchId, viewId, types, onClose, 
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto">
+          {phase === 'choose' && elsewhere.length > 0 && (
+            <RunningElsewhere rows={elsewhere} onShow={(r) => {
+              setElsewhere([])                             // as listed then: read again on the next open
+              void follow({ wsId, graphId }, r.jobId, r.branchId ?? null)
+            }} />
+          )}
           {phase === 'choose' && (
             <ChooseStep
               intake={intake} inputRef={inputRef} types={types} read={identifier.read}
@@ -153,7 +197,7 @@ export function ImportDialog({ wsId, graphId, branchId, viewId, types, onClose, 
               onDownloadTemplate={(fmt) => triggerBrowserDownload(templateDownloadUrl(wsId, graphId, fmt), `import-template.${fmt}`)}
             />
           )}
-          {phase === 'running' && <RunningStep job={job} upload={run.upload} fileName={intake.files.map((f) => f.name).join(', ')} />}
+          {phase === 'running' && <RunningStep job={job} uploaded={!!run.jobId} upload={run.upload} fileName={intake.files.map((f) => f.name).join(', ')} />}
           {phase === 'done' && <DoneStep summary={(job?.summary as ImportSummary) ?? null} previewRows={run.previewRows}
             identifier={job?.identifier ?? null} wsId={wsId} graphId={graphId} jobId={job?.jobId ?? null} job={job} />}
           {phase === 'failed' && <FailedStep error={run.error} job={job} wsId={wsId} graphId={graphId} />}
@@ -161,14 +205,14 @@ export function ImportDialog({ wsId, graphId, branchId, viewId, types, onClose, 
 
         {/* Footer */}
         <div className="flex items-center justify-between gap-3 px-8 py-4 border-t border-glass-border/50 bg-black/[0.01] dark:bg-white/[0.01] flex-shrink-0">
-          {phase === 'done' ? (
+          {phase === 'done' && !jobId ? (
             <button onClick={() => { intake.clear(); run.reset() }} className="px-3 py-2 rounded-xl text-sm font-medium text-ink-muted hover:bg-black/5 dark:hover:bg-white/5 transition-colors">
               Import another
             </button>
           ) : <span />}
           <div className="flex gap-2">
-            <button onClick={onClose} disabled={phase === 'running'} className="px-4 py-2 rounded-xl text-sm font-medium text-ink-muted hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-40">
-              {phase === 'done' ? 'Close' : 'Cancel'}
+            <button onClick={onClose} disabled={!closable} className="px-4 py-2 rounded-xl text-sm font-medium text-ink-muted hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-40">
+              {phase === 'choose' ? 'Cancel' : 'Close'}
             </button>
             {phase === 'choose' && (
               <button onClick={() => void start()} disabled={!ready}
@@ -182,13 +226,13 @@ export function ImportDialog({ wsId, graphId, branchId, viewId, types, onClose, 
                 Review changes <ArrowRight className="w-4 h-4" />
               </button>
             )}
-            {phase === 'failed' && (blocked(job) || matchedNothing(job)) && job?.branchId && (
+            {phase === 'failed' && resendable && (blocked(job) || matchedNothing(job)) && job?.branchId && (
               <button onClick={() => void start({ branchId: job.branchId! })}
                 className="flex items-center gap-2 px-4 py-2 rounded-xl border border-rose-300 dark:border-rose-800/60 text-rose-600 dark:text-rose-400 text-sm font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors">
                 <Trash2 className="w-4 h-4" /> Replace anyway
               </button>
             )}
-            {(phase === 'failed' || phase === 'done') && byUrnFix(job) && job?.branchId && (
+            {(phase === 'failed' || phase === 'done') && resendable && byUrnFix(job) && job?.branchId && (
               <button onClick={() => {
                 const fix = byUrnFix(job)!
                 setMatch(parseIdentifier(fix))
@@ -198,13 +242,13 @@ export function ImportDialog({ wsId, graphId, branchId, viewId, types, onClose, 
                 <Sparkles className="w-4 h-4" /> Find them by their urn
               </button>
             )}
-            {phase === 'failed' && heldForRows(job) && job?.branchId && (
+            {phase === 'failed' && resendable && heldForRows(job) && job?.branchId && (
               <button onClick={() => void start({ branchId: job.branchId!, refused: true })}
                 className="flex items-center gap-2 px-4 py-2 rounded-xl border border-rose-300 dark:border-rose-800/60 text-rose-600 dark:text-rose-400 text-sm font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors">
                 <Trash2 className="w-4 h-4" /> Import the rest anyway
               </button>
             )}
-            {phase === 'failed' && (
+            {phase === 'failed' && !jobId && (
               <button onClick={run.reset}
                 className="flex items-center gap-2 px-5 py-2 rounded-xl bg-indigo-500 text-white text-sm font-semibold hover:bg-indigo-600 transition-colors shadow-sm">
                 <RefreshCw className="w-4 h-4" /> Try again
@@ -438,14 +482,16 @@ function Step({ n, title, body }: { n: number; title: string; body: string }) {
 }
 
 // ── running ──────────────────────────────────────────────────────────────────
-function RunningStep({ job, upload, fileName }: {
+function RunningStep({ job, uploaded, upload, fileName }: {
   job: Job | null
+  /** Its file is up (or it was started elsewhere): the import runs on the server from here. */
+  uploaded: boolean
   upload: { sent: number; total: number } | null
   fileName?: string
 }) {
   const queued = queuePosition(job)
   const phaseLabel = !job
-    ? (upload ? `Uploading… ${prettyBytes(upload.sent)} of ${prettyBytes(upload.total)}` : 'Uploading…')
+    ? (uploaded ? 'Starting…' : upload ? `Uploading… ${prettyBytes(upload.sent)} of ${prettyBytes(upload.total)}` : 'Uploading…')
     : queued ? 'Waiting to start…' : job.status === 'pending' ? 'Starting…' : jobProgressText(job) ?? 'Reconciling changes…'
   const note = resumeNote(job)
   const pct = !job && upload && upload.total > 0 ? Math.round((100 * upload.sent) / upload.total) : null
@@ -470,13 +516,40 @@ function RunningStep({ job, upload, fileName }: {
               style={{ width: `${pct}%` }} />
           : <div className="h-full w-2/3 rounded-full bg-gradient-to-r from-indigo-400 to-indigo-600 animate-pulse" />}
       </div>
-      <p className="text-[11px] text-ink-muted">
-        {/* No close and no Cancel while a job runs: the dialog stays until it ends, and says so. */}
-        {job
-          ? 'Keep this open until it finishes — the import runs on the server.'
-          : 'Keep this open while the file uploads. If it stops, choose the same file again to pick up where it left off.'}
+      <p className="text-[11px] text-ink-muted text-center max-w-sm">
+        {/* The upload runs in this browser, so the dialog stays while it does; the import, on the server. */}
+        {uploaded
+          ? 'You can close this. The import carries on on the server, and the imports tray in the corner shows how it is getting on.'
+          : 'Keep this open while the file uploads: closing it stops the upload. Choose the same file again to pick up where it left off.'}
       </p>
     </div>
+  )
+}
+
+/** Imports running into this graph's drafts, above the form on Published: each can be followed
+ *  here instead of starting another. */
+function RunningElsewhere({ rows, onShow }: { rows: RunningImport[]; onShow: (row: RunningImport) => void }) {
+  return (
+    <section aria-label="Imports running into this graph" className="mx-8 mt-6 rounded-xl border border-indigo-200/70 dark:border-indigo-800/40 bg-indigo-50/50 dark:bg-indigo-950/20 divide-y divide-indigo-200/60 dark:divide-indigo-800/30">
+      <p className="px-4 py-2.5 text-xs font-semibold text-ink">
+        {rows.length === 1 ? 'An import is' : `${rows.length} imports are`} running into this graph. Follow one, or start another below.
+      </p>
+      {rows.map((r) => (
+        <div key={r.jobId} className="flex items-center gap-3 px-4 py-2.5">
+          <Loader2 className="w-4 h-4 text-indigo-500 animate-spin flex-shrink-0" aria-hidden />
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-medium text-ink truncate">
+              {r.branchName || 'A draft'} · {startedByMe(r) ? 'started by you' : r.startedByName ? `started by ${r.startedByName}` : 'started by someone else'}
+            </p>
+            <p className="text-[11px] text-ink-muted truncate">{importProgress(r).label}</p>
+          </div>
+          <button onClick={() => onShow(r)}
+            className="flex-shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100/70 dark:hover:bg-indigo-900/30 transition-colors">
+            View progress
+          </button>
+        </div>
+      ))}
+    </section>
   )
 }
 
