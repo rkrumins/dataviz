@@ -76,6 +76,15 @@ async function openImport(h: { settle: () => Promise<void> }) {
 
 const assignments = () => useSchemaStore.getState().getActiveView()?.layout?.referenceLayout?.assignments ?? {}
 
+describe('the draft\'s layout, once read', () => {
+  it('is marked as the draft\'s, also when it equals what the store held', async () => {
+    getViewMock.mockReset()
+    await openCanvas()
+    // The canvas's load waits for this mark before it loads the draft's placements.
+    expect(useSchemaStore.getState().getActiveView()?.layoutBranchId).toBe('harness-branch')
+  }, 30000)
+})
+
 describe('refreshing the canvas after an import', () => {
   beforeEach(() => {
     updateViewLayoutMock.mockReset()

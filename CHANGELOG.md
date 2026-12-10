@@ -114,6 +114,12 @@ five times the changes.
 
 ### Fixed
 
+- **A draft's View draws the draft's own placements, opened fresh or switched to.** The canvas
+  loaded a View before the draft's copy of its layout arrived, and nothing loaded it again once it
+  had. So a fresh open of a draft drew what Published places, while a switch to it drew the
+  draft's. A layout edit made before the draft's layout arrived was built on Published's, and could
+  be saved over the draft's, dropping what it placed. The canvas now waits for the draft's layout
+  before it loads. An edit made before then isn't saved, and a notice says to make it again.
 - **An import that puts a node under another parent moves it, instead of refusing it every run.**
   An edge row was matched alone, as an exact (source, target, type) or a new edge, while the write
   gate allows one parent per child. A file placing a child under another parent than the graph's

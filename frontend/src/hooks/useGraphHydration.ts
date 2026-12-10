@@ -28,6 +28,7 @@ import {
 import { toCanvasNode, toCanvasEdge, withFeedLayer } from '@/lib/canvasNodeMapper'
 import { useBranchCreatedDelta, committedCreatesOf, committedCreatedChildUrns } from '@/hooks/useBranchCreatedDelta'
 import { useIsDraftMode, useBranchStore } from '@/store/branchStore'
+import { useCanvasBranchId } from '@/hooks/useCanvasBranchId'
 import { normalizeReferenceLayout, deriveEntityScope } from '@/utils/referenceLayout'
 import { isTempUrn } from '@/components/canvas/context-view/assignmentMutations'
 import { CHILDREN_PAGE_SIZE } from '@/config/pagination'
@@ -614,6 +615,12 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
     const schemaEntityTypes = useViewEntityTypes()
     const isSchemaReady = useViewSchemaIsReady()
     const activeView = useActiveView()
+    // Whether the store holds the layout of the branch the canvas reads. A config is Published's
+    // until the canvas reads the draft's copy of it (ContextViewCanvas.rereadBranchView), which
+    // writes the layout and `layoutBranchId` together: loading before that drew Published's
+    // placements under the draft's name, and nothing loaded the draft's when they arrived. A
+    // gesture changes the layout but not the marker, so it never reloads.
+    const layoutRead = (activeView?.layoutBranchId ?? null) === useCanvasBranchId(activeView)
     // Branch-created delta: URNs created in the active branch's draft (see
     // useBranchCreatedDelta.ts). Unioned into the by-URN load set below (either
     // scope), ONLY in a draft, so freshly-created entities fetch even before
@@ -876,6 +883,17 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
         const initKey = `${providerVersion}:${activeView?.id ?? 'default'}:${layoutType}${subsetKey}`
 
         if (initializedKeyRef.current === initKey) return
+        if (isReferenceView && !layoutRead) {
+            // The branch's layout isn't read yet: what the store holds is another branch's (on a
+            // fresh open, Published's). Show the load, and load when it arrives. After the key
+            // check: a config replaced under a load already done must not undo it.
+            readyKeyRef.current = null
+            if (lastInitKeyRef.current !== initKey) useCanvasStore.getState().setGraph([], [])
+            setHydrationStatus('loading')
+            setHydrationError(null)
+            setHydrationPhase('roots')
+            return
+        }
         initializedKeyRef.current = initKey
         // Not ready until this run settles: a 'ready' left from the run before must
         // not let the claimed-feed effect seed feeds this run is about to write.
@@ -1571,7 +1589,7 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
             }
         }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [enableHydration, provider, providerVersion, activeView?.id, activeView?.layout.type, rootTypesKey, schemaTypesKey, isSchemaReady, committedDeltaKey, retryEpoch, subsetKey, atRevision])
+    }, [enableHydration, provider, providerVersion, activeView?.id, activeView?.layout.type, rootTypesKey, schemaTypesKey, isSchemaReady, committedDeltaKey, retryEpoch, subsetKey, atRevision, layoutRead])
 
     // Explicit, user-triggered retry (the overlay's "Retry" button, or when a
     // background tab is brought back to the foreground). Re-arms a fresh round
