@@ -530,6 +530,7 @@ function DoneStep({ summary, previewRows, identifier, wsId, graphId, jobId, job 
           {s.unchanged} row{s.unchanged === 1 ? ' was' : 's were'} already up to date — only real changes are staged.
         </p>
       )}
+      {s && <StructureNotes s={s} replace={job?.reconcileMode === 'replace'} />}
       {identifier && (
         <p className="mt-1 text-[11px] text-ink-muted">
           Matched existing items by {identifierLabel(identifier)}. Every matched item kept its id and history.
@@ -595,6 +596,39 @@ function DoneStep({ summary, previewRows, identifier, wsId, graphId, jobId, job 
         </div>
       )}
     </div>
+  )
+}
+
+/** What the file's relationship rows did to the graph's structure, beyond the tallies: items moved
+ *  under another parent, duplicate relationships no row named, and rows that waited for the rest
+ *  of the file. Each only when it happened. */
+function StructureNotes({ s, replace }: { s: ImportSummary; replace: boolean }) {
+  const { moved = 0, linksRemoved = 0, parallelCopies: copies = 0, heldBack = 0, landedOnRetry = 0 } = s
+  return (
+    <>
+      {moved > 0 && (
+        <p className="mt-1 text-[11px] text-ink-muted">
+          {moved.toLocaleString()} {moved === 1 ? 'item was' : 'items were'} moved under the parent your file
+          gives {moved === 1 ? 'it' : 'them'}
+          {linksRemoved > 0 && `, and ${linksRemoved.toLocaleString()} ${linksRemoved === 1 ? 'link' : 'links'} to another parent removed`}.
+        </p>
+      )}
+      {copies > 0 && (
+        <p className="mt-1 text-[11px] text-ink-muted">
+          {copies.toLocaleString()} duplicate {copies === 1 ? 'relationship' : 'relationships'}, with the same ends
+          and type as one your file matched, {replace
+            ? `${copies === 1 ? 'is' : 'are'} among those deleted`
+            : `${copies === 1 ? 'was left as it was' : 'were left as they were'}`}.
+        </p>
+      )}
+      {heldBack > 0 && (
+        <p className="mt-1 text-[11px] text-ink-muted">
+          {heldBack.toLocaleString()} containment {heldBack === 1 ? 'row' : 'rows'} waited for the rest of the
+          file: on {heldBack === 1 ? 'its own it' : 'their own they'} would have closed a loop or given an item a
+          second parent. {landedOnRetry.toLocaleString()} of them applied then.
+        </p>
+      )}
+    </>
   )
 }
 

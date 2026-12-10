@@ -89,6 +89,7 @@ tests/test_cleanup_graph_indices.py
 tests/test_concurrency_tuning_doc.py
 tests/test_configmap_matches_manifests.py
 tests/test_connector_example.py
+tests/test_containment_direction.py
 tests/test_controlplane_loops_wiring.py
 tests/test_cors_expose_headers.py
 tests/test_count_alerts.py
@@ -180,6 +181,7 @@ tests/test_identity_minting_guard.py
 tests/test_identity_read_guard.py
 tests/test_identity_write_stamp.py
 tests/test_idp_link_requests.py
+tests/test_import_edge_matching.py
 tests/test_import_export_idempotency.py
 tests/test_import_formats.py
 tests/test_import_in_memory_unit.py

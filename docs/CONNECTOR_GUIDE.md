@@ -145,6 +145,13 @@ connector written against it keeps working.
   with `\N` in one of them is refused (`invalid_row`), not stored as the text.
 - **`_op=delete` deletes the node** a row points at, and the edges on it, and what it contains
   (its containment subtree, as the ontology says). An edge row with `_op=delete` deletes that edge.
+- **An edge row needs only its `edgeType` and its two ends.** It finds the edge of that type between
+  those ends, whatever properties it or the edge carries, and changes only what it gives.
+- **A containment row says where its node sits.** One placing a node under another parent than the
+  graph's moves it there, as "Move to" does, and its links to other parents go (`summary.moved`).
+  A node sits in one place: a later row placing it elsewhere is refused (`placed_already`). A row
+  that only lands once a later row of the file has moved something out of its way waits for the
+  rest of the file, then applies (`summary.heldBack`, `landedOnRetry`).
 - **A delete of something that isn't there is done already.** Whether it was deleted by an earlier
   run, or never existed, the row is unchanged, with the note "nothing to delete". So a delta sent
   twice is safe, and the dry run counts such rows in a hint, since a mistyped name lands there too.
@@ -431,7 +438,7 @@ like. Every few seconds at first, and every 30 s or so for a long job, is plenty
 | `stale` | Running, but its worker has gone quiet. Another worker takes it over and resumes it: wait |
 | `attempt` | Which attempt this is. A job taken over more than 3 times fails |
 | `errorMessage`, `summary.failure` | Why it failed, and whether starting it again would help |
-| `summary` | The tallies: `new`, `updated`, `unchanged`, `deleted`, `invalid` (refused), `skipped` (records that are neither a node nor an edge), `edgesCascaded` (the edges that went with the nodes a replace deleted), `viewAssignments`, `publish` |
+| `summary` | The tallies: `new`, `updated`, `unchanged`, `deleted`, `invalid` (refused), `skipped` (records that are neither a node nor an edge), `edgesCascaded` (the edges that went with the nodes a replace deleted), `moved` and `linksRemoved` (containment rows that moved their node under another parent, and the links to other parents that went), `parallelCopies` (copies of the edges rows matched, with the same ends and type, that no row names: a replace deletes them), `heldBack` and `landedOnRetry` (containment rows that waited for the rest of the file, and those that then applied), `viewAssignments`, `publish` |
 
 - **The preview.** `GET …/imports/{jobId}/preview` lists changed rows, up to 200, with the reason
   for each refused one. For the whole change, read the draft's diff against `main`:

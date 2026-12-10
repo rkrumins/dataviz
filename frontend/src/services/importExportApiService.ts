@@ -42,6 +42,17 @@ export interface ImportSummary {
   refused?: RefusedRows | null
   /** A replace: the edges its node deletes took with them (an edge never outlives its ends). */
   edgesCascaded?: number
+  /** Containment rows that moved their child under the parent they give (among `updated`), and
+   *  the child's links to another parent those moves removed. */
+  moved?: number
+  linksRemoved?: number
+  /** Copies of the relationships the rows matched (the same ends and type) that no row names: an
+   *  add/update leaves them, a replace deletes them (among `deleted`). */
+  parallelCopies?: number
+  /** Containment rows held back until the rest of the file was in (alone they closed a loop or
+   *  gave a second parent), and those that applied then; the rest were refused. */
+  heldBack?: number
+  landedOnRetry?: number
   /** An import that publishes itself (`autoPublish`): how its publish went. */
   publish?: ImportPublish | null
 }

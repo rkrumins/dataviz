@@ -151,6 +151,13 @@ def test_point_reads_are_the_logs_at_every_seq_of_main_and_on_a_draft(monkeypatc
     _run(case)
 
 
+async def _between(snap, sources, targets):
+    """``(source, target, edgeType) -> entity_id`` for the live edges from one of ``sources`` to
+    one of ``targets`` — of parallel copies, the lowest id, as ``edges_by_pairs`` answers."""
+    live = await snap.lookup_live("edge", await snap.edge_ids_between(sources, targets))
+    return {(w.source_id, w.target_id, w.edge_type): eid for eid, w in sorted(live.items(), reverse=True)}
+
+
 async def _key_answers(snap):
     """Everything a key lookup answers on ``snap``."""
     urns = [f"urn:N{i}" for i in range(N)] + ["urn:N1b", "urn:N4b", "urn:none"]
@@ -160,10 +167,10 @@ async def _key_answers(snap):
     return {
         "urn": await snap.nodes_by_urn(urns),
         "qname": await snap.nodes_by_qname(qnames),
-        "between": await snap.edges_between(set(nodes), set(nodes)),
-        "between_few": await snap.edges_between({"N2", "N7"}, {"N3", "N8", "N9", "N0"}),
+        "between": await _between(snap, set(nodes), set(nodes)),
+        "between_few": await _between(snap, {"N2", "N7"}, {"N3", "N8", "N9", "N0"}),
         "pairs": await snap.edges_by_pairs(pairs),
-        "pairs_want": {k: v for k, v in (await snap.edges_between(set(nodes), set(nodes))).items()
+        "pairs_want": {k: v for k, v in (await _between(snap, set(nodes), set(nodes))).items()
                        if (k[0], k[1]) in set(pairs)},
         "incident": await snap.incident_edges({"N2", "N4", "N9"}),
         "live": set(await snap.lookup_live("node", nodes + ["Z"])) | set(

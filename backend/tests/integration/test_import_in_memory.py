@@ -9,6 +9,7 @@ resolved the same way. The cases are those a decision made before the windows co
 * a full snapshot sent again with a few nodes changed, one left out, two added (a replace);
 * a replace whose edge rows name ends that have no node row: the ends stay;
 * rows naming one entity twice, unchanged then changed, and changed then unchanged;
+* a row moving a child, then — a batch later — a row naming the link it moved the child out of;
 * a new node taking the qualifiedName an existing one is found by;
 * an edge whose end the same file deletes, and edges listed before the nodes they name;
 * a view-scoped replace;
@@ -84,7 +85,7 @@ async def _slim(job_id) -> int:
             or_(import_worker._RAW.is_(None), ~import_worker._RAW.has_key("displayName"))))).scalar_one()
 
 
-async def _same(svc, ie, store, seed, lines, *, mode="upsert", scope=None):
+async def _same(svc, ie, store, seed, lines, *, mode="upsert", scope=None, ontology=None):
     """``lines`` imported into two graphs seeded with ``seed``, the usual way and in memory: the
     same in every way. Returns the in-memory worker and its job, to see what it decided."""
     results = []
@@ -92,7 +93,7 @@ async def _same(svc, ie, store, seed, lines, *, mode="upsert", scope=None):
         import_worker._in_memory_switch = _switch(in_memory)
         gid = await _graph(svc, seed)
         job = await _import_job(ie, store, gid, lines, mode=mode)
-        worker = ImportWorker(svc, store, scope=scope)
+        worker = ImportWorker(svc, store, scope=scope, ontology=ontology)
         summary = await worker.run(job["job_id"])
         results.append((summary, await _outcome(svc, gid, job["branch_id"], job["job_id"])))
     (usual, usual_outcome), (memory, memory_outcome) = results
@@ -141,6 +142,21 @@ async def _twice(svc, ie, store) -> None:
          _link("urn:1", "urn:2", confidence=0.5)],
     ):
         await _same(svc, ie, store, _SEED, lines)
+
+
+async def _placed_twice(svc, ie, store) -> None:
+    """A row moving a child (C from P1 to P2), then — a batch later — a row naming the link the
+    move takes it out of: decided before any window, the later row looks unchanged; it is left to
+    its window, which sees where the earlier row put C and refuses it (``placed_already``)."""
+    seed = [*_SEED, _node("ent_P1", "urn:P1", "p1"), _node("ent_P2", "urn:P2", "p2"),
+            _node("ent_C", "urn:C", "c"), _edge("edg_P1C", "ent_P1", "ent_C", "CONTAINS")]
+    lines = [_link("urn:P2", "urn:C", "CONTAINS"), _link("urn:1", "urn:2"), _link("urn:2", "urn:3"),
+             _link("urn:P1", "urn:C", "CONTAINS")]
+    _worker, job = await _same(svc, ie, store, seed, lines, ontology={"containment": ["CONTAINS"]})
+    gid = (await _row(job["job_id"])).graph_id
+    _nodes, edges, rows, _progress = await _outcome(svc, gid, job["branch_id"], job["job_id"])
+    assert rows[-1][2] == "invalid" and "already places" in rows[-1][4][0], rows[-1]
+    assert ("urn:P2", "urn:C", "CONTAINS") in edges and ("urn:P1", "urn:C", "CONTAINS") not in edges
 
 
 async def _taken_qname(svc, ie, store) -> None:
@@ -257,8 +273,8 @@ async def _run() -> None:
     try:
         store = LocalFsObjectStore(root)
         ie = ImportExportService(versioning=svc, store=store)
-        for case in (_snapshot, _ends_without_rows, _twice, _taken_qname, _gone_end, _edges_first,
-                     _view_replace, _resumed, _mostly_new, _empty_graph):
+        for case in (_snapshot, _ends_without_rows, _twice, _placed_twice, _taken_qname, _gone_end,
+                     _edges_first, _view_replace, _resumed, _mostly_new, _empty_graph):
             await case(svc, ie, store)
     finally:
         import_worker._in_memory_switch = switch

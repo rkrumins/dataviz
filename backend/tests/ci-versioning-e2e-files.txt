@@ -77,6 +77,7 @@ tests/integration/test_import_auto_publish_e2e.py
 tests/integration/test_import_branch_validation.py
 tests/integration/test_import_deletes_containment.py
 tests/integration/test_import_draft_identity.py
+tests/integration/test_import_edge_structure.py
 tests/integration/test_import_guide_examples.py
 tests/integration/test_import_idempotency_live.py
 tests/integration/test_import_identifier.py
@@ -117,6 +118,7 @@ tests/integration/test_projection_converges.py
 tests/integration/test_projection_endpoints_at_seq.py
 tests/integration/test_projection_fencing_e2e.py
 tests/integration/test_projection_liveness_e2e.py
+tests/integration/test_projection_lookahead_e2e.py
 tests/integration/test_projection_marker_live.py
 tests/integration/test_projection_merkle_diff.py
 tests/integration/test_projection_pending_retries_wedge.py
