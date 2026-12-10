@@ -388,12 +388,13 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
   /** The fewest levels the walk came to each entity by. */
   const walkedAt = new Map<string, number>()
   /** As `place` walks the board: each open container once — again when a shorter way comes to it,
-   *  so whatever `place` draws above the cap was walked — never into one on the way to it, and
-   *  never into one at the cap. */
+   *  so whatever `place` draws above the cap was walked — never into one on the way to it (nor
+   *  into the focus, at the top of its own board when it holds itself), and never into one at the
+   *  cap. */
   const walk = (id: string, depth: number): void => {
     const node = nodeIndex.get(id)
     const before = walkedAt.get(id)
-    if (!node || (before !== undefined && before <= depth)) return
+    if (!node || visiting.has(id) || (before !== undefined && before <= depth)) return
     walkedAt.set(id, depth)
     if (depth >= depthMax) return
     const want = wantOf(id, node)
@@ -618,9 +619,73 @@ export function buildVisibleTree(input: VisibleModelInput): VisibleTree {
     const primary = containment.parentEdgeOf.get(kid)?.source
     ownerOf.set(kid, primary !== undefined && drawing.includes(primary) ? primary : drawing[0])
   }
+  // A child is drawn by its owner only where that owner is drawn, and open: above the cap. Two ways
+  // that fails: a loop of containment the store's first edge enters from inside (that edge names
+  // the parent) leaves its members owned by each other; and an owner the walk reached by a shortcut
+  // can be drawn, by its own owner, at the cap — closed. Where so, the child is drawn by a parent
+  // that is drawn and open without it — the one `parentEdgeOf` names if it can, else the first in
+  // reading order — the one the walk reached first mended first.
+  if (shared) {
+    /** How deep an entity is drawn, its owners leading to the top of the board, each with room for
+     *  the next and open above the cap: null where they don't. */
+    let placedAt = new Map<string, number | null>()
+    const depthOf = (id: string): number | null => {
+      const way: string[] = []
+      const onWay = new Set<string>()
+      let holder: number | null
+      for (let at = id; ;) {
+        const known = placedAt.get(at)
+        if (known !== undefined) {
+          if (way.length === 0) return known
+          holder = known
+          break
+        }
+        if (onWay.has(at)) { holder = null; break }
+        way.push(at)
+        onWay.add(at)
+        const by = ownerOf.get(at)
+        if (by === undefined || (draws && !draws(by, at))) { holder = null; break }
+        if (by === TOP) { holder = -1; break }
+        at = by
+      }
+      // Down the way, each a level below what holds it — if that opens.
+      for (let i = way.length - 1; i >= 0; i--) {
+        holder = holder === null || holder >= depthMax ? null : holder + 1
+        placedAt.set(way[i], holder)
+      }
+      return holder
+    }
+    const opens = (c: string) => {
+      if (c === TOP) return true
+      const d = depthOf(c)
+      return d !== null && d < depthMax
+    }
+    // Mended one at a time until none is left that can be; each mends what hangs from it.
+    for (let again = true; again;) {
+      again = false
+      for (const kid of ownerOf.keys()) {
+        const by = shared.get(kid)
+        if (!by || depthOf(kid) !== null) continue
+        const drawing = draws ? by.filter((c) => draws!(c, kid)) : by
+        const primary = containment.parentEdgeOf.get(kid)?.source
+        const pick = [...(primary !== undefined && drawing.includes(primary) ? [primary] : []), ...drawing].find(opens)
+        if (pick === undefined) continue
+        ownerOf.set(kid, pick)
+        placedAt = new Map()
+        again = true
+      }
+    }
+  }
   const roots: string[] = []
   for (const id of tops) {
     if (cutRoots?.has(id)) continue
+    if (visiting.has(id)) {
+      // The focus holds itself: met again at the top of its own board, a loop tile.
+      const alias = aliasId(id, id)
+      items.set(alias, { kind: 'alias', id: alias, parentId: null, depth: 0, of: id, owner: null, loop: true })
+      roots.push(alias)
+      continue
+    }
     place(id, null, 0)
     if (items.has(id)) roots.push(id)
   }

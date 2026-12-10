@@ -632,6 +632,14 @@ Every new capability ships behind its own switch, off by default.
     the header. The structure navigator stops indenting after eight levels: deeper rows keep the
     eighth level's indent and rails, and carry a level chip ("L12"). Before, a row 30 levels down
     began 426 px in.
+  - **Three ways the board left entities out (found by R7.7's property tests):** a board focused
+    inside an entity that holds itself drew that entity again at the top of its own board; it is
+    now a loop tile there, as wherever else a loop brings an entity back. Two containers that hold
+    each other, each recorded first as the other's parent, were drawn nowhere — nor anything under
+    them — when other open containers held them too, and those showed tiles pointing at nothing;
+    the loop is now drawn from where the board first reaches it. And a child two open containers
+    hold was drawn in neither when the one it belongs to sits at the 64-level cap, drawn closed
+    (R7.2), because the board also reaches it by a shorter way; it is now drawn in the other.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

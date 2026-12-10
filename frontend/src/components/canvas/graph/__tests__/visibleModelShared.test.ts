@@ -154,6 +154,20 @@ describe('a child two open containers would draw', () => {
       expect([...vt.items.values()].filter((i) => i.kind === 'entity').map((i) => i.id)).toEqual(['b'])
     })
 
+    it('focused inside an entity that holds itself, it is a loop tile at the top of its board — never drawn there', () => {
+      const est: Estate = {
+        nodes: [node('x', 'container', 'X', 2), node('k', 'container', 'K', 0)],
+        edges: [contains('x', 'k'), contains('x', 'x')],
+      }
+      const loop = { kind: 'alias', id: aliasId('x', 'x'), parentId: null, depth: 0, of: 'x', owner: null, loop: true }
+      for (const drawMax of [undefined, 10]) {
+        const vt = tree(est, { expanded: new Set(['x']), scopeRootId: 'x', drawMax })
+        expect(vt.items.has('x')).toBe(false)
+        expect(vt.roots).toEqual(['k', aliasId('x', 'x')])
+        expect(vt.items.get(aliasId('x', 'x'))).toEqual(loop)
+      }
+    })
+
     it('an entity that holds itself is its own loop tile', () => {
       const est: Estate = { nodes: [node('x', 'container', 'X', 1)], edges: [contains('x', 'x')] }
       const vt = tree(est, { expanded: new Set(['x']) })
@@ -161,6 +175,22 @@ describe('a child two open containers would draw', () => {
       expect(entity(vt, 'x')).toMatchObject({ display: 'frame', hiddenChildren: 0, passThrough: false })
       expect(vt.children.get('x')).toEqual([aliasId('x', 'x')])
       expect(vt.items.get(aliasId('x', 'x'))).toMatchObject({ kind: 'alias', of: 'x', owner: null, loop: true, depth: 1 })
+    })
+
+    it('a loop the store’s first edge enters from inside is drawn all the same, from where the walk first reached it', () => {
+      // r holds a, a and b hold each other, and s holds b too. The store's first edge to a is b's, so
+      // a's parent is b, and b's is a: owned by each other, neither would be drawn.
+      const est: Estate = {
+        nodes: [node('r', 'container', 'R', 1), node('s', 'container', 'S', 1), node('a', 'container', 'A', 1), node('b', 'container', 'B', 1)],
+        edges: [contains('b', 'a'), contains('r', 'a'), contains('a', 'b'), contains('s', 'b')],
+      }
+      const vt = tree(est, { expanded: new Set(['r', 's', 'a', 'b']) })
+      expect(entity(vt, 'a').parentId).toBe('r')
+      expect(entity(vt, 'b').parentId).toBe('a')
+      expect(vt.children.get('b')).toEqual([aliasId('b', 'a')])
+      expect(vt.items.get(aliasId('b', 'a'))).toMatchObject({ kind: 'alias', of: 'a', owner: 'r', loop: true })
+      expect(vt.children.get('s')).toEqual([aliasId('s', 'b')])
+      expect(vt.items.get(aliasId('s', 'b'))).toMatchObject({ kind: 'alias', of: 'b', owner: 'a' })
     })
 
     it('a cycle through two parents draws each entity once', () => {

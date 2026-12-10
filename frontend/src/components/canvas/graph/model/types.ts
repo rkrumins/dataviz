@@ -115,7 +115,9 @@ export interface VisibleSkeleton extends ItemBase {
  *  that says where it is, a click away. Never a line's end, and it has no ports. */
 export interface VisibleAlias extends ItemBase {
   kind: 'alias'
-  parentId: string
+  /** The container that draws this tile; null only for a loop tile of the focus at the top of its
+   *  own board (the focus holds itself). */
+  parentId: string | null
   /** The entity it stands for. */
   of: string
   /** The container that draws that entity (null: the top of the board). */

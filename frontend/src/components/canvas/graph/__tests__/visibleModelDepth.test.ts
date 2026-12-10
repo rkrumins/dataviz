@@ -82,4 +82,18 @@ describe('how deep the board opens', () => {
       ['a', 0, true, false], ['b', 0, true, false], ['b1', 1, true, false], ['x', 2, true, false], ['x1', 3, false, true],
     ])
   })
+
+  it('draws a child its own parent can’t, at the cap, in another parent that opens', () => {
+    // r holds a, a holds b, b holds c, and r holds c too: the walk reaches c by that shortcut, but c is
+    // drawn under b, at the cap — closed. c holds x (x's first containment edge), and a holds x too.
+    const est: Estate = { nodes: [], edges: [] }
+    for (const id of ['r', 'a', 'b', 'c', 'x']) est.nodes.push(node(id, 'container', id, id === 'x' ? 0 : 1))
+    est.edges.push(contains('r', 'a'), contains('a', 'b'), contains('b', 'c'), contains('c', 'x'), contains('r', 'c'), contains('a', 'x'))
+    const vt = tree(est, { expanded: allOpen(est), depthMax: 3 })
+    heldTo(vt, 3)
+    expect(shape(vt)).toEqual([
+      ['r', 0, true, false], ['a', 1, true, false], ['b', 2, true, false], ['c', 3, false, true], ['x', 2, false, false],
+    ])
+    expect([...vt.items.values()].filter((i) => i.kind === 'alias').map((i) => i.id)).toEqual(['alias:r:c'])
+  })
 })
