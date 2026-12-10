@@ -131,6 +131,8 @@ describe('editing on the board, from its menus and keys', () => {
     await settled()
     const rename = async (to: string) => {
       const input = await screen.findByPlaceholderText('Enter name...')
+      // Typed once the box has the focus: opening it puts the name it starts from back, over anything typed sooner.
+      await waitFor(() => expect(input).toHaveFocus())
       await act(async () => {
         fireEvent.change(input, { target: { value: to } })
         fireEvent.keyDown(input, { key: 'Enter' })
@@ -161,6 +163,8 @@ describe('editing on the board, from its menus and keys', () => {
     await act(async () => { useCanvasStore.getState().selectNode(billing) })
     await press('F2')
     const input = await screen.findByPlaceholderText('Enter name...')
+    // Typed once the box has the focus: opening it puts the name it starts from back, over anything typed sooner.
+    await waitFor(() => expect(input).toHaveFocus())
     await act(async () => {
       fireEvent.change(input, { target: { value: 'Zeta Settlements' } })
       fireEvent.keyDown(input, { key: 'Enter' })

@@ -251,6 +251,8 @@ describe('one tab stop, and the keys', () => {
     await key('F2')
     const input = await screen.findByPlaceholderText('Enter name...')
     expect(selection()).toEqual(['d:0/s:1'])
+    // Typed once the box has the focus: opening it puts the name it starts from back, over anything typed sooner.
+    await waitFor(() => expect(input).toHaveFocus())
     await act(async () => {
       fireEvent.change(input, { target: { value: 'Ledger, by key' } })
       fireEvent.keyDown(input, { key: 'Enter' })
