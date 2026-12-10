@@ -379,14 +379,16 @@ export function layoutTree(opts: LayoutOptions): BoardLayout {
   if (top.length > ROOT_GRID && top.every((c) => c.kind !== 'branch')) {
     const columns = Math.min(ROOT_GRID, top.length)
     const rowsOf = Math.ceil(top.length / columns)
+    // As wide as the widest: an open card with nothing below it is a summary card.
+    const cellW = Math.max(...top.map((c) => sizeOf(c.id).w))
     const cell = Math.max(...top.map((c) => sizeOf(c.id).h))
     top.forEach((c, i) => {
       const s = sizeOf(c.id)
-      boxes.set(c.id, { x: (i % columns) * (t.cardW + gap), y: Math.floor(i / columns) * (cell + gap), w: s.w, h: s.h })
+      boxes.set(c.id, { x: (i % columns) * (cellW + gap), y: Math.floor(i / columns) * (cell + gap), w: s.w, h: s.h })
     })
     const height = rowsOf * cell + (rowsOf - 1) * gap
     return {
-      boxes, absolute: boxes, width: columns * t.cardW + (columns - 1) * gap, height,
+      boxes, absolute: boxes, width: columns * cellW + (columns - 1) * gap, height,
       rows, decks, foldedTo, lanes: [{ depth: 0, y: 0, h: height }], extents: new Map(),
     }
   }

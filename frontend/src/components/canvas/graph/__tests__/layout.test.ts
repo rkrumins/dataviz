@@ -12,7 +12,7 @@ import { SHELF_LANES } from '../layout/arrange'
 import { orderChildren } from '../layout/order'
 import { boardTokens, frameChrome } from '../layout/tokens'
 import type { VisibleEntity, VisibleTree } from '../model/types'
-import { estate, tree, type Estate } from './fixtures'
+import { estate, node, tree, type Estate } from './fixtures'
 
 const t = boardTokens('comfortable')
 
@@ -222,6 +222,20 @@ describe('tree layout (an org chart)', () => {
     expect(ys.size).toBe(3)
     expect(new Set([...top.absolute.values()].map((b) => b.x)).size).toBe(6)
     expect(top.lanes).toHaveLength(1)
+  })
+
+  it('in that grid, an open card with nothing under it takes a summary card’s room', () => {
+    // Eight domains at the top, their counts not known, each opened and found empty: summary cards,
+    // wider than closed ones, with nothing hanging below them.
+    const est: Estate = { nodes: Array.from({ length: 8 }, (_, i) => node(`d${i}`, 'domain', `D${i}`)), edges: [] }
+    const layout = layoutTree({ tree: tree(est, { expanded: new Set(est.nodes.map((n) => n.id)) }), tokens: t, direction: 'TB' })
+    expect(layout.rows!.get(null)!.map((c) => c.kind)).toEqual(Array(8).fill('card'))
+    expect(layout.absolute.get('d0')).toMatchObject({ w: t.heroW, h: t.heroH })
+    const all = [...layout.absolute.entries()]
+    const overlapping = all.flatMap(([a, ab], i) => all.slice(i + 1).filter(([, bb]) => overlaps(ab, bb)).map(([b]) => `${a}/${b}`))
+    expect(overlapping).toEqual([])
+    const right = Math.max(...all.map(([, b]) => b.x + b.w))
+    expect(layout.width).toBeGreaterThanOrEqual(right)
   })
 
   it('beside an open child, keeps the two closed cards nearest it', () => {

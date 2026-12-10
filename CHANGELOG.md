@@ -640,6 +640,10 @@ Every new capability ships behind its own switch, off by default.
     the loop is now drawn from where the board first reaches it. And a child two open containers
     hold was drawn in neither when the one it belongs to sits at the 64-level cap, drawn closed
     (R7.2), because the board also reaches it by a shorter way; it is now drawn in the other.
+  - **The Tree's top grid makes room for summary cards (found by R7.7's property tests):** with
+    nothing hanging below the top level, an open card that holds nothing is drawn as a summary
+    card, wider than a closed one, and the grid spaced every card at a closed card's width, so it
+    overlapped the card beside it. Each column is now as wide as the widest card.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a
