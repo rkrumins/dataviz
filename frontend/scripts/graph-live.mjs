@@ -876,6 +876,124 @@ async function walk(page, { view }) {
     await list.waitFor({ state: 'hidden', timeout: 5000 }).then(() => ok('Esc closes the list'), () => fail('Esc did not close the keys’ list'))
   })
 
+  // ── The keyboard, as a reader who can't use a pointer goes: Tab onto the board, the arrows by
+  // structure, → to open and step in, ← to step out and close, Shift+F10 for a card's menu, and T
+  // from the structure panel. ──
+  await attempt(page, 'The keyboard: Tab in, the arrows, Shift+F10, T from the structure panel', async () => {
+    await closeAll()
+    // Every top-level card on screen: a card off it takes focus only once it is drawn.
+    await fit(page)
+    const focusedCard = () => page.evaluate(() => {
+      const el = document.activeElement?.closest('.react-flow__node')
+      if (!el) return null
+      const name = (el.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '').join(' ').trim()
+      return {
+        id: el.getAttribute('data-id'),
+        name,
+        role: el.getAttribute('aria-roledescription'),
+        ring: el.matches(':focus-visible') && getComputedStyle(el, '::after').outlineStyle === 'solid',
+        closed: el.querySelector('.gx-chevron')?.getAttribute('aria-expanded') === 'false',
+      }
+    })
+    /** Until focus is on the card `want`, or on any card but `from` (a move can wait for a card
+     *  to be drawn). */
+    const focusMoves = (where, what) => page.waitForFunction(({ want, from }) => {
+      const id = document.activeElement?.closest('.react-flow__node')?.getAttribute('data-id')
+      return !!id && (want ? id === want : id !== from)
+    }, where, { timeout: 5000 }).catch(() => { throw new Error(what) })
+    /** Whether the focused card is selected, given a moment (the selection follows the key up). */
+    const selectedNow = () => page.waitForFunction(() => {
+      const el = document.activeElement?.closest('.react-flow__node')
+      return !!el && (!!el.querySelector('.gx-selected') || el.classList.contains('gx-selected'))
+    }, null, { timeout: 3000 }).then(() => true, () => false)
+    const status = page.locator('[data-gx-status]')
+    const said = (pattern, what) => page.waitForFunction(
+      (source) => new RegExp(source).test(document.querySelector('[data-gx-status]')?.textContent ?? ''),
+      pattern.source, { timeout: 10_000 },
+    ).catch(async () => { throw new Error(`${what}: the board said "${await status.textContent()}"`) })
+
+    // Tab from the top of the page until focus reaches the board: it is one tab stop.
+    await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined))
+    let at = null
+    for (let i = 0; i < 150 && !at; i++) {
+      await page.keyboard.press('Tab')
+      at = await focusedCard()
+    }
+    if (!at) throw new Error('Tab never reached a card on the board')
+    if (!at.name) throw new Error(`the card Tab reached (${at.id}) has no name`)
+    ok(`Tab reaches the board on ${at.role ?? 'a card'} "${at.name}"`)
+    at.ring ? ok('the focused card shows its focus ring') : fail(`no focus ring on ${at.name}`)
+
+    // ↓ steps on in reading order, and selects where it lands.
+    await page.keyboard.press('ArrowDown')
+    await focusMoves({ from: at.id }, '↓ moved focus nowhere')
+    const next = await focusedCard()
+    ;(await selectedNow()) ? ok(`↓ steps to "${next.name}" and selects it`) : fail(`↓ reached "${next.name}" without selecting it`)
+    // A closed container to open: the one ↓ reached, or the first.
+    if (!next.closed) {
+      await page.keyboard.press('ArrowUp')
+      await focusMoves({ want: at.id }, `↑ did not go back to "${at.name}"`)
+    }
+    const box = await focusedCard()
+    if (!box?.closed) throw new Error(`neither "${at.name}" nor "${next.name}" holds anything to open`)
+
+    // → opens it, keeping focus there; → again steps inside; ← back out; ← again closes it.
+    await page.keyboard.press('ArrowRight')
+    await said(/opened/, `→ on "${box.name}"`)
+    await settledAndSound(page, `${box.name} opened from the keyboard`)
+    ;(await focusedCard())?.id === box.id ? ok(`→ opens "${box.name}" and keeps focus on it; the board says "${await status.textContent()}"`)
+      : fail(`opening "${box.name}" took focus off it`)
+    await page.keyboard.press('ArrowRight')
+    await focusMoves({ from: box.id }, `→ on the open "${box.name}" did not step inside it`)
+    const inside = await focusedCard()
+    ok(`→ steps inside, to "${inside.name}"`)
+    await page.keyboard.press('ArrowLeft')
+    await focusMoves({ want: box.id }, `← from "${inside.name}" did not go back to "${box.name}"`)
+    ok(`← steps back out to "${box.name}"`)
+    await page.keyboard.press('ArrowLeft')
+    await said(/closed/, `← on the open "${box.name}"`)
+    await settledAndSound(page, `${box.name} closed from the keyboard`)
+    ok(`← closes it; the board says "${await status.textContent()}"`)
+
+    // Shift+F10 opens the card's menu with focus on its first item; Esc gives focus back.
+    await page.keyboard.press('Shift+F10')
+    const menu = page.locator('[data-canvas-context-menu] [role="menu"]')
+    await menu.waitFor({ timeout: 5000 }).catch(() => { throw new Error('Shift+F10 opened no menu') })
+    await page.waitForFunction(() => !!document.activeElement?.closest('[data-canvas-context-menu]') && /^menuitem/.test(document.activeElement.getAttribute('role') ?? ''), null, { timeout: 5000 })
+      .then(async () => ok(`Shift+F10 opens "${box.name}"'s menu, focus on "${(await page.evaluate(() => document.activeElement?.textContent ?? '')).trim()}"`),
+        () => fail('Shift+F10 opened the menu without focus in it'))
+    await page.keyboard.press('Escape')
+    await menu.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => { throw new Error('Esc did not close the menu') })
+    ;(await focusedCard())?.id === box.id ? ok('Esc closes the menu and gives focus back to the card') : fail('closing the menu left focus off the card')
+
+    // T from the structure panel traces the row it is on.
+    const tree = page.getByRole('tree', { name: 'Everything loaded' })
+    // A step that failed on the Types tab can leave it showing.
+    if (!(await tree.isVisible().catch(() => false))) await page.getByRole('tab', { name: 'Structure' }).click().catch(() => {})
+    if (!(await tree.isVisible().catch(() => false))) throw new Error('no structure panel to work from')
+    await tree.focus()
+    await page.keyboard.press('Home')
+    const row = await page.evaluate(() => {
+      const t = document.querySelector('[role="tree"][aria-label="Everything loaded"]')
+      const id = t?.getAttribute('aria-activedescendant')
+      return id ? (document.getElementById(id)?.getAttribute('title') ?? '').split(' — ')[0] : null
+    })
+    if (!row) throw new Error('Home in the structure panel reached no row')
+    const answered = page.waitForResponse((r) => r.url().includes('/trace/closure'), { timeout: 20_000 }).catch(() => null)
+    await page.keyboard.press('t')
+    if (!(await answered)) throw new Error(`T on "${row}" in the structure panel asked for no trace`)
+    await page.waitForSelector('[data-trace-role="focus"]', { timeout: 20_000 }).catch(() => { throw new Error(`T on "${row}" drew no trace`) })
+    await said(/^Tracing /, 'T from the structure panel')
+    ok(`T in the structure panel traces "${row}"; the board says "${await status.textContent()}"`)
+    await page.waitForFunction(() => !document.querySelector('.nx-trace-stages'), null, { timeout: 60_000 }).catch(() => {})
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => !document.querySelector('[data-trace-role]'), null, { timeout: 10_000 })
+      .catch(() => { throw new Error('Esc did not leave the trace') })
+    await said(/Left the trace/, 'Esc in the trace')
+    ok('Esc leaves the trace, and the board says so')
+    await settledAndSound(page, 'after the keyboard')
+  })
+
   // ── Open level, the board's own: a level at a time, over the server's batch of first pages. The
   // seed's 586 entities are fewer than a checkpoint's 2,000, so it never pauses here (the harness's
   // `pause` screenshot does). ──
