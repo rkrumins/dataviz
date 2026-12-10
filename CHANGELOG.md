@@ -860,6 +860,14 @@ Every new capability ships behind its own switch, off by default.
     workflow no longer filters pull requests by path: it looks at what the pull request changed,
     and passes at once, with a notice, when that is none of what the fixtures measure, so the check
     can be made required. The nightly churn is not held to the ceilings.
+  - **Leaving a trace gives the board's camera back exactly, again (R8.7):** with the structure
+    panel open, leaving a trace could leave the camera where the trace had it, at the trace's zoom
+    and nudged up or down. The panel comes back as the trace goes, so the board's size changes,
+    and the keeper of keyboard focus (R8.2) took that for the board narrowing beside the card with
+    focus and moved the camera to it, cutting short the board's own move back. While the board
+    moves its own camera, the keeper now reaches no card against it; it waits until the move has
+    landed, and moves the camera only if the card still isn't drawn there. Found by the real-app
+    walk; a test holds it.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

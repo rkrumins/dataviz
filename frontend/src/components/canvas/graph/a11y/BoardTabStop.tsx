@@ -20,9 +20,10 @@
  *  - the card, gone from the board (closed, deleted, folded into a deck) or drawn as nothing (a
  *    pass-through): what it holds drawn in its place (Flow draws an open container as its cards),
  *    else its nearest sibling, else what holds it.
- * Never against the camera's move — a card the reader panned away from waits to be drawn again —
- * never a selection, and only while focus is the board's: once the reader takes it off the board,
- * what had it no longer pulls it back.
+ * Never against the camera's move — a card the reader panned away from waits to be drawn again, and
+ * while the board moves its own camera (a trace's way back) a card is reached only from where that
+ * move lands, if it isn't drawn there — never a selection, and only while focus is the board's: once
+ * the reader takes it off the board, what had it no longer pulls it back.
  */
 import { useEffect } from 'react'
 import { useStore } from '@xyflow/react'
@@ -47,19 +48,23 @@ export interface BoardTabStopProps {
   onGaveUp?: (id: string) => void
   /** Bring a card on screen, with the camera's least move. */
   reach?: (id: string) => void
+  /** How long the board's own camera move still has to run, in ms (none: 0 or less). */
+  moving?: () => number
 }
 
-export function BoardTabStop({ board, onGaveUp, reach }: BoardTabStopProps) {
+export function BoardTabStop({ board, onGaveUp, reach, moving }: BoardTabStopProps) {
   const cursor = useBoardCursor()
   const pane = useStore((s) => s.domNode)
   const boardNow = useStableCallback(board)
   const gaveUp = useStableCallback((id: string) => onGaveUp?.(id))
   const reachNow = useStableCallback((id: string) => reach?.(id))
+  const movingFor = useStableCallback(() => moving?.() ?? 0)
 
   useEffect(() => {
     if (!pane) return
     let stop: HTMLElement | null = null
     let timer: ReturnType<typeof setTimeout> | null = null
+    let landing: ReturnType<typeof setTimeout> | null = null
     // The card with focus, the control in it that has it (`inner`: the card itself, else one of its
     // own), and where the card was: if either goes, what is nearest takes focus.
     let watched: {
@@ -72,6 +77,17 @@ export function BoardTabStop({ board, onGaveUp, reach }: BoardTabStopProps) {
     const toPane = () => {
       pane.setAttribute('tabindex', '0')
       focus(pane)
+    }
+    /** Bring `id` into view — but while the board moves its own camera, not against it: once the
+     *  move has landed (and a frame), and only if the card isn't drawn there. */
+    const reachCard = (id: string) => {
+      const left = movingFor()
+      if (left <= 0) { reachNow(id); return }
+      if (landing) clearTimeout(landing)
+      landing = setTimeout(() => {
+        landing = null
+        if (!nodeElement(pane, id)) reachCard(id)
+      }, left + 50)
     }
     /** Focus fell to the page: what had it went. */
     const fell = () => document.activeElement == null || document.activeElement === document.body
@@ -150,7 +166,7 @@ export function BoardTabStop({ board, onGaveUp, reach }: BoardTabStopProps) {
           cursor.hold(w.id)
           toPane()
           // Culled by the board narrowing, not by a pan: back into view, and focus comes with it.
-          if (sizeOf() !== w.size) reachNow(w.id)
+          if (sizeOf() !== w.size) reachCard(w.id)
           return
         }
       }
@@ -196,7 +212,7 @@ export function BoardTabStop({ board, onGaveUp, reach }: BoardTabStopProps) {
       if (now === size) return
       size = now
       const want = cursor.want
-      if (want && !nodeElement(pane, want.id)) reachNow(want.id)
+      if (want && !nodeElement(pane, want.id)) reachCard(want.id)
     })
     resized.observe(pane)
     pane.addEventListener('focusin', onFocusIn)
@@ -210,8 +226,9 @@ export function BoardTabStop({ board, onGaveUp, reach }: BoardTabStopProps) {
       pane.removeEventListener('focusin', onFocusIn)
       pane.removeEventListener('focusout', onFocusOut)
       if (timer) clearTimeout(timer)
+      if (landing) clearTimeout(landing)
     }
-  }, [pane, cursor, boardNow, gaveUp, reachNow])
+  }, [pane, cursor, boardNow, gaveUp, reachNow, movingFor])
   return null
 }
 

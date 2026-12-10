@@ -1005,6 +1005,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   const focusAfter = useStableCallback((id: string | null | undefined, from: Element | null = focusFrom()) => {
     if (id && from) cursor.focus(id, from)
   })
+  /** When the board's own camera move lands (a trace's way back): until then, the keeper of focus
+   *  reaches no card against it (BoardTabStop). */
+  const ownMoveLands = useRef(0)
+  const ownMoveLeft = useStableCallback(() => ownMoveLands.current - performance.now())
   /** The card a dialog was asked for (Move to another parent…, Link to…): once it closes, and gave
    *  focus back to nothing — what opened it (a menu item, the card's own tools) went with the card's
    *  focus — the card has it back. */
@@ -1781,7 +1785,11 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
       // Put back as it was, opening nothing — the reader's own selection, not one to say again.
       heardSelection.current = snap.nodes.length
       useCanvasStore.setState({ selectedNodeIds: snap.nodes, selectedEdgeIds: snap.edges })
-      if (snap.camera && rf) void rf.setViewport(snap.camera, { duration: reducedMotion() ? 0 : MORPH_MS, ease: easeOut, interpolate: 'linear' })
+      if (snap.camera && rf) {
+        const duration = reducedMotion() ? 0 : MORPH_MS
+        ownMoveLands.current = performance.now() + duration
+        void rf.setViewport(snap.camera, { duration, ease: easeOut, interpolate: 'linear' })
+      }
       // A board never framed before the trace is framed once it is drawn again.
       else pendingFrame.current = {}
       // Focus goes back to the card it was on before the trace.
@@ -3064,7 +3072,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
               glide={glide}
               keys={boardKeys}
             >
-              <BoardTabStop board={tabStopBoard} reach={reachCard} onGaveUp={(id) => say(`Couldn’t bring ${nameAt(id)} into view — focus is on the board`)} />
+              <BoardTabStop board={tabStopBoard} reach={reachCard} moving={ownMoveLeft} onGaveUp={(id) => say(`Couldn’t bring ${nameAt(id)} into view — focus is on the board`)} />
               {namedLanes.length > 0 && <LaneLabels lanes={namedLanes} />}
               {shownArrangement === 'flow' && layout.columns && <FlowHeaders columns={layout.columns} grid={layout.grid} />}
               <OverviewLayer blocks={overview} colorOf={overviewColor} onWent={overviewWent} />

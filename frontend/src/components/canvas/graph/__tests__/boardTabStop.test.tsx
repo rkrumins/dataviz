@@ -86,14 +86,14 @@ function Grab() {
   return null
 }
 
-function mount(reach: (id: string) => void) {
+function mount(reach: (id: string) => void, moving?: () => number) {
   const cursor = new BoardCursor()
   render(
     <ReactFlowProvider>
       <BoardCursorContext.Provider value={cursor}>
         <GraphBoard nodes={NODES}>
           <Grab />
-          <BoardTabStop board={() => ({ tree: TREE, boxOf: (id) => BOXES[id] })} reach={reach} />
+          <BoardTabStop board={() => ({ tree: TREE, boxOf: (id) => BOXES[id] })} reach={reach} moving={moving} />
         </GraphBoard>
       </BoardCursorContext.Provider>
     </ReactFlowProvider>,
@@ -149,5 +149,27 @@ describe('the keeper, when the card with focus is no longer drawn', () => {
     await narrow(250)
     await waitFor(() => expect(reach).toHaveBeenCalledWith('b'))
     await waitFor(() => expect(document.activeElement).toBe(drawn('b')))
+  })
+
+  it('reaches no card against the board\'s own camera move: the move lands where it was going, and focus comes back', async () => {
+    // A trace's way back: the board's camera returns from where the trace had it, over 300 ms, as
+    // the board's size changes (the structure panel comes back) and the card with focus goes.
+    const reach = vi.fn((id: string) => { void flow.rf!.setViewport({ x: -BOXES[id].x, y: 0, zoom: 1 }) })
+    let landsAt = 0
+    mount(reach, () => landsAt - performance.now())
+    await waitFor(() => expect(drawn('b')).not.toBeNull())
+    await act(async () => { drawn('b')!.focus() })
+    await act(async () => {
+      width = 700
+      landsAt = performance.now() + 300
+      await flow.rf!.setViewport({ x: -900, y: 0, zoom: 1 })
+      void flow.rf!.setViewport({ x: 0, y: 0, zoom: 1 }, { duration: 300 })
+    })
+    await waitFor(() => expect(document.activeElement).toBe(drawn('b')), { timeout: 3000 })
+    // A moment past the landing, for anything still waiting on it.
+    await act(async () => { await new Promise((done) => setTimeout(done, 200)) })
+    expect(reach).not.toHaveBeenCalled()
+    expect(flow.rf!.getViewport()).toEqual({ x: 0, y: 0, zoom: 1 })
+    expect(document.activeElement).toBe(drawn('b'))
   })
 })
