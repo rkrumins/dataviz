@@ -22,7 +22,7 @@
  * read per card from the stores with a primitive selector, so a click re-renders the card it
  * touched and no other.
  */
-import { Fragment, memo, useMemo, type CSSProperties, type ReactNode } from 'react'
+import { Fragment, memo, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import type { NodeProps } from '@xyflow/react'
 import { ArrowDownLeft, ArrowUpRight, ChevronRight, Ellipsis, EyeOff, Focus, GitBranch, GripVertical, Info, Layers, ListFilter, Plus, RotateCw, Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -41,7 +41,7 @@ import type { VisibleEntity } from '../model/types'
 import { lightClass, pathClass, useEntityLight, useInsideHere, useIsPointedAt, usePathLight } from '../state/boardFocus'
 import { usePorts } from '../state/boardPorts'
 import { useChangeBehind, useChangedInside } from '../state/boardChanges'
-import { useBoardEntity, useTraceMark, useTracing } from '../state/boardTrace'
+import { useBoardEntity, useBoardEntityReader, useTraceMark, useTracing } from '../state/boardTrace'
 import { useColumnFilter, useEditingColumns } from '../state/columnFilters'
 import { sameBoardNode, type BoardNode, type EntityNodeData } from '../toFlow'
 import { ChangedInside, ColumnRow, ConnectHandle, ExpandPill, FactsLine, LinkHandle } from './CardParts'
@@ -424,13 +424,41 @@ function useHolding(entity: VisibleEntity, look: Look): string {
   return look.showsType ? look.typeName : ''
 }
 
+/** The most levels a merged header names one by one: past it, its first and its last, with "…"
+ *  between them, so its own name keeps its room however deep the chain. */
+const CHAIN_NAMED = 3
+
 /** An open container's names: the levels merged into it, then its own. */
 function Names({ entity, look }: { entity: VisibleEntity; look: Look }) {
+  const chain = entity.chain
   return (
     <span className="gx-names flex items-center gap-1 min-w-0 font-semibold tracking-tight">
-      {entity.chain.map((step) => <ChainStep key={step} id={step} />)}
+      {chain.length > CHAIN_NAMED
+        ? <><ChainStep id={chain[0]} /><FoldedSteps ids={chain.slice(1, -1)} /><ChainStep id={chain[chain.length - 1]} /></>
+        : chain.map((step) => <ChainStep key={step} id={step} />)}
       <span className="gx-name truncate text-ink" title={look.name}>{look.name}</span>
     </span>
+  )
+}
+
+/** The levels a long chain folds, as "…": pointed at, it names them (read then, not kept). */
+function FoldedSteps({ ids }: { ids: readonly string[] }) {
+  const entityOf = useBoardEntityReader()
+  const persona = usePersonaMode()
+  const [names, setNames] = useState<string>()
+  const count = `${ids.length.toLocaleString()} more levels`
+  return (
+    <>
+      <span
+        className="gx-step gx-step--folded flex-shrink-0 text-ink-muted"
+        title={names ?? count}
+        onPointerEnter={() => setNames(ids.map((id) => resolveEntityName(entityOf(id)?.data, persona, id)).join(' › '))}
+      >
+        <span aria-hidden>…</span>
+        <span className="sr-only">{count}</span>
+      </span>
+      <ChevronRight className="gx-step-sep w-3 h-3 flex-shrink-0 text-ink-muted/60" aria-hidden />
+    </>
   )
 }
 

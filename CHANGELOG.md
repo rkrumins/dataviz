@@ -626,6 +626,12 @@ Every new capability ships behind its own switch, off by default.
   - **A trace or a reveal of very many (R7.5):** a trace whose board held more than about 150,000
     entities at its top, or a reveal answered with as many relationships, failed with "Maximum call
     stack size exceeded": each list was added in a single call. They are added one at a time.
+  - **Deep nesting stays readable (R7.6):** an island whose header merges a chain of more than
+    three levels names the first and the last, with "…" between them; pointing at the "…" lists the
+    levels it hides. Before, each level took its own step and pushed the island's own name out of
+    the header. The structure navigator stops indenting after eight levels: deeper rows keep the
+    eighth level's indent and rails, and carry a level chip ("L12"). Before, a row 30 levels down
+    began 426 px in.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

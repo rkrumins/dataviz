@@ -7,7 +7,7 @@
  *    writes them into the canvas store (leaving a trace leaves the board as it was), so a card
  *    finds its entity here when the store has none.
  */
-import { createContext, useContext, useSyncExternalStore } from 'react'
+import { createContext, useCallback, useContext, useSyncExternalStore } from 'react'
 import { nodeIndexOf } from '@/lib/storeIndex'
 import { useCanvasStore, type LineageNode } from '@/store/canvas'
 import type { TraceCard } from '@/hooks/lib/traceViewModel'
@@ -84,4 +84,11 @@ export function useBoardEntity(id: string | null | undefined): LineageNode | und
   const loaded = useCanvasStore((s) => (id ? nodeIndexOf(s.nodes).get(id) : undefined))
   const traced = useSyncExternalStore(trace.subscribe, () => (id ? trace.entity(id) : undefined), () => undefined)
   return loaded ?? traced
+}
+
+/** Looks up the entities the board draws, as useBoardEntity does, when called — for what is read
+ *  only on demand (a folded chain's names), so nothing re-renders as the stores change. */
+export function useBoardEntityReader(): (id: string) => LineageNode | undefined {
+  const trace = useTraceStore()
+  return useCallback((id: string) => nodeIndexOf(useCanvasStore.getState().nodes).get(id) ?? trace.entity(id), [trace])
 }

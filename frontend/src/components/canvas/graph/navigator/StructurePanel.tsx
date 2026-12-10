@@ -68,6 +68,10 @@ export const NAVIGATOR_MAX = 480
 const BOARD_MIN = 840
 const ROW_H = 32
 const INDENT = 14
+/** The levels the list indents. A row deeper stands where the next level would, and names its
+ *  level: thirty levels down, the name still has the panel's width. */
+const INDENT_LEVELS = 8
+const indentOf = (depth: number) => 6 + Math.min(depth, INDENT_LEVELS) * INDENT
 const NO_FOUND: readonly FoundHit[] = []
 
 // What the panel memoises outlives a render, so none of it is a closure made in one: in V8 a
@@ -374,17 +378,28 @@ function isFocusVisible(el: HTMLElement): boolean {
   try { return el.matches(':focus-visible') } catch { return true }
 }
 
-/** The rails beside a row: one per level above it, in that level's type colour. */
+/** The rails beside a row: one per level above it, in that level's type colour, in that level's
+ *  column — so the levels the list indents, and no more. */
 function Rails({ ancestors }: { ancestors: readonly string[] }) {
   return (
     <>
-      {ancestors.map((id, i) => <Rail key={id} id={id} left={10 + i * INDENT + 9} />)}
+      {ancestors.slice(0, INDENT_LEVELS).map((id, i) => <Rail key={id} id={id} left={10 + i * INDENT + 9} />)}
     </>
   )
 }
 function Rail({ id, left }: { id: string; left: number }) {
   const { color } = useStepOf(useContext(ListedNodes).get(id), id)
-  return <span aria-hidden className="absolute top-0 bottom-0 w-px pointer-events-none" style={{ left, background: `color-mix(in srgb, ${color} 35%, transparent)` }} />
+  return <span aria-hidden className="gx-nav-rail absolute top-0 bottom-0 w-px pointer-events-none" style={{ left, background: `color-mix(in srgb, ${color} 35%, transparent)` }} />
+}
+
+/** A row deeper than the list indents names its level (the tree item says it to a screen reader). */
+function LevelChip({ depth }: { depth: number }) {
+  if (depth < INDENT_LEVELS) return null
+  return (
+    <span aria-hidden title={`Level ${depth + 1}`} className="gx-nav-level flex-shrink-0 h-4 min-w-[26px] px-1 rounded text-center text-[9.5px] leading-4 font-semibold tabular-nums text-ink-muted bg-black/[0.05] dark:bg-white/[0.08]">
+      L{depth + 1}
+    </span>
+  )
 }
 
 /** A name with what a search matched in it marked. */
@@ -436,7 +451,7 @@ const NavEntityRow = memo(function NavEntityRow({ row, selected, focused, loadin
         focused && 'ring-2 ring-inset ring-accent-lineage/45',
         pathClass(where),
       )}
-      style={{ paddingLeft: 6 + row.depth * INDENT }}
+      style={{ paddingLeft: indentOf(row.depth) }}
       onPointerEnter={() => focus.show(row.id)}
       onPointerLeave={() => focus.show(null)}
       onClick={(e) => { onFocusRow(row.id); onGo(row.id, e.metaKey || e.ctrlKey || e.shiftKey) }}
@@ -446,6 +461,7 @@ const NavEntityRow = memo(function NavEntityRow({ row, selected, focused, loadin
       }}
     >
       <Rails ancestors={row.ancestors} />
+      <LevelChip depth={row.depth} />
       {inView && <span aria-hidden className="gx-nav-inview absolute -left-1.5 top-[7px] bottom-[7px] w-[3px] rounded-full bg-accent-lineage/75" />}
       {row.isContainer ? (
         // The tree item opens and closes from the keys (its aria-expanded); this is the pointer's way.
@@ -515,12 +531,13 @@ const NavAliasRow = memo(function NavAliasRow({ row, focused, onGo, onFocusRow }
         'hover:bg-black/[0.04] dark:hover:bg-white/[0.06]',
         focused && 'ring-2 ring-inset ring-accent-lineage/45',
       )}
-      style={{ paddingLeft: 6 + row.depth * INDENT }}
+      style={{ paddingLeft: indentOf(row.depth) }}
       onPointerEnter={() => focus.show(row.of)}
       onPointerLeave={() => focus.show(null)}
       onClick={(e) => { onFocusRow(row.of); onGo(row.of, e.metaKey || e.ctrlKey || e.shiftKey) }}
     >
       <Rails ancestors={row.ancestors} />
+      <LevelChip depth={row.depth} />
       <span className="w-5 flex-shrink-0" aria-hidden />
       <span className="w-[18px] h-[18px] flex-shrink-0 rounded-[5px] flex items-center justify-center border border-dashed" style={{ borderColor: `${color}73` }}>
         <DynamicIcon name={icon} className="w-3 h-3" style={{ color }} />
@@ -567,7 +584,7 @@ function NavFoundRow({ hit, query, onGo, onWarm }: { hit: FoundHit; query: strin
 
 function NavMoreRow({ row, loading, failed, onLoadMore }: { row: MoreRow; loading: boolean; failed: boolean; onLoadMore: (id: string) => void }) {
   return (
-    <div role="none" className="relative h-full mx-1.5 flex items-center" style={{ paddingLeft: 6 + row.depth * INDENT + 20 }}>
+    <div role="none" className="relative h-full mx-1.5 flex items-center" style={{ paddingLeft: indentOf(row.depth) + 20 }}>
       <Rails ancestors={row.ancestors} />
       {loading ? (
         <span className="flex items-center gap-1.5 text-[11.5px] text-ink-muted"><Loader2 className="w-3 h-3 animate-spin" /> Loading…</span>
