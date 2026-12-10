@@ -7,8 +7,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { ListFilter, X } from 'lucide-react'
 import { SETTLE_MS, useColumnFilters } from '../state/columnFilters'
+import { useCardTab } from '../state/boardCursor'
 
 export function ColumnFilterBox({ id, name }: { id: string; name: string }) {
+  const tab = useCardTab()
   const filters = useColumnFilters()
   const [value, setValue] = useState(() => filters.get(id)?.query ?? '')
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -30,7 +32,7 @@ export function ColumnFilterBox({ id, name }: { id: string; name: string }) {
   return (
     <span className="gx-text nodrag nopan flex items-center gap-1.5 min-w-0 flex-1 h-8 pl-2 pr-1 rounded-lg border border-accent-lineage/45 bg-canvas-elevated shadow-[0_0_0_3px_rgb(var(--nx-lineage-in-rgb)/0.08)]">
       <ListFilter className="w-3.5 h-3.5 flex-shrink-0 text-ink-muted" aria-hidden />
-      <input
+      <input tabIndex={tab}
         ref={input}
         value={value}
         placeholder="Filter columns…"
@@ -53,7 +55,7 @@ export function ColumnFilterBox({ id, name }: { id: string; name: string }) {
       />
       {value && (
         <button
-          type="button"
+          type="button" tabIndex={tab}
           className="flex-shrink-0 w-5 h-5 rounded flex items-center justify-center text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
           aria-label="Clear the filter"
           title="Clear"
@@ -70,11 +72,12 @@ export function ColumnFilterBox({ id, name }: { id: string; name: string }) {
 
 /** What a table's rows are narrowed to: a click opens the box again, × clears it. */
 export function ColumnFilterChip({ id, query }: { id: string; query: string }) {
+  const tab = useCardTab()
   const filters = useColumnFilters()
   return (
     <span className="gx-filter-chip nodrag nopan inline-flex items-center gap-0.5 min-w-0 max-w-[120px] h-[16px] pl-1.5 pr-0.5 rounded-full bg-accent-lineage/10 text-accent-lineage text-[10.5px] font-medium flex-shrink-0">
       <button
-        type="button"
+        type="button" tabIndex={tab}
         className="inline-flex items-center gap-1 min-w-0"
         title={`Columns filtered by “${query}” — change`}
         aria-label={`Columns filtered by ${query} — change the filter`}
@@ -84,7 +87,7 @@ export function ColumnFilterChip({ id, query }: { id: string; query: string }) {
         <span className="truncate">{query}</span>
       </button>
       <button
-        type="button"
+        type="button" tabIndex={tab}
         className="flex-shrink-0 w-3.5 h-3.5 rounded-full flex items-center justify-center hover:bg-accent-lineage/15"
         aria-label="Clear the column filter"
         title="Clear the filter"

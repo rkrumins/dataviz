@@ -20,7 +20,7 @@
  *   and is handed back on release (`onNodeDrop`) to be kept where it was put; the boxes it moved
  *   glide from where they were — it, from where it was dropped.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react'
 import {
   Background, BackgroundVariant, ReactFlow, useStore, useStoreApi,
   type Edge, type NodeChange, type NodeMouseHandler, type NodeTypes, type ReactFlowInstance, type ReactFlowState, type XYPosition,
@@ -30,6 +30,8 @@ import './board.css'
 import { EntityNode } from './nodes/EntityNode'
 import { AliasCard, MoreTile, SkeletonCard, StubTile } from './nodes/BoardTiles'
 import { DeckTile } from './nodes/DeckTile'
+import { useInputModality } from './a11y/modality'
+import type { BoardKeys } from './a11y/useBoardKeys'
 import { absoluteBoxes } from './lines/geometry'
 import { LineLayer, type LineLayerProps } from './lines/LineLayer'
 import { beneathLine, YIELDS_TO } from './lines/beneathLine'
@@ -39,15 +41,37 @@ import { probe } from '@/lib/probes'
 import { useSearchStore } from '@/store/searchStore'
 import { useBoardTokens } from './boardContext'
 import { useBoardFocus } from './state/boardFocus'
+import { CardTabContext, useIsActive } from './state/boardCursor'
 import { NODE_TYPE, Z, type BoardNode } from './toFlow'
 
+/**
+ * A card's own controls — its pill, its tools, a tile's buttons — are in the tab order while the
+ * card is the board's tab stop, and out of it otherwise: Tab goes from the card to its controls
+ * and on out of the board, never through every card's. The controls read `useCardTab()`. A move of
+ * the stop re-renders the two cards' controls, and nothing else.
+ */
+function CardTab({ id, children }: { id: string; children: ReactNode }) {
+  const active = useIsActive(id)
+  return <CardTabContext.Provider value={active ? 0 : -1}>{children}</CardTabContext.Provider>
+}
+
+function withCardTab<P extends { id: string }>(Node: ComponentType<P>): ComponentType<P> {
+  function WithCardTab(props: P) {
+    return <CardTab id={props.id}><Node {...props} /></CardTab>
+  }
+  WithCardTab.displayName = `WithCardTab(${Node.displayName ?? Node.name})`
+  return WithCardTab
+}
+
+// Each card and tile has its controls in the tab order only while it is the board's tab stop; a
+// skeleton has none.
 const nodeTypes: NodeTypes = {
-  [NODE_TYPE.entity]: EntityNode,
-  [NODE_TYPE.more]: MoreTile,
+  [NODE_TYPE.entity]: withCardTab(EntityNode),
+  [NODE_TYPE.more]: withCardTab(MoreTile),
   [NODE_TYPE.skeleton]: SkeletonCard,
-  [NODE_TYPE.alias]: AliasCard,
-  [NODE_TYPE.stub]: StubTile,
-  [NODE_TYPE.deck]: DeckTile,
+  [NODE_TYPE.alias]: withCardTab(AliasCard),
+  [NODE_TYPE.stub]: withCardTab(StubTile),
+  [NODE_TYPE.deck]: withCardTab(DeckTile),
 } as NodeTypes
 /** The board draws its own lines (lineage, and the tree's structure): React Flow draws none. */
 const NO_EDGES: Edge[] = []
@@ -275,6 +299,9 @@ function pointedAt(el: Element): { entity: string | null; line: string | null; w
   return { entity: null, line: null, within: card?.dataset.entityId ?? null }
 }
 
+/** What the board says, once, when it takes focus: how its keys move about it. */
+const KEYS_HELP = 'Use the up and down arrow keys to move between cards, the right arrow to open a container or step into it, and the left arrow to close it or step out. Space adds a card to the selection, and Enter opens its details. Press question mark for every key.'
+
 export interface GraphBoardProps {
   nodes: BoardNode[]
   /** The lineage lines; absent: none. */
@@ -301,13 +328,17 @@ export interface GraphBoardProps {
   morphKey?: string
   /** The board's glide (its own when not given): where every box is drawn now. */
   glide?: Glide
+  /** The keys a focused card answers, and focus followed (a11y/useBoardKeys.ts). */
+  keys?: BoardKeys
   children?: ReactNode
 }
 
 export function GraphBoard({
   nodes, lines, structure, onInit, onNodeClick, onNodeDoubleClick, onNodeContextMenu, onPaneClick, onPaneContextMenu, onMoveStart, onMoveEnd, onNodeDrop,
-  showGrid = true, cull = true, morphKey, glide: given, children,
+  showGrid = true, cull = true, morphKey, glide: given, keys, children,
 }: GraphBoardProps) {
+  useInputModality()
+  const keysHelp = useId()
   const boardRef = useRef<HTMLDivElement>(null)
   const [own] = useState(() => new Glide())
   const glide = given ?? own
@@ -368,9 +399,15 @@ export function GraphBoard({
       // Slid along a line onto a header or a control: there, too, the line yields.
       onPointerMove={(e) => { if ((e.target as Element).classList.contains('gx-line__hit')) track(e) }}
       onPointerLeave={() => { boardRef.current?.removeAttribute('data-gx-yield'); passing.current = null; focus.point(null) }}
+      onKeyDown={keys?.onKeyDown}
+      onKeyUp={keys?.onKeyUp}
+      onFocus={keys?.onFocus}
+      onBlur={keys?.onBlur}
     >
+      <span id={keysHelp} hidden>{KEYS_HELP}</span>
       <ReactFlow<BoardNode, Edge>
         aria-label="Graph board"
+        aria-describedby={keysHelp}
         nodes={shown}
         edges={NO_EDGES}
         onNodesChange={onNodesChange}
@@ -394,6 +431,11 @@ export function GraphBoard({
         nodeDragThreshold={4}
         nodeClickDistance={4}
         deleteKeyCode={null}
+        // The board's own keys and one tab stop (a11y/): React Flow's would select on Enter, move a
+        // card on the arrows and pan to every card that takes focus.
+        nodesFocusable={false}
+        autoPanOnNodeFocus={false}
+        disableKeyboardA11y
         zoomOnDoubleClick={false}
         minZoom={0.04}
         maxZoom={2.5}

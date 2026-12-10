@@ -109,3 +109,21 @@ export function revealCamera(box: Box, view: { w: number; h: number; zoom: numbe
   const y = box.h * zoom > view.h * 0.9 ? box.y + (view.h * 0.45) / zoom : box.y + box.h / 2
   return { x, y, zoom }
 }
+
+/** The camera's least move that brings a box into a `w`×`h` view at the zoom it has — a key moving
+ *  to a card off screen: the board pans as little as it can, by `margin` past the box's edge, and a
+ *  box bigger than the view shows its top left, where its name is. Null: it is in view already. */
+export function nudgeCamera(box: Box, view: { x: number; y: number; zoom: number; w: number; h: number }, margin = 24): { x: number; y: number } | null {
+  const z = view.zoom
+  const shift = (start: number, size: number, room: number) => {
+    const a = start * z
+    const b = a + size * z
+    if (size * z + 2 * margin > room) return margin - a
+    if (a < margin) return margin - a
+    if (b > room - margin) return room - margin - b
+    return 0
+  }
+  const dx = shift(box.x + view.x / z, box.w, view.w)
+  const dy = shift(box.y + view.y / z, box.h, view.h)
+  return dx === 0 && dy === 0 ? null : { x: view.x + dx, y: view.y + dy }
+}

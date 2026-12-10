@@ -20,6 +20,7 @@ import { lightClass, useBoardFocus, useEntityLight } from '../state/boardFocus'
 import { useHiddenMatches } from '../state/boardMatches'
 import { sameBoardNode, type BoardNode, type DeckNodeData } from '../toFlow'
 import { nameIdOf } from '../a11y/ids'
+import { useCardTab } from '../state/boardCursor'
 
 /** The glyphs fanned on a deck. */
 const FAN = 3
@@ -86,6 +87,7 @@ function DeckRow({ id, onPick }: { id: string; onPick: (id: string, open: boolea
 }
 
 export const DeckTile = memo(function DeckTile({ id, data }: NodeProps<BoardNode>) {
+  const tab = useCardTab()
   const actions = useBoardActions()
   const focus = useBoardFocus()
   const light = useEntityLight(id)
@@ -123,7 +125,7 @@ export const DeckTile = memo(function DeckTile({ id, data }: NodeProps<BoardNode
       <Popover.Trigger asChild>
         <button
           id={nameIdOf(id)}
-          type="button"
+          type="button" tabIndex={tab}
           className={cn('gx-deck nodrag nopan relative h-full w-full rounded-[14px] border flex items-center gap-3 px-3 text-left', matches > 0 && 'gx-has-match', lightClass(light))}
           data-tile-id={id}
           data-full={deck.full || undefined}

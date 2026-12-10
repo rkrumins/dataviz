@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 
-import { chevronOf, mount, nodeEl, press, resetBoard, settled } from './boardEditKit'
+import { changeOf, chevronOf, mount, nodeEl, press, resetBoard, settled } from './boardEditKit'
 import { expectNoAxe, type KnownFinding } from '@/test/axe'
 import { useCanvasStore } from '@/store/canvas'
 import { nameOf } from '@/harness/graphFixtures'
@@ -149,5 +149,134 @@ describe('describeCard', () => {
     expect(describeCard({ ...base, changedInside: true, flows: { in: 3, out: 2 } })).toBe('System, closed, 6 applications, changed inside, 3 flows in, 2 out')
     expect(describeCard({ ...base, flows: { in: 0, out: 1 } })).toBe('System, closed, 6 applications, 1 flow out')
     expect(describeCard({ ...base, flows: { in: 0, out: 0 } })).toBe('System, closed, 6 applications')
+  })
+})
+
+describe('one tab stop, and the keys', () => {
+  /** The board's cards and tiles in the tab order. */
+  const stops = () => [...document.querySelectorAll<HTMLElement>('.react-flow__node[tabindex="0"]')].map((n) => n.dataset.id)
+  const focused = () => (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.react-flow__node')?.dataset.id ?? null
+  const selection = () => useCanvasStore.getState().selectedNodeIds
+  /** A key pressed where focus is, as the reader presses it. */
+  const key = (k: string, mods: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; repeat?: boolean } = {}) =>
+    act(async () => { fireEvent.keyDown(document.activeElement ?? document.body, { key: k, ...mods }) })
+  const keyUp = (k: string) => act(async () => { fireEvent.keyUp(document.activeElement ?? document.body, { key: k }) })
+  const focusOn = (id: string) => act(async () => { nodeEl(id)!.focus() })
+
+  it('puts one card of the board in the tab order, and its controls alone with it', async () => {
+    await mount({ draft: false })
+    await open('d:0')
+    expect(stops()).toEqual(['d:0'])
+    expect(chevronOf('d:0').tabIndex).toBe(0)
+    expect(chevronOf('d:1').tabIndex).toBe(-1)
+    expect(nodeEl('d:1')!.tabIndex).toBe(-1)
+  })
+
+  it('steps through the board in reading order, selecting each card it lands on — or none, with Ctrl', async () => {
+    await mount({ draft: false })
+    await open('d:0')
+    await focusOn('d:0')
+    await key('ArrowDown')
+    const first = focused()!
+    expect(first.startsWith('d:0/')).toBe(true)
+    expect(selection()).toEqual([first])
+    expect(stops()).toEqual([first])
+    await key('ArrowUp')
+    expect(focused()).toBe('d:0')
+    expect(selection()).toEqual(['d:0'])
+    await key('ArrowDown', { ctrlKey: true })
+    expect(focused()).toBe(first)
+    expect(selection()).toEqual(['d:0'])
+  })
+
+  it('selects where a held key stops, when it is let go', async () => {
+    await mount({ draft: false })
+    await open('d:0')
+    await focusOn('d:0')
+    await key('ArrowDown')
+    await key('ArrowDown', { repeat: true })
+    await key('ArrowDown', { repeat: true })
+    const stopped = focused()!
+    expect(selection()).not.toEqual([stopped])
+    await keyUp('ArrowDown')
+    expect(selection()).toEqual([stopped])
+  })
+
+  it('opens a container with →, steps into it, out of it with ←, and closes it', async () => {
+    await mount({ draft: false })
+    await focusOn('d:0')
+    await key('ArrowRight')
+    await waitFor(() => expect(document.querySelector('.react-flow__node[data-id^="d:0/"]')).not.toBeNull())
+    await settled()
+    expect(focused()).toBe('d:0')
+    expect(chevronOf('d:0').getAttribute('aria-expanded')).toBe('true')
+    await key('ArrowRight')
+    const inside = focused()!
+    expect(inside.startsWith('d:0/')).toBe(true)
+    await key('ArrowLeft')
+    expect(focused()).toBe('d:0')
+    await key('ArrowLeft')
+    await waitFor(() => expect(chevronOf('d:0').getAttribute('aria-expanded')).toBe('false'))
+    expect(focused()).toBe('d:0')
+  })
+
+  it('goes to the last card with End, bringing it on screen first, and to the first with Home', async () => {
+    await mount({ draft: false })
+    await open('d:0', 'd:0/s:0')
+    // At 100%, the board runs past the view.
+    await press('3', { metaKey: true })
+    await waitFor(() => expect(document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform).toContain('scale(1)'))
+    const camera = () => document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform
+    await focusOn('d:0')
+    const before = camera()
+    await key('End')
+    await waitFor(() => expect(camera()).not.toBe(before))
+    await waitFor(() => expect(focused()).not.toBe('d:0'))
+    const last = focused()!
+    expect(stops()).toEqual([last])
+    // The first card the board reads (Islands shelves its closed cards above the open one).
+    await key('Home')
+    await waitFor(() => expect(focused()).not.toBe(last))
+    const first = focused()!
+    await key('ArrowUp')
+    expect(focused()).toBe(first)
+    expect(selection()).toEqual([first])
+  })
+
+  it('acts on the focused card: F2 renames it, Delete deletes it, T traces it', async () => {
+    await mount({ draft: true })
+    await open('d:0')
+    await focusOn('d:0/s:1')
+    expect(selection()).toEqual([])
+    await key('F2')
+    const input = await screen.findByPlaceholderText('Enter name...')
+    expect(selection()).toEqual(['d:0/s:1'])
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'Ledger, by key' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+    await waitFor(() => expect(nodeEl('d:0/s:1')!.textContent).toContain('Ledger, by key'))
+    await focusOn('d:0/s:2')
+    await key('Delete')
+    await waitFor(() => expect(changeOf('d:0/s:2')).toBe('removed:staged'))
+    await focusOn('d:0/s:3')
+    await key('t')
+    // The trace is of it: what it marks as its focus is it, or (opened, in a trace's Flow) what it holds.
+    await waitFor(() => expect(document.querySelector('[data-trace-role="focus"]')).not.toBeNull(), { timeout: 8000 })
+    const traced = [...document.querySelectorAll('[data-trace-role="focus"]')].map((el) => el.closest<HTMLElement>('.react-flow__node')!.dataset.id!)
+    expect(traced.every((id) => id === 'd:0/s:3' || id.startsWith('d:0/s:3/'))).toBe(true)
+  })
+
+  it('moves along twenty cards without laying out or drawing the board again', async () => {
+    await mount({ draft: false })
+    await open('d:0', 'd:0/s:0')
+    await focusOn('d:0')
+    const gx = (window as unknown as { __gxProbe: { reset: () => void; read: () => { timings: Record<string, unknown> } } }).__gxProbe
+    gx.reset()
+    for (let i = 0; i < 20; i++) await key('ArrowDown', { ctrlKey: true })
+    expect(focused()).not.toBe('d:0')
+    const { timings } = gx.read()
+    expect(timings['board.toFlow']).toBeUndefined()
+    expect(timings['board.layout']).toBeUndefined()
   })
 })

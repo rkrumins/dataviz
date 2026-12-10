@@ -28,6 +28,7 @@ import { sameBoardNode, type BoardNode, type StubNodeData } from '../toFlow'
 import { ChangedInside } from './CardParts'
 import { PortRails } from './PortRails'
 import { nameIdOf } from '../a11y/ids'
+import { useCardTab } from '../state/boardCursor'
 
 /** What a container's "+N more" stands for, as a noun: the one type it holds, plural ("tables") —
  *  else "items". */
@@ -49,6 +50,7 @@ function useMoreNoun(ownerId: string | null, count: number): string {
  *  are counted apart: Show more brings none of them, and a tile standing for nothing else offers
  *  nothing to show. */
 export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode>) {
+  const tab = useCardTab()
   const actions = useBoardActions()
   const light = useEntityLight(id)
   const more = data.kind === 'more' ? data : null
@@ -83,7 +85,7 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
   return (
     <div className="relative h-full w-full">
       <button
-        type="button"
+        type="button" tabIndex={tab}
         id={nameIdOf(id)}
         className={cn('gx-more nodrag nopan relative h-full w-full rounded-[14px] border flex items-center gap-3 px-3 text-left disabled:cursor-default', !top && !tracing && 'pr-11', matches > 0 && 'gx-more--matches', lightClass(light))}
         data-tile-id={id}
@@ -116,7 +118,7 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
       {/* The search's matches it stands for: shown beside the window on request. */}
       {matches > 0 && !top && (
         <button
-          type="button"
+          type="button" tabIndex={tab}
           className="gx-match-corner gx-more__matches nodrag nopan inline-flex items-center gap-1 h-5 px-2 rounded-full text-[10.5px] font-semibold whitespace-nowrap bg-amber-500 text-white shadow-[0_4px_10px_-4px_rgb(245_158_11/0.8)] hover:bg-amber-600"
           aria-label={`Show the ${matches.toLocaleString()} ${matches === 1 ? 'match' : 'matches'} in here`}
           title="Show them beside what is shown"
@@ -129,7 +131,7 @@ export const MoreTile = memo(function MoreTile({ id, data }: NodeProps<BoardNode
       {/* Search what it stands for: the search box, scoped to its container. */}
       {!top && !tracing && (
         <button
-          type="button"
+          type="button" tabIndex={tab}
           className="gx-more__find nodrag nopan absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
           aria-label={`Find in these ${count ?? ''} ${noun}`.replace(/\s+/g, ' ')}
           title="Find in these"
@@ -160,6 +162,7 @@ export const SkeletonCard = memo(function SkeletonCard({ data }: NodeProps<Board
  *  card saying so — its glyph, its name, where it is. Pointed at, it lights that card and the way
  *  to it; a click goes there. No ports: no line ends here. */
 export const AliasCard = memo(function AliasCard({ id, data }: NodeProps<BoardNode>) {
+  const tab = useCardTab()
   const actions = useBoardActions()
   const focus = useBoardFocus()
   const alias = data.kind === 'alias' ? data : null
@@ -175,7 +178,7 @@ export const AliasCard = memo(function AliasCard({ id, data }: NodeProps<BoardNo
   const loop = !!alias.loop
   return (
     <button
-      type="button"
+      type="button" tabIndex={tab}
       id={nameIdOf(id)}
       className="gx-alias nodrag nopan relative h-full w-full rounded-[14px] border border-dashed bg-canvas-elevated/80 flex items-center gap-2.5 px-2.5 text-left hover:bg-canvas-elevated transition-colors duration-150"
       style={{ borderColor: `${color}73` }}
@@ -231,6 +234,7 @@ function FoldChip({ id, data }: { id: string; data: StubNodeData }) {
 }
 
 function Stub({ id, data }: { id: string; data: StubNodeData }) {
+  const tab = useCardTab()
   const actions = useBoardActions()
   const light = useEntityLight(id)
   const node = useCanvasStore((s) => nodeIndexOf(s.nodes).get(data.entity))
@@ -245,7 +249,7 @@ function Stub({ id, data }: { id: string; data: StubNodeData }) {
   const says = inbound ? `${count} ${data.weight === 1 ? 'flow' : 'flows'} in` : `${count} ${data.weight === 1 ? 'flow' : 'flows'} out`
   return (
     <button
-      type="button"
+      type="button" tabIndex={tab}
       id={nameIdOf(id)}
       className={cn(
         'gx-stub nodrag nopan relative h-full w-full rounded-xl border bg-canvas-elevated/95 flex items-center gap-2.5 px-2.5',

@@ -111,7 +111,10 @@ function itemKey(item: VisibleItem): string {
 
 /** What a node says to a screen reader: an entity is named and described by its own render
  *  (`CardA11y`), a tile by its button; a skeleton, and a pass-through that draws nothing, are hidden
- *  and no tab stop. Made only of what the node's key holds, so it never goes stale. */
+ *  and no tab stop. Made only of what the node's key holds, so it never goes stale. A card or tile
+ *  takes focus (from a key, or a click) but is out of the tab order: the board's one tab stop is
+ *  written on its element (a11y/BoardTabStop.tsx), which this −1 never undoes, being the same
+ *  every render. */
 function a11yOf(item: VisibleItem, id: string, isFrame: boolean): Pick<BoardNode, 'ariaRole' | 'focusable' | 'domAttributes'> {
   if (item.kind === 'skeleton' || (isFrame && item.kind === 'entity' && item.passThrough)) {
     return { focusable: false, domAttributes: { 'aria-hidden': true } }
@@ -123,13 +126,14 @@ function a11yOf(item: VisibleItem, id: string, isFrame: boolean): Pick<BoardNode
         'aria-roledescription': item.isContainer ? 'container' : 'card',
         'aria-labelledby': nameIdOf(id),
         'aria-describedby': descIdOf(id),
+        tabIndex: -1,
       },
     }
   }
   return { ariaRole: 'group', domAttributes: TILE_A11Y(id) }
 }
 /** A tile: named by its button; React Flow's "node" and its key hints say nothing true of it. */
-const TILE_A11Y = (id: string) => ({ 'aria-roledescription': undefined, 'aria-describedby': undefined, 'aria-labelledby': nameIdOf(id) })
+const TILE_A11Y = (id: string) => ({ 'aria-roledescription': undefined, 'aria-describedby': undefined, 'aria-labelledby': nameIdOf(id), tabIndex: -1 })
 
 export function toFlowNodes(
   tree: VisibleTree,
@@ -251,7 +255,7 @@ export function toStubNodes(stubs: readonly BoundaryStub[], layout: BoardLayout,
         // A fold chip has no button: its words are its data's.
         ariaRole: 'group',
         ...(s.folded
-          ? { ariaLabel: `${s.folded} more beside the board, ${s.weight} ${s.weight === 1 ? 'flow' : 'flows'} ${side}`, domAttributes: { 'aria-roledescription': undefined, 'aria-describedby': undefined } }
+          ? { ariaLabel: `${s.folded} more beside the board, ${s.weight} ${s.weight === 1 ? 'flow' : 'flows'} ${side}`, domAttributes: { 'aria-roledescription': undefined, 'aria-describedby': undefined, tabIndex: -1 } }
           : { domAttributes: TILE_A11Y(s.id) }),
         data: { kind: 'stub', side, entity: s.entity, weight: s.weight, ...(s.folded ? { folded: s.folded } : {}) },
       })

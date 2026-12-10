@@ -55,6 +55,7 @@ import { ruleAttributes, useRowRuleLooks, useRuleLook } from './useRuleLook'
 import { RuleChipRow } from '../../property-manager/DisplayRuleTagChips'
 import type { DisplayRuleTag } from '@/store/displayRuleMatchStore'
 import { CardA11y } from './CardA11y'
+import { useCardTab } from '../state/boardCursor'
 
 /** How an entity reads: its name for this persona, its identifier, its type's look, and the
  *  system it lives in — and whether the reader shows its type's icon and names its type (the
@@ -177,6 +178,7 @@ function useLineageNote(id: string, open: boolean): string | undefined {
 
 /** One container on a Flow card's path chip: a click opens its menu (close it, focus inside it…). */
 function PathStep({ id }: { id: string }) {
+  const tab = useCardTab()
   const actions = useBoardActions()
   const node = useBoardEntity(id)
   const persona = usePersonaMode()
@@ -184,7 +186,7 @@ function PathStep({ id }: { id: string }) {
   const where = usePathLight(id)
   return (
     <button
-      type="button"
+      type="button" tabIndex={tab}
       className={cn('gx-step nodrag nopan truncate min-w-0 max-w-[110px] hover:text-ink transition-colors', pathClass(where))}
       data-menu-id={id}
       title={name}
@@ -243,13 +245,14 @@ function CardText({ look, facts, rules = NO_RULES, room = false, lines, path, no
 /** What an open container drawn as a card (Tree, Flow) says in place of its type when it has
  *  nothing to draw: nothing inside, or a load that failed — to retry. */
 function CardNote({ id, entity }: { id: string; entity: VisibleEntity }) {
+  const tab = useCardTab()
   const actions = useBoardActions()
   if (entity.empty) return <span className="gx-meta text-[11px] leading-[14px] text-ink-muted">Nothing inside</span>
   return (
     <span className="gx-meta flex items-center gap-1 text-[11px] leading-[14px] text-ink-muted">
       Couldn’t load ·
       <button
-        type="button"
+        type="button" tabIndex={tab}
         className="nodrag nopan inline-flex items-center gap-0.5 font-medium text-accent-lineage hover:underline"
         onClick={(e) => { e.stopPropagation(); actions.retry(id) }}
       >
@@ -273,10 +276,11 @@ const INLINE_TOOL = 'bg-canvas-elevated/90 shadow-sm'
  *  Offered while the board takes edits; React Flow never drags a card by it (`nodrag`), so a plain
  *  drag of the card still only arranges the view. */
 function Grip({ id, name, className }: { id: string; name: string; className: string }) {
+  const tab = useCardTab()
   const actions = useBoardActions()
   return (
     <button
-      type="button"
+      type="button" tabIndex={tab}
       className={cn(className, 'cursor-grab touch-none')}
       aria-label={`Move ${name} to another parent`}
       title="Drag to move it inside another entity, or to the top level"
@@ -289,6 +293,7 @@ function Grip({ id, name, className }: { id: string; name: string; className: st
 }
 
 function HoverTools({ id, name, deep, holds = deep, edge = true, editable = false, filterable = false }: { id: string; name: string; deep: boolean; holds?: boolean; edge?: boolean; editable?: boolean; filterable?: boolean }) {
+  const tab = useCardTab()
   const actions = useBoardActions()
   // Drawn for the card under the pointer only: a board of hundreds of cards carries none of them.
   const pointed = useIsPointedAt(id)
@@ -308,7 +313,7 @@ function HoverTools({ id, name, deep, holds = deep, edge = true, editable = fals
         {editable && writable && <Grip id={id} name={name} className={cn(TOOL, !edge && INLINE_TOOL)} />}
         {deep && !tracing && (
           <button
-            type="button"
+            type="button" tabIndex={tab}
             className={cn(TOOL, !edge && INLINE_TOOL)}
             aria-label={`Focus inside ${name}`}
             title="Focus inside"
@@ -319,7 +324,7 @@ function HoverTools({ id, name, deep, holds = deep, edge = true, editable = fals
         )}
         {holds && !tracing && (
           <button
-            type="button"
+            type="button" tabIndex={tab}
             className={cn(TOOL, !edge && INLINE_TOOL)}
             aria-label={`Search inside ${name}`}
             title="Search inside"
@@ -330,7 +335,7 @@ function HoverTools({ id, name, deep, holds = deep, edge = true, editable = fals
         )}
         {filterable && !tracing && (
           <button
-            type="button"
+            type="button" tabIndex={tab}
             className={cn(TOOL, !edge && INLINE_TOOL)}
             aria-label={`Filter columns of ${name}`}
             title="Filter columns"
@@ -340,7 +345,7 @@ function HoverTools({ id, name, deep, holds = deep, edge = true, editable = fals
           </button>
         )}
         <button
-          type="button"
+          type="button" tabIndex={tab}
           className={cn(TOOL, !edge && INLINE_TOOL)}
           aria-label={`Trace ${name}`}
           title={tracing ? 'Trace from here (T)' : 'Trace lineage (T)'}
@@ -349,7 +354,7 @@ function HoverTools({ id, name, deep, holds = deep, edge = true, editable = fals
           <GitBranch className="w-3.5 h-3.5" />
         </button>
         <button
-          type="button"
+          type="button" tabIndex={tab}
           className={cn(TOOL, !edge && INLINE_TOOL)}
           aria-label={`Details of ${name}`}
           title="Details"
@@ -367,11 +372,12 @@ function HoverTools({ id, name, deep, holds = deep, edge = true, editable = fals
 /** The rest of its menu, as a right-click opens it — in the Technical view, as on the Graph canvas.
  *  (An island's or a section's header always offers it: `MenuButton`.) */
 function MoreTool({ id, name, className }: { id: string; name: string; className: string }) {
+  const tab = useCardTab()
   const actions = useBoardActions()
   if (usePersonaMode() !== 'technical') return null
   return (
     <button
-      type="button"
+      type="button" tabIndex={tab}
       className={className}
       aria-label={`More for ${name}`}
       title="More"
@@ -385,6 +391,7 @@ function MoreTool({ id, name, className }: { id: string; name: string; className
 /** A level an island's tab names before its own — a container merged into it, holding only it.
  *  A click opens that level's menu (close it, focus inside it, its details). */
 function ChainStep({ id }: { id: string }) {
+  const tab = useCardTab()
   const actions = useBoardActions()
   const node = useBoardEntity(id)
   const persona = usePersonaMode()
@@ -393,7 +400,7 @@ function ChainStep({ id }: { id: string }) {
   return (
     <>
       <button
-        type="button"
+        type="button" tabIndex={tab}
         className={cn('gx-step nodrag nopan truncate min-w-0 max-w-[200px] text-ink-secondary hover:text-ink transition-colors', pathClass(where))}
         data-menu-id={id}
         title={name}
@@ -408,10 +415,11 @@ function ChainStep({ id }: { id: string }) {
 
 /** The rest of an open container's menu (focus inside, open levels, details…). */
 function MenuButton({ id, name }: { id: string; name: string }) {
+  const tab = useCardTab()
   const actions = useBoardActions()
   return (
     <button
-      type="button"
+      type="button" tabIndex={tab}
       className="gx-tab-tool nodrag nopan flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
       aria-label={`More for ${name}`}
       title="More"
@@ -477,6 +485,7 @@ function FoldedSteps({ ids }: { ids: readonly string[] }) {
 
 /** What an open container shows when it holds nothing to draw: nothing inside, or a failed load. */
 function FrameNote({ id, entity, top }: { id: string; entity: VisibleEntity; top: number }) {
+  const tab = useCardTab()
   const actions = useBoardActions()
   if (entity.empty) {
     return (
@@ -489,7 +498,7 @@ function FrameNote({ id, entity, top }: { id: string; entity: VisibleEntity; top
   return (
     <div className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-2 text-[12px] text-ink-muted" style={{ top }}>
       Couldn’t load what’s inside.
-      <button type="button" className="nodrag nopan inline-flex items-center gap-1 text-accent-lineage hover:underline" onClick={(e) => { e.stopPropagation(); actions.retry(id) }}>
+      <button type="button" tabIndex={tab} className="nodrag nopan inline-flex items-center gap-1 text-accent-lineage hover:underline" onClick={(e) => { e.stopPropagation(); actions.retry(id) }}>
         <RotateCw className="w-3 h-3" /> Retry
       </button>
     </div>
@@ -557,6 +566,7 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
 
 /** An open container's tools in its header: its grip (in a draft), focus inside it, its details. */
 function HeadTools({ id, name, deep, editable = false }: { id: string; name: string; deep: boolean; editable?: boolean }) {
+  const tab = useCardTab()
   const actions = useBoardActions()
   const writable = useBoardWritable()
   return (
@@ -564,7 +574,7 @@ function HeadTools({ id, name, deep, editable = false }: { id: string; name: str
       {editable && writable && <Grip id={id} name={name} className={TOOL} />}
       {deep && (
         <button
-          type="button"
+          type="button" tabIndex={tab}
           className={TOOL}
           aria-label={`Focus inside ${name}`}
           title="Focus inside"
@@ -574,7 +584,7 @@ function HeadTools({ id, name, deep, editable = false }: { id: string; name: str
         </button>
       )}
       <button
-        type="button"
+        type="button" tabIndex={tab}
         className={TOOL}
         aria-label={`Search inside ${name}`}
         title="Search inside"
@@ -583,7 +593,7 @@ function HeadTools({ id, name, deep, editable = false }: { id: string; name: str
         <Search className="w-3.5 h-3.5" />
       </button>
       <button
-        type="button"
+        type="button" tabIndex={tab}
         className={TOOL}
         aria-label={`Details of ${name}`}
         title="Details"
@@ -739,6 +749,7 @@ function SectionView({ id, data, selected }: { id: string; data: EntityNodeData;
 
 /** A table's card: its header as any card's, then its columns as rows, then how many more. */
 function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; selected: boolean }) {
+  const tab = useCardTab()
   const node = useBoardEntity(id)
   const look = useEntityLook(id, node)
   const t = useBoardTokens()
@@ -827,7 +838,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
       {(entity.hiddenChildren == null || entity.hiddenChildren > 0 || entity.failed) && (
         <div className="gx-detail absolute inset-x-0 bottom-0 flex items-center px-3 rounded-b-[13px] border-t border-black/[0.05] dark:border-white/[0.06] bg-black/[0.015] dark:bg-white/[0.02]" style={{ height: t.rowsFooter }}>
           {entity.failed ? (
-            <button type="button" className="nodrag nopan inline-flex items-center gap-1 text-[11.5px] text-accent-lineage hover:underline" onClick={(e) => { e.stopPropagation(); actions.retry(id) }}>
+            <button type="button" tabIndex={tab} className="nodrag nopan inline-flex items-center gap-1 text-[11.5px] text-accent-lineage hover:underline" onClick={(e) => { e.stopPropagation(); actions.retry(id) }}>
               <RotateCw className="w-3 h-3" /> Couldn’t load — retry
             </button>
           ) : narrowed ? (
@@ -839,7 +850,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
               {matched > entity.rows.length && (
                 <>
                   {' · '}
-                  <button type="button" className="nodrag nopan font-medium text-accent-lineage hover:underline" onClick={(e) => { e.stopPropagation(); actions.showMore(id) }}>
+                  <button type="button" tabIndex={tab} className="nodrag nopan font-medium text-accent-lineage hover:underline" onClick={(e) => { e.stopPropagation(); actions.showMore(id) }}>
                     Show more
                   </button>
                 </>
@@ -850,7 +861,7 @@ function RowsView({ id, data, selected }: { id: string; data: EntityNodeData; se
               <EyeOff className="w-3 h-3" /> {left.toLocaleString()} {moreNoun} left out by the search
             </span>
           ) : (
-            <button type="button" className="nodrag nopan inline-flex items-center gap-1 text-[11.5px] font-medium text-accent-lineage hover:underline" onClick={(e) => { e.stopPropagation(); actions.showMore(id) }}>
+            <button type="button" tabIndex={tab} className="nodrag nopan inline-flex items-center gap-1 text-[11.5px] font-medium text-accent-lineage hover:underline" onClick={(e) => { e.stopPropagation(); actions.showMore(id) }}>
               <Plus className="w-3 h-3" />
               {beyond == null ? 'Show more' : `${beyond.toLocaleString()} more ${moreNoun} · Show more`}
             </button>

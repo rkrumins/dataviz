@@ -744,6 +744,20 @@ Every new capability ships behind its own switch, off by default.
     an open container that only passes its one child through, draw nothing to name and are
     hidden. Keyboard focus draws a ring around the card, as wide on screen at every zoom and kept
     in forced colours, and the focused card rises above its neighbours as a pointed one does.
+  - **The board from the keyboard (R8.2):** the board was a tab stop for every card it drew — up
+    to 4,000 presses of Tab to get past it — and no key moved from one card to the next. It is now
+    one stop, on the card last selected (or the first): Tab reaches it, then that card's own
+    controls, then leaves the board. ↑ and ↓ step through the cards in reading order — through
+    each open container before the card after it, and in Flow column by column — and Home and End
+    go to the first and the last. Each selects the card it lands on (with Ctrl or ⌘, none), and
+    while a key is held the selection waits until it is let go. → opens a closed container or
+    steps into an open one; ← closes it, or steps out to what holds the card. Space adds the card
+    to the selection or takes it out; Enter or Space on a "+N more" tile or a deck presses it.
+    F2, Enter, F, C, Delete and T act on the card with focus as on one clicked (Delete and T on
+    the whole selection when the card is part of it). A card off screen is panned on before it
+    takes focus, and when the card with focus goes — closed, deleted, folded into a deck — focus
+    moves to the card nearest it, never to the page. React Flow's own keys, and its spoken hint
+    about selecting and moving nodes, are off on the board.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

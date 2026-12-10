@@ -1,0 +1,194 @@
+/**
+ * The board's one tab stop, and focus that never falls to the page.
+ *
+ * Every card and tile is focusable but out of the tab order (`tabIndex` −1, a constant of its
+ * node: toFlow). This puts the cursor's active card in it — written on the element, so a key that
+ * moves the stop costs two attributes and no node — and puts it back when culling draws the card
+ * again. While the active card isn't drawn, the board itself (React Flow's root, "Graph board")
+ * takes the stop: Tab into it hands focus on to the card (useBoardKeys).
+ *
+ * It also focuses a card asked for (`cursor.focus`) once it is drawn, and gives up after
+ * `GIVE_UP_MS`: focus goes to the board, and `onGaveUp` says so. And it keeps focus on the board
+ * when the focused card goes: drawn again (culled by a pan, or remounted), it gets focus back;
+ * gone from the board (closed, deleted, folded into a deck), its nearest sibling or what holds it
+ * takes focus — never the camera's move, and never a selection.
+ */
+import { useEffect } from 'react'
+import { useStore } from '@xyflow/react'
+import { useBoardCursor } from '../state/boardCursor'
+import { useStableCallback } from '../useStableCallback'
+import type { VisibleTree } from '../model/types'
+import type { Box } from '../layout/board'
+
+/** How long a card asked for may take to be drawn before focus settles on the board. */
+export const GIVE_UP_MS = 1500
+
+const quoted = (id: string) => id.replace(/["\\]/g, '\\$&').replace(/\n/g, '\\a ')
+/** The node element drawn for `id`, if it is drawn. */
+function nodeElement(root: ParentNode, id: string): HTMLElement | null {
+  return root.querySelector<HTMLElement>(`.react-flow__node[data-id="${quoted(id)}"]`)
+}
+
+export interface BoardTabStopProps {
+  /** What the board draws now: where a lost card's siblings and holders are. */
+  board: () => { tree: VisibleTree; boxOf: (id: string) => Box | undefined }
+  /** A card asked for was not drawn in time. */
+  onGaveUp?: (id: string) => void
+}
+
+export function BoardTabStop({ board, onGaveUp }: BoardTabStopProps) {
+  const cursor = useBoardCursor()
+  const pane = useStore((s) => s.domNode)
+  const boardNow = useStableCallback(board)
+  const gaveUp = useStableCallback((id: string) => onGaveUp?.(id))
+
+  useEffect(() => {
+    if (!pane) return
+    let stop: HTMLElement | null = null
+    let timer: ReturnType<typeof setTimeout> | null = null
+    // The card with focus, and where it was: if it goes, what is nearest it takes focus.
+    let watched: { id: string; el: HTMLElement; parent: string | null; at: Box | undefined } | null = null
+    const focus = (el: HTMLElement) => el.focus({ preventScroll: true })
+    const toPane = () => {
+      pane.setAttribute('tabindex', '0')
+      focus(pane)
+    }
+    const giveUp = (id: string) => {
+      timer = null
+      if (cursor.want?.id !== id || nodeElement(pane, id)) return
+      cursor.settle()
+      // Drawn after all, while the board still has focus: it has it then.
+      cursor.hold(id)
+      toPane()
+      gaveUp(id)
+    }
+    const apply = () => {
+      const id = cursor.active
+      const el = id ? nodeElement(pane, id) : null
+      if (stop !== el) {
+        if (stop?.isConnected) stop.setAttribute('tabindex', '-1')
+        stop = el
+      }
+      if (el && el.tabIndex !== 0) el.setAttribute('tabindex', '0')
+      const want = cursor.want
+      if (want) {
+        const w = nodeElement(pane, want.id)
+        if (w) {
+          cursor.settle()
+          cursor.hold(null)
+          focus(w)
+        } else if (!timer) {
+          timer = setTimeout(() => giveUp(want.id), Math.max(0, GIVE_UP_MS - (performance.now() - want.at)))
+        }
+      } else if (cursor.holding && document.activeElement === pane) {
+        // The card the board held focus for is drawn again: it has it back.
+        const back = nodeElement(pane, cursor.holding)
+        if (back) {
+          cursor.hold(null)
+          focus(back)
+        }
+      }
+      if (!el || document.activeElement === pane) {
+        if (pane.tabIndex !== 0) pane.setAttribute('tabindex', '0')
+      } else if (pane.hasAttribute('tabindex')) {
+        pane.removeAttribute('tabindex')
+      }
+    }
+    // The focused card went: drawn again later (a pan culled it), the board holds focus for it;
+    // gone, its nearest sibling drawn, else the nearest container drawn that held it, else the board.
+    const keep = () => {
+      const w = watched
+      if (!w || w.el.isConnected) return
+      watched = null
+      const now = document.activeElement
+      if (now && now !== document.body && now !== w.el) return
+      const back = nodeElement(pane, w.id)
+      if (back) { focus(back); return }
+      const { tree, boxOf } = boardNow()
+      if (boxOf(w.id)) {
+        cursor.hold(w.id)
+        toPane()
+        return
+      }
+      const next = nearest(tree, boxOf, w.parent, w.at, (id) => nodeElement(pane, id) != null)
+      if (next) {
+        cursor.setActive(next)
+        focus(nodeElement(pane, next)!)
+        return
+      }
+      const drawnLater = nearest(tree, boxOf, w.parent, w.at, (id) => boxOf(id) != null)
+      if (drawnLater) cursor.setActive(drawnLater)
+      toPane()
+    }
+    const onFocusIn = (e: FocusEvent) => {
+      const el = (e.target as HTMLElement).closest<HTMLElement>('.react-flow__node')
+      if (!el || !pane.contains(el)) return
+      const id = el.dataset.id
+      if (!id) return
+      const { tree, boxOf } = boardNow()
+      watched = { id, el, parent: tree.items.get(id)?.parentId ?? null, at: boxOf(id) }
+    }
+    const observer = new MutationObserver(() => {
+      keep()
+      apply()
+    })
+    observer.observe(pane, { childList: true, subtree: true })
+    pane.addEventListener('focusin', onFocusIn)
+    const off = cursor.subscribe(apply)
+    apply()
+    return () => {
+      off()
+      observer.disconnect()
+      pane.removeEventListener('focusin', onFocusIn)
+      if (timer) clearTimeout(timer)
+    }
+  }, [pane, cursor, boardNow, gaveUp])
+  return null
+}
+
+/** Whether the keyboard stops on `id`: not a row or a skeleton, nor a pass-through (an open
+ *  container drawing only the one it holds, whose header the one inside carries). Decks and chips
+ *  are not in the tree, and are stops. */
+function isStop(tree: VisibleTree, id: string): boolean {
+  const item = tree.items.get(id)
+  if (!item) return true
+  if (item.kind === 'row' || item.kind === 'skeleton') return false
+  return !(item.kind === 'entity' && item.passThrough && item.display === 'frame')
+}
+
+/** The stops among `ids`, a pass-through read as what it holds. */
+function stopsIn(tree: VisibleTree, ids: readonly string[], depth = 0): string[] {
+  const out: string[] = []
+  for (const id of ids) {
+    if (isStop(tree, id)) out.push(id)
+    else if (depth < 64 && tree.items.get(id)?.kind === 'entity') out.push(...stopsIn(tree, tree.children.get(id) ?? [], depth + 1))
+  }
+  return out
+}
+
+/** What takes focus from a card that went: among what held it (`parent`, then what holds that…),
+ *  the child that read after where it was (top to bottom, left to right), else the one before;
+ *  else that holder itself. `ok` says which may take it. */
+function nearest(
+  tree: VisibleTree,
+  boxOf: (id: string) => Box | undefined,
+  parent: string | null,
+  at: Box | undefined,
+  ok: (id: string) => boolean,
+): string | null {
+  let holder = parent
+  for (let guard = 0; guard < 128; guard++) {
+    const kids = stopsIn(tree, holder == null ? tree.roots : tree.children.get(holder) ?? [])
+      .filter((id) => boxOf(id) && ok(id))
+    if (kids.length > 0) {
+      if (!at) return kids[0]
+      const place = (id: string) => boxOf(id)!
+      const sorted = [...kids].sort((a, b) => (place(a).y - place(b).y) || (place(a).x - place(b).x))
+      return sorted.find((id) => place(id).y > at.y || (place(id).y === at.y && place(id).x > at.x)) ?? sorted[sorted.length - 1]
+    }
+    if (holder == null) return null
+    if (isStop(tree, holder) && boxOf(holder) && ok(holder)) return holder
+    holder = tree.items.get(holder)?.parentId ?? null
+  }
+  return null
+}

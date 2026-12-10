@@ -133,7 +133,11 @@ import {
 } from './model/lines'
 import { crossings } from './model/figures'
 import { overviewBlocks, type OverviewBlock } from './model/overview'
-import { planIsDone, revealCamera, revealPlan } from './model/reveal'
+import { nudgeCamera, planIsDone, revealCamera, revealPlan } from './model/reveal'
+import { BoardCursor, BoardCursorContext } from './state/boardCursor'
+import { BoardTabStop } from './a11y/BoardTabStop'
+import { readingOrder, type ReadingOrder } from './a11y/readingOrder'
+import { useBoardKeys } from './a11y/useBoardKeys'
 import { moreTileId, type VisibleTree } from './model/types'
 import { buildVisibleTree, isDrawable, isRevealOnly, stableOrder } from './model/visibleModel'
 import { loadedPath, useBoardReveal } from './useBoardReveal'
@@ -966,6 +970,8 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // What lights when the reader points: every line, the selection, the reader's motion.
   const [focus] = useState(() => new BoardFocus())
   useEffect(() => { focus.setLines(onBoard) }, [focus, onBoard])
+  // Where the keyboard is: the card Tab lands on, the card with its focus (a11y/useBoardKeys.ts).
+  const [cursor] = useState(() => new BoardCursor())
   const [boardPorts] = useState(() => new BoardPorts())
   useEffect(() => { boardPorts.set(ports) }, [boardPorts, ports])
   useEffect(() => { focus.select(selectedIds) }, [focus, selectedIds])
@@ -2221,6 +2227,69 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // Drawing links (edit/BoardConnect.tsx) marks the board itself while a connection is in hand.
   const bodyRef = useRef<HTMLDivElement>(null)
   const boardEl = useCallback(() => bodyRef.current?.querySelector<HTMLElement>('.gx-board') ?? null, [])
+
+  // ── The keyboard ────────────────────────────────────────────────
+  // The order ↑ and ↓ read the board in: made when a key asks for it (never on a click's path) and
+  // kept while the board draws the same.
+  const keyboard = useRef({ flowNodes, flow: shownArrangement === 'flow' })
+  useLayoutEffect(() => { keyboard.current = { flowNodes, flow: shownArrangement === 'flow' } })
+  const orderMade = useRef<{ layout: unknown; nodes: unknown; order: ReadingOrder } | null>(null)
+  const readingOrderNow = useStableCallback((): ReadingOrder => {
+    const { layout: L, visible: V } = latest.current
+    const { flowNodes: nodes, flow } = keyboard.current
+    const made = orderMade.current
+    if (made && made.layout === L && made.nodes === nodes) return made.order
+    const stubs = nodes.flatMap((n) => (n.data.kind === 'stub' ? [{ id: n.id, side: n.data.side, y: n.position.y }] : []))
+    const order = readingOrder({ tree: V, absolute: L.absolute, decks: L.decks, stubs, flow })
+    orderMade.current = { layout: L, nodes, order }
+    return order
+  })
+  /** Where a card, tile or edge chip is drawn on the board. */
+  const stopBox = useStableCallback((id: string): Box | undefined => {
+    const own = latest.current.layout.absolute.get(id)
+    if (own) return own
+    const chip = keyboard.current.flowNodes.find((n) => n.id === id && n.data.kind === 'stub')
+    return chip && chip.width != null && chip.height != null ? { x: chip.position.x, y: chip.position.y, w: chip.width, h: chip.height } : undefined
+  })
+  const boardKeys = useBoardKeys({
+    cursor,
+    order: readingOrderNow,
+    item: (id) => latest.current.visible.items.get(id),
+    flow: () => keyboard.current.flow,
+    toggle: (id) => actions.toggle(id),
+    // A card off screen: the camera's least move brings it on.
+    reach: (id) => {
+      const board = boardEl()
+      const box = stopBox(id)
+      if (!rf || !board || !box) return
+      // The board's size as React Flow measures it (its layout box, not its transformed rect).
+      const w = board.offsetWidth
+      const h = board.offsetHeight
+      if (w === 0 || h === 0) return
+      const view = rf.getViewport()
+      const to = nudgeCamera(box, { ...view, w, h })
+      if (to) void rf.setViewport({ ...to, zoom: view.zoom }, { duration: reducedMotion() ? 0 : 200 })
+    },
+    pick: (id) => {
+      // Picking the other side of a bulk link: Space adds a card to it (or takes it off), as a click.
+      const bulk = useBulkLinkStore.getState()
+      if (bulk.surface && bulk.pickingOnCanvas) {
+        if (isSelectableNode(id) && !useCanvasStore.getState().selectedNodeIds.includes(id)) bulk.togglePicked(id)
+        return
+      }
+      selectNode(id, true)
+    },
+  })
+  const tabStopBoard = useStableCallback(() => ({ tree: latest.current.visible, boxOf: stopBox }))
+  // The card Tab lands on, while focus is elsewhere: the one selected last, if drawn — else the
+  // one it was, if drawn — else the first the board reads.
+  useEffect(() => {
+    if (boardEl()?.contains(document.activeElement)) return
+    const drawn = (id: string | null): id is string => id != null && stopBox(id) != null
+    const last = selectedIds.length > 0 ? selectedIds[selectedIds.length - 1] : null
+    if (drawn(last)) cursor.setActive(last)
+    else if (!drawn(cursor.active)) cursor.setActive(readingOrderNow().ids[0] ?? null)
+  }, [selectedIds, layout, flowNodes, cursor, boardEl, stopBox, readingOrderNow])
   const dropHover = useCallback(() => focus.point(null), [focus])
   // Bulk property changes: written to the draft open here by a job on the server while the board
   // takes edits, and followed to the end (the board re-read once one lands).
@@ -2594,6 +2663,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     <BoardTokensContext.Provider value={tokens}>
     <BoardActionsContext.Provider value={actions}>
     <BoardFocusContext.Provider value={focus}>
+    <BoardCursorContext.Provider value={cursor}>
     <BoardPortsContext.Provider value={boardPorts}>
     <BoardViewContext.Provider value={boardView}>
     <BoardMatchesContext.Provider value={boardMatches}>
@@ -2796,7 +2866,9 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
               showGrid={showGrid}
               morphKey={traceOn ? 'trace' : arrangement}
               glide={glide}
+              keys={boardKeys}
             >
+              <BoardTabStop board={tabStopBoard} />
               {namedLanes.length > 0 && <LaneLabels lanes={namedLanes} />}
               {shownArrangement === 'flow' && layout.columns && <FlowHeaders columns={layout.columns} grid={layout.grid} />}
               <OverviewLayer blocks={overview} colorOf={overviewColor} />
@@ -3046,6 +3118,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     </BoardMatchesContext.Provider>
     </BoardViewContext.Provider>
     </BoardPortsContext.Provider>
+    </BoardCursorContext.Provider>
     </BoardFocusContext.Provider>
     </BoardActionsContext.Provider>
     </BoardTokensContext.Provider>

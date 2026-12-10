@@ -28,10 +28,12 @@ import { useChangeMark } from './useChangeMark'
 import { ruleAttributes, type RuleLook } from './useRuleLook'
 import { RuleChipRow } from '../../property-manager/DisplayRuleTagChips'
 import type { DisplayRuleTag } from '@/store/displayRuleMatchStore'
+import { useCardTab } from '../state/boardCursor'
 
 /** The open/close pill: how many it holds, and a chevron. `nodrag`: React Flow would otherwise
  *  take a press that wanders a pixel for a node drag, and the click would never arrive. */
 export function ExpandPill({ id, name, entity, noun }: { id: string; name: string; entity: VisibleEntity; noun: string }) {
+  const tab = useCardTab()
   const actions = useBoardActions()
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   if (!entity.isContainer) return null
@@ -41,7 +43,7 @@ export function ExpandPill({ id, name, entity, noun }: { id: string; name: strin
   const busy = entity.expanded && entity.loading && entity.loadedChildren === 0
   return (
     <button
-      type="button"
+      type="button" tabIndex={tab}
       className={cn(
         'gx-chevron nodrag nopan flex-shrink-0 h-6 rounded-full inline-flex items-center justify-center gap-0.5 text-[11px] font-semibold tabular-nums ring-1 ring-inset transition-colors',
         count != null && count > 0 ? 'pl-2 pr-1 min-w-[38px]' : 'w-6',
