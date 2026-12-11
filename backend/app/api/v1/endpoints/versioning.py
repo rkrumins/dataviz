@@ -4367,7 +4367,8 @@ async def _resolve_node_identity_for_import(workspace_id, data_source_id):
         raise
 
 
-async def _write_view_import_assignments(ws, ds, view_id, branch_id, created_nodes, batch_edges):
+async def _write_view_import_assignments(ws, ds, view_id, branch_id, created_nodes, batch_edges,
+                                         replace: bool = False):
     """Layout-writer hook (injected into ImportExportService): after a view-scoped import creates new
     top-level entities, add canonical ``assignments`` entries (``assignedBy: 'import'``) to the
     **draft's** copy of the view's reference-layout (its overlay, made from Published when it has
@@ -4375,8 +4376,10 @@ async def _write_view_import_assignments(ws, ds, view_id, branch_id, created_nod
     the draft's other layout edits — never to Published before review. Reads the view as the draft
     has it, merges ONLY the new roots (never overwriting an existing urn's entry, preserving every
     other layout key), and writes via ``view_repo.update_overlay_layout`` in one update. Does NOT touch
-    ``entityScope`` (sticky-scope) — harmless placement overrides on an 'all' view, the payoff on a
-    'curated' one. Runs in the worker's background context, so it opens its own management-DB session.
+    ``entityScope`` (sticky-scope). In an 'all' (open) view, an Add-more import pins only a root the
+    view doesn't already show by its stamp or a layer's rule; a ``replace`` import pins every root,
+    since a view's pins are the scope its next Replace deletes in (and its export takes). Runs in the
+    worker's background context, so it opens its own management-DB session.
     Returns ``{added: N}``; the service isolates any error onto the job summary."""
     from backend.app.db.engine import get_async_session
     from backend.app.db.models import ViewORM
@@ -4404,7 +4407,8 @@ async def _write_view_import_assignments(ws, ds, view_id, branch_id, created_nod
         else:
             cont = await _live_containment_types(session, ws, ds)
             new_entries = compute_import_root_assignments(
-                created_nodes, batch_edges, cont, raw.get("layers"), existing)
+                created_nodes, batch_edges, cont, raw.get("layers"), existing,
+                spec=None if replace else PlacementSpec.from_config(config))
         if not new_entries:
             return {"added": 0}
         merged = {**existing, **new_entries}

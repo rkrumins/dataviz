@@ -479,7 +479,12 @@ write to the view — so the view must be in the workspace, not deleted, and edi
 **the import's draft's copy of the view** (its layout overlay, made from Published when the draft
 has none — `_write_view_import_assignments` → `view_repo.update_overlay_layout`): a curated view
 shows the new roots on the draft at once, and publishing promotes them with the draft's other
-layout edits. Published is never written before review. A view package's data for an update
+layout edits. Published is never written before review. In an open view (`entityScope: 'all'`), an
+`upsert` import pins only a root that neither the root's own `layerAssignment` stamp nor a layer's
+rule places (`compute_import_root_assignments(spec=…)` → `suggest_placement`): the canvas shows the
+rest already, and each pin is an entry in the layout every open of the draft reads. A `replace`
+import pins every root, since a view's pins are the scope its next replace deletes in (and its
+export takes). A view package's data for an update
 (`/packages/{uploadId}/data` with `viewId`) is such an import too, and the view staged into the
 same draft after it (`importing.stage_update`, the file's design) keeps the placements an import
 made there (`assignedBy: 'import'`) that the file does not place itself, on a layer it has. A new

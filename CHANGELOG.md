@@ -39,6 +39,14 @@ five times the changes.
 
 ### Changed
 
+- **An "Add more data" import into a View that shows entities by type no longer pins what the View
+  already shows.** Such an import used to pin every new top-level entity to a layer in the draft's
+  copy of the View: one more entry in the layout that every open of the draft reads, and sends back
+  whole with every layout edit. It now pins only what neither a layer's rule nor the entity's own
+  `layerAssignment` places. A Replace import still pins everything it adds, because what a View has
+  pinned is what its next Replace may delete and what its export takes. So a Replace from the View
+  after an Add more doesn't remove what that Add more added, and is refused if the View has nothing
+  pinned. A View that lists its own entities is pinned as before.
 - **An import no longer slows down as the graph's history grows.**
   - `entity_heads` now carries what each entity is: a node's urn, qualified name and type, and a
     relationship's ends and type. Partial indexes cover those columns. An import finds nodes by urn
@@ -106,6 +114,19 @@ five times the changes.
 
 ### Fixed
 
+- **A draft's View draws the draft's own placements, opened fresh or switched to.** The canvas
+  loaded a View before the draft's copy of its layout arrived, and nothing loaded it again once it
+  had. So a fresh open of a draft drew what Published places, while a switch to it drew the
+  draft's. A layout edit made before the draft's layout arrived was built on Published's, and could
+  be saved over the draft's, dropping what it placed. The canvas now waits for the draft's layout
+  before it loads. An edit made before then isn't saved, and a notice says to make it again.
+- **A View opens with a page of what it places, not all of it.** Every entity a View's layout
+  places loaded with the View, 100 to a request. An import that placed 180,000 new roots made each
+  open send 1,800 requests before the View drew. A View now loads 2,000 of them (`PINS_LOADED`):
+  the entities columns are anchored to first, then a placement from each column in turn, those
+  placed by hand before those an import placed. The rest load from each column's Load more, and
+  the column's total counts them. The check for top-level entities a View doesn't place waits
+  until they have all loaded.
 - **An import that puts a node under another parent moves it, instead of refusing it every run.**
   An edge row was matched alone, as an exact (source, target, type) or a new edge, while the write
   gate allows one parent per child. A file placing a child under another parent than the graph's
