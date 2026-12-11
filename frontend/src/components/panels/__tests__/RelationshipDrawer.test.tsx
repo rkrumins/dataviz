@@ -8,7 +8,7 @@
  * and published relationships read-only with the reason, and guards unsaved edits
  * against a move away.
  */
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactElement } from 'react'
 import { MemoryRouter } from 'react-router-dom'
@@ -189,6 +189,21 @@ describe('RelationshipDrawer — a relationship', () => {
     render(<RelationshipDrawer canEdit />)
     expect(await within(screen.getByTestId('relationship-bridge')).findByText('Deep Orders')).toBeInTheDocument()
     expect(h.provider.getNodes).toHaveBeenCalledWith({ urns: ['urn:li:dataset:deep'], limit: 1 })
+  })
+
+  it('says where each end sits — its containers, top first — on the bridge and in the details', async () => {
+    const names: Record<string, string> = { p: 'Platform', db: 'Sales DB', fin: 'Finance' }
+    h.provider = {
+      getAncestorChains: vi.fn(async () => ({ a: ['db', 'p'], b: ['fin'] })),
+      getNodes: vi.fn(async ({ urns }: { urns: string[] }) => urns.map((urn) => ({ urn, displayName: names[urn] ?? urn, entityType: 'x' }))),
+    } as never
+    setup(rel('e1'))
+    render(<RelationshipDrawer canEdit />)
+    const bridge = screen.getByTestId('relationship-bridge')
+    await waitFor(() => expect(within(bridge).getAllByTestId('entity-path').map((el) => el.textContent)).toEqual(['Platform › Sales DB', 'Finance']))
+    const details = screen.getByText('Details').closest('.px-5') as HTMLElement
+    expect(within(within(details).getByText('From').closest('div') as HTMLElement).getByTestId('entity-path')).toHaveTextContent('Platform › Sales DB')
+    expect(within(within(details).getByText('To').closest('div') as HTMLElement).getByTestId('entity-path')).toHaveTextContent('Finance')
   })
 
   it('opens an end in the drawer on the same trail — Back returns to the relationship', async () => {

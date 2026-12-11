@@ -82,6 +82,7 @@ import { ConnectionView } from './relationship/ConnectionView'
 import { MultiRelationshipView } from './relationship/multi/MultiRelationshipView'
 import { Bridge, DetailRow, DetailList, Notice, TypeChip } from './relationship/RelationshipParts'
 import { useEndpoints, useOpenEndpoint } from './relationship/useEndpoints'
+import { useEndpointPaths } from './relationship/useEndpointPaths'
 import { useEdgePropertySuggestions } from './relationship/useEdgePropertySuggestions'
 import { KIND_COPY, openInEdgeExplorer, relationshipCopy } from './relationship/relationshipModel'
 
@@ -222,6 +223,7 @@ function RelationshipPanel({
 
   const ids = useMemo(() => [target.source, target.target], [target.source, target.target])
   const endpoints = useEndpoints(ids, resolveNode)
+  const paths = useEndpointPaths(ids)
   const source = endpoints.get(target.source)!
   const dest = endpoints.get(target.target)!
   const opener = useOpenEndpoint(onFocusNode, resolveNode)
@@ -447,6 +449,7 @@ function RelationshipPanel({
             onOpen={opener.open}
             pendingId={opener.pendingId}
             unreachableId={opener.unreachableId}
+            paths={paths}
           />
 
           <div className="flex items-center gap-2 flex-wrap mt-4">
@@ -530,8 +533,8 @@ function RelationshipPanel({
                   </DetailRow>
                   <DetailRow label="Meaning">{copy.description ?? KIND_COPY[kind].meaning}</DetailRow>
                   <DetailRow label="Kind">{KIND_COPY[kind].label}</DetailRow>
-                  <DetailRow label="From"><EntityRef endpoint={source} onOpen={opener.open} /></DetailRow>
-                  <DetailRow label="To"><EntityRef endpoint={dest} onOpen={opener.open} /></DetailRow>
+                  <DetailRow label="From"><EntityRef endpoint={source} onOpen={opener.open} paths={paths} /></DetailRow>
+                  <DetailRow label="To"><EntityRef endpoint={dest} onOpen={opener.open} paths={paths} /></DetailRow>
                   <DetailRow label="ID"><CopyableId id={entityId ?? target.id} /></DetailRow>
                 </DetailList>
               </Section>

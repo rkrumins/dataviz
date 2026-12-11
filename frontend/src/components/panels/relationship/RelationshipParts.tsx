@@ -7,13 +7,16 @@ import { ArrowDown, ArrowUpDown, Loader2 } from 'lucide-react'
 import { useEdgeVisual } from '@/hooks/useEntityVisual'
 import { cn } from '@/lib/utils'
 import { EntityTypeTag } from '../shell/EntityRef'
+import { EntityPath } from '../shell/EntityPath'
+import type { AncestorRef } from '@/types/search'
 import type { Endpoint } from './useEndpoints'
 
 /**
  * Source → relationship → target, read top to bottom. Each end opens that
- * entity in the drawer, on the same trail — the way back is one click.
+ * entity in the drawer, on the same trail — the way back is one click. Given
+ * `paths` (useEndpointPaths), each end says where it sits.
  */
-export function Bridge({ source, target, label, color, bidirectional, onOpen, pendingId, unreachableId }: {
+export function Bridge({ source, target, label, color, bidirectional, onOpen, pendingId, unreachableId, paths }: {
   source: Endpoint
   target: Endpoint
   label: string
@@ -22,12 +25,13 @@ export function Bridge({ source, target, label, color, bidirectional, onOpen, pe
   onOpen: (id: string) => void
   pendingId?: string | null
   unreachableId?: string | null
+  paths?: ReadonlyMap<string, readonly AncestorRef[]>
 }) {
   const Arrow = bidirectional ? ArrowUpDown : ArrowDown
   return (
     <div className="flex flex-col" data-testid="relationship-bridge">
       <EndpointCard role={bidirectional ? 'Between' : 'From'} endpoint={source} onOpen={onOpen}
-        pending={pendingId === source.id} unreachable={unreachableId === source.id} />
+        pending={pendingId === source.id} unreachable={unreachableId === source.id} paths={paths} />
       <div className="flex items-center gap-2 pl-6 py-1">
         <span className="w-px h-5" style={{ backgroundColor: color }} />
         <span
@@ -39,17 +43,18 @@ export function Bridge({ source, target, label, color, bidirectional, onOpen, pe
         </span>
       </div>
       <EndpointCard role={bidirectional ? 'And' : 'To'} endpoint={target} onOpen={onOpen}
-        pending={pendingId === target.id} unreachable={unreachableId === target.id} />
+        pending={pendingId === target.id} unreachable={unreachableId === target.id} paths={paths} />
     </div>
   )
 }
 
-function EndpointCard({ role, endpoint, onOpen, pending, unreachable }: {
+function EndpointCard({ role, endpoint, onOpen, pending, unreachable, paths }: {
   role: string
   endpoint: Endpoint
   onOpen: (id: string) => void
   pending: boolean
   unreachable: boolean
+  paths?: ReadonlyMap<string, readonly AncestorRef[]>
 }) {
   return (
     <button
@@ -62,6 +67,7 @@ function EndpointCard({ role, endpoint, onOpen, pending, unreachable }: {
       <span className="w-10 text-[10px] font-semibold uppercase tracking-wide text-ink-muted flex-shrink-0">{role}</span>
       <span className="min-w-0 flex-1">
         <span className="block text-sm font-medium text-ink truncate">{endpoint.name}</span>
+        {paths && <EntityPath path={paths.get(endpoint.id)} />}
         {unreachable ? (
           <span className="block text-[11px] text-amber-600 dark:text-amber-400">Not on this view</span>
         ) : endpoint.type ? (

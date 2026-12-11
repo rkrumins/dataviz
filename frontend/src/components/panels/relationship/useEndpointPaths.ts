@@ -1,0 +1,87 @@
+/**
+ * Where each end of a relationship sits in the data: its ancestors, ROOT FIRST ([] = top level).
+ *
+ * A saved entity's are asked of the data source (usePlacementAncestry: batched, draft-aware through
+ * the provider). One still staged — a temp urn no server knows — climbs the canvas's own containment
+ * links to its first saved ancestor, whose path the data source gives. An absent id is not known
+ * yet: show "…", never a wrong path. Pass a memoised `ids` array.
+ */
+import { useMemo } from 'react'
+import { useCanvasStore, type LineageEdge, type LineageNode } from '@/store/canvas'
+import { usePersonaStore } from '@/store/persona'
+import { isContainmentEdgeType, normalizeEdgeType } from '@/store/schema'
+import { useViewContainmentEdgeTypes } from '@/hooks/useViewSchema'
+import { usePlacementAncestry } from '@/hooks/usePlacementAncestry'
+import { resolveEntityName } from '@/lib/entityDisplayName'
+import { isTempUrn } from '@/components/canvas/context-view/assignmentMutations'
+import type { AncestorRef } from '@/types/search'
+
+const NO_EDGES: LineageEdge[] = []
+const NO_NODES: LineageNode[] = []
+
+/** A staged end's climb: the staged ancestors above it (root first), and the saved one they hang
+ *  from — null when the climb reached the top. */
+interface Climb { saved: string | null; staged: AncestorRef[] }
+
+export function useEndpointPaths(ids: readonly string[]): ReadonlyMap<string, readonly AncestorRef[]> {
+  const containmentTypes = useViewContainmentEdgeTypes()
+  const mode = usePersonaStore((s) => s.mode)
+  const anyStaged = ids.some(isTempUrn)
+  // Read only while a staged end is shown: otherwise no canvas change re-renders the caller.
+  const edges = useCanvasStore((s) => (anyStaged ? s.edges : NO_EDGES))
+  const nodes = useCanvasStore((s) => (anyStaged ? s.nodes : NO_NODES))
+
+  const climbs = useMemo(() => {
+    const out = new Map<string, Climb>()
+    if (!anyStaged) return out
+    const parentOf = new Map<string, string>()
+    for (const e of edges) if (isContainmentEdgeType(normalizeEdgeType(e), containmentTypes)) parentOf.set(e.target, e.source)
+    const nodeById = new Map(nodes.map((n) => [n.id, n]))
+    const ref = (id: string): AncestorRef => {
+      const n = nodeById.get(id)
+      return { urn: id, displayName: n ? resolveEntityName(n.data, mode, id) : id, entityType: (n?.data.type as string) ?? '' }
+    }
+    for (const id of ids) {
+      if (!isTempUrn(id)) continue
+      const staged: AncestorRef[] = []
+      const seen = new Set([id])
+      let up = parentOf.get(id)
+      while (up !== undefined && isTempUrn(up) && !seen.has(up)) {
+        seen.add(up)
+        staged.unshift(ref(up))
+        up = parentOf.get(up)
+      }
+      out.set(id, { saved: up !== undefined && !seen.has(up) ? up : null, staged })
+    }
+    return out
+  }, [anyStaged, edges, nodes, ids, containmentTypes, mode])
+
+  const asked = useMemo(() => [...new Set([
+    ...ids.filter((id) => !isTempUrn(id)),
+    ...[...climbs.values()].flatMap((c) => (c.saved ? [c.saved] : [])),
+  ])], [ids, climbs])
+  const known = usePlacementAncestry(asked)
+
+  return useMemo(() => {
+    const out = new Map<string, readonly AncestorRef[]>()
+    for (const id of ids) {
+      const climb = climbs.get(id)
+      if (!climb) {
+        const path = known.get(id)
+        if (path) out.set(id, path)
+        continue
+      }
+      if (climb.saved === null) { out.set(id, climb.staged); continue }
+      const above = known.get(climb.saved)
+      if (!above) continue
+      const node = nodes.find((n) => n.id === climb.saved)
+      const saved: AncestorRef = {
+        urn: climb.saved,
+        displayName: node ? resolveEntityName(node.data, mode, climb.saved) : climb.saved,
+        entityType: (node?.data.type as string) ?? '',
+      }
+      out.set(id, [...above, saved, ...climb.staged])
+    }
+    return out
+  }, [ids, climbs, known, nodes, mode])
+}

@@ -54,6 +54,8 @@ import { useReviewTree } from '@/features/versioning/hooks/useReviewTree'
 import { pathOf, treeIdOf } from '@/features/versioning/model/reviewTree'
 import type { ChangeTreeItem } from '@/services/versioningApiService'
 import { canvasPlacement } from './canvasLookup'
+import { useEndpointPaths } from '@/components/panels/relationship/useEndpointPaths'
+import type { AncestorRef } from '@/types/search'
 
 /** A row closed: its name, and under it what it does. */
 const ROW_HEIGHT = 58
@@ -260,6 +262,13 @@ export function ReviewExplorer({ index, rows, narrowed = false, selected, onSele
     overscan: 8,
     getItemKey: (i) => items[i].key,
   })
+  // Where each end of the relationships on screen sits — asked for the rows drawn only.
+  const endKey = showTree ? '' : virtualizer.getVirtualItems().flatMap((v) => {
+    const ends = items[v.index].heading === null ? groups[rows[items[v.index].row]]?.ends : undefined
+    return ends ? [ends.source, ends.target] : []
+  }).join('\n')
+  const shownEnds = useMemo(() => (endKey ? [...new Set(endKey.split('\n'))] : []), [endKey])
+  const endPaths = useEndpointPaths(shownEnds)
   const focusRow = (key: string, at: number) => {
     // A run's first row brings its heading into view with it.
     virtualizer.scrollToIndex(at === 0 ? 0 : itemOf[at], { align: 'auto' })
@@ -397,7 +406,7 @@ export function ReviewExplorer({ index, rows, narrowed = false, selected, onSele
                   onFocus={() => onSelect(key)}
                   setsize={rows.length} posinset={item.row + 1} heading={headingLabel(headingOf(g))} reach={reach}
                   attention={needsAttention(g, problemIds)} problemIds={problemIds}
-                  path={pathNames(g)} onShowInTree={topDown ? () => showInTree(g) : undefined}
+                  path={pathNames(g)} onShowInTree={topDown ? () => showInTree(g) : undefined} endPaths={endPaths}
                   onReveal={onReveal} onDiscard={() => discard(key)} disabled={disabled} />
               </div>
             )
@@ -453,9 +462,26 @@ function groupFields(group: ReviewGroup): FieldChange[] {
   return out
 }
 
+/** A relationship's type, and where its two ends sit: "FEEDS · Sales › CRM → Finance". */
+function EdgeEndsSub({ group, paths }: { group: ReviewGroup; paths?: ReadonlyMap<string, readonly AncestorRef[]> }) {
+  const from = group.ends && paths?.get(group.ends.source)
+  const to = group.ends && paths?.get(group.ends.target)
+  if (!from || !to) return <>{group.edgeType}</>
+  const where = (p: readonly AncestorRef[]) => (p.length ? p.map((a) => a.displayName).join(' › ') : 'Top level')
+  // The row's name is "Source → Target"; a name that holds an arrow itself is left out of the tip.
+  const names = group.name.split(' → ')
+  const full = (p: readonly AncestorRef[], name?: string) =>
+    [...p.map((a) => a.displayName), ...(names.length === 2 && name ? [name] : [])].join(' › ') || 'Top level'
+  return (
+    <span title={`From: ${full(from, names[0])}\nTo: ${full(to, names[1])}`}>
+      {group.edgeType && <>{group.edgeType} · </>}{where(from)} → {where(to)}
+    </span>
+  )
+}
+
 function ReviewRow({
   id, group, level, current, onToggle, onLevel, onFocus, setsize, posinset, heading, attention, problemIds, onReveal, onDiscard,
-  disabled, depth, lead, inside, path, onShowInTree, reach,
+  disabled, depth, lead, inside, path, onShowInTree, reach, endPaths,
 }: {
   id: string
   group: ReviewGroup
@@ -480,6 +506,8 @@ function ReviewRow({
   /** Filtered, top-down: its containers, named — and opening the way down to it. */
   path?: string[]
   onShowInTree?: () => void
+  /** A relationship's ends, where each sits in the data (absent: not asked or not known yet). */
+  endPaths?: ReadonlyMap<string, readonly AncestorRef[]>
   /** Who a data change reaches — what an entity's row says it changes. */
   reach: DataReach
 }) {
@@ -507,7 +535,7 @@ function ReviewRow({
       )}
       sub={path?.length
         ? <span aria-label={`in ${path.join(', ')}`}>{path.join(' › ')}</span>
-        : group.kind === 'edge' ? group.edgeType : layout ? ONLY_THIS_VIEW : dataTagText(reach)}
+        : group.kind === 'edge' ? <EdgeEndsSub group={group} paths={endPaths} /> : layout ? ONLY_THIS_VIEW : dataTagText(reach)}
       summary={summary
         ? <ChangeSummary summary={summary} status="modified" kind={group.kind === 'edge' ? 'edge' : 'node'} />
         : <span className="block text-[11.5px] text-ink-secondary truncate"><SentenceView sentence={group.sentence} /></span>}

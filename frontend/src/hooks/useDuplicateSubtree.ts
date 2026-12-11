@@ -36,6 +36,7 @@ import { useGraphProvider } from '@/providers/GraphProviderContext'
 import { normalizeEdgeType } from '@/store/schema'
 import { ensureDraftOpen } from '@/features/versioning/model/ensureDraftOpen'
 import { generateId } from '@/lib/utils'
+import { endLabelOf } from '@/lib/endLabel'
 import {
   planDuplicate,
   type DuplicateSourceNode,
@@ -400,7 +401,7 @@ export function useDuplicateSubtree(opts?: UseDuplicateSubtreeOptions): UseDupli
         type: 'create_edge',
         targetId: tempId,
         after: { edgeType: edgeStep.edgeType, source: src, target: tgt },
-        summary: `Create ${edgeStep.edgeType} edge ${src} → ${tgt} (duplicated)`,
+        summary: `Create ${edgeStep.edgeType} edge ${endLabelOf(src)} → ${endLabelOf(tgt)} (duplicated)`,
         apply: async ({ provider: p, resolveTempId }) => {
           if (!p) return // local-only (no backend) — accept optimistically
           const resolvedSrc = resolveTempId(src) ?? src

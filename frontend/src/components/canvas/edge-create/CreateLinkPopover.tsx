@@ -17,6 +17,13 @@ import { motion } from 'framer-motion'
 import * as LucideIcons from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useCanvasStore } from '@/store/canvas'
+import { usePersonaStore } from '@/store/persona'
+import { isContainmentEdgeType, normalizeEdgeType } from '@/store/schema'
+import { resolveEntityName } from '@/lib/entityDisplayName'
+import { formatPath } from '@/components/canvas/context-view/header/search/dropdownModel'
+import { useEndpointPaths } from '@/components/panels/relationship/useEndpointPaths'
+import { EntityPath } from '@/components/panels/shell/EntityPath'
+import type { AncestorRef } from '@/types/search'
 import { useViewEntityTypes, useViewRelationshipTypes, useViewContainmentEdgeTypes } from '@/hooks/useViewSchema'
 import { deriveConnectableEdges, connectedEdgeTypes, type AllowedEdgeOption } from '@/services/ontologyPreflightService'
 import { relationshipLabel } from '@/lib/relationshipLabel'
@@ -72,6 +79,7 @@ export function CreateLinkPopover({ onCreateLink }: CreateLinkPopoverProps) {
   const entityTypes = useViewEntityTypes()
   const relationshipTypes = useViewRelationshipTypes()
   const containmentEdgeTypes = useViewContainmentEdgeTypes()
+  const mode = usePersonaStore((s) => s.mode)
   const { notify } = useAppNotifications()
 
   const ref = useRef<HTMLDivElement>(null)
@@ -90,7 +98,7 @@ export function CreateLinkPopover({ onCreateLink }: CreateLinkPopoverProps) {
     [nodes, sourceUrn],
   )
   const sourceType = (sourceNode?.data?.type as string) ?? null
-  const sourceName = (sourceNode?.data?.label as string) ?? sourceUrn ?? ''
+  const sourceName = sourceNode ? resolveEntityName(sourceNode.data, mode, sourceUrn ?? '') : sourceUrn ?? ''
   const sourceTypeSchema = sourceType ? typeById.get(sourceType) : undefined
 
   // Reset to the target step each time the popover (re)opens for a source.
@@ -124,28 +132,54 @@ export function CreateLinkPopover({ onCreateLink }: CreateLinkPopoverProps) {
   // Target candidates: every canvas node (visible + staged) except the source, filtered by name or
   // type name as the user types. Never a deleted one: a ghost is a deletion the draft already
   // saved, and a node marked for deletion goes on the next save — a link to either is refused.
+  // Each candidate says where it sits, so two of one name can be told apart — by the canvas's own
+  // containment links (every candidate is on the canvas: no lookup per row).
+  const where = useMemo(() => {
+    if (!isOpen) return null
+    const parentOf = new Map<string, string>()
+    for (const e of edges) {
+      if (isContainmentEdgeType(normalizeEdgeType(e), containmentEdgeTypes)) parentOf.set(e.target, e.source)
+    }
+    const byId = new Map(nodes.map((n) => [n.id, n]))
+    return (id: string) => {
+      const path: AncestorRef[] = []
+      const seen = new Set([id])
+      for (let up = parentOf.get(id); up !== undefined && !seen.has(up); up = parentOf.get(up)) {
+        seen.add(up)
+        const n = byId.get(up)
+        path.unshift({ urn: up, displayName: n ? resolveEntityName(n.data, mode, up) : up, entityType: (n?.data?.type as string) ?? '' })
+      }
+      return path.length ? formatPath(path).crumbs.map((c) => ('ellipsis' in c ? '…' : c.ancestor.displayName)).join(' › ') : ''
+    }
+  }, [isOpen, edges, nodes, containmentEdgeTypes, mode])
   const targets = useMemo(() => {
     const list = nodes
       .filter((n) => (n.data?.urn as string) !== sourceUrn && n.id !== sourceUrn)
       .filter((n) => !isGhostNode(n) && n.data?.isPending !== 'delete')
       .map((n) => ({
         urn: (n.data?.urn as string) || n.id,
-        name: (n.data?.label as string) || n.id,
+        name: resolveEntityName(n.data, mode, n.id),
         typeId: (n.data?.type as string) || '',
+        where: where?.(n.id) ?? '',
       }))
     const q = query.trim().toLowerCase()
     if (!q) return list
     return list.filter(
       (o) => o.name.toLowerCase().includes(q) || (typeById.get(o.typeId)?.name ?? o.typeId).toLowerCase().includes(q),
     )
-  }, [nodes, sourceUrn, query, typeById])
+  }, [nodes, sourceUrn, query, typeById, mode, where])
 
   const targetNode = useMemo(
     () => nodes.find((n) => n.id === targetUrn || (n.data?.urn as string) === targetUrn),
     [nodes, targetUrn],
   )
   const targetType = (targetNode?.data?.type as string) ?? null
-  const targetName = (targetNode?.data?.label as string) ?? targetUrn ?? ''
+  const targetName = targetNode ? resolveEntityName(targetNode.data, mode, targetUrn ?? '') : targetUrn ?? ''
+  // The source and the chosen target, each where it sits in the data.
+  const endIds = useMemo(
+    () => (isOpen && sourceUrn ? [sourceUrn, ...(targetUrn ? [targetUrn] : [])] : []),
+    [isOpen, sourceUrn, targetUrn])
+  const endPaths = useEndpointPaths(endIds)
 
   // Link-type options for the chosen pair (drawable lineage). Types already
   // connecting this exact source→target are disabled (mirrors EdgeTypePickerPopover)
@@ -260,9 +294,11 @@ export function CreateLinkPopover({ onCreateLink }: CreateLinkPopoverProps) {
         <TypeChip type={sourceTypeSchema} />
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-semibold text-ink truncate">Link {sourceName}</h3>
+          <EntityPath path={endPaths.get(sourceUrn)} className="text-[10px]" />
           <p className="text-[10px] text-ink-muted truncate">
             {targetUrn ? <>to <span className="text-ink">{targetName}</span></> : 'Choose what to link it to'}
           </p>
+          {targetUrn && <EntityPath path={endPaths.get(targetUrn)} className="text-[10px]" />}
         </div>
         <button
           onClick={close}
@@ -308,7 +344,9 @@ export function CreateLinkPopover({ onCreateLink }: CreateLinkPopoverProps) {
                 <TypeChip type={typeById.get(o.typeId)} />
                 <span className="flex-1 min-w-0">
                   <span className="block text-sm text-ink truncate">{o.name}</span>
-                  <span className="block text-[10px] text-ink-muted truncate">{typeById.get(o.typeId)?.name ?? o.typeId}</span>
+                  <span className="block text-[10px] text-ink-muted truncate" title={o.where || undefined}>
+                    {typeById.get(o.typeId)?.name ?? o.typeId}{o.where && <> · {o.where}</>}
+                  </span>
                 </span>
                 <LucideIcons.ArrowRight className="w-3.5 h-3.5 text-ink-muted/50 flex-shrink-0" />
               </button>

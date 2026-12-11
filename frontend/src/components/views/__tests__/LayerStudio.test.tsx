@@ -31,7 +31,7 @@ vi.mock('@/lib/queryClient', () => ({ getQueryClient: () => ({ removeQueries: vi
 // answer = "not in the graph".
 vi.mock('@/providers/GraphProviderContext', () => {
   const provider = { getNodes: vi.fn().mockResolvedValue([]) }
-  return { useGraphProvider: () => provider }
+  return { useGraphProvider: () => provider, useGraphProviderIfAvailable: () => provider }
 })
 
 // LayerStudio reads the data source's ontology to offer Auto-layer's candidate

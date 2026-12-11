@@ -7,11 +7,12 @@
  * cannot (it is feature-gated, or an older reader), each entity is asked alone — capped in number
  * and concurrency, so a view with thousands of placements never floods the server. Names come in
  * batches too. Returns urn → its ancestors, ROOT FIRST ([] = a root). An absent urn is UNKNOWN (not
- * answered yet, or the reader could not answer) — callers show "…", never a wrong path.
+ * answered yet, or the reader could not answer) — callers show "…", never a wrong path. Outside a
+ * graph provider nothing is asked, and every urn stays unknown.
  */
 import { useEffect, useRef, useState } from 'react'
 
-import { useGraphProvider } from '@/providers'
+import { useGraphProviderIfAvailable } from '@/providers/GraphProviderContext'
 import type { AncestorRef } from '@/types/search'
 
 const NONE: ReadonlyMap<string, readonly AncestorRef[]> = new Map()
@@ -22,7 +23,7 @@ const SINGLE_CAP = 200
 const SINGLE_CONCURRENCY = 6
 
 export function usePlacementAncestry(urns: readonly string[]): ReadonlyMap<string, readonly AncestorRef[]> {
-  const provider = useGraphProvider()
+  const provider = useGraphProviderIfAvailable()
   const [known, setKnown] = useState<ReadonlyMap<string, readonly AncestorRef[]>>(NONE)
   const askedRef = useRef<Set<string>>(new Set())
   // Bumped per graph. An answer is dropped only when it belongs to ANOTHER graph — never because the
@@ -31,8 +32,12 @@ export function usePlacementAncestry(urns: readonly string[]): ReadonlyMap<strin
   const noBatchRef = useRef(false)
   const key = [...urns].sort().join('|')
 
-  // A different graph: every answer belongs to the old one.
+  // A different graph: every answer belongs to the old one. Not on mount — there is nothing to
+  // forget, and the deferred clear would wipe an answer that came back within the frame.
+  const seenProviderRef = useRef(provider)
   useEffect(() => {
+    if (seenProviderRef.current === provider) return
+    seenProviderRef.current = provider
     generationRef.current += 1
     askedRef.current = new Set()
     noBatchRef.current = false
@@ -41,6 +46,7 @@ export function usePlacementAncestry(urns: readonly string[]): ReadonlyMap<strin
   }, [provider])
 
   useEffect(() => {
+    if (!provider) return
     const wanted = urns.filter((u) => !askedRef.current.has(u) && !u.startsWith('logical:'))
     if (wanted.length === 0) return
     wanted.forEach((u) => askedRef.current.add(u))

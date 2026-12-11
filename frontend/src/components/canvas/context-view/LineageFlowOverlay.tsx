@@ -13,6 +13,8 @@ import { LineMotionLayer } from './LineMotionLayer'
 import { useSchemaStore } from '@/store/schema'
 import { edgeTypeCopy, relationshipLabel } from '@/lib/relationshipLabel'
 import { formatUrnLabel } from '@/lib/urnLabels'
+import { useEndpointPaths } from '@/components/panels/relationship/useEndpointPaths'
+import { EntityPath } from '@/components/panels/shell/EntityPath'
 
 /**
  * Keep the previous viewport object when neither number moved.
@@ -2226,7 +2228,7 @@ export function LineageFlowOverlay({
       // Position above-right of the cursor; flip below if near top, left if near right edge.
       const margin = 18
       const panelW = 280
-      const panelH = 156
+      const panelH = 172
       let left = hoverMousePos.x + margin
       let top = hoverMousePos.y - panelH - margin
       if (left + panelW > window.innerWidth - 8) left = hoverMousePos.x - panelW - margin
@@ -2304,6 +2306,7 @@ export function LineageFlowOverlay({
                 {targetType && <p className="text-[10px] text-white/45 truncate">{targetType}</p>}
               </div>
             </div>
+            <HoverEndPaths source={edge.source} target={edge.target} />
 
             {hoveredRuleTags.length > 0 && (
               <div className="flex items-start gap-2 mt-2.5 pt-2 border-t border-white/[0.06]"
@@ -2649,4 +2652,24 @@ function FocusHitLayer({ visibleEdges, focusNodeId, hoveredEdgeId, highlightedEd
   ), [visibleEdges, effectiveNode, focusNodeId, isHighlightActive, highlightedEdges, hoveredEdgeId])
   if (focus.length === 0) return null
   return <HitLayer edges={focus} {...handlers} />
+}
+
+/** Where each end of a hovered line sits, once known — under its From / To. Its own component, so
+ *  the answers re-render this line alone, not the overlay. */
+function HoverEndPaths({ source, target }: { source: string; target: string }) {
+  const ids = useMemo(() => [source, target], [source, target])
+  const paths = useEndpointPaths(ids)
+  const from = paths.get(source)
+  const to = paths.get(target)
+  if (!from?.length && !to?.length) return null
+  const end = (path: typeof from) => (path
+    ? <EntityPath path={path} topLevel="Top level" className="flex-1 text-[10px] text-white/45" />
+    : <span className="flex-1" />)
+  return (
+    <div className="flex items-start gap-2 mt-1" data-testid="line-hover-paths">
+      {end(from)}
+      <span className="w-[22px] flex-shrink-0" aria-hidden />
+      {end(to)}
+    </div>
+  )
 }

@@ -20,8 +20,9 @@ const MEMBERS_PAGE = 50
 
 /** One of the entities compared: its name, and its entity type where the drawer knows it. `ident`
  *  is its ID, shown where a list opens on it — left out where it would repeat the name. One not
- *  loaded is named "Not loaded" (never by its ID), and can't be opened. */
-export interface Member { id: string; name: string; type?: string; ident?: string; notLoaded?: boolean }
+ *  loaded is named "Not loaded" (never by its ID), and can't be opened. `hint`: more about it, on
+ *  hover (a relationship's ends and where they sit). */
+export interface Member { id: string; name: string; type?: string; ident?: string; notLoaded?: boolean; hint?: string }
 
 export function ValueBreakdown({
   field, missing, memberOf, editable, onApply, onFill, onFocusNode, onOpenNode,
@@ -164,7 +165,7 @@ export function MemberList({ ids, memberOf, onFocusNode, onOpenNode, className }
         return (
           <li key={id} className="group/member flex items-center gap-1 pl-2.5 pr-1 py-1 rounded-md hover:bg-black/[0.03] dark:hover:bg-white/[0.04]">
             <span className="flex-1 min-w-0">
-              <span className={cn('block truncate text-sm', m.notLoaded ? 'italic text-ink-muted' : 'text-ink')}>{m.name}</span>
+              <span className={cn('block truncate text-sm', m.notLoaded ? 'italic text-ink-muted' : 'text-ink')} title={m.hint}>{m.name}</span>
               {m.ident && <CopyableId id={m.ident} className="-my-0.5" />}
             </span>
             {onFocusNode && (

@@ -37,7 +37,7 @@ getChildrenWithEdges.mockResolvedValue({
 vi.mock('@/providers/GraphProviderContext', () => {
   // Lookups are batched through getNodes; an empty answer = "not in the graph".
   const provider = { getNodes: vi.fn().mockResolvedValue([]), getChildrenWithEdges }
-  return { useGraphProvider: () => provider }
+  return { useGraphProvider: () => provider, useGraphProviderIfAvailable: () => provider }
 })
 vi.mock('@/hooks/useDataSourceSchema', () => ({
   useDataSourceSchema: () => ({

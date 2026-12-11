@@ -8,6 +8,8 @@ import { useEntityColorSet, useEntityTypeLabel } from '@/hooks/useEntityVisual'
 import { cn } from '@/lib/utils'
 import { IconButton } from '@/components/ui/Button'
 import type { Endpoint } from '../relationship/useEndpoints'
+import type { AncestorRef } from '@/types/search'
+import { EntityPath } from './EntityPath'
 
 /** An entity type as a small tag in the type's own colour. */
 export function EntityTypeTag({ typeId, className }: { typeId: string; className?: string }) {
@@ -45,8 +47,13 @@ export function CopyableId({ id, className }: { id: string; className?: string }
   )
 }
 
-/** An entity by name and type, its id beneath. */
-export function EntityRef({ endpoint, onOpen }: { endpoint: Endpoint; onOpen?: (id: string) => void }) {
+/** An entity by name and type, its id beneath — and, given `paths` (useEndpointPaths), where it
+ *  sits between the two. */
+export function EntityRef({ endpoint, onOpen, paths }: {
+  endpoint: Endpoint
+  onOpen?: (id: string) => void
+  paths?: ReadonlyMap<string, readonly AncestorRef[]>
+}) {
   return (
     <span className="block min-w-0">
       <span className="flex items-center gap-1.5 min-w-0">
@@ -63,6 +70,7 @@ export function EntityRef({ endpoint, onOpen }: { endpoint: Endpoint; onOpen?: (
         )}
         {endpoint.type && <EntityTypeTag typeId={endpoint.type} className="shrink-0" />}
       </span>
+      {paths && <EntityPath path={paths.get(endpoint.id)} />}
       <CopyableId id={endpoint.id} />
     </span>
   )

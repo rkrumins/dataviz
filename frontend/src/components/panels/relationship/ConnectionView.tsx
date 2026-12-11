@@ -28,6 +28,9 @@ import { DrawerBody, DrawerHeader, DrawerShell } from '../shell/DrawerShell'
 import { DrawerTopBar, KindBadge } from '../shell/DrawerTopBar'
 import { Bridge, Notice, TypeChip } from './RelationshipParts'
 import { useEndpoints, useOpenEndpoint, type Endpoint } from './useEndpoints'
+import { useEndpointPaths } from './useEndpointPaths'
+import { EntityPath } from '../shell/EntityPath'
+import type { AncestorRef } from '@/types/search'
 import type { GraphEdge } from '@/providers/GraphDataProvider'
 import { openInEdgeExplorer, relationshipCopy } from './relationshipModel'
 
@@ -58,6 +61,7 @@ export function ConnectionView({ target, onClose, resolveNode, onFocusNode, onLo
     ...[...allRelationships.slice(0, ROW_CAP), ...allRollups.slice(0, ROW_CAP)].flatMap((m) => [m.source, m.target]),
   ])], [target.source, target.target, allRelationships, allRollups])
   const endpoints = useEndpoints(ids, resolveNode)
+  const paths = useEndpointPaths(ids)
   const opener = useOpenEndpoint(onFocusNode, resolveNode)
   const color = useEdgeVisual(target.types[0] ?? '').strokeColor
   const label = target.types.length === 1
@@ -101,6 +105,7 @@ export function ConnectionView({ target, onClose, resolveNode, onFocusNode, onLo
           onOpen={opener.open}
           pendingId={opener.pendingId}
           unreachableId={opener.unreachableId}
+          paths={paths}
         />
         <p className="mt-3 text-xs text-ink-muted">
           Stands for <span className="font-semibold text-ink">{target.weight.toLocaleString()}</span>{' '}
@@ -184,6 +189,7 @@ export function ConnectionView({ target, onClose, resolveNode, onFocusNode, onLo
                       label={relationshipCopy(m.edgeType, relationshipTypes).label}
                       source={endpoints.get(m.source)}
                       target={endpoints.get(m.target)}
+                      paths={paths}
                       onOpen={() => openMember(m)}
                     />
                   ))}
@@ -222,6 +228,7 @@ export function ConnectionView({ target, onClose, resolveNode, onFocusNode, onLo
                     label={relationshipCopy(m.edgeType, relationshipTypes).label}
                     source={endpoints.get(m.source)}
                     target={endpoints.get(m.target)}
+                    paths={paths}
                     onOpen={() => openMember(m)}
                   />
                 ))}
@@ -256,14 +263,17 @@ function withBeneath(loaded: EdgeMemberRef[], read: GraphEdge[] | undefined): Ed
   return [...loaded, ...more]
 }
 
-function MemberRow({ member, label, source, target, onOpen }: {
+function MemberRow({ member, label, source, target, paths, onOpen }: {
   member: EdgeMemberRef
   label: string
   source?: Endpoint
   target?: Endpoint
+  paths: ReadonlyMap<string, readonly AncestorRef[]>
   onOpen: () => void
 }) {
   const color = useEdgeVisual(member.edgeType).strokeColor
+  const fromPath = paths.get(member.source)
+  const toPath = paths.get(member.target)
   return (
     <li>
       <button
@@ -284,6 +294,13 @@ function MemberRow({ member, label, source, target, onOpen }: {
             <span className="text-ink-muted flex-shrink-0" aria-hidden>→</span>
             <EndName endpoint={target} id={member.target} />
           </span>
+          {!(fromPath?.length === 0 && toPath?.length === 0) && (
+            <span className="flex items-center gap-1 min-w-0" data-testid="member-paths">
+              <EntityPath path={fromPath} topLevel="Top level" className="max-w-[50%]" />
+              <span className="text-[11px] text-ink-muted flex-shrink-0" aria-hidden>→</span>
+              <EntityPath path={toPath} topLevel="Top level" className="max-w-[50%]" />
+            </span>
+          )}
         </span>
         <ChevronRight className="w-4 h-4 text-ink-muted flex-shrink-0" />
       </button>

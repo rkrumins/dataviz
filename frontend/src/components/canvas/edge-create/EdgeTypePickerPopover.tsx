@@ -10,6 +10,10 @@ import { motion } from 'framer-motion'
 import * as LucideIcons from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useCanvasStore } from '@/store/canvas'
+import { usePersonaStore } from '@/store/persona'
+import { resolveEntityName } from '@/lib/entityDisplayName'
+import { useEndpointPaths } from '@/components/panels/relationship/useEndpointPaths'
+import { EntityPath } from '@/components/panels/shell/EntityPath'
 import { useRelationshipTypes, useContainmentEdgeTypes, useEntityTypes } from '@/store/schema'
 import { deriveConnectableEdges, connectedEdgeTypes } from '@/services/ontologyPreflightService'
 
@@ -28,6 +32,7 @@ export function EdgeTypePickerPopover({ sourceId, targetId, position, onPick, on
   const relationshipTypes = useRelationshipTypes()
   const containmentEdgeTypes = useContainmentEdgeTypes()
   const entityTypes = useEntityTypes()
+  const mode = usePersonaStore((s) => s.mode)
   const ref = useRef<HTMLDivElement>(null)
 
   const nodeType = (id: string) => {
@@ -36,12 +41,15 @@ export function EdgeTypePickerPopover({ sourceId, targetId, position, onPick, on
   }
   const sourceLabel = useMemo(() => {
     const n = nodes.find((x) => x.id === sourceId || (x.data?.urn as string) === sourceId)
-    return (n?.data?.label as string) || sourceId
-  }, [nodes, sourceId])
+    return n ? resolveEntityName(n.data, mode, sourceId) : sourceId
+  }, [nodes, sourceId, mode])
   const targetLabel = useMemo(() => {
     const n = nodes.find((x) => x.id === targetId || (x.data?.urn as string) === targetId)
-    return (n?.data?.label as string) || targetId
-  }, [nodes, targetId])
+    return n ? resolveEntityName(n.data, mode, targetId) : targetId
+  }, [nodes, targetId, mode])
+  // Each end where it sits in the data, so the two can be told apart from same-named entities.
+  const endIds = useMemo(() => [sourceId, targetId], [sourceId, targetId])
+  const paths = useEndpointPaths(endIds)
 
   const options = useMemo(
     () => {
@@ -87,6 +95,12 @@ export function EdgeTypePickerPopover({ sourceId, targetId, position, onPick, on
           <div className="min-w-0">
             <h3 className="text-sm font-semibold text-ink">Connect</h3>
             <p className="text-[10px] text-ink-muted truncate">{sourceLabel} → {targetLabel}</p>
+            {([['From', sourceId], ['To', targetId]] as const).map(([label, id]) => (
+              <div key={label} className="flex min-w-0 gap-1 text-[10px] text-ink-muted">
+                <span className="shrink-0">{label}</span>
+                <EntityPath path={paths.get(id)} className="text-[10px]" topLevel="Top level" />
+              </div>
+            ))}
           </div>
         </div>
       </div>

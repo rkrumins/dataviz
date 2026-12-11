@@ -57,6 +57,10 @@ import { useFeature } from '@/store/features'
 import { cn } from '@/lib/utils'
 import { edgeTypeCopy } from '@/lib/relationshipLabel'
 import { MOTION } from '@/lib/motion'
+import { useEndpoints, type Endpoint } from './relationship/useEndpoints'
+import { useEndpointPaths } from './relationship/useEndpointPaths'
+import { EntityPath } from './shell/EntityPath'
+import type { AncestorRef } from '@/types/search'
 
 // ============================================
 // Types
@@ -219,6 +223,15 @@ export function EdgeDetailPanel({
 
         return filtered
     }, [edges, edgeFilters, directionFilter, effectiveFocusedNodeId, nodeEdges])
+
+    // The ends of the edges this tab lists, by name and where they sit.
+    const shownEnds = useMemo(() => {
+        const shown = activeTab === 'selected' ? selectedEdges
+            : activeTab === 'highlighted' ? highlightedEdges : visibleEdges.slice(0, 100)
+        return [...new Set(shown.flatMap(e => [e.source, e.target]))]
+    }, [activeTab, selectedEdges, highlightedEdges, visibleEdges])
+    const ends = useEndpoints(shownEnds)
+    const paths = useEndpointPaths(shownEnds)
 
     // Get edge statistics (normalized for matching)
     const edgeStats = useMemo(() => {
@@ -549,6 +562,8 @@ export function EdgeDetailPanel({
                                 edge={edge}
                                 canEdit={canEdit}
                                 nodeMap={nodeMap}
+                                ends={ends}
+                                paths={paths}
                                 isExpanded={expandedEdgeId === edge.id}
                                 isHighlighted={highlightedEdgeIds.has(edge.id)}
                                 onToggleExpand={() => setExpandedEdgeId(
@@ -575,6 +590,8 @@ export function EdgeDetailPanel({
                                 edge={edge}
                                 canEdit={canEdit}
                                 nodeMap={nodeMap}
+                                ends={ends}
+                                paths={paths}
                                 isExpanded={expandedEdgeId === edge.id}
                                 isHighlighted={true}
                                 onToggleExpand={() => setExpandedEdgeId(
@@ -595,6 +612,8 @@ export function EdgeDetailPanel({
                                 edge={edge}
                                 canEdit={canEdit}
                                 nodeMap={nodeMap}
+                                ends={ends}
+                                paths={paths}
                                 isExpanded={expandedEdgeId === edge.id}
                                 isHighlighted={highlightedEdgeIds.has(edge.id)}
                                 onToggleExpand={() => setExpandedEdgeId(
@@ -671,6 +690,9 @@ interface EdgeCardProps {
     edge: LineageEdge
     canEdit: boolean
     nodeMap: Map<string, LineageNode>
+    /** Each end by name, and where it sits (useEndpoints / useEndpointPaths). */
+    ends: ReadonlyMap<string, Endpoint>
+    paths: ReadonlyMap<string, readonly AncestorRef[]>
     isExpanded: boolean
     isHighlighted: boolean
     onToggleExpand: () => void
@@ -684,6 +706,8 @@ function EdgeCard({
     edge,
     canEdit,
     nodeMap,
+    ends,
+    paths,
     isExpanded,
     isHighlighted,
     onToggleExpand,
@@ -868,14 +892,20 @@ function EdgeCard({
                 )}
             </div>
 
-            {/* Source → Target */}
-            <div className="px-3 pb-2 flex items-center gap-2 text-xs min-w-0">
-                <span className="truncate flex-1 min-w-0 text-ink-secondary" title={sourceNode?.data.label as string ?? edge.source}>
-                    {sourceNode?.data.label || edge.source}
+            {/* Source → Target, each by name and where it sits */}
+            <div className="px-3 pb-2 flex items-start gap-2 text-xs min-w-0">
+                <span className="flex-1 min-w-0">
+                    <span className="block truncate text-ink-secondary" title={edge.source}>
+                        {ends.get(edge.source)?.name ?? edge.source}
+                    </span>
+                    <EntityPath path={paths.get(edge.source)} />
                 </span>
-                <ArrowRight className="w-3 h-3 text-ink-muted flex-shrink-0" />
-                <span className="truncate flex-1 min-w-0 text-ink-secondary" title={targetNode?.data.label as string ?? edge.target}>
-                    {targetNode?.data.label || edge.target}
+                <ArrowRight className="w-3 h-3 mt-0.5 text-ink-muted flex-shrink-0" />
+                <span className="flex-1 min-w-0">
+                    <span className="block truncate text-ink-secondary" title={edge.target}>
+                        {ends.get(edge.target)?.name ?? edge.target}
+                    </span>
+                    <EntityPath path={paths.get(edge.target)} />
                 </span>
             </div>
 

@@ -23,9 +23,10 @@ beforeAll(() => {
 })
 
 vi.mock('@/lib/queryClient', () => ({ getQueryClient: () => ({ removeQueries: vi.fn(), invalidateQueries: vi.fn() }) }))
-vi.mock('@/providers/GraphProviderContext', () => ({
-  useGraphProvider: () => ({ getNodes: vi.fn().mockResolvedValue([]) }),
-}))
+vi.mock('@/providers/GraphProviderContext', () => {
+  const provider = { getNodes: vi.fn().mockResolvedValue([]) }
+  return { useGraphProvider: () => provider, useGraphProviderIfAvailable: () => provider }
+})
 
 // Domain contains Platform contains Table — only Domain is a declared root.
 const entityType = (id: string, plural: string, canContain: string[], canBeContainedBy: string[]) => ({

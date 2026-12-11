@@ -36,6 +36,13 @@ five times the changes.
   its entity types under "Only these types". Pick some, and the export holds only entities of those
   types, with the relationships whose ends are both of them; the export tray names the types. An
   export of a selection, or of a data source without version control, doesn't offer it.
+- **A relationship says where each of its ends sits.** Each end is named, with the containers above
+  it, top first (`Platform › Sales DB › Public`): a long path keeps its top and the two nearest, and
+  its tip holds the whole path. This shows wherever a relationship is looked at: the relationship
+  drawer (its two ends, and each relationship a line rolls up), the tip on a hovered line, the
+  Edge Explorer (which showed raw URNs), "Link to…", the type picker after drawing a link, and
+  Review & Save. An entity not saved yet is placed by the canvas's own links up to the first saved
+  container. Staged-change summaries name the ends instead of giving their URNs.
 
 ### Changed
 

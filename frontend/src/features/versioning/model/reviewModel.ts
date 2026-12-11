@@ -31,6 +31,8 @@ export interface ReviewGroup {
   typeId?: string
   /** A relationship's type. */
   edgeType?: string
+  /** A relationship's two ends, by id. */
+  ends?: { source: string; target: string }
   status: ChangeStatus
   changes: StagedChange[]
   sentence: Sentence
@@ -170,6 +172,7 @@ class Group implements ReviewGroup {
   name: string
   typeId?: string
   edgeType?: string
+  ends?: { source: string; target: string }
   status: ChangeStatus
   changes: StagedChange[]
   revealId?: string
@@ -180,6 +183,7 @@ class Group implements ReviewGroup {
     this.name = init.name
     this.typeId = init.typeId
     this.edgeType = init.edgeType
+    this.ends = init.ends
     this.status = init.status
     this.changes = init.changes
     this.revealId = init.revealId
@@ -227,6 +231,7 @@ export function buildReviewGroups(changes: readonly StagedChange[], lookup: Name
         : ends?.source && ends.target ? `${lookup.nameOf(ends.source)} → ${lookup.nameOf(ends.target)}` : c.summary,
       typeId: kind === 'node' ? (str(asObj(c.after).entityType) ?? lookup.typeOf?.(key)) : undefined,
       edgeType: ends?.type,
+      ends: ends?.source && ends.target ? { source: ends.source, target: ends.target } : undefined,
       status: statusOf(c.type),
       changes: [c],
       revealId: kind === 'node' && c.type !== 'delete_entity' ? key : undefined,
