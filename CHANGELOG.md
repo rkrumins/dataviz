@@ -120,6 +120,21 @@ five times the changes.
 
 ### Fixed
 
+- **A duplicated entity stays under its parent after Save.** Duplicate placed every copy in its
+  column as a saved placement. The reload after Save draws placements before links, so a copy of
+  an entity nested under a parent showed as a top-level row at the top of the column until the page
+  was refreshed. A copy is now placed only when its original sits apart from its parent (top level,
+  or in another column); otherwise it sits under its parent, before and after Save.
+- **Columns keep the order you give them.** A reorder could come undone:
+  - Saving the layout re-sorted the columns by an older number, so the saved order, and what
+    Publish merged, reverted the reorder. Publish now merges by the order shown and keeps a reorder
+    made on Published.
+  - Edit view could open with a layout up to a minute old and save it back over a reorder made on
+    the canvas. After a remove and an add, it also numbered the columns wrongly.
+  - Undoing an older column change restored every column as it was then; it now restores only the
+    column that change touched.
+  - Updating a template, or saving a view as one, took the order from where each column sat in the
+    stored list, not from the order shown.
 - **An import that puts a node under another parent moves it, instead of refusing it every run.**
   An edge row was matched alone, as an exact (source, target, type) or a new edge, while the write
   gate allows one parent per child. A file placing a child under another parent than the graph's
