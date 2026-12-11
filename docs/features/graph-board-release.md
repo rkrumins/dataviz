@@ -10,12 +10,30 @@ readers get with it on is in the [guide](/guide/graph-board).
 
 | Stage | Where | The switch |
 |---|---|---|
-| Merged | Every deployment | Off |
-| Pilot | A dev or UAT deployment of its own | On |
+| UAT | This release's branch, on a dev or UAT deployment of its own, before it merges | On |
+| Merged | Every deployment, once the [UAT shakedown](#the-uat-shakedown) holds | Off |
+| Pilot | The same dev or UAT deployment, from `main` | On |
 | Graduated | Production | On by default, then the current Graph canvas retires |
 
 The pilot needs a deployment of its own because a switch is one value for the whole deployment.
 Nothing turns it on for some workspaces or some people only.
+
+---
+
+## Release order
+
+1. **The way back ships first.** #720 ("A graph the new Graph board wrote stays published here")
+   merges into `main` and ships in a release of its own. That release is the one to roll back to
+   from this one ([Rollback](#rollback)).
+2. **This release's branch goes to a dev or UAT deployment** whose previous build holds #720, with
+   the switch on.
+3. **The [UAT shakedown](#the-uat-shakedown) holds there.**
+4. **This release merges, with the switch off.** Merging does more than add the canvas, whatever
+   the switch says: every deployment moves to FalkorDB 4.22.6 on its next deploy, the fixes to the
+   current Graph canvas apply to everyone, and the projector starts keeping the stored helpers on
+   every graph the platform owns.
+5. **The pilot carries on** on that deployment, from `main`.
+6. **Graduation**, once its [criteria](#graduation-on-by-default-in-production) hold.
 
 ---
 
@@ -126,6 +144,37 @@ to run each.
 
 ---
 
+## The UAT shakedown
+
+On the dev or UAT deployment, before this release merges:
+
+1. **Back up FalkorDB** (a copy of its RDB). The upgrade to 4.22.6 is one way.
+2. **Deploy this release's branch.** `INFO modules` shows `module:name=graph,ver=42206`. The
+   deployment's FalkorDB stays on 4.22.6 from then on, even if the app goes back to `main`.
+3. **The helpers' first fill.** Each versioned graph's watermark,
+   `GET /api/v1/{ws_id}/versioning/graphs/{graph_id}/watermark`, answers `helpers.ready: true`,
+   and `graphver_helpers_drift_total` stays at zero.
+4. **One planned FalkorDB restart** after those first fills
+   ([§7.5](/docs/falkordb-deployment#75-the-graph-boards-stored-helpers)). Then each Graph view's
+   top level is whole on the new canvas, and its counts match the Context View's.
+5. **Errors stay near zero** under **Administration → Telemetry → Errors**, in the row for **New
+   Graph canvas**.
+6. **Rehearse the way back:**
+   - Deploy the release that holds #720, and publish a change to a versioned graph. Its watermark
+     moves on (no "FalkorDB holds entities version history does not"), and the helpers' stamp on
+     the graph's key reads ready and dirty:
+     `GRAPH.QUERY <key> "MATCH (m:_GVHelperMeta) RETURN m.gxReady, m.gxDirty"` answers `true, true`.
+   - Deploy this release's branch again. Its readers count live (`helpers.ready: false`) until the
+     keeper's next look, at most `GRAPHVER_HELPERS_SCAN_SECS` later. Then `helpers.ready: true`,
+     and the counts match the Context View's.
+
+Rehearsed once on a local stack first, on FalkorDB 4.22.6: this release's build wrote the helpers;
+a build of `main` holding #720 published a change, marking the stamp dirty while `gxCc` still
+counted the old children; back on this release, readers counted live (3 children, not the stale 2)
+until the keeper wrote the helpers whole, and the next change kept them exact.
+
+---
+
 ## The pilot
 
 The pilot runs on a dev or UAT deployment of its own, with **The new Graph canvas** switched on in
@@ -199,9 +248,21 @@ it.
 - **The stored helpers stay, and stay correct.** The projector keeps them whatever the switch says,
   and every canvas reads them, not only the new one. To stop reading them, set
   `GRAPH_HELPERS_READS=0` on the API and restart it: every read then counts live.
+- **Going back to an earlier release: only to one that holds #720.** That build leaves the stored
+  helpers and their stamp alone, and marks the stamp dirty before it writes a graph the platform
+  owns. When this release comes back, its readers count live until the keeper has written the
+  helpers whole again. The [UAT shakedown](#the-uat-shakedown) rehearses it.
+- **A release without #720** counts the stamp as an entity. Its first verify on each graph the
+  platform owns holds that graph's changes back and, by default, rebuilds the graph in place, its
+  reads on Postgres meanwhile. Its changes also remove the helpers from the entities they touch,
+  while the stamp still reads ready. If a deployment went back that far anyway, mark each such
+  graph's stamp dirty before this release comes back
+  (`GRAPH.QUERY <key> "MATCH (m:_GVHelperMeta) SET m.gxDirty = true"`): its readers then count live
+  until the keeper has written the helpers whole.
 - **FalkorDB stays on 4.22.6.** The upgrade this release brings is one way: an RDB that 4.22.6
   wrote can't be loaded by 4.18. Take a backup before the upgrade; it is the only way back
   ([Upgrading to 4.22.6](/docs/falkordb-deployment#upgrading-to-4226-from-418-or-420-one-way)).
+  A build of `main` going back runs on 4.22.6 too; the shakedown's rehearsal checks that.
 
 ---
 

@@ -1546,6 +1546,13 @@ Every new capability ships behind its own switch, off by default.
   upgrade replicas before their master. Its first start builds every index again from the data,
   zeros included. `docs/FALKORDB_DEPLOYMENT.md` (§5c, *Upgrading to 4.22.6*) has the steps, and a
   check to run first on a graph another tool writes.
+- **Roll back only to a release that holds #720.** That release leaves the new Graph canvas's
+  stored helpers and their stamp alone, and marks the stamp stale before it writes a graph the
+  platform owns; when this release comes back, its readers count live until the helpers are written
+  whole again. A release without it holds back the changes of each graph the platform owns and
+  rebuilds the graph in place, its reads on Postgres meanwhile. "New Graph Canvas: Release
+  Criteria" (`docs/features/graph-board-release.md`) has the release order, the UAT shakedown that
+  comes before the merge, and the way back.
 - **Migrations** `20261120_1000_playground` through `20261126_1000_disc_analytics`, joined with
   main's line by `20261127_1000_merge_bulk_recipes` and `20261128_1000_merge_reusable` (nothing to
   run). They add the Playground role
