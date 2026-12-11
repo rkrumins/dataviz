@@ -12,7 +12,7 @@ from ..models.graph import (
     GraphNode, GraphEdge, NodeQuery, EdgeQuery,
     GraphSchemaStats, OntologyMetadata,
     ChildrenWithEdgesResult, ChildrenBatchParent, TopLevelNodesResult, NodePage,
-    TraceResult, TraceClosureResult,
+    TraceResult, TraceClosureResult, TypeCounts,
 )
 
 
@@ -576,6 +576,12 @@ class GraphDataProvider(ABC):
         scan nobody is waiting for still occupies the database.
         """
         pass
+
+    async def count_entity_types(self) -> Optional[TypeCounts]:
+        """How many entities of each type the graph holds, read live — or None
+        where this provider can't count them without a scan. The statistics
+        (``get_schema_stats``, collected in the background) answer then."""
+        return None
 
     @abstractmethod
     async def get_ontology_metadata(self) -> OntologyMetadata:

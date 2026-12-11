@@ -146,6 +146,7 @@ async def _amain() -> None:
         make_rollup_rebuild_hook,
         after_projection,
         resolve_aggregation_edge_types,
+        resolve_containment_edge_types,
     )
     # Provider-aware routing: each graph projects into its pinned provider instance
     # (registry host/port/creds), matching the per-provider read path and aggregation
@@ -159,7 +160,8 @@ async def _amain() -> None:
     projector = FalkorProjector(graph_factory, target_resolver=repair_projection_target,
                                 edge_types_resolver=resolve_aggregation_edge_types,
                                 on_rollups_stale=make_rollup_rebuild_hook(_get_agg_service),
-                                on_projected=after_projection)
+                                on_projected=after_projection,
+                                containment_resolver=resolve_containment_edge_types)
     worker = build_worker(
         projector, graph_factory, lanes=lanes, import_export=_import_export_service,
         consumer=os.getenv("HOSTNAME"),

@@ -197,3 +197,41 @@ def test_a_refused_index_is_asked_for_again_and_a_node_refusal_stops_the_set(mon
     asyncio.run(p._apply(client, nodes, edges, [], []))
     assert len([c for c, _p in client.calls if "CREATE INDEX" in c]) == 1
     assert not {k for k in projection._URN_INDEXED if k[1] == "gvt_loading"}
+
+
+def test_a_pass_that_keeps_a_keys_helpers_makes_each_labels_parent_count_index_too(monkeypatch):
+    """The keeper's backfill makes the parent-count index of every label it found; a label first
+    written after it gets one here, as its urn index does (once per instance, graph and label, and
+    again once the key is dropped), so its roots are sought through the index, not by a scan. Only
+    while the pass keeps the key's helpers (``HELPERS``): a customer's key gets no index of ours."""
+    from backend.app.providers import graph_generation
+    from backend.app.services.versioning.board_helpers import HELPERS, Helpers
+
+    monkeypatch.setattr(projection, "_URN_INDEXED", set())
+    monkeypatch.setattr(projection, "_PC_INDEXED", set())
+    monkeypatch.setattr(graph_generation, "bump_graph_generation", _bump)
+    p = _projector(_Svc({}))
+
+    def made(client):
+        return sorted(c for c, _p in client.calls if "CREATE INDEX" in c)
+
+    customer = _Client("gvt_customer")
+    asyncio.run(p._ensure_urn_indexes(customer, None, ["Table", "Column"]))
+    assert made(customer) == ["CREATE INDEX FOR (n:Column) ON (n.urn)", "CREATE INDEX FOR (n:Table) ON (n.urn)"]
+
+    owned = _Client("gvt_owned")
+    p._client = lambda *_a: owned
+    token = HELPERS.set(Helpers.of(["CONTAINS"]))
+    try:
+        asyncio.run(p._ensure_urn_indexes(owned, None, ["Table", "Column"]))
+        assert made(owned) == ["CREATE INDEX FOR (n:Column) ON (n.gxPc)", "CREATE INDEX FOR (n:Column) ON (n.urn)",
+                               "CREATE INDEX FOR (n:Table) ON (n.gxPc)", "CREATE INDEX FOR (n:Table) ON (n.urn)"]
+        owned.calls.clear()
+        asyncio.run(p._ensure_urn_indexes(owned, None, ["Table", "View"]))
+        assert made(owned) == ["CREATE INDEX FOR (n:View) ON (n.gxPc)", "CREATE INDEX FOR (n:View) ON (n.urn)"]
+        asyncio.run(p.drop_graph("gvt_owned"))
+        owned.calls.clear()
+        asyncio.run(p._ensure_urn_indexes(owned, None, ["View"]))
+        assert made(owned) == ["CREATE INDEX FOR (n:View) ON (n.gxPc)", "CREATE INDEX FOR (n:View) ON (n.urn)"]
+    finally:
+        HELPERS.reset(token)

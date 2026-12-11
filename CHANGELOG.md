@@ -403,6 +403,993 @@ Every new capability ships behind its own switch, off by default.
 
 ### Added
 
+- **The new Graph canvas** (`graphExplorerEnabled`, preview): Graph views open on the top-level
+  entities alone, and each opens in place.
+  - **Containment you can see:** an open entity's children are drawn inside it, level after level
+    (domain, system, application, container, table); a table lists its columns as rows. **Tree**
+    hangs the same open entities below their parent on lines instead — one switch, nothing closes.
+  - **Every relationship, at every level:** what you open brings its relationships with it.
+    Lineage arrives rolled up to what is drawn, and the view's other relationship types —
+    ownership, usage, references and so on — each come in their own colour, dotted, with a badge
+    naming them when lit, landing on the nearest card drawn for each end. Lines between the same
+    two cards spread apart. The **Legend** lists what is on the board with counts; you can hide a
+    kind, show it alone, or show them all again, and it is kept for you per view. Lines now show at
+    rest: the board has its own **Display › Edge density** (On hover, On click, Adaptive, All
+    edges), Adaptive by default — the Context View keeps its own.
+  - **Islands, an outline you read top down:** each open entity is headed like a summary card —
+    its glyph, its name in a deep shade of its type's colour, "Domain · 8 systems", the flows
+    crossing its edge as pills ("240 in", "1.2k out"), its owner and tags, Focus inside, Details,
+    its menu and the pill that closes it. Below the header sits what it holds closed, on shelves up
+    to six across (linked ones in their lineage's order, sources first), and below that what is open
+    in it: tables listing their columns side by side, and each open entity as a band as wide as what
+    holds it — so opening one never leaves holes around it, and a six-level dive reads as one tidy
+    page. An open domain is a region tinted in its type's colour, an open system a raised panel on
+    it; from the third level down an open entity is a section — a rail in its type's colour down its
+    left side and the faintest wash — so deep levels read like an outline's indents, never as boxes
+    in boxes. An open entity holding only one open entity is one island with it, its header naming
+    both ("Payments Hub › payments-hub-events"); a click on a name opens that level's menu. What a
+    container does not draw is a small stack of cards ("+28 more tables · Show more").
+  - **Flow:** the board laid out by its lineage alone, as a lineage tool would — no container is
+    drawn; what an open entity holds stands in its place, every card in one layering from sources
+    on the left to consumers on the right, each container's cards kept together in a column, and
+    the cards no lineage links in a grid below. Each card names where it sits
+    ("Finance › Payments Hub"), and a click on a name opens that level's menu, to close it or focus
+    inside it. Each column is headed, as the Context View heads its layers — Sources, each stage,
+    Consumers, and the cards no lineage links — with how many cards it holds. While lineage is
+    still landing nothing jumps: what you open appears where it was, and the board settles once,
+    in one glide. **Islands | Flow | Tree** sit on one switch, and a
+    view's default can be any of them.
+  - **Diving deep, no dead ends:** in the Tree, siblings read in their lineage's direction and
+    lines that run back along a lane, or between lanes, follow the empty gaps between lanes rather
+    than crossing cards. An open container that is empty or failed to load says so on its card
+    ("Nothing inside", "Couldn't load · Retry"). A container showing as many children as a window
+    may says "Showing 200 of 1,240 · Focus inside" — and focusing inside shows them all. Open
+    containers past what a restored board loads up front load as they come into view. Focused
+    inside, the entities nearest the scope are the first shown at its edges, and chips past 24 on a
+    side fold into one "+37 more" chip that keeps their lines.
+  - **A Tree you can present — an org chart:** every depth has its own lane, named at the board's
+    left ("1 Domains", "2 Systems", …). With nothing open, the top level is a grid of its domains —
+    the estate at a glance. An open entity becomes a summary card — larger, its name on a wash of
+    its type's colour, and a row of figures: how many it holds, its lineage in and out, its owner
+    and tags — with what it holds hanging in one row below it, centred under it, on branches that
+    shade from its type's colour into each child's ("Finance · 8 systems · 1.2k out" — the flows
+    crossing its edge, whatever is drawn inside it). A row keeps what is open and, beside it, the
+    two closed cards nearest it; the rest fold into a deck at the row's end ("+5 more systems"), a
+    small stack of cards that lists them, to show one in the row or open it — and what you select
+    or go to is never folded. The tree packs tight, a closed card right beside an open one,
+    whatever hangs below it, so a six-level dive fits one screen.
+  - **One card language, after the Context View's:** every card carries a bar of its type's colour
+    down its left edge, and washes from the left when pointed at or selected. While a hover lights
+    an entity's lineage, every card it does not reach steps back (the containers around where you
+    are stay lit). At rest, a line between siblings — in one island, along one row — reads as
+    usual, and a line that crosses the board stays quiet until you point at or select one of its
+    ends, so the board's structure is what reads first — as a plain hairline, not a dashed one.
+  - **Where you are, and getting there:** pointing at a card lights the containers around it —
+    each island rings and its header's bar and name turn the accent, as does a section's rail; the
+    Tree lights its route down from
+    the top and the lines below it, and in Flow the names on its path light — and pointing anywhere
+    inside an island lights that island. What you select keeps its place lit, and a trail at the
+    top of the board names where it sits ("Finance › Payments Hub › payments-hub-events ›
+    s3-prod"): pointing at a step shows it on the board (its island, its Tree branch, or in Flow its
+    cards wherever their columns put them), and a click selects it and goes there. **Going to an
+    entity** — the drawer's Locate, a search hit's Show on canvas, a step of the trail — now always
+    arrives: the board backs out of a focus that leaves it out, opens the way down, widens a window
+    that hides it (the 40th of 1,200 tables included) or, past a window's cap, focuses inside its
+    container; then it centres on it, and stays on it while the board settles around it.
+  - **The structure beside the board:** a panel at the board's left lists everything loaded as a
+    tree — every top-level entity, and under each open container all it has loaded, by name, with
+    how many each holds and what is not loaded yet ("Load 38 more"). It and the board are one:
+    opening or closing a row opens or closes the card on the board (and the other way round); a
+    click selects an entity and goes there; pointing at a row lights it on the board, and pointing
+    at a card lights its row and the rows above it; a bar marks what is in view, and what lies
+    behind a "+N more" or outside where the board is focused says so. A search keeps what matches
+    and what holds it. It works from the keys alone (↑ ↓ Home End, → ← to open, close or step,
+    ⇧→ for the next level, Enter to go there, Space to add to the selection), can be resized, and
+    hides from the toolbar's first button.
+  - **Calm:** opening one entity moves only what it must, gliding (in Islands, it opens below the
+    closed cards beside it, and those after it move up a place); zooming changes only how
+    much each card says (far out, the board reads like a map of titles) and never opens, closes or
+    moves anything. Switching between Islands, Flow and Tree morphs the board rather than redrawing
+    it: every card glides straight to its new place — into an island or out of one — while the card
+    you selected (or the one in the middle of the view) holds still on screen, the camera moving on
+    the cards' own curve. On a big board the cards nearest the middle of the view glide and the
+    rest move at once; with reduced motion, nothing glides.
+  - **At scale:** a container shows its first 12 children and a "+N more" tile; its first page
+    loads as it opens (or while the pointer rests on its chevron); **Open level** opens the next
+    level of everything shown, pausing every 2,000 entities.
+  - **Lineage:** the flows between what the board shows, landed on the card, row or "+N more" tile
+    that stands for each end — one line per pair, as heavy as the flows it carries, dashed where it
+    sums them up; flows into children not loaded yet reach the container's "+N more". A container's
+    children read in their lineage's direction, sources first, and keep that order once it has
+    landed. Pointing at a card, a column or a line lights its lineage — upstream and downstream in
+    the lineage colours — and steps the other lines back; a click opens it in the relationship
+    drawer. Lines follow Display › Edge density (On hover by default: ports mark where lineage is),
+    Line weight, Line motion and Direction.
+  - **Focus inside** a domain, a system or any container that holds more containers (its card's
+    hover tools or menu): the camera dives in and the board becomes what it holds, with a path to
+    step back out (`Graph › Finance › Billing`). Lineage with the rest of the graph waits at the
+    board's edges as chips — "Operations · 500 flows in" on the left, what flows out on the right —
+    and a click on one goes back out to it.
+  - **Arranged by hand, and kept:** drag a card (a frame by its header) and it stays where you let
+    it go — what was in its way steps aside, and its frame grows to hold it; **Arrange › Tidy up**
+    puts everything back in line. What you open, focus inside and move saves itself as you go, for
+    you, and a reload brings the board back as you left it. Editors can **save the board as the
+    view's default** — what everyone who hasn't arranged it first sees — and anyone can go back to
+    it (`PUT /views/{id}/arrangement`, on the published view).
+  - **Cards that say more:** each card carries its type's glyph, its name, its type and the system
+    it lives in ("Table · Snowflake"), and — only where the entity has them — its owner and tags;
+    a pill says how many it holds ("25 ›") and opens it. A table's columns show what kind of value
+    each holds, its type as the source names it (`decimal(15,2)`) and a mark on personal data.
+    Hover tools sit on a card's top edge; ports are small knobs where its lines meet it.
+  - **A map when zoomed right out:** past a fifth of full size, the board is read by a few blocks —
+    each domain (Islands), each level (Tree), each column of Flow — tinted over what they stand for,
+    their labels placed as a map's are (the biggest first, never one over another), saying how many
+    entities each holds; pointed at, what flows within it, in and out. A click flies into a block,
+    near enough to read.
+  - **Readable when zoomed out:** where a deep board sits, names keep about 11px on screen and the
+    rest steps back. A zoom pill (− 85% + · fit), a legend of what the lines and ports mean, and a
+    foldable map that flies to the card you click sit at the board's corners; the switch reads
+    **Islands | Tree**.
+  - The harness estate carries relationships beyond lineage (domains sharing with domains,
+    applications using applications, tables referencing tables), and its `dive` fixtures open six
+    levels in Islands and in the Tree and fail unless every level draws its relationships at rest.
+  - A harness (`npm run harness:graph`) drives it over a generated estate of millions of entities
+    with real pointer presses, and fails on overlaps, cards outside their frame, a zoom that moves
+    anything, lineage that reads right to left, or a hover that touches cards it does not light.
+  - **Measured at scale:** `npm run harness:graph:scale` runs the board's production build over a
+    scale estate of about 5.3 million entities — containers of 100,000 and 10,000 children, a type
+    that contains itself thirty levels deep, folders with two parents, a containment cycle — opening,
+    showing more, focusing inside, going to entities, opening levels and 300 random steps, and holds
+    every settled step to one no-overlap gate (no two siblings overlapping, children inside their
+    frame, no card drawn twice, every card exactly where the layout put it), recording how long each
+    step took, the longest task, memory and what the board did; a `graph-scale` workflow runs it on
+    every change to the board. `backend/scripts/bench_board_scale.py` seeds the same estate into
+    FalkorDB (its Python port held to the harness's by a golden sample) and times the board's
+    requests at 1, 4 and 8 readers with their plans, replies cut at the row cap and memory, plus
+    the measurements the back end's scale work rests on (`--spikes`).
+  - **The back end measured as the board asks:** the FalkorDB benchmark now sends the board's own
+    requests — search as the board searches (pages of 1,000, the containers of every match and the
+    path to each, and the first search after a write, which pays to read every label again) and
+    child batches as the board batches them — and `--profile` keeps the plan of every statement
+    the board sends, with each step's own time, by request. Its spikes measure what the back end's
+    scale work rests on: the top level read from a stored count of parents, ancestor chains from
+    whole paths only, a type's pages in the order the database stores it, and five ways of
+    finding names by their words and word starts, each checked against the exact answer, with
+    what it costs to build and to hold.
+  - **The benchmark's small reads, as production pays them:** before a query the provider reads
+    its graph's generation off the job-bus Redis, at most every two seconds and for at most a
+    quarter of one. The benchmark ran with no bus, so that read waited out its bound, and every
+    read after two quiet seconds paid 250 ms that production never pays: a 300-child page read
+    270 ms instead of 13. The benchmark's cache Redis now stands in for the bus.
+  - **Names for the board's stored helpers, and a name's words:** a graph's nodes will carry their
+    child and parent counts, a parent's generation and the words of their name (`gxCc`, `gxPc`,
+    `gxGen`, `gxAlt`), with a `_GVHelperMeta` stamp saying whether readers may trust them. The
+    names are reserved before anything writes them: never shown as properties or in a change's
+    rows, never stripped by a write, left out of a source graph's history copy and of an identity
+    merge, and staked on each graph with the platform's other names. A name's words are split the
+    same way in Python and TypeScript (`order_items`, `orderItems` and `ORDER ITEMS` all hold
+    `order` and `items`), held to one set of shared cases.
+  - **The projector keeps the board's helpers:** on a graph the platform owns, each statement
+    that adds or removes a containment relationship, or a node that holds one, keeps the counts
+    in that same statement: a relationship is counted where it is made (a re-sent one counts
+    nothing), each one deleted is counted once, a node's containment is released before it goes,
+    and a renamed, re-keyed or re-typed child moves its parents on a generation. Every node
+    written keeps its name's words. Which relationships contain is the graph's ontology's. A
+    customer's graph, and a pass that could not read its ontology, are written exactly as before.
+    A full replay, an owned graph written without the helpers, a statement held from before them
+    and a confirmed source change mark them doubtful, so readers will count live until they are
+    written whole again. Nothing reads them yet.
+  - **The board's helpers written whole, and trusted:** the projection lane looks over the keys
+    the platform owns every two minutes (`GRAPHVER_HELPERS_SCAN_SECS`; 0 turns it off), on one
+    worker at a time, and writes the helpers of each one readers may not trust yet: a key seeded,
+    rebuilt, adopted, loaded or moved, one whose ontology's containment changed, and one written
+    without them. It goes a window of node ids at a time, each under the graph's own projection
+    lock and only while no version waits to be projected, pausing as long as each window took so
+    reads come first; a restart goes on where it stopped. Past the last node it checks every node
+    holds its counts, makes the parent count's index, and marks the key ready in one statement,
+    only while nothing has marked it doubtful since. A customer's graph, a fork's, one in the
+    trash, one being built beside its key and one whose version control is still being enabled
+    are never written. `python -m backend.scripts.backfill_board_helpers --graph-id …` does one
+    graph now. Nothing reads them yet.
+  - **The board's helpers doubted at once, checked hourly, and one rule for readers:** once an
+    hour the projection lane checks each key whose helpers readers trust against a recount: a
+    thousand of its nodes drawn at random (each one's counts, generation and name's words), then
+    that every node holds its counts. A difference means something wrote the key behind the
+    projector's back without saying so: the key is marked doubtful, its readers and every cached
+    read of its data source are told at once, the drift is counted (`graphver_helpers_drift_total`,
+    which should stay at 0) and the helpers are written whole again. A pass that keeps other
+    helpers than the stamp's (the ontology's containment changed) doubts them too, and any mark
+    that turns a stamp readers trusted tells them. Readers will take the helpers by one rule: only
+    from a stamp that trusts them for the containment types they count by, and never while
+    `GRAPH_HELPERS_READS=0`, which sends every read live without a deploy. The watermark
+    (`GET …/watermark`) says whether a graph's reads take them (`helpers: {ready, version}`).
+    Nothing reads them yet.
+  - **The board's helpers count children, not relationships:** a container that holds a child
+    through two containment relationships — two containment types between the same two entities,
+    or a parallel copy left from before the projector merged them — has that child once, as the
+    board draws it and as the graph's own traversals count it. Stored, it counted twice: the board
+    would have offered "+1 more" that no page fills. A relationship now moves a count only where
+    it is the first containment between its two entities (made) or the last (deleted): each
+    statement reads how many join them before it writes. The backfill and the hourly check
+    recount the same way. The helpers' version moves to 2, so a key written under the first
+    meaning is written whole again before readers trust it. Nothing reads them yet.
+  - **Child counts read, not counted, where the board's helpers are trusted:** every read that
+    says how many children a container has — the top level, a container's page, the board's
+    batches, an entity's details, a type's page and a trace's entities — took each count by
+    walking that child's own children, row by row. On a graph whose helpers readers may trust,
+    each count is now the stored one; anywhere else, and the moment the helpers are doubted, it is
+    counted as before. A doubt also drops the graph's cached reads twice — at once, and again
+    eleven seconds later, by when every reader has read it — so no cached page outlives it. Each
+    read answers what it answered, except where a container holds the same child more than once
+    (a parallel copy, both spellings of a containment type): its page and its children list
+    (`GET /nodes/{urn}/children`) could count that child's own children more than once, where
+    the stored count, like the top level and an entity's details, takes each child once.
+  - **The top level found by its stored parent count, where the board's helpers are trusted:**
+    the top level read every entity of every type and walked each one's parents to keep those
+    with none, then did it all again for the total: the slowest read the board makes. On a graph
+    whose helpers readers may trust, each type's top-level entities are now looked up in the index
+    of their stored parent count, and the total in the same index; anywhere else, and the moment
+    the helpers are doubted, the top level is read as before. A type first written after the
+    helpers gets that index from the projector before its first entities are written. With no type
+    named (the board's own request), the top level also counted the platform's own bookkeeping (a
+    graph's projection record, the helpers' stamp) in its total, and gave it a place on a page
+    where it could not be shown; on either path it now leaves them out.
+  - **A page's lineage read without walking all of its containers:** a page of children read the
+    lineage between them by walking every relationship of each child and keeping the lineage
+    ones, so a container on the page walked all of its own children to find a few lines; it now
+    walks only the lineage relationships, in every spelling the graph holds them. And a batch of
+    pages (the board opening many containers at once) paid for its deepest page: each page is now
+    read only as deep as it starts, and a batch too big for one reply is split rather than cut
+    short.
+  - **Where-is-this answered without building every way up:** the chain of containers above an
+    entity (what traces, exports and the board's placement read) was found by building every
+    prefix of every upward path and sorting them all to keep the longest. On a graph whose child
+    and parent counts are trusted, only the ways up that can be the longest are built: those that
+    end at a top-level entity, at the walk's depth limit, or back at an entity already passed (a
+    containment loop). The answer is the same, through loops too, except where an entity's longest
+    way up comes back round to it: the graph store listed that loop back to front, and it now
+    reads the right way round.
+  - **Replies the graph store cuts short are counted, and the board's batches keep below the
+    cut:** FalkorDB returns at most `RESULTSET_SIZE` rows a reply and drops the rest without saying
+    so. The server's setting is now read when a graph is first reached; a reply that reaches it is
+    counted (`falkordb_replies_at_row_cap_total`, by statement) and logged once per statement every
+    10 minutes; and the children batch cuts its statements so that each reply stays below it. On a
+    server set below 10,000, a batch's pages could come back scrambled.
+  - **The Types tab's counts are live, and a draft's own:** each type is counted when the tab opens
+    (`GET /types/counts`; FalkorDB counts a type without a scan), where it showed the statistics
+    collected in the background, which lag behind edits and ignore a draft. In a draft the counts
+    take in what it created and removed, marked "≈" where some of its changes can't be accounted
+    exactly. Where the server can't count cheaply, the statistics answer, as before. The
+    statistics' tag counts are now whole: on the stock image they stopped at 10,000 tagged entities.
+  - **A large type is listed in the order the store keeps it:** in the Types tab, a type of 25,000
+    or more is paged by a cursor in the order FalkorDB keeps it (`POST /nodes/page` with
+    `order: "stored"`), where every page by name sorted the whole type on the server first. A page
+    reads a window of ids at a time and costs the same wherever it falls in the list. The list says
+    how it is ordered, and its find box still finds by name. A draft with changes of its own, and a
+    graph read from version control's tables, answer by name and say so, and the tab lists by name.
+    Every page now says how it is ordered (`order`, `nextCursor`).
+  - **The board keeps the server's order:** a container's children and the top level are ordered
+    as the server pages them (by name, character by character, then by id; an entity with no name
+    last), where the board sorted naturally and ignored case. A window now always shows the first
+    of the server's pages, and a page that lands later never moves what is drawn. Names with
+    capitals or digits sort differently than before: capitals first ("CRM" before "Campaigns"),
+    and digits one by one ("Billing 12" before "Billing 3").
+  - **A big container's pages cost the same wherever they fall:** where the board's helpers are
+    trusted, a container of more than 2,048 children is listed in a sorted set on the cache Redis,
+    in the order the server pages it, and a page is read from there, by position or by cursor,
+    then its children from the graph by id. A page of a 100,000-child container now takes about
+    4–6 ms anywhere in it, where the server sorted every child first (about 190 ms at position
+    50,000). A set lists only a container whose pages it gives exactly as the server does: every
+    child with a name of its own, held once, under one type. It carries the container's
+    generation, so after any change to which children it holds or how they sort, the next page is
+    read from the graph and the set is built again in the background. Without a cache Redis, or
+    while it fails, pages are read from the graph as before.
+  - **The board helpers' backfill finishes on large graphs:** it wrote each window's name words
+    by finding every node through a scan of the whole graph, once per node, so on a large graph
+    it never finished: it timed out on a graph holding a folder of 100,000 entities, which now
+    takes 12 seconds. Each node is now found by its id.
+  - **The benchmark times the board's reads on its helpers:** `--helpers` writes the board's
+    helpers whole before anything is timed, as the keeper writes a platform key's, and
+    `GRAPH_HELPERS_READS=0` times the same graph's reads live. The Types tab's rows are asked as
+    the tab now asks them: counts by type, and a large type's pages 50 at a time in stored order.
+    At `--roots 10` (731,822 entities), one reader, with helpers against live: the top level's
+    pages 8–12 ms against 3.3–6.5 s; a 100,000-child container's pages 10–14 ms anywhere in it
+    against 50–210 ms; the Types tab's counts and pages 2–4 ms (1.7 s, 0.4 s and 0.9 s as it asked
+    before). Still over PS3's targets: a batch of 50 parents (350–540 ms against 60), ancestor
+    chains (70–140 ms against 30) and a 300-child page (11–16 ms against 8). The helpers add 59 MB
+    (+8%). A top-level page that lists fewer entities than the estate holds there now fails
+    rather than counting as fast: on a graph reloaded from disk it came back empty, because
+    FalkorDB 4.18 loses the zeros its indexes held when it reloads them.
+  - **The top level stays whole when FalkorDB loads a graph again:** before 4.22.3, FalkorDB
+    loses an index's entries of 0 whenever it builds the index again from disk: on a restart, a
+    failover, a replica's full sync, or a copy of the graph (FalkorDB #3512). The top level found
+    by its stored parent count was looked up in such an index, so after a restart it came back
+    empty, and the board with it. The server's FalkorDB version is now read when a graph is first
+    reached, and read again from the new master after a failover. The top level is looked up in
+    the index only on 4.22.3 or later (not 6.x, which still loses them), and then from the master.
+    Anywhere else, or while the version can't be read, each type's top-level entities are found by
+    walking their parents, as on a graph without the helpers and at about that cost (seconds on a
+    large graph). Each such read is counted (`falkordb_roots_read_live_total`, by why), and logged
+    once every 10 minutes with the version found. The benchmark says which way it read the top
+    level, and loads another FalkorDB module from `FALKORDB_MODULE`.
+  - **Each type's names indexed by their words, for the board's word search:** on a graph whose
+    helpers the keeper writes, each type now gets a full-text index on its entities' name words
+    (the helpers' split words), with no stemming and no stop words. The keeper makes it once the
+    helpers are written, and at its hourly check on any type that has none (a graph made ready
+    before, a type new since, an index dropped). It never waits for the index to fill, and the
+    helpers' readiness never waits on it: if the index can't be made, that is logged and tried
+    again at the next check. Nothing reads it: asked for a word start, it can leave names out
+    without saying so (it reaches only the first 94 words a start begins, and words of deleted
+    names keep their places for a while — `docs/search-engine/S0_FINDINGS.md` §18). Reading it
+    exactly needs a list of the words that exist, a follow-up. On FalkorDB 4.22.6, at
+    `--roots 10` (731,822 entities), the 573,000 tables' index fills in 6–8 seconds in the
+    background, lookups by urn are as fast meanwhile, and every type's index adds 7 MB to a
+    592 MB graph.
+  - **Search by words, on the back end:** a search can ask for entities by the words of their
+    name (`match: "fulltext"`, on the name only): every word typed starts a word of the entity's
+    own name, whatever its case, a name split at spaces, punctuation, `snake_case`, `camelCase`
+    and digits, so `ledg ent` finds `ledger_entries` and `LedgerEntries`. It reads the words the
+    helpers keep of each name, tested in each statement, so its answers and its count are exact
+    for word starts of any length. It costs what a search by Contains costs: each type's index of
+    the words isn't read yet (above). On a graph whose helpers aren't trusted, each word matches
+    anywhere in the name instead, and a note says so. By relevance, names with exactly those
+    words come first. The stub provider answers it by the same rule. A draft's Review takes
+    main's answer for the entities the draft changed, and says so; a bulk edit checks its matches
+    again by Contains, each word anywhere in the name.
+    Rules, their counts, Connections searches, paths and the capped engine refuse it, as view
+    rules already did. CI's live job checks every answer against the Python reference, page by
+    page, and that no statement asks a full-text index.
+  - **Search by words on the board:** the new Graph canvas's search box now finds entities by the
+    words of their names: Look in is Name and Match is Words, so `ledg ent` finds
+    `ledger_entries` however deep it is. A description's, a tag's or a property's words are a
+    Look in away, by Contains; on the board both menus show to every reader, marked once changed
+    from Words in names, and Clear goes back to that. When the graph's names aren't kept as words
+    yet, so the answer matched each word anywhere in a name, an amber dot on Match says so and
+    its menu says why. The structure navigator, which shares the box, lists what is loaded as the
+    search matched it. Words is offered only in the board's box and, for a search that already is
+    one, in Refine; the other canvases' boxes are unchanged. When a search of several words finds
+    nothing, it offers no Contains (that would look for the text whole, not more of it). The
+    harness answers it by the same rule, and the front end's word matching and the note's words
+    are held to the back end's by shared cases.
+  - **The batch's target, restated:** PS3 set a batch of 50 parents' pages at 60 / 150 ms
+    (p50 / p95). Measured on FalkorDB 4.22.6 at `--roots 10`, with the helpers and one reader, a
+    batch takes 609 / 788 ms on a freshly seeded graph and 448 / 624 ms on the same graph loaded
+    from disk. FalkorDB answers its statements in about 206 ms of a median 517 ms; the rest is the
+    provider building up to 5,000 whole entities in Python. With the maintainer, the target is now
+    700 / 910 ms, the larger of each plus about 15%, and `board_budgets.json` says what it was and
+    why. The benchmark reads its targets from that file instead of a copy of its own, which had
+    drifted from it.
+  - **The board's reads at 5 million entities:** the benchmark's whole estate (5,326,381
+    entities, 6,129,904 relationships) on FalkorDB 4.22.6 with the helpers, one reader, warm,
+    p50 / p95 ms: the top level's first page 14 / 16 and a page at a cursor 10 / 13; a
+    100,000-child container's pages 13–16 / 20–24; a batch of 50 parents 564 / 611; a type's
+    pages 4 / 5; cold ancestor chains 89 / 101; a 300-child page 14 / 123 (the slow one holds
+    a table 20,000 lineage relationships point at); a search by words 24–31 s, as its index
+    isn't read yet. Writing the helpers took 18 minutes and added 5–6% memory. Loaded again
+    from disk (43 s), each type's roots read from the index equal a live count.
+    `board_budgets.json` keeps the run as `baseline5m`, and `docs/TESTING_AND_CI.md` says how
+    to run it. The benchmark now waits out a long save and a long load: redis-py 8 gives up on
+    a reply after 5 seconds and sends the command again.
+  - **A page's lineage among its siblings reads the parent once:** with the board's scope, the
+    statement that finds a page's lineage to its siblings named the parent in one MATCH and the
+    page's entities in a second, and FalkorDB planned the two as a Cartesian Product that sought
+    the parent again for every row. The parent is now bound once (`WITH p`). At 5 million
+    entities, the page holding a table that 20,000 lineage relationships point at took 37 ms
+    instead of 64, with the same answers on five domains; the rest is the walk over that table's
+    relationships.
+  - **Three 5M targets restated, and the misses agreed:** on the 5M key just written, the top
+    level's first page took 13.7 ms (p50) against PS3's 10, a page at a cursor 10.5 against 10,
+    and a 100,000-child container's page at a cursor 16.2 against 12. Loaded again from disk, the
+    same key answered in 8.4, 5.5 and 11.5 ms. A check on that key found why: the helpers' first
+    backfill adds four properties to every entity, and that alone slowed its reads (the
+    100,000-child page from 11.8 to 25.8 ms) until FalkorDB loaded the key again. With the
+    maintainer, those medians are now 16, 12 and 19 ms (the fresh numbers plus about 15%), and
+    `docs/FALKORDB_DEPLOYMENT.md` advises one restart after a key's first backfill. Three reads
+    stay short, agreed and left for the follow-ups `board_budgets.json` names: a page beside a
+    table 20,818 lineage relationships point at (14 / 123 ms against 8 / 20), ancestor chains not
+    yet cached (89 / 101 against 30 / 90), and a search by words, which takes seconds and, with
+    4–8 sessions, holds FalkorDB's query threads.
+  - **A child held twice is one child (R7.1):** two containment relationships between the same
+    two entities — two containment types, two spellings of one, or parallel copies — drew the
+    child twice on the board (at one spot, under one id, its other place left empty) and listed it
+    twice in the navigator; where the server counted the relationships, a container showed a
+    "+1 more" that no page could fill, or stopped loading pages before its last child. The
+    containment index every canvas shares now holds each child once for each parent, by its first
+    edge, and an entity that holds itself stays among its own children but is never placed by that
+    edge, so it no longer counts as its own parent. Every child count FalkorDB reads live counts
+    distinct children (`count(DISTINCT …)`), as the helpers already did, and so do the Postgres
+    readers of a draft or a past version (an entity, a children page, the top level). With the
+    preview off this fixes, on every canvas, on keys without helpers and in drafts: a container's
+    count and its "+N more" over a child held twice, whether all its pages are loaded, and the
+    entity drawer's count of loaded children; and an entity whose only containment is to itself
+    is no longer read as its own parent. Distinct counts cost nothing measurable: on the kept
+    731,822-entity key with every count live, each read the change touches (the top level, a
+    300-child page, the page holding the 100k folder, that folder's pages, the batch, nodes by
+    urn) took the same time before and after, within run-to-run noise.
+  - **Opened no deeper than 64 levels below the focus (R7.2):** a chain of containers opened one
+    inside another far enough (20,000 levels) overflowed the browser's stack ("Maximum call stack
+    size exceeded") and broke the board and the navigator. The board now opens no container 64
+    levels or more below the top, or below the container focused inside: one that deep is drawn
+    closed, its pill offers to focus inside it (which opens it there), its menu offers "Focus
+    inside to open", and Open level leaves it, and anything open inside it, alone. The navigator
+    opens rows as deep below the focus as the board does, and focuses inside a row past that. A
+    board under 64 levels is unchanged.
+  - **Lines and cards over every open frame, however deep (R7.3):** React Flow stacks what a frame
+    holds above the frame, so a frame stacks at its depth. A frame 21 or more levels below the focus
+    stacked over the lineage lines (a line ran under its background), a pointed card in a frame 32
+    or more levels down sank under it, and the zoomed-out overview went under frames from 41. Lines,
+    cards, a pointed card and the overview now stack above the deepest frame the board opens (none
+    64 levels down, R7.2), and the scale harness's geometry gate fails any frame stacked at or over
+    the lines, or anything else under the cards.
+  - **Containment loops on the board (R7.4):** an entity a loop brings back on the way down — a
+    container inside something it holds, or an entity that holds itself — is drawn as a loop tile,
+    "↻ Holds this", which goes to it. Before, it was left out while its container still counted it
+    as shown, and the focus of a board focused inside a loop was drawn again inside itself. The
+    navigator lists such an entity as a row that names where it is, and lists the focus at its top
+    when the focus sits in a loop (it listed nothing). Going to an entity whose way down starts in a
+    loop, or lies 64 or more levels below the focus, now focuses inside as far as it takes at once,
+    where it waited two seconds and then focused inside the whole way.
+  - **A trace or a reveal of very many (R7.5):** a trace whose board held more than about 150,000
+    entities at its top, or a reveal answered with as many relationships, failed with "Maximum call
+    stack size exceeded": each list was added in a single call. They are added one at a time.
+  - **Deep nesting stays readable (R7.6):** an island whose header merges a chain of more than
+    three levels names the first and the last, with "…" between them; pointing at the "…" lists the
+    levels it hides. Before, each level took its own step and pushed the island's own name out of
+    the header. The structure navigator stops indenting after eight levels: deeper rows keep the
+    eighth level's indent and rails, and carry a level chip ("L12"). Before, a row 30 levels down
+    began 426 px in.
+  - **Three ways the board left entities out (found by R7.7's property tests):** a board focused
+    inside an entity that holds itself drew that entity again at the top of its own board; it is
+    now a loop tile there, as wherever else a loop brings an entity back. Two containers that hold
+    each other, each recorded first as the other's parent, were drawn nowhere — nor anything under
+    them — when other open containers held them too, and those showed tiles pointing at nothing;
+    the loop is now drawn from where the board first reaches it. And a child two open containers
+    hold was drawn in neither when the one it belongs to sits at the 64-level cap, drawn closed
+    (R7.2), because the board also reaches it by a shorter way; it is now drawn in the other.
+  - **The Tree's top grid makes room for summary cards (found by R7.7's property tests):** with
+    nothing hanging below the top level, an open card that holds nothing is drawn as a summary
+    card, wider than a closed one, and the grid spaced every card at a closed card's width, so it
+    overlapped the card beside it. Each column is now as wide as the widest card.
+  - **Containment ranges from level 2 pass no entity twice (R7.9):** where containment loops — two
+    folders inside each other — a search for what lies two or more levels inside an entity, or
+    above it, could go round the loop: with L1 and L2 inside each other and L3 in L1, "inside L1,
+    from level 2" found L3, by L1 → L2 → L1 → L3. FalkorDB 4.20 and later follow a range by
+    trails, which never take a relationship twice but may pass an entity again (4.18 could already
+    end a route on an entity it had passed). Every engine now counts a route only when it passes no
+    entity twice, as lineage ranges past one hop already did, and so does the reference the engines
+    are held to; a new live test in CI's live job holds them to it over loops, diamonds and
+    folders with two parents (45 of its 192 cases differed before). With the preview off this
+    fixes saved searches, views and rules that ask for ancestors or descendants from level 2;
+    ranges from level 1, and containment without loops, answer as before. The check makes those
+    statements longer (the largest the test sends parses at 3,124 against 1,992, where the
+    service allows 200,000) and its 192 cases about a tenth slower on its small key.
+  - **The board's cards named for a screen reader (R8.2):** a screen reader met each card, island
+    and section of the new Graph canvas as an unnamed "group". The board is now named "Graph
+    board", and each card by its name as the card shows it (the business label in the Business
+    view). Each is described by what it is and how it stands, as its type line, pill, marks and
+    ports show it — "System, open, 6 applications, selected, 2 matches inside, edited in this
+    draft, 3 flows in, 2 out" — and a staged rename reads true at once. A "+N more" tile, a deck,
+    an alias or loop tile and a boundary chip are named by their buttons; a loading skeleton, and
+    an open container that only passes its one child through, draw nothing to name and are
+    hidden. Keyboard focus draws a ring around the card, kept in forced colours: about 3 px on
+    screen however far out the board is zoomed, and with the card as it is zoomed in — 2 px at its
+    thinnest, where the cards show in full, 3 px at 100%. The focused card rises above its
+    neighbours as a pointed one does.
+  - **The board from the keyboard (R8.2):** the board was a tab stop for every card it drew — up
+    to 4,000 presses of Tab to get past it — and no key moved from one card to the next. It is now
+    one stop, on the card last selected (or the first): Tab reaches it, then that card's own
+    controls, then leaves the board. ↑ and ↓ step through the cards in reading order — through
+    each open container before the card after it, and in Flow column by column — and Home and End
+    go to the first and the last. Each selects the card it lands on (with Ctrl or ⌘, none), and
+    while a key is held the selection waits until it is let go. → opens a closed container or
+    steps into an open one; ← closes it, or steps out to what holds the card. Space adds the card
+    to the selection or takes it out; Enter or Space on a "+N more" tile or a deck presses it.
+    F2, Enter, F, C, Delete and T act on the card with focus as on one clicked (Delete and T on
+    the whole selection when the card is part of it). A card off screen is panned on before it
+    takes focus, and when the card with focus goes — closed, deleted, folded into a deck — focus
+    moves to the card nearest it, never to the page. React Flow's own keys, and its spoken hint
+    about selecting and moving nodes, are off on the board.
+  - **A card's menu from the keyboard (R8.2):** Shift+F10 or the menu key opens the focused card's
+    menu at the card, as a right-click there does. Focus goes to its first item; ↑ and ↓, Home and
+    End move through it; Esc closes it and gives focus back to the card. The board's menu is read
+    as a menu of items — a switch on an item's row as a checkbox — and an item that can't be chosen
+    still takes focus, so its reason is read. Each button that opens a card's menu says so, and
+    takes focus into the menu and back. "Search inside" joins a container's menu, so every tool a
+    card shows when pointed at is in it. A right-click on a card now also puts focus in its menu.
+  - **A card's tools for the keyboard too (R8.2):** the card holding keyboard focus shows the tools
+    the pointer brings up — Focus inside, Search inside, Trace, Details, its grip and link handle
+    in a draft — and they stay while Tab moves into them. An open container's link handle shows in
+    its header, and a section's header tools show, the same way. A card a click focused shows
+    them only under the pointer, as before.
+  - **The board says what changed (R8.2):** a screen reader hears what each action did — "Finance
+    opened, 8 inside", "Finance closed", "Showing 24 of 340 in Orders", where a go-to landed
+    ("Now at Orders, in Sales"), where focusing inside or backing out left the board, the
+    arrangement, a trace begun and left, and a selection of several ("3 selected"). Focus moves
+    aren't said, since each card is read as it takes focus, and neither is what a notice or the
+    trace's progress already says.
+  - **Focus kept after an action (R8.2):** focus no longer falls to the page when an action
+    redraws what had it. A card's pill keeps focus as the card opens into a frame and closes
+    again; in Flow, opening hands it to the first card inside. Backing out from the crumbs puts
+    it on the container left. An alias, loop or boundary tile, the selection trail, an overview
+    block and a deck's pick move it to the card they lead to. A trace moves it to what was traced
+    and, on leaving, back to the card it was on. A card that goes (deleted, closed, folded into a
+    deck) passes it to what it holds, else its nearest neighbour. Focus in the navigator stays
+    there, and once the reader moves focus off the board, nothing pulls it back.
+  - **The board's keys from the navigator (R8.2):** the navigator no longer keeps the board's keys
+    to itself. In its list, T traces, F opens the Lens on, F2 renames, C starts a link from, and
+    Delete or Backspace deletes, the row the keys are on — selected first, as a card is — and `?`,
+    `/`, Esc and ⌘0–3 do what they do on the board. The keys the list takes (the arrows, Home, End,
+    Space, Enter) go no further. What a search found elsewhere in the graph is reached with ↓ too:
+    landing on a hit warms its way up, Enter goes there, and the keys follow it to its row once it
+    is loaded. The Structure and Types tabs each name a panel that is there. After a rename, from
+    F2 or a card's menu, focus goes back where it was: the card, or the navigator's list.
+  - **Decks, a table's columns, and a card's grip and link handle from the keyboard (R8.2):** a
+    deck's list (Tree's stack of folded cards) is read as a list of its cards, named by its
+    heading: from its find box or the list itself, ↑ and ↓ move through it, Enter shows the card in
+    its row, and → or Shift+Enter shows it and opens it. A table's columns are read as a list,
+    "Columns of accounts", each column named with its type and marks. → steps into it from the
+    table's card, at the selected column or the first; ↑ and ↓, Home and End move and select (with
+    Ctrl or ⌘, only move); Space adds a column to the selection; ← goes back to the card. F2, T,
+    Delete and the other keys act on the column the list stands on. A click on a column now puts
+    the keys there too — before, they stayed with the table's card, so F2 or Delete after clicking
+    a column could act on the table. In a draft, Enter on a card's grip asks where to move it, and
+    Enter on its link handle opens "Link to…"; a column's link handle is for the pointer only (C,
+    or the menu's "Link to…", link from the keyboard). When "Move to another parent" or "Link to…"
+    closes, focus goes back to the card, from the menu as from these keys.
+  - **The card keys in the `?` sheet, names that say what they show, and focus kept as the drawer
+    opens (R8.2):** the board's `?` sheet listed none of the keys for its cards. A new group, "On
+    the board's cards", lists Tab, the arrows, Home and End, Space, Shift+F10 and a deck's keys,
+    and in a draft the Edit group adds Enter on a card's grip (move it to another parent) and on
+    its link handle ("Link to…"); the sheet scrolls in a short window. A card's pill, a "+N more"
+    tile, the zoom percentage and a column showing its ID were named in other words than they
+    show, so someone using voice control couldn't reach them by saying what they saw. Each is now
+    named with what it shows — "Open Finance, 8 systems", "+28 more tables, Show more", "85% —
+    zoom to 100%", "id, urn:col:orders.id, bigint". Where selecting opens the details drawer, ↓
+    onto a card near the board's right edge lost focus to the board: the drawer narrowed the board
+    and the card was no longer drawn. The board now pans that card back into view, and it keeps
+    focus. Zooming back in no longer leaves outlines — keyboard focus, a change, a search match —
+    as thick as they were zoomed out.
+  - **The new Graph canvas falls over on its own, and says so (R8.3):** an error in the board used
+    to reach the view's own boundary: "This view encountered an error", the raw message, and a
+    Retry that brought the same error back; and the board's code, loaded once a deploy had
+    replaced it, stayed broken until the page was reloaded. The board now has its own fallback,
+    under the versioning bar and the restored-draft banner, which stay up. It says "The new Graph
+    canvas ran into a problem", keeps the raw message behind Details (with Copy details), and
+    offers **Reload the canvas**, which mounts it afresh, and **Open on the current Graph
+    canvas**, which opens that view on the current canvas for the rest of the visit, with a notice
+    over it and **Back to the new Graph canvas**. Anything staged in a draft is kept. The board's
+    code is fetched again if it fails to arrive, then the page reloads once; if it still can't be
+    downloaded, the fallback offers **Reload the page**. Each error is reported to telemetry as a
+    new `client.error` event — where it broke, the error's name, its message with URNs, email
+    addresses, ids and long numbers taken out, and the names of the components it broke in, at
+    most three a page load — and Admin → Telemetry lists them under "Errors — what broke, and how
+    often". Its "events total" still counts the docs and tour signals only.
+  - **The new Graph canvas has its own guide page (R8.4):** "The New Graph Canvas (Preview)"
+    (`/guide/graph-board`) says how to open it level by level, find and go to any entity, read its
+    lineage, trace from it, arrange it and keep it, edit on it in a draft, use it from the keyboard,
+    and what isn't there yet. The switch's "Learn more", the view page's help and the board's
+    keyboard shortcuts lead to it. Five pages that said only a Context View traces with its dock,
+    has the Lens or takes edits, or that a Graph view is "positioned freely", now say what holds
+    with the preview on; the Context View's banners are listed for the new canvas too; and the API
+    guide documents `PUT /views/{id}/arrangement`.
+  - **What it takes for the new Graph canvas to leave preview (R8.5):** "New Graph Canvas: Release
+    Criteria" (`docs/features/graph-board-release.md`, in the developer docs) sets out every target
+    it was measured against, met, restated or missed, with each agreed miss's follow-up; the checks
+    that gate a merge; the pilot, on a deployment of its own with the switch on; the four things
+    that must hold before it is on by default in production; and how to take it back. The browser's
+    five agreed misses join `frontend/scripts/graph-budgets.json` under `missed`, and
+    `graph-scale.mjs` prints each as an agreed miss while it stays within the worst run agreed, and
+    as MISSED past it. The release notes are `docs/RELEASE_NOTES_2026-12-10_graph-board-preview.md`.
+  - **"Graph board at scale" catches regressions in its timings, and reports on every pull request
+    (R8.6):** each timing in `frontend/scripts/graph-budgets.json` has a CI ceiling (`ci`): the
+    larger of its target and the worst of 24 CI runs plus 25%, rounded up (first screen 2,710 ms,
+    press to paint 380, the longest task 190, the lines at 100,000 loaded 114, a pan frame 84, Fit
+    510; the rest at their targets). On CI, a run of every fixture fails past one; the targets still
+    print as met or missed for the local run on the production build, which is the release bar. The
+    workflow no longer filters pull requests by path: it looks at what the pull request changed,
+    and passes at once, with a notice, when that is none of what the fixtures measure, so the check
+    can be made required. The nightly churn is not held to the ceilings.
+  - **Leaving a trace gives the board's camera back exactly, again (R8.7):** with the structure
+    panel open, leaving a trace could leave the camera where the trace had it, at the trace's zoom
+    and nudged up or down. The panel comes back as the trace goes, so the board's size changes,
+    and the keeper of keyboard focus (R8.2) took that for the board narrowing beside the card with
+    focus and moved the camera to it, cutting short the board's own move back. While the board
+    moves its own camera, the keeper now reaches no card against it; it waits until the move has
+    landed, and moves the camera only if the card still isn't drawn there. Found by the real-app
+    walk; a test holds it.
+  - **A pan away from a clicked card stays where it was put (R8.7):** clicking a card gives it
+    keyboard focus, and the details drawer opening beside the board narrows it. The keeper of
+    keyboard focus (R8.2) compared the board's size with its size when the card took focus, so once
+    a later pan took the card off screen, it took the culling for the narrowing's and brought the
+    camera back to the card: a reader couldn't pan away from a card they had clicked. It now brings
+    a card back only when the board, as big as when the card was last in view, would still show it,
+    and a narrowing that leaves the card in view resets that size. Found by the visual fixtures
+    (`where:flow`); two tests hold it.
+  - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
+    canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
+    container, a top-level entity past the first page, inside a containment cycle — in about a
+    tenth of a second over a 40 ms link. Only its path is loaded (one store update: the entities on
+    it, the containment between them and its lineage) and drawn: each container on the way keeps
+    the step beside its window rather than widening to it, so going to the 50,000th child draws
+    one card, not fifty thousand. Warming a search hit up loads its path without moving anything on
+    the board, and the shared reveal of the other canvases no longer loops on a containment cycle.
+  - **Search the whole graph from the board:** the toolbar's box is the Context View's — its top
+    matches with each hit's path, `/` to type, ⌘⇧F for every result grouped by the type of the
+    top-level entity it sits in, then by that entity — over the whole data source and as deep as
+    the board drills (its searches ask for 64 levels, not the view's display depth; the current
+    Graph canvas asks nothing and searches exactly as before).
+    Matches are outlined and what holds none steps back; a closed container says how many it holds
+    ("✦ 622"), an open one in its header; a "+N more" or a Tree deck says how many matches it hides
+    and, asked, shows the container's own beside its window. **Search inside** any container from
+    its header, its card's tools or its "+N more" ("Find in these"). Going to a hit draws its path
+    alone, in about a fifth of a second however deep. The structure panel's find box is the same
+    search: what is loaded filters the tree, and what the graph holds beyond it lists below
+    ("Found elsewhere in the graph", each with its path), a click away on the board.
+  - **Browse by type:** the structure panel's Types tab lists every entity type of the view with
+    how many the graph holds; a type opens to its entities a page at a time from the server, with a
+    find box over them, and a click goes there on the board. On the 5.3-million-entity harness:
+    4.2 million tables counted, a page of them in 0.2 s, one found by name in under a second.
+  - **Lighter with a thousand cards drawn:** cards off screen stay undrawn through every open,
+    close and glide (the board gives each its size, so nothing is measured to find out), a
+    container's children are sorted only while it is open and once per page, and the structure
+    panel scrolls to a selection once rather than on every change. Over the scale harness's
+    200-step churn (about 1,000 cards drawn, 11,000 loaded) the longest task per step fell from
+    305 to 109 ms (p50; 604 to 332 ms p95) and a step settles a third sooner. `graph-scale.mjs`
+    takes `--steps`, `--unminified`, `--profile=a-b` and `--trace=a-b` to show where a run's time
+    goes.
+  - **Lines that cost what is drawn, and hovers that cost no more than they show:** a container's
+    "+N more" stands for everything it does not draw — one holder the board asks about, not each
+    child behind it — so what the board asks and lays lines over grows with what is drawn, never
+    with what is loaded (two "+N more" still meet); lines that come out the same are kept, so
+    nothing redraws them. Lines dim and light at once rather than fading: a fade was an event per
+    line, so with a thousand cards drawn every hover sent thousands. Cards gliding under a still
+    pointer no longer light up as they pass. Over the scale churn's steps 100–200, click to next
+    paint fell from 504 to 232 ms (p50; 1,232 to 464 ms p95).
+  - **No frame lost to a line's dashes:** a dashed or dotted line — a roll-up, a link — carries
+    at most 80 dashes: a longer one keeps its pattern, its dashes wider apart (as a long line,
+    seen from far, reads anyway), and only a line short enough marches when lit. Chrome strokes,
+    measures and rasterises a dashed line dash by dash, so one long dashed line across a big board
+    could cost a second of a frame. The wide stroke a pointer finds a line by is no longer painted either (it
+    was half of what the board painted). On the scale harness, opening a container with a
+    thousand cards drawn that took 6 s (one 1.3 s frame) now takes 1 s, its longest task 78 ms;
+    over the whole 200-step churn, click to next paint is 136 ms (p50; 224 ms p95, from 1,056)
+    and the board's longest task 71 ms (124 ms p95, from 710).
+    `graph-scale.mjs` reports the board's longest task apart from the harness's stand-in server,
+    prints each long task's make-up under `--trace`, and takes `--css=` to try a rule's effect.
+  - **Open level on a wide board:** a level too wide to open at once opens a checkpoint's worth
+    at a time — about 2,000 entities, the containers nearest the view first — and asks, as All
+    levels does: Load 2,000 more, Load everything, or Stop here. It never draws past 4,000 cards:
+    there it stops and says so (focus inside a container to open more of it). On the scale
+    harness, Open level over 800 top-level entities drew 4,620 cards and loaded 27,740 entities in
+    one pass (3.5 s, one task of 840 ms); it now opens the nearest 20 in a second, and Load
+    everything stops at 3,996 cards. The Context View's Open level is unchanged.
+  - **Walked in the real app:** `node scripts/graph-live.mjs` sets up a workspace over the demo
+    graph, its aggregation and a Graph view through the API, switches the preview on and walks the
+    board in Chromium as a reader would — three levels opened, Islands, Flow and Tree, a search and
+    its hit, the Types tab, Focus inside and back, a card dragged and the page reloaded, the view's
+    default saved and cleared, Business and Technical — failing on a console error, a failed
+    request, an overlap or a step that does not land. Its first runs found one fault, fixed: for
+    three seconds after you went to an entity, the camera kept going back to it as the board
+    settled, so a Fit, a zoom or a drag in that time was undone. Now the camera follows it only
+    until you do something. Likewise, the board frames itself once more when its lineage first
+    lands only if you have not touched it yet: a press or a key before then (a chevron, the zoom
+    pill, "+N more") keeps the camera where you put it, instead of zooming out to fit everything.
+  - **Trace on the board:** press **T** on what is selected (up to 25 entities), Shift +
+    double-click a card or a column, or use a card's **Trace** hover tool, the menu's **Trace
+    Lineage** or the drawer's **Root Cause**, **Impact** and **Full Lineage**. The board becomes the
+    trace, drawn in Flow with a column per hop: what you traced in the middle ("Focus"), what feeds
+    it to the left ("1 up", "2 up"…), what it feeds to the right. Each card wears its part — what
+    you traced in the accent, upstream and downstream in the lineage's colours, the containers the
+    flow only passes through stepped back — and says how much inside it is on the lineage ("4 on
+    this lineage"); entities the board never loaded are drawn from the trace. Opening a card, Show
+    more and the depth (Trace settings) change only the trace: nothing is asked for again within
+    what was walked. From the press of T the board is read-only — nothing is edited, moved or
+    arranged, and Focus inside, search inside and the layout switch wait — and the menu adds to the
+    trace, removes from it or traces from a card. **Esc** (once a popover over the board has closed)
+    or **Exit trace** gives the board back exactly as it was: what was open, the selection, the
+    camera. A trace never writes what the board has loaded; a test holds the board to that.
+  - **The trace's dock and history on the board:** while a trace is open, the trace dock sits at
+    the foot of the board, as in the Context View — what was traced and how far it reaches, the
+    sides and depth read, its starting points (each can be taken out), **Share** (a link that
+    opens the trace as it is, open cards and all) and **Export and save** (CSV, JSON, or kept in
+    this browser, saying what changed since when it is opened again). Each trace of a view is kept
+    in its history with its depth and what was open: the dock's back and forward go through them,
+    and the list under **Trace** picks one up again, beside the traces you kept. A link with a
+    trace opens it as the view opens, once; leaving it frames the board. The zoom and the map rise
+    above the dock. None of it writes what the board has loaded.
+  - **The Focus Lens on the board:** **F** opens the Focus Lens on the one entity selected, as the
+    toolbar's Lens does, and a card's menu opens it too (**Focus Connections**). Its **Trace**
+    traces, on the board, from what you picked in it. Its **Show on canvas** draws the path you
+    walked in it on the board — up to the last 24 entities walked to, each one's way opened as going
+    to it opens it — then frames them together and selects where the walk ended; what could not be
+    drawn is said. While a trace holds the board, the Lens offers no Show on canvas: drawing would
+    load into the trace. The harness's screenshots (`trace`, `trace:dark`), the scale run (a whole
+    domain traced, within the board's 4,000 cards) and the real-app walk ("Trace a column, then
+    leave") each trace, then leave, and check that the board comes back as it was.
+  - **Safe to edit in a draft, with Review & Save on the board:** in a draft you may write (with
+    editing on), **N** and the command palette's **Create** (⌘⇧P, now on the board) open the
+    hierarchy builder in the board's right rail, and what it makes appears inside its parent at
+    once, beside the parent's window. The tool row's **Review & Save** opens over the board, with
+    **Undo** and **Redo** (⌘Z, ⇧⌘Z); saving keeps the board as it was — what was open stays open,
+    the selection and the drawer stay on the same entities under their saved ids — and asks for its
+    lineage again. Stepping through the changes (from Review & Save or the version bar) goes to each
+    on the board, and the drawer's **Choose a new parent…** works here. What the draft changed wears
+    the canvases' colours on cards, columns, islands and sections — new in green, edited in orange,
+    deleted in rose and struck through (with what it holds), dashed until saved, solid once saved
+    on the draft — and a closed container, a "+N more" or a table's hidden columns holding a change
+    say **Changed inside**. A relationship drawn in the draft reads new; one deleted in it leaves the
+    board, even where a roll-up counted it. On Published, and while a trace holds the board, none of
+    it is offered and the editing keys do nothing — from the very press of T. What a draft made is
+    never asked of the server: opening it shows what was made inside it ("Nothing inside" else), and
+    its lineage, a trace, the Lens and a search inside wait until it is saved, and say so; a view's
+    default arrangement never names it.
+  - **Editing from the board's menus and keys:** in a draft you may write, a card's menu leads with
+    **Rename** (or F2) — the name edited in place, over the name itself, the business label in the
+    Business view — and offers **Add Child Entity**, **Duplicate…**, **Link to…**, **Move to another
+    parent…**, **Delete from data** and **Ask about this**; a selection of several adds **Compare &
+    edit N…**. ⌘D copies an entity with everything inside it, and Duplicate… chooses what comes
+    with the copy: the copy appears beside the original, with **Undo**. The Delete key and Delete
+    from data stage the delete as one step, with a notice that offers **Undo** and **Review &
+    Save**. A right-click on the empty board offers **Create Entity Here** ("Add inside …" when the
+    board is focused inside a container) and **Select All**; on a line, **Edit Edge** opens what it
+    stands for, and a line that is one relationship can also be reversed or deleted. A selection
+    gets the selection bar (Compare & edit, Trace, the Lens for one, Details where a click does not
+    open them), and the drawers' **Locate all** shows every entity on the board. On Published and in
+    a trace the menus read, and offer none of it. Duplicate… no longer asks the server about what a
+    draft made, on any canvas.
+  - **Moving an entity by its grip:** in a draft you may write, a card's hover tools — and an open
+    container's header — carry a grip. Drag an entity by it onto another and it moves inside it: a
+    change to the data, staged for Review & Save, with a notice that offers **Undo**. A chip under
+    the pointer says what a drop there would do ("Move inside Billing · changes the data", "Move to
+    the top level · changes the data") or why it can't (a type that can't hold it, a type that
+    needs a parent, a container deleted in this draft), and where it would land wears a ring. The
+    empty board is the top level — or the container the board is focused inside; a "+N more" or a
+    deck stands for its container. **Esc** puts it down, the board pans near its edge, and the
+    click a drop makes selects nothing. A plain drag of a card still only arranges the view. None
+    of it on Published, in a trace, or for what the draft deletes.
+  - **Drawing links on the board:** in a draft you may write, a pointed card — and a table's column,
+    an island's or a section's header — carries a link handle on its right edge. Drag from it onto
+    another card, column or header: when one relationship type fits, the two are linked at once,
+    with a notice that names the link ("Linked Orders → Billing · Feeds") and offers **Undo**; when
+    several fit, a picker asks which. While a link is in hand the pointer aims, lines are seen
+    through, and the card under it says whether a drop there would link. **C** turns the Connect
+    tool on (click a card, then what it links to), or, with one entity selected, links from it;
+    the menu's **Connect To…** does the same, and the reminder at the board's top can find the
+    target by name instead. **Esc** steps back. Several at once: a selection dragged onto a card
+    (or a card onto a selection) asks how to link them, and the selection bar's **Link…** links the
+    selection to entities picked on the board. Every link is staged for Review & Save. The tool
+    row's **Properties** opens the Property Manager, and search results can be edited in bulk —
+    every match, or what was picked. None of it on Published or in a trace, and a trace begun
+    mid-link puts the link down.
+  - **Editing on the board, checked in a browser:** the graph harness can open a draft on its view
+    (`draft=1`), and four of its screenshots edit in one: `edit` (and `edit:dark`) — systems
+    renamed, added and deleted, two changes already saved on the draft, and a closed domain that
+    changed inside, each marked; `grip` — a system held over another domain by its grip, the chip
+    saying what the drop would do; `connect` — a link drawn onto another system, and the picker
+    asking which type; `review` — Review & Save over the board. The real-app walk
+    (`node scripts/graph-live.mjs`) turns version control on for its data source, then edits in a
+    draft: a rename, a new dataset moved into another container by its grip, a link, Review & Save,
+    a reload into the draft — all of it still there — and the draft discarded.
+  - **A line no longer takes the press meant for a header it crosses:** lines are drawn over open
+    islands' and sections' headers, and a line passing over one — often a line from a card near
+    the island's edge, curving back to the top level — took the press meant for its close pill or
+    tools, and opened the line's details instead. Where a line crosses a header or a button on the
+    board, it now yields: the press reaches what lies beneath.
+  - **A card renamed on the board stays in view:** a container shows its children in order by
+    name, the first dozen with "+N more" for the rest, so a new name could move a card past them
+    and out of sight the moment it was renamed. A card renamed with F2 or the menu's Rename now
+    stays drawn, at its new place in the order. After a reload it takes its place like any other
+    card, and the "+N more" holding it says that something inside changed.
+  - **Display rules on the board:** the view's display rules paint the board as they paint the
+    Context View. A card, island or section a rule matches takes the rule's tint and frame (solid
+    or dashed), and a table's columns take theirs row by row, alongside a row's selection and
+    search marks. The rule's chips name it: in a card's facts line, as dots on its type line where
+    there is no room for one, and on an open island's header. A relationship a rule matches is
+    drawn in the rule's colour, width and dash, and is never dimmed. A change mark outranks a
+    rule's tint and frame; in a trace, lines take no rule's look. The Property Manager's counts now
+    resolve on a Graph view (they stayed at "Counting…"). The graph harness shows all of it with
+    `rules=1`.
+  - **The board's Display menu:** it now offers what the board draws to, from the Context View's
+    own controls: density, entity icons, line weight and lineage colours, and in the Technical view
+    line motion, frosted cards and arrow markers. A Reset puts back what the menu shows (the
+    Business view doesn't offer it for the Technical view's settings). The board follows each
+    switch, where before it ignored them: without the type badge a card keeps its type's dot and
+    drops the word; without icons, cards, islands, sections and a table's columns show no glyph;
+    frosted cards let lines show through, without the blur the Context View's cards use, since the
+    board can draw 4,000 of them. The toolbar's Lineage switch now hides and shows the board's
+    lineage, as the legend does, and the canvas tour's lineage step finds it. These settings are
+    shared with the other canvases, as before; the Graph and Hierarchy canvases' menus are
+    unchanged.
+  - **The board's status, where the Context View keeps it:** the top of the board is now the
+    Context View's status stack, and its banners show on the board in the same words, pushing the
+    board down rather than covering it. They say when:
+    - connections are still catching up;
+    - summaries are missing;
+    - a read hit its cap;
+    - the graph store refused part of a read under its per-query limits, with a link to adjust
+      them for system administrators;
+    - the store is failing over;
+    - what is shown is the last known good copy;
+    - a rebuild is under way;
+    - relationships failed to load, with Retry;
+    - no containment types are configured;
+    - a subset view can't list its matches.
+
+    The provider's pill now sits in the stack instead of over the toolbar's search. The connect
+    pill and the selection trail share one lane under it, the pills first, so neither covers the
+    trail. Bottom right, one column above the trace dock holds the tab's memory, what this view has
+    loaded, and the map; the selection bar keeps clear of it. The memory shows when the tab is
+    heavy, or always with the Display menu's new "Show memory usage". The view badge no longer
+    floats over the board on layered-lineage views.
+  - **The board's empty states, keys and shortcuts:** the board says it is empty only once the
+    view's load has come back with nothing, never under the overlay of a load that failed or is
+    still warming. A blank (hand-built) model opens on the Context View's "Start building", which
+    opens a draft; in its draft it offers "Add your first entity", with its first steps in the
+    bottom-right column. On the board:
+    - ⌘0 (Ctrl+0 elsewhere) fits the board, as the zoom pill's Fit and the Display menu's Fit now
+      do alike, never closer than 110%; ⌘1–3 zoom to 50%, 75% and 100%;
+    - Esc closes the drawer (the entity's or the relationship's), then puts the search away, after
+      a trace and after any dialog open over the board;
+    - ⌘I opens and folds the trace's dock;
+    - `?` lists the board's keys (its edit keys only where it takes edits), with a way to the app's
+      Help, which `?` opens everywhere else. A keyboard button beside the zoom opens the same list.
+  - **The search's Show only and Hide on the board:** the search token's segments now apply to the
+    board, as they do in the Context View. Show only draws the matches and what holds them; Hide
+    draws all but the matches. The selection, and each entity gone to while the filter stands,
+    stay drawn. A container's "+N more" (a table's footer, a Tree deck) says how many the search
+    left out, apart from what Show more can bring; one standing only for what was left out offers
+    nothing to show. The top of the board is filtered too, behind its own tile. Lines from what
+    is left out end on that tile, as for a window: a filter hides cards, never flows. Hide offers no
+    "✦ N matches" on its tiles, and only Highlight steps the board back around the matches.
+  - **Filter columns on a table's card:** "Filter columns…", in an open table's hover tools and in
+    its menu, puts a box in place of its name. A moment after the last key the rows narrow to the
+    columns whose name, as the view shows it, holds what was typed. While the table has columns no
+    page has brought, the server is asked for its matches among them (up to 100), which are listed
+    with the rest. The footer counts them ("6 of 150 match", with a "+" while more may match on the
+    server) and offers Show more past the window; with none, a row says "No columns match". Enter
+    or a click away keeps the filter, as a chip on the card's type line; Esc or its × clears it. A
+    filter lasts while the board is open, is never saved, and narrows the board, never a trace.
+    Lines from the columns it leaves out end on the footer.
+  - **The Technical view's extras on the board:** with IDs shown, a table's columns show their
+    identifiers, as the Context View's rows do — on a line below the name, each row taller by it, or
+    beside the name at minimal density. A card's hover tools offer More, which opens its menu, as
+    the Graph canvas's toolbar does. The Business view has neither.
+  - **The rest of the board's chrome, checked in a browser:** eight more of the graph harness's
+    screenshots — `rules` (and `rules:dark`): display rules' tints, frames and chips on cards and
+    columns, and a relationship rule's lines; `status`: a banner over the board, the connect pill
+    and the selection trail in the stack, and the memory gauge, Data loads and the map down the
+    dock; `empty`: a blank model's "Start building", and `empty:failed`: no word of empty over a
+    load that failed; `filter`: a table's columns narrowed, matches from the server among them;
+    `isolate`: Show only, at the top and inside; `shortcuts`: `?`, Esc and ⌘0. The real-app walk
+    puts a display rule on its view and finds its tint and chip on SILVER's datasets, then filters
+    a dataset's columns, shows only what a search matches, fits the board with ⌘0 and opens the
+    list of keys.
+  - **The structure keeps its names while a draft opens:** the board reads a draft's graph afresh,
+    and for a moment the structure's rows showed each entity's identifier and a stand-in icon in
+    place of its name and its type's look. Each row now keeps the name and look it was listed with
+    until the list follows the board.
+  - **A trace has the camera from the press of T:** the board frames itself once more a moment
+    after its lineage first lands. A trace begun in that moment no longer gets that frame, neither
+    over its own framing while it runs nor over the camera it gives back on the way out.
+  - **The structure no longer holds on to every board it has shown:** each handler it kept between
+    renders held the render it was made in — the loaded graph as it stood then, and the handlers
+    kept in that render, back to the first. A long session kept every past copy of what the board
+    had loaded: after the scale harness's 300 random steps, 446 MB. Its handlers are now made once
+    and call the latest: the same steps hold 116 MB, the board's own share 99 MB. The scale
+    harness reports the board's heap apart from its stand-in server's and fails past a budget.
+  - **The board no longer holds on to every board it has drawn:** the structure's fault, in the
+    board itself. Each function the board kept from one render to the next held the render it was
+    made in, and the functions kept in that render, back to the first: after the scale harness's 300
+    random steps, 43 MB of past boards. Its handlers, and the actions its cards call, are now made
+    once and call the latest; the functions it reads while drawing are made from just what they read.
+    The same steps now hold 65 MB, the board's own share 48 MB (116 and 99 before); the scale
+    harness's budget for it falls from 124 to 60 MB.
+  - **An entity two open containers hold is drawn once:** each drew a card of its own — the same
+    entity twice, each container making room for it. It is now drawn in the container the board
+    first found it in, when that one shows it (the one Go to, the selection trail and the filters
+    follow, so opening another never moves it), else in the first open one in reading order; an
+    entity at the top of the board stays there. Every other open container shows a card in its
+    place, "Shown in Billing ›": pointing at it lights the entity, and a click goes there. A table
+    lists such a column as before. Flow, which draws no containers, draws the entity once, with its
+    path.
+  - **The board draws no more than it has room for:** 4,000 cards held only for Open level and the
+    trace; opening a container whose open containers were remembered, Show more, Load more at the
+    top, a restored board, a go-to and Focus inside could each draw past it. Room now goes to the
+    top of the board first, then to open containers in the order they were opened. One opened past
+    it draws what fits and a tile saying so — "Showing 3 of 30 · The board is full · Focus inside" —
+    and nothing already drawn moves to make way; closing something gives its room to the next in
+    line. Show more and Load more ask for room first, and say "The board is full — focus inside, or
+    close something" when there is none; top-level entities past it are counted on the top's tile,
+    which then opens the search. A restored board loads only what it has room to draw, and a go-to
+    draws its step beside a full container's cards. The scale harness fills the board and fails
+    past 4,600 cards (the budget, plus what was asked for by name and the tiles), or when a page
+    landing takes room from another container.
+  - **Open level after a pause:** paused at a checkpoint it stayed greyed out, and nothing offered
+    to go on. It can now start afresh, and a container's menu offers what the pause does — Load
+    2,000 more, Load everything, Stop here — as the Context View's does.
+  - **The map costs nothing while the camera moves:** React Flow's map drew a shape for every card
+    and checked every card on each camera frame. The board's map now draws the board's own boxes —
+    one shape per colour, the open containers faint under the cards — redrawn only when the board
+    changes, and a moment after the board itself; its view frame follows the camera without
+    redrawing anything. A drag on it pans the board, the wheel zooms, and a click goes there (to a
+    card, the card).
+  - **Panning keeps the pointer:** dragging the bare board, each card sliding under the pointer was
+    hit-tested and pointed at, frame after frame. The pointer is now the board's until it lets go.
+  - **Lines follow the camera without searching the page:** the lines, the Tree's branches, Flow's
+    headers and the overview are drawn in the board's viewport through React Flow's portal, which
+    looked its place up on every change — each camera frame among them — through every drawn
+    card's markup. The board's portal looks it up once.
+  - **What is closed costs nothing:** a deck re-read every loaded name whenever a page landed, and
+    the command palette and Link to… worked through every loaded entity while closed. A deck now
+    reads names only while its list is open, and the palette and Link to… exist only while open.
+    With the changes above, over the scale harness's 300 random steps a press paints in 248 ms and
+    its longest task takes 112 ms (p95; 296 and 164 before), and a drag across 4,000 drawn cards
+    misses fewer frames (p95 67 ms, about 100 before).
+  - **Glides render nothing per frame:** each frame of a glide — after an open, a landing, a switch
+    of arrangement — rendered the board again, React Flow over every card, and the lines. React Flow
+    now has each change's final places at once; one clock outside React draws the moved cards on
+    their way there (moving each card's frame, and sizing a card that grows or shrinks) and bends the
+    lines and the Tree's branches that meet them, frame by frame, and nothing renders until it is
+    over. A card taken in hand ends a glide; one that comes into view mid-glide joins it where it is.
+  - **A page costs what it brings, however much is loaded:** each page that landed cost what the
+    board held, not what it brought — the store copied its lists, the node and containment indexes
+    were built again whole (each child list included), and the board found its top level again
+    among everything loaded, sorted and counted it, and split every loaded relationship into lineage
+    and links. The indexes now follow the store from one version to the next, grown by what each
+    page adds (any other change still builds them whole), and the board asks only what a page
+    touched: its top level keeps its order with what landed put in place, and the top's count and
+    the lines' split follow each landing. At 100,000 loaded, a page of 100 costs 0.8 ms in the
+    store and its indexes (38–86 ms before, over two runs) and 13 ms for the board's visible tree
+    (18–31 ms before).
+  - **The navigator follows landings too:** the structure navigator found its top level again among
+    everything loaded on every landing and sorted it, and put in order the children of every
+    container it listed, open or closed. It now asks a closed container only whether it holds any,
+    keeps an open one's order until its children or their names change, and follows its top level
+    from one landing to the next, as the board does; the board's list of its top level (for the
+    links between them) and the edge of a focus inside follow landings the same way. At 100,000
+    loaded, the navigator's share of an open falls from 42–55 ms to 24 ms at most. And a
+    container's kept order no longer keeps alive the version of the store it was sorted in, as
+    R5.7's sort cache did for each container opened and closed since.
+  - **The lineage read is of what is drawn:** each page's rows had their lineage to the rest of the
+    board read once the page landed — every row of every page, drawn or not: of a page of 100 whose
+    window draws 12, all 100, and of a page a hover warmed, all of it. At 100,000 loaded, the lineage
+    of 100,000 rows nobody saw, each read competing with the pages for the browser's connections.
+    The board now reads the lineage of the rows it draws, as it draws them: a page whose window draws
+    12 reads 12, and Show more reads the next ones as they appear; a page a hover warms reads none
+    until it is opened, and a hover warms a closed card only while the board has room to draw it.
+    Every other canvas reads every row, as before. At 100,000 loaded, loading what the board does
+    not draw reads the lineage of none of it, and a page of 100 reads that of the 12 it draws.
+  - **Search counts what the board shows:** once a search finished, the match counts its answer
+    left out were read for every loaded container — on every page that landed, a walk through
+    everything loaded, and a count asked for each container in it, drawn or not. The board now asks
+    for the containers it draws or tests: the top level and the children of every open container
+    (those behind a "+N more" too — Show only tests them all), each once, and a container's children
+    when it opens. Every other canvas asks as before. Search also asks the data source whether it can
+    search, rather than which kind it is.
+  - **The navigator lists an entity two open containers hold once:** the structure navigator listed
+    such an entity under each of them — and, opened, everything below it, twice: rows with one key,
+    which React may drop or double as the list changes, and which the keys could not tell apart. It
+    is now listed once, with what it holds: where the board draws it (on the path of a focus inside),
+    or, in a search or where the board draws it nowhere, where the list first comes to it. In each
+    other container a row says where it is — "payments-hub-events · in Payments Hub ›" — and Enter or
+    a click goes to its row and selects it on the board.
+  - **The board at scale, checked in a browser:** five more of the graph harness's screenshots —
+    `alias` (and `alias:dark`): an application two systems hold, drawn once and as "Shown in …" in the
+    other system, in Islands and Tree, once in Flow, and listed once in the navigator; `pause`: Open
+    level stopped at its checkpoint of 2,000, Open level still to hand, and Load 2,000 more opening
+    the rest; `map` (and `map:dark`): the board's own map, its frame following the camera and a click
+    on a card there going to it. The harness's estate takes `shared=1`, under which each system after
+    a domain's first also holds the first application of the one before it. The real-stack walk opens
+    the board two levels with Open level.
+  - **Tracing on the board, the groundwork:** the pieces the board draws a trace with, each tested
+    on its own — the trace's frame (one lane, each chain under its highest walked ancestor; a card's
+    count and its "+N more" only ever about its children on the lineage; the 200 top-level entities
+    nearest the focus, the rest behind a "+N more"; past 4,000 cards the deepest open containers
+    close first, never one that holds a traced entity), each card's column by the Lens's hop rule
+    (upstream left of the focus, downstream right), and the trace's lines drawn between the cards
+    and rows their ends land on. The graph harness traces too: its stand-in server answers the trace
+    walk as the server does, page by page. A trace's telemetry now says which canvas traced
+    (`surface`).
 - **Playground** (`playgroundEnabled`): your own workspace at its first stage — one shared sandbox
   anyone who can sign in may join, on its own sandbox provider, with a per-person graph quota.
   - **Three ways to start:** a sample (a retail pipeline, a customer 360, an ML feature pipeline),
@@ -497,6 +1484,27 @@ Every new capability ships behind its own switch, off by default.
 
 ### Changed
 
+- **FalkorDB 4.22.6 everywhere:** Docker Compose, the test stack, Helm, the image the Kubernetes
+  overlays build (from 4.20.6), the topologies, CI and the start-up scripts move from 4.18.11 to
+  4.22.6, and a test holds them all to one version. Before 4.22.3, FalkorDB lost an index's entries
+  of 0 whenever it built the index again from disk (a restart, a failover, a replica's full sync),
+  so a lookup through the index missed those entities until each was written again: the board's
+  top level, `level`, and aggregated lineage's level and depth pairs. Under a burst of writes to
+  one graph, 4.22.6 refuses each write past about 1,024 queued ("Write queue is full") and stays
+  up; the backend now answers that reply as busy (429, retried), as it does a full query queue. A
+  query's time limit starts once it holds the graph's lock, not while it waits for it. A path of
+  several hops never takes a relationship twice: search answers as before, except that through a
+  containment cycle a search for what lies two or more levels down (or up) can find one more
+  entity, and an ancestor chain through such a cycle now goes round it once and on to the top,
+  where 4.18 stopped inside it. Dependabot no longer offers FalkorDB 5 or later: the 6.x line still
+  loses the zeros.
+- **Traces over large lineage build faster**, in the Context View and on the new Graph canvas. A
+  trace's lines now count the hops only for the pairs of cards they join, instead of for every pair
+  of containers the walk passed through, and working out what to open first no longer builds lines
+  it then throws away.
+  Measured on the new Graph canvas, a trace of a whole domain (4,500 entities downstream) takes
+  3.3 s instead of 4.4 s, with its longest pause 205 ms instead of 277 ms; what it draws is
+  unchanged.
 - **Turning a switch on in Admin → Features turns on what it needs** (`depends_on`) in the same save,
   and says so. The Playground needs Version control and Build lineage from scratch.
 - **Import takes the simple files too:** every workspace's Import accepts things/connections CSV
@@ -536,6 +1544,20 @@ Every new capability ships behind its own switch, off by default.
 
 ### Fixed
 
+- **The Graph canvas opens what you click.** A card's chevron (and its load-more button) took a
+  press that moved a pixel for a drag of the card, so the click never arrived; a card whose child
+  count the server didn't give now offers its chevron when its type holds others.
+- **Zooming the Graph canvas no longer opens or closes entities.** Level of detail by zoom is off
+  until the Technical view's LOD switch turns it on; it re-laid out the whole board under the
+  reader.
+- **An expand's children are never drawn stacked at one spot or lost.** A layout asked for while
+  another ran came back unpositioned, and a layout that finished late drew the older set over the
+  newer one.
+- **A saved entity stays inside its parent on the Graph canvas** after a draft save rewrites the
+  graph, instead of appearing on its own at the top level.
+- **Links drawn or moved between Graph canvas cards are kept.** They went straight onto the canvas
+  and were never saved; they are now staged for Review & Save, and only offered where the canvas
+  takes edits.
 - **Trace and the focus lens work on a source whose node identity is mapped** (to `id` or any
   other property, set on the data source, provider, workspace or platform). Entities the
   aggregation's identity stamp had not reached yet — no `urn` — were shown on the canvas but were
@@ -629,6 +1651,12 @@ Every new capability ships behind its own switch, off by default.
   character) travels in `properties_json`.
 - **Bring into history** copies every property the way the enable does; a value history can't
   hold is refused as such (422), not reported as an unavailable graph.
+- **Paging the top level, or a layer's entities, reads every entity once.** Each page after the
+  first went on from the last name shown, and the graph store (FalkorDB 4.18) answered "the names
+  after this one" from its index of names, wrongly: a page could start again before the last name
+  shown, repeat names and leave others out. Paging 16 entities three at a time reached 7 of them,
+  and paging them backwards never ended. Each page now compares the names it has read, which the
+  index does not answer for, so every canvas reads each entity once, in order.
 
 ### Removed
 
@@ -642,6 +1670,18 @@ Every new capability ships behind its own switch, off by default.
 
 ### Upgrading
 
+- **FalkorDB 4.22.6 is one way.** It loads what 4.18 and 4.20 wrote, but they can't load what it
+  writes: take a backup first, move the data through the RDB (never an AOF incremental), and
+  upgrade replicas before their master. Its first start builds every index again from the data,
+  zeros included. `docs/FALKORDB_DEPLOYMENT.md` (§5c, *Upgrading to 4.22.6*) has the steps, and a
+  check to run first on a graph another tool writes.
+- **Roll back only to a release that holds #720.** That release leaves the new Graph canvas's
+  stored helpers and their stamp alone, and marks the stamp stale before it writes a graph the
+  platform owns; when this release comes back, its readers count live until the helpers are written
+  whole again. A release without it holds back the changes of each graph the platform owns and
+  rebuilds the graph in place, its reads on Postgres meanwhile. "New Graph Canvas: Release
+  Criteria" (`docs/features/graph-board-release.md`) has the release order, the UAT shakedown that
+  comes before the merge, and the way back.
 - **Migrations** `20261120_1000_playground` through `20261126_1000_disc_analytics`, joined with
   main's line by `20261127_1000_merge_bulk_recipes` and `20261128_1000_merge_reusable` (nothing to
   run). They add the Playground role
@@ -700,6 +1740,11 @@ Every new capability ships behind its own switch, off by default.
   `docs/versioning/20-parallel-relationships.md`.
 - A connection kept or merged by a review is one connection in history; the source graph keeps
   every copy until it is rebuilt from history.
+- On the new Graph canvas, a "+N more" counts one fewer for each entity a draft made in a container
+  whose children are not all loaded (the server's count does not hold them yet), and an entity a
+  save gives its real id may glide once to its place among its siblings.
+- On the new Graph canvas, as on the Context View, display rules paint only what has been loaded:
+  an entity a trace brings in that the board never loaded shows no rule's look in the trace.
 
 ---
 

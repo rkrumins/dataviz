@@ -16,6 +16,7 @@
  * entity types produced confusing hits ("table" selecting every table),
  * and the results pane's type facets answer that question properly.
  */
+import { nameWords, queryWords, startsWords } from '@/lib/nameWords'
 import type { Predicate, TextPredicate, TextTarget } from '@/types/search'
 
 import { setScopeCondition } from '../panel/predicateComposition'
@@ -30,9 +31,11 @@ export type QuickLookIn =
     | 'tags'
     | { property: string }
 
-/** The four match modes the header offers, in wire spelling.
- *  (ConditionRow's labels: Contains · Starts with · Ends with · Is exactly.) */
-export type QuickMatch = 'substring' | 'prefix' | 'suffix' | 'exact'
+/** The match modes the header offers, in wire spelling: four everywhere
+ *  (ConditionRow's labels: Contains · Starts with · Ends with · Is exactly), and
+ *  Words (`fulltext`) where a canvas searches by words — the Graph board: every word
+ *  typed starts a word of the entity's own name. */
+export type QuickMatch = 'substring' | 'prefix' | 'suffix' | 'exact' | 'fulltext'
 
 /** Whole view, or clamped to one container (the "inside ‹name› ×" chip). */
 export type QuickScope = 'view' | { insideUrn: string; label: string }
@@ -49,6 +52,25 @@ export const DEFAULT_QUICK: QuickQuery = {
     lookIn: 'everything',
     match: 'substring',
     scope: 'view',
+}
+
+/** What a reply says when its search by words was matched by Contains, each word anywhere
+ *  in the name: on a graph whose names aren't kept as words yet. The server's
+ *  `plan.WORDS_BY_CONTAINS_NOTE`, held to the same fixture
+ *  (`backend/tests/fixtures/search_notes.json`). */
+export const WORDS_BY_CONTAINS_NOTE =
+    "This graph's names aren't kept as words yet, so the search by words matched each word anywhere in a name."
+
+
+/**
+ * `prev` with `patch` applied, held to what a search by words can do: it looks in
+ * names only (the server refuses it anywhere else). Choosing Words looks in names;
+ * choosing somewhere else to look while matching by Words matches by Contains there.
+ */
+export function mergeQuick(prev: QuickQuery, patch: Partial<QuickQuery>): QuickQuery {
+    const next = { ...prev, ...patch }
+    if (next.match !== 'fulltext' || next.lookIn === 'name') return next
+    return patch.lookIn !== undefined ? { ...next, match: 'substring' } : { ...next, lookIn: 'name' }
 }
 
 /**
@@ -126,6 +148,7 @@ export function matchesQuick(name: string, q: QuickQuery): boolean {
     if (q.lookIn !== 'everything' && q.lookIn !== 'name') return true
     const needle = q.text.trim().toLowerCase()
     if (needle.length === 0) return true
+    if (q.match === 'fulltext') return startsWords(nameWords(name), queryWords(q.text))
     const haystack = name.toLowerCase()
     switch (q.match) {
         case 'prefix': return haystack.startsWith(needle)

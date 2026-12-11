@@ -81,6 +81,7 @@ from backend.common.models.management import (
     ViewTemplateVersionRequest,
     ViewUpdateRequest,
     ViewLayoutUpdateRequest,
+    ViewArrangementUpdateRequest,
     ViewResponse,
     ViewListResponse,
     ViewFacetsResponse,
@@ -1224,6 +1225,42 @@ async def update_view_layout(
             session, view_orm, source=req.checkpoint.source,
             actor=_user_id(user), message=req.checkpoint.message,
         )
+    return view
+
+
+@router.put(
+    "/{view_id}/arrangement", response_model=ViewResponse,
+    dependencies=[Depends(require_feature("graphExplorerEnabled"))],
+)
+async def update_view_arrangement(
+    view_id: str = Path(...),
+    req: ViewArrangementUpdateRequest = Body(...),
+    user=Depends(get_optional_user),
+    claims: PermissionClaims = Depends(get_permission_claims),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """Set a Graph view's default arrangement on the new Graph canvas — what a reader who has
+    not arranged it themselves first sees: what is open, how it is drawn, the cards moved by
+    hand — or clear it (``arrangement: null``). Written on the published view only (a draft
+    changes the graph, not this), and nothing else of the view's config changes."""
+    await _playground_owner_only(session, view_id, user, claims)
+    existing = await view_repo.get_view(session, view_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail=f"View '{view_id}' not found")
+    if rbac_flag("RBAC_ENFORCE_VIEWS"):
+        view_orm = await _load_view_orm(session, view_id)
+        ctx = await _viewer_context(session, user, claims)
+        if not await view_access.can_edit_view(session, ctx, view_orm):
+            raise HTTPException(status_code=403, detail="Missing permission: workspace:view:edit")
+    arrangement = req.arrangement.model_dump(mode="json", by_alias=True, exclude_none=True) if req.arrangement else None
+    view = await view_repo.update_view_arrangement(session, view_id, arrangement, user_id=_user_id(user))
+    if not view:
+        raise HTTPException(status_code=404, detail=f"View '{view_id}' not found")
+    await view_activity_repo.record_view_activity(
+        session, view_id=view_id, workspace_id=existing.workspace_id, action="updated", actor=_user_id(user),
+        summary="Set its default arrangement on the Graph canvas" if arrangement else "Cleared its default arrangement on the Graph canvas",
+        changes={"graphArrangement": "set" if arrangement else "cleared"},
+    )
     return view
 
 

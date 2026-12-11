@@ -15,7 +15,9 @@ everyone sees until it's published.
 > - You need permission to manage the workspace's data sources — the
 >   **Workspace member**, **Data engineer** and **Workspace admin** roles have it.
 > - Edit on a **Context View**. Its header has **Edit** and **Review & Save**;
->   the Graph and Hierarchy canvases show the same drawers read-only.
+>   the Graph and Hierarchy canvases show the same drawers read-only. Where
+>   [the new Graph canvas](/guide/graph-board#edit-in-a-draft) is on (a
+>   preview), Graph views take the same edits.
 
 ## How an edit becomes part of your draft
 

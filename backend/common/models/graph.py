@@ -81,6 +81,12 @@ class NodeQuery(BaseModel):
     include_child_count: bool = Field(True, alias="includeChildCount")
     offset: Optional[int] = 0
     limit: Optional[int] = 100
+    # How a page of one entity type is ordered (``/nodes/page``): by name (None) or as the store
+    # keeps it ("stored": a page at a time from ``cursor``, the previous page's ``nextCursor``),
+    # for a type too large to sort by name on every page. A provider that can't serve it answers
+    # by name, and its page says so (``NodePage.order``).
+    order: Optional[Literal["name", "stored"]] = None
+    cursor: Optional[str] = None
 
     class Config:
         populate_by_name = True
@@ -483,9 +489,23 @@ class NodePage(BaseModel):
     # keeps the first page's), a provider that can't count cheaply, a draft with
     # changes, or a count over its time budget.
     total_count: Optional[int] = Field(None, alias="totalCount")
+    # How the page is ordered: "stored" only where it was asked for and served; the next page
+    # then starts at ``next_cursor`` (None once there are no more).
+    order: Literal["name", "stored"] = "name"
+    next_cursor: Optional[str] = Field(None, alias="nextCursor")
 
     class Config:
         populate_by_name = True
+
+
+class TypeCounts(BaseModel):
+    """How many entities of each type a graph holds, read live (``GET /types/counts``).
+    ``counts`` is None where the provider can't count them cheaply: the statistics
+    (``/introspection``) answer there. ``approximate``: a draft's changes are on top, and some of
+    them can't be accounted exactly (an entity it may have retyped, more removals than are looked
+    up)."""
+    counts: Optional[Dict[str, int]] = None
+    approximate: bool = False
 
 
 class TopLevelNodesResult(BaseModel):

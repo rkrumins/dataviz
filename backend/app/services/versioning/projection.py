@@ -38,7 +38,12 @@ from sqlalchemy.dialects.postgresql import ARRAY
 
 from . import build_policy, candidates, config, db, keymigrate, residency_policy, update_progress
 from .errors import AmbiguousSpelling, LockBusy
-from .falkor_indexes import ensure_urn_indexes
+from .falkor_indexes import ensure_indexes
+from .board_helpers import (
+    DOUBT_OTHER, EDGE_CREATED, HELPERS, MARK_DIRTY, NODE_CREATED, STAMP_HELD_S, Helpers, counting,
+    counts_rel, edge_deleted, edge_fresh, hub_page_deleted, loose_deleted, node_released,
+    parents_moved, turned,
+)
 from .lookahead import ahead, second_connection
 from .merkle import content_hash
 from .reconcile import (
@@ -68,6 +73,7 @@ from .service import (_HASH_EMPTY, _HASH_NONE, ConcurrencyError, GraphVersioning
                       _is_edge_payload, _property_names_column, _skeleton_columns, _skeleton_of,
                       bootstrap_unfinished)
 from backend.common.derived_artifacts import is_derived_label
+from backend.common.name_words import words_field
 
 # Reuse the existing reader's schema helpers verbatim so the projection is
 # byte-for-byte reader-compatible (a reader schema change flows through here too).
@@ -126,6 +132,9 @@ class _Start(NamedTuple):
 # (provider, graph name, label) this process has made the urn index of (``_ensure_urn_indexes``);
 # a graph's entries go with its key (``drop_graph``), as its indexes do.
 _URN_INDEXED: Set[Tuple[Optional[str], str, str]] = set()
+# The same, for the board helpers' parent-count index (``gxPc``), made on a key whose helpers a
+# pass keeps.
+_PC_INDEXED: Set[Tuple[Optional[str], str, str]] = set()
 # Ids per endpoint urn/label lookup (``_prefetch_endpoints``).
 _ENDPOINT_CHUNK = 20000
 
@@ -242,6 +251,10 @@ def _floor_backoff_s(attempt: int) -> float:
 #: What the ladder waits and times with (tests replace them).
 _sleep = asyncio.sleep
 _clock = time.monotonic
+
+#: Cached reads to drop again later (``FalkorProjector.tell_readers``), held until they run: the
+#: loop keeps only a weak reference to a task.
+_LATER: Set["asyncio.Future"] = set()
 
 #: A chunk slower than the statement target is halved no narrower than this: fifty rows that take
 #: the target are not split further for being slow, only for failing.
@@ -817,24 +830,40 @@ def _cypher_names(names) -> str:
     return "[" + ", ".join(f"'{n}'" for n in sorted(names)) + "]"
 
 
-def _node_merge_cypher(label: str, *, report: bool = False) -> str:
-    """``report``: also return, for each node that once written still holds a property the item
-    doesn't write natively and the platform doesn't own — other than its identity source
-    (``urnSource``/``nameSource``), which :meth:`FalkorProjector._mark_removed_properties` keeps
-    too — its urn and those properties' names: what the write should have removed, and would
-    have, had it read them first."""
+def _node_merge_cypher(label: str, helpers: Optional[Helpers] = None, *,
+                       report: bool = False) -> str:
+    """With ``helpers`` (``board_helpers``): a new node starts its counts, every node keeps its
+    name's words (``item.gxAlt``), and a node whose name changed moves its parents on a
+    generation, in the same statement. ``report``: also return, for each node that once written
+    still holds a property the item doesn't write natively and the platform doesn't own (other
+    than its identity source), its urn and those properties' names. With both, the parents move
+    by a ``FOREACH`` that keeps every row for the report."""
+    kept, moved = helpers is not None, counting(helpers)
+    renamed = "coalesce(was, '') <> coalesce(n.displayName, '')"
+    if moved and report:
+        tail = (f" WITH item, n, was, [(gp)-[gr]->(n) WHERE toUpper(type(gr)) IN {helpers.types}"
+                f" | gp] AS gps FOREACH (x IN CASE WHEN {renamed} THEN gps ELSE [] END |"
+                " SET x.gxGen = x.gxGen + 1)")
+    elif moved:
+        tail = f" WITH n, was WHERE {renamed} " + parents_moved(helpers)
+    else:
+        tail = ""
     return (
         f"UNWIND $batch AS item MERGE (n:{label} {{urn: item.urn}}) "
-        f"SET n += item.gone "
-        f"SET n.entityId = item.entityId, n.displayName = item.displayName, "
-        f"n.qualifiedName = item.qualifiedName, n.description = item.description, "
-        f"n.tags = item.tags, n.layerAssignment = item.layerAssignment, "
-        f"n.childCount = item.childCount, n.sourceSystem = item.sourceSystem, "
-        f"n.lastSyncedAt = item.lastSyncedAt, n.propertiesRaw = item.propertiesRaw, "
-        f"n.level = coalesce(item.level, n.level), "
-        f"n.searchableText = item.searchableText, n.gvHash = item.gvHash, "
-        f"n += item.nativeProps "
-        f"REMOVE n.properties"
+        + (NODE_CREATED if kept else "")
+        + ("WITH n, item, n.displayName AS was " if moved else "")
+        + "SET n += item.gone "
+        "SET n.entityId = item.entityId, n.displayName = item.displayName, "
+        "n.qualifiedName = item.qualifiedName, n.description = item.description, "
+        "n.tags = item.tags, n.layerAssignment = item.layerAssignment, "
+        "n.childCount = item.childCount, n.sourceSystem = item.sourceSystem, "
+        "n.lastSyncedAt = item.lastSyncedAt, n.propertiesRaw = item.propertiesRaw, "
+        "n.level = coalesce(item.level, n.level), "
+        "n.searchableText = item.searchableText, n.gvHash = item.gvHash, "
+        + ("n.gxAlt = item.gxAlt, " if kept else "")
+        + "n += item.nativeProps "
+        "REMOVE n.properties"
+        + tail
         + (f" WITH item, n, [k IN keys(n) WHERE NOT k IN "
            f"{_cypher_names(_projector_owned_property_names())} "
            f"AND NOT k IN keys(item.nativeProps) AND k <> coalesce(n.urnSource, '') "
@@ -844,13 +873,15 @@ def _node_merge_cypher(label: str, *, report: bool = False) -> str:
 
 
 def _edge_merge_cypher(rel_type: str, src_label: str, tgt_label: str, *,
-                       keep_id: bool = False, report: bool = False) -> str:
+                       keep_id: bool = False, helpers: Optional[Helpers] = None,
+                       report: bool = False) -> str:
     """``keep_id``: a customer's graph keeps the id its relationship already has. An edge whose id
     was also a node's is ``edge:<id>`` in history (``bootstrap_worker._rekey``) and still ``<id>``
-    there, and nothing may rename it under whatever else keys on it. ``report``: also return, as
-    a second column, ``[eid, names]`` for each item whose relationship once written still holds a
-    property the item doesn't write natively and that isn't the envelope, as
-    :func:`_node_merge_cypher` does for nodes."""
+    there, and nothing may rename it under whatever else keys on it. With ``helpers``, a
+    containment relationship is counted where the MERGE makes it (``board_helpers``).
+    ``report``: also return, as a second column, ``[eid, names]`` for each item whose
+    relationship once written still holds a property the item doesn't write natively and that
+    isn't the envelope, as :func:`_node_merge_cypher` does for nodes."""
     rid = "coalesce(r.id, item.eid)" if keep_id else "item.eid"
     # An edge's properties as a node's are: those the budget admits natively (``item.nativeProps``,
     # where every search operator reaches them), the rest in the bag; ``item.gone`` (nulls) removes
@@ -860,8 +891,10 @@ def _edge_merge_cypher(rel_type: str, src_label: str, tgt_label: str, *,
         f"UNWIND $batch AS item "
         f"MATCH (a:{src_label} {{urn: item.src}}) "
         f"MATCH (b:{tgt_label} {{urn: item.tgt}}) "
-        f"MERGE (a)-[r:{rel_type}]->(b) "
-        f"SET r += item.gone "
+        + (edge_fresh(helpers) if counts_rel(helpers, rel_type) else "")
+        + f"MERGE (a)-[r:{rel_type}]->(b) "
+        + (EDGE_CREATED if counts_rel(helpers, rel_type) else "")
+        + f"SET r += item.gone "
         f"SET r.id = {rid}, r.confidence = item.conf, r.properties = item.props, "
         f"r.gvHash = item.gvHash "
         f"SET r += item.nativeProps "
@@ -899,11 +932,26 @@ def _edge_fingerprints_cypher(rel_type: str, src_label: str, tgt_label: str) -> 
             "RETURN it.src, it.tgt, r.gvHash")
 
 
-def _delete_edge_ids_cypher(rel_type: str, src_label: str, tgt_label: str) -> str:
+def _deleted(rel_type: str, helpers: Optional[Helpers]) -> str:
+    """How a statement deletes the relationships ``(a)-[r]->(b)`` it matched: with ``helpers`` on
+    a containment type, each once, counted (``board_helpers.edge_deleted``)."""
+    return edge_deleted(helpers) if counts_rel(helpers, rel_type) else "DELETE r"
+
+
+def _delete_edge_ids_cypher(rel_type: str, src_label: str, tgt_label: str,
+                            helpers: Optional[Helpers] = None) -> str:
     """Delete relationships by the internal ids a page of the key's relationships read
     (``$batch`` of ``{src, tgt, rid}``), each found between its two ends."""
     return (f"UNWIND $batch AS it {_between(rel_type, src_label, tgt_label, item='it')} "
-            "WHERE id(r) = it.rid DELETE r")
+            f"WHERE id(r) = it.rid {_deleted(rel_type, helpers)}")
+
+
+def _delete_loose_edges_cypher(helpers: Optional[Helpers] = None) -> str:
+    """Delete relationships by internal id (``$ids``) whose ends carry no label or urn to find
+    them by."""
+    if not counting(helpers):
+        return "UNWIND $ids AS i MATCH ()-[r]->() WHERE id(r) = i DELETE r"
+    return f"UNWIND $ids AS i MATCH (a)-[r]->(b) WHERE id(r) = i {loose_deleted(helpers)}"
 
 
 def _rollup_read_cypher(src_label: str, tgt_label: str) -> str:
@@ -920,12 +968,14 @@ def _rollup_delete_cypher(src_label: str, tgt_label: str) -> str:
             f"DELETE r")
 
 
-def _delete_edges_by_key_cypher(rel_type: str, src_label: str, tgt_label: str) -> str:
+def _delete_edges_by_key_cypher(rel_type: str, src_label: str, tgt_label: str,
+                                helpers: Optional[Helpers] = None) -> str:
     """Remove the relationship(s) of one type between two nodes — the
     projector's own edge identity (it MERGEs one per triple), so it needs no
     entity id and also clears legacy parallel copies. Found between its two
     ends (:func:`_between`), never by walking one end's relationships."""
-    return f"UNWIND $batch AS item {_between(rel_type, src_label, tgt_label)} DELETE r"
+    return (f"UNWIND $batch AS item {_between(rel_type, src_label, tgt_label)} "
+            f"{_deleted(rel_type, helpers)}")
 
 
 def _graph_edge_id(eid: str) -> str:
@@ -937,27 +987,38 @@ def _graph_edge_id(eid: str) -> str:
     return eid
 
 
-def _delete_nodes_cypher(label: str) -> str:
-    return f"UNWIND $urns AS u MATCH (n:{label} {{urn: u}}) DETACH DELETE n"
+def _detach(helpers: Optional[Helpers]) -> str:
+    """How a statement deletes the node ``n`` it matched: with ``helpers``, its containment
+    released first (``board_helpers.node_released``). The caller sends each node once."""
+    return (node_released(helpers) if counting(helpers) else "") + "DETACH DELETE n"
 
 
-def _delete_edges_cypher(rel_type: str, src_label: str, tgt_label: str) -> str:
+def _delete_nodes_cypher(label: str, helpers: Optional[Helpers] = None) -> str:
+    return f"UNWIND $urns AS u MATCH (n:{label} {{urn: u}}) {_detach(helpers)}"
+
+
+def _delete_nodes_by_id_cypher(helpers: Optional[Helpers] = None) -> str:
+    return f"UNWIND $ids AS i MATCH (n) WHERE id(n) = i {_detach(helpers)}"
+
+
+def _delete_edges_cypher(rel_type: str, src_label: str, tgt_label: str,
+                         helpers: Optional[Helpers] = None) -> str:
     # Anchored + typed: found between its two ends (``_between``), never by walking one end's
     # relationships, which a container holds hundreds of thousands of. ``item.pid`` is the id a
     # customer's graph knows an edge re-keyed ``edge:<id>`` by (``_edge_merge_cypher``). Compared
     # as text: history holds every id as text, and a customer's relationship keeps its own id,
     # which another tool may have written as a number.
     return (f"UNWIND $batch AS item {_between(rel_type, src_label, tgt_label)} "
-            f"WHERE toString(r.id) IN [item.eid, item.pid] DELETE r")
+            f"WHERE toString(r.id) IN [item.eid, item.pid] {_deleted(rel_type, helpers)}")
 
 
 # Heal-path sweep: match the deleted node by (label, committed urn) — the
 # per-label URN index — and confirm entityId, so a live entity that reused
 # the urn is never deleted by mistake.
-def _delete_nodes_by_pair_cypher(label: str) -> str:
+def _delete_nodes_by_pair_cypher(label: str, helpers: Optional[Helpers] = None) -> str:
     return (
         f"UNWIND $pairs AS p MATCH (n:{label} {{urn: p.urn}}) "
-        f"WHERE n.entityId = p.eid DETACH DELETE n"
+        f"WHERE n.entityId = p.eid {_detach(helpers)}"
     )
 
 
@@ -1319,6 +1380,9 @@ class FalkorProjector:
         ] = None,
         on_rollups_stale: Optional[Callable[[str], Awaitable[None]]] = None,
         on_projected: Optional[Callable[[str], Awaitable[None]]] = None,
+        containment_resolver: Optional[
+            Callable[[GraphVersioningService, str], Awaitable[Optional[List[str]]]]
+        ] = None,
     ):
         self._client = graph_client_factory
         self._session = session_factory
@@ -1346,9 +1410,80 @@ class FalkorProjector:
         # and merged main never surfaces. Injected (not imported) so this package stays decoupled from
         # the management DB. None ⇒ no repair (the app path repairs explicitly before projecting).
         self._target_resolver = target_resolver
+        # The graph's containment relationship types, by which a pass keeps the board's helpers on
+        # a key the platform owns (``board_helpers``): a list, empty when the ontology declares
+        # none, or None when they could not be read. Injected (like target_resolver). None ⇒ no
+        # helpers kept here, and no stamp touched: a projector the app did not build (a bench).
+        self._containment_resolver = containment_resolver
         # graph_id → the key and watermark liveness last read the key's summaries stamp at: once
         # per commit and key.
         self._summaries_checked: Dict[str, object] = {}
+
+    async def _resolve_helpers(self, graph_id: str) -> Optional[Helpers]:
+        """The board's helpers a pass keeps on the graph's key, if the platform owns it: None
+        when the projector was given no containment types, or they could not be read."""
+        if self._containment_resolver is None:
+            return None
+        try:
+            types = await self._containment_resolver(self._svc, graph_id)
+        except Exception as exc:                         # the resolver's own failure
+            logger.warning("projection of %s: its containment types could not be read (%s); "
+                           "written without the board's helpers", graph_id, exc)
+            return None
+        return None if types is None else Helpers.of(types)
+
+    async def _doubt_helpers(self, client, *, whole: bool = False, name: Optional[str] = None,
+                             graph_id: Optional[str] = None) -> None:
+        """Before a pass writes an owned key: one that keeps no helpers (``HELPERS``), or
+        rewrites the key ``whole``, marks the key's stamp dirty — readers count live until the
+        helpers are written whole again — and so does one that keeps other helpers than the
+        stamp's: the ontology's containment changed since it was made. Readers who trusted it are
+        told (:meth:`_tell_readers`). A projector given no containment types touches no stamp."""
+        if self._containment_resolver is None:
+            return
+        helpers = HELPERS.get()
+        if whole or helpers is None:
+            res = await _q(client, MARK_DIRTY)
+        else:
+            res = await _q(client, DOUBT_OTHER, {"d": helpers.digest})
+        await self._tell_readers(res, name, graph_id)
+
+    async def _tell_readers(self, res, name: Optional[str], graph_id: Optional[str]) -> None:
+        """A mark that turned a stamp readers trusted (``turned``) tells them
+        (:meth:`tell_readers`). ``name``: the key they read; none for a key built beside it, which
+        no one reads before the switch (and the switch tells them)."""
+        if name is not None and turned(res):
+            await self.tell_readers(name, graph_id, reason="board helpers doubted")
+
+    async def tell_readers(self, name: str, graph_id: str, *, reason: str) -> None:
+        """Readers of the key ``name`` told that its board helpers are doubted: the graph's
+        generation, which they read the stamp again by, and every cached read of its data source,
+        which may hold a page built on them — now, and again once ``STAMP_HELD_S`` has passed: a
+        reader that had not heard has read the stamp again by then, so a page it began on the old
+        one is not served from the cache after the second drop. Never raises."""
+        from backend.app.providers.graph_generation import bump_graph_generation
+        await bump_graph_generation(name, reason=reason)
+        await self.drop_cached_reads(graph_id)
+        later = asyncio.ensure_future(self.drop_cached_reads(graph_id, after=STAMP_HELD_S + 1.0))
+        _LATER.add(later)
+        later.add_done_callback(_LATER.discard)
+
+    async def drop_cached_reads(self, graph_id: str, *, after: float = 0.0) -> None:
+        """Every cached read of the graph's data source, on every branch, computed again — its
+        content generation, which is not branch-scoped (``graph_cache``) — ``after`` seconds from
+        now. Never raises."""
+        try:
+            if after:
+                await _sleep(after)
+            async with self._session() as s:
+                row = (await s.execute(select(GraphORM.workspace_id, GraphORM.data_source_id)
+                                       .where(GraphORM.id == graph_id))).first()
+            if row is not None and row[0]:
+                from backend.app.services.graph_cache import CacheScope, get_graph_cache
+                await get_graph_cache().bump_generation(
+                    CacheScope(str(row[0]), str(row[1] or ""), ""))
+        except Exception as exc:
+            logger.warning("board helpers on %s: cached reads not dropped: %s", graph_id, exc)
 
     @staticmethod
     def default_graph_name(graph_id: str) -> str:
@@ -1371,8 +1506,8 @@ class FalkorProjector:
         (plan §16.5 #9-10)."""
         await (await self._graph_client(name, provider_id)).delete()
         # GRAPH.DELETE took the key's indexes with it: the next seed into it must make them again.
-        _URN_INDEXED.difference_update(
-            {k for k in _URN_INDEXED if k[0] == provider_id and k[1] == name})
+        for made in (_URN_INDEXED, _PC_INDEXED):
+            made.difference_update({k for k in made if k[0] == provider_id and k[1] == name})
         # The next projection writes the graph again with a new id catalogue; every
         # long-lived reader must drop its old one (graph_generation).
         from backend.app.providers.graph_generation import bump_graph_generation
@@ -1503,6 +1638,10 @@ class FalkorProjector:
         entity_kind, key_of = spec
         param, rows = next((k, v) for k, v in params.items() if isinstance(v, list))
         by_key = {key_of(row): row for row in rows}
+        # The helpers its text keeps, so a replay by a pass that keeps others, or any where it
+        # keeps none, is known (:meth:`_retry_quarantined`). Not a list: never taken as the rows.
+        helpers = HELPERS.get()
+        kept = {"gxv": helpers.digest} if helpers is not None else {}
         from sqlalchemy.dialects.postgresql import insert as pg_insert
         stmt = pg_insert(ProjectionQuarantineORM.__table__)
         stmt = stmt.on_conflict_do_update(
@@ -1515,7 +1654,7 @@ class FalkorProjector:
             await s.execute(stmt, [
                 {"graph_id": held.graph_id, "statement": kind, "entity_key": key,
                  "entity_kind": entity_kind, "cypher": cypher,
-                 "params": json.loads(json.dumps({**params, param: [row]}, default=str)),
+                 "params": json.loads(json.dumps({**params, param: [row], **kept}, default=str)),
                  "error": why[:500], "attempts": 1, "first_at": now, "last_at": now}
                 for key, row in by_key.items()])
             await self._mark_held(s, held.graph_id)
@@ -1559,7 +1698,8 @@ class FalkorProjector:
                         .values(quarantine_next_at=retry_at if left else None)
                         .execution_options(synchronize_session=False))
 
-    async def _retry_quarantined(self, client, graph_id: str, *, full_seed: bool) -> bool:
+    async def _retry_quarantined(self, client, graph_id: str, *, full_seed: bool,
+                                 name: Optional[str] = None) -> bool:
         """Before a pass writes: retry the graph's quarantined statements, oldest first, so its
         own writes land after them. One that lands leaves the table; one that still times out
         stays, counted, and so does an edge merge held for an end node the key lacked, untried
@@ -1567,7 +1707,8 @@ class FalkorProjector:
         full seed that starts over rewrites every entity itself, so its graph's rows are
         cleared instead, and the summaries are owed the job in the same transaction
         (:func:`_owe_summaries`): True when there were any. What is still held is the pass's
-        (``_PASS_HELD``)."""
+        (``_PASS_HELD``). Replaying one held with other helpers than the pass's marks the stamp
+        dirty first, and tells readers who trusted it (``name``, the key they read)."""
         held = _PASS_HELD.get()
         async with self._session() as s:
             if full_seed:
@@ -1583,12 +1724,18 @@ class FalkorProjector:
             rows = (await s.execute(select(ProjectionQuarantineORM)
                                     .where(ProjectionQuarantineORM.graph_id == graph_id)
                                     .order_by(ProjectionQuarantineORM.first_at))).scalars().all()
+        helpers, doubted = HELPERS.get(), False
         for row in rows:
             if row.statement == "edge_merge" and held is not None and any(
                     ("node", str(item[end])) in held.keys
                     for item in row.params.get("batch") or () for end in ("src", "tgt")):
                 held.keys.add((row.entity_kind, row.entity_key))
                 continue
+            if helpers is not None and not doubted and row.params.get("gxv") != helpers.digest:
+                # Held by a pass that kept no helpers, or other ones: replayed, it leaves this
+                # pass's doubtful.
+                await self._tell_readers(await _q(client, MARK_DIRTY), name, graph_id)
+                doubted = True
             try:
                 await _q(client, row.cypher, params=row.params)
             except Exception as exc:
@@ -1626,10 +1773,12 @@ class FalkorProjector:
         async def delete(row, _exc) -> bool:
             at = bind(row)
             page = _HUB_PAGE
+            helpers = HELPERS.get()
+            paged = (f"{node} {hub_page_deleted(helpers)}" if counting(helpers)
+                     else f"{node} MATCH (n)-[r]-() WITH DISTINCT r LIMIT $k DELETE r")
             while True:
                 try:
-                    await _q(client, f"{node} MATCH (n)-[r]-() WITH DISTINCT r LIMIT $k DELETE r",
-                             params={**at, "k": page})
+                    await _q(client, paged, params={**at, "k": page})
                 except Exception as exc:
                     if _pressure_kind(exc) in ("timeout", "memory") and page > 1:
                         page = max(1, page // 2)
@@ -1672,6 +1821,7 @@ class FalkorProjector:
         lock_arg = func.hashtext(f"gvproj:{graph_id}")
         acquired = False
         spelling = SPELLING.set(None)       # the pass sets the graph's own; it ends with the pass
+        helpers = HELPERS.set(None)         # set for an owned key; it ends with the pass
         try:
             acquired = bool(await lock_s.scalar(select(func.pg_try_advisory_lock(lock_arg))))
             if not acquired:
@@ -1687,6 +1837,7 @@ class FalkorProjector:
                 _PASS_HELD.reset(held)
                 _PASS_STATS.reset(stats)
         finally:
+            HELPERS.reset(helpers)
             SPELLING.reset(spelling)
             try:
                 if acquired:
@@ -2097,6 +2248,13 @@ class FalkorProjector:
                     await self._restore_served(graph_id, mine, marker_seq, via="full_pass")
             if unspelled:
                 await self._learn_spelling(client, graph_id)
+            if owned:
+                # The board's helpers, kept in this key by every statement the pass sends. A full
+                # replay rewrites it whole, and a pass that keeps none leaves them stale: either
+                # marks them doubtful first.
+                HELPERS.set(await self._resolve_helpers(graph_id))
+                await self._doubt_helpers(client, whole=from_seq <= 0, name=name,
+                                          graph_id=graph_id)
             # What earlier passes quarantined goes first, so this pass's own writes land after it. A
             # full replay that resumes writes nothing again where its earlier passes were, so it
             # retries what they held, as a window does, rather than clearing it.
@@ -2105,7 +2263,7 @@ class FalkorProjector:
             if quarantine_next_at is not None:
                 cleared = await self._retry_quarantined(
                     client, graph_id,
-                    full_seed=from_seq <= 0 and not _resumes(found, from_seq, to_seq))
+                    full_seed=from_seq <= 0 and not _resumes(found, from_seq, to_seq), name=name)
             async with self._session() as s:
                 graph = await s.get(GraphORM, graph_id)
                 main_id = await self._svc._main_branch_id(s, graph_id)
@@ -2568,6 +2726,7 @@ class FalkorProjector:
             return {**noop, "skipped": "build_slots"}
         building.add(graph_id)
         build_token, held_token = _PASS_BUILD.set(build_id), _PASS_HELD.set(None)
+        helpers_token = HELPERS.set(None)
         # Its progress: the version readers get once it is switched to, built since it was asked
         # for; a step that goes on in the next pass holds it, the switch records it as the last.
         update = update_progress.Update(
@@ -2575,6 +2734,8 @@ class FalkorProjector:
             graph.main_head_commit_seq, started=state.get("since"))
         update_token = _PASS_UPDATE.set(update)
         try:
+            # The board's helpers, kept in the build's key as in the serving key (``board_helpers``).
+            HELPERS.set(await self._resolve_helpers(graph_id))
             if step in ("queued", "copying"):
                 # Found copying: its pod stopped mid-copy, or a later step failed and it starts
                 # again from a fresh copy. Either way it asks for room again first.
@@ -2632,6 +2793,7 @@ class FalkorProjector:
         finally:
             _end_open_update()       # waiting, failed, dropped or replaced: no progress
             _PASS_UPDATE.reset(update_token)
+            HELPERS.reset(helpers_token)
             _PASS_HELD.reset(held_token)
             _PASS_BUILD.reset(build_token)
             building.discard(graph_id)
@@ -2888,6 +3050,7 @@ class FalkorProjector:
             started = time.monotonic()
             # A proof the node takes the writes below, which also makes a fresh key.
             await _q(client, "RETURN 1", timeout_ms=_READ_TIMEOUT_MS)
+            await self._doubt_helpers(client, whole=True)
             found = await _read_cursor(client)
             resume, before = None, (False, 0, 0, None, None)
             if _resumes(found, 0, seq):
@@ -3069,6 +3232,7 @@ class FalkorProjector:
             # would make a partial key that only the switch's check would catch. A fresh copy.
             raise RuntimeError(f"the build's key holds version {marker}, not {seq}"
                                if exists else "the build's key is gone")
+        await self._doubt_helpers(client)
         level_map = await self._resolve_level_map(graph_id)
         started = time.monotonic()
         cursor: Optional[_Cursor] = None
@@ -5156,31 +5320,33 @@ class FalkorProjector:
                     {"src": su, "tgt": tu, "rid": rid})
             else:
                 loose.append(rid)
+        helpers = HELPERS.get()
         for (la, rel, lb), items in anchored.items():
             await self._laddered(
                 client, "edge_delete_id",
                 _delete_edge_ids_cypher(f"`{rel}`", _sanitize_label(la),
-                                        _sanitize_label(lb)), items)
-        await self._laddered(client, "edge_delete_id",
-                             "UNWIND $ids AS i MATCH ()-[r]->() WHERE id(r) = i DELETE r",
+                                        _sanitize_label(lb), helpers), items)
+        await self._laddered(client, "edge_delete_id", _delete_loose_edges_cypher(helpers),
                              loose, param="ids")
         done["writes"] += len(doomed)
         done["structural"] |= bool(doomed)
 
     async def _delete_nodes_by_id(self, client, ids) -> None:
-        """Delete nodes by the internal ids this pass read from a key the platform owns; a hub
-        among them has its relationships deleted a page at a time first (:meth:`_hub_safe_delete`)."""
-        cypher = "UNWIND $ids AS i MATCH (n) WHERE id(n) = i DETACH DELETE n"
-        await self._laddered(client, "node_delete_id", cypher, ids, param="ids",
+        """Delete nodes by the internal ids this pass read from a key the platform owns, each once;
+        a hub among them has its relationships deleted a page at a time first
+        (:meth:`_hub_safe_delete`)."""
+        cypher = _delete_nodes_by_id_cypher(HELPERS.get())
+        await self._laddered(client, "node_delete_id", cypher, dict.fromkeys(ids), param="ids",
                              at_floor=self._hub_safe_delete(
                                  client, "MATCH (n) WHERE id(n) = $u", cypher, "ids"))
 
     async def _delete_nodes_by_urn(self, client, label: str, urns, progress=None) -> None:
-        """Delete every node ``label`` holds under each of ``urns``, every copy of one held twice
-        included; a hub among them has its relationships deleted a page at a time first
-        (:meth:`_hub_safe_delete`)."""
-        cypher = _delete_nodes_cypher(label)
-        await self._laddered(client, "node_delete", cypher, urns, param="urns", progress=progress,
+        """Delete every node ``label`` holds under each of ``urns`` (each urn once), every copy of
+        one held twice included; a hub among them has its relationships deleted a page at a time
+        first (:meth:`_hub_safe_delete`)."""
+        cypher = _delete_nodes_cypher(label, HELPERS.get())
+        await self._laddered(client, "node_delete", cypher, dict.fromkeys(urns), param="urns",
+                             progress=progress,
                              at_floor=self._hub_safe_delete(
                                  client, f"MATCH (n:{label} {{urn: $u}})", cypher, "urns"))
 
@@ -5412,12 +5578,14 @@ class FalkorProjector:
         for old, new, label in rekeys:
             if old != new:
                 by.setdefault(label, []).append({"old": old, "new": new})
+        helpers = HELPERS.get()
+        moved = f" WITH n {parents_moved(helpers)}" if counting(helpers) else ""
         for label, items in by.items():
             lbl = _sanitize_label(label)
             await self._laddered(client, "rekey",
                                  f"UNWIND $batch AS it MATCH (n:{lbl} {{urn: it.old}}) "
                                  f"OPTIONAL MATCH (m:{lbl} {{urn: it.new}}) "
-                                 "WITH n, it, m WHERE m IS NULL SET n.urn = it.new",
+                                 f"WITH n, it, m WHERE m IS NULL SET n.urn = it.new{moved}",
                                  items, progress=progress)
             # The summary cells on a moved node are keyed by their ends' urns (``aggKey``): the
             # summaries job merges a cell by it, so one left on the old urn would become two.
@@ -5438,10 +5606,13 @@ class FalkorProjector:
             if old != new:
                 by.setdefault((old, new), []).append(urn)
         level_of = {_sanitize_label(spelled_label(t)): lvl for t, lvl in (levels or {}).items()}
+        helpers = HELPERS.get()
+        moved = f" WITH n {parents_moved(helpers)}" if counting(helpers) else ""
         for (old, new), urns in by.items():
             await self._laddered(client, "relabel",
                                  f"UNWIND $urns AS u MATCH (n:{_sanitize_label(old)} {{urn: u}}) "
-                                 f"SET n:{_sanitize_label(new)} REMOVE n:{_sanitize_label(old)}",
+                                 f"SET n:{_sanitize_label(new)} REMOVE n:{_sanitize_label(old)}"
+                                 f"{moved}",
                                  urns, param="urns", progress=progress)
             level = level_of.get(_sanitize_label(new))
             if level is not None:
@@ -5455,7 +5626,8 @@ class FalkorProjector:
             by.setdefault((rel, _sanitize_label(sl or "Entity"), _sanitize_label(tl or "Entity")),
                           []).append({"src": su, "tgt": tu})
         for (rel, sl, tl), items in by.items():
-            await self._laddered(client, "edge_delete_key", _delete_edges_by_key_cypher(rel, sl, tl),
+            await self._laddered(client, "edge_delete_key",
+                                 _delete_edges_by_key_cypher(rel, sl, tl, HELPERS.get()),
                                  items, progress=progress)
 
     def _verify_due(self, graph_id: str, from_seq: int, dropped: int, drift) -> bool:
@@ -5711,7 +5883,8 @@ class FalkorProjector:
         # Reads no query stats — the FalkorDB asyncio client mis-parses them; removal is measured
         # by the caller's re-count (mirrors the incremental delete in ``_apply``).
         for label, pairs in pairs_by_label.items():
-            cypher = _delete_nodes_by_pair_cypher(label)
+            cypher = _delete_nodes_by_pair_cypher(label, HELPERS.get())
+            pairs = list({(p["urn"], p["eid"]): p for p in pairs}.values())     # each node once
             await self._laddered(client, "node_delete_pair", cypher, pairs, param="pairs",
                                  at_floor=self._hub_safe_delete(
                                      client, f"MATCH (n:{label} {{urn: $u}}) WHERE n.entityId = $e",
@@ -5895,6 +6068,7 @@ class FalkorProjector:
         for up in node_upserts:
             by_label.setdefault(spelled_label(up[2].get("entityType")), []).append(up)
         keep = _projector_owned_property_names()
+        helpers = HELPERS.get()
         # An entity whose read failed (``_mark_removed_*``) keeps what it lost. On a key the
         # platform owns it is written by a statement that also reports what it still holds that it
         # shouldn't, then written again with that removed. Every other write goes as it is:
@@ -5931,6 +6105,8 @@ class FalkorProjector:
                     item["gvHash"] = _node_fingerprint(
                         label, stored.get(i) or held.get(eid) or content_hash(p),
                         (level_map or {}).get(p.get("entityType")))
+                    if helpers is not None:
+                        item["gxAlt"] = words_field(item["displayName"])
                     chunk.append(item)
                 missed: Set[str] = set()
                 if known_empty:
@@ -5941,11 +6117,12 @@ class FalkorProjector:
                                                                  prior, before)
                 chunk, unread = split(chunk, missed, "urn")
                 left.clear()
-                await self._laddered(client, "node_merge", _node_merge_cypher(label), chunk,
-                                     progress=progress)
-                await self._laddered(client, "node_merge", _node_merge_cypher(label, report=True),
+                await self._laddered(client, "node_merge", _node_merge_cypher(label, helpers),
+                                     chunk, progress=progress)
+                await self._laddered(client, "node_merge",
+                                     _node_merge_cypher(label, helpers, report=True),
                                      unread, progress=progress, on_result=node_leftovers)
-                await self._laddered(client, "node_merge", _node_merge_cypher(label),
+                await self._laddered(client, "node_merge", _node_merge_cypher(label, helpers),
                                      list(left.values()))
 
         by_rel: Dict[Tuple[str, str, str], list] = {}
@@ -5966,7 +6143,7 @@ class FalkorProjector:
                         leftover(eid, by_eid[eid], names)
 
         for (rel, sl, tl), ups in by_rel.items():
-            cypher = _edge_merge_cypher(rel, sl, tl, keep_id=not owned)
+            cypher = _edge_merge_cypher(rel, sl, tl, keep_id=not owned, helpers=helpers)
             for batch in _batches(ups, self._batch):
                 chunk = []
                 rows, stored = await self._loaded(batch, 3)
@@ -5987,7 +6164,7 @@ class FalkorProjector:
                                      on_result=count_landed, progress=progress)
                 await self._laddered(client, "edge_merge",
                                      _edge_merge_cypher(rel, sl, tl, keep_id=not owned,
-                                                        report=True),
+                                                        helpers=helpers, report=True),
                                      unread, on_result=count_landed, progress=progress)
                 await self._laddered(client, "edge_merge", cypher, list(left.values()))
 
@@ -6038,24 +6215,29 @@ class FalkorProjector:
         unindexed (slower, never wrong). A refusal about the NODE rather than the statement (no
         in-sync replica, still loading, not answering — ``_index_ddl_deferred_reason``) stops the
         set: every other statement would fail the same way. ``drop_graph`` forgets a graph's
-        entries, since GRAPH.DELETE takes its indexes."""
+        entries, since GRAPH.DELETE takes its indexes.
+
+        On a key whose board helpers the pass keeps (``HELPERS``), each label's parent-count index
+        too, as the keeper's backfill makes it for the labels it found: a label first written after
+        it is found at the top level through its index, not by a scan."""
         name = str(getattr(client, "name", "") or "")
-        want = [lbl for lbl in dict.fromkeys(spelled_label(lbl) for lbl in labels)
-                if (provider_id, name, lbl) not in _URN_INDEXED]
-        for lbl in want:
-            try:
-                await ensure_urn_indexes(client, [lbl], strict=True)
-            except Exception as exc:
-                reason = _index_ddl_deferred_reason(exc)
-                if reason is not None:
-                    logger.warning("projection: urn indexes on %s deferred — the node %s",
-                                   name or "the graph", reason)
-                    return
-                logger.warning("projection: urn index on %s(:%s) not created: %s",
-                               name or "the graph", lbl, exc)
-                continue
-            if name:
-                _URN_INDEXED.add((provider_id, name, lbl))
+        spelled = list(dict.fromkeys(spelled_label(lbl) for lbl in labels))
+        made = [("urn", _URN_INDEXED)] + ([("gxPc", _PC_INDEXED)] if HELPERS.get() is not None else [])
+        for prop, memo in made:
+            for lbl in [lbl for lbl in spelled if (provider_id, name, lbl) not in memo]:
+                try:
+                    await ensure_indexes(client, [lbl], prop, strict=True)
+                except Exception as exc:
+                    reason = _index_ddl_deferred_reason(exc)
+                    if reason is not None:
+                        logger.warning("projection: %s indexes on %s deferred — the node %s",
+                                       prop, name or "the graph", reason)
+                        return
+                    logger.warning("projection: %s index on %s(:%s) not created: %s",
+                                   prop, name or "the graph", lbl, exc)
+                    continue
+                if name:
+                    memo.add((provider_id, name, lbl))
 
     async def _native_key_counts(self, upserts, *, at: int, edges: bool = False) -> Counter:
         """What ``_admit_native_keys`` counts over ``upserts`` (the payload in slot ``at``) — each
@@ -6225,7 +6407,8 @@ class FalkorProjector:
                  "src": e["src"], "tgt": e["tgt"], "rel": key[0]}
             )
         for (rel, sl, tl), items in del_by.items():
-            await self._laddered(client, "edge_delete", _delete_edges_cypher(rel, sl, tl), items,
+            await self._laddered(client, "edge_delete",
+                                 _delete_edges_cypher(rel, sl, tl, HELPERS.get()), items,
                                  progress=progress)
 
 

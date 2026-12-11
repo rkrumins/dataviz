@@ -348,15 +348,30 @@ class StubDeepSearchProvider:
 
     @staticmethod
     def _walk(urn: str, lo: int, hi: int, step) -> set:
-        """Entities ``lo``..``hi`` containment steps from ``urn``."""
+        """Entities ``lo``..``hi`` containment steps from ``urn``, by routes
+        that pass no entity twice. From level 1 that is whatever ``hi``
+        steps reach: a shorter route reaches what a longer one does."""
         found: set = set()
-        frontier = {urn}
-        for depth in range(1, hi + 1):
-            frontier = {nxt for u in frontier for nxt in step(u)}
-            if not frontier:
-                break
+        if lo <= 1:
+            frontier = {urn}
+            for depth in range(1, hi + 1):
+                frontier = {nxt for u in frontier for nxt in step(u)}
+                if not frontier:
+                    break
+                if depth >= lo:
+                    found |= frontier
+            return found
+
+        def walk(at: str, visited: frozenset, depth: int) -> None:
             if depth >= lo:
-                found |= frontier
+                found.add(at)
+            if depth == hi:
+                return
+            for nxt in step(at):
+                if nxt not in visited:
+                    walk(nxt, visited | {nxt}, depth + 1)
+
+        walk(urn, frozenset({urn}), 0)
         return found
 
     def _trails(self, urn: str, p: RelatedPredicate, lo: int, hi: int) -> set:

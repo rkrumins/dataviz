@@ -43,6 +43,8 @@ tests/test_alembic_revision_lengths.py
 tests/test_analytics_cache_claim.py
 tests/test_analytics_collaboration.py
 tests/test_analytics_warmer.py
+tests/test_ancestor_chains.py
+tests/test_ancestor_chains_stored.py
 tests/test_api_activity.py
 tests/test_api_analytics_data.py
 tests/test_api_analytics_usage.py
@@ -61,6 +63,8 @@ tests/test_attach_permitted_workspaces.py
 tests/test_automation_holds.py
 tests/test_automation_holds_scope.py
 tests/test_background_tasks.py
+tests/test_board_helper_names.py
+tests/test_board_helpers.py
 tests/test_bootstrap_duplicates_unit.py
 tests/test_bootstrap_resilience.py
 tests/test_bootstrap_routes.py
@@ -78,6 +82,8 @@ tests/test_canvas_reads_identity.py
 tests/test_change_index_unit.py
 tests/test_changeset_materialize.py
 tests/test_children_batch.py
+tests/test_children_lineage_typed.py
+tests/test_children_sets.py
 tests/test_ci_required_list.py
 tests/test_cleanup_graph_indices.py
 tests/test_concurrency_tuning_doc.py
@@ -88,6 +94,7 @@ tests/test_controlplane_loops_wiring.py
 tests/test_cors_expose_headers.py
 tests/test_count_alerts.py
 tests/test_cube_estimate_calibration.py
+tests/test_cypher_shapes.py
 tests/test_cypher_text.py
 tests/test_data_requests.py
 tests/test_data_source_contacts.py
@@ -146,6 +153,7 @@ tests/test_falkordb_store_outage.py
 tests/test_falkordb_write_and_wait_unit.py
 tests/test_feature_flag_generation.py
 tests/test_fold_batch_ops.py
+tests/test_forced_password_change_routes.py
 tests/test_fork_data_sources.py
 tests/test_forks_feature_flag.py
 tests/test_freshness_endpoints.py
@@ -166,6 +174,7 @@ tests/test_graph_watch_migration.py
 tests/test_graph_watch_told_migration.py
 tests/test_heal_native_leftovers.py
 tests/test_helm_worker_lanes.py
+tests/test_helpers_keeper.py
 tests/test_housekeeping_loops.py
 tests/test_identity_duplicates.py
 tests/test_identity_minting_guard.py
@@ -196,6 +205,7 @@ tests/test_insights_asset_endpoints.py
 tests/test_job_lease.py
 tests/test_job_list_overlay.py
 tests/test_job_reaping.py
+tests/test_keyset_cursor_values.py
 tests/test_label_cache_warmup.py
 tests/test_layout_config.py
 tests/test_layout_promote.py
@@ -204,6 +214,7 @@ tests/test_layout_template_versions.py
 tests/test_layout_templates.py
 tests/test_layout_templates_switch.py
 tests/test_lease_keeper.py
+tests/test_live_child_counts.py
 tests/test_live_views_ownership.py
 tests/test_live_views_plan.py
 tests/test_live_views_writes.py
@@ -214,6 +225,7 @@ tests/test_member_sets.py
 tests/test_member_sets_api.py
 tests/test_membership_request_contract.py
 tests/test_metrics_backend.py
+tests/test_name_words.py
 tests/test_native_query_api.py
 tests/test_native_query_cells.py
 tests/test_native_query_guard.py
@@ -222,6 +234,7 @@ tests/test_native_query_sharing.py
 tests/test_nav_catalogue.py
 tests/test_neo4j_native_query.py
 tests/test_node_identity_write_binding.py
+tests/test_node_paging_order.py
 tests/test_node_property_hygiene.py
 tests/test_notification_kinds_have_visuals.py
 tests/test_object_store.py
@@ -295,6 +308,7 @@ tests/test_reconcile_sweeper.py
 tests/test_refresh_wait_deadline.py
 tests/test_relationship_catalog.py
 tests/test_reply_capped_parser.py
+tests/test_reply_row_cap.py
 tests/test_request_body_limit.py
 tests/test_request_reminders.py
 tests/test_residency_adopt_route.py
@@ -315,6 +329,7 @@ tests/test_rollup_window_safety.py
 tests/test_run_step_ledger.py
 tests/test_s3_object_store.py
 tests/test_saved_view_filters.py
+tests/test_scale_estate_golden.py
 tests/test_schema_upgrades.py
 tests/test_search_busy_graph.py
 tests/test_search_catalog.py
@@ -336,8 +351,10 @@ tests/test_search_view_model.py
 tests/test_search_view_scope.py
 tests/test_search_view_writes.py
 tests/test_search_views_api.py
+tests/test_search_words.py
 tests/test_seed_memory.py
 tests/test_seed_templates.py
+tests/test_server_order.py
 tests/test_service_account_keys.py
 tests/test_service_account_lifecycle.py
 tests/test_service_accounts_api.py
@@ -364,9 +381,12 @@ tests/test_timeout_middleware.py
 tests/test_top_level_provider_kwargs.py
 tests/test_trace_closure_identity.py
 tests/test_trace_v2_identity.py
+tests/test_trace_waves.py
 tests/test_transfer_jobs.py
 tests/test_trash_purge_state.py
 tests/test_type_change_roundtrip.py
+tests/test_type_counts.py
+tests/test_type_pages_stored.py
 tests/test_typed_compiler.py
 tests/test_typed_patch_merge.py
 tests/test_update_progress.py
@@ -406,6 +426,7 @@ tests/test_versioning_service_accounts.py
 tests/test_versioning_single_writer.py
 tests/test_versioning_trashed_graph.py
 tests/test_versioning_viewer_ctx.py
+tests/test_view_arrangement.py
 tests/test_view_avatar_ids.py
 tests/test_view_branch_scope.py
 tests/test_view_bundle_schema.py
@@ -439,6 +460,7 @@ tests/test_view_transfer_references.py
 tests/test_view_transfer_staging.py
 tests/test_view_versions.py
 tests/test_views_from_members_api.py
+tests/test_watermark_helpers.py
 tests/test_worker_lanes.py
 tests/test_workspace_access_hardening.py
 tests/test_workspace_access_lifecycle.py

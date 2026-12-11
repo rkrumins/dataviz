@@ -256,10 +256,11 @@ class _Standalone:
     }
 
     async def info(self, *sections):
-        # The reading asks for memory, server, persistence AND replication in
-        # one round trip: how full the node is, whether it is the same process
-        # it was a minute ago, whether it is forked, and how its replicas keep up.
-        assert sections == ("memory", "server", "persistence", "replication"), sections
+        # The reading asks for memory, server, persistence, replication AND
+        # modules in one round trip: how full the node is, whether it is the
+        # same process it was a minute ago, whether it is forked, how its
+        # replicas keep up, and which graph module it runs.
+        assert sections == ("memory", "server", "persistence", "replication", "modules"), sections
         if self._delay:
             await asyncio.sleep(self._delay)
         if self._raise:
@@ -303,7 +304,7 @@ class _Cluster:
         if args[:2] == ("CONFIG", "GET"):
             self.config_targets.append(target_nodes)
             return {args[2]: _Standalone.NODE_CONFIG[args[2]]}
-        assert args == ("INFO", "memory", "server", "persistence", "replication"), args
+        assert args == ("INFO", "memory", "server", "persistence", "replication", "modules"), args
         self.targets.append(target_nodes)
         return self._info
 

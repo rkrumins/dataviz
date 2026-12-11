@@ -60,7 +60,7 @@ the engine built on them.
 
 | | |
 |---|---|
-| Engine | FalkorDB 4.18.3 (module `graph` ver 41803) from `falkordblite` 0.10.0, on Redis 8.6.2. CI's live job pins 4.18.11. |
+| Engine | FalkorDB 4.18.3 (module `graph` ver 41803) from `falkordblite` 0.10.0, on Redis 8.6.2. CI's live job pinned 4.18.11 then, and runs 4.22.6 now (§15 says where they differ). |
 | Machine | 4 vCPU, 15 GB RAM, `THREAD_COUNT` 4 |
 | Graph `bench_1m` | 1,000,000 nodes: Domain 50, Container 500, Dataset 50,000, SchemaField 949,450 |
 | Edges | 999,950 `CONTAINS` (one parent each) and 474,725 `TRANSFORMS` |
@@ -689,8 +689,8 @@ changes one turns the file red.
 | JSON text needles on `r.properties` (`"k": "v",` / `"k": "v"}`) | Correct; nested objects are a known false positive | Edge keys held in JSON |
 | `count(DISTINCT _xr)` after `OPTIONAL MATCH`; a deduplicated `size(reduce(…))` | Both correct; a diamond counts once | Counts |
 | "Every one" as `coalesce(reduce(_a = null, _b IN [...] \| …), false)` | Correct: null for no relatives | Instead of `ALL` over a bound list, a list function fewer |
-| A variable-length step listing routes (named, or in a comprehension) | Goes no further from an entity already on the route, but may **end** on one; which routes it finds depends on the end it starts from | Past one hop (`minHops` > 1), routes must pass no entity twice: `size(nodes(p)) = size(<p's nodes deduplicated>)`. From one hop, the relatives are the same either way |
-| A variable-length step in a MATCH with no path variable | **Reads walks**, not routes (x → y → x → y), and with alternated types past the routes' depth, neither | Never emitted past one hop: the hop continuation names its path |
+| A variable-length step listing routes (named, or in a comprehension) | 4.18: goes no further from an entity already on the route, but may **end** on one; which routes it finds depends on the end it starts from. From 4.20: never takes a relationship twice, but may pass an entity again (x → y → x → z), from either end | Past one hop (`minHops` > 1), routes must pass no entity twice: `size(nodes(p)) = size(<p's nodes deduplicated>)`, which every engine agrees on. From one hop, the relatives are the same either way. Containment ranges (`descendant`, `ancestor`) are not held to it, containment being a tree: through a containment cycle, a range starting past one level can reach an entity a shorter route reaches — on 4.18 by ending on it, from 4.20 also by going on from it |
+| A variable-length step in a MATCH with no path variable | 4.18: **reads walks**, not routes (x → y → x → y), and with alternated types past the routes' depth, neither. From 4.20: trails, as a named path does | Never emitted past one hop: the hop continuation names its path |
 
 **Cost.** A comprehension is built for every row that reaches its
 projection, even when a conjunct beside it is false. Inside
@@ -876,3 +876,37 @@ count is exact.
 
 No statement came near the per-unit budget, so the hub's band was read whole.
 The hub split by edge-ID band (§16) is the fallback for one that does.
+
+## 18. A search by words: why each type's full-text index isn't read
+
+R6.6 keeps each name's words on the entity (`gxAlt`, `name_words` of its
+`displayName`) and makes one full-text index per type on them, with no stemming
+and no stop words (`words_index_ddl`). Asked for word starts (`led* ent*`), the
+index answers in milliseconds. But on FalkorDB 4.18.3 and 4.22.6 alike it can
+leave names out, and nothing in its reply says so:
+
+- **A start reaches 94 words.** A prefix expands to at most the first 94
+  distinct words below it, in code-point order, at any length: 2, 3 or 4
+  letters. With 95 to 300 words below a start, it found the names of 94 of
+  them. Names per word aren't limited (10 words × 30 names: all 300). R6.0's
+  573,324 tables had no 3- or 4-letter start with more than 52 words, which is
+  why only starts of 1 or 2 letters looked short there.
+- **Words of deleted or renamed names keep their places** until FalkorDB cleans
+  its word list, and count toward the 94. With 150 deleted words ahead of 50
+  live ones, the index found none of the 50, still none after 40 s on 4.22.6
+  (4.18.3 had cleaned them by then). Renamed ones were gone within 40 s on both.
+- **A word holding a character past U+FFFF is never found**, by any start
+  (Deseret, mathematical letters, CJK Extension B to G): the index reads 16-bit
+  characters. Letters, digits and marks of the BMP inside a word are found.
+
+So a search by words reads names, as a search by Contains does: its words are
+tested on `gxAlt` in each statement, in the units any search uses (ranges, a
+walk under a view's roots, clamped ranges). The answer and its count are exact
+for starts of any length, at Contains' cost. The index stays made, and unread.
+
+Reading it exactly needs a list of the words that exist: one node per distinct
+word (22.9 MB for R6.0's 54,729 words), added before the names that use them and
+never removed. The list splits a wide start into narrower ones the index answers
+whole, asks the index for live words only, and says when a start is too wide to
+split. `tests/integration/test_search_words_live.py` watches every statement a
+search sends: none asks the index.

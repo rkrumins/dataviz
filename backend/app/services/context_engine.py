@@ -14,6 +14,7 @@ from ..models.graph import (
 from backend.common.models.graph import (
     TraceResultV2, TraceExpandRequest, TraceDelta, TraceMeta, MegaNodeInfo,
     TraceClosureRequest, TraceClosureResult, EdgesBeneathResult, ChildrenBatchParent,
+    TypeCounts,
 )
 from backend.common.interfaces.provider import children_batch_by_query
 
@@ -1003,6 +1004,13 @@ class ContextEngine:
         self, *, budget_s: Optional[float] = None,
     ) -> GraphSchemaStats:
         return await self.provider.get_schema_stats()
+
+    async def count_entity_types(self) -> Optional[TypeCounts]:
+        """How many entities of each type the graph holds, read live; None where
+        the provider can't count them cheaply (a read served from version
+        control's tables, a store other than FalkorDB)."""
+        count = getattr(self.provider, "count_entity_types", None)
+        return await count() if callable(count) else None
     
     async def _ensure_containment_edge_types(self, edge_types: Optional[List[str]]) -> List[str]:
         """If caller did not supply explicit edge_types, resolve from ontology.

@@ -53,7 +53,7 @@ services:
   falkordb:
     # Vanilla upstream image (no baked data). Demo data via the `seed` service
     # (`docker compose --profile seed up`); real data via import.
-    image: falkordb/falkordb:v4.18.11
+    image: falkordb/falkordb:v4.22.6
     restart: unless-stopped
     ports:
       # Loopback-bound by default. FalkorDB has no authentication and

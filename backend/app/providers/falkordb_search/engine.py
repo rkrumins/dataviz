@@ -109,8 +109,9 @@ logger = logging.getLogger(__name__)
 #: build answers a newer one's request. (3: a search asking for the
 #: ``ancestor`` facet tallies it during the scan. 4: a descendantOf reaches
 #: its own ``maxDepth``, which older sessions ignored. 5: a unit carries a
-#: band of edge IDs and a pass, a Connections search's.)
-ENGINE_VERSION = "5"
+#: band of edge IDs and a pass, a Connections search's. 6: a search by words,
+#: which older builds refused.)
+ENGINE_VERSION = "6"
 
 #: Slack past the last unit's budget before a request stops waiting for it
 #: (the budget ends a unit first), and in the request's lease.
@@ -233,7 +234,8 @@ async def execute_session_search(
     relevance = None
     if options.sort == "relevance" and not options.sort_property:
         relevance = score_expr(query, name_key=name_key,
-                               reserved_keys=frozenset(_RESERVED_NODE_KEYS))
+                               reserved_keys=frozenset(_RESERVED_NODE_KEYS),
+                               words_by=compiler.words_by)
     sort = build_sort_spec(query, name_key=name_key, relevance=relevance)
     containment = _containment(provider)
     ctx = Context(
@@ -259,7 +261,7 @@ async def execute_session_search(
     if wants_facets and capped_specs:
         # The capped statements read a view's listed roots alone, never its members.
         facets = (await _facets(provider, query, capped_specs, session.sid, store, run,
-                                settings)
+                                settings, compiler.words_by)
                   if context.members is None else {"refused": FACETS_PAST_THE_CAP})
 
     # With a complete page to answer while it runs, this request moves the scan on
@@ -381,15 +383,25 @@ async def execute_count_session(
 
 async def _compiler_for(provider, run, context: SearchRunContext, settings):
     """The provider's compiler — answering property conditions for values
-    kept in ``propertiesRaw`` too, when the graph keeps any — and the labels
-    whose nodes do."""
+    kept in ``propertiesRaw`` too, when the graph keeps any, and a search by
+    words as the key's helpers allow (``words_by``) — and the labels whose
+    nodes keep values raw."""
     compiler = _build_compiler_for_provider(provider)
+    compiler.words_by = await words_by(provider)
     timeout_s = max(1.0, statement_s(settings))
     raw_labels = await graph_raw_labels(provider, lambda c, p: run(c, p, timeout_s),
                                         context.data_version, shared=store_for(provider))
     if raw_labels:
         compiler.raw_leaves = []
     return compiler, raw_labels
+
+
+async def words_by(provider) -> str:
+    """How ``provider``'s searches by words are answered
+    (``_Compiler.words_by``): on the words its board helpers keep of each name
+    where its key's stamp trusts them (``_name_words``), else by Contains."""
+    trusted = getattr(provider, "_name_words", None)
+    return "words" if trusted is not None and await trusted() else "contains"
 
 
 def _count_answer(session: Session) -> Dict[str, Any]:
@@ -927,27 +939,31 @@ def _describe(exc: BaseException) -> str:
 # ---------------------------------------------------------------------------
 
 async def _facets(provider, query: SearchQuery, specs, sid: str, store: SessionStore, run,
-                  settings) -> Optional[List[List[Dict[str, Any]]]]:
+                  settings, words_by: Optional[str] = None
+                  ) -> Optional[List[List[Dict[str, Any]]]]:
     """The session's ``specs`` facets when computed; otherwise start
     computing them (once per session, in this process) and answer None
-    meanwhile."""
+    meanwhile. ``words_by``: as the search answers a search by words."""
     held = await store.load_facets(sid)
     if held is not None:
         return held
     budget_s = query.options.soft_deadline_ms / 1000.0
     if sid not in _FACET_TASKS and await store.claim_facets(sid, int(budget_s) + 30):
         task = asyncio.ensure_future(
-            _compute_facets(provider, query, specs, sid, store, run, budget_s, settings))
+            _compute_facets(provider, query, specs, sid, store, run, budget_s, settings,
+                            words_by=words_by))
         _FACET_TASKS[sid] = task
         task.add_done_callback(lambda _t: _FACET_TASKS.pop(sid, None))
     return None
 
 
 async def _compute_facets(provider, query: SearchQuery, specs, sid: str, store: SessionStore,
-                          run, budget_s: float, settings) -> None:
+                          run, budget_s: float, settings, words_by: Optional[str] = None
+                          ) -> None:
     """Each of ``specs``, by the capped engine's statement for it."""
     started = time.monotonic()
     compiler = _build_compiler_for_provider(provider)
+    compiler.words_by = words_by
     where = compiler.compile(query.predicate, scope_depth=query.scope.max_depth)
     params: Dict[str, Any] = dict(compiler.params)
     try:

@@ -245,6 +245,47 @@ describe('wideningHints and nothingFound', () => {
 })
 
 
+describe('a search by words', () => {
+    function byWords(text: string): QuickQuery {
+        return { ...DEFAULT_QUICK, text, lookIn: 'name', match: 'fulltext' }
+    }
+
+    it('says a hit was found by the words of its name', () => {
+        expect(whyLabel(hit('general_ledger_entries'), byWords('ledg ent')))
+            .toEqual({ label: 'Words in the name', field: 'displayName' })
+    })
+
+    it('still says exactly, and starts with, first', () => {
+        expect(whyLabel(hit('ledger'), byWords('ledger')).label).toBe('Name is exactly')
+        expect(whyLabel(hit('ledger_entries'), byWords('ledger')).label).toBe('Name starts with')
+    })
+
+    it('says what a hit matched by Contains holds, on a graph whose names are not kept as words', () => {
+        expect(whyLabel(hit('general_ledger'), byWords('edger')).label).toBe('Name contains')
+    })
+
+    it('widens one word to Contains, and to everything', () => {
+        expect(wideningHints(byWords('ledg'))).toEqual([
+            { label: 'Contains', patch: { match: 'substring' } },
+            { label: 'Look in everything', patch: { lookIn: 'everything' } },
+        ])
+    })
+
+    // Several words are looked for each on its own; Contains looks for the text whole,
+    // which finds something else, not more.
+    it('offers several words no Contains, and no look elsewhere', () => {
+        expect(wideningHints(byWords('ledg ent'))).toEqual([])
+        expect(wideningHints({ ...byWords('ledg ent'), scope: { insideUrn: 'urn:s', label: 'Sales' } }))
+            .toEqual([{ label: 'Whole view', patch: { scope: 'view' } }])
+    })
+
+    it('says what it looked for', () => {
+        expect(nothingFound('ledg ent', byWords('ledg ent')))
+            .toBe('No name in this view has words starting with "ledg ent"')
+    })
+})
+
+
 /** A box with nothing in it and nothing to say. Each spec turns on the
  *  one fact it is about. */
 const QUIET = {

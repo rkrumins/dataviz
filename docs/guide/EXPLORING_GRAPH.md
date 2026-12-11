@@ -446,7 +446,9 @@ Click a node to open its details panel, then click **Root Cause**, **Impact** or
 three choices (**Root Cause**, **Impact**, **Full**), buttons to show or hide
 each side, **Trace settings** for depth and options, and **Exit**. The trace
 dock, tracing several entities at once, trace links and the Lineage Lens are
-Context View features.
+Context View features — and, where it is on, features of
+[the new Graph canvas](/guide/graph-board#trace-and-the-lens) (a preview),
+which traces as this page describes.
 
 ## Keyboard shortcuts on a Context View
 

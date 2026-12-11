@@ -49,7 +49,7 @@ export interface DisplayRuleLook {
 }
 
 
-interface DisplayRuleMatchState {
+export interface DisplayRuleMatchState {
     /** ruleId → the loaded entities that rule matches. */
     matchUrnsByRule: ReadonlyMap<string, ReadonlySet<string>>
     /** Relationship rule id → the loaded relationships (by id) it matches. */
@@ -209,7 +209,8 @@ export function useDisplayRuleTags(urn: string | undefined): ReadonlyArray<Displ
 }
 
 
-function tagsOf(s: DisplayRuleMatchState, urn: string | undefined): ReadonlyArray<DisplayRuleTag> {
+/** The chips the rules give an entity (pure: also read in one selector for many entities). */
+export function tagsOf(s: DisplayRuleMatchState, urn: string | undefined): ReadonlyArray<DisplayRuleTag> {
     if (!urn || s.ruleMeta.length === 0) return EMPTY_TAGS
     const tags: DisplayRuleTag[] = []
     for (const meta of s.ruleMeta) {
@@ -231,7 +232,8 @@ export function useDisplayRuleLook(urn: string | undefined): DisplayRuleLook {
 }
 
 
-function lookOf(s: DisplayRuleMatchState, urn: string | undefined): DisplayRuleLook {
+/** How the rules paint an entity (pure: also read in one selector for many entities). */
+export function lookOf(s: DisplayRuleMatchState, urn: string | undefined): DisplayRuleLook {
     if (!urn || s.ruleMeta.length === 0) return EMPTY_LOOK
     let fillColor: string | undefined
     let frameColor: string | undefined

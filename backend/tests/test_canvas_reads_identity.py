@@ -21,6 +21,7 @@ import re
 import pytest
 
 from backend.app.providers.falkordb_provider import AggRunMeta, FalkorDBProvider, _encode_keyset_cursor
+from backend.app.services.versioning.board_helpers import STAMP_READ
 from backend.common.models.graph import ChildrenBatchParent, EdgeQuery, NodeQuery
 from backend.tests.test_falkordb_trace_structural import _Result, _run
 
@@ -48,6 +49,10 @@ def _recording_provider(ident=None, projection_mode=None):
     p._scan_top = _top
 
     async def ro(cypher, params=None, timeout=None, **kw):
+        if cypher == STAMP_READ:        # the board helpers' stamp: none here, so every count is live
+            return _Result([])
+        if cypher.startswith("CALL db.relationshipTypes() YIELD relationshipType RETURN relationshipType, "):
+            return _Result([["HAS", "HAS"], ["FLOWS", "FLOWS"]])    # the key's own spellings
         rec.append(cypher)
         if "db.labels()" in cypher:
             return _Result([["Col"]])
@@ -55,7 +60,7 @@ def _recording_provider(ident=None, projection_mode=None):
             return _Result([[u] for u in (params or {}).get("urns", [])])
         if "collect([c, type(r), properties(r)])" in cypher:
             return _Result([[*_CHILDREN[0], 0]])
-        if "count(gc) as childCount" in cypher:
+        if "count(DISTINCT gc) as childCount" in cypher:
             return _Result(_CHILDREN)
         if cypher.rstrip().endswith("RETURN count(r)"):
             return _Result([[1]])
@@ -433,6 +438,46 @@ _GOLDEN_CONFORMING.update({'edge.update': ['RW MATCH ()-[r]->() WHERE r.id = $ei
 _GOLDEN_CONFORMING.update({'nodes.descendants_labeled': ['MATCH (root:Tbl)-[:HAS*1..5]->(desc) WHERE root.urn = $urn AND '
                                'labels(desc)[0] IN $entityTypes RETURN DISTINCT desc SKIP $skip '
                                'LIMIT $lim']})
+
+#: With no label named, the top level leaves the platform's own nodes out (R6.3b).
+_NOT_DERIVED = ("NOT '_GVRollupMeta' IN labels(n) AND NOT '_AggMeta' IN labels(n) AND NOT '_Projection' "
+                "IN labels(n) AND NOT '_PropReserve' IN labels(n) AND NOT '_GVProjMeta' IN labels(n) AND "
+                "NOT '_GVHelperMeta' IN labels(n)")
+for _name in ("nodes.top", "nodes.top_roots", "nodes.top_search_cursor"):
+    _GOLDEN_CONFORMING[_name] = [q.replace("NOT (n)<-[:HAS]-()", f"NOT (n)<-[:HAS]-() AND {_NOT_DERIVED}")
+                                 for q in _GOLDEN_CONFORMING[_name]]
+#: A page's lineage legs typed with the key's own spellings of the lineage types, where each
+#: relationship's type was tested (R6.3c).
+for _name in ("children.page", "children.page_labeled", "children.siblings", "children.search_cursor",
+              "children.batch_siblings"):
+    _GOLDEN_CONFORMING[_name] = [q.replace("[lr]", "[lr:`FLOWS`]").replace(" AND toUpper(type(lr)) IN $lineageUpper", "")
+                                 for q in _GOLDEN_CONFORMING[_name]]
+
+#: A page at a cursor compares the name and identity taken as values, never the node's own name: a
+#: range index answers a string range wrongly (R6.3a′).
+for _name in ("nodes.top_roots", "nodes.top_search_cursor", "nodes.layer_cursor"):
+    _GOLDEN_CONFORMING[_name] = [
+        q.replace(f" AND (n.displayName {c} $cursorName OR (n.displayName = $cursorName AND n.urn {c} $cursorUrn))",
+                  f" WITH n, n.displayName AS name, n.urn AS u WHERE (name {c} $cursorName OR (name = $cursorName "
+                  f"AND u {c} $cursorUrn))")
+        for q in _GOLDEN_CONFORMING[_name] for c in ("<" if "DESC" in q else ">",)]
+
+#: The siblings' lineage binds the parent once: two MATCH clauses were planned as a Cartesian
+#: Product that sought the parent again for every row (R6.7).
+_GOLDEN_CONFORMING["children.siblings"] = [
+    q.replace("WHERE p.urn = $parent MATCH ", "WHERE p.urn = $parent WITH p MATCH ")
+    for q in _GOLDEN_CONFORMING["children.siblings"]]
+
+#: Each child counted once, however many containment relationships join the two: a parent holding
+#: a child by two (``CONTAINS`` and ``contains``) counted it twice, and a pager waited for a child no
+#: page would bring (R7.1). A type's page counts after its window, then puts its rows back in order.
+_TYPE_PAGE_COUNT = " RETURN n, size([(n)-[:HAS]->(child) | 1]) as childCount"
+for _name in _GOLDEN_CONFORMING:
+    _GOLDEN_CONFORMING[_name] = [
+        q.replace("count(gc)", "count(DISTINCT gc)").replace("count(child)", "count(DISTINCT child)")
+        .replace(_TYPE_PAGE_COUNT, " OPTIONAL MATCH (n)-[:HAS]->(child) WITH n, count(DISTINCT child) AS childCount"
+                 " ORDER BY n.displayName, n.urn, id(n) RETURN n, childCount")
+        for q in _GOLDEN_CONFORMING[_name]]
 
 @pytest.mark.parametrize("name", list(_CALLS))
 def test_a_conforming_source_runs_the_historical_cypher_byte_for_byte(name):

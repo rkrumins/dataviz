@@ -15,6 +15,7 @@
  * against text the box already holds. No wire change buys it.
  */
 import type { QuickQuery } from '@/components/canvas/search/session/quickPredicate'
+import { nameWords, queryWords, startsWords } from '@/lib/nameWords'
 import type { AncestorRef, SearchHit } from '@/types/search'
 
 
@@ -87,6 +88,11 @@ export function whyLabel(
     if (text && name) {
         if (name === text) return { label: 'Name is exactly', field: 'displayName' }
         if (name.startsWith(text)) return { label: 'Name starts with', field: 'displayName' }
+        // A search by words: every word typed starts a word of the name. Asked of the
+        // name itself, so a search matched by Contains (no words kept) says what it found.
+        if (quick.match === 'fulltext' && startsWords(nameWords(hit.node.displayName), queryWords(quick.text))) {
+            return { label: 'Words in the name', field: 'displayName' }
+        }
         if (containsWord(name, text)) return { label: 'Name contains the word', field: 'displayName' }
         if (name.includes(text)) return { label: 'Name contains', field: 'displayName' }
     }
@@ -207,8 +213,11 @@ export function narrowingHints(
  */
 export function wideningHints(quick: QuickQuery): { label: string; patch: Partial<QuickQuery> }[] {
     const hints: { label: string; patch: Partial<QuickQuery> }[] = []
-    if (quick.match !== 'substring') hints.push({ label: 'Contains', patch: { match: 'substring' } })
-    if (quick.lookIn !== 'everything') hints.push({ label: 'Look in everything', patch: { lookIn: 'everything' } })
+    // A search by words of several words looks for each one on its own; Contains looks for
+    // the text whole, which is something else, not more.
+    const whole = quick.match !== 'fulltext' || queryWords(quick.text).length < 2
+    if (quick.match !== 'substring' && whole) hints.push({ label: 'Contains', patch: { match: 'substring' } })
+    if (quick.lookIn !== 'everything' && whole) hints.push({ label: 'Look in everything', patch: { lookIn: 'everything' } })
     if (quick.scope !== 'view') hints.push({ label: 'Whole view', patch: { scope: 'view' } })
     return hints
 }
@@ -216,6 +225,7 @@ export function wideningHints(quick: QuickQuery): { label: string; patch: Partia
 
 const MATCH_VERB: Record<QuickQuery['match'], string> = {
     substring: 'contains', prefix: 'starts with', suffix: 'ends with', exact: 'is exactly',
+    fulltext: 'has words starting with',
 }
 
 /** What a query that found nothing looked for, as it was asked: "Nothing

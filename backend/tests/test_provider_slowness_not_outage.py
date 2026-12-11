@@ -210,6 +210,29 @@ async def test_capacity_reply_matching_is_case_insensitive_and_prefix_tolerant()
         assert proxy.breaker_state == "closed"
 
 
+async def test_a_full_write_queue_is_shed_as_busy_without_counting() -> None:
+    """FalkorDB refuses a write past one graph's queue of writes with a reply of its own (4.22.6
+    refused writes past about 1,024 queued on one graph). It is the same capacity signal as a full
+    query queue: shed as busy, the breaker untouched, and a ladder below the proxy re-raises it
+    rather than keeping what it had read."""
+    from redis.exceptions import ResponseError
+
+    from backend.common.adapters.circuit import is_queue_full_reply
+
+    reply = ResponseError("Write queue is full: cannot accept additional write queries at this "
+                          "time. Please retry later.")
+    target = _Provider()
+    target.raise_exc = reply
+    proxy = CircuitBreakerProxy(target, name="t", fail_max=1)
+    for _ in range(2):
+        with pytest.raises(ProviderBusy) as exc_info:
+            await proxy.get_nodes()
+        assert exc_info.value.__cause__ is reply
+    assert proxy.breaker_state == "closed"
+    assert proxy.breaker.fail_counter == 0
+    assert is_queue_full_reply(reply)
+
+
 async def test_nested_busy_signal_is_not_counted_by_an_outer_proxy() -> None:
     """A busy signal raised inside a proxied provider (a write-side quiesce,
     or an inner proxy's queue-full relabelling) is flow control, not a

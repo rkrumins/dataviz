@@ -390,6 +390,72 @@ runbook by design — quarantining data should be a human decision made against 
 known-good backup, and a crash loop should surface as CrashLoopBackOff and page
 an operator, not silently discard writes.
 
+### Upgrading to 4.22.6 (from 4.18 or 4.20): one way
+
+Every image this repository runs is FalkorDB **v4.22.6**, and
+`backend/tests/test_falkordb_pins.py` holds them to that one version.
+
+**Why.** Before 4.22.3, FalkorDB loses an index's entries of `0`, `0.0` and
+`false` whenever it builds the index again from an RDB: a restart, a failover,
+a replica's full sync, a `DUMP`/`RESTORE`, a `GRAPH.COPY` (FalkorDB #3512). The
+properties stay whole, but a lookup through the index misses those entities
+until each is written again. Every index the platform keeps that holds zeros
+is hit: the board's stored parent count (its top level is the entities whose
+count is 0), `level`, and aggregated lineage's level and depth pairs. The
+backend reads the master's version as it connects (`INFO modules`, and again
+from the new master after a failover) and looks the board's top level up in
+its index only on 4.22.3 or later. Anywhere else it walks each entity's
+parents, which is right but takes seconds on a large graph; each such read is
+counted (`falkordb_roots_read_live_total`) and logged with the version found.
+The 6.x line (Docker's `latest`) still loses the zeros, so Dependabot is held
+below 5.
+
+**What else changes.**
+- Under a burst of writes to one graph, 4.22.6 refuses each write past about
+  1,024 queued with `Write queue is full` and stays up. The backend sheds that
+  reply as busy (429 with `Retry-After`), as it does `Max pending queries
+  exceeded`. falkordblite's 4.18.3, whose module carries the same message,
+  crashed under the same burst (3,000 concurrent writes to one graph).
+- A query's `TIMEOUT` now counts from when it holds the graph's lock, not from
+  when it was queued (4.22.4): a read waiting behind a long write is no longer
+  killed for the wait. The backend's own deadline still bounds every request.
+- A path of several hops (`-[*2..5]->`) follows trails (4.20): never the same
+  relationship twice, though it may pass an entity again. On 4.18 the answer
+  depended on how the query was written, so a Cypher query of your own (the
+  native query panel, a script) can return other rows. The platform's searches
+  answer as before, except that through a containment cycle a search for what
+  lies two or more levels down (or up) can find one more entity.
+- It needs Redis 8.0 or later, which the image ships. `BOLT_PORT` is gone
+  (nothing here sets it).
+
+**The way up.**
+1. **There is no way back.** 4.22.6 loads an RDB written by 4.18 or 4.20, but
+   4.18 can't load one written by 4.22.6: it stops at start with *"The RDB file
+   contains module data for the module 'graph' that is not terminated by the
+   proper module value EOF marker"*. Take a backup first; it is the only way
+   back.
+2. Move the data through the RDB, never an AOF incremental, as above.
+3. **Replicas first.** A 4.18 replica that full-syncs from a 4.22.6 master gets
+   an RDB it can't load. Upgrade each replica, fail over to one, then upgrade
+   the old master. In a cluster, do it shard by shard.
+4. The first start of 4.22.6 builds every index from the data, so the zero
+   entries an older engine lost come back without a write. This was checked by
+   loading an RDB written by 4.18.3, and by loading the quickstart image's
+   `dump.rdb` on both engines: the same graphs, counts and indexes.
+5. A dev volume that 4.22.6 has written stays 4.22.6. To go back, start from an
+   empty volume or a backup.
+6. FalkorDB #3529, open upstream: loading an RDB can hang when two entities
+   share 1,000 or more parallel relationships of one indexed type. The
+   platform's only indexed relationship type, aggregated lineage, holds one
+   relationship per pair of entities. On a key another writer loads, check
+   each indexed relationship type before upgrading (nothing should come back):
+   ```
+   CALL db.indexes() YIELD label, entitytype WHERE entitytype = 'RELATIONSHIP' RETURN label
+   MATCH (a)-[r:<type>]->(b) WITH a, b, count(r) AS n WHERE n >= 1000 RETURN a, b, n LIMIT 10
+   ```
+   A key with 1,500 parallel indexed relationships between two entities did
+   not reproduce the hang here.
+
 ## 6. Disaster Recovery (Cross-Region)
 
 In the event of a total GCP Region loss (e.g., `us-central1` goes completely offline), standard HA mechanisms fail. The following DR strategy must be implemented proactively:
@@ -418,7 +484,9 @@ worker**, insights, control plane — reaches FalkorDB through the *same*
 topology-aware factory (`build_graph_client` / the graph-client cache), so
 none of them carries topology logic of its own. Verified against a live
 3-master cluster (v4.18.11) and a live Sentinel quorum (1 master + 1 replica +
-3 sentinels, quorum 2):
+3 sentinels, quorum 2). On v4.22.6, `test_topologies.py` passes on the same
+two shapes and on a standalone server with and without a password, and again
+after the Sentinel master is killed and its replica promoted:
 
 | Operation | Standalone | Cluster | Sentinel |
 |---|---|---|---|
@@ -525,6 +593,77 @@ always on (the legacy bulk/streaming strategies and their
 `AGGREGATION_*_REBUILD_ENABLED` flags were removed; rollback is a version
 rollback). Sizing, tuning knobs and provider-protection parameters live in
 `docs/AGGREGATION_PIPELINE.md`.
+
+### 7.5 The Graph board's stored helpers
+
+On a key the platform owns (a versioned graph's projection), every node carries four reserved
+properties: its child count, its parent count, a generation, and its name's words. The key also
+holds one stamp node. These let the board's reads answer without walking the graph: the top level,
+child counts, ancestor chains, and a big container's pages. What each property holds is in
+[DATA_ARCHITECTURE.md → Stored helpers](DATA_ARCHITECTURE.md#stored-helpers-keys-the-platform-owns).
+A customer's key never gets them, and its reads stay as they were.
+
+- **Engine.** The top level is found in a range index on the parent count (`gxPc = 0`). FalkorDB
+  before 4.22.3 loses that index's zero entries whenever it rebuilds the index from an RDB: on a
+  restart, a failover, or a replica's full sync (FalkorDB #3512). The top level would then come
+  back empty.
+  - The provider reads the graph module's version from `INFO modules` when it connects, and again
+    after a failover.
+  - It uses the index only on versions from 4.22.3 up to, but not including, 6.x
+    (`falkordb_engine.KEEPS_INDEX_ZEROS`), and only on the master.
+  - On any other version it walks each type for its roots. That is correct but slower: seconds on
+    a big key. It is counted in `falkordb_roots_read_live_total`.
+  - The platform pins 4.22.6 (§5c). In the 5M-entity benchmark, a restart loaded the key in 43 s,
+    and each type's roots read from the index equalled a live count.
+- **Memory.** In the 5M-entity benchmark on FalkorDB 4.22.6, the helpers added about 260–290 MB
+  to the 5,169 MB the graph used without them (5–6%), each type's full-text index on the words
+  included.
+- **Backfill.** The versioning worker writes the helpers whole on any owned key that has no current
+  stamp. It checks every `GRAPHVER_HELPERS_SCAN_SECS` (120 s) and works one key at a time, a window
+  of nodes at a time, pausing so reads come first.
+  - At 5M entities this took about 18 minutes (1,063 s) on the benchmark's single server.
+  - To run it by hand: `python -m backend.scripts.backfill_board_helpers --graph-id <id>`.
+  - Until a key is ready, its reads count live.
+  - **Restart once after the first backfill.** On a key written before the helpers, the first
+    backfill adds four properties to every entity. The board's reads then stay slower until
+    FalkorDB next loads the key from disk. At 5M entities, the top level's first page took 13.7 ms
+    instead of 8.4, and a 100,000-child container's page at a cursor 16.2 ms instead of 11.5. So
+    once the upgrade's backfills finish, plan one restart of FalkorDB. At 5M it loaded the key in
+    43 s.
+- **Drift.** Once an hour, each ready key is checked: 1,000 random nodes are recounted, and no
+  node may be missing its counts. A difference means something wrote the key behind the projector's
+  back, such as a script. On any difference:
+  - the stamp is marked dirty, so reads go live at once;
+  - the drift is counted in `graphver_helpers_drift_total`;
+  - the key is written whole again.
+- **Switch.** Setting `GRAPH_HELPERS_READS=0` on the API and restarting it sends every read live,
+  without a deploy.
+- **Full-text index.** Each type gets a full-text index on the words, made but not read yet. A word
+  start in FalkorDB's index reaches only the first 94 words that begin with it, and words of
+  deleted names hold those places for a while. So a search by words reads the names themselves
+  (`docs/search-engine/S0_FINDINGS.md`, §18).
+- **Row cap.** FalkorDB drops the rows of a reply past its `RESULTSET_SIZE` without saying so.
+  Board statements ask for at most 10,000 rows, or for the server's cap when that is lower (read
+  at connect). A reply exactly at the cap is counted in `falkordb_replies_at_row_cap_total` (by
+  `op`) and logged once per `op` every 10 minutes. Version control itself needs `RESULTSET_SIZE -1`
+  ([NATIVE_QUERIES.md](NATIVE_QUERIES.md)).
+- **Big containers.** A container with more than 2,048 children is paged from a sorted set on the
+  cache Redis (§7.3), built in the background and kept for an hour. Without a cache Redis, FalkorDB
+  answers every page, as before.
+- **Known limits at 5M.** In the 5M-entity benchmark, three of the board's reads miss their
+  targets. They are listed under `missed` in `backend/scripts/board_budgets.json`, each left for a
+  follow-up (p50 / p95, one reader):
+  - **A page beside a busy table.** A page of a 300-child container that holds a table 20,818
+    lineage relationships point at took 14 / 123 ms, against 8 / 20. One statement walks all of
+    that table's incoming lineage to find the page's lineage among its siblings. Follow-up: walk
+    each sibling's outgoing relationships instead.
+  - **Ancestor chains not yet cached.** Chains for 1,000 entities took 89 / 101 ms, against
+    30 / 90, nearly all of it FalkorDB walking up. The board caches chains for 7 days. Follow-up:
+    trim the walk.
+  - **A search by words.** Its first page took 2.7 s, counting all its matches 31 s, and a search
+    inside a folder 24 s. With 4–8 board sessions, each search holds one of FalkorDB's query
+    threads that long, so the board's other reads queue behind it. Follow-up: the word list, so
+    that the full-text index answers a word start exactly.
 
 ---
 

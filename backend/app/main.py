@@ -1559,6 +1559,7 @@ async def lifespan(_app: FastAPI):
                 after_projection,
                 repair_projection_target,
                 resolve_aggregation_edge_types,
+                resolve_containment_edge_types,
             )
             from .providers.eviction_budget import make_registry_budget_resolver
             from .api.v1.endpoints.versioning import get_import_export_service
@@ -1579,6 +1580,8 @@ async def lifespan(_app: FastAPI):
                     on_rollups_stale=make_rollup_rebuild_hook(
                         lambda: getattr(_app.state, "aggregation_service", None)),
                     on_projected=after_projection,
+                    # The board's helpers, kept by containment (``versioning/board_helpers.py``).
+                    containment_resolver=resolve_containment_edge_types,
                 ),
                 make_registry_graph_factory(),
                 lanes=_vcfg.worker_lanes(),

@@ -1577,7 +1577,7 @@ async def test_every_mapped_anchor_is_an_index_scan(mapped):
         f"MATCH (f:Table)-[c:CONTAINS*1..8]->(d) WHERE {_ident_match(i, 'f', 'urn', '=')} "
         f"AND (d)-[:FLOWS_TO]-() RETURN DISTINCT {_ident_of(i, 'd')} AS urn ORDER BY urn LIMIT 5",
         f"MATCH (n:Column) WHERE {_ident_match(i, 'n', 'urns')} "
-        "OPTIONAL MATCH (n)-[:CONTAINS]->(child) RETURN n, count(child)",
+        "OPTIONAL MATCH (n)-[:CONTAINS]->(child) RETURN n, count(DISTINCT child)",
         f"MATCH (f:Column)-[r:FLOWS_TO]->(o) WHERE {_ident_match(i, 'f', 'urn', '=')} "
         f"AND id(r) >= $after RETURN id(r) ORDER BY id(r) LIMIT 5",
     ]

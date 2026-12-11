@@ -21,15 +21,18 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { createPortal } from 'react-dom'
 import { motion } from 'framer-motion'
 import {
-  ChevronDown, Eye, EyeOff, Grid3X3, Map as MapIcon, Minus, Plus, RotateCcw, Settings2, Sliders, SlidersHorizontal,
-  Unlink, Wrench, ZoomIn,
+  ChevronDown, Eye, EyeOff, Grid3X3, Map as MapIcon, MemoryStick, Minus, MoveRight, Plus, RotateCcw, Settings2, Sliders,
+  SlidersHorizontal, Unlink, Wrench, ZoomIn,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { HoverTip } from '@/components/ui/HoverTip'
 import { usePreferencesStore, type CanvasDensity, type LineageRenderMode } from '@/store/preferences'
 import { usePersonaMode } from '@/store/persona'
-import { CollapsibleSection, DisplaySettingsSections, ToggleRow, isDefaultState } from '../DisplaySettingsPopover'
-import { LineageDisplaySections } from '../LineageDisplayPopover'
+import { resolveLineageDirectionColors, DEFAULT_LINEAGE_DIRECTION_COLORS } from '@/lib/lineageDirectionColors'
+import { CollapsibleSection, DensitySection, DisplaySettingsSections, ToggleRow, isDefaultState } from '../DisplaySettingsPopover'
+import {
+  AppearanceSection, DirectionColors, EdgeDensitySection, LineageDisplaySections, LineWeightSection,
+} from '../LineageDisplayPopover'
 import { useFolded } from './toolbarFold'
 
 export interface DisplayMenuProps {
@@ -334,18 +337,45 @@ export interface CanvasDisplayMenuProps {
   zoom?: { onZoomIn: () => void; onZoomOut: () => void; onFit: () => void }
   /** The Graph's minimap and dot grid switches. */
   mapAndGrid?: boolean
+  /** How many of its lines the canvas draws at once — the new Graph board's own setting. */
+  lines?: { mode: LineageRenderMode; onMode: (mode: LineageRenderMode) => void }
+  /** The new Graph board, which also draws to the reader's density, entity icons, line weight,
+   *  line motion, lineage colours, arrows and frosted cards: offered here, with a Reset. */
+  board?: boolean
 }
 
 const ZOOM_BUTTON = 'flex-shrink-0 h-7 rounded-lg flex items-center justify-center border transition-colors '
   + 'bg-black/[0.04] border-black/[0.10] text-ink-muted hover:bg-black/[0.08] hover:text-ink dark:bg-white/[0.04] dark:border-white/[0.08]'
 
+/** Whether what the board's Display menu shows is as it comes — of what this view of the menu
+ *  shows: the Technical view's switches are no reason for the Business view to offer Reset (as on
+ *  the Context View). */
+function boardAtDefaults(s: ReturnType<typeof usePreferencesStore.getState>, technical: boolean): boolean {
+  const colors = resolveLineageDirectionColors(s.lineageDirectionColors)
+  const sameColor = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+  return (s.canvasDensity ?? 'spacious') === 'spacious'
+    && s.showCanvasEntityIcons !== false
+    && (!technical || s.showCanvasEntityIds !== false)
+    && s.showCanvasTypeBadge !== false
+    && s.showMinimap !== false
+    && s.showGrid !== false
+    && s.showMemoryUsage !== true
+    && (s.boardLineMode ?? 'auto') === 'auto'
+    && (s.lineWeight ?? 'regular') === 'regular'
+    && sameColor(colors.in, DEFAULT_LINEAGE_DIRECTION_COLORS.in)
+    && sameColor(colors.out, DEFAULT_LINEAGE_DIRECTION_COLORS.out)
+    && (!technical || ((s.lineageMotion ?? 'focus') === 'focus' && s.frostedCards !== true && s.showEdgeDirection !== false))
+}
+
 /**
  * Display on the Graph and Hierarchy canvases: the Graph's zoom, minimap and
  * dot grid (its Technical-only Canvas Controls once held them) and, on both,
  * each entity's ID — the Technical view's, as on the Context View — and its
- * type badge.
+ * type badge. On the new Graph board (`board`), also its density, entity
+ * icons, memory usage and lines — how many, how heavy, how they move, their
+ * colours and arrows — and frosted cards, with a Reset.
  */
-export function CanvasDisplayMenu({ zoom, mapAndGrid = false }: CanvasDisplayMenuProps) {
+export function CanvasDisplayMenu({ zoom, mapAndGrid = false, lines, board = false }: CanvasDisplayMenuProps) {
   const technical = usePersonaMode() === 'technical'
   const showEntityIds = usePreferencesStore((s) => s.showCanvasEntityIds) ?? true
   const toggleEntityIds = usePreferencesStore((s) => s.toggleCanvasEntityIds)
@@ -355,13 +385,26 @@ export function CanvasDisplayMenu({ zoom, mapAndGrid = false }: CanvasDisplayMen
   const toggleMinimap = usePreferencesStore((s) => s.toggleMinimap)
   const showGrid = usePreferencesStore((s) => s.showGrid)
   const toggleGrid = usePreferencesStore((s) => s.toggleGrid)
-  const switchesOn = [technical && showEntityIds, showTypeBadge, mapAndGrid && showMinimap, mapAndGrid && showGrid]
-    .filter(Boolean).length
+  // The board's own: the other canvases draw none of them.
+  const density = usePreferencesStore((s) => s.canvasDensity) ?? 'spacious'
+  const setDensity = usePreferencesStore((s) => s.setCanvasDensity)
+  const showEntityIcons = usePreferencesStore((s) => s.showCanvasEntityIcons) ?? true
+  const toggleEntityIcons = usePreferencesStore((s) => s.toggleCanvasEntityIcons)
+  const showMemoryUsage = usePreferencesStore((s) => s.showMemoryUsage) ?? false
+  const toggleMemoryUsage = usePreferencesStore((s) => s.toggleMemoryUsage)
+  const showArrows = usePreferencesStore((s) => s.showEdgeDirection) ?? true
+  const toggleArrows = usePreferencesStore((s) => s.toggleEdgeDirection)
+  const resetBoard = usePreferencesStore((s) => s.resetBoardDisplaySettings)
+  const custom = usePreferencesStore((s) => board && !boardAtDefaults(s, technical))
+  const switchesOn = [technical && showEntityIds, showTypeBadge, board && showEntityIcons, mapAndGrid && showMinimap, mapAndGrid && showGrid,
+    board && showMemoryUsage].filter(Boolean).length
 
   return (
-    <DisplayPopover label={zoom
-      ? 'Change how the graph is drawn — zoom, IDs, badges, minimap and grid'
-      : 'Change how the rows are drawn — IDs and type badges'}
+    <DisplayPopover label={board
+      ? 'Change how the graph is drawn — zoom, density, cards and lines'
+      : zoom
+        ? 'Change how the graph is drawn — zoom, IDs, badges, minimap and grid'
+        : 'Change how the rows are drawn — IDs and type badges'}
     >
       {() => (
         <>
@@ -370,6 +413,22 @@ export function CanvasDisplayMenu({ zoom, mapAndGrid = false }: CanvasDisplayMen
               <Settings2 className="w-3.5 h-3.5 text-accent-lineage" strokeWidth={2.2} />
             </div>
             <div className="text-[12px] font-semibold text-ink tracking-tight">Canvas</div>
+            {custom && (
+              <HoverTip
+                className="ml-auto inline-flex"
+                label="Put the graph’s display settings back to their defaults"
+                detail="Density, icons, IDs, type badges, the minimap and grid, and how many lines are drawn, their weight, motion, colours and arrows, and frosted cards"
+              >
+                <button
+                  type="button"
+                  onClick={resetBoard}
+                  className="flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium text-ink-muted hover:text-ink hover:bg-black/[0.05] dark:hover:bg-white/[0.06] transition-colors"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Reset
+                </button>
+              </HoverTip>
+            )}
           </div>
 
           {zoom && (
@@ -391,6 +450,20 @@ export function CanvasDisplayMenu({ zoom, mapAndGrid = false }: CanvasDisplayMen
             </>
           )}
 
+          {board && (
+            <>
+              <DensitySection density={density} onDensity={setDensity} description="How large each card is, and how much it says." />
+              <div className="h-px bg-black/[0.08] dark:bg-white/[0.06] mx-3" />
+            </>
+          )}
+
+          {lines && !board && (
+            <>
+              <EdgeDensitySection mode={lines.mode} onMode={lines.onMode} simple={!technical} extras={false} />
+              <div className="h-px bg-black/[0.08] dark:bg-white/[0.06] mx-3" />
+            </>
+          )}
+
           <CollapsibleSection id="graph-chrome" icon={Eye} title="Display options" summary={`${switchesOn} on`}>
             <div className="pt-1.5 space-y-1.5">
               {technical && (
@@ -405,12 +478,24 @@ export function CanvasDisplayMenu({ zoom, mapAndGrid = false }: CanvasDisplayMen
               )}
               <ToggleRow
                 label="Show entity type badge"
-                description={showTypeBadge ? 'Type label shown above each name' : 'Type label hidden'}
+                description={board
+                  ? showTypeBadge ? 'Each card names its type under its name' : 'Only its type’s colour dot'
+                  : showTypeBadge ? 'Type label shown above each name' : 'Type label hidden'}
                 icon={showTypeBadge ? Eye : EyeOff}
                 active={showTypeBadge}
                 onClick={toggleTypeBadge}
                 accent="cyan"
               />
+              {board && (
+                <ToggleRow
+                  label="Show entity icons"
+                  description={showEntityIcons ? 'Each card shows its type’s icon' : 'Names only — no icons'}
+                  icon={showEntityIcons ? Eye : EyeOff}
+                  active={showEntityIcons}
+                  onClick={toggleEntityIcons}
+                  accent="cyan"
+                />
+              )}
               {mapAndGrid && (
                 <>
                   <ToggleRow
@@ -431,8 +516,70 @@ export function CanvasDisplayMenu({ zoom, mapAndGrid = false }: CanvasDisplayMen
                   />
                 </>
               )}
+              {/* The tab's memory, bottom right: the Technical view's, or anyone's while it is on (as
+                  on the Context View). */}
+              {board && (technical || showMemoryUsage) && (
+                <ToggleRow
+                  label="Show memory usage"
+                  description={showMemoryUsage ? 'Always shown, bottom right' : 'Shown only when the tab is heavy'}
+                  icon={MemoryStick}
+                  active={showMemoryUsage}
+                  onClick={toggleMemoryUsage}
+                  accent="purple"
+                />
+              )}
             </div>
           </CollapsibleSection>
+
+          {board && (
+            <>
+              <div className="h-px bg-black/[0.08] dark:bg-white/[0.06] mx-3" />
+
+              {/* Lines: how many, how heavy, how they move, their colours and arrows. */}
+              <div className="px-3 pt-3 pb-1 flex items-center gap-2 border-b border-black/[0.06] dark:border-white/[0.04]">
+                <div className="w-6 h-6 rounded-lg bg-gradient-to-br from-accent-lineage/25 to-purple-500/15 flex items-center justify-center">
+                  <Sliders className="w-3.5 h-3.5 text-accent-lineage" strokeWidth={2.2} />
+                </div>
+                <div className="text-[12px] font-semibold text-ink tracking-tight">Lines</div>
+              </div>
+
+              {lines && (
+                <>
+                  <EdgeDensitySection mode={lines.mode} onMode={lines.onMode} simple={!technical} extras={false} />
+                  <div className="h-px bg-black/[0.08] dark:bg-white/[0.06] mx-3" />
+                </>
+              )}
+
+              <LineWeightSection disabled={false} />
+
+              <div className="h-px bg-black/[0.08] dark:bg-white/[0.06] mx-3" />
+
+              {technical ? (
+                <>
+                  <AppearanceSection disabled={false} partners={false} />
+
+                  <div className="h-px bg-black/[0.08] dark:bg-white/[0.06] mx-3" />
+
+                  <CollapsibleSection id="edge-direction" icon={MoveRight} title="Direction" summary={showArrows ? 'On' : 'Off'}>
+                    <div className="pt-1.5">
+                      <ToggleRow
+                        label="Arrow markers"
+                        description={showArrows ? 'An arrow where each line ends, the way it flows' : 'Off — lines end without an arrow'}
+                        icon={MoveRight}
+                        active={showArrows}
+                        onClick={toggleArrows}
+                        accent="cyan"
+                      />
+                    </div>
+                  </CollapsibleSection>
+                </>
+              ) : (
+                <div className="px-3 pb-3">
+                  <DirectionColors disabled={false} />
+                </div>
+              )}
+            </>
+          )}
         </>
       )}
     </DisplayPopover>

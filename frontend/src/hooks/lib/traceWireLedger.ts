@@ -207,12 +207,14 @@ export interface TraceWireInputs {
   model: LensWalkModel
   /** The cards on screen — the wires' only permitted endpoints. */
   visible: ReadonlySet<string>
-  ledger: PairLedger
+  /** What is known of each pair's raw detail — or how to build it for the pairs the wires ask about
+   *  (`buildLedger`'s `askedPairs`): the same answers for those, without the whole O(E·d²) index. */
+  ledger: PairLedger | ((asked: ReadonlyArray<{ source: string; target: string }>) => PairLedger)
 }
 
 /** The wires the canvas draws between the currently visible cards. */
 export function buildTraceWires(i: TraceWireInputs): TraceWire[] {
-  const { sg, model, visible, ledger } = i
+  const { sg, model, visible } = i
 
   const ancestorsOrSelf = ancestorWalker(urn => sg.nodes.get(urn)?.parent ?? null)
   /** `inner` sits inside `outer`, or IS it. */
@@ -227,19 +229,8 @@ export function buildTraceWires(i: TraceWireInputs): TraceWire[] {
   // ancestor of each of its endpoints — the projection the Lens already
   // ships, so a trace and a lens of the same model draw the same lines.
   // Nothing suppresses these: they are the finest statement on screen.
-  for (const bundle of projectLensEdges(sg, new Set(sg.nodes.keys()), visible)) {
-    const { sourceUrn: source, targetUrn: target } = bundle
-    if (nested(source, target)) continue
-    wires.push({
-      id: `bundle:${pairKey(source, target)}:raw`,
-      source, target,
-      edgeCount: bundle.weight,
-      isBundled: !bundle.isLeafEdge,
-      kind: 'raw',
-      complete: ledger.state(source, target) === 'complete',
-      types: [...bundle.edgeTypes],
-    })
-  }
+  const bundles = projectLensEdges(sg, new Set(sg.nodes.keys()), visible)
+    .filter(b => !nested(b.sourceUrn, b.targetUrn))
 
   // ROLLUPS are never re-anchored: a rollup is an authored statement about
   // two specific nodes, so it draws where it was authored or not at all.
@@ -259,6 +250,22 @@ export function buildTraceWires(i: TraceWireInputs): TraceWire[] {
       if (seen) seen.add(e.edgeType)
       else cellTypes.set(key, new Set([e.edgeType]))
     }
+  }
+  // The ledger answers for these pairs alone: the bundles' and the cells'.
+  const ledger = typeof i.ledger === 'function'
+    ? i.ledger([...bundles.map(b => ({ source: b.sourceUrn, target: b.targetUrn })), ...rollups])
+    : i.ledger
+  for (const bundle of bundles) {
+    const { sourceUrn: source, targetUrn: target } = bundle
+    wires.push({
+      id: `bundle:${pairKey(source, target)}:raw`,
+      source, target,
+      edgeCount: bundle.weight,
+      isBundled: !bundle.isLeafEdge,
+      kind: 'raw',
+      complete: ledger.state(source, target) === 'complete',
+      types: [...bundle.edgeTypes],
+    })
   }
   for (const [key, w] of accountRollups(rollups, ledger, urn => sg.nodes.get(urn)?.parent ?? null)) {
     wires.push({ id: `bundle:${key}:${w.kind}`, source: w.source, target: w.target, edgeCount: w.count, isBundled: true, kind: w.kind, complete: false, types: [...(cellTypes.get(key) ?? [])] })

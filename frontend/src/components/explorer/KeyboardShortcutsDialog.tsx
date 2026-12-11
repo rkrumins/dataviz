@@ -13,7 +13,7 @@ import { createPortal } from 'react-dom'
 import { Command, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Backdrop } from '@/components/ui/Backdrop'
-import { useEffect } from 'react'
+import { useEffect, type ReactNode } from 'react'
 
 export interface Shortcut {
   keys: string[]
@@ -57,9 +57,13 @@ interface KeyboardShortcutsDialogProps {
   isOpen: boolean
   onClose: () => void
   sections?: ShortcutGroup[]
+  /** Under the sections: where a page takes `?` from the app's Help, its way back there. */
+  footer?: ReactNode
+  /** Merged over the card's own classes: a page with more to list widens it. */
+  className?: string
 }
 
-export function KeyboardShortcutsDialog({ isOpen, onClose, sections = EXPLORER_GROUPS }: KeyboardShortcutsDialogProps) {
+export function KeyboardShortcutsDialog({ isOpen, onClose, sections = EXPLORER_GROUPS, footer, className }: KeyboardShortcutsDialogProps) {
   // Esc dismissal. Stops at the document listener so it fires
   // regardless of focus position.
   useEffect(() => {
@@ -96,6 +100,7 @@ export function KeyboardShortcutsDialog({ isOpen, onClose, sections = EXPLORER_G
               className={cn(
                 'pointer-events-auto w-full max-w-lg rounded-2xl border border-glass-border bg-canvas-elevated shadow-lg',
                 'overflow-hidden',
+                className,
               )}
               onClick={e => e.stopPropagation()}
               role="dialog"
@@ -129,6 +134,7 @@ export function KeyboardShortcutsDialog({ isOpen, onClose, sections = EXPLORER_G
                   <ShortcutSection key={section.title} title={section.title} items={section.items} />
                 ))}
               </div>
+              {footer && <div className="px-5 py-3 border-t border-glass-border/60">{footer}</div>}
             </motion.div>
           )}
         </>

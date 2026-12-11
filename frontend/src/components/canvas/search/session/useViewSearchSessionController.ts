@@ -59,6 +59,7 @@ import {
     DEFAULT_QUICK,
     QUICK_MIN_LENGTH,
     buildQuickPredicate,
+    mergeQuick,
     type QuickQuery,
     type QuickScope,
 } from './quickPredicate'
@@ -174,6 +175,15 @@ export interface ViewSearchSessionOptions {
     /** Warm a hit's spine without expanding anything, so the reveal that
      *  follows does not pay the round-trip. */
     prefetchHit: (urn: string, ancestorPath: AncestorRef[]) => Promise<void>
+    /** Which containers' match counts the canvas needs
+     *  (``useAdvancedSearch``'s ``containerUrns``). Unsaid, every loaded
+     *  container's. */
+    containerUrns?: () => readonly string[]
+    /** What the box holds before anything is typed, and again once it is
+     *  cleared: how this canvas searches by default. Unsaid, `DEFAULT_QUICK`
+     *  (everything, by Contains); the Graph board searches names by words.
+     *  Read once: a canvas's default doesn't change over its life. */
+    defaultQuick?: QuickQuery
 }
 
 export interface ViewSearchSession {
@@ -183,6 +193,9 @@ export interface ViewSearchSession {
     viewId: string
     /** What the header box holds right now. */
     quick: QuickQuery
+    /** How this canvas searches by default (`ViewSearchSessionOptions.defaultQuick`):
+     *  the header marks Look in and Match as changed against it. */
+    defaultQuick: QuickQuery
     /** Patch one or more fields; a text change starts the debounce. */
     setQuick: (partial: Partial<QuickQuery>) => void
     /**
@@ -282,10 +295,12 @@ export interface ViewSearchSession {
 
 
 export function useViewSearchSessionController(
-    { viewId, layers, assignments, placementSpec, curated, revealHit, prefetchHit }: ViewSearchSessionOptions,
+    { viewId, layers, assignments, placementSpec, curated, revealHit, prefetchHit, containerUrns,
+        defaultQuick: givenDefault }: ViewSearchSessionOptions,
 ): ViewSearchSession {
-    const advanced = useAdvancedSearch(viewId, { clearOnUnmount: false })
-    const [quick, setQuickState] = useState<QuickQuery>(DEFAULT_QUICK)
+    const advanced = useAdvancedSearch(viewId, { clearOnUnmount: false, containerUrns })
+    const [defaultQuick] = useState<QuickQuery>(() => givenDefault ?? DEFAULT_QUICK)
+    const [quick, setQuickState] = useState<QuickQuery>(defaultQuick)
     const [panelOpen, setPanelOpen] = useState(false)
     const [refineOpen, setRefineOpen] = useState(false)
     // The hash of the run the box itself last sent, set in the same tick as
@@ -313,13 +328,13 @@ export function useViewSearchSessionController(
         // dispatch, and the highlights on the canvas — the draft one Undo
         // away when the person cleared it.
         useSearchStore.getState().clear({ undoable })
-        setQuickState(DEFAULT_QUICK)
+        setQuickState(defaultQuick)
         setBoxRun(null)
         // Same rule `openPanel` applies, applied to the state this just
         // produced: there are no results any more, so a panel still open
         // has nothing to report on and the builder is its only content.
         setRefineOpen(true)
-    }, [])
+    }, [defaultQuick])
 
     // A view switch is a teardown, not just an un-highlight: this hook
     // does not remount when the canvas swaps views, so everything above
@@ -348,14 +363,14 @@ export function useViewSearchSessionController(
         // again" — and after a failure it is the only way back, since
         // `runState` then holds that very hash with status 'failed'.
         const runnable = runnableFor(
-            patch ? { ...quick, ...patch } : quick,
+            patch ? mergeQuick(quick, patch) : quick,
             EXPLICIT_MIN_LENGTH,
         )
         if (runnable) dispatch(runnable)
     }, [dispatch, quick])
 
     const setQuick = useCallback((partial: Partial<QuickQuery>) => {
-        setQuickState((prev) => ({ ...prev, ...partial }))
+        setQuickState((prev) => mergeQuick(prev, partial))
     }, [])
 
     const setScope = useCallback((scope: Exclude<QuickScope, 'view'>) => {
@@ -463,7 +478,7 @@ export function useViewSearchSessionController(
 
     return useMemo(() => ({
         viewId,
-        quick, setQuick, runNow, clearQuery, setScope, clearScope,
+        quick, defaultQuick, setQuick, runNow, clearQuery, setScope, clearScope,
         panelOpen, openPanel, closePanel, togglePanel,
         refineOpen, refine, closeRefine,
         resultMatchesQuick, resultFromBox,
@@ -472,7 +487,7 @@ export function useViewSearchSessionController(
         advanced, rowSearch,
     }), [
         viewId,
-        quick, setQuick, runNow, clearQuery, setScope, clearScope,
+        quick, defaultQuick, setQuick, runNow, clearQuery, setScope, clearScope,
         panelOpen, openPanel, closePanel, togglePanel,
         refineOpen, refine, closeRefine, resultMatchesQuick, resultFromBox,
         resolveLayer, layers, revealHit, prefetchHit, advanced, rowSearch,

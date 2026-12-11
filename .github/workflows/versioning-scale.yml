@@ -85,7 +85,7 @@ jobs:
     # in Postgres, more than the root disk holds.
     services:
       falkordb:
-        image: falkordb/falkordb:v4.18.11
+        image: falkordb/falkordb:v4.22.6
         env:
           # Unlimited replies, as every deploy runs it. Its queue as the production cluster overlay
           # gives it (150): each reader process is admitted as a web pod is
@@ -264,7 +264,7 @@ jobs:
     timeout-minutes: ${{ fromJSON(inputs.timeout_minutes || '150') }}
     services:
       falkordb:
-        image: falkordb/falkordb:v4.18.11
+        image: falkordb/falkordb:v4.22.6
         env:
           FALKORDB_ARGS: MAX_QUEUED_QUERIES 150 TIMEOUT 1000 RESULTSET_SIZE -1
         ports:

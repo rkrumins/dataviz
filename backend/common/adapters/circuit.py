@@ -99,10 +99,11 @@ def _query_response_exceptions() -> tuple[type[BaseException], ...]:
     Excluded on purpose: ``ReadOnlyError`` (a write reaching a demoted master
     after a failover) is a topology problem the breaker SHOULD react to.
 
-    Two replies are CAPACITY signals rather than rejected queries and are
-    relabelled by ``breaker_guarded`` (see ``_capacity_reply``): the server's
-    queue-full rejection becomes ``ProviderBusy`` and its own query-timeout
-    kill becomes ``ProviderTimeout``. Neither is counted.
+    Two kinds of reply are CAPACITY signals rather than rejected queries and
+    are relabelled by ``breaker_guarded`` (see ``_capacity_reply``): a
+    queue-full rejection (the server's queries, or one graph's writes)
+    becomes ``ProviderBusy`` and its own query-timeout kill becomes
+    ``ProviderTimeout``. Neither is counted.
     """
     try:
         from redis.exceptions import ReadOnlyError as _ReadOnlyError
@@ -139,12 +140,16 @@ def _is_query_response_error(exc: BaseException) -> bool:
 # silently demote either back to a 500.
 _QUEUE_FULL_REPLY = "max pending queries exceeded"
 _SERVER_TIMEOUT_REPLY = "query timed out"
+# One graph's queue of writes is full: FalkorDB refuses a write past it ("Write queue is full:
+# cannot accept additional write queries at this time. Please retry later."; 4.22.6 refused
+# writes past about 1,024 queued on one graph). The same "up and busy", shed the same way.
+_WRITE_QUEUE_FULL_REPLY = "write queue is full"
 
 
 def _capacity_reply(exc: BaseException) -> str | None:
     """``"queue_full"`` / ``"server_timeout"`` for a capacity reply, else None."""
     text = str(exc).lower()
-    if _QUEUE_FULL_REPLY in text:
+    if _QUEUE_FULL_REPLY in text or _WRITE_QUEUE_FULL_REPLY in text:
         return "queue_full"
     if _SERVER_TIMEOUT_REPLY in text:
         return "server_timeout"

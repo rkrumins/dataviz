@@ -157,6 +157,14 @@ describe('hydration reads lineage by type', () => {
     expect(ids).not.toContain('agg-sib')
   })
 
+  it('asks a child page for the Graph board’s other relationship types beside lineage', async () => {
+    servePageTwoWithCell()
+    await hydrate()
+    const canvas = renderHook(() => useGraphHydration({ extraEdgeTypes: ['USES', 'OWNS'] }))
+    await act(async () => { await canvas.result.current.loadChildren(ANCHOR) })
+    expect(pageTwoAsk()?.lineageEdgeTypes).toEqual(['FLOWS_TO', 'USES', 'OWNS'])
+  })
+
   it('asks a child page untyped when AGGREGATED is its only lineage type — and still drops the cell', async () => {
     // An empty list lets the server substitute the types it resolves, which
     // can hold AGGREGATED: so the cell is dropped on arrival, not only unasked.

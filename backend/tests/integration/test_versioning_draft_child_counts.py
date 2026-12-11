@@ -22,9 +22,9 @@ def _n(eid, name=None, etype="Table"):
             "payload": {"urn": eid, "entityType": etype, "displayName": name or eid}}
 
 
-def _e(eid, s, t):
+def _e(eid, s, t, etype="CONTAINS"):
     return {"op": "create", "entity_kind": "edge", "entity_id": eid,
-            "payload": {"edgeType": "CONTAINS", "sourceEntityId": s, "targetEntityId": t}}
+            "payload": {"edgeType": etype, "sourceEntityId": s, "targetEntityId": t}}
 
 
 def _cc(nodes):
@@ -97,9 +97,45 @@ async def _run() -> None:
     await db.dispose_engine()
 
 
+async def _run_held_twice() -> None:
+    """A child its parent holds under two containment types is one child, as FalkorDB and the
+    board count it: no "+1 more" that no page can fill (R7.1)."""
+    await models.create_schema_and_partitions()
+    svc = GraphVersioningService()
+    G = await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws1", actor="u")
+    gid, main = G["graph_id"], G["main_branch_id"]
+    both = ["CONTAINS", "HOLDS"]
+    # DOM ⊃ P1 twice (CONTAINS and HOLDS); P1 ⊃ C1 twice, and C2.  → DOM = 1 child, P1 = 2.
+    await svc.apply_ops(graph_id=gid, actor="u", message="seed", containment_edge_types=both, ops=[
+        _n("DOM", "Domain", etype="Domain"), _n("P1", "p1"),
+        _n("C1", "c1", etype="Column"), _n("C2", "c2", etype="Column"),
+        _e("e_d1", "DOM", "P1"), _e("e_d1h", "DOM", "P1", "HOLDS"),
+        _e("e_p1c1", "P1", "C1"), _e("e_p1c1h", "P1", "C1", "HOLDS"), _e("e_p1c2", "P1", "C2"),
+    ])
+    tl = await svc.top_level_from_state(
+        graph_id=gid, branch_id=main, containment_edge_types=both, root_entity_types=["Domain"])
+    assert _cc(tl["nodes"]).get("DOM") == 1, tl["nodes"]
+    ch = await svc.get_children_with_edges_from_state(
+        graph_id=gid, branch_id=main, parent_urn="DOM", containment_edge_types=both)
+    assert _cc(ch["children"]) == {"P1": 2} and ch["totalChildren"] == 1, ch
+    ch = await svc.get_children_with_edges_from_state(
+        graph_id=gid, branch_id=main, parent_urn="P1", containment_edge_types=both)
+    assert sorted(c["entityId"] for c in ch["children"]) == ["C1", "C2"] and ch["totalChildren"] == 2, ch
+    assert _cc(await svc.get_nodes_from_state(
+        graph_id=gid, branch_id=main, entity_types=["Table"], containment_edge_types=both)) == {"P1": 2}
+    one = await svc.get_node_from_state(graph_id=gid, branch_id=main, urn="DOM", containment_edge_types=both)
+    assert one["childCount"] == 1, one
+    await db.dispose_engine()
+
+
 @pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"), reason="set GRAPHVER_E2E=1 + a live Postgres to run")
 def test_versioning_draft_child_counts_e2e():
     asyncio.run(_run())
+
+
+@pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"), reason="set GRAPHVER_E2E=1 + a live Postgres to run")
+def test_a_child_held_under_two_containment_types_counts_once_e2e():
+    asyncio.run(_run_held_twice())
 
 
 if __name__ == "__main__":

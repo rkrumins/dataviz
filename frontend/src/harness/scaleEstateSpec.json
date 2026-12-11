@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "about": "The Graph board's scale estate: about 5.3M entities and 6M relationships, generated from each URN by the same rules in the browser harness (graphScaleFixtures.ts) and the backend benchmark (backend/scripts/scale_estate.py). A golden sample (frontend/src/harness/__golden__/scaleEstate.sample.json) keeps the two in step.",
+  "roots": 300,
+  "orphans": 1000,
+  "levels": [
+    { "share": 1, "fan": 300 },
+    { "share": 0.1, "fan": 100 },
+    { "share": 0.1, "fan": 30 }
+  ],
+  "chains": { "every": 1000, "fan": 3, "depth": 30 },
+  "wide": { "r:0/f:0": 100000, "r:1/f:0": 10000 },
+  "columns": { "every": 50, "count": 12 },
+  "shared": { "every": 100, "depth": 2 },
+  "cycle": "r:2/f:1",
+  "lineage": { "every": 10, "hubs": 20 },
+  "words": {
+    "domains": ["Finance", "Sales", "Marketing", "Risk", "Operations", "People", "Product", "Supply Chain", "Customer", "Data Platform", "Security", "Legal", "Treasury", "Procurement", "Analytics", "Compliance"],
+    "zones": ["raw", "staging", "curated", "mart", "archive", "sandbox", "landing", "refined", "shared", "export"],
+    "tables": ["orders", "customers", "payments", "invoices", "accounts", "transactions", "products", "shipments", "returns", "balances", "positions", "events", "sessions", "contracts", "ledger_entries", "fx_rates", "refunds", "subscriptions", "leads", "opportunities"],
+    "columns": ["id", "created_at", "updated_at", "amount", "currency", "status", "customer_id", "account_id", "region", "channel", "quantity", "unit_price", "tax", "discount", "source_system", "batch_id", "is_active", "valid_from", "valid_to", "owner", "description", "category", "score", "risk_band", "country"]
+  }
+}

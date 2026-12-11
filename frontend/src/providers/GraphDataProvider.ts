@@ -425,6 +425,16 @@ export interface GraphSchemaStats {
     tagStats: TagSummary[]
 }
 
+/**
+ * How many entities of each type the graph holds, read live (`GET /types/counts`). `counts` is
+ * null where the server can't count them cheaply: the statistics (`getSchemaStats`) answer then.
+ * `approximate`: a draft's changes are on top, and some of them can't be accounted exactly.
+ */
+export interface TypeCounts {
+    counts: Record<string, number> | null
+    approximate: boolean
+}
+
 // ============================================
 // Query Types
 // ============================================
@@ -480,6 +490,14 @@ export interface NodeQuery {
 
     /** Pagination limit */
     limit?: number
+
+    /**
+     * 'stored': one entity type's entities in the order the server keeps them, a page at a time
+     * from `cursor` (the previous page's `nextCursor`) — for a type too large to sort by name on
+     * every page. A server that can't answers by name, and says so (`NodePage.order`).
+     */
+    order?: 'name' | 'stored'
+    cursor?: string
 }
 
 /** One page of a node query. `nextOffset` is where the next page starts, in the
@@ -508,6 +526,10 @@ export interface NodePage {
      *  null/absent = unknown (a later page, a draft with changes, an older server,
      *  a count over its time budget). */
     totalCount?: number | null
+    /** How the page is ordered (absent: by name). 'stored' only where it was asked for and
+     *  served; then the next page starts at `nextCursor`. */
+    order?: 'name' | 'stored'
+    nextCursor?: string | null
 }
 
 export interface EdgeQuery {
@@ -1125,6 +1147,11 @@ export interface GraphDataProvider {
      * Get detailed graph schema statistics
      */
     getSchemaStats(): Promise<GraphSchemaStats>
+
+    /**
+     * How many entities of each type the graph holds, read live, where the provider can say.
+     */
+    getTypeCounts?(): Promise<TypeCounts>
 
     /**
      * Get ontology metadata including containment edge types and entity hierarchies

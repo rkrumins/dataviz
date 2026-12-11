@@ -225,6 +225,10 @@ class ProjectionWorker:
             loops.append(self._capacity_loop())
             if config.LIVENESS_SECS > 0:
                 loops.append(self._liveness_loop())
+            # A projector given no containment types keeps no helpers, so it has none to write
+            # whole.
+            if config.HELPERS_SCAN_SECS > 0 and getattr(self._proj, "_containment_resolver", None):
+                loops.append(self._helpers_loop())
             loops.append(self._retire_loop())
             loops.append(self._tell_loop())
             loops.append(self._heads_identity_loop())
@@ -451,6 +455,25 @@ class ProjectionWorker:
                 await asyncio.wait_for(self._stop.wait(), timeout=config.LIVENESS_SECS)
             except asyncio.TimeoutError:
                 pass
+
+    async def _helpers_loop(self) -> None:
+        """The board's helpers written whole on the keys the platform owns whose helpers readers
+        may not trust yet (``helpers_keeper``), every ``HELPERS_SCAN_SECS``; one worker at a time
+        does it."""
+        from .helpers_keeper import HelpersKeeper
+
+        keeper = HelpersKeeper(self._proj, stopping=self._stop.is_set)
+        while not self._stop.is_set():
+            try:
+                done = await keeper.run_once()
+                if done:
+                    logger.info("board helpers: %s", done)
+            except Exception:
+                logger.exception("board helpers loop error")
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=config.HELPERS_SCAN_SECS)
+            except asyncio.TimeoutError:
+                pass                    # not stopped: the next scan is due
 
     async def _retire_loop(self) -> None:
         """Drop the old keys moved graphs have left, once each may go (doc 14 KeyMigration)."""

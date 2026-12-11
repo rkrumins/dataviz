@@ -1568,4 +1568,29 @@ SEED_DEFINITIONS: list[dict[str, Any]] = [
         "sort_order": 6,
         "deprecated": False,
     },
+    {
+        "key": "graphExplorerEnabled",
+        "name": "The new Graph canvas",
+        "description": (
+            "Open Graph views on the rebuilt canvas: it starts from the top-level entities and "
+            "opens each one in place, its children drawn inside it, level by level; zooming "
+            "changes only how much each card says, never what is open or where it sits."
+        ),
+        "impact_when_off": (
+            "Graph views open on the current Graph canvas, as before. Nothing saved in a view is "
+            "changed either way. This is a preview; it ships off until you switch it on."
+        ),
+        "category_id": "experimental",
+        "type": "boolean",
+        "default_value": json.dumps(False),
+        "options": None,
+        "help_url": "/guide/graph-board",
+        "admin_hint": (
+            "Safe to switch on and off at any time: it decides which canvas a Graph view opens "
+            "on. Try it on a view with deep containment (domains holding systems holding "
+            "applications) before turning it on for everyone."
+        ),
+        "sort_order": 7,
+        "deprecated": False,
+    },
 ]

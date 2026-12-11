@@ -99,9 +99,12 @@ jobs:
       falkordb:
         # Pinned to the version docker-compose.yml ships, so CI and the dev
         # container cannot disagree about engine behaviour.
-        image: falkordb/falkordb:v4.18.11
+        image: falkordb/falkordb:v4.22.6
         ports:
           - 6379:6379
+        env:
+          # DEBUG RELOAD, one of the ways the reload test loads a key again.
+          REDIS_ARGS: --enable-debug-command yes
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -164,6 +167,7 @@ jobs:
             tests/integration/test_relational_shapes_live.py \
             tests/integration/test_search_refs_live.py \
             tests/integration/test_search_relations_live.py \
+            tests/integration/test_search_shared_containment_live.py \
             tests/integration/test_native_query_live.py \
             tests/integration/test_parse_cost_live.py \
             tests/integration/test_search_crash_guard_live.py \
@@ -233,6 +237,135 @@ jobs:
           python -m pytest tests/integration/test_member_sets_live.py \
             tests/integration/test_member_views_live.py -q
 
+      # A page at a cursor, on a key with the platform's indexes: FalkorDB answers a string range
+      # from a range index wrongly (4.18), and every indexed label has one on the name. The top
+      # level's and a layer's pages, through names of mixed case, digits, punctuation and accents,
+      # must hold every entity once, in the server's own order.
+      - name: Pages at a cursor on a key with the platform's indexes
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        env:
+          RUN_FALKOR_LIVE: "1"
+          FALKORDB_HOST: localhost
+          FALKORDB_PORT: "6379"
+        run: |
+          python -m pytest tests/integration/test_keyset_pages_live.py -q
+
+      # The board's stored helpers (child and parent counts, a parent's generation, a name's
+      # words), kept by the projector's own statements: random windows through every write and
+      # delete path, each followed by a recount. Then written whole by the keeper's backfill —
+      # stopped part-way, written between its windows with and without the helpers — and
+      # recounted. Then read: every read that counts children answers on the stored counts what
+      # it answers counting them. And a page's lineage, typed with the key's own spellings,
+      # answers what testing each relationship's type answered, walking a fraction of it. And
+      # each ancestor chain, read from the ways up that can be the longest, is as long as today's.
+      # And a search by words, read from the words the helpers keep of each name, finds exactly
+      # what the Python reference finds, page by page, with no statement asking a full-text index.
+      - name: The board's stored helpers follow every write, are written whole, and are read
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        env:
+          RUN_FALKOR_LIVE: "1"
+          FALKORDB_HOST: localhost
+          FALKORDB_PORT: "6379"
+        run: |
+          python -m pytest tests/integration/test_board_helpers_live.py \
+            tests/integration/test_board_helpers_backfill_live.py \
+            tests/integration/test_board_stored_counts_live.py \
+            tests/integration/test_children_lineage_typed_live.py \
+            tests/integration/test_ancestor_chains_stored_live.py \
+            tests/integration/test_search_words_live.py -q
+
+      # The server's row cap (RESULTSET_SIZE), set low: the provider reads it as it connects, a
+      # children batch reads every page whole in statements below it, and a reply that reaches
+      # it is counted and logged.
+      - name: The board's reads keep below the server's row cap
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        env:
+          RUN_FALKOR_LIVE: "1"
+          FALKORDB_HOST: localhost
+          FALKORDB_PORT: "6379"
+        run: |
+          python -m pytest tests/integration/test_reply_row_cap_live.py -q
+
+      # The Types tab's counts: each type counted without a scan, a draft's own changes on top, and
+      # the statistics' tags counted whole under a low row cap.
+      - name: The board's type counts, live
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        env:
+          RUN_FALKOR_LIVE: "1"
+          FALKORDB_HOST: localhost
+          FALKORDB_PORT: "6379"
+        run: |
+          python -m pytest tests/integration/test_type_counts_live.py -q
+
+      # A type's pages in the order the store keeps it: every entity once, in id order, across
+      # other nodes and edits ahead of the cursor; a draft with changes by name.
+      - name: The board's type pages in stored order, live
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        env:
+          RUN_FALKOR_LIVE: "1"
+          FALKORDB_HOST: localhost
+          FALKORDB_PORT: "6379"
+        run: |
+          python -m pytest tests/integration/test_type_pages_stored_live.py -q
+
+      # The order the board keeps is the engine's: names code point by code point, then urns, a
+      # missing name last, as the shared vectors stand; a folder's pages list its children so.
+      - name: The board's order, against the real engine
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        env:
+          RUN_FALKOR_LIVE: "1"
+          FALKORDB_HOST: localhost
+          FALKORDB_PORT: "6379"
+        run: |
+          python -m pytest tests/integration/test_server_order_live.py -q
+
+      # A big container's pages from its sorted set on the cache: the store's pages, by offset and
+      # walked by cursor, through every change the projector makes to which children it holds or
+      # how they sort; the next read after one is the store's, and the set is built again.
+      - name: Big containers' pages from the cache, against the real engine
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        env:
+          RUN_FALKOR_LIVE: "1"
+          FALKORDB_HOST: localhost
+          FALKORDB_PORT: "6379"
+        run: |
+          python -m pytest tests/integration/test_children_sets_live.py -q
+
+      # The board's reads plan on indexes: no statement any of them sends scans every node, on a
+      # key that counts live and on one whose helpers are trusted.
+      - name: The board's query plans
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        env:
+          FALKORDB_HOST: localhost
+          FALKORDB_PORT: "6379"
+        run: |
+          python -m pytest tests/test_board_query_plans.py -q
+
+      # FalkorDB before 4.22.3 loses an index's zero entries when it builds the index again from an
+      # RDB, and the top level sought by its stored parent count came back empty after a restart.
+      # A key whose helpers are trusted is loaded again each way an index is rebuilt: GRAPH.COPY,
+      # DUMP and RESTORE, DEBUG RELOAD and a restart of this job's FalkorDB. After each, the top
+      # level is every root, sought in the index only where the engine keeps the zeros. Last, as
+      # it restarts the server.
+      - name: The board's top level after its key is loaded again
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        env:
+          RUN_FALKOR_LIVE: "1"
+          FALKORDB_HOST: localhost
+          FALKORDB_PORT: "6379"
+          FALKORDB_RESTART_CMD: docker restart ${{ job.services.falkordb.id }}
+        run: |
+          python -m pytest tests/integration/test_board_roots_reload_live.py -q
+
   versioning-e2e:
     # The versioned graph against real Postgres, FalkorDB and Redis.
     #
@@ -271,7 +404,7 @@ jobs:
           --health-timeout 5s
           --health-retries 20
       falkordb:
-        image: falkordb/falkordb:v4.18.11
+        image: falkordb/falkordb:v4.22.6
         env:
           # The image's own FALKORDB_ARGS less its RESULTSET_SIZE 10000, which cuts every
           # reply at 10,000 rows without an error. Every FALKORDB_ARGS this repo deploys
@@ -345,7 +478,9 @@ jobs:
   full-suite:
     name: Full backend suite (informational)
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    # It took 49 min on main (Dec 2026), and the Graph board's branch was cancelled at 50 six times
+    # running, so it never reported.
+    timeout-minutes: 75
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4

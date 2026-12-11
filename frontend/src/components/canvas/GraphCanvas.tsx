@@ -114,7 +114,7 @@ import {
   useViewSchemaIsReady,
 } from '@/hooks/useViewSchema'
 import { useShallow } from 'zustand/react/shallow'
-import { isSelectableNode, useCanvasStore, type LineageNode, type LineageEdge as LineageEdgeType } from '@/store/canvas'
+import { isSelectableNode, useCanvasStore, useCanvasVersion, type LineageNode, type LineageEdge as LineageEdgeType } from '@/store/canvas'
 import { useStagedChangesStore } from '@/store/stagedChangesStore'
 import { useSearchStore } from '@/store/searchStore'
 import { useDisplayRuleMatchStore } from '@/store/displayRuleMatchStore'
@@ -150,9 +150,9 @@ export function GraphCanvas({ className }: { className?: string }) {
   const { notify } = useAppNotifications()
   // 2. Canvas store
   // Actions only (stable) — never the whole store, which re-rendered this canvas on every write.
-  const { setNodes, setEdges, selectNode, selectEdge, setSelection, clearSelection, addEdges } = useCanvasStore(useShallow((s) => ({
+  const { setNodes, setEdges, selectNode, selectEdge, setSelection, clearSelection } = useCanvasStore(useShallow((s) => ({
     setNodes: s.setNodes, setEdges: s.setEdges, selectNode: s.selectNode, selectEdge: s.selectEdge,
-    setSelection: s.setSelection, clearSelection: s.clearSelection, addEdges: s.addEdges,
+    setSelection: s.setSelection, clearSelection: s.clearSelection,
   })))
   const setVisibleEdges = useCanvasStore((s) => s.setVisibleEdges)
   const rawNodes = useCanvasStore((s) => s.nodes)
@@ -228,10 +228,15 @@ export function GraphCanvas({ className }: { className?: string }) {
   }, [])
 
   // 5. Containment hierarchy (shared hook)
+  // The fingerprint rebuilds the maps whenever the graph changes, as the Context View's does:
+  // without it they assume edges are only ever appended, and a draft save that replaces them left
+  // saved children drawn as roots.
+  const canvasVersion = useCanvasVersion()
   const { parentMap, childMap, nodeMap } = useContainmentHierarchy({
     nodes: rawNodes,
     edges: rawEdges,
     isContainmentEdge,
+    fingerprint: `${activeView?.id ?? ''}:${canvasVersion}`,
   })
 
   // 6. Compute VISIBLE nodes — the core expand/collapse logic.
@@ -691,6 +696,9 @@ export function GraphCanvas({ className }: { className?: string }) {
   const layoutedNodesRef = useRef<LineageNode[]>([])
   layoutedNodesRef.current = layoutedNodes
   const prevLayoutSig = useRef('')
+  // Each layout run's number: a run that finishes after a newer one started is dropped, so an
+  // older visible set can never overwrite a newer one.
+  const layoutRunRef = useRef(0)
   const hasAppliedInitialLayout = useRef(false)
   const fitViewTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [rfInstance, setRfInstance] = useState<ReactFlowInstance | null>(null)
@@ -805,12 +813,15 @@ export function GraphCanvas({ className }: { className?: string }) {
     //   Layer 1: children (incoming CONTAINS edge from layer 0)
     //   Layer 2: grandchildren, etc.
     // This is how DataHub/OpenMetadata do it — no compound nodes, just edge-driven layers.
+    const run = ++layoutRunRef.current
     applyLayout(visibleNodes, layoutEdges, schemaEntityTypes as any)
       .then((positioned) => {
+        if (run !== layoutRunRef.current) return
         setLayoutedNodes(positioned as LineageNode[])
         if (!hasAppliedInitialLayout.current) scheduleFitViewRef.current()
       })
       .catch((err) => {
+        if (run !== layoutRunRef.current) return
         console.error('[GraphCanvas] Layout failed:', err)
         setLayoutedNodes(visibleNodes)
       })
@@ -826,7 +837,9 @@ export function GraphCanvas({ className }: { className?: string }) {
     parentMap,
     schemaEntityTypes: schemaEntityTypes as any,
     loadChildren,
-    enabled: true,
+    // Off until asked for: zooming must never open or close entities — it re-laid out the whole
+    // board under the reader. The Technical view's "LOD" switch still turns it on.
+    enabled: false,
   })
   semanticZoomRef.current = semanticZoom.onViewportChange
 
@@ -1254,24 +1267,19 @@ export function GraphCanvas({ className }: { className?: string }) {
         setEdgePicker(null)
         return
       }
-      addEdges([{
-        id: `e-${source}-${target}-${edgeTypeId.toUpperCase()}`,
-        source,
-        target,
-        type: 'lineage',
-        data: { edgeType: edgeTypeId, relationship: edgeTypeId },
-        animated: true,
-      }])
+      // Staged like every other edit (Review & Save keeps it); written into the store alone, a drawn
+      // link was never saved.
+      interactionsRef.current?.stageEdgeCreate(source, target, edgeTypeId)
       setEdgePicker(null)
     },
-    [rawNodes, addEdges, relationshipTypes, containmentEdgeTypes, schemaEntityTypes, notify],
+    [rawNodes, relationshipTypes, containmentEdgeTypes, schemaEntityTypes, notify],
   )
 
   // Create edge by dragging between node handles — ontology-aware
   // Shows picker when multiple valid types exist; auto-creates when only one
   const onConnect: OnConnect = useCallback(
     (connection) => {
-      if (!connection.source || !connection.target) return
+      if (!canvasWritable || !connection.source || !connection.target) return
 
       const sourceNode = rawNodes.find(n => n.id === connection.source)
       const targetNode = rawNodes.find(n => n.id === connection.target)
@@ -1302,14 +1310,14 @@ export function GraphCanvas({ className }: { className?: string }) {
           : { x: window.innerWidth / 2, y: window.innerHeight / 2 },
       })
     },
-    [rawNodes, getValidEdgeTypes, createEdgeWithType, notify],
+    [canvasWritable, rawNodes, getValidEdgeTypes, createEdgeWithType, notify],
   )
 
   // Edge reconnection — ontology-aware. Containment can't be re-drawn (route to "Move to"); a
   // lineage edge is re-validated against the ontology + existing edges before moving.
   const onReconnect = useCallback(
     (oldEdge: any, newConnection: any) => {
-      if (!newConnection.source || !newConnection.target) return
+      if (!canvasWritable || !newConnection.source || !newConnection.target) return
 
       const originalType = (oldEdge.data?.edgeType ?? oldEdge.data?.relationship ?? '') as string
       if (containmentEdgeTypes.some(t => t.toUpperCase() === originalType.toUpperCase())) {
@@ -1344,18 +1352,12 @@ export function GraphCanvas({ className }: { className?: string }) {
         return
       }
 
-      const { removeEdge, addEdges: addEdgesFresh } = useCanvasStore.getState()
-      removeEdge(oldEdge.id)
-      addEdgesFresh([{
-        id: `e-${newConnection.source}-${newConnection.target}-${edgeType.toUpperCase()}`,
-        source: newConnection.source,
-        target: newConnection.target,
-        type: 'lineage',
-        data: { edgeType, relationship: edgeType },
-        animated: true,
-      }])
+      // A move is the old link's staged delete and the new one's staged create — both kept for
+      // Review & Save, both undone together by discarding them.
+      interactionsRef.current?.deleteEdge(oldEdge.id)
+      interactionsRef.current?.stageEdgeCreate(newConnection.source, newConnection.target, edgeType)
     },
-    [rawNodes, getValidEdgeTypes, relationshipTypes, containmentEdgeTypes, schemaEntityTypes, notify],
+    [canvasWritable, rawNodes, getValidEdgeTypes, relationshipTypes, containmentEdgeTypes, schemaEntityTypes, notify],
   )
 
   // Connection validation — checks ALL ontology relationship types
@@ -1608,6 +1610,9 @@ export function GraphCanvas({ className }: { className?: string }) {
           onEdgeClick={onEdgeClick}
           onEdgeContextMenu={onEdgeContextMenu}
           isValidConnection={isValidConnection}
+          // Drawing and moving links are edits: only where this canvas takes them (a writable draft, no trace).
+          nodesConnectable={canvasWritable}
+          edgesReconnectable={canvasWritable}
           onNodeContextMenu={(event, node) => {
             event.preventDefault()
             interactions.openContextMenu(event as any, {
@@ -1629,6 +1634,9 @@ export function GraphCanvas({ className }: { className?: string }) {
           // Delete is the canvas keyboard's: a STAGED delete (useCanvasKeyboard → deleteSelected).
           // React Flow's own Backspace removed the selected nodes from the store outright.
           deleteKeyCode={null}
+          // A press that wanders a few pixels is still a click (a chevron, a card), not a drag.
+          nodeDragThreshold={4}
+          nodeClickDistance={4}
           fitView
           fitViewOptions={{ padding: 0.2 }}
           minZoom={0.05}

@@ -192,6 +192,16 @@ interface PreferencesState {
   // Switching to 'raw' is the user's explicit opt-in to render everything.
   lineageRenderMode: LineageRenderMode
   setLineageRenderMode: (mode: LineageRenderMode) => void
+  /** The new Graph board's own edge density (Display › Lines): the same choices, kept apart from
+   *  the Context View's. Default Adaptive — its lines show at rest. */
+  boardLineMode: LineageRenderMode
+  setBoardLineMode: (mode: LineageRenderMode) => void
+  /** The Graph board's structure navigator (everything loaded, as a tree at its left): shown, and
+   *  how wide. */
+  showGraphNavigator: boolean
+  setShowGraphNavigator: (show: boolean) => void
+  graphNavigatorWidth: number
+  setGraphNavigatorWidth: (width: number) => void
   /** "Expand" on a container (its menu, the selection bar, ⇧→): the next level
    *  inside at a time, or every level (with checkpoints) — see useExpandBelow. */
   expandDepthMode: 'level' | 'all'
@@ -392,6 +402,11 @@ interface PreferencesState {
   subtleCanvasTreeLines: boolean
   toggleSubtleCanvasTreeLines: () => void
   resetCanvasDisplaySettings: () => void
+  /** Puts back what the new Graph board's Display menu offers: density, icons, IDs, type badges,
+   *  how many lines it draws, their weight, motion, direction colours and arrows, frosted cards,
+   *  the minimap, the dot grid and memory usage. Like each switch there, they are shared with the other
+   *  canvases, as the Context View's Reset's are. */
+  resetBoardDisplaySettings: () => void
 
 
   /** What a newly opened container frame shows: only the entities inside
@@ -567,6 +582,12 @@ export const usePreferencesStore = create<PreferencesState>()(
       // Lineage rendering
       lineageRenderMode: 'stubs',
       setLineageRenderMode: (lineageRenderMode) => set({ lineageRenderMode }),
+      boardLineMode: 'auto',
+      setBoardLineMode: (boardLineMode) => set({ boardLineMode }),
+      showGraphNavigator: true,
+      setShowGraphNavigator: (showGraphNavigator) => set({ showGraphNavigator }),
+      graphNavigatorWidth: 288,
+      setGraphNavigatorWidth: (graphNavigatorWidth) => set({ graphNavigatorWidth }),
       expandDepthMode: 'level',
       setExpandDepthMode: (expandDepthMode) => set({ expandDepthMode }),
       lineageAutoThreshold: 5,
@@ -728,6 +749,21 @@ export const usePreferencesStore = create<PreferencesState>()(
         subtleCanvasTreeLines: false,
         showMemoryUsage: false,
       }),
+      resetBoardDisplaySettings: () => set({
+        canvasDensity: 'spacious',
+        showCanvasEntityIcons: true,
+        showCanvasEntityIds: true,
+        showCanvasTypeBadge: true,
+        boardLineMode: 'auto',
+        lineWeight: 'regular',
+        lineageMotion: 'focus',
+        lineageDirectionColors: DEFAULT_LINEAGE_DIRECTION_COLORS,
+        frostedCards: false,
+        showEdgeDirection: true,
+        showMinimap: true,
+        showGrid: true,
+        showMemoryUsage: false,
+      }),
 
       // Lineage Lens body mode
       lensFrameChildren: 'connected',
@@ -802,6 +838,7 @@ export const usePreferencesStore = create<PreferencesState>()(
       merge: (persisted, current) => {
         const state = { ...current, ...(persisted as Partial<PreferencesState>) }
         if (!LINEAGE_RENDER_MODES.includes(state.lineageRenderMode)) state.lineageRenderMode = current.lineageRenderMode
+        if (!LINEAGE_RENDER_MODES.includes(state.boardLineMode)) state.boardLineMode = current.boardLineMode
         return state
       },
       migrate: (persisted, version) => {

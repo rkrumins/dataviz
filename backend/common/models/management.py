@@ -3,6 +3,7 @@ Pydantic models for the management database layer.
 Covers: graph connections, ontology configs, assignment rule sets, saved views.
 """
 import json
+import math
 from typing import List, Literal, Optional, Dict, Any
 from urllib.parse import urlparse
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -1281,6 +1282,79 @@ class ViewLayoutUpdateRequest(BaseModel):
         if self.entity_scope is not None and self.entity_scope not in ("all", "curated"):
             raise ValueError("entityScope must be 'all' or 'curated'")
         return self
+
+
+#: Entities a Graph view's arrangement may name in each list (open, shown more of, moved by hand).
+ARRANGEMENT_MAX_IDS = 5000
+#: A saved arrangement, serialized, at most.
+ARRANGEMENT_MAX_BYTES = 256 * 1024
+
+
+class ArrangementPin(BaseModel):
+    """Where a card moved by hand sits, relative to what holds it."""
+    x: float
+    y: float
+
+    @model_validator(mode="after")
+    def _finite(self) -> "ArrangementPin":
+        if not (math.isfinite(self.x) and math.isfinite(self.y)):
+            raise ValueError("a pin's position must be finite")
+        return self
+
+
+class ArrangementViewport(BaseModel):
+    x: float
+    y: float
+    zoom: float
+
+    @model_validator(mode="after")
+    def _in_range(self) -> "ArrangementViewport":
+        if not (math.isfinite(self.x) and math.isfinite(self.y)):
+            raise ValueError("the viewport must be finite")
+        if not 0.01 <= self.zoom <= 4:
+            raise ValueError("the viewport's zoom must be between 0.01 and 4")
+        return self
+
+
+class GraphArrangement(BaseModel):
+    """A Graph view's arrangement on the new Graph canvas (``graphExplorerEnabled``): how its
+    containment is drawn, what is open, where the reader is drilled into, how many of each
+    container's children show, and the cards moved by hand. A view's default is stored at
+    ``config.layout.graphArrangement`` (``PUT /views/{id}/arrangement``); each reader's own is
+    kept in their browser, in this same shape."""
+    v: Literal[1] = 1
+    # Islands ("nested"), Tree or Flow; directions and pins belong to the first two.
+    arrangement: Literal["nested", "tree", "flow"] = "nested"
+    directions: Dict[Literal["nested", "tree"], Literal["LR", "TB"]] = Field(default_factory=dict)
+    expanded: List[str] = Field(default_factory=list, max_length=ARRANGEMENT_MAX_IDS)
+    scope: List[str] = Field(default_factory=list, max_length=64)
+    windows: Dict[str, int] = Field(default_factory=dict)
+    pins: Dict[Literal["nested", "tree"], Dict[str, ArrangementPin]] = Field(default_factory=dict)
+    viewport: Optional[ArrangementViewport] = None
+    saved_at: Optional[str] = Field(None, alias="savedAt", max_length=64)
+
+    model_config = {"populate_by_name": True, "extra": "forbid"}
+
+    @model_validator(mode="after")
+    def _bounded(self) -> "GraphArrangement":
+        if len(self.windows) > ARRANGEMENT_MAX_IDS:
+            raise ValueError(f"an arrangement shows more of at most {ARRANGEMENT_MAX_IDS} containers")
+        if any(n < 1 or n > 10_000 for n in self.windows.values()):
+            raise ValueError("a container shows between 1 and 10,000 of its children")
+        if any(len(p) > ARRANGEMENT_MAX_IDS for p in self.pins.values()):
+            raise ValueError(f"an arrangement holds at most {ARRANGEMENT_MAX_IDS} cards moved by hand")
+        ids = [*self.expanded, *self.scope, *self.windows, *(k for p in self.pins.values() for k in p)]
+        if any(not i or len(i) > 2048 for i in ids):
+            raise ValueError("an entity id in an arrangement must be 1 to 2,048 characters")
+        if len(json.dumps(self.model_dump(mode="json", by_alias=True))) > ARRANGEMENT_MAX_BYTES:
+            raise ValueError(f"an arrangement is at most {ARRANGEMENT_MAX_BYTES // 1024} KB")
+        return self
+
+
+class ViewArrangementUpdateRequest(BaseModel):
+    """Body for ``PUT /views/{id}/arrangement``: the view's default arrangement on the new
+    Graph canvas, or ``null`` to clear it."""
+    arrangement: Optional[GraphArrangement]
 
 
 class ViewAudience(BaseModel):
