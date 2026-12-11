@@ -35,6 +35,7 @@ import { useSectionTelemetry } from '@/hooks/useSectionTelemetry'
 import { ViewEditorContext, useViewEditorModal, type ViewEditorOpenOptions } from './viewEditorContext'
 import { NotificationStack } from '@/components/ui/notifications'
 import { ExportTray } from '@/features/import-export/ExportTray'
+import { ImportTray } from '@/features/import-export/ImportTray'
 import { AccessDeniedModal } from '@/components/auth/AccessDeniedModal'
 import { useFeature } from '@/store/features'
 import { TourOverlay } from '@/features/tour/TourOverlay'
@@ -247,6 +248,8 @@ export function AppLayout() {
         <DiscussionsDrawerHost />
         {/* The exports the server prepares, followed and downloaded wherever the person goes. */}
         <ExportTray />
+        {/* The imports running on the server, wherever the person goes; above the exports. */}
+        <ImportTray />
         <NotificationStack />
         <AccessDeniedModal />
 

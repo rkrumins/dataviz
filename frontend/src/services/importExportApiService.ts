@@ -207,6 +207,7 @@ export function jobProgressText(job: Job | null | undefined): string | null {
     case 'nodes':
     case 'edges': return total ? `Applying the changes… ${processed} of ${total.toLocaleString()} rows` : 'Applying the changes…'
     case 'replace': return 'Removing what the file no longer holds…'
+    case 'changes': return 'Preparing the list of changes…'
     case 'bundle': return 'Packing the views…'
     case 'data': {
       const written = job.summary as ExportSummary | null
@@ -632,6 +633,28 @@ export function listImports(wsId: string, graphId: string): Promise<Job[]> {
   return authFetch<Job[]>(`${base(wsId)}/graphs/${graphId}/imports`)
 }
 
+/** An import queued or running, as the workspace's list of them says. */
+export interface RunningImport extends Job {
+  dataSourceId?: string | null
+  branchName?: string | null
+  branchOwner?: string | null
+  /** The view to open its draft in: the draft's own, else the one the import was scoped to. */
+  viewId?: string | null
+  /** Who started it (else its draft's owner), and their name. */
+  startedBy?: string | null
+  startedByName?: string | null
+}
+
+/** The imports queued or running in a workspace, oldest first — into one graph, or one draft, when
+ *  given — with how far each has got and who started it. */
+export function listRunningImports(wsId: string, scope: { graphId?: string; branchId?: string } = {}): Promise<RunningImport[]> {
+  const q = new URLSearchParams()
+  if (scope.graphId) q.set('graphId', scope.graphId)
+  if (scope.branchId) q.set('branchId', scope.branchId)
+  const qs = q.toString()
+  return authFetch<RunningImport[]>(`${base(wsId)}/imports${qs ? `?${qs}` : ''}`)
+}
+
 export function getExport(wsId: string, graphId: string, jobId: string): Promise<Job> {
   return authFetch<Job>(`${base(wsId)}/graphs/${graphId}/exports/${jobId}`)
 }
@@ -812,7 +835,7 @@ function isTransientPollError(err: unknown): boolean {
 }
 
 /** Resolves once the hidden tab is shown, or the signal aborts. */
-function whileHidden(signal?: AbortSignal): Promise<void> {
+export function whileHidden(signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const check = () => {
       if (document.hidden && !signal?.aborted) return

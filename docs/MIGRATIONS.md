@@ -471,6 +471,18 @@ database at its own head from the lineage the database keeps, and leaves that re
 and trigger in place ([When a database was migrated by a build this one doesn't know](#when-a-database-was-migrated-by-a-build-this-one-doesnt-know)).
 Upgrading to this release again later runs both revisions again. Each is safe to run twice.
 
+## Import notices
+
+**`20261210_1000_gv_import_notices`** builds one partial index, `graphver.ix_jobs_ingest_unnotified`:
+the imports that have ended and that the transfer lane's notices sweep hasn't looked at yet. The
+sweep reads it every minute to tell whoever started an import how it ended. It is built
+`CONCURRENTLY`, so imports keep running while it builds. A release before it never reads the index,
+so a rollback can keep it. To drop it:
+
+```bash
+synodic-upgrade downgrade --revision 20261206_1000_gv_import_payloads
+```
+
 ## Commands
 
 ```bash

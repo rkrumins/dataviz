@@ -479,7 +479,12 @@ write to the view — so the view must be in the workspace, not deleted, and edi
 **the import's draft's copy of the view** (its layout overlay, made from Published when the draft
 has none — `_write_view_import_assignments` → `view_repo.update_overlay_layout`): a curated view
 shows the new roots on the draft at once, and publishing promotes them with the draft's other
-layout edits. Published is never written before review. A view package's data for an update
+layout edits. Published is never written before review. In an open view (`entityScope: 'all'`), an
+`upsert` import pins only a root that neither the root's own `layerAssignment` stamp nor a layer's
+rule places (`compute_import_root_assignments(spec=…)` → `suggest_placement`): the canvas shows the
+rest already, and each pin is an entry in the layout every open of the draft reads. A `replace`
+import pins every root, since a view's pins are the scope its next replace deletes in (and its
+export takes). A view package's data for an update
 (`/packages/{uploadId}/data` with `viewId`) is such an import too, and the view staged into the
 same draft after it (`importing.stage_update`, the file's design) keeps the placements an import
 made there (`assignedBy: 'import'`) that the file does not place itself, on a layer it has. A new
@@ -1341,6 +1346,28 @@ tests/integration/test_s3_store_minio.py tests/test_object_store.py`.
   again, and other tabs hear of it through the `storage` event. Every tab follows it (a hidden tab
   waits until it is shown); the first to see it finish downloads it, in a Web Lock, and marks it
   downloaded for the others.
+- **Imports in the background** (`features/import-export/backgroundImports.ts`, `ImportTray.tsx`,
+  `ImportingChip.tsx`). An import runs on the server whether or not its dialog stays open, so the
+  dialog may close once the file is up (while it uploads it stays: the upload runs in the browser).
+  - **The server's list is the source.** Each tab reads `GET /imports` for the workspace it shows
+    (the active one, and an open view's own): every 5 s while an import runs, every minute while
+    none does, and not while the tab is hidden. So a running import shows after a reload, in every
+    tab and on another device, for whoever may see its draft, not only for who started it.
+  - **The imports tray**, bottom right above the exports, lists them by graph, then by draft: who
+    started each and how far it has got. Clicking one opens the Import dialog on it. One the person
+    started stays once it ends, saying what it changed or why it failed, with Review changes (its
+    draft on its view, its Changes open) until dismissed, and a toast says so too.
+  - **On the canvas**, the versioning bar says when an import is writing into the graph it shows:
+    "Importing into this draft… 42%" on that draft, with how many more run into the graph's other
+    drafts; on Published, how many run into the graph. When one into the canvas's own draft ends,
+    the canvas reads the draft again.
+  - **Opened again**, the Import dialog shows the import running into its draft instead of the form
+    (a draft takes one import at a time); on Published, it lists the imports running into the graph
+    to follow, above the form.
+  - **Notices.** Whoever started an import is told in their Inbox when it completed a minute or more
+    after it was asked for (`import_completed`) or failed (`import_failed`). The transfer lane's
+    notices sweep (`job_notices.py`, every minute) finds them through `ix_jobs_ingest_unnotified`.
+    Imports started by a service account, and imports a purge cancelled, tell nobody.
 
 ---
 
