@@ -39,6 +39,13 @@ five times the changes.
 
 ### Changed
 
+- **A relationship keeps its id from one environment to the next.** Importing an export or a View
+  package (dev → UAT → prod) kept each node's `urn:uuid:` id but gave each new relationship an id
+  derived from its ends, so the same relationship had a different id in each environment. A new
+  relationship now keeps a `urn:uuid:` id its row gives when nothing in the target holds it, as a
+  node does. An id a deleted entity held is not reused. Matching is unchanged: the relationship of
+  the row's ends and type still wins, so importing again makes nothing twice.
+
 - **An import no longer slows down as the graph's history grows.**
   - `entity_heads` now carries what each entity is: a node's urn, qualified name and type, and a
     relationship's ends and type. Partial indexes cover those columns. An import finds nodes by urn

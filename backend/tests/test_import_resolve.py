@@ -535,6 +535,60 @@ def test_a_new_edge_takes_the_id_its_ends_and_type_derive():
     assert [r["matched_entity_id"] for r in res] == [ops[0]["entity_id"]] * 2
 
 
+_E1 = "urn:uuid:0192f5a4-0000-7000-8000-0000000000e1"
+_E2 = "urn:uuid:0192f5a4-0000-7000-8000-0000000000e2"
+
+
+def _edge_ids(rows, identifier="entity_id", **indexes):
+    base = {"node_eids": {"N1", "N2", "N3"}, "edge_taken": set()}
+    ops, res = resolve_rows(rows, {**base, **indexes}, mint_id=lambda: "minted",
+                            derive_edge=lambda s, t, e: f"edge:{s}>{t}:{e}", identifier=identifier)
+    return ops, {r["_row_index"]: r for r in res}
+
+
+def test_a_new_edge_keeps_its_own_urn_uuid_from_another_environment():
+    """An export's edge, imported where nothing holds its id (dev → UAT): it keeps that id, as a node
+    keeps its own — in any case, stored canonical. One with no id, or another kind of id, derives."""
+    ops, res = _edge_ids([
+        _edge_row(0, entity_id=_E1.upper().replace("URN:UUID:", "urn:uuid:"),
+                  source_entity_id="N1", target_entity_id="N2"),
+        _edge_row(1, entity_id="", source_entity_id="N1", target_entity_id="N3"),
+        _edge_row(2, entity_id="edge-7", source_entity_id="N2", target_entity_id="N3"),
+    ])
+    assert [res[i]["matched_entity_id"] for i in (0, 1, 2)] == [
+        _E1, "edge:N1>N3:FLOWS", "edge:N2>N3:FLOWS"], res
+    assert [o["entity_id"] for o in ops] == [_E1, "edge:N1>N3:FLOWS", "edge:N2>N3:FLOWS"]
+
+
+def test_a_new_edge_derives_its_id_when_its_own_is_held_or_unknown():
+    """An id an entity holds — live or deleted, node or edge (edge_taken), a node of this pass, or an
+    edge an earlier row made — is never a second entity's; and without edge_taken (not read) no id
+    is kept. Nor by the urn alone, or by a property: those name nothing by an entity_id."""
+    rows = [_edge_row(0, entity_id=_E1, source_entity_id="N1", target_entity_id="N2"),
+            _edge_row(1, entity_id=_E2, source_entity_id="N1", target_entity_id="N3")]
+    _ops, res = _edge_ids(rows, edge_taken={_E1})
+    assert [res[i]["matched_entity_id"] for i in (0, 1)] == ["edge:N1>N2:FLOWS", _E2]
+    _ops, res = _edge_ids(rows, node_eids={"N1", "N2", "N3", _E2})
+    assert res[1]["matched_entity_id"] == "edge:N1>N3:FLOWS"
+    _ops, res = _edge_ids([rows[0], {**rows[1], "entity_id": _E1}])
+    assert [res[i]["matched_entity_id"] for i in (0, 1)] == [_E1, "edge:N1>N3:FLOWS"]
+    _ops, res = _edge_ids(rows, edge_taken=None)
+    assert [res[i]["matched_entity_id"] for i in (0, 1)] == ["edge:N1>N2:FLOWS", "edge:N1>N3:FLOWS"]
+    _ops, res = _edge_ids(rows, identifier="urn")
+    assert res[0]["matched_entity_id"] == "edge:N1>N2:FLOWS"
+
+
+def test_an_edge_its_ends_and_type_already_hold_is_matched_not_made_again():
+    """Matching is unchanged: the live edge of the row's (source, target, type) wins over its id, so
+    a promotion into an environment that made the same edge itself never makes a second."""
+    ops, res = _edge_ids([_edge_row(0, entity_id=_E1, source_entity_id="N1", target_entity_id="N2")],
+                         edge_to_eid={("N1", "N2", "FLOWS"): "uat-edge"},
+                         current={"uat-edge": {"sourceEntityId": "N1", "targetEntityId": "N2",
+                                               "edgeType": "FLOWS"}})
+    assert res[0]["matched_entity_id"] == "uat-edge" and res[0]["resolved_op"] == "unchanged", res[0]
+    assert ops == []
+
+
 def test_a_matched_row_keeps_its_nodes_urn_and_identifier():
     held = {"urn": _U, "entityType": "Table", "displayName": "x", "properties": {"asset_id": _U}}
     ops, res = _pointer_run(

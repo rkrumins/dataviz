@@ -1683,6 +1683,7 @@ class ImportExportService:
             lookups["node_eids"] = set(lookups.get("node_eids") or ()) | more["node_eids"]
             lookups["edge_to_eid"] = more["edge_to_eid"]
             lookups["edge_eids"] = more["edge_eids"]
+            lookups["edge_taken"] = more.get("edge_taken")
             lookups["links"] = more.get("links") or {}
         lookups.update(created_from={}, keys=worker._keys)
         _ops, resolutions = await asyncio.to_thread(worker.resolve, nodes + edges, lookups)

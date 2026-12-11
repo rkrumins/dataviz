@@ -551,6 +551,29 @@ to **Target**, or choosing the same file again, even in another browser, shows
 the data source the package made: **Next** follows its copy, and **Make another
 copy** makes a further one of your own, independent of it.
 
+#### Promoting from dev to UAT to prod
+
+A package keeps what you built: every entity and relationship keeps its id from
+one environment to the next, with its urn, name and properties, and the View
+keeps its own id, so importing it again updates it rather than making a copy.
+To promote:
+
+1. In dev, export the View with its data.
+2. In UAT, import the package into the data source with **Update**. Review the
+   draft it makes, then publish it.
+3. Export from UAT and import into prod the same way.
+
+Importing the same package again changes only what changed. Some things don't
+travel:
+
+- **Deletions.** A package only adds and updates. Delete in UAT or prod what
+  you deleted in dev.
+- **What sits above a View's entities.** A package of one View carries what the
+  View places. The containers above them come only with a package of the whole
+  data source.
+- **References to other Views.** A View that reads another View's entities
+  needs that View imported too.
+
 To bring in just the View — for example where the data is already there —
 choose **View only** on the File step. Into a data source here, a package of
 several Views brings its data with one of them; import the others from the same

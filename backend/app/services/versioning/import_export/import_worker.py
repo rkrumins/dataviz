@@ -2081,9 +2081,16 @@ class ImportWorker:
             (a, b) for r in rows for a in cands(r, "source") for b in cands(r, "target"))
         current, hash_of, texts = await _heads(
             snap, "edge", {e for ids in edge_to_eid.values() for e in ids} | own)
+        # Of the urn:uuid ids the rows give, those an entity of the branch holds, live or deleted:
+        # a new edge keeps any other as its own id (resolve's ``edge_taken``), as a node does.
+        given = {u for r in rows if (u := uuid_urn(r.get("entity_id")))}
+        edge_taken = ((await self._svc.identities_taken(
+            graph_id=self._graph_id, branch_id=self._branch_id, names=given))[0]
+            if given and self._identifier != identifiers.URN else set())
         return {"urn_to_eid": {**src_urns, **tgt_urns}, "qname_to_eid": {**src_qnames, **tgt_qnames},
                 "node_eids": set(src_ids) | set(tgt_ids), "edge_to_eid": edge_to_eid,
-                "edge_eids": own & set(hash_of), "current": current, "hash_of": hash_of,
+                "edge_eids": own & set(hash_of), "edge_taken": edge_taken,
+                "current": current, "hash_of": hash_of,
                 "texts": texts, "skeletons": _end_skeletons(src_ids, tgt_ids),
                 "bases": await _bases(snap, "edge", rows, hash_of),
                 "links": await self._links(snap, rows, cands)}

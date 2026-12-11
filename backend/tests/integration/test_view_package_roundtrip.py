@@ -230,6 +230,79 @@ def test_a_package_carries_the_data_into_a_draft(monkeypatch):
         asyncio.run(_run(root, monkeypatch))
 
 
+# ── Promotion: dev → UAT → prod, every id kept ──────────────────────────────
+
+async def _package_of(svc, ie, store, root, gid, monkeypatch) -> str:
+    """The graph's main exported as a View + data package, uploaded and checked: its record key."""
+    async def bundle_of(_session, _options, _ws, _ds):
+        return json.loads(BUNDLE), None
+    monkeypatch.setattr(package, "build_bundle", bundle_of)
+    graph = await svc.get_graph(gid)
+    created = await ie.create_export_job(
+        workspace_id=graph["workspace_id"], data_source_id=graph["data_source_id"], graph_id=gid,
+        actor="alice", as_of_seq=graph["main_head_commit_seq"],
+        package={"fileName": "finance.view-package.zip", "scope": "source", "dataVersion": "published",
+                 "views": [{"viewId": "view_1", "version": 3}], "actor": "alice"})
+    await ie.run_export(created["job_id"])
+    job = await ie.get_job(created["job_id"])
+    assert job["status"] == "completed", job
+    with open(os.path.join(root, job["resultUri"]), "rb") as f:
+        return await _upload(store, ie, f.read())
+
+
+async def _promotion_run(root: str, monkeypatch) -> None:
+    """Entities made in dev (by the canvas: a urn:uuid id) keep their ids — nodes AND edges — when a
+    package takes them to UAT and, from UAT once published, on to prod; and importing the package
+    into prod a second time makes nothing twice."""
+    await models.create_schema_and_partitions()
+    svc = GraphVersioningService()
+    store = LocalFsObjectStore(root)
+    ie = ImportExportService(versioning=svc, store=store)
+
+    def node_id(i):
+        return f"urn:uuid:0192f5a4-0000-7000-8000-{i:012d}"
+
+    def edge_id(i):
+        return f"urn:uuid:0192f5a4-0000-7000-9000-{i:012d}"
+    dev = await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws_dev",
+                                 actor="alice")
+    await svc.apply_ops(graph_id=dev["graph_id"], actor="alice", message="seed", ops=(
+        [{"op": "create", "entity_kind": "node", "entity_id": node_id(i),
+          "payload": {"urn": node_id(i), "entityType": "Table", "displayName": f"t{i}"}} for i in range(6)]
+        + [_e(edge_id(i), node_id(i), node_id(i + 1)) for i in range(5)]))
+
+    def ids(state):
+        return sorted(state["nodes"]), sorted(state["edges"])
+    expected = ([node_id(i) for i in range(6)], [edge_id(i) for i in range(5)])
+    assert ids(await svc.materialize_state(graph_id=dev["graph_id"], branch_id=dev["main_branch_id"])) \
+        == expected
+
+    uat, uat_draft, in_uat = await _import(svc, ie, await _package_of(svc, ie, store, root, dev["graph_id"],
+                                                                      monkeypatch))
+    assert ids(in_uat) == expected, "dev's ids, nodes and edges alike"
+    await svc.publish(graph_id=uat["graph_id"], branch_id=uat_draft, actor="bob", message="promote")
+
+    from_uat = await _package_of(svc, ie, store, root, uat["graph_id"], monkeypatch)
+    prod, prod_draft, in_prod = await _import(svc, ie, from_uat)
+    assert ids(in_prod) == expected, "and prod's, from UAT"
+
+    prod_ds = (await svc.get_graph(prod["graph_id"]))["data_source_id"]
+    job = await ie.create_import_job(workspace_id="ws_uat", data_source_id=prod_ds,
+                                     graph_id=prod["graph_id"], actor="bob", import_format="ndjson",
+                                     source_uri=from_uat, branch_id=prod_draft, reconcile_mode="upsert")
+    await ie.run_import(job["job_id"])
+    assert (await ie.get_job(job["job_id"]))["status"] == "completed"
+    again = await svc.materialize_state(graph_id=prod["graph_id"], branch_id=prod_draft)
+    assert ids(again) == expected, "imported again: matched, nothing made twice"
+    await db.dispose_engine()
+
+
+@pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"), reason="set GRAPHVER_E2E=1 + a live Postgres to run")
+def test_a_promotion_keeps_every_node_and_edge_id(monkeypatch):
+    with tempfile.TemporaryDirectory() as root:
+        asyncio.run(_promotion_run(root, monkeypatch))
+
+
 # ── A new data source from the package, its views imported live ─────────────
 
 async def _new_source_run(root: str, monkeypatch) -> None:
