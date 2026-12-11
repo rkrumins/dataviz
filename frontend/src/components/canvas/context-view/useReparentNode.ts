@@ -385,8 +385,10 @@ export function useReparentNode() {
       before: { layerId: before.assignments[key].layerId },
       after: { layerId: null },
       summary: `Return '${name}' to its parent${parentLabel ? ` '${parentLabel}'` : ''}`,
-      discard: () => layoutWriter()?.persist(before),
-      reapply: () => layoutWriter()?.persist(after),
+      // Only this entity's placement goes back (or away again): the layout as it is then keeps
+      // every edit made since, a column reorder among them.
+      discard: () => restorePin(key, before.assignments[key]),
+      reapply: () => restorePin(key, null),
     })
     done(discardAction(id))
     return true

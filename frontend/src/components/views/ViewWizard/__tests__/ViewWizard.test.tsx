@@ -189,6 +189,7 @@ vi.mock('../steps/ScopeStep', () => ({
 }))
 
 import { ViewWizard } from '../ViewWizard'
+import { registerLayoutSaveFlusher } from '@/lib/pendingLayoutSave'
 
 function baseConfig(referenceLayout: Record<string, unknown>) {
   return {
@@ -296,6 +297,54 @@ describe('ViewWizard — edit-mode hydrate', () => {
     expect(body.referenceLayout.assignments).toMatchObject({ 'urn:legacy': { layerId: 'l1' } })
     // entityAssignments must be stripped from the layer, never re-embedded
     expect(body.referenceLayout.layers[0].entityAssignments).toBeUndefined()
+  })
+
+  it('fills the layers in the order the canvas shows them (`order`), not their array order', async () => {
+    // A canvas reorder saves `order`; the array may still be in the old order.
+    renderWizard(makeView(baseConfig({
+      layers: [
+        { id: 'a', name: 'A', entityTypes: [], order: 1 },
+        { id: 'b', name: 'B', entityTypes: [], order: 2 },
+        { id: 'c', name: 'C', entityTypes: [], order: 0 },
+      ],
+      assignments: {},
+    })))
+
+    await screen.findByTestId('basics-step')
+    await goToPreview()
+    fireEvent.click(screen.getByRole('button', { name: /save changes/i }))
+
+    await waitFor(() => expect(updateViewLayoutMock).toHaveBeenCalled())
+    const [, body] = updateViewLayoutMock.mock.calls[0]
+    expect(body.referenceLayout.layers.map((l: { id: string }) => l.id)).toEqual(['c', 'a', 'b'])
+  })
+
+  it('reads the view only after the canvas has sent a layout edit still waiting on its debounce', async () => {
+    const stale = makeView(baseConfig({ layers: [{ id: 'old', name: 'Old', entityTypes: [], order: 0 }], assignments: {} }))
+    const fresh = makeView(baseConfig({ layers: [{ id: 'new', name: 'New', entityTypes: [], order: 0 }], assignments: {} }))
+    let saved = false
+    // The canvas's pending save: the server holds the new layout once it has gone out.
+    const unregister = registerLayoutSaveFlusher(async () => { saved = true })
+    getViewMock.mockImplementation(async () => (saved ? fresh : stale))
+    try {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ViewWizard mode="edit" viewId="v1" isOpen onClose={vi.fn()} />
+          </MemoryRouter>
+        </QueryClientProvider>
+      )
+      await screen.findByTestId('basics-step')
+      await goToPreview()
+      fireEvent.click(screen.getByRole('button', { name: /save changes/i }))
+
+      await waitFor(() => expect(updateViewLayoutMock).toHaveBeenCalled())
+      const [, body] = updateViewLayoutMock.mock.calls[0]
+      expect(body.referenceLayout.layers.map((l: { id: string }) => l.id)).toEqual(['new'])
+    } finally {
+      unregister()
+    }
   })
 })
 

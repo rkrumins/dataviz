@@ -243,8 +243,11 @@ export const useReferenceModelStore = create<ReferenceModelState>()(
             setLayers: (layers) => {
                 const state = get()
                 const prevLayers = state.layers
-                const sequence = layers
-                    .sort((a, b) => (a.sequence ?? a.order) - (b.sequence ?? b.order))
+                // Left to right as the canvas draws them: by `order`. Sorted on a COPY — `layers` is
+                // the view's own array (and the pending layout save's), and sorting it in place put a
+                // reordered layout back into its old array order before it was saved.
+                const sequence = [...layers]
+                    .sort((a, b) => a.order - b.order)
                     .map(l => l.id)
 
                 // Detect whether this is a VIEW SWITCH (different layer set) vs

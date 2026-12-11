@@ -5,6 +5,7 @@ import {
   appendLayer, insertLayer, recolorLayer, renameLayer, removeLayer, reorderLayer, setLayerNodeSortMode, setViewDefaultSortMode,
   clearLayerOrderKeys, updateLayer, isAutoLayerName, mapLayerToEntity, unmapLayer, unmapMovedAnchors, touchedBy, layoutPart,
   restoreLayoutPart, remapLayerAnchors, pruneTempAnchors, deleteColumn,
+  layerChangeTouch, layerChangePart, restoreLayerChange,
 } from './layerMutations'
 import { assignEntities } from './assignmentMutations'
 
@@ -129,6 +130,13 @@ describe('reorderLayer', () => {
   it('moves right in display order when the stored array is in another order', () => {
     expect(shown(reorderLayer(outOfOrder(), 'b', 'c'))).toEqual(['a', 'c', 'b'])
     expect(shown(reorderLayer(outOfOrder(), 'a', 'b'))).toEqual(['b', 'a', 'c'])
+  })
+
+  // A wizard- or template-made layer carries `sequence` too; left stale it told readers the old order.
+  it('keeps a layer\'s `sequence` equal to its new `order`', () => {
+    const withSeq = [0, 1, 2].map((i) => ({ ...L('abc'[i], 'X', i), sequence: i }))
+    const out = reorderLayer(withSeq, 'c', 'a')
+    expect(out.map((l) => [l.id, l.order, l.sequence])).toEqual([['c', 0, 0], ['a', 1, 1], ['b', 2, 2]])
   })
 })
 
@@ -478,5 +486,72 @@ describe('deleteColumn — a column taken out of the view, with the placements i
   it('returns the SAME layout for a layer that is not there', () => {
     const before = start()
     expect(deleteColumn(before, 'nope')).toBe(before)
+  })
+})
+
+describe('layerChangeTouch / layerChangePart / restoreLayerChange — one column change taken back alone', () => {
+  const layout = (layers: ViewLayerConfig[], extra: Partial<NormalizedReferenceLayout> = {}): NormalizedReferenceLayout =>
+    ({ layers, assignments: {}, ...extra })
+  const shown = (l: NormalizedReferenceLayout) => [...l.layers].sort((x, y) => x.order - y.order).map((x) => x.id)
+  /** The change `before → after`, as its undo and redo would put it back. */
+  const change = (before: NormalizedReferenceLayout, after: NormalizedReferenceLayout) => {
+    const touch = layerChangeTouch(before, after)
+    return { was: layerChangePart(before, touch), now: layerChangePart(after, touch) }
+  }
+
+  it('undoing an earlier rename keeps a column reorder made since', () => {
+    const v0 = layout(base())
+    const v1 = { ...v0, layers: renameLayer(v0.layers, 'a', 'Renamed') }
+    const rename = change(v0, v1)
+    const v2 = { ...v1, layers: reorderLayer(v1.layers, 'c', 'a') }     // c to the front
+    const out = restoreLayerChange(v2, rename.was)
+    expect(shown(out)).toEqual(['c', 'a', 'b'])
+    expect(out.layers.find((l) => l.id === 'a')?.name).toBe('Alpha')
+  })
+
+  it('undoing a reorder moves back only the column it moved', () => {
+    const v0 = layout([L('a', 'A', 0), L('b', 'B', 1), L('c', 'C', 2), L('d', 'D', 3)])
+    const v1 = { ...v0, layers: reorderLayer(v0.layers, 'd', 'a') }      // d, a, b, c
+    const move = change(v0, v1)
+    expect(layerChangeTouch(v0, v1)).toMatchObject({ layerIds: [], moved: ['d'] })
+    const v2 = { ...v1, layers: renameLayer(v1.layers, 'b', 'B2') }
+    const out = restoreLayerChange(v2, move.was)
+    expect(shown(out)).toEqual(['a', 'b', 'c', 'd'])
+    expect(out.layers.find((l) => l.id === 'b')?.name).toBe('B2')
+    expect(out.layers.map((l) => l.order)).toEqual([0, 1, 2, 3])
+  })
+
+  it('redo puts the move back', () => {
+    const v0 = layout(base())
+    const v1 = { ...v0, layers: reorderLayer(v0.layers, 'c', 'a') }
+    const move = change(v0, v1)
+    expect(shown(restoreLayerChange(restoreLayerChange(v1, move.was), move.now))).toEqual(['c', 'a', 'b'])
+  })
+
+  it('undoing an insert removes the column; redo puts it back where it was inserted', () => {
+    const v0 = layout(base())
+    const v1 = { ...v0, layers: insertLayer(v0.layers, L('n', 'New', 0), 1) }  // a, n, b, c
+    const add = change(v0, v1)
+    const undone = restoreLayerChange(v1, add.was)
+    expect(shown(undone)).toEqual(['a', 'b', 'c'])
+    expect(shown(restoreLayerChange(undone, add.now))).toEqual(['a', 'n', 'b', 'c'])
+  })
+
+  it('a renumber an insert caused is not an edit of the columns after it', () => {
+    const v0 = layout(base())
+    const v1 = { ...v0, layers: insertLayer(v0.layers, L('n', 'New', 0), 0) }
+    expect(layerChangeTouch(v0, v1)).toMatchObject({ layerIds: ['n'], moved: [] })
+  })
+
+  it('takes back the placements and view-wide fields the change made, and nothing else', () => {
+    const v0 = layout(base(), { assignments: { 'urn:x': { layerId: 'a', inheritsChildren: true } } })
+    const v1 = setViewDefaultSortMode(v0, 'alpha-desc')
+    const sort = change(v0, v1)
+    expect(sort.was.fields).toHaveProperty('defaultNodeSortMode', undefined)
+    const v2 = { ...v1, layers: reorderLayer(v1.layers, 'c', 'a') }
+    const out = restoreLayerChange(v2, sort.was)
+    expect(out.defaultNodeSortMode).toBeUndefined()
+    expect(shown(out)).toEqual(['c', 'a', 'b'])
+    expect(out.assignments['urn:x']?.layerId).toBe('a')
   })
 })

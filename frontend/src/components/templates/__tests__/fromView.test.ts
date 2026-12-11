@@ -36,6 +36,11 @@ describe('templateLayers', () => {
         // The view's own layers are untouched.
         expect(layers[0].anchorUrn).toBe('urn:li:domain:finance')
     })
+
+    it('keeps the columns in the order the view shows them (`order`), whatever their array order', () => {
+        const layer = (id: string, order: number) => ({ id, name: id, entityTypes: [], order }) as ViewLayerConfig
+        expect(templateLayers([layer('a', 1), layer('b', 2), layer('c', 0)]).map(l => l.id)).toEqual(['c', 'a', 'b'])
+    })
 })
 
 describe('layersOfViewConfig', () => {

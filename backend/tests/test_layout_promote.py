@@ -8,8 +8,10 @@ edits), it produces P' — the layout to write back to the published base.
 
 Per key (assignment urn, or layer id): draft-untouched (D == F) takes P
 (preserving published's own since-fork change); draft-changed (D != F) takes D
-(draft wins conflicts). Layer order follows the draft's array order, with
-published-only layers appended; ``order`` is renumbered 0..n-1. A final
+(draft wins conflicts), a layer's position aside. Column order follows the
+draft's display order (``order``) when the draft reordered, else published's;
+a column one side added lands after its neighbour; ``order`` is renumbered
+0..n-1. A final
 referential-integrity pass drops assignments pointing at a deleted layer.
 """
 import copy
@@ -108,6 +110,57 @@ class TestDraftReorders:
         result = merge_layout_3way(f, p, d)
         assert _ids(result) == ["l3", "l1", "l2"]
         assert _orders(result) == [0, 1, 2]
+
+    def test_draft_order_field_wins_over_its_array_position(self):
+        # A draft saved its reorder as `order` with the array left in the old
+        # order (the canvas draws by `order`): the merge follows `order`.
+        f = _layout(layers=[_layer("l1", "A", 0), _layer("l2", "B", 1), _layer("l3", "C", 2)])
+        p = copy.deepcopy(f)
+        d = _layout(layers=[_layer("l1", "A", 1), _layer("l2", "B", 2), _layer("l3", "C", 0)])
+        result = merge_layout_3way(f, p, d)
+        assert _ids(result) == ["l3", "l1", "l2"]
+        assert _orders(result) == [0, 1, 2]
+
+    def test_published_reorder_survives_a_draft_that_did_not_reorder(self):
+        f = _layout(layers=[_layer("l1", "A", 0), _layer("l2", "B", 1), _layer("l3", "C", 2)])
+        p = _layout(layers=[_layer("l3", "C", 0), _layer("l1", "A", 1), _layer("l2", "B", 2)])
+        d = _layout(layers=[_layer("l1", "A2", 0), _layer("l2", "B", 1), _layer("l3", "C", 2)])
+        result = merge_layout_3way(f, p, d)
+        assert _ids(result) == ["l3", "l1", "l2"]
+        assert result["layers"][1]["name"] == "A2"
+
+    def test_a_draft_move_keeps_a_published_rename(self):
+        # The draft only moved l1; published renamed it: both hold.
+        f = _layout(layers=[_layer("l1", "A", 0), _layer("l2", "B", 1)])
+        p = _layout(layers=[_layer("l1", "Renamed", 0), _layer("l2", "B", 1)])
+        d = _layout(layers=[_layer("l2", "B", 0), _layer("l1", "A", 1)])
+        result = merge_layout_3way(f, p, d)
+        assert _ids(result) == ["l2", "l1"]
+        assert result["layers"][1]["name"] == "Renamed"
+
+    def test_a_draft_insert_keeps_a_published_rename_of_a_later_layer(self):
+        # Inserting at the front renumbers l1/l2 on the draft; that is not an
+        # edit of them, so published's rename of l2 survives.
+        f = _layout(layers=[_layer("l1", "A", 0), _layer("l2", "B", 1)])
+        p = _layout(layers=[_layer("l1", "A", 0), _layer("l2", "Renamed", 1)])
+        d = _layout(layers=[_layer("new", "N", 0), _layer("l1", "A", 1), _layer("l2", "B", 2)])
+        result = merge_layout_3way(f, p, d)
+        assert _ids(result) == ["new", "l1", "l2"]
+        assert result["layers"][2]["name"] == "Renamed"
+
+    def test_a_published_insert_lands_where_it_was_added(self):
+        f = _layout(layers=[_layer("l1", "A", 0), _layer("l2", "B", 1)])
+        p = _layout(layers=[_layer("l1", "A", 0), _layer("pub", "P", 1), _layer("l2", "B", 2)])
+        d = copy.deepcopy(f)
+        assert _ids(merge_layout_3way(f, p, d)) == ["l1", "pub", "l2"]
+
+    def test_sequence_is_renumbered_with_order(self):
+        f = _layout(layers=[_layer("l1", "A", 0, sequence=0), _layer("l2", "B", 1, sequence=1)])
+        p = copy.deepcopy(f)
+        d = _layout(layers=[_layer("l1", "A", 1, sequence=0), _layer("l2", "B", 0, sequence=1)])
+        result = merge_layout_3way(f, p, d)
+        assert [(l["id"], l["order"], l["sequence"]) for l in result["layers"]] == [
+            ("l2", 0, 0), ("l1", 1, 1)]
 
 
 class TestConflictDraftWins:

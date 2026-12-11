@@ -46,6 +46,7 @@ import {
 import type { DeleteImpact } from '@/services/versioningApiService'
 import { columnKind, mapOffer, type MapOffer } from './columnKind'
 import { nodeIndexOf } from '@/lib/storeIndex'
+import { registerLayoutSaveFlusher } from '@/lib/pendingLayoutSave'
 import { usePreferencesStore } from '@/store/preferences'
 import { usePersonaMode, usePersonaStore } from '@/store/persona'
 import { useOpensDetailsOnSelect } from '@/store/detailsOnSelect'
@@ -1385,6 +1386,8 @@ export function ContextViewCanvas({
 
   /** Flush any pending debounced layout save NOW (no-op if none pending). Used by the Save button. */
   const flushLayoutSave = useCallback(async () => { await doLayoutSave() }, [doLayoutSave])
+  // …and by the Edit view wizard, which reads the layout from the server as it opens.
+  useEffect(() => registerLayoutSaveFlusher(flushLayoutSave), [flushLayoutSave])
 
   // On unmount, clear the debounce timer AND flush any armed save so a layout edit
   // made just before navigating away (still inside the 1500ms window) is persisted
@@ -3835,8 +3838,9 @@ export function ContextViewCanvas({
   // Stage a view-layout change so it (a) shows in Review & Save under "View layout", (b) is undoable via
   // the shared Undo/Redo (undo runs `discard` → persistReferenceLayout(before)), while staying DECOUPLED
   // from the data source — `layer_config` has no apply hook, so it never becomes a graph op
-  // (stagedChangesToOps ignores it). persistReferenceLayout already ran, so the column is live; discard
-  // reverts the whole layout (layers + assignments).
+  // (stagedChangesToOps ignores it). persistReferenceLayout already ran, so the column is live. Discard
+  // and reapply put back only what THIS change touched, into the layout as it is then — restoring the
+  // whole layout from before it also took back every layer change made since (a later column reorder).
   const stageLayerChange = useCallback((
     targetId: string,
     before: NormalizedReferenceLayout,
@@ -3844,16 +3848,19 @@ export function ContextViewCanvas({
     action: 'add' | 'rename' | 'recolor' | 'edit' | 'delete' | 'reorder' | 'sort' | 'move',
     summary: string,
   ) => {
+    const touch = layerOps.layerChangeTouch(before, after)
+    const was = layerOps.layerChangePart(before, touch)
+    const now = layerOps.layerChangePart(after, touch)
     useStagedChangesStore.getState().stage({
       type: 'layer_config',
       targetId,
       before: { layers: before.layers },
       after: { layers: after.layers, action },
       summary,
-      discard: () => persistReferenceLayout(before),
-      reapply: () => persistReferenceLayout(after),
+      discard: () => persistReferenceLayout(layerOps.restoreLayerChange(currentLayout(), was)),
+      reapply: () => persistReferenceLayout(layerOps.restoreLayerChange(currentLayout(), now)),
     })
-  }, [persistReferenceLayout])
+  }, [currentLayout, persistReferenceLayout])
 
   // Add a layer — at the end (the Add layer tile), or at `at` in display order (Insert layer
   // left / right, the gutter "+"). Returns its id, so the caller can open its name.
@@ -4434,6 +4441,11 @@ export function ContextViewCanvas({
       (c) => c.type === 'reorder_nodes' && c.targetId === draggedId,
     )
     const baseline = ((existing?.before as { layout?: NormalizedReferenceLayout } | undefined)?.layout) ?? before
+    // Undo/redo put back only what the reorder touched (the order keys, the column's sort mode), into
+    // the layout as it is then — never the whole earlier layout, which took back later column edits.
+    const touch = layerOps.layerChangeTouch(baseline, after)
+    const was = layerOps.layerChangePart(baseline, touch)
+    const now = layerOps.layerChangePart(after, touch)
     useStagedChangesStore.getState().stageOrReplace(
       (c) => c.type === 'reorder_nodes' && c.targetId === draggedId,
       {
@@ -4443,8 +4455,8 @@ export function ContextViewCanvas({
         before: { orderKey: baseline.assignments[draggedId]?.orderKey ?? null, layout: baseline },
         after: { orderKey: newKey, layerId },
         summary: `Reordered '${name}' in ${layer.name}`,
-        discard: () => persistReferenceLayout(baseline),
-        reapply: () => persistReferenceLayout(after),
+        discard: () => persistReferenceLayout(layerOps.restoreLayerChange(currentLayout(), was)),
+        reapply: () => persistReferenceLayout(layerOps.restoreLayerChange(currentLayout(), now)),
       },
     )
   }, [currentLayout, persistReferenceLayout, traceWriteLocked, notifyLayoutSave])

@@ -12,8 +12,12 @@ import type { NormalizedReferenceLayout } from '@/utils/referenceLayout'
 import { compareOrderKeys, generateNKeysBetween } from '@/utils/orderKeys'
 import { changedAssignments, isTempUrn, restoreAssignment } from './assignmentMutations'
 
+// A layer that carries `sequence` (the wizard's, a template's) has it kept equal to `order`, so the
+// two never disagree about where a column is.
 const renumber = (layers: ViewLayerConfig[]): ViewLayerConfig[] =>
-  layers.map((l, i) => (l.order === i ? l : { ...l, order: i }))
+  layers.map((l, i) => (l.order === i && (l.sequence === undefined || l.sequence === i)
+    ? l
+    : { ...l, order: i, ...(l.sequence !== undefined ? { sequence: i } : {}) }))
 
 /** The layers as they are SHOWN — by `order`, ties in stored order. A saved array is not always in
  *  that order (a wizard save, an API write), and every op below works in what the reader sees. */
@@ -239,6 +243,138 @@ export function restoreLayoutPart(layout: NormalizedReferenceLayout, part: Layou
     }
   }
   const out = layers === layout.layers ? layout : { ...layout, layers }
+  return Object.entries(part.assignments).reduce((at, [urn, entry]) => restoreAssignment(at, urn, entry), out)
+}
+
+// ── One layer change, taken back (or put back) alone ─────────────────────────────────────────────
+// A column change (add, rename, recolour, sort, a group edit, a reorder) used to be undone by
+// restoring the WHOLE layout as it was before it — which also undid every layer change made since,
+// a later column reorder included. What follows records only what the change touched, and puts just
+// that back into the layout as it is now.
+
+const POSITION_FIELDS = new Set(['order', 'sequence'])
+
+/** Two versions of a layer hold the same content — where it sits aside. Fields are compared by
+ *  reference: an edit replaces what it changes and keeps the rest. */
+function sameContent(a: ViewLayerConfig, b: ViewLayerConfig): boolean {
+  if (a === b) return true
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)])
+  for (const k of keys) {
+    if (POSITION_FIELDS.has(k)) continue
+    if ((a as unknown as Record<string, unknown>)[k] !== (b as unknown as Record<string, unknown>)[k]) return false
+  }
+  return true
+}
+
+/** The ids in the order they are shown. */
+const shownIds = (layers: ViewLayerConfig[]): string[] => inDisplayOrder(layers).map((l) => l.id)
+
+/** The ids of `a ∩ b` that changed place between `a` and `b`: those outside a longest run the two
+ *  keep in common (layers are few, so the quadratic table is cheap). */
+function movedBetween(a: string[], b: string[]): string[] {
+  const inB = new Set(b)
+  const inA = new Set(a)
+  const x = a.filter((id) => inB.has(id))
+  const y = b.filter((id) => inA.has(id))
+  const len = Array.from({ length: x.length + 1 }, () => new Array<number>(y.length + 1).fill(0))
+  for (let i = x.length - 1; i >= 0; i--) {
+    for (let j = y.length - 1; j >= 0; j--) {
+      len[i][j] = x[i] === y[j] ? len[i + 1][j + 1] + 1 : Math.max(len[i + 1][j], len[i][j + 1])
+    }
+  }
+  const kept = new Set<string>()
+  for (let i = 0, j = 0; i < x.length && j < y.length;) {
+    if (x[i] === y[j]) { kept.add(x[i]); i++; j++ } else if (len[i + 1][j] >= len[i][j + 1]) i++
+    else j++
+  }
+  return x.filter((id) => !kept.has(id))
+}
+
+/** What one layer change touched: layers whose content it changed (or added or removed), layers it
+ *  moved, placements, and view-wide fields (`defaultNodeSortMode`). */
+export interface LayerChangeTouch {
+  layerIds: string[]
+  moved: string[]
+  urns: string[]
+  fields: string[]
+}
+
+export function layerChangeTouch(before: NormalizedReferenceLayout, after: NormalizedReferenceLayout): LayerChangeTouch {
+  const was = new Map(before.layers.map((l) => [l.id, l]))
+  const now = new Map(after.layers.map((l) => [l.id, l]))
+  const layerIds = [...new Set([...was.keys(), ...now.keys()])].filter((id) => {
+    const a = was.get(id)
+    const b = now.get(id)
+    return !a || !b || !sameContent(a, b)
+  })
+  const fields = [...new Set([...Object.keys(before), ...Object.keys(after)])]
+    .filter((k) => k !== 'layers' && k !== 'assignments'
+      && (before as unknown as Record<string, unknown>)[k] !== (after as unknown as Record<string, unknown>)[k])
+  return {
+    layerIds,
+    moved: movedBetween(shownIds(before.layers), shownIds(after.layers)),
+    urns: changedAssignments(before, after),
+    fields,
+  }
+}
+
+/** The touched part of a layout as it stands in `layout`, with the order its columns are shown in.
+ *  Plain data, like `LayoutPart`. */
+export interface LayerChangePart {
+  layers: Record<string, ViewLayerConfig | null>
+  moved: string[]
+  shown: string[]
+  assignments: Record<string, LayerAssignmentEntry | null>
+  fields: Record<string, unknown>
+}
+
+export function layerChangePart(layout: NormalizedReferenceLayout, touch: LayerChangeTouch): LayerChangePart {
+  const layers: LayerChangePart['layers'] = {}
+  for (const id of touch.layerIds) layers[id] = layout.layers.find((l) => l.id === id) ?? null
+  const assignments: LayerChangePart['assignments'] = {}
+  for (const urn of touch.urns) assignments[urn] = layout.assignments[urn] ?? null
+  const fields: LayerChangePart['fields'] = {}
+  for (const k of touch.fields) fields[k] = (layout as unknown as Record<string, unknown>)[k]
+  return { layers, moved: touch.moved, shown: shownIds(layout.layers), assignments, fields }
+}
+
+/**
+ * `layout` with `part` put back, and everything else as it is now: each touched layer's content (or
+ * its absence), each moved or re-added layer back beside its neighbour in `part.shown`, each touched
+ * placement and view-wide field. Every other column keeps where it is now — so a reorder made since
+ * survives taking back an earlier rename, and taking back a reorder moves only the column it moved.
+ */
+export function restoreLayerChange(layout: NormalizedReferenceLayout, part: LayerChangePart): NormalizedReferenceLayout {
+  const byId = new Map(layout.layers.map((l) => [l.id, l]))
+  const placing = new Set(part.moved.filter((id) => byId.has(id)))
+  for (const [id, was] of Object.entries(part.layers)) {
+    const now = byId.get(id)
+    if (!was) { byId.delete(id); placing.delete(id); continue }
+    if (!now) placing.add(id)
+    byId.set(id, now ? { ...was, order: now.order, ...(now.sequence !== undefined ? { sequence: now.sequence } : {}) } : was)
+  }
+  // Place each moving column after the nearest column before it in `part.shown` that is placed.
+  const order = shownIds(layout.layers).filter((id) => byId.has(id) && !placing.has(id))
+  const target = part.shown.filter((id) => byId.has(id))
+  target.forEach((id, i) => {
+    if (!placing.has(id)) return
+    let at = 0
+    for (let j = i - 1; j >= 0; j--) {
+      const k = order.indexOf(target[j])
+      if (k >= 0) { at = k + 1; break }
+    }
+    order.splice(at, 0, id)
+    placing.delete(id)
+  })
+  // A layer the part names that `shown` doesn't (none for a part this module made): at the end.
+  for (const id of byId.keys()) if (!order.includes(id)) order.push(id)
+  let out: NormalizedReferenceLayout = { ...layout, layers: renumber(order.map((id) => byId.get(id)!)) }
+  for (const [k, v] of Object.entries(part.fields)) {
+    const next = { ...out } as unknown as Record<string, unknown>
+    if (v === undefined) delete next[k]
+    else next[k] = v
+    out = next as unknown as NormalizedReferenceLayout
+  }
   return Object.entries(part.assignments).reduce((at, [urn, entry]) => restoreAssignment(at, urn, entry), out)
 }
 
