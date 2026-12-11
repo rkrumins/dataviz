@@ -172,7 +172,7 @@ import { BlankCanvasEmptyState } from './BlankCanvasEmptyState'
 import { FirstStepsChecklist } from './FirstStepsChecklist'
 import { useCanvasInteractions } from '@/hooks/useCanvasInteractions'
 import { useCanvasKeyboard } from '@/hooks/useCanvasKeyboard'
-import { useDuplicateSubtree } from '@/hooks/useDuplicateSubtree'
+import { copyPlacements, useDuplicateSubtree } from '@/hooks/useDuplicateSubtree'
 import { DuplicateDialog } from './DuplicateDialog'
 
 import type { ViewLayerConfig, LayerNodeSortAlgo, LayerNodeSortMode } from '@/types/schema'
@@ -928,21 +928,21 @@ export function ContextViewCanvas({
     sortedLayers: ViewLayerConfig[]
     assignEntityToLayer: (entityId: string, layerId: string) => { success: boolean }
     parentMap: Map<string, string>
+    promotedAnchors: ReadonlyMap<string, string>
     setExpandedNodes: React.Dispatch<React.SetStateAction<Set<string>>>
     currentLayout: () => NormalizedReferenceLayout
     persistReferenceLayout: (next: NormalizedReferenceLayout) => void
   } | null>(null)
 
   // Duplicate a node's whole subtree as freshly-staged copies. onNodesCopied
-  // assigns EACH copy (root + every descendant) to its ORIGINAL's layer —
-  // ContextView only renders nodes that resolve to a layer, so without
-  // per-node assignment the descendant copies would vanish (don't rely on
-  // containment inheritance; assign explicitly). Reuses the same layer
-  // resolution the create flow's onEntityStaged uses. Writes BOTH the
-  // canonical view-config entry (keyed by the copy's temp urn, remapped to
-  // its real urn on save — same as a create) and the optimistic session
-  // assignment (immediate render feedback before the canonical write's
-  // debounce/re-render lands).
+  // places a copy in a column only where its original sits apart from its
+  // parent (copyPlacements): a top-level original, or one split out into
+  // another column. Every other copy follows its copied parent by containment,
+  // as the create flow's children do (onEntityStaged): a placed child loaded
+  // flat as a top-level row of its column on the reload after Save. Writes
+  // BOTH the canonical view-config entry (keyed by the copy's temp urn,
+  // remapped to its real urn on save — same as a create) and the optimistic
+  // session assignment.
   // Duplicate… — the dialog's entity (null when closed).
   const [duplicateFor, setDuplicateFor] = useState<string | null>(null)
   // After a copy is staged (⌘D or Duplicate…): reveal it beside the original —
@@ -978,20 +978,17 @@ export function ContextViewCanvas({
   }
 
   const { duplicateSubtree, prepareDuplicate, commitDuplicate } = useDuplicateSubtree({
-    // Each copy in its original's layer — every one, in one layout write.
+    // The copies that need a column of their own, placed in one layout write.
     onNodesCopied: (copies) => {
       const wiring = duplicateWiringRef.current
       if (!wiring) return
-      const byLayer = new Map<string, string[]>()
-      for (const { originalId, copyUrn } of copies) {
-        const layer = wiring.nodeLayerMap.get(originalId) ?? wiring.sortedLayers[0]?.id
-        if (!layer) continue
-        wiring.assignEntityToLayer(copyUrn, layer)
-        byLayer.set(layer, [...(byLayer.get(layer) ?? []), copyUrn])
-      }
+      const byLayer = copyPlacements(copies, wiring.nodeLayerMap, wiring.parentMap, wiring.promotedAnchors, wiring.sortedLayers[0]?.id)
       if (byLayer.size === 0) return
       let layout = wiring.currentLayout()
-      for (const [layer, urns] of byLayer) layout = assignmentOps.assignEntities(layout, urns, layer)
+      for (const [layer, urns] of byLayer) {
+        for (const urn of urns) wiring.assignEntityToLayer(urn, layer)
+        layout = assignmentOps.assignEntities(layout, urns, layer)
+      }
       wiring.persistReferenceLayout(layout)
     },
   })
@@ -2580,7 +2577,7 @@ export function ContextViewCanvas({
   // ref declaration near the interactions call). Read lazily by onNodesCopied /
   // onNodeDuplicated so each duplicate action sees live layer state.
   duplicateWiringRef.current = {
-    nodeLayerMap, sortedLayers, assignEntityToLayer, parentMap, setExpandedNodes, currentLayout, persistReferenceLayout,
+    nodeLayerMap, sortedLayers, assignEntityToLayer, parentMap, promotedAnchors, setExpandedNodes, currentLayout, persistReferenceLayout,
   }
 
   // ── NATIVE canvas trace — Trace = the canvas shows the whole flow ──
