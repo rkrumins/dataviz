@@ -849,12 +849,16 @@ class ImportWorker:
         # A replace keeps the replace guard's verdict beside its tallies.
         guard = ((await self._position(job_id)).summary.get("replaceGuard")
                  if self._reconcile_mode == "replace" else None)
+        if not self._auto_publish:
+            # What it changed, ready before it says it is done: whoever opens the draft then reads
+            # the kept list instead of counting half a million changes while they wait.
+            async with db.graphver_session() as s:
+                await self._lease.checkpoint(s, current_phase="changes")
+            await self._keep_change_list(graph_id, branch_id)
         if not await self._lease.finish("completed", progress=100,
                                         summary={**summary, "replaceGuard": guard} if guard else summary):
             raise Superseded(f"import job {job_id} (epoch {self._lease.epoch}) was taken over "
                              "before it could finish")
-        if not self._auto_publish:
-            await self._keep_change_list(graph_id, branch_id)
         return summary
 
     async def _keep_change_list(self, graph_id: str, branch_id: str) -> None:
@@ -863,16 +867,19 @@ class ImportWorker:
         open them; on ``main``, its newest revisions. Best-effort: the import is done either way."""
         if not hasattr(self._svc, "keep_change_sets"):
             return
-        async with db.graphver_session() as s:
-            branch = await s.get(BranchORM, branch_id)
-        if branch is None:
-            return
-        if branch.kind == "main":
-            await self._svc.keep_recent_revisions(graph_id)
-        else:
-            await self._svc.keep_change_sets(
-                graph_id=graph_id, branch_id=branch_id,
-                containment_edge_types=(self._ontology or {}).get("containment") or [])
+        try:
+            async with db.graphver_session() as s:
+                branch = await s.get(BranchORM, branch_id)
+            if branch is None:
+                return
+            if branch.kind == "main":
+                await self._svc.keep_recent_revisions(graph_id)
+            else:
+                await self._svc.keep_change_sets(
+                    graph_id=graph_id, branch_id=branch_id,
+                    containment_edge_types=(self._ontology or {}).get("containment") or [])
+        except Exception:  # noqa: BLE001 — built when first opened instead
+            logger.warning("keeping the change list of import into %s failed", branch_id, exc_info=True)
 
     # ------------------------------------------------------------------ #
     async def _job(self, job_id: str) -> Dict[str, Any]:

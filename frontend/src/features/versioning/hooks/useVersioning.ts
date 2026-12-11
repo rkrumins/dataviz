@@ -577,14 +577,36 @@ export const changeListStale = (origin?: ChangeListOrigin | null) =>
 /** Rows a change list page holds. */
 export const CHANGE_LIST_PAGE = 100
 
+/** How long a change list the server is still preparing is asked for again, from a fetch's first
+ *  try, before it shows as failed — with a Try again, which is a new fetch with a budget of its own. */
+export const CHANGE_LIST_RETRY_BUDGET_MS = 180_000
+
+// When each fetch of a change list began, by the abort signal React Query hands all of its tries.
+const fetchBegan = new WeakMap<AbortSignal, number>()
+
+/** One try of a change-list fetch: what it throws says when the fetch began, so
+ *  {@link changeListRetry} keeps to its budget however long each try took. */
+export async function changeListTry<T>(signal: AbortSignal, call: () => Promise<T>): Promise<T> {
+  if (!fetchBegan.has(signal)) fetchBegan.set(signal, Date.now())
+  try {
+    return await call()
+  } catch (err) {
+    if (err && typeof err === 'object') (err as { fetchBegan?: number }).fetchBegan = fetchBegan.get(signal)
+    throw err
+  }
+}
+
 /** A change list the server is still preparing answers busy (503) or outlasts the request (504),
  *  or the connection drops ("Failed to fetch") — and the server goes on building it, then keeps
- *  it for every reader. So it is asked again, for up to about three minutes, rather than shown as
- *  failed; anything else is asked once more, as every query is. */
+ *  it for every reader. So it is asked again rather than shown as failed: for
+ *  {@link CHANGE_LIST_RETRY_BUDGET_MS} from the fetch's first try where the try said when that was
+ *  ({@link changeListTry}), else up to 24 times. Anything else is asked once more, as every query is. */
 export function changeListRetry(failureCount: number, error: unknown): boolean {
   const status = (error as { status?: number } | null)?.status
   const preparing = status === 503 || status === 504 || error instanceof TypeError
-  return failureCount < (preparing ? 24 : 1)
+  if (!preparing) return failureCount < 1
+  const began = (error as { fetchBegan?: number }).fetchBegan
+  return began != null ? Date.now() - began < CHANGE_LIST_RETRY_BUDGET_MS : failureCount < 24
 }
 
 export const changeListRetryDelay = (attempt: number) => Math.min(8_000, 1_000 * 2 ** attempt)
@@ -596,14 +618,15 @@ export const CHANGE_LIST_RETRY = { retry: changeListRetry, retryDelay: changeLis
 export function useChangeSummary(wsId?: string, graphId?: string | null, origin?: ChangeListOrigin | null) {
   return useQuery({
     queryKey: [...VERSIONING_KEYS.changeList(wsId, graphId, origin), 'summary'],
-    queryFn: () => api.getChangeSummary(wsId!, graphId!, origin!),
+    queryFn: ({ signal }) => changeListTry(signal, () => api.getChangeSummary(wsId!, graphId!, origin!)),
     enabled: !!wsId && !!graphId && !!origin,
     staleTime: changeListStale(origin),
     ...CHANGE_LIST_RETRY,
   })
 }
 
-/** A change list a page at a time, narrowed by `filter`; `fetchNextPage` follows the server's offset.
+/** A change list a page at a time, narrowed by `filter`; `fetchNextPage` follows the server's offset,
+ *  or — a draft too large to list, in the order it was saved — its cursor.
  *  `summary`: each row says what it changed; `paths`: where it sits. */
 export function useChangeEntries(
   wsId: string | undefined, graphId: string | null | undefined, origin: ChangeListOrigin | null | undefined,
@@ -614,9 +637,11 @@ export function useChangeEntries(
     queryKey: [...VERSIONING_KEYS.changeList(wsId, graphId, origin), 'entries', filter.kind ?? 'all',
       (filter.statuses ?? []).join(','), filter.type ?? '', (filter.q ?? '').trim(), summary ? 'summary' : 'plain',
       paths ? 'paths' : 'flat'],
-    queryFn: ({ pageParam }) => api.getChangeEntries(wsId!, graphId!, origin!, filter, pageParam, CHANGE_LIST_PAGE, summary, paths),
-    initialPageParam: 0,
-    getNextPageParam: (last) => (last.hasMore ? last.offset + last.entries.length : undefined),
+    queryFn: ({ pageParam, signal }) => changeListTry(signal,
+      () => api.getChangeEntries(wsId!, graphId!, origin!, filter, pageParam, CHANGE_LIST_PAGE, summary, paths)),
+    initialPageParam: { offset: 0 } as api.ChangeListPageParam,
+    getNextPageParam: (last): api.ChangeListPageParam | undefined => (!last.hasMore ? undefined
+      : last.order === 'saved' && last.cursor ? { cursor: last.cursor } : { offset: last.offset + last.entries.length }),
     enabled: enabled && !!wsId && !!graphId && !!origin,
     staleTime: changeListStale(origin),
     ...CHANGE_LIST_RETRY,
@@ -639,7 +664,7 @@ export function useChangeEntry(
 export function useChangeIndex(wsId?: string, graphId?: string | null, origin?: ChangeListOrigin | null) {
   return useQuery({
     queryKey: [...VERSIONING_KEYS.changeList(wsId, graphId, origin), 'index'],
-    queryFn: () => api.getChangeIndex(wsId!, graphId!, origin!),
+    queryFn: ({ signal }) => changeListTry(signal, () => api.getChangeIndex(wsId!, graphId!, origin!)),
     enabled: !!wsId && !!graphId && !!origin,
     staleTime: changeListStale(origin),
     ...CHANGE_LIST_RETRY,

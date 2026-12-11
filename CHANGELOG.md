@@ -9,6 +9,57 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — A large draft's changes, listed
+
+An import of half a million rows into a draft left a draft whose changes nobody could see. Its
+Changes list showed counts and said it was too large to list. "Counting changes…" on the canvas
+could spin for twenty minutes. Review changes, at the end of the import, left the canvas on
+Published.
+
+### Added
+
+- **A draft's changes are listed at any size.** Past `GRAPHVER_CHANGE_LIST_MAX` (250,000 changes)
+  a draft's Changes list used to show its counts alone. It now lists every change, a page at a
+  time, in the order the changes are kept, under the same filters, and exports them as CSV. A
+  page reads at most 50,000 of the draft's changes, so a search that few changes match shows what
+  it has found so far as it goes on looking. The Hierarchy layout and discarding changes need the
+  whole list, so neither is offered past the cap. Published's revisions past the cap are still
+  counted, not listed.
+- **The canvas marks a large draft's changes on the nodes it has loaded.** Past the cap, the
+  draft's index for the canvas holds no entries, so the canvas marked nothing. It now asks what
+  the draft did to the nodes it has loaded, 2,000 at a time, and asks again when the draft moves
+  on (`POST …/diff/statuses`).
+
+### Changed
+
+- **An import into a draft builds the draft's change list before it reports done.** It used to
+  report done first, so whoever opened the draft straight away waited for the list to be counted.
+  The import's progress now says "Preparing the list of changes…" while it builds it: about 7 s at
+  500,000 changes and 14 s at 1,000,000.
+- **"Counting changes…" ends.** A reader waits at most `GRAPHVER_CHANGE_LIST_ANSWER_SECS` (20 s)
+  for a change list being built; past that it is told the list is still being prepared, and the
+  build goes on. The canvas asks again for up to three minutes from its first ask, then says it
+  couldn't count the changes, with Try again. It used to wait up to 90 s for another process's
+  build, past the browser's 45 s limit, and asked again 24 times: about twenty minutes. The bar's
+  counts now come from the change list's summary, so the canvas's index of the draft, up to 17 MB,
+  no longer holds them up.
+
+### Fixed
+
+- **Review changes, at the end of an import, opens the import's draft.** An import from Published
+  writes into a new draft, but both Import dialogs ignored it and opened the Changes panel on the
+  canvas's own version. It now switches the canvas to the import's draft, with the view the import
+  was started from, and opens its changes.
+
+### Known limitations
+
+- **The canvas is still slow to open a draft this large.** Every canvas read of a draft first
+  builds the whole draft in each web process: at 1,000,000 changes its first read takes about 30 s,
+  the canvas's first paint about 65 s, and each process holds about 3 GB.
+- **Stepping through changes one at a time stops at the cap.** Past `GRAPHVER_CHANGE_LIST_MAX` the
+  change navigator still says there are too many to step through: the list has no positions to
+  step to. Narrow the list instead, or open each change from it.
+
 ## [Unreleased] — Round trips that cost what they change
 
 Exporting a versioned graph, changing a property on every node and relationship, and importing it

@@ -724,6 +724,14 @@ NOTES: dict[str, tuple[str, str | None]] = {
         "100,000 changes.",
         None,
     ),
+    "GRAPHVER_CHANGE_LIST_ANSWER_SECS": (
+        "Longest, in seconds, a reader of a change list's counts, a page of it or the canvas's "
+        "index of it waits for the list to be built before being told it is still being prepared "
+        "(503 `change_list_busy`, `Retry-After: 3`). The build goes on, and a later ask finds it. "
+        "A draft of 1,000,000 changes is counted in about 14 s on 4 CPUs, so the default, 20, "
+        "answers well inside a browser's or a proxy's limit.",
+        None,
+    ),
     "GRAPHVER_DROP_FORK_COPIES": (
         "Set `true` once every pod runs a release whose forks read through their parent's graph: "
         "the versioning worker then drops the FalkorDB copies earlier releases made of forks "
