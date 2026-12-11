@@ -61,6 +61,7 @@ tests/test_attach_permitted_workspaces.py
 tests/test_automation_holds.py
 tests/test_automation_holds_scope.py
 tests/test_background_tasks.py
+tests/test_board_helper_names.py
 tests/test_bootstrap_duplicates_unit.py
 tests/test_bootstrap_resilience.py
 tests/test_bootstrap_routes.py
@@ -258,6 +259,7 @@ tests/test_projection_dedicated_rollups.py
 tests/test_projection_derived_labels.py
 tests/test_projection_fencing_unit.py
 tests/test_projection_foreign_key_guard.py
+tests/test_projection_helpers_stamp_unit.py
 tests/test_projection_labeled_writes.py
 tests/test_projection_ladder.py
 tests/test_projection_liveness_unit.py

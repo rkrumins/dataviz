@@ -41,6 +41,7 @@ from backend.app.services.versioning.models import (
     BranchORM, GraphORM, JobORM, ProjectionStateORM,
 )
 from backend.app.services.versioning.projection import FalkorProjector
+from backend.common.derived_artifacts import HELPER_META_LABEL
 
 
 class _PS:
@@ -96,6 +97,11 @@ class _Client:
         self.touched = True
         self.queries.append((cypher, params))
         return SimpleNamespace(result_set=[])
+
+    def written(self):
+        """What the pass sent, less the board helpers' mark before its writes
+        (``test_projection_helpers_stamp_unit``)."""
+        return [(c, p) for c, p in self.queries if HELPER_META_LABEL not in c]
 
 
 def _projector(monkeypatch, *, ps=None, bootstrap_status=None, claim=(5, 2), finish=True,
@@ -268,7 +274,8 @@ def test_the_marker_is_written_last_between_the_verify_and_the_watermark(monkeyp
         return await finish(*a, **k)
 
     async def ordered_query(cypher, params=None, **k):
-        order.append(("query", cypher, params))
+        if HELPER_META_LABEL not in cypher:          # the board helpers' mark, before the writes
+            order.append(("query", cypher, params))
     monkeypatch.setattr(proj, "_verify_and_heal", ordered_verify)
     monkeypatch.setattr(proj, "_finish", ordered_finish)
     monkeypatch.setattr(client, "query", ordered_query)
@@ -284,7 +291,7 @@ def test_the_marker_is_written_last_between_the_verify_and_the_watermark(monkeyp
 def test_a_held_back_pass_writes_no_marker(monkeypatch):
     proj, _ps, client, _seen = _projector(monkeypatch, verify_error="count mismatch")
     asyncio.run(proj.project_graph("g1"))
-    assert client.queries == []
+    assert client.written() == []
 
 
 def test_a_marker_the_replicas_did_not_confirm_holds_the_watermark(monkeypatch):
@@ -303,7 +310,7 @@ def test_a_marker_the_replicas_did_not_confirm_holds_the_watermark(monkeypatch):
         [(query, kw)] = calls
         assert "_GVProjMeta" in query and "seq=5" in query and "epoch=7" in query, query
         assert kw["min_replicas"] == 1 and kw["wait_ms"] == 200, kw
-        assert client.queries == [], "the marker went out with its WAIT, not as a plain query"
+        assert client.written() == [], "the marker went out with its WAIT, not as a plain query"
         _gid, mine, fkw = seen["finish"][0]
         assert fkw["published"] is False and fkw["attempts"] == 2, fkw
         assert fkw["error"].startswith("replica_unconfirmed"), fkw
