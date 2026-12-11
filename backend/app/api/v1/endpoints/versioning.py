@@ -5024,21 +5024,65 @@ async def _start_upload_import(ie, record: dict, job_id: str, branch_id: str) ->
 @router.get("/graphs/{graph_id}/imports")
 async def list_imports(
     ws_id: str, graph_id: str,
+    branch_id: Optional[str] = Query(None, alias="branchId", description="only the imports into this draft"),
     _user: User = Depends(requires(_READ, workspace="ws_id")),
     _meta: dict = Depends(graph_in_workspace),
     viewer: Viewer = Depends(viewer_ctx),
     svc: GraphVersioningService = Depends(get_versioning_service),
     ie=Depends(get_import_export_service),
 ):
-    """Import job history for this graph/data source (the per-view/data-source surface), without
-    the imports into drafts the caller can't read."""
+    """Import job history for this graph/data source (the per-view/data-source surface), or for one
+    of its drafts, without the imports into drafts the caller can't read. Each says how far it got
+    (``phase``, ``progress``, ``processed``/``total``, ``stale``, ``queuedAhead``)."""
     readable: Dict[Optional[str], bool] = {}            # one check per draft, not per job
     jobs = []
-    for job in await ie.list_jobs(graph_id=graph_id, job_type="ingest"):
+    for job in await ie.list_jobs(graph_id=graph_id, job_type="ingest", branch_id=branch_id):
         if job.get("branchId") not in readable:
             readable[job.get("branchId")] = await _import_visible(svc, graph_id, job, viewer)
         if readable[job.get("branchId")]:
             jobs.append(job)
+    return jobs
+
+
+@router.get("/imports")
+async def list_running_imports(
+    ws_id: str, request: Request,
+    graph_id: Optional[str] = Query(None, alias="graphId", description="only the imports into this graph"),
+    branch_id: Optional[str] = Query(None, alias="branchId", description="only the imports into this draft"),
+    _user: User = Depends(requires(_READ, workspace="ws_id")),
+    viewer: Viewer = Depends(viewer_ctx),
+    svc: GraphVersioningService = Depends(get_versioning_service),
+    ie=Depends(get_import_export_service),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """The imports queued or running in this workspace — into ``graphId``, or into draft
+    ``branchId``, when given — oldest first, so an import can be followed from anywhere in the app
+    once its dialog has closed. Each says its graph, data source and draft (``branchName``), the
+    view to open it in (``viewId``), how far it has got (``phase``, ``progress``,
+    ``processed``/``total``, ``stale``, ``queuedAhead``) and who started it (``startedBy``,
+    ``startedByName``).
+
+    Left out, as the graph's own routes would refuse them: imports into a graph in the trash or
+    outside the API key's data sources, and into a draft the caller can't read."""
+    key = await api_key_auth.acting(request)
+    graphs: Dict[str, bool] = {}
+    readable: Dict[tuple, bool] = {}                    # one check per draft, not per job
+    jobs = []
+    for job in await ie.running_imports(workspace_id=ws_id, graph_id=graph_id, branch_id=branch_id):
+        gid = job["graphId"]
+        if gid not in graphs:
+            meta = await svc.get_graph(gid)
+            graphs[gid] = bool(meta and not meta.get("deleted_at") and meta["workspace_id"] == ws_id and (
+                key is None or key.claims.key_scope.selects_data_source(meta.get("data_source_id"), ws_id)))
+        draft = (gid, job.get("branchId"))
+        if graphs[gid] and draft not in readable:
+            readable[draft] = await _import_visible(svc, gid, job, viewer)
+        if graphs[gid] and readable[draft]:
+            jobs.append(job)
+    starters = {j["startedBy"] for j in jobs if j.get("startedBy")}
+    names = await resolve_user_ids(session, starters) if starters else {}
+    for j in jobs:
+        j["startedByName"] = names[j["startedBy"]][0] if j.get("startedBy") in names else None
     return jobs
 
 

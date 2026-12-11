@@ -9,6 +9,63 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — Imports you can follow from anywhere
+
+An import runs on the server for minutes, but nothing outside its dialog showed it: the dialog
+couldn't close while it ran, and whoever left the page, reloaded or looked from another tab never
+saw it again. No one else saw it at all, even while it wrote into a draft they were looking at.
+
+### Added
+
+- **The imports tray.** Every import queued or running in the workspace that you may see shows
+  bottom right, on every page, above the exports: by graph, then by draft, with who started it and
+  how far it has got. Clicking one opens the Import dialog on it. One you started stays once it
+  ends, saying what it changed or why it failed, with Review changes, until dismissed; a toast says
+  so too. It is read from the server every 5 s while an import runs (every minute while none
+  does, and not while the tab is hidden), so it holds after a reload, in every tab and on another
+  device.
+- **On the canvas**, the versioning bar says when an import is writing into the graph it shows:
+  "Importing into this draft… 42%", with how many more are running into the graph's other drafts,
+  or, on Published, how many are running into the graph. When one into the draft the canvas is on
+  ends, the canvas reads the draft again.
+- **`GET /api/v1/{ws}/versioning/imports`** lists the imports queued or running in a workspace,
+  narrowed to a graph (`graphId`) or a draft (`branchId`), with how far each has got and who
+  started it. A graph's import history (`GET …/graphs/{gid}/imports`) takes `branchId` too, and its
+  jobs say how far they have got.
+- **Inbox notices for imports.** Whoever started an import is told when it completed a minute or
+  more after it was asked for, or when it failed: what it changed and where, or why it stopped.
+
+### Changed
+
+- **The Import dialog may close once the file is up.** The import carries on on the server, and
+  the dialog says so. While the file uploads it stays open, saying that closing it stops the
+  upload, which runs in the browser.
+- **The Import dialog, opened again, shows an import running into its draft** instead of the form:
+  a draft takes one import at a time. On Published, where each import makes a draft of its own, it
+  lists the imports running into the graph, each to follow, above the form.
+
+### Fixed
+
+- **A link to another draft of the view you are on no longer flips the canvas between the two.**
+  The canvas's link and its draft each wrote back the other's old value, about once a second for
+  good, and the canvas read both drafts at every turn. Review changes on an import into another
+  draft of the view showed it, as did any link in the app to such a draft.
+
+### Upgrading
+
+- **One online migration**, `20261210_1000_gv_import_notices`: a partial index the notices sweep
+  reads ended imports through, built `CONCURRENTLY`. See [MIGRATIONS.md](docs/MIGRATIONS.md#import-notices).
+
+### Known limitations
+
+- **The tray follows the workspace you are in.** An import running in another workspace shows once
+  you switch to it; if it ends first, its Inbox notice tells you (for imports of a minute or more,
+  and failures).
+- **A short import started elsewhere** (another tab, the API) that ends before the tray next reads
+  (every minute while no import runs) never shows in this tab. If it failed, its Inbox notice says
+  so.
+- **Cancelling an import** is still not offered: an import runs to its end once its file is up.
+
 ## [Unreleased] — A large draft's changes, listed
 
 An import of half a million rows into a draft left a draft whose changes nobody could see. Its

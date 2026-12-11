@@ -46,6 +46,10 @@ export const KNOWN_INBOX_KINDS = [
     'property_job_completed',
     'property_job_failed',
     'property_job_cancelled',
+    // An import you started: finished after a minute or more, or failed.
+    // Each links to its draft.
+    'import_completed',
+    'import_failed',
 ] as const
 
 /** Both endpoints answer with this same shape, so marking read needs no

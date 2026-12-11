@@ -34,6 +34,7 @@ import { CREATED_ROOTS_LOADED, useCanvasStore } from '@/store/canvas'
 import { useVersioningPanelStore, type CompareRequest } from '@/store/versioningPanelStore'
 import { useFeature } from '@/store/features'
 import { ExportDialog } from '@/features/import-export/ExportDialog'
+import { ImportingChip } from '@/features/import-export/ImportingChip'
 import { useRevisionDeepLink } from '../hooks/useRevisionDeepLink'
 import { useRevisionViewer } from '../hooks/useRevisionViewer'
 import { RevisionBanner } from './RevisionBanner'
@@ -448,6 +449,8 @@ export function CanvasVersioningBar({
         {/* Publish → rollup visibility for hand-built models: when the published head
             advances, poll aggregation readiness and show Syncing → Synced. */}
         <AggregationSyncChip dataSourceId={dataSourceId} mainHeadSeq={mainHead} enabled={isBlankModel} />
+        {/* An import writing into this graph: into this draft, or into its drafts from Published. */}
+        <ImportingChip workspaceId={workspaceId} graphId={graphId} branchId={branchId} />
 
         {isDraft && branchId && (
           <div className="flex items-center gap-2 text-ink-muted">

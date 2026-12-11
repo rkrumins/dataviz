@@ -15,7 +15,6 @@ import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { cn } from '@/lib/utils'
 import { usePermission } from '@/store/auth'
-import { useBranchStore } from '@/store/branchStore'
 import { useCanvasStore } from '@/store/canvas'
 import { useFeature } from '@/store/features'
 import { usePreferencesStore } from '@/store/preferences'
@@ -24,15 +23,14 @@ import { useVersioningPanelStore } from '@/store/versioningPanelStore'
 import { reviewImportedChanges } from '@/features/import-export/reviewImportedChanges'
 import { useWorkspacesStore } from '@/store/workspaces'
 import { useGraphProviderIfAvailable } from '@/providers/GraphProviderContext'
-import { releaseProviderCaches } from '@/providers/providerPool'
 import { useViewExecutionContext } from '@/providers/ViewExecutionContext'
-import { invalidateAggregatedEdges } from '@/hooks/useAggregatedLineage'
 import { useLensChildren } from '@/hooks/useLensChildren'
 import { useLensWalk } from '@/hooks/useLensWalk'
-import { VERSIONING_KEYS, useResolveGraph } from '@/features/versioning/hooks/useVersioning'
+import { useResolveGraph } from '@/features/versioning/hooks/useVersioning'
 import { useCanvasEditGate } from '@/features/versioning/canvas/useDraftSave'
 import { DraftSaveControls } from '@/features/versioning/canvas/DraftSaveControls'
 import { ImportDialog } from '@/features/import-export/ImportDialog'
+import { rereadImportedDraft } from '@/features/import-export/rereadImportedDraft'
 import { ExportDialog } from '@/features/import-export/ExportDialog'
 import { CanvasTools, EditEntry } from './context-view/header/ViewerActions'
 import { ToolbarFoldProvider, useToolbarFold } from './context-view/header/toolbarFold'
@@ -106,11 +104,7 @@ export function CanvasToolRow({
   const rereadAfterImport = () => {
     if (!importedRef.current) return
     importedRef.current = false
-    queryClient.invalidateQueries({ queryKey: VERSIONING_KEYS.all })
-    invalidateAggregatedEdges()
-    releaseProviderCaches()
-    useBranchStore.getState().bumpDraftEpoch()
-    useBranchStore.getState().setCommittedDiffHidden(false)
+    rereadImportedDraft(queryClient)
   }
 
   // The Focus Lens, over the canvas: one entity's connections, walked hop by hop.

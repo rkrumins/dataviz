@@ -64,6 +64,29 @@ def _silent_secs(row: JobORM) -> float:
     return (datetime.now(timezone.utc) - last).total_seconds()
 
 
+async def _queued_ahead(s, row: JobORM) -> Optional[int]:
+    """How many jobs of its slot are queued before a queued job; None for one not queued."""
+    if row.status != "pending" or row.current_phase != QUEUED:
+        return None
+    slot = INSPECT_TYPES if row.job_type in INSPECT_TYPES else JOB_TYPES
+    return (await s.execute(select(func.count()).select_from(JobORM).where(
+        JobORM.job_type.in_(slot), JobORM.status == "pending",
+        JobORM.current_phase == QUEUED, JobORM.created_at < row.created_at))).scalar_one()
+
+
+def _progress(row: JobORM, ahead: Optional[int]) -> Dict[str, Any]:
+    """How far a job has got, as each read of it says (camelCase)."""
+    return {
+        # Queued for the versioning worker: how many jobs it waits behind (else None).
+        "queuedAhead": ahead,
+        "phase": row.current_phase, "progress": row.progress,
+        "processed": row.processed, "total": row.total, "attempt": row.retry_count,
+        # Running, but its worker has not beaten in a takeover's time: it is about to be
+        # resumed elsewhere (or no worker is running).
+        "stale": row.status == "running" and _silent_secs(row) > config.INGEST_STALE_SECS,
+    }
+
+
 def _never_arrived(row) -> bool:
     """An import whose file never arrived: failed with no phase as JOB_NEVER_QUEUED — its request
     broke off before storing it, or the reaper failed it once that request had gone."""
@@ -516,9 +539,10 @@ class ImportExportService:
 
     async def list_jobs(
         self, *, graph_id: Optional[str] = None, data_source_id: Optional[str] = None,
-        job_type: Optional[str] = None, limit: int = 50,
+        job_type: Optional[str] = None, branch_id: Optional[str] = None, limit: int = 50,
     ) -> List[Dict[str, Any]]:
-        """Jobs for a graph / data source — the per-view/per-data-source history surface."""
+        """Jobs for a graph / data source / draft — the per-view/per-data-source history surface —
+        each with how far it has got."""
         async with db.graphver_session() as s:
             q = select(JobORM)
             if graph_id:
@@ -527,14 +551,54 @@ class ImportExportService:
                 q = q.where(JobORM.data_source_id == data_source_id)
             if job_type:
                 q = q.where(JobORM.job_type == job_type)
+            if branch_id:
+                q = q.where(JobORM.branch_id == branch_id)
             q = q.order_by(JobORM.created_at.desc()).limit(limit)
             rows = (await s.execute(q)).scalars().all()
             return [{"jobId": r.id, "jobType": r.job_type, "status": r.status,
                      "branchId": r.branch_id, "importFormat": r.import_format,
                      "reconcileMode": r.reconcile_mode, "summary": r.summary,
                      "scopeViewId": r.scope_view_id, "createdAt": r.created_at,
-                     "completedAt": r.completed_at, "errorMessage": r.error_message}
+                     "completedAt": r.completed_at, "errorMessage": r.error_message,
+                     **_progress(r, await _queued_ahead(s, r))}
                     for r in rows]
+
+    async def running_imports(
+        self, *, workspace_id: str, graph_id: Optional[str] = None, branch_id: Optional[str] = None,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        """The imports queued or running in ``workspace_id`` — into ``graph_id``, or into draft
+        ``branch_id``, when given — oldest first. Each with its draft's name and owner, the view to
+        open it in (its draft's, else the one it was scoped to), how far it has got, and who started
+        it (``startedBy``: its request's actor, else its draft's owner). READ-ONLY: open pages poll it."""
+        async with db.graphver_session() as s:
+            q = select(JobORM).where(JobORM.job_type == "ingest", JobORM.status.in_(("pending", "running")),
+                                     JobORM.workspace_id == workspace_id)
+            if graph_id:
+                q = q.where(JobORM.graph_id == graph_id)
+            if branch_id:
+                q = q.where(JobORM.branch_id == branch_id)
+            rows = (await s.execute(q.order_by(JobORM.created_at, JobORM.id).limit(limit))).scalars().all()
+            wanted = {r.branch_id for r in rows if r.branch_id}
+            drafts = {b.id: b for b in (await s.execute(
+                select(BranchORM.id, BranchORM.name, BranchORM.owner, BranchORM.originating_view_id)
+                .where(BranchORM.id.in_(wanted)))).all()} if wanted else {}
+            out = []
+            for r in rows:
+                b = drafts.get(r.branch_id)
+                actor = r.provenance.get("actor") if isinstance(r.provenance, dict) else None
+                out.append({
+                    "jobId": r.id, "jobType": r.job_type, "graphId": r.graph_id,
+                    "dataSourceId": r.data_source_id,
+                    "branchId": r.branch_id, "branchName": b.name if b else None,
+                    "branchOwner": b.owner if b else None,
+                    "viewId": (b.originating_view_id if b else None) or r.scope_view_id,
+                    "status": r.status, "reconcileMode": r.reconcile_mode, "importFormat": r.import_format,
+                    "startedBy": actor or (b.owner if b else None),
+                    "createdAt": r.created_at, "startedAt": r.started_at,
+                    **_progress(r, await _queued_ahead(s, r)),
+                })
+            return out
 
     async def run_import(self, job_id: str, lease: Optional[Lease] = None) -> Dict[str, int]:
         """Run the import job to completion (on ``lease`` when the transfer lane runs it). Resolves
@@ -1735,12 +1799,7 @@ class ImportExportService:
             row = await s.get(JobORM, job_id)
             if row is None:
                 return None
-            ahead = None
-            if row.status == "pending" and row.current_phase == QUEUED:
-                slot = INSPECT_TYPES if row.job_type in INSPECT_TYPES else JOB_TYPES
-                ahead = (await s.execute(select(func.count()).select_from(JobORM).where(
-                    JobORM.job_type.in_(slot), JobORM.status == "pending",
-                    JobORM.current_phase == QUEUED, JobORM.created_at < row.created_at))).scalar_one()
+            ahead = await _queued_ahead(s, row)
             return {
                 "jobId": row.id, "jobType": row.job_type, "status": row.status,
                 "graphId": row.graph_id, "branchId": row.branch_id,
@@ -1758,13 +1817,7 @@ class ImportExportService:
                 "reportUri": row.report_uri, "resultUri": row.result_uri,
                 "summary": row.summary, "errorMessage": row.error_message,
                 "createdAt": row.created_at, "completedAt": row.completed_at,
-                # Queued for the versioning worker: how many jobs it waits behind (else None).
-                "queuedAhead": ahead,
-                "phase": row.current_phase, "progress": row.progress,
-                "processed": row.processed, "total": row.total, "attempt": row.retry_count,
-                # Running, but its worker has not beaten in a takeover's time: it is about to be
-                # resumed elsewhere (or no worker is running).
-                "stale": row.status == "running" and _silent_secs(row) > config.INGEST_STALE_SECS,
+                **_progress(row, ahead),
                 # The download's name: the export's own, or a view package's (view_transfer.package).
                 "fileName": (row.field_scope.get("fileName")
                              or (row.field_scope.get("package") or {}).get("fileName"))

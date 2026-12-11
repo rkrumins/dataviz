@@ -5,8 +5,8 @@
  *   • no param → no-op.
  */
 import React from 'react'
-import { renderHook } from '@testing-library/react'
-import { MemoryRouter, useLocation } from 'react-router-dom'
+import { act, render, renderHook } from '@testing-library/react'
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { describe, it, expect, vi } from 'vitest'
 
 const notify = vi.fn()
@@ -144,5 +144,46 @@ describe('useBranchDeepLink', () => {
     rerender({ branches: [draft('br_new')], listRefreshing: false })
     expect(switchToDraft).toHaveBeenCalledWith('br_new', null)
     expect(notify).not.toHaveBeenCalled()
+  })
+
+  // A canvas whose draft is kept in a store, as the branch store keeps it. Its switches are
+  // capped, so a run of the bug below ends: once they stop taking, the link and the store settle.
+  const switched: string[] = []
+  let go: (to: string) => void = () => {}
+  function Canvas({ draftId }: { draftId: string }) {
+    const [current, setCurrent] = React.useState<string | null>(draftId)
+    go = useNavigate()
+    useBranchDeepLink({
+      enabled: true, branches: [draft('br_a'), draft('br_b')], currentBranchId: current,
+      scopeViewId: 'v1', activeViewId: 'v1',
+      switchToDraft: (id) => { switched.push(id); if (switched.length < 6) setCurrent(id) },
+    })
+    return null
+  }
+  function LocationProbe() {
+    probe.search = useLocation().search
+    return null
+  }
+
+  it('takes a draft linked from the view it is on, without writing back the draft it left', async () => {
+    // Regression: the store→URL effect ran in the pass the link's draft was taken in, with the
+    // draft the store had just left, and wrote that back into the link. Each effect then undid the
+    // other's change, about once a second for good, and the canvas read both drafts at every turn.
+    switched.length = 0
+    render(<MemoryRouter initialEntries={['/views/v1?branch=br_a']}><Canvas draftId="br_a" /><LocationProbe /></MemoryRouter>)
+    await act(async () => { go('/views/v1?branch=br_b') })
+    expect(switched).toEqual(['br_b'])
+    expect(probe.search).toBe('?branch=br_b')
+  })
+
+  it('takes the linked draft once when it mounts with the store on another draft', async () => {
+    // The canvas mounts again (an import's re-read) while the store holds a draft its link doesn't
+    // name: the link is taken, once, and nothing flips back.
+    switched.length = 0
+    await act(async () => {
+      render(<MemoryRouter initialEntries={['/views/v1?branch=br_a']}><Canvas draftId="br_b" /><LocationProbe /></MemoryRouter>)
+    })
+    expect(switched).toEqual(['br_a'])
+    expect(probe.search).toBe('?branch=br_a')
   })
 })

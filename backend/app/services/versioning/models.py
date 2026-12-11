@@ -627,6 +627,10 @@ JOB_TYPES = ("ingest", "projection", "rebuild", "export", "bootstrap", "publish"
 # so the planner can match the sweep's query to the index.
 JOBS_UNNOTIFIED = ("job_type = 'property' AND status IN ('completed', 'failed', 'cancelled') "
                    "AND (summary ->> 'notifiedAt') IS NULL")
+# An import that has ended and that the notices sweep hasn't looked at yet
+# (``ix_jobs_ingest_unnotified``; ``import_export.job_notices``), written out as above.
+IMPORTS_UNNOTIFIED = ("job_type = 'ingest' AND status IN ('completed', 'failed', 'cancelled') "
+                      "AND (summary ->> 'notifiedAt') IS NULL")
 
 
 class ProjectionQuarantineORM(VersioningBase):
@@ -821,6 +825,9 @@ class JobORM(VersioningBase):
         # when they ended: the sweep reads the oldest recent ones every minute. A job leaves the
         # index once the sweep stamps it (20261122_1200_gv_job_notices).
         Index("ix_jobs_property_unnotified", "completed_at", postgresql_where=text(JOBS_UNNOTIFIED)),
+        # The imports that ended and haven't been looked at by that sweep, the same way
+        # (20261210_1000_gv_import_notices).
+        Index("ix_jobs_ingest_unnotified", "completed_at", postgresql_where=text(IMPORTS_UNNOTIFIED)),
         CheckConstraint(
             "status IN ('pending','running','completed','failed','cancelled')",
             name="ck_jobs_status",
@@ -1378,6 +1385,9 @@ def _ensure_schema_upgrades(conn) -> None:
     # more slowly.
     _bounded_step(conn, "ix_jobs_property_unnotified was not built",
                   lambda: ensure_jobs_unnotified_index(conn))
+    # 20261210_1000_gv_import_notices. Not required, as above.
+    _bounded_step(conn, "ix_jobs_ingest_unnotified was not built",
+                  lambda: ensure_imports_unnotified_index(conn))
     # 20261203_1000_gv_ps_prop_names.
     _bounded_step(conn, "the property names column was not added",
                   lambda: ensure_ps_property_names_column(conn), required=True)
@@ -1938,6 +1948,18 @@ def ensure_jobs_unnotified_index(conn) -> None:
         return
     conn.execute(text(f'CREATE INDEX IF NOT EXISTS ix_jobs_property_unnotified ON "{_SCHEMA}"."jobs" '
                       f"(completed_at) WHERE {JOBS_UNNOTIFIED}"))
+
+
+def ensure_imports_unnotified_index(conn) -> None:
+    """Build ``ix_jobs_ingest_unnotified`` (:data:`IMPORTS_UNNOTIFIED`), as
+    :func:`ensure_jobs_unnotified_index` builds the property jobs' one."""
+    if not sa_inspect(conn).has_table("jobs", schema=_SCHEMA):
+        return
+    if conn.execute(text("SELECT to_regclass(:i)"),
+                    {"i": f'"{_SCHEMA}".ix_jobs_ingest_unnotified'}).scalar():
+        return
+    conn.execute(text(f'CREATE INDEX IF NOT EXISTS ix_jobs_ingest_unnotified ON "{_SCHEMA}"."jobs" '
+                      f"(completed_at) WHERE {IMPORTS_UNNOTIFIED}"))
 
 
 def ensure_mr_target_status_index(conn) -> None:
