@@ -23,6 +23,7 @@ from backend.app.services.versioning.reconcile import (
     _SCAN_NODES,
 )
 from backend.app.services.versioning.service import GraphVersioningService
+from backend.common.derived_artifacts import HELPER_META_MARK_DIRTY
 
 
 class _Result:
@@ -320,6 +321,10 @@ class FakeGraph:
             return _Result([[self.swept_seq]] if self.swept_seq is not None else [])
         if cypher == "MERGE (m:_GVProjMeta {id: 'meta'}) SET m.sweptSeq = $seq":
             self.swept_seq = params["seq"]
+            return None
+        # The Graph board's helper stamp, marked dirty before a pass writes a key the platform
+        # owns (``projection._doubt_helpers``): this fake holds no stamp, so it matches nothing.
+        if cypher == HELPER_META_MARK_DIRTY:
             return None
         # A node whose urn changed, moved to the new urn in place (``_rekey_in_place``).
         if cypher.startswith("UNWIND $batch AS it MATCH (n:") and cypher.endswith(
