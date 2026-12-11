@@ -81,11 +81,13 @@ async def test_a_change_list_exports_as_csv_page_by_page(test_client):
 
 
 async def test_a_change_list_too_large_to_list_is_refused_before_any_byte(test_client):
+    """Published between two revisions past the cap; a draft that large is exported a page at a time."""
     from backend.app.main import app
 
     app.dependency_overrides[get_versioning_service] = lambda: _Exporting(too_large=True)
     try:
-        r = await test_client.get("/api/v1/ws1/versioning/graphs/g1/diff/export.csv", params={"branchId": "br_1"})
+        r = await test_client.get("/api/v1/ws1/versioning/graphs/g1/diff/export.csv",
+                                  params={"fromSeq": 0, "toSeq": 9})
     finally:
         app.dependency_overrides.pop(get_versioning_service, None)
     assert r.status_code == 409, r.text

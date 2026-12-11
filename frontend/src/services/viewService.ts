@@ -124,7 +124,7 @@ function buildViewConfig(
  * Published row but not the layout or scope, so its response carries the
  * base layout. On a draft the store holds the draft's layout, and the canvas
  * saves the store into the draft on its next gesture, so the store's own
- * layout and scope are kept.
+ * layout and scope are kept, with the draft they're from (`layoutBranchId`).
  */
 function withStoredLayout(viewConfig: ViewConfiguration): ViewConfiguration {
     const existing = useSchemaStore.getState().schema?.views.find((v) => v.id === viewConfig.id)
@@ -133,6 +133,7 @@ function withStoredLayout(viewConfig: ViewConfiguration): ViewConfiguration {
         ...viewConfig,
         layout: { ...viewConfig.layout, referenceLayout: existing.layout?.referenceLayout },
         content: { ...viewConfig.content, entityScope: existing.content?.entityScope },
+        layoutBranchId: existing.layoutBranchId,
     }
 }
 

@@ -1,17 +1,19 @@
-"""Telling the person who started a bulk property job what became of it, in their Inbox.
+"""Telling the person who started a bulk property job, or an import, what became of it, in their
+Inbox.
 
 A bulk property job (undos included) ends in one of several places: its worker finishes or fails
 it, the claim fails one its workers keep dying on, the transfer lane's reaper fails one no worker
 took, someone cancels it, a purge cancels it with its graph. None of those writes to the management
 database, where the Inbox is, and a job lives in ``graphver``, which may be another database. So one
 sweep, on the transfer lane every minute (``worker._job_reap_loop``), looks at every property job
-that has ended and that it hasn't stamped yet, and for each:
+and every import that has ended and that it hasn't stamped yet, and for each:
 
-1. decides whether its owner (``field_scope.actor``) should hear of it: it completed after a minute
-   or more, it failed, or someone else cancelled it (:func:`kind_of`);
+1. decides whether its owner (a property job's ``field_scope.actor``, an import's
+   ``provenance.actor``) should hear of it: it completed after a minute or more, it failed, or
+   someone else cancelled it (:func:`kind_of`);
 2. if so, writes them one notification (``notification_repo.notify``, ``once``);
 3. stamps the job ``summary.notifiedAt``, whether it told anyone or not, which takes it out of
-   ``ix_jobs_property_unnotified``.
+   ``ix_jobs_property_unnotified`` (``ix_jobs_ingest_unnotified`` for an import).
 
 The jobs are taken ``FOR UPDATE SKIP LOCKED``, so two workers never look at one job at once. A
 crash between 2 and 3 is safe: the job is looked at again, and the notification, already written
@@ -27,8 +29,10 @@ from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional
 from sqlalchemy import Text, bindparam, select, text
 from sqlalchemy.dialects.postgresql import ARRAY
 
+from backend.common.service_accounts import is_service_account
+
 from .. import db
-from ..models import JOBS_UNNOTIFIED, BranchORM, JobORM
+from ..models import IMPORTS_UNNOTIFIED, JOBS_UNNOTIFIED, BranchORM, JobORM
 from .property_job import describe
 
 logger = logging.getLogger(__name__)
@@ -37,13 +41,14 @@ logger = logging.getLogger(__name__)
 LONG_SECS = 60
 #: How long after a job ends it may still be announced.
 RECENT_SECS = 3600
-#: The most jobs one sweep looks at.
+#: The most jobs of each kind (property jobs, imports) one sweep looks at.
 BATCH = 200
 #: How much of a failure's reason goes in its title.
 _REASON_CHARS = 120
 _BODY_CHARS = 280
 
 COMPLETED, FAILED, CANCELLED = "property_job_completed", "property_job_failed", "property_job_cancelled"
+IMPORT_COMPLETED, IMPORT_FAILED = "import_completed", "import_failed"
 
 _JOBS = JobORM.__table__.fullname
 # Guarded on the job having ended: only an ended job is stamped. ``summary`` may be SQL NULL or a
@@ -56,7 +61,8 @@ _STAMP = text(
 
 
 class Ended(NamedTuple):
-    """An ended bulk property job, as the sweep reads it, with its draft's name, owner and view."""
+    """An ended bulk property job or import, as the sweep reads it, with its draft's name, owner and
+    view. An import's ``fields`` hold only its ``actor``."""
     id: str
     status: str
     created_at: Optional[str]
@@ -70,6 +76,7 @@ class Ended(NamedTuple):
     branch_name: Optional[str] = None
     branch_owner: Optional[str] = None
     view_id: Optional[str] = None
+    job_type: str = "property"
 
 
 class Notice(NamedTuple):
@@ -98,6 +105,8 @@ def kind_of(job: Ended) -> Optional[str]:
     owner = job.fields.get("actor")
     if not owner:
         return None
+    if job.job_type == "ingest":
+        return _import_kind(job, owner)
     if job.status == "failed":
         return FAILED
     if job.status == "cancelled":
@@ -105,6 +114,18 @@ def kind_of(job: Ended) -> Optional[str]:
         return CANCELLED if by and by != owner else None
     if job.status == "completed" and _secs(job.created_at, job.completed_at) >= LONG_SECS:
         return COMPLETED
+    return None
+
+
+def _import_kind(job: Ended, owner: str) -> Optional[str]:
+    """An import has no cancel: only a purge cancels one, as its graph is deleted, which is no news.
+    Nor is one an API key's service account started — nobody reads its Inbox."""
+    if is_service_account(owner):
+        return None
+    if job.status == "failed":
+        return IMPORT_FAILED
+    if job.status == "completed" and _secs(job.created_at, job.completed_at) >= LONG_SECS:
+        return IMPORT_COMPLETED
     return None
 
 
@@ -140,6 +161,8 @@ def compose(job: Ended, view_name: Optional[str]) -> Optional[Notice]:
     kind = kind_of(job)
     if kind is None:
         return None
+    if job.job_type == "ingest":
+        return _compose_import(job, kind, view_name)
     op = job.fields.get("op") if isinstance(job.fields.get("op"), dict) else {}
     undo = op.get("kind") == "undo"
     label = (f"Undo of “{op.get('sourceLabel') or 'a bulk change'}”" if undo
@@ -176,46 +199,79 @@ def compose(job: Ended, view_name: Optional[str]) -> Optional[Notice]:
                 else f"The {_count(changed, edges)} it changed {'stays' if one else 'stay'} in the draft. "
                      f"Undo {'it' if one else 'them'} there, or start again." if changed
                 else "It stopped before it changed anything. Open the draft to start it again.")
-    if view_name is not None and job.view_id:
-        link = f"/views/{job.view_id}?branch={job.branch_id}"
-    elif job.workspace_id and job.data_source_id:
-        link = f"/workspaces/{job.workspace_id}?ds={job.data_source_id}&dstab=versioning"
-    else:
-        link = None
     return Notice(kind=kind, user_id=job.fields["actor"], title=title, body=body[:_BODY_CHARS],
-                  link=link, actor_id=s.get("cancelledBy") if kind == CANCELLED else None)
+                  link=_link(job, view_name), actor_id=s.get("cancelledBy") if kind == CANCELLED else None)
 
 
-def pick(*, cutoff: str, limit: int):
-    """The oldest ``limit`` property jobs that ended at ``cutoff`` or since and aren't stamped yet,
-    read by ``ix_jobs_property_unnotified`` and locked for this sweep (``SKIP LOCKED``: another
-    sweep, on another worker, takes the next ones)."""
-    return (select(JobORM.id, JobORM.status, JobORM.created_at, JobORM.completed_at,
+def _link(job: Ended, view_name: Optional[str]) -> Optional[str]:
+    """The draft in its view, else the data source's drafts in its workspace."""
+    if view_name is not None and job.view_id:
+        return f"/views/{job.view_id}?branch={job.branch_id}"
+    if job.workspace_id and job.data_source_id:
+        return f"/workspaces/{job.workspace_id}?ds={job.data_source_id}&dstab=versioning"
+    return None
+
+
+def _compose_import(job: Ended, kind: str, view_name: Optional[str]) -> Notice:
+    """An import's notice: what it did (its summary's counts) and where, or why it failed."""
+    place = _place(job, view_name)
+    s = job.summary
+    did = [f"{int(s.get(k) or 0):,} {k}" for k in ("new", "updated", "deleted") if int(s.get(k) or 0)]
+    if kind == IMPORT_COMPLETED:
+        refused = int(s.get("invalid") or 0)
+        publish = s.get("publish") if isinstance(s.get("publish"), dict) else {}
+        title = f"Import finished in {place}: " + (", ".join(did) if did else "nothing changed")
+        body = (f"{refused:,} {'row was' if refused == 1 else 'rows were'} refused. Open the draft to see "
+                "which, and why." if refused
+                else "Its changes are being published." if did and publish.get("state") == "queued"
+                else "Its changes were published." if did and publish.get("state") == "published"
+                else "Open the draft to review the changes before you publish them." if did
+                else "Every row matched what the graph already holds.")
+    else:
+        first, rest = _reason(job)
+        title = f"Import failed in {place}: {first}"
+        body = rest or ("What it wrote before it stopped stays in the draft. Import the file again to "
+                        "finish." if did else "Nothing was written. Import the file again from the draft.")
+    return Notice(kind=kind, user_id=job.fields["actor"], title=title, body=body[:_BODY_CHARS],
+                  link=_link(job, view_name), actor_id=None)
+
+
+def pick(*, cutoff: str, limit: int, where: str = JOBS_UNNOTIFIED):
+    """The oldest ``limit`` property jobs (imports, with ``where`` :data:`IMPORTS_UNNOTIFIED`) that
+    ended at ``cutoff`` or since and aren't stamped yet, read by the index of that predicate and
+    locked for this sweep (``SKIP LOCKED``: another sweep, on another worker, takes the next ones)."""
+    return (select(JobORM.id, JobORM.job_type, JobORM.status, JobORM.created_at, JobORM.completed_at,
                    JobORM.error_message, JobORM.workspace_id, JobORM.data_source_id, JobORM.branch_id,
-                   JobORM.scope_view_id, JobORM.field_scope, JobORM.summary)
-            .where(text(JOBS_UNNOTIFIED), JobORM.completed_at >= cutoff)
+                   JobORM.scope_view_id, JobORM.field_scope, JobORM.provenance, JobORM.summary)
+            .where(text(where), JobORM.completed_at >= cutoff)
             .order_by(JobORM.completed_at).limit(limit)
             .with_for_update(skip_locked=True))
 
 
 async def ended(s, *, cutoff: str, limit: int) -> List[Ended]:
-    """The jobs :func:`pick` takes, each with its draft's name, owner and view (the view it was
-    opened from, else the job's search's)."""
-    rows = (await s.execute(pick(cutoff=cutoff, limit=limit))).all()
+    """The jobs :func:`pick` takes — up to ``limit`` property jobs, then up to ``limit`` imports —
+    each with its draft's name, owner and view (the view it was opened from, else the job's)."""
+    rows = [*(await s.execute(pick(cutoff=cutoff, limit=limit))).all(),
+            *(await s.execute(pick(cutoff=cutoff, limit=limit, where=IMPORTS_UNNOTIFIED))).all()]
     drafts = {b.id: b for b in (await s.execute(
         select(BranchORM.id, BranchORM.name, BranchORM.owner, BranchORM.originating_view_id)
         .where(BranchORM.id.in_({r.branch_id for r in rows if r.branch_id})))).all()} if rows else {}
     out = []
     for r in rows:
         b = drafts.get(r.branch_id)
+        if r.job_type == "ingest":                  # who started it: its request's actor
+            actor = r.provenance.get("actor") if isinstance(r.provenance, dict) else None
+            fields = {"actor": actor} if actor else {}
+        else:
+            fields = r.field_scope if isinstance(r.field_scope, dict) else {}
         out.append(Ended(
             id=r.id, status=r.status, created_at=r.created_at, completed_at=r.completed_at,
             error_message=r.error_message, workspace_id=r.workspace_id,
-            data_source_id=r.data_source_id, branch_id=r.branch_id,
-            fields=r.field_scope if isinstance(r.field_scope, dict) else {},
+            data_source_id=r.data_source_id, branch_id=r.branch_id, fields=fields,
             summary=r.summary if isinstance(r.summary, dict) else {},
             branch_name=b.name if b else None, branch_owner=b.owner if b else None,
-            view_id=(b.originating_view_id if b else None) or r.scope_view_id))
+            view_id=(b.originating_view_id if b else None) or r.scope_view_id,
+            job_type="ingest" if r.job_type == "ingest" else "property"))
     return out
 
 
@@ -235,7 +291,8 @@ async def tell(m, jobs: List[Ended]) -> int:
             continue
         written += await notification_repo.notify(
             m, user_ids=[notice.user_id], kind=notice.kind, title=notice.title, body=notice.body,
-            link=notice.link, actor_id=notice.actor_id, resource_type="property_job",
+            link=notice.link, actor_id=notice.actor_id,
+            resource_type="import_job" if job.job_type == "ingest" else "property_job",
             resource_id=job.id, once=True)
     return written
 
@@ -265,6 +322,6 @@ class JobNotices:
                 told = await tell(m, jobs)
             await s.execute(_STAMP, {"ids": [j.id for j in jobs], "now": _now()})
         if told:
-            logger.info("job notices: told the owners of %d of %d ended bulk property job(s)",
-                        told, len(jobs))
+            logger.info("job notices: told the owners of %d of %d ended bulk property job(s) and "
+                        "import(s)", told, len(jobs))
         return {"looked": len(jobs), "told": told}

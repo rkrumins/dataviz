@@ -50,7 +50,7 @@ from backend.common.property_patch import apply_patch, compose_patches, strip_de
 from backend.common.service_accounts import is_service_account
 from .entity_serde import edge_payload_from_parts
 from . import change_sets
-from .change_index import (ROOT, ChangeIndex, ChangeIndexBuilder, ChangeOrigin, ChangeTree, IndexCache,
+from .change_index import (ROOT, ChangeEntry, ChangeIndex, ChangeIndexBuilder, ChangeOrigin, ChangeTree, IndexCache,
                            TreeHierarchy, classify, compact_entries, entry_dict, restore_closure, review_closure,
                            review_requirements, stat_changes)
 from .errors import (ChangesRequested, DraftMoved, AccessDenied, AmbiguousSpelling, AmbiguousUrn, BranchNotOpen, ChangeListBusy,
@@ -9502,7 +9502,8 @@ class GraphVersioningService:
         between two revisions — counted by kind, status and type, from the same index its list
         pages through, so the two always agree. Payload-free at any size; past
         ``CHANGE_LIST_MAX`` the origin is counted, not listed (``tooLarge``)."""
-        index = await self._change_index(graph_id, origin, containment_edge_types, viewer)
+        index = await self._change_index(graph_id, origin, containment_edge_types, viewer,
+                                         answer_within=config.CHANGE_LIST_ANSWER_SECS)
         return index.summary(origin)
 
     async def change_entries(
@@ -9510,13 +9511,34 @@ class GraphVersioningService:
         viewer: Optional[Viewer] = None, kind: Optional[str] = None,
         statuses: Sequence[str] = (), type_: Optional[str] = None, q: Optional[str] = None,
         offset: int = 0, limit: int = 100, summary: bool = False, paths: bool = False,
+        cursor: Optional[str] = None,
     ) -> Dict[str, object]:
         """A page of an origin's changes in the index's fixed order (entities, then
         relationships, then structure; by type, then name), narrowed by kind, status, type and
         text. No payload: what a row shows comes from version-row columns, and an edge's ends are
         named for the page it is on. ``summary``: each row also says what it changed
-        (:meth:`_with_field_summaries`)."""
-        index = await self._change_index(graph_id, origin, containment_edge_types, viewer)
+        (:meth:`_with_field_summaries`).
+
+        A draft past ``CHANGE_LIST_MAX`` is counted, not held: its pages are read from its heads
+        in the order they are kept (``order: "saved"``, by entity id), from ``cursor`` on
+        (:meth:`_flat_entries`), each with the ``cursor`` of the next; ``total`` is the counted
+        number the filter keeps, None when it narrows by text. Such a list has no positions: a
+        request for a later page by ``offset`` alone gets no rows, never the first page again."""
+        index = await self._change_index(graph_id, origin, containment_edge_types, viewer,
+                                         answer_within=config.CHANGE_LIST_ANSWER_SECS)
+        if index.too_large is not None and origin.branch_id is not None:
+            page, after = [], None
+            if offset == 0 or cursor:
+                page, after = await self._flat_entries(
+                    graph_id, origin.branch_id, containment_edge_types, kind=kind, statuses=statuses,
+                    type_=type_, q=q, after=cursor or "", limit=limit, scan=_FLAT_SCAN)
+            names = await self._end_names(graph_id, origin, index, page)
+            entries = [entry_dict(e, names) for e in page]
+            if summary:
+                await self._with_field_summaries(graph_id, origin, entries, viewer)
+            return {"entries": entries, "total": _filtered_total(index, kind, statuses, type_, q),
+                    "offset": 0, "limit": limit, "cursor": after, "hasMore": after is not None,
+                    "order": "saved", "tooLarge": index.too_large}
         positions = await asyncio.to_thread(index.view, kind=kind, statuses=statuses,
                                             type_=type_, q=q)
         page = index.page(positions, offset, limit)
@@ -9529,6 +9551,46 @@ class GraphVersioningService:
         return {"entries": entries, "total": len(positions),
                 "offset": offset, "limit": limit,
                 "hasMore": offset + len(page) < len(positions), "tooLarge": index.too_large}
+
+    async def _flat_entries(self, graph_id: str, branch_id: str, containment_edge_types, *,
+                            kind: Optional[str], statuses: Sequence[str], type_: Optional[str],
+                            q: Optional[str], after: str, limit: int,
+                            scan: Optional[int]) -> Tuple[List[ChangeEntry], Optional[str]]:
+        """Up to ``limit`` of a draft's changes the filter keeps, from its heads past entity id
+        ``after``, in entity-id order: each page of heads classified as the count pass classifies
+        it (against ``main`` at the branch point, from content hashes), with no list held. Reads
+        heads until it has ``limit``, or has read ``scan`` of them (None: no bound), and returns
+        where to go on from (None at the end) — so a filter few changes match answers each request
+        in bounded time, however far it has to look."""
+        cset = tuple(sorted({(t or "").upper() for t in (containment_edge_types or [])}))
+        heads_kind = None if kind is None else ("node" if kind == "node" else "edge")
+        out: List[ChangeEntry] = []
+        read = 0
+        async with self._bounded_session() as s:
+            branch = await self._get_branch(s, graph_id, branch_id)
+            main_id = await self._main_branch_id(s, graph_id)
+            base = branch.base_commit_seq or 0
+            conn = await s.connection()
+            async for rows in self._head_row_pages(conn, graph_id, branch_id, after=after, kind=heads_kind):
+                heads = await self._heads_from_rows(conn, graph_id, rows)
+                before = await self._hashes_at(s, graph_id, main_id, list(heads), base)
+                builder = ChangeIndexBuilder(cset)
+                await asyncio.to_thread(_add_draft_page, builder, heads, before)
+                page = await asyncio.to_thread(builder.finish)
+                # In the heads' own order — the database's, which the cursor goes on from.
+                rank = {row[0]: i for i, row in enumerate(rows)}
+                kept = sorted((page.entries[i] for i in page.view(
+                    kind=kind, statuses=statuses, type_=type_, q=q)), key=lambda e: rank[e.entity_id])
+                if len(out) + len(kept) >= limit:
+                    out.extend(kept[:limit - len(out)])
+                    return out, out[-1].entity_id
+                out.extend(kept)
+                read += len(rows)
+                if len(rows) < _HEAD_PAGE:
+                    return out, None
+                if scan is not None and read >= scan:
+                    return out, rows[-1][0]
+        return out, None
 
     async def _with_field_summaries(self, graph_id: str, origin: ChangeOrigin, entries: List[dict],
                                     viewer: Optional[Viewer]) -> None:
@@ -9870,16 +9932,29 @@ class GraphVersioningService:
     ):
         """A change list as CSV rows (``change_csv``), a page of ``chunk`` changes at a time, in
         the list's order and with its filters: one row per change, or — ``detail="properties"`` —
-        one per changed field and property, each page's values read in one batch. Raises
-        ``ChangeListTooLarge`` for an origin counted and not listed."""
+        one per changed field and property, each page's values read in one batch. A draft past
+        ``CHANGE_LIST_MAX`` comes in the order its changes are kept (:meth:`_flat_entries`), a
+        page at a time; ``main`` between two revisions past it raises ``ChangeListTooLarge``."""
         from backend.app.services.versioning import change_csv
 
         index = await self._change_index(graph_id, origin, containment_edge_types, viewer)
-        if index.too_large is not None:
+        if index.too_large is not None and origin.branch_id is None:
             raise ChangeListTooLarge(index.too_large)
-        positions = await asyncio.to_thread(index.view, kind=kind, statuses=statuses, type_=type_, q=q)
-        for offset in range(0, len(positions), chunk):
-            page = index.page(positions, offset, chunk)
+        flat = index.too_large is not None
+        positions = (None if flat else
+                     await asyncio.to_thread(index.view, kind=kind, statuses=statuses, type_=type_, q=q))
+        offset, cursor = 0, ""
+        while cursor is not None:
+            if flat:
+                page, cursor = await self._flat_entries(
+                    graph_id, origin.branch_id, containment_edge_types, kind=kind, statuses=statuses,
+                    type_=type_, q=q, after=cursor, limit=chunk, scan=None)
+            else:
+                page = index.page(positions, offset, chunk)
+                offset += chunk
+                cursor = "" if offset < len(positions) else None
+            if not page:
+                continue
             names = await self._end_names(graph_id, origin, index, page)
             entries = [entry_dict(e, names) for e in page]
             if detail != "properties":
@@ -9940,15 +10015,64 @@ class GraphVersioningService:
         """Every change of an origin as a short array (:func:`compact_entries`) — what the canvas
         decorates entities by, and finds a draft's created entities and their parents from — at
         about 70 bytes an entity. Past ``CHANGE_LIST_MAX``, ``truncated`` and no entries."""
-        index = await self._change_index(graph_id, origin, containment_edge_types, viewer)
+        index = await self._change_index(graph_id, origin, containment_edge_types, viewer,
+                                         answer_within=config.CHANGE_LIST_ANSWER_SECS)
         return {"origin": origin.as_dict(), "entries": await asyncio.to_thread(compact_entries, index),
                 "total": sum(index.counts.values()), "truncated": index.too_large is not None}
 
+    async def change_statuses(
+        self, *, graph_id: str, branch_id: str, urns: Sequence[str], containment_edge_types,
+        viewer: Optional[Viewer] = None,
+    ) -> Dict[str, object]:
+        """What a draft did to the nodes the canvas names ``urns`` (an urn, or ``gv:<id>`` for a
+        node with none), as :meth:`change_index_compact` entries: what rings the nodes a canvas
+        has loaded of a draft whose index lists none (past ``CHANGE_LIST_MAX``). Their heads by
+        urn and by id, each classified against ``main`` at the branch point: O(urns), whatever the
+        draft's size. A node it left as it was has no entry."""
+        names = [u for u in dict.fromkeys(urns) if u]
+        ids = [u[3:] if u.startswith("gv:") else u for u in names]
+        cset = tuple(sorted({(t or "").upper() for t in (containment_edge_types or [])}))
+        heads_of = select(EntityHeadORM.entity_id, EntityHeadORM.entity_kind,
+                          EntityHeadORM.head_version_id, EntityHeadORM.content_hash,
+                          EntityHeadORM.is_tombstone).where(
+            EntityHeadORM.graph_id == graph_id, EntityHeadORM.entity_kind == "node")
+        async with self._bounded_session() as s:
+            branch = await self._draft_of(s, graph_id, branch_id, viewer)
+            main_id = await self._main_branch_id(s, graph_id)
+            conn = await s.connection()
+            rows: Dict[str, tuple] = {}
+            for chunk in _chunks(names, _IN_LIST_MAX):
+                # ``NOT is_tombstone`` (not ``IS false``) is what lets Postgres use the
+                # partial ``ix_heads_urn``; a deleted node's head has no urn anyway.
+                for row in (await conn.execute(heads_of.where(
+                        EntityHeadORM.branch_id == branch.id, ~EntityHeadORM.is_tombstone,
+                        EntityHeadORM.urn == any_(bindparam("urns", type_=ARRAY(Text)))),
+                        {"urns": list(chunk)})).all():
+                    rows[row[0]] = tuple(row)
+            for chunk in _chunks(ids, _IN_LIST_MAX):
+                for row in (await conn.execute(heads_of.where(
+                        EntityHeadORM.branch_id == branch.id,
+                        EntityHeadORM.entity_id == any_(bindparam("ids", type_=ARRAY(Text)))),
+                        {"ids": list(chunk)})).all():
+                    rows[row[0]] = tuple(row)
+            heads = await self._heads_from_rows(conn, graph_id, list(rows.values()))
+            before = await self._hashes_at(s, graph_id, main_id, list(heads), branch.base_commit_seq or 0)
+        builder = ChangeIndexBuilder(cset)
+        await asyncio.to_thread(_add_draft_page, builder, heads, before)
+        index = await asyncio.to_thread(builder.finish)
+        return {"origin": {"branchId": branch.id}, "entries": compact_entries(index),
+                "total": len(index.entries), "truncated": True}
+
     async def _change_index(self, graph_id: str, origin: ChangeOrigin, containment_edge_types,
-                            viewer: Optional[Viewer]) -> ChangeIndex:
+                            viewer: Optional[Viewer], *,
+                            answer_within: Optional[float] = None) -> ChangeIndex:
         """The origin's index from this process's cache, built once per version of it: a draft's
         by its head, branch point and status; a window by its two seqs, which never change. The
-        viewer's access is checked on every request, before the cache is."""
+        viewer's access is checked on every request, before the cache is.
+
+        ``answer_within``: seconds a reader waits for a build before it is told the list is still
+        being prepared (:class:`ChangeListBusy`) — the build goes on, and a later ask finds it.
+        None waits for it: what builds it ahead, or merges a review by it."""
         cset = tuple(sorted({(t or "").upper() for t in (containment_edge_types or [])}))
         async with self._session() as s:
             if origin.branch_id is not None:
@@ -9979,7 +10103,12 @@ class GraphVersioningService:
                 size_of=lambda i: len(i.entries), keep_prefix=skey if kept_as != "window" else None)
             index.kept_as = (skey, kept_as)
             return index
-        return await _CHANGE_INDEXES.get(key, build_once)
+        if answer_within is None:
+            return await _CHANGE_INDEXES.get(key, build_once)
+        try:
+            return await asyncio.wait_for(_CHANGE_INDEXES.get(key, build_once), answer_within)
+        except asyncio.TimeoutError:
+            raise ChangeListBusy(retry_after=3) from None
 
     async def _draft_of(self, s, graph_id: str, branch_id: str, viewer: Optional[Viewer]) -> BranchORM:
         """The draft a change list of a branch is of, once the viewer may read it. ``main``'s
@@ -10267,6 +10396,13 @@ class GraphVersioningService:
                 names[eid] = index.entries[i].name or index.entries[i].urn
             else:
                 rest.append(eid)
+        if rest and origin.branch_id is not None and index.too_large is not None:
+            # A draft too large to hold lists no node to name its ends from: the ends it created
+            # or renamed are named from its own rows, as they are now.
+            async with self._session() as s:
+                stored = await self._hashes_at(s, graph_id, origin.branch_id, rest, 1 << 62)
+            names.update({eid: v.name or v.urn for eid, v in stored.items() if v.kind == "node"})
+            rest = [eid for eid in rest if eid not in names]
         if rest:
             async with self._session() as s:
                 main_id = await self._main_branch_id(s, graph_id)
@@ -14120,18 +14256,20 @@ class GraphVersioningService:
         return await self._heads_from_rows(conn, graph_id, heads)
 
     @staticmethod
-    async def _head_row_pages(conn, graph_id: str, branch_id: str):
+    async def _head_row_pages(conn, graph_id: str, branch_id: str, after: str = "",
+                              kind: Optional[str] = None):
         """A branch's head-pointer rows (entity id, kind, version id, content hash, tombstone),
         ``_HEAD_PAGE`` at a time in entity-id order — a keyset on the primary key — for readers
-        that classify a large draft a page at a time (:meth:`_head_index`, the change index)."""
-        after = ""
+        that classify a large draft a page at a time (:meth:`_head_index`, the change index).
+        ``after``: from past this entity id on; ``kind``: ``node`` or ``edge`` heads alone."""
         while True:
             page = (await conn.execute(
                 select(EntityHeadORM.entity_id, EntityHeadORM.entity_kind,
                        EntityHeadORM.head_version_id, EntityHeadORM.content_hash,
                        EntityHeadORM.is_tombstone)
                 .where(EntityHeadORM.graph_id == graph_id, EntityHeadORM.branch_id == branch_id,
-                       EntityHeadORM.entity_id > after)
+                       EntityHeadORM.entity_id > after,
+                       *([EntityHeadORM.entity_kind == kind] if kind else []))
                 .order_by(EntityHeadORM.entity_id).limit(_HEAD_PAGE)
             )).all()
             if page:
@@ -15626,6 +15764,10 @@ _HEADS_PER_READ = _PG_MAX_BIND_PARAMS // 5
 # in one uninterrupted step — 20k at a time was a few hundred milliseconds of nothing else served.
 _HEAD_PAGE = 5000
 
+# Heads a page of a draft too large to list reads before it answers with what it found (maybe
+# nothing) and where to go on from: a filter few changes match is answered a stretch at a time.
+_FLAT_SCAN = 50_000
+
 #: This process's change indexes (change_index.py), bounded by the entries they hold together.
 _CHANGE_INDEXES = IndexCache(lambda: config.CHANGE_INDEX_CACHE_ENTRIES)
 #: Revisions being kept in the background in this process, and the tasks keeping them.
@@ -15679,6 +15821,21 @@ _STATEMENT_TIMEOUT = text("SELECT set_config('statement_timeout', :ms, true)")
 _QUERY_CANCELED = "57014"
 #: Contributors a window's summary names; past this it counts them.
 _WINDOW_CONTRIBUTORS_LISTED = 50
+
+
+def _filtered_total(index: ChangeIndex, kind: Optional[str], statuses: Sequence[str],
+                    type_: Optional[str], q: Optional[str]) -> Optional[int]:
+    """How many of a counted index's changes a filter keeps, from its counts: by kind, status and
+    type. None for a filter by text, which only reading the changes answers."""
+    if (q or "").strip():
+        return None
+    wanted = tuple(statuses or ()) or ("added", "modified", "removed")
+    if type_ is not None:
+        return sum(row[st] for row in index.by_type for st in wanted
+                   if row["type"] == type_ and (kind is None or row["kind"] == kind))
+    counts = {None: index.counts, "node": index.entity_counts, "edge": index.edge_counts,
+              "structure": index.structure_counts}.get(kind) or {}
+    return sum(counts.get(st, 0) for st in wanted)
 
 
 def _add_draft_page(builder: ChangeIndexBuilder, heads: Mapping[str, "_Head"],

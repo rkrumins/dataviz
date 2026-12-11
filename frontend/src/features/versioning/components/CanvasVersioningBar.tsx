@@ -34,6 +34,7 @@ import { CREATED_ROOTS_LOADED, useCanvasStore } from '@/store/canvas'
 import { useVersioningPanelStore, type CompareRequest } from '@/store/versioningPanelStore'
 import { useFeature } from '@/store/features'
 import { ExportDialog } from '@/features/import-export/ExportDialog'
+import { ImportingChip } from '@/features/import-export/ImportingChip'
 import { useRevisionDeepLink } from '../hooks/useRevisionDeepLink'
 import { useRevisionViewer } from '../hooks/useRevisionViewer'
 import { RevisionBanner } from './RevisionBanner'
@@ -42,10 +43,11 @@ import {
   useBranchViewChanges, useChangeIndex, useChangeSummary,
 } from '../hooks/useVersioning'
 import { useMayPublish } from '../hooks/useMayPublish'
+import { useVisibleChangeStatuses } from '../hooks/useVisibleChangeStatuses'
 import { DiffTooLargeError } from '@/services/versioningApiService'
 import { useActiveDraftAccess } from '../hooks/useActiveDraftAccess'
 import { useActiveBranchGuard, type BranchEviction } from '../hooks/useActiveBranchGuard'
-import { fromChangeIndex, fromDiffVsMain } from '../model/changeAdapters'
+import { fromChangeCounts, fromChangeIndex, fromDiffVsMain } from '../model/changeAdapters'
 import { EMPTY_CHANGE_SET } from '../model/changeModel'
 import { useBootstrapWatch } from '../model/useBootstrapWatch'
 import { BRANCH_VOCAB, ownerName } from '../model/branchVocab'
@@ -153,6 +155,11 @@ export function CanvasVersioningBar({
   }, [])
   const uncommitted = useStagedChangeCount()
 
+  // "Is this draft behind Published?" from the O(1) freshness endpoint, which POLLS — so a teammate
+  // publishing under you shows up promptly instead of whenever the bar happens to re-render. This
+  // is the signal the (now deleted) BranchBehindBanner existed to provide; folding it in here is
+  // what let the two contradictory banners become one.
+  const freshness = useBranchFreshness(workspaceId, graphId, isDraft ? branchId : null)
   // Slim: modified entities by id alone — the bar counts changes and rings nodes, and never reads
   // a modified entity's payloads, which a large draft would ship by the hundred megabytes.
   const diffQ = useDiffVsMain(workspaceId, graphId, isDraft ? branchId : null, { slim: true })
@@ -161,26 +168,41 @@ export function CanvasVersioningBar({
   // removed nodes, which only a payload can draw, go undrawn (no ghosts).
   const large = diffQ.error instanceof DiffTooLargeError
   const draftOrigin = useMemo(() => (isDraft && branchId ? { branchId } : null), [isDraft, branchId])
+  // Its counts come from the change list's summary, small at any size, so the index — up to
+  // megabytes — never holds them up, and failing costs the rings alone.
+  const countsQ = useChangeSummary(workspaceId, graphId, large ? draftOrigin : null)
   const indexQ = useChangeIndex(workspaceId, graphId, large ? draftOrigin : null)
-  // An index too large to list holds no entries: the counts come from the summary.
-  const countsQ = useChangeSummary(workspaceId, graphId, large && indexQ.data?.truncated ? draftOrigin : null)
+  // An index too large to list holds no entries: the canvas asks what the draft did to the nodes
+  // it has loaded instead, again whenever the draft moves on.
+  const visibleIndex = useVisibleChangeStatuses(workspaceId, graphId, branchId,
+    { enabled: large && !!indexQ.data?.truncated, version: freshness.data?.headCommitSeq })
   // Views the draft creates or changes (imports staged in it, layer edits) go live with it too.
   const viewChangesQ = useBranchViewChanges(workspaceId, graphId, isDraft ? branchId : null)
   const viewChangeCount = (viewChangesQ.data?.views.length ?? 0) + (viewChangesQ.data?.hidden ?? 0)
   const changeSet = useMemo(() => {
     if (!branchId) return EMPTY_CHANGE_SET
-    if (large) return indexQ.data ? fromChangeIndex(indexQ.data, { source: 'branch', branchId }, countsQ.data?.counts) : EMPTY_CHANGE_SET
+    if (large) {
+      const counts = countsQ.data?.counts
+      const index = indexQ.data?.truncated ? visibleIndex : indexQ.data
+      // A listed index counts its own entries; one too large to list, by the summary's counts.
+      if (index && (!index.truncated || counts)) return fromChangeIndex(index, { source: 'branch', branchId }, counts)
+      return counts ? fromChangeCounts(counts) : EMPTY_CHANGE_SET
+    }
     return diffQ.data ? fromDiffVsMain(diffQ.data, branchId) : EMPTY_CHANGE_SET
-  }, [branchId, large, indexQ.data, countsQ.data, diffQ.data])
+  }, [branchId, large, indexQ.data, visibleIndex, countsQ.data, diffQ.data])
   const changeCount = changeSet.counts.added + changeSet.counts.modified + changeSet.counts.removed
   // On the canvas, the counts step through what they count.
   const canStep = useChangeNavigatorStore((s) => s.canReveal)
   // New entities a curated view could not draw: it draws a page of what the draft created.
   const createdNotLoaded = useCanvasStore((s) => s.createdRootsNotLoaded)
-  const loadingChanges = diffQ.isLoading || (large && (indexQ.isLoading || countsQ.isLoading))
+  const loadingChanges = diffQ.isLoading || (large && countsQ.isLoading)
   // A busy or timed-out count is not "no changes": it says so, with a retry.
-  const changesFailed = large ? indexQ.isError || countsQ.isError : diffQ.isError
-  const retryChanges = () => { if (large) { void indexQ.refetch(); void countsQ.refetch() } else void diffQ.refetch() }
+  const changesFailed = large ? countsQ.isError : diffQ.isError
+  const retryChanges = () => {
+    if (!large) { void diffQ.refetch(); return }
+    void countsQ.refetch()
+    if (indexQ.isError) void indexQ.refetch()
+  }
   // A draft's rings are its own diff's: whatever replaced them (a revision closed, a highlight
   // cleared) gives way to them again.
   const activeChangeSet = useBranchStore((s) => s.activeChangeSet)
@@ -227,11 +249,6 @@ export function CanvasVersioningBar({
   // Discarding or directly publishing it is its owner's or a maintainer's; an editor requests review.
   const manageable = draftAccess.canManage
 
-  // "Is this draft behind Published?" from the O(1) freshness endpoint, which POLLS — so a teammate
-  // publishing under you shows up promptly instead of whenever the bar happens to re-render. This
-  // is the signal the (now deleted) BranchBehindBanner existed to provide; folding it in here is
-  // what let the two contradictory banners become one.
-  const freshness = useBranchFreshness(workspaceId, graphId, isDraft ? branchId : null)
   // Behind Published, a pull is a must only when the server says so (pullRequired / pullReason):
   // automation alone, on nothing the draft changes, is published past — and said so, calmly.
   const behindMain = freshness.data?.behind === true
@@ -433,12 +450,15 @@ export function CanvasVersioningBar({
         {/* Publish → rollup visibility for hand-built models: when the published head
             advances, poll aggregation readiness and show Syncing → Synced. */}
         <AggregationSyncChip dataSourceId={dataSourceId} mainHeadSeq={mainHead} enabled={isBlankModel} />
+        {/* An import writing into this graph: into this draft, or into its drafts from Published. */}
+        <ImportingChip workspaceId={workspaceId} graphId={graphId} branchId={branchId} />
 
         {isDraft && branchId && (
           <div className="flex items-center gap-2 text-ink-muted">
             {loadingChanges ? (
               // A large draft's index takes a moment: say it is being counted.
-              <span className="text-xs inline-flex items-center gap-1.5"><Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden />Counting changes…</span>
+              <span className="text-xs inline-flex items-center gap-1.5"><Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden />
+                {large ? 'Counting changes… large drafts take a minute' : 'Counting changes…'}</span>
             ) : (
               <>
                 {/* The distinction the whole draft model hinges on — saved to

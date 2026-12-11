@@ -49,6 +49,114 @@ reads waited on that: half a minute and 3 GB at a million changes.
   167,000 children (its lineage roll-up), and 12 s (5 s cached) for a draft that rewrote every node
   of a published graph of 1,000,000 entities. Simple search on such a draft takes 6.7 s.
 
+## [Unreleased] — Imports you can follow from anywhere
+
+An import runs on the server for minutes, but nothing outside its dialog showed it: the dialog
+couldn't close while it ran, and whoever left the page, reloaded or looked from another tab never
+saw it again. No one else saw it at all, even while it wrote into a draft they were looking at.
+
+### Added
+
+- **The imports tray.** Every import queued or running in the workspace that you may see shows
+  bottom right, on every page, above the exports: by graph, then by draft, with who started it and
+  how far it has got. Clicking one opens the Import dialog on it. One you started stays once it
+  ends, saying what it changed or why it failed, with Review changes, until dismissed; a toast says
+  so too. It is read from the server every 5 s while an import runs (every minute while none
+  does, and not while the tab is hidden), so it holds after a reload, in every tab and on another
+  device.
+- **On the canvas**, the versioning bar says when an import is writing into the graph it shows:
+  "Importing into this draft… 42%", with how many more are running into the graph's other drafts,
+  or, on Published, how many are running into the graph. When one into the draft the canvas is on
+  ends, the canvas reads the draft again.
+- **`GET /api/v1/{ws}/versioning/imports`** lists the imports queued or running in a workspace,
+  narrowed to a graph (`graphId`) or a draft (`branchId`), with how far each has got and who
+  started it. A graph's import history (`GET …/graphs/{gid}/imports`) takes `branchId` too, and its
+  jobs say how far they have got.
+- **Inbox notices for imports.** Whoever started an import is told when it completed a minute or
+  more after it was asked for, or when it failed: what it changed and where, or why it stopped.
+
+### Changed
+
+- **The Import dialog may close once the file is up.** The import carries on on the server, and
+  the dialog says so. While the file uploads it stays open, saying that closing it stops the
+  upload, which runs in the browser.
+- **The Import dialog, opened again, shows an import running into its draft** instead of the form:
+  a draft takes one import at a time. On Published, where each import makes a draft of its own, it
+  lists the imports running into the graph, each to follow, above the form.
+
+### Fixed
+
+- **A link to another draft of the view you are on no longer flips the canvas between the two.**
+  The canvas's link and its draft each wrote back the other's old value, about once a second for
+  good, and the canvas read both drafts at every turn. Review changes on an import into another
+  draft of the view showed it, as did any link in the app to such a draft.
+
+### Upgrading
+
+- **One online migration**, `20261210_1000_gv_import_notices`: a partial index the notices sweep
+  reads ended imports through, built `CONCURRENTLY`. See [MIGRATIONS.md](docs/MIGRATIONS.md#import-notices).
+
+### Known limitations
+
+- **The tray follows the workspace you are in.** An import running in another workspace shows once
+  you switch to it; if it ends first, its Inbox notice tells you (for imports of a minute or more,
+  and failures).
+- **A short import started elsewhere** (another tab, the API) that ends before the tray next reads
+  (every minute while no import runs) never shows in this tab. If it failed, its Inbox notice says
+  so.
+- **Cancelling an import** is still not offered: an import runs to its end once its file is up.
+
+## [Unreleased] — A large draft's changes, listed
+
+An import of half a million rows into a draft left a draft whose changes nobody could see. Its
+Changes list showed counts and said it was too large to list. "Counting changes…" on the canvas
+could spin for twenty minutes. Review changes, at the end of the import, left the canvas on
+Published.
+
+### Added
+
+- **A draft's changes are listed at any size.** Past `GRAPHVER_CHANGE_LIST_MAX` (250,000 changes)
+  a draft's Changes list used to show its counts alone. It now lists every change, a page at a
+  time, in the order the changes are kept, under the same filters, and exports them as CSV. A
+  page reads at most 50,000 of the draft's changes, so a search that few changes match shows what
+  it has found so far as it goes on looking. The Hierarchy layout and discarding changes need the
+  whole list, so neither is offered past the cap. Published's revisions past the cap are still
+  counted, not listed.
+- **The canvas marks a large draft's changes on the nodes it has loaded.** Past the cap, the
+  draft's index for the canvas holds no entries, so the canvas marked nothing. It now asks what
+  the draft did to the nodes it has loaded, 2,000 at a time, and asks again when the draft moves
+  on (`POST …/diff/statuses`).
+
+### Changed
+
+- **An import into a draft builds the draft's change list before it reports done.** It used to
+  report done first, so whoever opened the draft straight away waited for the list to be counted.
+  The import's progress now says "Preparing the list of changes…" while it builds it: about 7 s at
+  500,000 changes and 14 s at 1,000,000.
+- **"Counting changes…" ends.** A reader waits at most `GRAPHVER_CHANGE_LIST_ANSWER_SECS` (20 s)
+  for a change list being built; past that it is told the list is still being prepared, and the
+  build goes on. The canvas asks again for up to three minutes from its first ask, then says it
+  couldn't count the changes, with Try again. It used to wait up to 90 s for another process's
+  build, past the browser's 45 s limit, and asked again 24 times: about twenty minutes. The bar's
+  counts now come from the change list's summary, so the canvas's index of the draft, up to 17 MB,
+  no longer holds them up.
+
+### Fixed
+
+- **Review changes, at the end of an import, opens the import's draft.** An import from Published
+  writes into a new draft, but both Import dialogs ignored it and opened the Changes panel on the
+  canvas's own version. It now switches the canvas to the import's draft, with the view the import
+  was started from, and opens its changes.
+
+### Known limitations
+
+- **The canvas is still slow to open a draft this large.** Every canvas read of a draft first
+  builds the whole draft in each web process: at 1,000,000 changes its first read takes about 30 s,
+  the canvas's first paint about 65 s, and each process holds about 3 GB.
+- **Stepping through changes one at a time stops at the cap.** Past `GRAPHVER_CHANGE_LIST_MAX` the
+  change navigator still says there are too many to step through: the list has no positions to
+  step to. Narrow the list instead, or open each change from it.
+
 ## [Unreleased] — Round trips that cost what they change
 
 Exporting a versioned graph, changing a property on every node and relationship, and importing it
@@ -79,6 +187,14 @@ five times the changes.
 
 ### Changed
 
+- **An "Add more data" import into a View that shows entities by type no longer pins what the View
+  already shows.** Such an import used to pin every new top-level entity to a layer in the draft's
+  copy of the View: one more entry in the layout that every open of the draft reads, and sends back
+  whole with every layout edit. It now pins only what neither a layer's rule nor the entity's own
+  `layerAssignment` places. A Replace import still pins everything it adds, because what a View has
+  pinned is what its next Replace may delete and what its export takes. So a Replace from the View
+  after an Add more doesn't remove what that Add more added, and is refused if the View has nothing
+  pinned. A View that lists its own entities is pinned as before.
 - **An import no longer slows down as the graph's history grows.**
   - `entity_heads` now carries what each entity is: a node's urn, qualified name and type, and a
     relationship's ends and type. Partial indexes cover those columns. An import finds nodes by urn
@@ -146,6 +262,19 @@ five times the changes.
 
 ### Fixed
 
+- **A draft's View draws the draft's own placements, opened fresh or switched to.** The canvas
+  loaded a View before the draft's copy of its layout arrived, and nothing loaded it again once it
+  had. So a fresh open of a draft drew what Published places, while a switch to it drew the
+  draft's. A layout edit made before the draft's layout arrived was built on Published's, and could
+  be saved over the draft's, dropping what it placed. The canvas now waits for the draft's layout
+  before it loads. An edit made before then isn't saved, and a notice says to make it again.
+- **A View opens with a page of what it places, not all of it.** Every entity a View's layout
+  places loaded with the View, 100 to a request. An import that placed 180,000 new roots made each
+  open send 1,800 requests before the View drew. A View now loads 2,000 of them (`PINS_LOADED`):
+  the entities columns are anchored to first, then a placement from each column in turn, those
+  placed by hand before those an import placed. The rest load from each column's Load more, and
+  the column's total counts them. The check for top-level entities a View doesn't place waits
+  until they have all loaded.
 - **An import that puts a node under another parent moves it, instead of refusing it every run.**
   An edge row was matched alone, as an exact (source, target, type) or a new edge, while the write
   gate allows one parent per child. A file placing a child under another parent than the graph's
