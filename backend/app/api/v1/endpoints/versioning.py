@@ -1536,11 +1536,16 @@ class ChangeRow(_ApiModel):
 
 class ChangeEntriesResponse(_ApiModel):
     entries: List[ChangeRow]
-    total: int
+    # None: a draft too large to hold, narrowed by text — only reading its changes counts them.
+    total: Optional[int] = None
     offset: int
     limit: int
     has_more: bool = Field(alias="hasMore")
     too_large: Optional[Dict[str, int]] = Field(default=None, alias="tooLarge")
+    # A draft too large to hold is listed in the order its changes are kept ("saved"): the next
+    # page is asked for by ``cursor``, not by offset.
+    cursor: Optional[str] = None
+    order: Optional[Literal["saved"]] = None
 
 
 class ChangeEntryResponse(_ApiModel):
@@ -3822,6 +3827,8 @@ async def get_change_entries(
                              "urn, type or id; any case"),
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
+    cursor: Optional[str] = Query(None, max_length=200, description="A draft too large to hold: "
+                                  "where the page before stopped (its ``cursor``)"),
     summary: bool = Query(False, description="Each row also says what it changed (at most 200 rows a page)"),
     paths: bool = Query(False, description="Each row also says where it sits: its containers, top down"),
     _user: User = Depends(requires(_READ, workspace="ws_id")),
@@ -3834,7 +3841,12 @@ async def get_change_entries(
     structure; by type, then name. ``offset`` counts into the filtered list, which holds still
     for its key (a draft's head, or two revisions), so paging neither skips nor repeats. No
     payloads: open one row with ``/diff/entries/{entityId}``. ``summary=true``: each row also
-    says what it changed — counts and its first few fields, before and after (``fields``)."""
+    says what it changed — counts and its first few fields, before and after (``fields``).
+
+    A draft past ``GRAPHVER_CHANGE_LIST_MAX`` changes is listed in the order its changes are kept
+    (``order: "saved"``): each page says where the next begins (``cursor``), and may hold fewer
+    rows than asked for, or none, while ``hasMore``. ``total`` is the number its filter keeps, or
+    null when it narrows by text."""
     origin = _change_origin(branch_id, from_seq, to_seq)
     statuses = _change_statuses(status)
     cset = await _live_containment_types(session, ws_id, _meta.get("data_source_id"))
@@ -3842,7 +3854,8 @@ async def get_change_entries(
         return await svc.change_entries(
             graph_id=graph_id, origin=origin, containment_edge_types=cset, viewer=viewer,
             kind=kind, statuses=statuses, type_=entity_type, q=q, offset=offset,
-            limit=min(limit, _SUMMARY_PAGE_MAX) if summary or paths else limit, summary=summary, paths=paths)
+            limit=min(limit, _SUMMARY_PAGE_MAX) if summary or paths else limit, summary=summary, paths=paths,
+            cursor=cursor)
 
 
 # A page of change rows that each say what they changed reads both sides of every row: at most this many.
@@ -3874,8 +3887,9 @@ async def export_change_list(
     """A change list as CSV — the same origin, filters and order as ``/diff/entries`` — streamed
     a page of 1,000 changes at a time, so 100,000 changes export as they are read. ``detail=
     properties`` writes one row per changed field and property, named as the app names them.
-    Cells are defused against spreadsheet formulas. Past ``GRAPHVER_CHANGE_LIST_MAX`` changes the
-    list is counted, not listed: 409 ``too_large_to_list``."""
+    Cells are defused against spreadsheet formulas. Past ``GRAPHVER_CHANGE_LIST_MAX`` changes a
+    draft's list comes in the order its changes are kept; main's between two revisions is counted,
+    not listed: 409 ``too_large_to_list``."""
     from backend.app.services.versioning import change_csv
 
     origin = _change_origin(branch_id, from_seq, to_seq)
@@ -3953,6 +3967,32 @@ async def get_change_index(
     with _domain_errors():
         return await svc.change_index_compact(graph_id=graph_id, origin=origin,
                                               containment_edge_types=cset, viewer=viewer)
+
+
+class ChangeStatusesRequest(_ApiModel):
+    branch_id: str = Field(alias="branchId", max_length=200)
+    urns: List[str] = Field(max_length=2000, description=(
+        "Up to 2,000 nodes, as the canvas names them: a urn, or gv:<entity id> for one with none"))
+
+
+@router.post("/graphs/{graph_id}/diff/statuses", response_model=ChangeIndexResponse)
+async def get_change_statuses(
+    ws_id: str, graph_id: str, body: ChangeStatusesRequest,
+    _user: User = Depends(requires(_READ, workspace="ws_id")),
+    _meta: dict = Depends(graph_in_workspace),
+    viewer: Viewer = Depends(viewer_ctx),
+    svc: GraphVersioningService = Depends(get_versioning_service),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """What a draft did to the nodes named, in ``/diff/index``'s entries — for a draft whose
+    index is ``truncated`` (past ``GRAPHVER_CHANGE_LIST_MAX``), so the canvas can still mark the
+    nodes it has loaded. Costs what the nodes named do, whatever the draft's size; a node the
+    draft left as it was has no entry. Always ``truncated``: it lists the nodes named, not the
+    draft's changes."""
+    cset = await _live_containment_types(session, ws_id, _meta.get("data_source_id"))
+    with _domain_errors():
+        return await svc.change_statuses(graph_id=graph_id, branch_id=body.branch_id,
+                                         urns=body.urns, containment_edge_types=cset, viewer=viewer)
 
 
 @router.get("/graphs/{graph_id}/history/months", response_model=HistoryMonthsResponse)
@@ -4367,7 +4407,8 @@ async def _resolve_node_identity_for_import(workspace_id, data_source_id):
         raise
 
 
-async def _write_view_import_assignments(ws, ds, view_id, branch_id, created_nodes, batch_edges):
+async def _write_view_import_assignments(ws, ds, view_id, branch_id, created_nodes, batch_edges,
+                                         replace: bool = False):
     """Layout-writer hook (injected into ImportExportService): after a view-scoped import creates new
     top-level entities, add canonical ``assignments`` entries (``assignedBy: 'import'``) to the
     **draft's** copy of the view's reference-layout (its overlay, made from Published when it has
@@ -4375,8 +4416,10 @@ async def _write_view_import_assignments(ws, ds, view_id, branch_id, created_nod
     the draft's other layout edits — never to Published before review. Reads the view as the draft
     has it, merges ONLY the new roots (never overwriting an existing urn's entry, preserving every
     other layout key), and writes via ``view_repo.update_overlay_layout`` in one update. Does NOT touch
-    ``entityScope`` (sticky-scope) — harmless placement overrides on an 'all' view, the payoff on a
-    'curated' one. Runs in the worker's background context, so it opens its own management-DB session.
+    ``entityScope`` (sticky-scope). In an 'all' (open) view, an Add-more import pins only a root the
+    view doesn't already show by its stamp or a layer's rule; a ``replace`` import pins every root,
+    since a view's pins are the scope its next Replace deletes in (and its export takes). Runs in the
+    worker's background context, so it opens its own management-DB session.
     Returns ``{added: N}``; the service isolates any error onto the job summary."""
     from backend.app.db.engine import get_async_session
     from backend.app.db.models import ViewORM
@@ -4404,7 +4447,8 @@ async def _write_view_import_assignments(ws, ds, view_id, branch_id, created_nod
         else:
             cont = await _live_containment_types(session, ws, ds)
             new_entries = compute_import_root_assignments(
-                created_nodes, batch_edges, cont, raw.get("layers"), existing)
+                created_nodes, batch_edges, cont, raw.get("layers"), existing,
+                spec=None if replace else PlacementSpec.from_config(config))
         if not new_entries:
             return {"added": 0}
         merged = {**existing, **new_entries}

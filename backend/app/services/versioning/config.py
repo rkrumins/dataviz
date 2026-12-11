@@ -432,6 +432,12 @@ REVISION_SETS_INLINE_FACTOR: float = float(os.getenv("GRAPHVER_REVISION_SETS_INL
 # hold its connection while it does.
 CHANGE_INDEX_STATEMENT_TIMEOUT_MS: int = int(
     os.getenv("GRAPHVER_CHANGE_INDEX_STATEMENT_TIMEOUT_MS", "15000"))
+# Longest a request for a change list's counts, index or page waits for the list being built
+# before it answers "still preparing" (503 change_list_busy, Retry-After) and the reader asks
+# again. The build carries on meanwhile, for every process (change_sets.py), so a later ask is
+# answered from it. Well under the browser's request timeout: a large draft's count is never one
+# request left hanging, then retried from the start.
+CHANGE_LIST_ANSWER_SECS: float = float(os.getenv("GRAPHVER_CHANGE_LIST_ANSWER_SECS", "20"))
 # A draft changing more entities than this publishes (or has its review merged) as a job on the
 # versioning worker, not inside the request: the squash holds every changed payload and hashes
 # them all, which a web pod's memory and event loop can't spare at that size.

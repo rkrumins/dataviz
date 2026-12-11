@@ -347,6 +347,18 @@ describe('top-level entities this view doesn’t place', () => {
     expect(chip()).toBeNull()
   }, 30000)
 
+  it('asks nothing while a column’s pins are still to load, then asks once', async () => {
+    const h = await open()
+    const pending = { entityTypes: [], offset: 0, hasMore: true, total: 1, pins: { layerId: 'picked', urns: ['Later'] } }
+    act(() => { useCanvasStore.getState().setTypeFeed('pins:picked', pending) })
+    await loaded(h)
+    expect(asks).toHaveLength(0)
+    expect(chip()).toBeNull()
+    act(() => { useCanvasStore.getState().setTypeFeed('pins:picked', { ...pending, offset: 1, hasMore: false }) })
+    await h.settle()
+    expect(asks).toHaveLength(1)
+  }, 30000)
+
   it('an open view whose type layers load every Domain asks nothing, and says nothing', async () => {
     const h = await open({ entityScope: 'all' })
     await loaded(h)

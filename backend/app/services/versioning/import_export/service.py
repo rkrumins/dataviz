@@ -642,12 +642,14 @@ class ImportExportService:
             # with allowMassDelete, which makes nothing — finds it in the view's scope, and the
             # view shows it once the draft is published.
             if view_id and self._layout_writer is not None and worker.created_node_facts:
-                await self._apply_view_layout(job_id, ws, ds, view_id, branch_id, worker)
+                await self._apply_view_layout(job_id, ws, ds, view_id, branch_id, worker,
+                                              replace=mode == "replace")
             raise
         # Post-commit: a view-scoped import that created new top-level entities writes canonical layer
         # assignments so the curated view shows them right away. Best-effort — never fails the import.
         if view_id and self._layout_writer is not None and worker.created_node_facts:
-            await self._apply_view_layout(job_id, ws, ds, view_id, branch_id, worker)
+            await self._apply_view_layout(job_id, ws, ds, view_id, branch_id, worker,
+                                          replace=mode == "replace")
         if auto_publish:          # after the layout, so the placements are published with the data
             # By a property alone, the refused rows that have a urn are named, with the fix.
             prop = None if getattr(worker, "_urn_fallback", False) else getattr(worker, "_prop", None)
@@ -761,9 +763,11 @@ class ImportExportService:
             if not pulled.get("clean"):
                 return {"state": "skipped", "pulls": pulls, "reason": _conflicts(pulled)}
 
-    async def _apply_view_layout(self, job_id, ws, ds, view_id, branch_id, worker) -> None:
-        """Hand the import's newly-created top-level entities to the injected layout writer and record
-        the outcome on ``job.summary`` (``viewAssignments: {added: N}`` or ``{error: ...}``). The
+    async def _apply_view_layout(self, job_id, ws, ds, view_id, branch_id, worker, *,
+                                 replace: bool = False) -> None:
+        """Hand the import's newly-created top-level entities to the injected layout writer, telling it
+        whether the import replaces (a Replace pins every root: the scope of the view's next Replace),
+        and record the outcome on ``job.summary`` (``viewAssignments: {added: N}`` or ``{error: ...}``). The
         import is already committed — marked ``completed`` by the worker, or refused by the
         replace guard with every row applied, or stopped for its refused rows (``rows_refused``)
         with every other row applied — before this runs, so any failure here is isolated:
@@ -772,7 +776,8 @@ class ImportExportService:
         try:
             try:
                 result = await self._layout_writer(
-                    ws, ds, view_id, branch_id, worker.created_node_facts, worker.batch_edge_facts)
+                    ws, ds, view_id, branch_id, worker.created_node_facts, worker.batch_edge_facts,
+                    replace=replace)
                 note = {"added": int((result or {}).get("added", 0))}
             except Exception as exc:  # pragma: no cover - defensive; recorded on the job row
                 logger.exception("view layout write-back failed for import job %s", job_id)

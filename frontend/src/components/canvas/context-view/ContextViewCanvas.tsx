@@ -67,11 +67,12 @@ import { getMembershipStatus, memberOps, MEMBERSHIP_QUERY_KEY } from '@/services
 import type { MemberOps, MembershipExpand, MembershipSpec } from '@/types/membership'
 import type { Predicate, SearchQuery } from '@/types/search'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useBranchStore, useEffectiveBranchId, useGraphId } from '@/store/branchStore'
+import { useBranchStore, useGraphId } from '@/store/branchStore'
 import { Link, useNavigate } from 'react-router-dom'
 import { usePermission, useAuthStore } from '@/store/auth'
 import { graphStoreLimitsPath } from '@/components/admin/shared/aggregationKnobs'
 import { canvasScopeWorkspaceId } from '@/lib/canvasScope'
+import { useCanvasBranchId } from '@/hooks/useCanvasBranchId'
 import { remapIdSet, useDraftSave, useStagedUndoShortcuts } from '@/features/versioning/canvas/useDraftSave'
 import { VERSIONING_KEYS, useResolveGraph } from '@/features/versioning/hooks/useVersioning'
 import { useActiveDraftAccess } from '@/features/versioning/hooks/useActiveDraftAccess'
@@ -82,7 +83,7 @@ import { connectedEdgeTypes, deriveConnectableEdges } from '@/services/ontologyP
 import { useGraphProvider } from '@/providers'
 import type { AggregatedEdgeInfo, GraphNode, TraceV2Result, UnplacedTopLevelResult } from '@/providers/GraphDataProvider'
 import { RemoteGraphProvider } from '@/providers/RemoteGraphProvider'
-import { claimedFeedTypes, layerClaimedTypes, subsetFeedKey, useGraphHydration } from '@/hooks/useGraphHydration'
+import { claimedFeedTypes, layerClaimedTypes, pinsFeedKey, subsetFeedKey, useGraphHydration } from '@/hooks/useGraphHydration'
 import { toCanvasNode } from '@/lib/canvasNodeMapper'
 import { ENTITY_COLUMNS_MAX } from '@/components/views/ViewWizard/useTopLevelEntities'
 import { placedOfTypes, rootTypesToCheck } from './unplacedRoots'
@@ -423,6 +424,7 @@ import { Kbd } from '@/components/ui/Kbd'
 import { useStagedChangesStore, type StagedChange } from '@/store/stagedChangesStore'
 import { StagedChangesPanel } from './StagedChangesPanel'
 import { ImportDialog } from '@/features/import-export/ImportDialog'
+import { reviewImportedChanges } from '@/features/import-export/reviewImportedChanges'
 import { ExportDialog } from '@/features/import-export/ExportDialog'
 import type { ImportSummary } from '@/services/importExportApiService'
 import { ExportViewDialog } from '@/features/view-transfer/ExportViewDialog'
@@ -432,7 +434,6 @@ import { fallbackNameFromUrn } from '@/components/views/ViewWizard/useWizardEnti
 import { ViewEditorContext } from '@/components/layout/viewEditorContext'
 import { invalidateAggregatedEdges } from '@/hooks/useAggregatedLineage'
 import { releaseProviderCaches } from '@/providers/providerPool'
-import { useVersioningPanelStore } from '@/store/versioningPanelStore'
 import { TraceBottomDock } from '../trace/TraceBottomDock'
 import type { TraceSeed } from '../trace/TraceSeedsPopover'
 import { TraceWalkIndicator } from './TraceWalkIndicator'
@@ -1184,7 +1185,7 @@ export function ContextViewCanvas({
   // Branch-per-view: also scope by the active view's id, so `isDraft` never reflects a
   // draft belonging to a DIFFERENT view on the same data source (branchStore is a single
   // global store — without this, a view switch could keep reading the prior view's gate).
-  const effectiveBranchId = useEffectiveBranchId(scopeWsId ?? '', dataSourceId, activeView?.id ?? null)
+  const effectiveBranchId = useCanvasBranchId(activeView)
   const isDraft = !!effectiveBranchId
   // editModeEnabled IS that separate flag: an independent admin switch that also 403s every
   // graph mutation route server-side (nodes/create, edges, /changes — graph.py's require_edit_mode),
@@ -1337,6 +1338,12 @@ export function ContextViewCanvas({
   // this hook more than once; `notify` is stable, which the effects below depend on). The header's
   // retry sits in a subline the user may never look at — a lost layout edit has to say so.
   const { notify: notifyLayoutSave } = useAppNotifications()
+  // A gesture made before this branch's layout was read: shown, never saved (persistReferenceLayout),
+  // and said so when the read replaces it.
+  const heldEdit = useRef(false)
+  // The view and branch whose layout the last read applied (rereadBranchView), so the re-read
+  // doesn't run again when its own write marks the layout read.
+  const layoutReadFor = useRef<string | null>(null)
 
   const doLayoutSave = useCallback(async () => {
     if (layoutSaveTimer.current) { clearTimeout(layoutSaveTimer.current); layoutSaveTimer.current = null }
@@ -1403,48 +1410,74 @@ export function ContextViewCanvas({
   // routing: a draft SEES its own overlay, while switching Published↔draft↔draft reloads the correct
   // layout instead of showing the last branch's. Also run after an import, which writes the imported
   // entities' placements into the draft's overlay server-side (see refreshAfterImport).
+  // The layout it applies carries `layoutBranchId`: the canvas's load waits for the branch's own.
+  // Resolves false when the read failed.
   const rereadBranchView = useCallback(async (viewId: string, cancelled: () => boolean = () => false) => {
     // FLUSH-ON-SWITCH: the single-slot pendingLayoutSave still holds the PREVIOUS branch's edit (its
     // payload carries that branch's id). Persist it BEFORE the re-fetch so switching branches within
     // the debounce window never drops it (the slot would otherwise be overwritten by the next edit).
     if (pendingLayoutSave.current) await flushLayoutSave()
-    if (cancelled()) return
+    if (cancelled()) return true
     let full
     try {
       full = await getView(viewId, effectiveBranchId ?? undefined)
     } catch (err) {
       console.error('[ContextViewCanvas] branch-effective view re-fetch failed', err)
-      return
+      return false
     }
-    if (cancelled()) return
+    if (cancelled()) return true
     // A local edit for THIS branch landed after we started (a new save is armed) → don't clobber the
     // optimistic layout. Branch-aware, not presence-based: a pending edit belonging to a DIFFERENT
     // branch has no claim here (its payload carries the branch it must go back to), and blocking on
     // it left the previous branch's columns on screen under this branch's name — then wrote them
     // over this branch's overlay on the next gesture.
-    if (pendingLayoutSave.current?.branchId === effectiveBranchId) return
+    // (Such a save is armed only once this branch's layout is read — persistReferenceLayout.)
+    if (pendingLayoutSave.current?.branchId === effectiveBranchId) return true
     const view = useSchemaStore.getState().getActiveView()
-    if (!view || view.id !== viewId) return   // the active view switched under us
+    if (!view || view.id !== viewId) return true   // the active view switched under us
     const nextRef = full.config?.layout?.referenceLayout
-    // Skip if the branch-effective layout equals what the store already has (no render thrash).
+    const layoutBranchId = effectiveBranchId ?? null
+    // Skip if the branch-effective layout equals what the store already has (no render thrash), but
+    // still say whose it is.
     const currentNorm = normalizeReferenceLayout(view.layout?.referenceLayout)
     const nextNorm = normalizeReferenceLayout(nextRef)
-    if (JSON.stringify(currentNorm) === JSON.stringify(nextNorm)) return
-    const nextScope = full.config?.content?.entityScope
-    useSchemaStore.getState().updateView(viewId, {
-      layout: { ...(view.layout ?? {}), referenceLayout: nextRef },
-      content: { ...view.content, entityScope: nextScope ?? view.content?.entityScope },
-    })
-  }, [effectiveBranchId, flushLayoutSave])
+    if (JSON.stringify(currentNorm) === JSON.stringify(nextNorm)) {
+      if ((view.layoutBranchId ?? null) !== layoutBranchId) useSchemaStore.getState().updateView(viewId, { layoutBranchId })
+    } else {
+      const nextScope = full.config?.content?.entityScope
+      useSchemaStore.getState().updateView(viewId, {
+        layout: { ...(view.layout ?? {}), referenceLayout: nextRef },
+        content: { ...view.content, entityScope: nextScope ?? view.content?.entityScope },
+        layoutBranchId,
+      })
+      if (heldEdit.current) {
+        notifyLayoutSave('error', "This draft's layers were still loading, so your change wasn't saved. Make it again.")
+      }
+    }
+    heldEdit.current = false
+    layoutReadFor.current = `${viewId}|${layoutBranchId ?? ''}`
+    return true
+  }, [effectiveBranchId, flushLayoutSave, notifyLayoutSave])
 
-  // When the active view or its effective branch changes, re-read the branch-effective view.
+  // When the active view or its effective branch changes, re-read the branch-effective view; also
+  // when the store's config was replaced by one that isn't this branch's (navigation, the views
+  // list). The canvas's load waits for it, so a failed read is tried again, backing off.
+  const layoutStale = (activeView?.layoutBranchId ?? null) !== (effectiveBranchId ?? null)
   useEffect(() => {
     const viewId = activeView?.id
     if (!viewId) return
+    if (!layoutStale && layoutReadFor.current === `${viewId}|${effectiveBranchId ?? ''}`) return   // just read
     let cancelled = false
-    void rereadBranchView(viewId, () => cancelled)
+    void (async () => {
+      for (let attempt = 0; !(await rereadBranchView(viewId, () => cancelled)); attempt++) {
+        if (cancelled) return
+        if (attempt === 0) notifyLayoutSave('error', "Couldn't read this view's layers. Trying again…")
+        await new Promise((resolve) => setTimeout(resolve, Math.min(30_000, 1_000 * 2 ** attempt)))
+        if (cancelled) return
+      }
+    })()
     return () => { cancelled = true }
-  }, [activeView?.id, rereadBranchView])
+  }, [activeView?.id, effectiveBranchId, rereadBranchView, layoutStale])
 
   /** The active view's CURRENT canonical layout, read LIVE so successive writes accumulate. Falls back
    *  to the default columns when the view has none, matching the prior `currentLayers()` behaviour. */
@@ -1481,6 +1514,10 @@ export function ContextViewCanvas({
     // Arm the debounced durable save — managers only (viewers' edits stay session-local, matching the
     // prior blueprint-autosync gate).
     if (!canManage) return
+    // This branch's layout isn't read yet (a draft just opened or switched to), so the gesture was
+    // made on another branch's, and the save replaces the draft's whole layout. Hold it: the read
+    // replaces it, and says so (rereadBranchView).
+    if ((view.layoutBranchId ?? null) !== (effectiveBranchId ?? null)) { heldEdit.current = true; return }
     // A view that follows another keeps no layers of its own — they are that view's, served on
     // every read — so only where people put things in it is saved.
     const follows = view.membership?.layout?.kind === 'follow'
@@ -4655,12 +4692,17 @@ export function ContextViewCanvas({
   // never loads more.
   const typeFeeds = useCanvasStore(s => s.typeFeeds)
   // A subset view's layer pages its own feed (`layer:<id>`): its search's matches.
+  // A column's pins that didn't load with the view are a feed of their own (`pins:<id>`), last.
   const feedTypesByLayer = useMemo(() => {
     const out = new Map<string, string[]>()
+    const withPins = (layerId: string, keys: string[]) => {
+      const all = typeFeeds[pinsFeedKey(layerId)] ? [...keys, pinsFeedKey(layerId)] : keys
+      if (all.length > 0) out.set(layerId, all)
+    }
     if (fedView) {
       for (const layer of sortedLayers) {
         const key = subsetFeedKey(layer.id)
-        if (typeFeeds[key]) out.set(layer.id, [key])
+        withPins(layer.id, typeFeeds[key] ? [key] : [])
       }
       return out
     }
@@ -4668,10 +4710,9 @@ export function ContextViewCanvas({
     if (feedTypes.length === 0) return out
     const byFold = new Map(feedTypes.map(t => [t.toLowerCase(), t]))
     for (const layer of sortedLayers) {
-      const types = [...new Set(layerClaimedTypes(layer)
+      withPins(layer.id, [...new Set(layerClaimedTypes(layer)
         .map(t => byFold.get(String(t).toLowerCase()))
-        .filter((t): t is string => !!t))]
-      if (types.length > 0) out.set(layer.id, types)
+        .filter((t): t is string => !!t))])
     }
     return out
   }, [typeFeeds, sortedLayers, fedView])
@@ -4706,14 +4747,18 @@ export function ContextViewCanvas({
       if (open.length === 0) continue
       const keys = open.map(t => `TYPE:${t}`)
       const feedSearch = typeFeeds[types[0]]?.search
+      const byType = types.filter(t => !typeFeeds[t]?.pins)
+      const pins = typeFeeds[pinsFeedKey(layerId)]
       out.set(layerId, {
         loading: keys.some(k => loadingNodes.has(k)),
         failed: keys.some(k => failedNodes.has(k)),
         remaining: feedSearch
           ? (feedSearch.countStatus === 'exact' && typeFeeds[types[0]].total != null
             ? Math.max(0, (typeFeeds[types[0]].total ?? 0) - feedSearch.delivered) : null)
-          : feedRemainder(types, typeFeeds, loadedByType),
-        types: feedSearch ? [] : open,
+          // A column that loads by type: its types' totals count its pins of those types already.
+          : byType.length > 0 ? feedRemainder(byType, typeFeeds, loadedByType)
+          : pins?.hasMore ? Math.max(0, (pins.total ?? 0) - pins.offset) : 0,
+        types: feedSearch ? [] : open.filter(t => !typeFeeds[t]?.pins),
       })
     }
     return out
@@ -7702,8 +7747,11 @@ export function ContextViewCanvas({
   // ask, once, whether to keep it complete (below); a reader is never asked or offered anything.
   const coverage = activeView?.coverage
   const rootsRead = coverage === 'complete' || (coverage === undefined && viewCaps.canEdit)
+  // Pins still to load (a column's Load more) have no type here yet, so the read would count them as
+  // not placed: it waits until every one has loaded.
+  const pinsPending = useMemo(() => Object.values(typeFeeds).some((f) => !!f.pins && f.hasMore), [typeFeeds])
   const rootsAsk = useMemo(() => {
-    if (!rootsRead || !placementsCheck || placementsCheck.viewId !== activeViewId || hydrationStatus !== 'ready' || serverPlaced) return null
+    if (!rootsRead || !placementsCheck || placementsCheck.viewId !== activeViewId || hydrationStatus !== 'ready' || serverPlaced || pinsPending) return null
     const assignments = activeReferenceLayout.assignments
     const typeOf = (urn: string) => nodeMap.get(urn)?.data?.type as string | undefined
     const entityTypes = rootTypesToCheck({
@@ -7714,7 +7762,7 @@ export function ContextViewCanvas({
     })
     if (entityTypes.length === 0) return null
     return { token: placementsCheck, entityTypes, placedUrns: placedOfTypes(assignments, typeOf, entityTypes) }
-  }, [rootsRead, placementsCheck, activeViewId, hydrationStatus, serverPlaced, activeReferenceLayout, nodeMap, creationRootTypes, sortedLayers, activeEntityScope, schemaEntityTypes])
+  }, [rootsRead, placementsCheck, activeViewId, hydrationStatus, serverPlaced, pinsPending, activeReferenceLayout, nodeMap, creationRootTypes, sortedLayers, activeEntityScope, schemaEntityTypes])
   const rootsAskRef = useRef(rootsAsk)
   useEffect(() => { rootsAskRef.current = rootsAsk })
   const [unplaced, setUnplaced] = useState<{ token: object; result: UnplacedTopLevelResult } | null>(null)
@@ -8936,9 +8984,9 @@ export function ContextViewCanvas({
             viewId={activeView?.id}
             types={importTypes}
             onClose={() => { setShowImportDialog(false); void refreshAfterImport() }}
-            onReviewChanges={() => {
+            onReviewChanges={(draftId) => {
               setShowImportDialog(false)
-              useVersioningPanelStore.getState().openPanel('changes')
+              reviewImportedChanges(draftId, activeView?.id)
               void refreshAfterImport(false)
             }}
             onImported={(summary) => {

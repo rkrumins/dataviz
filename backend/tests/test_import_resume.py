@@ -413,7 +413,8 @@ async def test_a_superseded_window_raises_rather_than_carry_on(monkeypatch):
     assert _checkpoints(log) == []
 
 
-def _finishing_worker(log, *, facts, finishes=True):
+def _finishing_worker(monkeypatch, log, *, facts, finishes=True):
+    monkeypatch.setattr(ver_db, "graphver_session", _sessions(log))
     worker = ImportWorker(versioning=None, store=None, facts=facts)
     lease = _Lease(log, finishes=finishes)
 
@@ -434,27 +435,34 @@ def _finishing_worker(log, *, facts, finishes=True):
     async def derive(*_args):
         log.append(("facts",))
 
+    async def keep(*_args):
+        log.append(("change list", lease.finished))
+
     for name, fake in (("_job", job), ("_branch_owner", owner), ("_stage", stage),
-                       ("_resolve_and_build", build), ("_derive_facts", derive)):
+                       ("_resolve_and_build", build), ("_derive_facts", derive),
+                       ("_keep_change_list", keep)):
         setattr(worker, name, fake)
     return worker, lease
 
 
-async def test_an_import_finishes_through_its_fenced_finish():
+async def test_an_import_finishes_through_its_fenced_finish(monkeypatch):
     log = []
-    worker, lease = _finishing_worker(log, facts=True)
+    worker, lease = _finishing_worker(monkeypatch, log, facts=True)
     assert await worker.run("vjob_1", lease=lease) == {**_NO_TALLIES, "new": 3}
-    assert log == [("stage",), ("build",), ("facts",)], "the layout facts come from the whole import"
+    # The layout facts come from the whole import; the draft's change list is built after them,
+    # in its own phase, before the import says it is done (nothing finished yet).
+    assert log == [("stage",), ("build",), ("facts",), ("checkpoint", {"current_phase": "changes"}),
+                   ("change list", None)]
     assert lease.finished == ("completed", {"summary": {**_NO_TALLIES, "new": 3}, "progress": 100})
 
     log.clear()
-    worker, lease = _finishing_worker(log, facts=False)
+    worker, lease = _finishing_worker(monkeypatch, log, facts=False)
     await worker.run("vjob_1", lease=lease)
     assert ("facts",) not in log, "no view to write them to: no facts"
 
 
-async def test_an_import_taken_over_at_its_finish_stops_there():
-    worker, lease = _finishing_worker([], facts=True, finishes=False)
+async def test_an_import_taken_over_at_its_finish_stops_there(monkeypatch):
+    worker, lease = _finishing_worker(monkeypatch, [], facts=True, finishes=False)
     with pytest.raises(Superseded):
         await worker.run("vjob_1", lease=lease)
 

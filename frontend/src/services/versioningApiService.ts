@@ -2869,12 +2869,20 @@ export interface ChangeFieldSummary {
 
 export interface ChangeListPage {
   entries: ChangeListRow[]
-  total: number
+  /** `null` while a draft too large to list is searched by text: counted only by going through it. */
+  total: number | null
   offset: number
   limit: number
   hasMore: boolean
   tooLarge?: { changed: number; limit: number } | null
+  /** A draft too large to list pages in the order it was saved (`saved`): the next page follows
+   *  `cursor`, not an offset. */
+  cursor?: string | null
+  order?: 'saved' | null
 }
+
+/** Where a change list page starts: an offset, or a draft too large to list's `cursor`. */
+export type ChangeListPageParam = { offset: number } | { cursor: string }
 
 /** One entity before and after, for the row a person opened. */
 export interface ChangeListEntry {
@@ -2939,14 +2947,15 @@ export function changeListExportUrl(
  *  `summary`: each row says what it changed; `paths`: where it sits. */
 export function getChangeEntries(
   wsId: string, graphId: string, origin: ChangeListOrigin, filter: ChangeListFilter = {},
-  offset = 0, limit = 100, summary = false, paths = false,
+  page: ChangeListPageParam = { offset: 0 }, limit = 100, summary = false, paths = false,
 ): Promise<ChangeListPage> {
   const sp = changeOriginParams(origin)
   if (filter.kind) sp.set('kind', filter.kind)
   if (filter.statuses?.length) sp.set('status', filter.statuses.join(','))
   if (filter.type) sp.set('type', filter.type)
   if (filter.q?.trim()) sp.set('q', filter.q.trim())
-  sp.set('offset', String(offset))
+  if ('cursor' in page) sp.set('cursor', page.cursor)
+  else sp.set('offset', String(page.offset))
   sp.set('limit', String(limit))
   if (summary) sp.set('summary', 'true')
   if (paths) sp.set('paths', 'true')
@@ -3020,6 +3029,17 @@ export function getChangeIndex(
 ): Promise<ChangeListIndex> {
   return vfetch<ChangeListIndex>(`${base(wsId)}/graphs/${graphId}/diff/index?${changeOriginParams(origin)}`)
 }
+
+/** What a draft did to the nodes named (a urn, or `gv:<id>`; up to {@link CHANGE_STATUSES_MAX}), in
+ *  the index's entries — for a draft whose index is `truncated`; a node it left alone has none. */
+export function getChangeStatuses(
+  wsId: string, graphId: string, branchId: string, urns: string[],
+): Promise<ChangeListIndex> {
+  return vfetch<ChangeListIndex>(`${base(wsId)}/graphs/${graphId}/diff/statuses`, jsonBody({ branchId, urns }))
+}
+
+/** The most nodes one {@link getChangeStatuses} names. */
+export const CHANGE_STATUSES_MAX = 2000
 
 // ============================================
 // Revisions — the published graph as it was, by revision and by month
