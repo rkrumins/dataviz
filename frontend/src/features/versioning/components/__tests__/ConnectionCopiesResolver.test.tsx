@@ -5,6 +5,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BootstrapReviewConnection } from '@/services/versioningApiService'
+import { usePersonaStore } from '@/store/persona'
 
 // jsdom has no layout, so @tanstack/react-virtual would render no rows: give it a viewport and a
 // ResizeObserver so the virtualized cards mount (as ConflictResolver's tests do).
@@ -62,6 +63,15 @@ describe('a connection held more than once', () => {
     expect(await screen.findByRole('tooltip')).toHaveTextContent('urn:b')
     expect(within(header).getByText('Calls')).toBeInTheDocument()
     expect(header).not.toHaveTextContent('CALLS')
+  })
+
+  it('in the Technical view, puts each end\'s ID under it, with a copy button', () => {
+    usePersonaStore.setState({ mode: 'technical' })
+    open({ ...CALLS, sourceName: 'Orders', sourceType: 'Table', targetName: 'Revenue', targetType: 'Table' })
+    const header = screen.getAllByRole('region')[0].querySelector('header')!
+    expect(within(header).getByText('urn:a')).toBeInTheDocument()
+    expect(within(header).getByText('urn:b')).toBeInTheDocument()
+    expect(within(header).getAllByRole('button', { name: 'Copy ID' })).toHaveLength(2)
   })
 
   it('shows an end by its id when the copy holds no item for it', () => {

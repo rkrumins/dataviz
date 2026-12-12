@@ -100,3 +100,19 @@ describe('PreferencesPage — relationships', () => {
         expect(screen.getByText('Turn on Show where each end sits first.')).toBeInTheDocument()
     })
 })
+
+describe('PreferencesPage — entity IDs', () => {
+    beforeEach(() => usePreferencesStore.setState({ showCanvasEntityIds: true }))
+
+    it('turns the Technical view’s entity IDs off and on — the canvas Display menu’s switch', () => {
+        renderPage()
+        const ids = screen.getByRole('switch', { name: 'Show entity IDs, for the Technical view' })
+        expect(ids).toHaveAttribute('aria-checked', 'true')
+        expect(screen.getByText(/The Business view never shows them/)).toBeInTheDocument()
+
+        fireEvent.click(ids)
+        expect(usePreferencesStore.getState().showCanvasEntityIds).toBe(false)
+        fireEvent.click(ids)
+        expect(usePreferencesStore.getState().showCanvasEntityIds).toBe(true)
+    })
+})

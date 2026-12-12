@@ -28,6 +28,8 @@ vi.mock('@/services/versioningApiService', async (importOriginal) => ({
 
 import { ChangeList } from '../ChangeList'
 import { useChangeNavigatorStore } from '@/store/changeNavigatorStore'
+import { usePersonaStore } from '@/store/persona'
+import { usePreferencesStore } from '@/store/preferences'
 
 const NONE = { added: 0, modified: 0, removed: 0 }
 
@@ -122,7 +124,28 @@ describe('ChangeList', () => {
     expect(ends).toHaveTextContent(/From.*Orders.*Platform › Sales DB.*To.*Revenue.*Finance/)
     // Its ends are said once, on the card — not again as raw ids among its fields.
     await screen.findByText('daily')
-    expect(screen.queryByText('orders')).toBeNull()
+    expect(screen.queryAllByText('orders').every((el) => ends.contains(el))).toBe(true)
+  })
+
+  it('opened in the Technical view, says each end\'s ID with a copy button', async () => {
+    usePersonaStore.setState({ mode: 'technical' })
+    usePreferencesStore.setState({ showCanvasEntityIds: true })
+    const edgeRow = {
+      entityId: 'f1', kind: 'edge', status: 'added', type: 'FEEDS', structural: false,
+      sourceEntityId: 'urn:orders', targetEntityId: 'urn:revenue', sourceName: 'Orders', targetName: 'Revenue',
+      sourcePath: [], targetPath: [],
+    }
+    api.getChangeSummary.mockResolvedValue(summary({ entityCounts: NONE }))
+    api.getChangeEntries.mockResolvedValue(page([edgeRow as never], 0, 1))
+    api.getChangeEntry.mockResolvedValue({ entityId: 'f1', kind: 'edge', status: 'added', before: null,
+      after: { edgeType: 'FEEDS', sourceEntityId: 'urn:orders', targetEntityId: 'urn:revenue', properties: {} } })
+    const user = userEvent.setup()
+    wrap(<ChangeList wsId="ws1" graphId="g1" origin={{ fromSeq: 3, toSeq: 9 }} />)
+    await user.click(await screen.findByRole('button', { name: /Orders/ }))
+    const ends = await screen.findByTestId('relationship-ends')
+    expect(within(ends).getByText('urn:orders')).toBeInTheDocument()
+    expect(within(ends).getByText('urn:revenue')).toBeInTheDocument()
+    expect(within(ends).getAllByRole('button', { name: 'Copy ID' })).toHaveLength(2)
   })
 
   it('opens a row to its before and after, fetched for that row alone', async () => {

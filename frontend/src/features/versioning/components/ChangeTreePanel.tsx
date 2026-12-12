@@ -155,10 +155,18 @@ function LeafRow({ node, depth, origin }: { node: DiffTreeNode; depth: number; o
 /** An opened relationship: its two ends, named and placed as of the change. */
 function LeafEnds({ node, ends }: { node: DiffTreeNode; ends: { from: string; to: string } }) {
   const shown = useEndPathsShown()
+  // Its ends' ids, as the relationship's own value says them (either spelling the server keeps).
+  const value = (node.after ?? node.before ?? {}) as Record<string, unknown>
+  const idOf = (key: string, snake: string) => {
+    const v = value[key] ?? value[snake]
+    return typeof v === 'string' ? v : null
+  }
   return (
     <RelationshipEnds edgeType={node.entityType ?? ''}
-      from={{ name: ends.from, path: shown && node.sourcePath ? node.sourcePath : null }}
-      to={{ name: ends.to, path: shown && node.targetPath ? node.targetPath : null }} />
+      from={{ name: ends.from, path: shown && node.sourcePath ? node.sourcePath : null,
+        id: idOf('sourceEntityId', 'source_entity_id') }}
+      to={{ name: ends.to, path: shown && node.targetPath ? node.targetPath : null,
+        id: idOf('targetEntityId', 'target_entity_id') }} />
   )
 }
 

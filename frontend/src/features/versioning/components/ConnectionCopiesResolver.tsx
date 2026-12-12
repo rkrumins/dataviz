@@ -239,7 +239,7 @@ function ConnectionCard({
   return (
     <section className="rounded-xl border border-glass-border bg-canvas-elevated/30" aria-label={`Connection ${item.entityId}`}>
       <header className="flex items-center gap-2 px-3.5 py-2.5 border-b border-glass-border/60 flex-wrap">
-        <span className="min-w-0 inline-flex items-center gap-1.5 text-[12px]"><ConnectionEnds c={item} /></span>
+        <span className="min-w-0 inline-flex items-center gap-1.5 text-[12px]"><ConnectionEnds c={item} ids /></span>
         <span className="ml-auto inline-flex items-center gap-2 text-[11px] text-ink-muted">
           {state === 'saving' && <span className="inline-flex items-center gap-1" role="status"><Loader2 className="w-3 h-3 animate-spin" aria-hidden /> Saving</span>}
           {state === 'saved' && <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400" role="status"><Check className="w-3 h-3" aria-hidden /> Saved</span>}

@@ -215,6 +215,12 @@ five times the changes.
   pause for finds a connection, or a value on one, by either end's name, in any case, as well as
   by its id, a property or a value: "Find by name, id or value…". It matched ids and raw values
   alone, so "Orders" found nothing in a list that reads "Orders → Revenue".
+- **Each end's ID, for the Technical view.** With **Show entity IDs** on (the canvas's Display
+  menu, and now Preferences → Entity IDs), an opened relationship's From and To card shows each
+  end's ID under its name, with a copy button: in Review & Save, the draft's saved changes,
+  comparisons, a review's page and the change tree, and on a held connection in the enable
+  review. The Business view shows none, and names an end the copy holds no item for by the
+  readable end of its id (`users`, not `urn:li:dataset:users`), the whole id on hover.
 
 ### Changed
 
