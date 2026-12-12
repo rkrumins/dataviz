@@ -1468,11 +1468,15 @@ export function ContextViewCanvas({
     // Canonical-clean: layers + assignments (+ the defaultNodeSortMode side-field, which must ride the
     // wholesale write or it would be wiped by every gesture). Mirror the pinned scope into
     // content.entityScope locally so it's explicit for the NEXT gesture (the durable updateViewLayout
-    // writes it too).
+    // writes it too). A gesture that leaves the side-field out keeps the view's: only setting the
+    // view default changes it, so no gesture can drop it by building its own layout.
+    const defaultNodeSortMode = 'defaultNodeSortMode' in next
+      ? next.defaultNodeSortMode
+      : view.layout?.referenceLayout?.defaultNodeSortMode
     const referenceLayout = {
       layers: next.layers,
       assignments: next.assignments,
-      ...(next.defaultNodeSortMode ? { defaultNodeSortMode: next.defaultNodeSortMode } : {}),
+      ...(defaultNodeSortMode ? { defaultNodeSortMode } : {}),
     }
     useSchemaStore.getState().updateView(view.id, {
       layout: { ...(view.layout ?? {}), referenceLayout },
@@ -4108,10 +4112,7 @@ export function ContextViewCanvas({
   // layout save. Fires once per drag (pointerup), never per move.
   const resizeLayer = useCallback((id: string, width: number | null) => {
     const before = currentLayout()
-    persistReferenceLayout({
-      layers: layerOps.setLayerWidth(before.layers, id, width ?? undefined),
-      assignments: before.assignments,
-    })
+    persistReferenceLayout({ ...before, layers: layerOps.setLayerWidth(before.layers, id, width ?? undefined) })
   }, [currentLayout, persistReferenceLayout])
 
   const renameLayer = useCallback((id: string, name: string) => {

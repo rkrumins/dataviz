@@ -120,6 +120,9 @@ five times the changes.
 
 ### Fixed
 
+- **A column's width no longer resets the view's default sort.** Resetting a column's width (a
+  double-click on its edge, or the width chip) saved the layout without the view's default sort, so
+  every column fell back to A → Z. Any layout change now keeps the default unless it sets one.
 - **A duplicated entity stays under its parent after Save.** Duplicate placed every copy in its
   column as a saved placement. The reload after Save draws placements before links, so a copy of
   an entity nested under a parent showed as a top-level row at the top of the column until the page
