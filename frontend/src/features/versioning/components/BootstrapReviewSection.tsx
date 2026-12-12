@@ -14,9 +14,10 @@
  */
 import { useState } from 'react'
 import {
-  AlertTriangle, ArrowRight, Check, Download, GitMerge, Hourglass, ListChecks, Loader2, Plus, RefreshCw, Trash2, Type, X,
+  AlertTriangle, Check, Download, GitMerge, Hourglass, ListChecks, Loader2, Plus, RefreshCw, Trash2, Type, X,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { relationshipLabel } from '@/lib/relationshipLabel'
 import { HoverTip } from '@/components/ui/HoverTip'
 import { useAppNotifications } from '@/components/ui/notifications'
 import { ReasonField } from '@/components/activity/ReasonField'
@@ -26,6 +27,7 @@ import {
 } from '@/services/versioningApiService'
 import { useDecideBootstrapReview } from '../hooks/useVersioning'
 import { ConnectionCopiesResolver } from './ConnectionCopiesResolver'
+import { ConnectionEnds } from './ConnectionEnds'
 
 const num = (n: unknown) => (typeof n === 'number' ? n.toLocaleString() : '—')
 
@@ -45,7 +47,8 @@ function problems(byProblem: Partial<Record<BootstrapReviewValue['problem'], num
 
 function where(v: BootstrapReviewValue): string {
   if (v.entityKind === 'node') return v.name || v.entityId
-  return [v.source, v.edgeType, v.target].filter(Boolean).join(' → ') || v.entityId
+  return [v.sourceName || v.source, v.edgeType && relationshipLabel(v.edgeType), v.targetName || v.target]
+    .filter(Boolean).join(' → ') || v.entityId
 }
 
 export function BootstrapReviewSection({
@@ -164,11 +167,7 @@ export function BootstrapReviewSection({
           <ul className={listClass}>
             {review.copies.sample.map((c) => (
               <li key={c.entityId} className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px]">
-                <span className="min-w-0 truncate font-mono text-ink-secondary" title={c.source ?? ''}>{c.source}</span>
-                <ArrowRight className="w-3 h-3 text-ink-muted shrink-0" />
-                <span className="shrink-0 text-ink-muted">{c.edgeType}</span>
-                <ArrowRight className="w-3 h-3 text-ink-muted shrink-0" />
-                <span className="min-w-0 flex-1 truncate font-mono text-ink-secondary" title={c.target ?? ''}>{c.target}</span>
+                <ConnectionEnds c={c} grow />
                 <span className="shrink-0 text-ink-muted tabular-nums">{num(c.copies)} copies · {num(c.versions)} versions</span>
               </li>
             ))}

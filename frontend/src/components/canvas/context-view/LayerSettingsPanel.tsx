@@ -31,10 +31,12 @@ const LABEL = 'block text-[10px] font-semibold uppercase tracking-[0.14em] text-
 const INPUT = 'w-full rounded-lg border border-black/[0.10] dark:border-white/[0.10] bg-canvas px-2.5 py-1.5 text-[13px] text-ink placeholder:text-ink-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-lineage/40'
 const CARD = 'rounded-2xl border border-black/[0.08] dark:border-white/[0.08] bg-black/[0.015] dark:bg-white/[0.02] p-4'
 
-export function LayerSettingsPanel({ layer, canEdit, onSave, onDelete, onStartEditing, onClose }: {
+export function LayerSettingsPanel({ layer, canEdit, lockedReason, onSave, onDelete, onStartEditing, onClose }: {
   layer: ViewLayerConfig
   /** In a draft: the panel edits; otherwise it shows the layer's details. */
   canEdit: boolean
+  /** In a draft this person can't change the layout in: why. */
+  lockedReason?: string
   /** Keep the changed fields (staged for Review & Save). */
   onSave: (patch: LayerPatch) => void
   onDelete?: () => void
@@ -99,7 +101,7 @@ export function LayerSettingsPanel({ layer, canEdit, onSave, onDelete, onStartEd
             <div className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] p-3">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
               <div className="min-w-0 flex-1 text-[12px] leading-snug text-ink">
-                Layers change in a draft, and are published from there.
+                {lockedReason ?? 'Layers change in a draft, and are published from there.'}
                 {onStartEditing && (
                   <div className="mt-2">
                     <Button size="sm" variant="secondary" onClick={onStartEditing}>Start editing</Button>

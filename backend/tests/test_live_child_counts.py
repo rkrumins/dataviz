@@ -70,6 +70,9 @@ class _Svc(GraphVersioningService):
     def __init__(self, edges):
         self._edges = edges
 
+    async def _draft_heads(self, s, graph_id, branch_id, as_of_seq):
+        return None          # the version log's count (a draft its heads answer: draft_heads.child_counts)
+
     async def _incident_live_edges(self, s, graph_id, branch_id, ids, as_of_seq):
         return {eid: p for eid, p in self._edges.items()
                 if p["sourceEntityId"] in ids or p["targetEntityId"] in ids}

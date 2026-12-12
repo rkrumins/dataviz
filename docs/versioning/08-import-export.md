@@ -322,9 +322,12 @@ minter is injected) that returns `(ops, resolutions)`:
   later window's rows and edges (and those of the same file imported again) find it.
 - **Edges** resolve each endpoint as the table says (`_resolve_endpoint`) and key on the
   `(source_eid, target_eid, edge_type)` triple — the same keying `sync_ingest` uses: one edge per
-  triple, and a containment row places its child (§3g). A new edge's id
-  is `urn:uuid:` v5 of the identity scope, its ends' ids and its type (`edge_pointer_id`), so the
-  same edge sent again, from any file or draft, is the same edge.
+  triple, and a containment row places its child (§3g). A new edge whose row gives a `urn:uuid:`
+  entity_id no entity of the branch holds, live or deleted (`indexes["edge_taken"]`, read by
+  `identities_taken`), keeps it, as a node keeps its own — so an edge exported from one
+  environment has the same id in the next. Any other new edge's id is `urn:uuid:` v5 of the
+  identity scope, its ends' ids and its type (`edge_pointer_id`), so the same edge sent again, from
+  any file or draft, is the same edge.
 - **Team keys and unique fields** are flags on an entity type's fields in the ontology ("Match
   imports by this", "Must be unique"). The worker reads the values the file uses once a run and
   finds their holders in one pass over the draft's live nodes of those types (`KeyIndex`), so memory

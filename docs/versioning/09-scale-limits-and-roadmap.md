@@ -117,7 +117,8 @@ What doesn't scale yet:
   (about 1.2 KB a changed entity, as `GRAPHVER_OVERLAY_CACHE_ENTRIES` in §9 says), past the client's
   wait and the 512 MB a step is held to elsewhere. CI holds the draft's search to 512 MB plus
   1.6 KB a node. Building the overlay a page at a time, or answering past the cutoff from a count
-  of the draft's heads, would make it flat.
+  of the draft's heads, would make it flat. (Since then, such a draft is read from Postgres a page
+  at a time: "Opening a draft of a million changes" below.)
 - **The planner's statistics after a bulk write.** Right after a publish, or once a job's first
   window wrote to its draft, Postgres's statistics of the graph's partitions held none of those
   rows; each entity's read was planned for a handful of rows by the branch's changeset index and
@@ -684,6 +685,54 @@ to 1.2 times; and a seed's time grows with the graph (51 s to 522 s) faster than
 down to 100,000, the projection held that window whole (463 MB) and the rebuild the whole graph
 (667 MB).
 
+### Opening a draft of a million changes
+
+Every read of a draft used to go through the overlay, which first builds all of the draft's
+changes in each web process. A draft past `GRAPHVER_DRAFT_OVERLAY_MAX` (200,000 changes, counting
+what was published since it was made) is now read from Postgres a page at a time
+(`draft_heads.py`): each read finds its page through the draft's head pointers and main's, then
+loads the values of that page only. Only while main holds at most `GRAPHVER_DRAFT_PG_MAIN_MAX`
+(1,000,000 entities) — see the limits below.
+
+Measured with `bench_versioning.py run draft-read` on 4 CPUs (Postgres 16), one process reading
+through bounded sessions as the canvas's reads do, on four drafts:
+
+- **A:** an import of 250,000 nodes and 250,000 edges into an empty graph.
+- **B:** the same with 500,000 and 500,000.
+- **C:** 334,000 nodes and 668,000 edges, under one container that holds 167,000 children.
+- **D:** a property set on all 500,000 nodes of a published graph of 500,000 nodes and 500,000
+  edges.
+
+"First view" is the top level, the edges among its nodes and their lineage roll-up: what the canvas
+needs before it draws.
+
+| Draft | Changes | First view, overlay → Postgres | Expand the largest container | Search | Memory peak, overlay → Postgres |
+|---|--:|--:|--:|--:|--:|
+| A | 500,000 | 31.3 → 3.3 s | 0.25 → 0.11 s | 0.10 → 1.4 s | 1,702 → 139 MB |
+| B | 1,000,000 | 65.7 → 3.1 s | 0.53 → 0.05 s | 0.16 → 2.4 s | 3,285 → 141 MB |
+| C | 1,002,000 | 71.4 → 7.8 s | 1.76 → 1.81 s | 0.13 → 1.9 s | 3,287 → 205 MB |
+| D | 500,000 | 23.0 → 12.1 s (5.0 s cached) | 0.04 → 0.03 s | 0.59 → 6.7 s | 932 → 146 MB |
+
+No read failed on either route, and every statement stayed under the 15 s each may take
+(`GRAPHVER_READ_STATEMENT_TIMEOUT_MS`). The same reads through `VersionedBranchProvider` as it
+stood took 22 to 161 s to a first view and 1.1 to 2.3 GB: they loaded every entity the draft wrote
+on each read, and every edge of each node a walk passed.
+
+What it costs, and what doesn't scale yet:
+
+- **Three reads go through the whole draft, and main's nodes too:** the top level, a list of a
+  type and simple search. The others are a page through an index. D's top level sorts the draft's
+  250,000 top-level nodes by name and checks each of main's 500,000 for one the draft didn't write:
+  11.7 s with a cold cache, 4.6 s with a warm one. A draft of a published graph past
+  `GRAPHVER_DRAFT_PG_MAIN_MAX` is therefore still overlaid, as before, at any size. Reading main's
+  part of those three from FalkorDB, as the overlay does, would lift that limit.
+- **C's first view is 7.8 s:** its roll-up descends the root's 167,000 children to the 20,000 it is
+  capped at, says it was cut short, and reads their lineage 200 nodes at a time: 101 statements,
+  6.1 s.
+- **Deep search runs on the published graph**, said so, as an overlaid draft's does. Its counts,
+  rule membership and property catalog are the published graph's own, so the commits of an import
+  still running into the draft never make them count again.
+
 ## 3. Complexity reference
 
 | Operation | Cost | Notes |
@@ -697,7 +746,7 @@ down to 100,000, the projection held that window whole (463 MB) and the rebuild 
 | Read a fork's `main` | `O(neighborhood)` in its root's store, over a patch set of `O(changed)` since the fork and its root parted (built once per fork head, then extended); past `GRAPHVER_FORK_REWIND_MAX`, composed in Postgres | §4.1 |
 | Read `main` (fresh) | `O(neighborhood)` in FalkorDB | hot path |
 | Read `main` at a past revision K (`?asOfSeq`, a preview) | `O(neighborhood)` in main's store, over a patch set of `O(changed since K)` built from content hashes — no payload, no FalkorDB copy — once per revision and head, then extended as the head moves; about 1.2 KB a changed entity in each web process that reads it | the machinery of a fork's `main` (§4.1, whose measurements apply); past `GRAPHVER_REVISION_REWIND_MAX` (100,000), refused with `409 revision_too_far` |
-| Read `main` (lagging) / draft / as-of | `O(neighborhood)` compose in Postgres | + `O(delta)` overlay for drafts |
+| Read `main` (lagging) / draft / as-of | `O(neighborhood)` compose in Postgres | + `O(delta)` overlay for drafts; past `GRAPHVER_DRAFT_OVERLAY_MAX`, `O(page)` through the heads, except the top level, a type's list and simple search: `O(draft + main's nodes)` (§2, "Opening a draft of a million changes") |
 | Incremental projection window | `O(window)` MERGE/DELETE; a page at a time above `GRAPHVER_PROJECTION_PAGED_ABOVE` | idempotent |
 | **Full re-projection** | `O(N + E)` reads; a page of each side at a time above `GRAPHVER_PROJECTION_RECONCILE_STREAMED_ABOVE` | §4.2 |
 | Schema counts of `main` read from Postgres | counted in Postgres, once per commit | `schema_counts` |
@@ -892,6 +941,7 @@ and the pacing, build, residency, database-read and import ones) give only their
 | `GRAPHVER_GRAPH_LOCK_TIMEOUT_MS` | `5000` | longest wait for any one graph, draft, lifecycle, move, PR or graph-row lock; a write `_retry_seq` retries (save, checkpoint, pull, publish, merge, revert, restore, sync, bulk ingest) tries `GRAPHVER_COMMIT_MAX_RETRIES` times before 503 `lock_busy`, anything else answers it after one wait |
 | `GRAPHVER_FORK_REWIND_MAX` / `_WARN` | `200000` / `50000` | entities a fork's patch set may classify before its reads go to Postgres / parent changes not taken in that recommend an update ([17](17-forks-and-residency.md) §2, §7) |
 | `GRAPHVER_OVERLAY_CACHE_ENTRIES` | `400000` | entries the overlay deltas a process keeps for drafts' and forks' reads hold together: about 1.2 KB each (0.74 KB a draft's, 0.87 KB a fork's, measured, before allocator slack and the chains a rollup read keeps), so under 512 MB a process; an evicted delta is built again on its next read, 2 to 6 s at 50,000 to 145,000 entries |
+| `GRAPHVER_DRAFT_OVERLAY_MAX` / `GRAPHVER_DRAFT_PG_MAIN_MAX` | `200000` / `1000000` | changes, counting what was published since, past which a draft is read from Postgres a page at a time instead of overlaid / entities the published graph may hold for that, past which a draft stays overlaid at any size (§2, "Opening a draft of a million changes") |
 | `GRAPHVER_GC_YOUNG_THRESHOLD` | `50000` | allocations between the cyclic garbage collector's young collections in a versioning-worker process (Python's own is 2,000). At 2,000, each batch of rows a job reads outlives two young collections into the oldest generation, whose collections walk the whole heap: on Python 3.13 they took 47 s of a 100k + 100k round trip's 207 s, against 8 s of 168 s at 50,000. `0` leaves Python's own |
 | `GRAPHVER_HEADS_INDEX_READS` | on | current state found by key through the heads' identity columns ([02](02-data-model.md)): an import's nodes by urn or qualified name and relationships by their ends, a node's incident relationships, the landing's relationship ends; and an entity read by id as of a commit, through its branch's head; `0` sends every one of these to the version log, as before |
 | `GRAPHVER_HEADS_CORRECTION_MAX` | `50000` | entities a branch may have changed since a pinned layer's seq for that layer's identity lookups to correct the heads; past it they read the log |

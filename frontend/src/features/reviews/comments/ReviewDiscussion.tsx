@@ -5,24 +5,49 @@
  * the review itself.
  */
 import { useState } from 'react'
+import { useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { ChevronRight, FileDiff, MessageSquare } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { formatUrnLabel } from '@/lib/urnLabels'
 import { Segmented } from '@/components/ui/Segmented'
-import type { ChangeListOrigin, ReviewThread } from '@/services/versioningApiService'
-import { useChangeEntry } from '@/features/versioning/hooks/useVersioning'
+import type { ChangeListOrigin, ChangeListPage, ChangeListRow, ReviewThread } from '@/services/versioningApiService'
+import { useChangeEntry, VERSIONING_KEYS } from '@/features/versioning/hooks/useVersioning'
 import { EntityDiff } from '@/features/versioning/components/EntityDiff'
+import { rowLabel } from '@/features/versioning/components/ChangeList'
 import { ReviewThreads, type DiscussionAccess } from './ReviewThreads'
 import { useReviewCommentCounts } from './useReviewComments'
 
+/** A change's row as a list on this page has read it already — a relationship's ends by name. */
+function useListedRow(wsId: string, prId: string, graphId: string, origin: ChangeListOrigin | null, entityId: string): ChangeListRow | undefined {
+  const qc = useQueryClient()
+  const cached = [
+    ...qc.getQueriesData<InfiniteData<ChangeListPage>>({ queryKey: ['reviewDecisions', wsId, prId, 'changes'] }),
+    ...(origin ? qc.getQueriesData<InfiniteData<ChangeListPage>>({ queryKey: VERSIONING_KEYS.changeList(wsId, graphId, origin) }) : []),
+  ]
+  for (const [, data] of cached) {
+    for (const page of Array.isArray(data?.pages) ? data.pages : []) {
+      const row = Array.isArray(page?.entries) ? page.entries.find((e) => e.entityId === entityId) : undefined
+      if (row) return row
+    }
+  }
+  return undefined
+}
+
 /** Which change a thread is on, by name, with what changed on it a click away. */
-function ThreadTarget({ wsId, graphId, origin, thread }: {
-  wsId: string; graphId: string; origin: ChangeListOrigin | null; thread: ReviewThread
+function ThreadTarget({ wsId, prId, graphId, origin, thread }: {
+  wsId: string; prId: string; graphId: string; origin: ChangeListOrigin | null; thread: ReviewThread
 }) {
   const [open, setOpen] = useState(false)
   const q = useChangeEntry(wsId, graphId, origin, thread.entityId!)
+  const listed = useListedRow(wsId, prId, graphId, origin, thread.entityId!)
   const d = q.data
   const side = (d?.after ?? d?.before ?? {}) as Record<string, unknown>
-  const name = (side.displayName as string | undefined) || (d?.kind === 'edge' ? 'A relationship' : thread.entityId!)
+  const end = (id: unknown) => (typeof id === 'string' && id ? formatUrnLabel(id) : '…')
+  // A relationship by its ends: as its listed row names them, else by their ids.
+  const name = (side.displayName as string | undefined)
+    || (d?.kind === 'edge'
+      ? (listed?.kind === 'edge' ? rowLabel(listed) : `${end(side.sourceEntityId)} → ${end(side.targetEntityId)}`)
+      : thread.entityId!)
   return (
     <>
       <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} disabled={!origin}
@@ -58,7 +83,7 @@ export function ReviewDiscussion({ wsId, prId, graphId, origin, access, focusThr
   const all = counts ? Object.values(counts.entities).reduce((n, c) => n + c.total, 0) + counts.general.total : 0
   const [state, setState] = useState<'open' | 'all'>('open')
   const targetOf = (t: ReviewThread) => (t.entityId
-    ? <ThreadTarget wsId={wsId} graphId={graphId} origin={origin} thread={t} />
+    ? <ThreadTarget wsId={wsId} prId={prId} graphId={graphId} origin={origin} thread={t} />
     : <span className="inline-flex items-center gap-1 px-1.5 py-px rounded-md bg-black/[0.05] dark:bg-white/[0.08] font-medium text-ink-secondary"><MessageSquare className="w-3 h-3" aria-hidden />On the review</span>)
 
   return (

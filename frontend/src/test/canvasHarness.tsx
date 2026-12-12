@@ -50,6 +50,7 @@ import { usePreferencesStore } from '@/store/preferences'
 import { useBranchStore } from '@/store/branchStore'
 import { useFeaturesStore } from '@/store/features'
 import { usePersonaStore, type PersonaMode } from '@/store/persona'
+import { checkPermission, useAuthStore } from '@/store/auth'
 import type { GraphDataProvider, GraphNode, NodeDegree, TraceV2Result, LensClosureExtras } from '@/providers/GraphDataProvider'
 import type { LensWalkModel } from '@/components/canvas/context-view/lens/closure-adapter'
 import type { ViewLayerConfig } from '@/types/schema'
@@ -626,6 +627,9 @@ export async function renderCanvasWithTrace(
     deferTrace?: boolean
     deferFine?: boolean
     draft?: boolean
+    /** In a draft: whether the reader may change the view's layout (default yes, as whoever opened
+     *  the draft can). `false` models a reader of someone's draft, or of a view they can't edit. */
+    viewEditor?: boolean
     stallWalk?: boolean
     /** What the BROWSE canvas has loaded into the store. Omit for the whole
      *  estate; pass the lane roots to model a reader who traced before
@@ -721,6 +725,14 @@ export async function renderCanvasWithTrace(
       placementContractEnabled: !!opts.placementContract,
     },
   } as never)
+  // …and its reader may change the view's layout: the canvas offers a layout gesture only to someone
+  // whose change the server would save. A test's own claims stand; this only adds the view edit.
+  if (opts.draft && opts.viewEditor !== false) {
+    const claims = useAuthStore.getState().permissions
+    if (!checkPermission(claims, 'workspace:view:edit', 'harness-ws')) {
+      useAuthStore.setState({ permissions: { ...claims, ws: { ...claims.ws, 'harness-ws': [...(claims.ws['harness-ws'] ?? []), 'workspace:view:edit'] } } })
+    }
+  }
   if (opts.persona) usePersonaStore.setState({ mode: opts.persona })
   // A recipient opens a link: the canvas must find it in the URL at mount.
   window.history.replaceState(null, '', `/views/harness-view${opts.search ?? ''}`)

@@ -3667,6 +3667,15 @@ DEPLOYMENT: Tuple[DeploymentFact, ...] = (
                    "Changes a fork and the graph it came from may have made since they parted "
                    "before the fork's reads go to the database.", "FORK_REWIND_MAX",
                    unit="changes"),
+    DeploymentFact("GRAPHVER_DRAFT_OVERLAY_MAX", "Most changes a draft is drawn over", "drafts",
+                   "Changes a draft, with what was published since it was made, may hold before "
+                   "the canvas reads it from the database a page at a time instead of over the "
+                   "published graph.", "DRAFT_OVERLAY_MAX", unit="changes"),
+    DeploymentFact("GRAPHVER_DRAFT_PG_MAIN_MAX", "Largest graph a big draft is read from the "
+                   "database for", "drafts",
+                   "Entities the published graph may hold for a draft past the most changes drawn "
+                   "over it to be read from the database; a draft of a larger graph is still drawn "
+                   "over the published graph.", "DRAFT_PG_MAIN_MAX", unit="entities"),
     DeploymentFact("IMPORT_COMMIT_WINDOW", "Rows per import step", "imports",
                    "Rows an import saves to its draft at a time; the early stop decides after the "
                    "first such step.", "IMPORT_COMMIT_WINDOW", unit="rows"),

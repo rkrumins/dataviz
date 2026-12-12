@@ -26,7 +26,8 @@ function stripNodes(nodes: LogicalNodeConfig[] | undefined): LogicalNodeConfig[]
 }
 
 export function templateLayers(layers: readonly ViewLayerConfig[]): ViewLayerConfig[] {
-    return layers.map(layer => {
+    // In the order the view shows them (`order`): a template keeps its columns by array position.
+    return [...layers].sort((a, b) => a.order - b.order).map(layer => {
         const out: ViewLayerConfig = { ...layer }
         delete out.anchorUrn
         delete out.entityAssignments

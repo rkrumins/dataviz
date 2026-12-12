@@ -26,9 +26,13 @@ Per key, comparing the value on each side (any side may be ABSENT):
   * draft changed   (D != F) -> DRAFT WINS: take D (D absent => delete),
     whether or not published also moved (conflict resolves to the draft).
 
-Layer order follows the DRAFT's array order for layers the draft has; any layer
-that exists only on published-since-fork is appended at the end, and ``order``
-is renumbered 0..n-1 on the final list. A final referential-integrity pass
+Layers are the one exception to whole-value merging: a layer's position
+(``order``/``sequence``) is left out when its content is compared, and the
+column ORDER merges on its own — by each side's display order (``order``, the
+way the canvas draws it, never array position): the draft's when the draft
+reordered, else published's when published reordered since the fork, else the
+draft's; a column one side added is woven in after its neighbour there.
+``order`` is renumbered 0..n-1 on the final list. A final referential-integrity pass
 drops any surviving assignment whose ``layerId`` is no longer a merged layer,
 and any column anchor on an unsaved (``urn:staged:``) entity.
 
@@ -39,10 +43,10 @@ same draft-wins rule to the referenceLayout's side-fields and are kept
 separate so callers compose them with ``merge_layout_3way`` — which, merging
 only the ``layers``/``assignments`` collections, would otherwise drop them.
 
-Because layers and assignments merge as WHOLE values per key, the node-ordering
-fields riding on them — ``layer.nodeSortMode`` and ``assignment.orderKey`` —
-inherit these semantics: a draft that touches an entry in any way (including
-only reordering it) draft-wins the entire entry.
+Because layers and assignments merge as WHOLE values per key (a layer's
+position aside), the node-ordering fields riding on them — ``layer.nodeSortMode``
+and ``assignment.orderKey`` — inherit these semantics: a draft that touches an
+entry in any way draft-wins the entire entry.
 """
 from __future__ import annotations
 
@@ -156,14 +160,95 @@ def _merge_keyed(f_items: list, p_items: list, d_items: list) -> list:
     return ordered
 
 
+#: Where a column sits, not what it is: compared and merged apart from its content.
+_POSITION_KEYS = ("order", "sequence")
+
+
+def _content(layer: Any) -> Any:
+    """A layer without its position, so a column that only moved (or was
+    renumbered by an insert or delete beside it) reads as unchanged."""
+    if isinstance(layer, dict):
+        return {k: v for k, v in layer.items() if k not in _POSITION_KEYS}
+    return layer
+
+
+def _display_sequence(layers: list) -> list:
+    """Layer ids left to right as the canvas draws them: by ``order``, ties (or
+    a missing ``order``) in array order. First occurrence of an id wins, as in
+    ``_layers_by_id``."""
+    first: dict = {}
+    for index, layer in enumerate(layers if isinstance(layers, list) else []):
+        if isinstance(layer, dict) and layer.get("id") is not None and layer["id"] not in first:
+            first[layer["id"]] = (layer, index)
+
+    def key(item: tuple) -> tuple:
+        layer, index = item
+        order = layer.get("order")
+        number = isinstance(order, (int, float)) and not isinstance(order, bool)
+        return (0 if number else 1, order if number else 0, index)
+
+    return [layer["id"] for layer, _ in sorted(first.values(), key=key)]
+
+
+def _reordered(seq: list, f_seq: list) -> bool:
+    """Whether ``seq`` puts the layers it shares with the fork in another order.
+    Adding or removing a layer alone is not a reorder."""
+    shared = set(seq) & set(f_seq)
+    return [x for x in seq if x in shared] != [x for x in f_seq if x in shared]
+
+
+def _weave(primary: list, secondary: list, keep: set) -> list:
+    """``primary`` (kept ids only), with each kept id only ``secondary`` has
+    placed right after its nearest earlier neighbour in ``secondary`` (first
+    when it has none), so a column added on one side lands where it was added."""
+    out = [x for x in primary if x in keep]
+    placed = set(out)
+    for i, lid in enumerate(secondary):
+        if lid not in keep or lid in placed:
+            continue
+        anchor = next((secondary[j] for j in range(i - 1, -1, -1) if secondary[j] in placed), None)
+        out.insert(out.index(anchor) + 1 if anchor is not None else 0, lid)
+        placed.add(lid)
+    return out
+
+
 def _merge_layers(f_layers: list, p_layers: list, d_layers: list) -> list:
-    """3-way merge the layer set (keyed by id), then order the survivors by the
-    draft's array order, appending published-only layers, and renumber
-    ``order`` 0..n-1."""
-    ordered = _merge_keyed(f_layers, p_layers, d_layers)
+    """3-way merge the layer set (keyed by id) and their left-to-right order.
+
+    Each layer's CONTENT merges by ``_pick`` with its position left out, so a
+    draft that only moved a column, or inserted one beside it (which renumbers
+    the ones after), doesn't overwrite published's rename of it. The ORDER is
+    each side's display order (``order``, not array position): the draft's
+    when the draft reordered, else published's when published did, else the
+    draft's; a column the other side added is woven in after its neighbour.
+    ``order`` (and ``sequence``, where a layer has one) is renumbered 0..n-1."""
+    f_by_id = _layers_by_id(f_layers)
+    p_by_id = _layers_by_id(p_layers)
+    d_by_id = _layers_by_id(d_layers)
+
+    merged: dict = {}
+    for lid in set(f_by_id) | set(p_by_id) | set(d_by_id):
+        f, p, d = (side.get(lid, _ABSENT) for side in (f_by_id, p_by_id, d_by_id))
+        chosen = p if _values_equal(_content(d), _content(f)) else d
+        if chosen is not _ABSENT:
+            merged[lid] = copy.deepcopy(chosen)
+
+    f_seq, p_seq, d_seq = (_display_sequence(x) for x in (f_layers, p_layers, d_layers))
+    if not _reordered(d_seq, f_seq) and _reordered(p_seq, f_seq):
+        primary, secondary = p_seq, d_seq
+    else:
+        primary, secondary = d_seq, p_seq
+    sequence = _weave(primary, secondary, set(merged))
+    # Safety net: a survivor neither side's order reaches (none for canonical
+    # inputs) — sorted for determinism.
+    sequence += sorted((k for k in merged if k not in set(sequence)), key=repr)
+
+    ordered = [merged[lid] for lid in sequence]
     for index, layer in enumerate(ordered):
         if isinstance(layer, dict):
             layer["order"] = index
+            if "sequence" in layer:
+                layer["sequence"] = index
     return ordered
 
 

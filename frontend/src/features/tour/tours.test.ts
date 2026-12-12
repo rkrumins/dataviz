@@ -40,3 +40,18 @@ describe('isTourOffered', () => {
     expect(isTourOffered(tour('workspace-approver'), '/workspaces')).toBe(true)
   })
 })
+
+describe('the tours say where relationship ends sit', () => {
+  it('the canvas tour points at Display › Relationships', () => {
+    const display = tour('canvas-lineage').steps.find((s) => s.target === '[data-tour="canvas-display"]')!
+    expect(display.body).toMatch(/\*\*Relationships\*\*/)
+  })
+
+  it('the reviews tour shows a relationship by its two ends, after the list of requests', () => {
+    const titles = tour('reviews').steps.map((s) => s.title)
+    expect(titles.indexOf('Relationships, end to end')).toBe(titles.indexOf('Every request') + 1)
+    const step = tour('reviews').steps[titles.indexOf('Relationships, end to end')]
+    expect(step.target).toBeUndefined()
+    expect(step.body).toMatch(/\*\*From\*\* and \*\*To\*\*/)
+  })
+})

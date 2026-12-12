@@ -55,6 +55,22 @@ describe('a connection held more than once', () => {
     expect(screen.getByText(/Nothing is lost while you decide/)).toBeInTheDocument()
   })
 
+  it('names the connection by its ends and readable type, the ids on hover', async () => {
+    open({ ...CALLS, sourceName: 'Orders', sourceType: 'Table', targetName: 'Revenue', targetType: 'Table' })
+    const header = screen.getByRole('region', { name: 'Connection urn:a|CALLS|urn:b' }).querySelector('header')!
+    fireEvent.mouseEnter(within(header).getByText('Revenue').parentElement!)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('urn:b')
+    expect(within(header).getByText('Calls')).toBeInTheDocument()
+    expect(header).not.toHaveTextContent('CALLS')
+  })
+
+  it('shows an end by its id when the copy holds no item for it', () => {
+    open(CALLS)
+    const header = screen.getByRole('region', { name: 'Connection urn:a|CALLS|urn:b' }).querySelector('header')!
+    expect(within(header).getByText('urn:a')).toBeInTheDocument()
+    expect(within(header).getByText('urn:b')).toBeInTheDocument()
+  })
+
   it('saves a version kept, or a merge, for this connection only', () => {
     open(CALLS)
     fireEvent.click(screen.getByRole('radio', { name: 'Keep version 2' }))

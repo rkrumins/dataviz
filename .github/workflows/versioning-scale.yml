@@ -175,6 +175,9 @@ jobs:
           }
           step inspect inspect --package "$RUNNER_TEMP/graph.zip"
           step import import --target empty
+          # The import's draft, before it is published, read as the canvas reads a draft past
+          # GRAPHVER_DRAFT_OVERLAY_MAX: from Postgres, a page at a time.
+          step draft-read draft-read --route postgres
           step publish publish
           step project project
           step rebuild project --full --keep     # kept: the draft's search reads it
@@ -207,7 +210,8 @@ jobs:
           CEILING_MB = {"inspect": 512, "import": 512, "publish": 1024, "project": 512,
                         "rebuild": 512, "export": 512, "property": 512,
                         "draft-search": 512 + int(os.environ["NODES"]) * 16 // 10240,
-                        "undo": 512, "property-again": 512, "publish-fields": 1024}
+                        "undo": 512, "property-again": 512, "publish-fields": 1024,
+                        "draft-read": 512}
           # What else holds at any size: a bulk property job's window is 10,000 entities (an
           # undo's, one commit of the job), and past 200,000 changes the draft's search answers as
           # the published graph, saying so.
@@ -215,7 +219,8 @@ jobs:
                      ("window_statements_max", 100, "a window sent {} statements"),
                      ("decile_growth", 0.2, "its last windows ran {:.0%} slower than its first")]
           LIMITS = {"property": WINDOWS, "undo": WINDOWS, "property-again": WINDOWS,
-                    "draft-search": [("requests", 60, "it took {} requests")]}
+                    "draft-search": [("requests", 60, "it took {} requests")],
+                    "draft-read": [("read_errors", 0, "{} of its reads failed")]}
           WRONG = {"falkor_eq_pg": "FalkorDB and Postgres disagree",
                    "changed_all": "the job left nodes unchanged",
                    "restored_ok": "the undo left nodes as the job wrote them",

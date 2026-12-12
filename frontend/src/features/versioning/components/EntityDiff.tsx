@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils'
 import { usePersonaMode } from '@/store/persona'
 import { JsonTree } from '@/components/ui/JsonTree'
 import type { GraphChange } from '../model/changeModel'
-import { byFolder, fieldChangeCounts, fieldsOfChange, keyDifferences, type FieldChange } from '../model/fieldDiff'
+import { byFolder, fieldChangeCounts, fieldsOfChange, keyDifferences, withoutEnds, type FieldChange } from '../model/fieldDiff'
 import { ReviewValue } from './ReviewValue'
 import { fieldTone } from '../model/changeTone'
 import { FieldCountChips } from './ChangeSummary'
@@ -30,7 +30,7 @@ const COUNT_STYLE: Record<FieldChange['kind'], string> = {
 /** At most this many key differences (`depth="key"`). */
 export const KEY_ROWS = 5
 
-export function EntityDiff({ change, fields, fieldAction, depth = 'all', totalFields, onShowAll }: {
+export function EntityDiff({ change, fields, fieldAction, depth = 'all', totalFields, onShowAll, endsShown }: {
   change: GraphChange
   /** Rows already worked out (a revision's, from the history endpoint). */
   fields?: FieldChange[]
@@ -42,11 +42,16 @@ export function EntityDiff({ change, fields, fieldAction, depth = 'all', totalFi
   totalFields?: number
   /** "Show all N fields": the caller opens the change the rest of the way. */
   onShowAll?: () => void
+  /** A relationship whose ends are shown above it (`RelationshipEnds`): not listed again. */
+  endsShown?: boolean
 }) {
   const technical = usePersonaMode() === 'technical'
   const [all, setAll] = useState(false)
   const [raw, setRaw] = useState(false)
-  const rows = useMemo(() => fields ?? fieldsOfChange(change), [fields, change])
+  const rows = useMemo(() => {
+    const all = fields ?? fieldsOfChange(change)
+    return endsShown ? withoutEnds(all) : all
+  }, [fields, change, endsShown])
   const counts = useMemo(() => fieldChangeCounts(rows), [rows])
   const [showAll, setShowAll] = useState(false)
   const keyOnly = depth === 'key' && !showAll
@@ -74,6 +79,8 @@ export function EntityDiff({ change, fields, fieldAction, depth = 'all', totalFi
   )
 
   if (rows.length === 0) {
+    // A relationship with nothing but its ends: the card above says it all.
+    if (endsShown) return rawToggle || null
     return (
       <div className="space-y-1">
         <p className="text-[11px] text-ink-muted px-2 py-1.5">No field-level detail.</p>

@@ -676,8 +676,10 @@ def resolve_rows(
     its identifier reads, since what it would delete can't be told (by ``entity_id``, one named by a
     qualifiedName or a field its type matches by, which finds nothing, is ``already_gone``). A new
     node keeps the urn its row gives, under an id derived from it; one with no urn, or a
-    ``urn:uuid`` (an id) another entity holds, takes its id as its urn. ``derive_edge(source,
-    target, type)``: a new edge's id, else ``mint_id``. Each resolution's ``code`` says why a row
+    ``urn:uuid`` (an id) another entity holds, takes its id as its urn. A new edge keeps a
+    ``urn:uuid`` entity_id no entity holds (``indexes["edge_taken"]``: of the ids edge rows give,
+    those an entity holds, live or deleted; absent, none is kept); else ``derive_edge(source,
+    target, type)`` is its id, else ``mint_id``. Each resolution's ``code`` says why a row
     was refused (:data:`CODES`). An edge whose end is a node row of the file that was refused
     (``indexes["refused_names"]``: that row's keys -> where it is in the file, and its code) is
     refused as ``end_refused``, naming that row.
@@ -726,6 +728,9 @@ def resolve_rows(
     hash_of: Mapping[str, str] = indexes.get("hash_of") or {}      # eid -> its head's content hash
     bases: Mapping[tuple, dict] = indexes.get("bases") or {}        # (eid, hash) -> that version
     edge_eids: set = set(indexes.get("edge_eids") or ())           # live edges rows name by id
+    # Of the urn:uuid entity_ids edge rows give, those an entity of the graph holds, live or deleted.
+    # None (not read): no edge row keeps its own id.
+    edge_taken: Optional[set] = indexes.get("edge_taken")
     earlier: Mapping[str, int] = indexes.get("earlier") or {}       # eid -> an earlier window's row
     seen: Dict[str, int] = {}                                       # eid -> this window's row for it
     after: Dict[str, dict] = {}                                     # eid -> as that row left it
@@ -1197,7 +1202,13 @@ def resolve_rows(
             resolutions.append(_resolution(row, "move" if moving else "update", matched_eid,
                                            mentions=ends, unlinked=len(moving), copies=spare))
         else:
-            eid = derive_edge(seid, teid, etype) if derive_edge is not None else mint_id()
+            # A urn:uuid entity_id no entity of the graph holds is the edge's own id (an export's,
+            # from another environment): kept, as a node keeps its own, so an edge has one id from
+            # one environment to the next. Any other new edge's id is derived from its ends.
+            given = uuid_urn(key_value(named)) if named and not (strict or prop) else None
+            kept = (given if given and edge_taken is not None and given not in edge_taken
+                    and given not in node_eids and given not in after else None)
+            eid = kept or (derive_edge(seid, teid, etype) if derive_edge is not None else mint_id())
             edge_to_eid[key] = eid
             edge_type_of[eid] = etype
             ep = _no_deletes(_edge_payload(row, seid, teid))

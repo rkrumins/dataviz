@@ -5,6 +5,9 @@
  * deleting, say, a Domain — before committing. Lists are capped for sanity ("+N more").
  */
 import { ArrowRight } from 'lucide-react'
+import { endLabelOf } from '@/lib/endLabel'
+import { useEdgeVisual } from '@/hooks/useEntityVisual'
+import { useRelationshipName } from '@/components/panels/relationship/useRelationshipName'
 import { NodeDiffBadge } from './NodeDiffBadge'
 
 interface ImpactEntity {
@@ -25,10 +28,6 @@ export interface CascadeImpact {
   edgeTotal: number
 }
 
-const short = (id?: string) => {
-  const s = String(id ?? '')
-  return s.length > 30 ? `…${s.slice(-28)}` : s || '—'
-}
 
 /** Rows listed of each before "+ N more": a cascade of 10,000 is counted, not drawn. */
 const LISTED = 100
@@ -39,6 +38,14 @@ export function CascadeImpactList({ impact, rootUrn }: { impact: CascadeImpact; 
   const edges = impact.edges.slice(0, LISTED)
   const moreNodes = Math.max(0, impact.nodeTotal - 1 - childNodes.length)
   const moreEdges = impact.edgeTotal - edges.length
+  // An end inside what is deleted is named by the preview; one outside it, as the canvas has it.
+  const names = new Map<string, string>()
+  for (const n of impact.nodes) {
+    if (!n.displayName) continue
+    if (n.entityId) names.set(n.entityId, n.displayName)
+    if (n.urn) names.set(n.urn, n.displayName)
+  }
+  const nameOf = (id?: string) => (id ? names.get(id) ?? endLabelOf(id) : '—')
 
   return (
     <div className="mt-2 rounded-lg border border-rose-500/20 bg-rose-500/[0.04] p-2.5 space-y-2.5">
@@ -73,18 +80,33 @@ export function CascadeImpactList({ impact, rootUrn }: { impact: CascadeImpact; 
           <p className="text-[10px] font-semibold uppercase tracking-wider text-ink-muted/70 mb-1">Relationships</p>
           <ul className="space-y-0.5 max-h-44 overflow-y-auto">
             {edges.map((e) => (
-              <li key={String(e.entityId)} className="flex items-center gap-1.5 text-[11px] text-ink-muted min-w-0">
-                <NodeDiffBadge status="removed" />
-                <span className="font-medium text-ink/80 shrink-0">{String(e.edgeType ?? 'edge')}</span>
-                <span className="font-mono truncate" title={String(e.sourceEntityId ?? '')}>{short(e.sourceEntityId)}</span>
-                <ArrowRight className="w-3 h-3 shrink-0" />
-                <span className="font-mono truncate" title={String(e.targetEntityId ?? '')}>{short(e.targetEntityId)}</span>
-              </li>
+              <EdgeRow key={String(e.entityId)} type={String(e.edgeType ?? '')}
+                source={{ id: e.sourceEntityId, name: nameOf(e.sourceEntityId) }}
+                target={{ id: e.targetEntityId, name: nameOf(e.targetEntityId) }} />
             ))}
             {moreEdges > 0 && <li className="text-[11px] text-ink-muted/80 pl-1">+ {moreEdges.toLocaleString()} more…</li>}
           </ul>
         </div>
       )}
     </div>
+  )
+}
+
+/** A relationship the delete takes with it: "Orders → Revenue", and what it is. */
+function EdgeRow({ type, source, target }: {
+  type: string
+  source: { id?: string; name: string }
+  target: { id?: string; name: string }
+}) {
+  const label = useRelationshipName(type)
+  const color = useEdgeVisual(type).strokeColor
+  return (
+    <li className="flex items-center gap-1.5 text-[12px] min-w-0">
+      <NodeDiffBadge status="removed" />
+      <span className="text-ink truncate" title={source.id}>{source.name}</span>
+      <ArrowRight className="w-3 h-3 shrink-0 text-ink-muted" aria-label="to" />
+      <span className="text-ink truncate" title={target.id}>{target.name}</span>
+      <span className="text-[10px] font-semibold shrink-0" style={{ color }}>· {label}</span>
+    </li>
   )
 }

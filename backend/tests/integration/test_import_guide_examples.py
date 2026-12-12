@@ -251,6 +251,10 @@ async def _by_entity_id(g: _Guide) -> dict:
     preview = _ok(await g.c.get(f"{V1}/graphs/{gid}/imports/{job['jobId']}/preview"))
     assert [(r["op"], r["code"]) for r in preview["sample"] if r["op"] == "invalid"] == [
         ("invalid", "changed_since_export")], preview["sample"]
+    # The new edge is named by its two ends, as the draft holds them — not by the file's keys.
+    assert [(r["edgeType"], r["sourceName"], r["sourceType"], r["targetName"], r["targetType"])
+            for r in preview["sample"] if r["kind"] == "edge"] == [
+        ("FLOWS_TO", "orders", "Table", "refunds", "Table")], preview["sample"]
     branch = job["branchId"]
 
     # 5. Keep your own description: the row again, its baseVersion cleared, into the same draft.

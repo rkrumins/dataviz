@@ -88,6 +88,11 @@ export { LAYER_COLORS } from '../layerColors'
 
 const NONE: never[] = []
 
+/** Layers numbered 0..n-1 in the order listed (`sequence` too, where a layer has one), so the
+ *  canvas — which draws by `order` — shows them as this step lists them. */
+const renumberLayers = (layers: ViewLayerConfig[]): ViewLayerConfig[] =>
+    layers.map((l, i) => ({ ...l, order: i, ...(l.sequence !== undefined ? { sequence: i } : {}) }))
+
 // ============================================
 // Quick Start template gallery
 // ============================================
@@ -1029,7 +1034,8 @@ export function LayoutStep({
             description: '',
             color: LAYER_COLORS[formData.layers.length % LAYER_COLORS.length],
             entityTypes: [],
-            order: formData.layers.length
+            // After the last column shown, whatever gaps an earlier edit left in the numbering.
+            order: formData.layers.reduce((max, l) => Math.max(max, l.order), -1) + 1
         }
         updateFormData({ layers: [...formData.layers, newLayer] })
         setExpandedLayerId(newLayer.id)
@@ -1045,7 +1051,7 @@ export function LayoutStep({
         const newRoots = formData.newRoots && { ...formData.newRoots }
         delete newRoots?.[id]
         updateFormData({
-            layers: formData.layers.filter(l => l.id !== id),
+            layers: renumberLayers(formData.layers.filter(l => l.id !== id)),
             newRoots,
         })
         if (expandedLayerId === id) setExpandedLayerId(null)
@@ -1053,7 +1059,7 @@ export function LayoutStep({
 
     const handleReorderLayers = useCallback((reordered: ViewLayerConfig[]) => {
         updateFormData({
-            layers: reordered.map((l, i) => ({ ...l, order: i }))
+            layers: renumberLayers(reordered)
         })
     }, [updateFormData])
 
