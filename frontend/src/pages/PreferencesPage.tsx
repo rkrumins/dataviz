@@ -12,10 +12,17 @@
  * The depth a new lineage trace opens on, each way: one hop by default, what an
  * entity feeds and what feeds it; up to every hop the trace walks.
  *
+ * Whether a relationship's ends say where they sit — their containers, top
+ * first — and whether the tip on a hovered line says so too. On by default;
+ * the canvas's Display menu holds the same two switches.
+ *
  * Preferences live in this browser (the preferences store persists locally),
  * and the page says so rather than implying they follow you to another device.
  */
-import { AlertTriangle, ArrowDown, ArrowUp, Briefcase, Code2, LayoutDashboard, PanelRightOpen, Workflow } from 'lucide-react'
+import {
+    AlertTriangle, ArrowDown, ArrowUp, Briefcase, Code2, FolderTree, LayoutDashboard, MousePointer2, PanelRightOpen, Spline,
+    Workflow,
+} from 'lucide-react'
 
 import { AccountCard, AccountShell } from '@/components/account/AccountShell'
 import { ToggleSwitch } from '@/components/admin/AdminFeatures/ToggleSwitch'
@@ -33,6 +40,10 @@ export function PreferencesPage() {
     const setOpenDetailsOnSelect = usePreferencesStore((s) => s.setOpenDetailsOnSelect)
     const traceDepth = usePreferencesStore((s) => s.defaultTraceDepth)
     const setTraceDepth = usePreferencesStore((s) => s.setDefaultTraceDepth)
+    const showEndPaths = usePreferencesStore((s) => s.showEndPaths) ?? true
+    const toggleEndPaths = usePreferencesStore((s) => s.toggleEndPaths)
+    const showEndPathsOnHover = usePreferencesStore((s) => s.showEndPathsOnHover) ?? true
+    const toggleEndPathsOnHover = usePreferencesStore((s) => s.toggleEndPathsOnHover)
 
     return (
         <AccountShell title="Preferences" blurb="How the app works for you. Saved in this browser.">
@@ -129,6 +140,49 @@ export function PreferencesPage() {
                             </div>
                         )
                     })}
+                </div>
+            </AccountCard>
+
+            <AccountCard icon={Spline} title="Relationships"
+                         blurb="Whether each end of a relationship says where it sits — its containers, top first. The canvas’s Display menu has the same switches.">
+                <div className="space-y-4">
+                    <div className="flex items-start justify-between gap-4">
+                        <label htmlFor="pref-end-paths" className="min-w-0 cursor-pointer">
+                            <span className="flex items-center gap-2 text-sm font-semibold text-ink">
+                                <FolderTree className="w-4 h-4 text-ink-muted" aria-hidden />
+                                Show where each end sits
+                            </span>
+                            <span className="block text-xs text-ink-muted mt-1 max-w-xl">
+                                In relationship drawers, the Edge Explorer, linking, Review &amp; Save, change lists and reviews.
+                            </span>
+                        </label>
+                        <ToggleSwitch
+                            id="pref-end-paths"
+                            size="sm"
+                            aria-label="Show where each end of a relationship sits"
+                            checked={showEndPaths}
+                            onChange={toggleEndPaths}
+                        />
+                    </div>
+                    <div className="flex items-start justify-between gap-4">
+                        <label htmlFor="pref-end-paths-hover" className="min-w-0 cursor-pointer">
+                            <span className="flex items-center gap-2 text-sm font-semibold text-ink">
+                                <MousePointer2 className="w-4 h-4 text-ink-muted" aria-hidden />
+                                In the tip on a hovered line
+                            </span>
+                            <span className="block text-xs text-ink-muted mt-1 max-w-xl">
+                                {showEndPaths ? 'While you point at a line on the canvas.' : 'Turn on Show where each end sits first.'}
+                            </span>
+                        </label>
+                        <ToggleSwitch
+                            id="pref-end-paths-hover"
+                            size="sm"
+                            aria-label="Show where each end sits in the tip on a hovered line"
+                            checked={showEndPaths && showEndPathsOnHover}
+                            onChange={toggleEndPathsOnHover}
+                            disabled={!showEndPaths}
+                        />
+                    </div>
                 </div>
             </AccountCard>
         </AccountShell>

@@ -184,9 +184,47 @@ five times the changes.
   its entity types under "Only these types". Pick some, and the export holds only entities of those
   types, with the relationships whose ends are both of them; the export tray names the types. An
   export of a selection, or of a data source without version control, doesn't offer it.
+- **A relationship says where each of its ends sits.** Each end is named, with the containers above
+  it, top first (`Platform › Sales DB › Public`): a long path keeps its top and the two nearest, and
+  its tip holds the whole path. This shows wherever a relationship is looked at: the relationship
+  drawer (its two ends, and each relationship a line rolls up), the tip on a hovered line, the
+  Edge Explorer (which showed raw URNs), "Link to…", the type picker after drawing a link, and
+  Review & Save. An entity not saved yet is placed by the canvas's own links up to the first saved
+  container. Staged-change summaries name the ends instead of giving their URNs.
+- **A relationship reads as its two ends wherever changes are reviewed.** In Review & Save (List
+  and Hierarchy alike), the draft's saved changes, revision and branch comparisons, What changed
+  and a review's page, a relationship's row reads "Orders → Sales", with its type and where both
+  ends sit under it. Opened, it shows a From and To card — each end's name, type and containers,
+  joined by the relationship and its direction — in place of rows of raw ids; a reversed one says
+  which way it now runs, and a new or removed one, which showed nothing, shows its ends. The server
+  sends both ends' containers as of the state compared, so a comparison of an older revision says
+  where the ends sat then. Relationships a delete takes with it are named by their ends and type
+  (they showed the last characters of each id), as are a comment thread on one, a conflict on one,
+  and a Publish check that names one. Review & Save's sentence names the type as it reads —
+  "Connected Orders → Sales as feeds", not "as FEEDS" — and the canvas and Reviews tours now
+  point to both the ends and the switch for their containers. An import's preview names a
+  relationship it wrote by its two ends and type, in place of the file's keys. So does the
+  review that turning on version control can pause for: a connection in the source more than
+  once, and a value on one, are named by their ends as the copy wrote them, the id on hover — or
+  shown as the id, for an end it holds no item for.
+- **Switches for where relationship ends sit.** Display → Relationships (on every canvas) and
+  Preferences → Relationships turn the containers off, for you only: ends are then named without
+  them, and the canvas doesn't look them up. A second switch, on the Context View and in
+  Preferences, turns them off in the tip on a hovered line alone. Both are on by default.
 
 ### Changed
 
+- **Where an entity sits is looked up once.** Every drawer, tip, list and canvas asks for the
+  containers above an entity through one shared lookup per data source, batched, instead of each
+  asking again: hovering a line or reopening a drawer no longer sends a request each time. Saving
+  a draft asks again. An end that is no longer in the graph shows its name without containers,
+  rather than "…" for good.
+- **A relationship keeps its id from one environment to the next.** Importing an export or a View
+  package (dev → UAT → prod) kept each node's `urn:uuid:` id but gave each new relationship an id
+  derived from its ends, so the same relationship had a different id in each environment. A new
+  relationship now keeps a `urn:uuid:` id its row gives when nothing in the target holds it, as a
+  node does. An id a deleted entity held is not reused. Matching is unchanged: the relationship of
+  the row's ends and type still wins, so importing again makes nothing twice.
 - **An "Add more data" import into a View that shows entities by type no longer pins what the View
   already shows.** Such an import used to pin every new top-level entity to a layer in the draft's
   copy of the View: one more entry in the layout that every open of the draft reads, and sends back
@@ -195,6 +233,7 @@ five times the changes.
   pinned is what its next Replace may delete and what its export takes. So a Replace from the View
   after an Add more doesn't remove what that Add more added, and is refused if the View has nothing
   pinned. A View that lists its own entities is pinned as before.
+
 - **An import no longer slows down as the graph's history grows.**
   - `entity_heads` now carries what each entity is: a node's urn, qualified name and type, and a
     relationship's ends and type. Partial indexes cover those columns. An import finds nodes by urn
@@ -260,8 +299,38 @@ five times the changes.
   export files named in `backend/tests/ci-import-export-e2e-files.txt` first, and a failure there
   fails the job. The rest of its list runs after them and stays informational.
 
+### Removed
+
+- `GraphChangesReviewDialog`, a review dialog nothing opened any more: Review & Save took its
+  place.
+
 ### Fixed
 
+- **A view editor's column changes are saved.** Reordering, renaming, resizing or grouping a
+  column in a draft was saved only for someone who could also manage the data source, though the
+  server accepts the layout from anyone who may edit the view. A view editor's change showed on
+  screen and was lost on reload. It is now saved for anyone who may edit the view in a draft they
+  can write to. Someone who can't isn't offered the change: the column menu and the column's
+  settings say why ("Only editors of this view can change its columns", or that the draft is
+  someone else's), and sorting a column stays their own choice, on this device, as on Published.
+- **A column's width no longer resets the view's default sort.** Resetting a column's width (a
+  double-click on its edge, or the width chip) saved the layout without the view's default sort, so
+  every column fell back to A → Z. Any layout change now keeps the default unless it sets one.
+- **A duplicated entity stays under its parent after Save.** Duplicate placed every copy in its
+  column as a saved placement. The reload after Save draws placements before links, so a copy of
+  an entity nested under a parent showed as a top-level row at the top of the column until the page
+  was refreshed. A copy is now placed only when its original sits apart from its parent (top level,
+  or in another column); otherwise it sits under its parent, before and after Save.
+- **Columns keep the order you give them.** A reorder could come undone:
+  - Saving the layout re-sorted the columns by an older number, so the saved order, and what
+    Publish merged, reverted the reorder. Publish now merges by the order shown and keeps a reorder
+    made on Published.
+  - Edit view could open with a layout up to a minute old and save it back over a reorder made on
+    the canvas. After a remove and an add, it also numbered the columns wrongly.
+  - Undoing an older column change restored every column as it was then; it now restores only the
+    column that change touched.
+  - Updating a template, or saving a view as one, took the order from where each column sat in the
+    stored list, not from the order shown.
 - **A draft's View draws the draft's own placements, opened fresh or switched to.** The canvas
   loaded a View before the draft's copy of its layout arrived, and nothing loaded it again once it
   had. So a fresh open of a draft drew what Published places, while a switch to it drew the

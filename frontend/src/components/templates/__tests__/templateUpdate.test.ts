@@ -38,6 +38,8 @@ function run(i: TemplateUpdateInput, extra: string[] = []) {
 }
 
 const names = (layers: ViewLayerConfig[]) => layers.map(l => l.name)
+/** A view's layers as the canvas stores them: each one's `order` is where it is shown. */
+const numbered = (layers: ViewLayerConfig[]) => layers.map((l, i) => ({ ...l, order: i }))
 const at = (layers: ViewLayerConfig[], id: string) => layers.find(l => l.id === id)!
 const placed = (layerId: string, logicalNodeId?: string): LayerAssignmentEntry =>
     ({ layerId, inheritsChildren: true, ...(logicalNodeId && { logicalNodeId }) })
@@ -86,7 +88,7 @@ describe('planTemplateUpdate', () => {
     })
 
     it("puts a new layer beside its template neighbours, the view's own layers staying put", () => {
-        const view = [...viewFrom(), L('mine', 'Mine')].map(l => ({ ...l, scopeEdges: { edgeTypes: ['CONTAINS'] } as never }))
+        const view = numbered([...viewFrom(), L('mine', 'Mine')]).map(l => ({ ...l, scopeEdges: { edgeTypes: ['CONTAINS'] } as never }))
         const latest = [...BASE, L('platinum', 'Platinum')]
         const { plan, layers } = run(input(latest, view))
         expect(plan.rows).toMatchObject([{ kind: 'added', key: 'platinum' }])
@@ -140,11 +142,20 @@ describe('planTemplateUpdate', () => {
 
     it('keeps the view order when both reordered differently', () => {
         const [bronze, silver, gold] = viewFrom()
-        const i = input([BASE[2], BASE[0], BASE[1]], [silver, bronze, gold])
+        const i = input([BASE[2], BASE[0], BASE[1]], numbered([silver, bronze, gold]))
         const { plan, layers } = run(i)
         expect(plan.order).toEqual({ conflict: true })
         expect(names(layers)).toEqual(['Silver', 'Bronze', 'Gold'])
         expect(names(run(i, [ORDER_KEY]).layers)).toEqual(['Gold', 'Bronze', 'Silver'])
+    })
+
+    it('reads the view order from `order`, as the canvas shows it, not from where layers sit in the array', () => {
+        // A canvas reorder (Gold to the front) saved as `order`, the array still in its old order.
+        const [bronze, silver, gold] = viewFrom()
+        const view = [{ ...bronze, order: 1 }, { ...silver, order: 2 }, { ...gold, order: 0 }]
+        const { plan, layers } = run(input([L('bronze', 'Raw'), BASE[1], BASE[2]], view))
+        expect(plan.order).toBeNull()
+        expect(names(layers)).toEqual(['Gold', 'Raw', 'Silver'])
     })
 
     it("lets go of placements in a group the template's new groups no longer have", () => {
@@ -157,7 +168,7 @@ describe('planTemplateUpdate', () => {
     })
 
     it("treats copies and the view's own layers as the view's, and says when nothing follows the template", () => {
-        const view = [...viewFrom(), { ...viewFrom()[0], id: 'copy' }, L('mine', 'Mine')]
+        const view = numbered([...viewFrom(), { ...viewFrom()[0], id: 'copy' }, L('mine', 'Mine')])
         const { layers } = run(input([L('bronze', 'Raw'), BASE[1], BASE[2]], view))
         expect(names(layers)).toEqual(['Raw', 'Silver', 'Gold', 'Bronze', 'Mine'])
         expect(planTemplateUpdate(input([L('bronze', 'Raw')], [L('mine', 'Mine')])).follows).toBe(false)

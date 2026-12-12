@@ -157,8 +157,10 @@ Whichever identifier an import names:
   the export: only the cells you changed apply.
 - **A row that changes nothing writes nothing**: no version, no commit.
 
-An **edge** is matched by its own `entity_id` (an export's) or by its two ends and its type, and a
-new edge's id is derived from its ends and type. Its ends are named in these columns, read in
+An **edge** is matched by its own `entity_id` (an export's) or by its two ends and its type. A
+new edge keeps a `urn:uuid:` entity id no item holds (an export from another environment), so an
+edge keeps one id across environments as a node does; any other new edge's id is derived from its
+ends and type. Its ends are named in these columns, read in
 this order:
 
 | `identifier` | An edge's end is found by |
@@ -1077,7 +1079,7 @@ dropped in silence. The reasons below are the ones the API gives.
 | A containment row the write gate refuses for a loop or a second parent, where a later row of the file clears it (a restructure on its way) | Held back until the rest of the file is in (under `replace`, its deletes too), then applied (`summary.heldBack`, `landedOnRetry`) |
 | A delete of what isn't there (deleted already, or never there), named by a key the identifier reads | `unchanged`, with *"nothing to delete: it isn't in the graph (deleted already, or never there)"*. The dry run counts such rows in a hint. So a delta sent twice is safe |
 | A matched row whose `urn` you edited | Its other cells apply; the urn stays, with *"urn '…' isn't stored: an import never changes a node's urn — keep your own id in another property"* |
-| By `entity_id`, a `urn:uuid:` entity id no item holds (an export from another environment) | A new node under that id, so an item keeps one id across environments |
+| By `entity_id`, a `urn:uuid:` entity id no item holds (an export from another environment) | A new node or edge under that id, so an item keeps one id across environments. An id a deleted item held is not reused: the edge takes the id its ends and type derive |
 | Any other `entity_id` on a new row (`new-1`) | A link between the file's rows: an edge's `source_entity_id: new-1` finds that node. It still needs a urn to be found again later |
 | By `entity_id`, a new row found again only by its qualified name or a key field | Made under a new id (a UUIDv7); a later import finds it by that name or field |
 | By `prop.<name>`, a changed value | A new key: a row with the old value makes a new node. To keep the node, send its `entity_id` with the new value once |

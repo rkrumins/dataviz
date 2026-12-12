@@ -51,6 +51,8 @@ export interface LayerMenuModel {
     onDelete: () => void
     /** Outside a draft: open one, to change the layers. */
     onStartEditing?: () => void
+    /** In a draft this person can't change the layout in: why, said instead of the way into a draft. */
+    lockedReason?: string
     /** Narrow the canvas to what is in this layer (and what that reaches). */
     onNarrow?: () => void
     /** Change a property on every entity in this layer (on the draft). */
@@ -828,7 +830,7 @@ export function CanvasContextMenu({
                             )}
                             {!layerMenu.canEdit && !trace && (
                                 <p className="mt-1 text-[11px] leading-snug text-ink-muted">
-                                    Layers change in a draft — start editing to insert, rename, recolour or move them.
+                                    {layerMenu.lockedReason ?? 'Layers change in a draft — start editing to insert, rename, recolour or move them.'}
                                 </p>
                             )}
                         </div>

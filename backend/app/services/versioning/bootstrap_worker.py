@@ -2590,6 +2590,7 @@ async def review_page(*, data_source_id: str, kind: str, after: Optional[str] = 
                 for v in item["versions"]:
                     v.pop("payload")
                 out.append(item)
+            await _name_ends(s, job.graph_id, out)
             return {"items": out, "next": page[-1] if len(ids) > limit else None}
         cursor = None
         if after:
@@ -2603,6 +2604,7 @@ async def review_page(*, data_source_id: str, kind: str, after: Optional[str] = 
                      b=cursor[1] if cursor else 0, n=limit + 1,
                      **({"q": like} if like else {})))).all()
         items = [_value_item(eid, seq, detail) for eid, seq, detail in rows[:limit]]
+        await _name_ends(s, job.graph_id, items)
         nxt = f"{rows[limit - 1][0]}#{rows[limit - 1][1]}" if len(rows) > limit else None
         return {"items": items, "next": nxt}
 
@@ -3559,6 +3561,7 @@ async def _review_summary(s, graph_id: str) -> Optional[dict]:
             c["copies"] += int(detail.get("count") or 1)
         elif kind == "values" and len(values) < _REVIEW_SAMPLE:
             values.append(_value_item(eid, seq, detail))
+    await _name_ends(s, graph_id, [*connections.values(), *values])
     copies = by.get("copies", (0, 0, 0, ""))
     vals = by.get("values", (0, 0, 0, ""))
     return {
@@ -3569,6 +3572,25 @@ async def _review_summary(s, graph_id: str) -> Optional[dict]:
                                                                     problems.items()},
                    "sample": values},
     }
+
+
+async def _name_ends(s, graph_id: str, items: List[dict]) -> None:
+    """Each connection's ends by name and type, as the copy wrote their items (``sourceName``,
+    ``sourceType``, ``targetName``, ``targetType``): what a person reads in place of the ids. An
+    end the copy holds no item for keeps only its id."""
+    ids = sorted({i[k] for i in items for k in ("source", "target") if i.get(k)})
+    named: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
+    for chunk in _chunks(ids, 5000):
+        named.update((eid, (name, etype)) for eid, name, etype in (await s.execute(text(
+            "SELECT DISTINCT ON (entity_id) entity_id, display_name, entity_type "
+            f'FROM {_t("node_versions")} WHERE graph_id = :g AND entity_id = ANY(:ids) '
+            "ORDER BY entity_id, commit_seq DESC"
+        ).bindparams(g=graph_id, ids=list(chunk)))).all())
+    for item in items:
+        for end in ("source", "target"):
+            name, etype = named.get(item.get(end) or "", (None, None))
+            if name:
+                item[f"{end}Name"], item[f"{end}Type"] = name, etype
 
 
 def _value_item(eid: str, seq: int, detail: dict) -> dict:

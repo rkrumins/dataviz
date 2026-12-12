@@ -55,6 +55,7 @@ import type { GovernedRule } from '../../entity/multi/ComparisonRow'
 import { MemberList, type Member } from '../../entity/multi/ValueBreakdown'
 import { Notice, TypeChip } from '../RelationshipParts'
 import { useEndpoints } from '../useEndpoints'
+import { useEndpointPaths } from '../useEndpointPaths'
 import { useEdgePropertySuggestions } from '../useEdgePropertySuggestions'
 import { openInEdgeExplorer, relationshipCopy } from '../relationshipModel'
 
@@ -142,10 +143,17 @@ export function MultiRelationshipView({
   // ── Their names: "Source → Target" ──
   const ends = useMemo(() => [...new Set(compared.flatMap((m) => [m.source, m.target]))], [compared])
   const endpoints = useEndpoints(ends, resolveNode)
+  const paths = useEndpointPaths(ends)
   const byId = useMemo(() => new Map(compared.map((m) => [m.id, m])), [compared])
   const endsOf = useCallback((m: EdgeMemberRef) =>
     [endpoints.get(m.source)?.name ?? m.source, endpoints.get(m.target)?.name ?? m.target] as const, [endpoints])
   const nameOf = useCallback((m: EdgeMemberRef) => endsOf(m).join(' → '), [endsOf])
+  // Each end in full, where it sits: "From: Platform › Sales › CRM".
+  const whereOf = useCallback((m: EdgeMemberRef) => {
+    const [from, to] = endsOf(m)
+    const at = (id: string, name: string) => [...(paths.get(id) ?? []).map((a) => a.displayName), name].join(' › ')
+    return `From: ${at(m.source, from)}\nTo: ${at(m.target, to)}`
+  }, [endsOf, paths])
   // A type as the schema declares it, matched case-insensitively.
   const declared = useCallback((type: string) =>
     relationshipTypes.find((r) => r.id.toLowerCase() === type.toLowerCase()), [relationshipTypes])
@@ -156,8 +164,8 @@ export function MultiRelationshipView({
     // required field's "missing" counts by.
     const record = read.records.get(id)
     const type = record?.edgeType || m.edgeType
-    return { id, name: nameOf(m), ident: record?.entityId ?? id, type: declared(type)?.id ?? type }
-  }, [byId, nameOf, read.records, declared])
+    return { id, name: nameOf(m), ident: record?.entityId ?? id, type: declared(type)?.id ?? type, hint: whereOf(m) }
+  }, [byId, nameOf, whereOf, read.records, declared])
   const types = useMemo(() => {
     const counts = new Map<string, number>()
     for (const h of held) counts.set(h.record.edgeType || h.member.edgeType, (counts.get(h.record.edgeType || h.member.edgeType) ?? 0) + 1)

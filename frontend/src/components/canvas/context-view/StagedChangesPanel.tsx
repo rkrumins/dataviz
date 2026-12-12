@@ -48,6 +48,7 @@ import { useActiveDraftAccess } from '@/features/versioning/hooks/useActiveDraft
 import { ChangesPanel, ChangeCountChips } from '@/features/versioning/components/ChangesPanel'
 import { ChangeList } from '@/features/versioning/components/ChangeList'
 import { useChangeListLayout } from '@/features/versioning/hooks/useChangeListLayout'
+import { useViewRelationshipTypes } from '@/hooks/useViewSchema'
 import { STATUS_META } from '@/features/versioning/components/NodeDiffBadge'
 import { PublishActions, PublishBody, usePublishFlow } from '@/features/versioning/components/PublishForm'
 import { ReviewExplorer, ReviewFilterBar } from './review/ReviewExplorer'
@@ -170,7 +171,8 @@ export function StagedChangesPanel({ onConfirm, describe, wsId, graphId, dataSou
     return () => window.removeEventListener('keydown', onKey)
   }, [isOpen, closeUnlessSaving])
 
-  const lookup = useMemo(() => canvasLookup(), [isOpen, changes]) // eslint-disable-line react-hooks/exhaustive-deps
+  const relationshipTypes = useViewRelationshipTypes()
+  const lookup = useMemo(() => canvasLookup(relationshipTypes), [isOpen, changes, relationshipTypes]) // eslint-disable-line react-hooks/exhaustive-deps
   const index = useMemo(() => (isOpen ? buildReviewIndex(changes, lookup) : EMPTY_INDEX), [isOpen, changes, lookup])
   const groups = index.groups
   const layoutCount = index.facets.kind.layout

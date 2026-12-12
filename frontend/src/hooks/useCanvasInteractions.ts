@@ -36,6 +36,7 @@ export interface LinkOntology {
     entityTypes: EntityTypeSchema[]
 }
 import { generateId } from '@/lib/utils'
+import { endLabelOf } from '@/lib/endLabel'
 import { useHierarchyBuilderStore } from '@/components/canvas/create/hierarchyBuilderStore'
 import type { ContextMenuTarget } from '@/components/canvas/CanvasContextMenu'
 
@@ -197,7 +198,7 @@ function edgeCreateChange(sourceUrn: string, targetUrn: string, edgeType: string
         targetId: tempId,
         // `source`/`target` are canvas node ids (== urns == backend entity_ids).
         after: { edgeType, source: sourceUrn, target: targetUrn },
-        summary: `Create ${edgeType} edge ${sourceUrn} → ${targetUrn}`,
+        summary: `Create ${edgeType} edge ${endLabelOf(sourceUrn)} → ${endLabelOf(targetUrn)}`,
         // Main-mode parity: applyAll runs this to persist the edge via the
         // provider. In DRAFT mode this hook is never called — saveStagedChangesToDraft
         // routes create_edge through /graph/changes (stagedChangesToOps). Either way
@@ -507,7 +508,7 @@ export function useCanvasInteractions(
             targetId: edgeId,
             before: { edge: snapshot },
             after: null,
-            summary: `Delete edge ${edge.source} → ${edge.target}`,
+            summary: `Delete edge ${endLabelOf(edge.source)} → ${endLabelOf(edge.target)}`,
             discard: () => {
                 useCanvasStore.getState().addEdges([snapshot])
             },
@@ -579,7 +580,7 @@ export function useCanvasInteractions(
                 ...(held?.properties && Object.keys(held.properties).length > 0 ? { properties: held.properties } : {}),
                 ...(typeof held?.confidence === 'number' ? { confidence: held.confidence } : {}),
             },
-            summary: `Reverse edge ${edge.source} → ${edge.target}`,
+            summary: `Reverse edge ${endLabelOf(edge.source)} → ${endLabelOf(edge.target)}`,
             discard: () => {
                 useCanvasStore.getState().removeEdge(reversedId)
                 useCanvasStore.getState().addEdges([{ ...edge }])

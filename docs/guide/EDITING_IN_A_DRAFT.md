@@ -515,6 +515,12 @@ read-only.
      to it; **Step through** walks the changes shown on the canvas (see
      [Step through changes on the canvas](#step-through-changes-on-the-canvas));
      the bin (or `Delete`) discards it (**Redo** brings it back).
+     A relationship's row reads *Orders → Sales*, with its type and where both
+     ends sit under it (*Platform › Sales DB → Platform › Lake*). Opened, it
+     shows its **From** and **To** ends — each with its type and containers —
+     joined by the relationship; a reversed one says which way it now runs.
+     The same rows show in the draft's saved changes, in revision and branch
+     comparisons and on a review's page.
    - Narrow what's shown: **All / Entities / Relationships / Layout**,
      **Added / Modified / Removed**, a type, or a search (`/`). **Needs
      attention** shows only changes a save refused or that conflict. *1,240

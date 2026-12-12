@@ -109,13 +109,18 @@ interface Sides {
     O: Map<string, ViewLayerConfig>
 }
 
+/** A view's layers left to right as the canvas shows them: by `order`, never array position (a
+ *  canvas reorder saves `order`; the stored array may still be in the old order). */
+const shownLayers = (layers: readonly ViewLayerConfig[]): ViewLayerConfig[] =>
+    [...layers].sort((a, b) => a.order - b.order)
+
 function sides(input: TemplateUpdateInput): Sides {
     const fit = (layers: readonly ViewLayerConfig[]) =>
         layersForView(layers, input.declared).map(l => [l.templateLayerId as string, l] as const)
     const B = new Map(fit(input.base))
     const T = new Map(fit(input.latest))
     const O = new Map<string, ViewLayerConfig>()
-    for (const layer of input.view.layers) {
+    for (const layer of shownLayers(input.view.layers)) {
         const tid = layer.templateLayerId
         if (tid && (B.has(tid) || T.has(tid)) && !O.has(tid)) O.set(tid, layer)
     }
@@ -163,7 +168,7 @@ export function planTemplateUpdate(input: TemplateUpdateInput): TemplateUpdatePl
 
     // Order, over the layers all three share.
     const shared = (order: readonly string[]) => order.filter(id => B.has(id) && T.has(id) && O.has(id))
-    const viewOrder = shared(input.view.layers.flatMap(l => (l.templateLayerId && O.get(l.templateLayerId) === l ? [l.templateLayerId] : [])))
+    const viewOrder = shared(shownLayers(input.view.layers).flatMap(l => (l.templateLayerId && O.get(l.templateLayerId) === l ? [l.templateLayerId] : [])))
     const baseOrder = shared(bOrder)
     const theirOrder = shared(tOrder)
     const templateMoved = !sameOrder(theirOrder, baseOrder)
@@ -206,7 +211,7 @@ export function applyTemplateUpdate(
     newId: () => string = generateId,
 ): { layers: ViewLayerConfig[]; assignments: Record<string, LayerAssignmentEntry> } {
     const { O, tOrder } = sides(input)
-    let layers: ViewLayerConfig[] = input.view.layers.map(l => ({ ...l }))
+    let layers: ViewLayerConfig[] = shownLayers(input.view.layers).map(l => ({ ...l }))
     let assignments: Record<string, LayerAssignmentEntry> = { ...input.view.assignments }
     const scopeEdges = input.view.layers[0]?.scopeEdges
     const fresh = (t: ViewLayerConfig): ViewLayerConfig => ({

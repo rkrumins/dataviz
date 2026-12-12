@@ -72,6 +72,7 @@ import { useCanvasStore } from '@/store/canvas'
 import { useReferenceModelStore } from '@/store/referenceModelStore'
 import { useWorkspacesStore } from '@/store/workspaces'
 import { defaultVisibilityFor } from '@/lib/viewVisibility'
+import { flushPendingLayoutSave } from '@/lib/pendingLayoutSave'
 import { useLayoutTemplatesEnabled } from '@/hooks/useLayoutTemplates'
 import { usePreferencesStore } from '@/store/preferences'
 import { useFeature, useFeatureList } from '@/store/features'
@@ -1247,10 +1248,26 @@ function ViewWizardBody({
     // below) — so a metadata edit never re-writes the overlay with base layout.
     const wizardBranchId = useEffectiveBranchId(resolvedWorkspaceId, resolvedDataSourceId, viewId)
     const fullViewQuery = useViewFull(mode === 'edit' ? viewId : null, wizardBranchId ?? undefined)
+    // The form is filled from the layout as the SERVER holds it now: the canvas may still have a
+    // layout edit waiting on its save debounce, and the cached view may predate edits it saved (a
+    // column reorder, say) — filled from either, this wizard's save would put the old layout back.
+    // So: flush the canvas's pending save, read the view afresh, then fill the form.
+    const [freshRead, setFreshRead] = useState(false)
+    const refetchViewRef = useRef(fullViewQuery.refetch)
+    refetchViewRef.current = fullViewQuery.refetch
+    useEffect(() => {
+        if (mode !== 'edit' || !viewId) return
+        let cancelled = false
+        void flushPendingLayoutSave()
+            .then(() => refetchViewRef.current?.())
+            .catch(() => undefined)
+            .finally(() => { if (!cancelled) setFreshRead(true) })
+        return () => { cancelled = true }
+    }, [mode, viewId, wizardBranchId])
     const editingView = useMemo(() => {
-        if (mode !== 'edit' || !fullViewQuery.data) return null
+        if (mode !== 'edit' || !fullViewQuery.data || !freshRead) return null
         return viewToViewConfig(fullViewQuery.data)
-    }, [mode, fullViewQuery.data])
+    }, [mode, fullViewQuery.data, freshRead])
 
     const [currentStep, setCurrentStep] = useState<WizardStep>('basics')
     const [isSubmitting, setIsSubmitting] = useState(false)
@@ -1297,7 +1314,8 @@ function ViewWizardBody({
                 tags: editingView.tags ?? [],
                 dataSourceId: editingView.dataSourceId ?? undefined,
                 layoutType: editingView.layout.type as 'graph' | 'hierarchy' | 'reference',
-                layers,
+                // In the order the canvas shows them (`order`): the steps list layers in array order.
+                layers: [...layers].sort((a, b) => a.order - b.order),
                 assignments,
                 defaultNodeSortMode,
                 visibleEntityTypes: editingView.content.visibleEntityTypes,

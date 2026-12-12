@@ -21,8 +21,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { createPortal } from 'react-dom'
 import { motion } from 'framer-motion'
 import {
-  ChevronDown, Eye, EyeOff, Grid3X3, Map as MapIcon, Minus, Plus, RotateCcw, Settings2, Sliders, SlidersHorizontal,
-  Unlink, Wrench, ZoomIn,
+  ChevronDown, Eye, EyeOff, FolderTree, Grid3X3, Map as MapIcon, Minus, MousePointer2, Plus, RotateCcw, Settings2,
+  Sliders, SlidersHorizontal, Spline, Unlink, Wrench, ZoomIn,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { HoverTip } from '@/components/ui/HoverTip'
@@ -146,6 +146,13 @@ export function DisplayMenu({
             onFitToWidth={onFitToWidth}
             simple={!technical}
           />
+
+          <div className="h-px bg-black/[0.08] dark:bg-white/[0.06] mx-3" />
+
+          {/* Section: Relationships — how a relationship's ends are named,
+              wherever one is shown; apart from Lineage, which may be off. */}
+          <SectionHeader icon={Spline} title="Relationships" />
+          <EndPathsSection hover />
 
           <div className="h-px bg-black/[0.08] dark:bg-white/[0.06] mx-3" />
 
@@ -433,8 +440,58 @@ export function CanvasDisplayMenu({ zoom, mapAndGrid = false }: CanvasDisplayMen
               )}
             </div>
           </CollapsibleSection>
+
+          <div className="h-px bg-black/[0.08] dark:bg-white/[0.06] mx-3" />
+          <EndPathsSection />
         </>
       )}
     </DisplayPopover>
+  )
+}
+
+function SectionHeader({ icon: Icon, title }: { icon: typeof Spline; title: string }) {
+  return (
+    <div className="px-3 pt-3 pb-1 flex items-center gap-2 border-b border-black/[0.06] dark:border-white/[0.04]">
+      <div className="w-6 h-6 rounded-lg bg-gradient-to-br from-accent-lineage/25 to-purple-500/15 flex items-center justify-center">
+        <Icon className="w-3.5 h-3.5 text-accent-lineage" strokeWidth={2.2} />
+      </div>
+      <div className="text-[12px] font-semibold text-ink tracking-tight">{title}</div>
+    </div>
+  )
+}
+
+/** The person's switches for the containers each relationship end sits in.
+ *  `hover` adds the one for the tip on a hovered line — only a canvas that
+ *  draws one offers it. */
+function EndPathsSection({ hover = false }: { hover?: boolean }) {
+  const shown = usePreferencesStore((s) => s.showEndPaths) ?? true
+  const toggle = usePreferencesStore((s) => s.toggleEndPaths)
+  const onHover = usePreferencesStore((s) => s.showEndPathsOnHover) ?? true
+  const toggleOnHover = usePreferencesStore((s) => s.toggleEndPathsOnHover)
+  const on = [shown, hover && shown && onHover].filter(Boolean).length
+  return (
+    <CollapsibleSection id="relationship-ends" icon={FolderTree} title="Where ends sit" summary={`${on} on`}>
+      <div className="pt-1.5 space-y-1.5">
+        <ToggleRow
+          label="Show where each end sits"
+          description="Each end’s containers, top first — wherever a relationship is shown or reviewed"
+          icon={FolderTree}
+          active={shown}
+          onClick={toggle}
+          accent="cyan"
+        />
+        {hover && (
+          <ToggleRow
+            label="In the tip on a hovered line"
+            description={shown ? 'Where both ends sit, while you point at a line' : 'Turn on the switch above first'}
+            icon={MousePointer2}
+            active={shown && onHover}
+            onClick={toggleOnHover}
+            accent="cyan"
+            disabled={!shown}
+          />
+        )}
+      </div>
+    </CollapsibleSection>
   )
 }

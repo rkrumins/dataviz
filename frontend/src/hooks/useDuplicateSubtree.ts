@@ -36,6 +36,7 @@ import { useGraphProvider } from '@/providers/GraphProviderContext'
 import { normalizeEdgeType } from '@/store/schema'
 import { ensureDraftOpen } from '@/features/versioning/model/ensureDraftOpen'
 import { generateId } from '@/lib/utils'
+import { endLabelOf } from '@/lib/endLabel'
 import {
   planDuplicate,
   type DuplicateSourceNode,
@@ -106,9 +107,37 @@ interface DuplicateSnapshot {
 /** One copy made: the original it copies, and the copy's staged urn. */
 export interface NodeCopy { originalId: string; originalUrn: string; copyUrn: string }
 
+/**
+ * The column placements a duplicate writes, `layer → copies`. Only a copy whose original sits apart
+ * from its own parent takes one: a top-level original (`fallbackLayer` when it isn't drawn), or one
+ * split out into another column. Every other copy follows its (copied) parent by containment, as a
+ * created child does. Placed, it would be one of the view's placements, which a curated view's next
+ * read (the reload after Save) loads flat, as a top-level entity of the column.
+ * `anchors`: an anchored column's anchor (urn → layer), the column itself rather than a drawn row.
+ */
+export function copyPlacements(
+  copies: readonly NodeCopy[],
+  layerOf: ReadonlyMap<string, string>,
+  parentOf: ReadonlyMap<string, string>,
+  anchors: ReadonlyMap<string, string>,
+  fallbackLayer: string | undefined,
+): Map<string, string[]> {
+  const byLayer = new Map<string, string[]>()
+  for (const { originalId, copyUrn } of copies) {
+    const layer = layerOf.get(originalId)
+    const parent = parentOf.get(originalId)
+    const placed = parent === undefined
+      ? layer ?? fallbackLayer
+      : layer !== (layerOf.get(parent) ?? anchors.get(parent)) ? layer : undefined
+    if (!placed) continue
+    byLayer.set(placed, [...(byLayer.get(placed) ?? []), copyUrn])
+  }
+  return byLayer
+}
+
 export interface UseDuplicateSubtreeOptions {
   /** Every staged copy (root + every descendant), told once when the copy is staged, so a layered
-   *  canvas can assign each to its original's layer in one layout write. */
+   *  canvas can place the ones that need it (see `copyPlacements`) in one layout write. */
   onNodesCopied?: (copies: NodeCopy[]) => void
 }
 
@@ -372,7 +401,7 @@ export function useDuplicateSubtree(opts?: UseDuplicateSubtreeOptions): UseDupli
         type: 'create_edge',
         targetId: tempId,
         after: { edgeType: edgeStep.edgeType, source: src, target: tgt },
-        summary: `Create ${edgeStep.edgeType} edge ${src} → ${tgt} (duplicated)`,
+        summary: `Create ${edgeStep.edgeType} edge ${endLabelOf(src)} → ${endLabelOf(tgt)} (duplicated)`,
         apply: async ({ provider: p, resolveTempId }) => {
           if (!p) return // local-only (no backend) — accept optimistically
           const resolvedSrc = resolveTempId(src) ?? src

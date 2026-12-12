@@ -441,6 +441,9 @@ export interface DiffTreeNode {
   deleted: boolean
   before?: Record<string, unknown> | null
   after?: Record<string, unknown> | null
+  /** A relationship's: where each of its ends sits, top down. */
+  sourcePath?: string[] | null
+  targetPath?: string[] | null
 }
 
 /** Top of the hierarchical diff: capped top-level groups + global counts (== the flat
@@ -1577,6 +1580,11 @@ export interface BootstrapReviewConnection {
   edgeType: string | null
   source: string | null
   target: string | null
+  /** Each end's name and type, as the copy wrote it; absent where it holds no item for the end. */
+  sourceName?: string | null
+  sourceType?: string | null
+  targetName?: string | null
+  targetType?: string | null
   versions: BootstrapReviewVersion[]
   /** The properties its versions disagree on ({@link CONFIDENCE_PICK} for its confidence). */
   clashing: string[]
@@ -1593,6 +1601,11 @@ export interface BootstrapReviewValue {
   edgeType?: string | null
   source?: string | null
   target?: string | null
+  /** Each end's name and type, as the copy wrote it; absent where it holds no item for the end. */
+  sourceName?: string | null
+  sourceType?: string | null
+  targetName?: string | null
+  targetType?: string | null
   property: string
   problem: 'nan' | 'infinity' | 'nul' | 'unsupported'
   storedAs: string
@@ -1608,7 +1621,8 @@ export interface BootstrapReview {
     versions: number
     copies: number
     sample: Array<{ entityId: string; edgeType: string | null; source: string | null;
-      target: string | null; versions: number; copies: number }>
+      target: string | null; sourceName?: string | null; sourceType?: string | null;
+      targetName?: string | null; targetType?: string | null; versions: number; copies: number }>
   }
   values: {
     count: number
@@ -2850,6 +2864,9 @@ export interface ChangeListRow {
   fields?: ChangeFieldSummary | null
   /** Asked for with `paths`: its containers' names, top down. */
   path?: string[] | null
+  /** Asked for with `paths`, on a relationship: where each of its ends sits, top down. */
+  sourcePath?: string[] | null
+  targetPath?: string[] | null
 }
 
 /** A change's fields at a glance, as the server summarizes them (`change_csv.field_summary`). */

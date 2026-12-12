@@ -185,6 +185,13 @@ export function fromRevisionChanges(changes: readonly RevisionChange[]): FieldCh
   return [...out, ...props.sort(byFolderThenName)]
 }
 
+/** A relationship's fields, less what an ends card above them already says: its type and ends,
+ *  where they only came or went with it. An end that changed stays a row. */
+const END_LABELS = new Set(['Relationship', 'From', 'To'])
+export function withoutEnds(fields: readonly FieldChange[]): FieldChange[] {
+  return fields.filter((f) => f.folder || f.kind === 'changed' || !END_LABELS.has(f.label))
+}
+
 /** "2 changed · 1 added" — how a list of field changes reads in a line. */
 export function fieldChangeCounts(fields: readonly FieldChange[]): Record<FieldChange['kind'], number> {
   const n = { added: 0, changed: 0, removed: 0 }

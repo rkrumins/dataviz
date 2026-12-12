@@ -24,9 +24,10 @@ beforeAll(() => {
 })
 
 vi.mock('@/lib/queryClient', () => ({ getQueryClient: () => ({ removeQueries: vi.fn(), invalidateQueries: vi.fn() }) }))
-vi.mock('@/providers/GraphProviderContext', () => ({
-  useGraphProvider: () => ({ getNodes: vi.fn().mockResolvedValue([]) }),
-}))
+vi.mock('@/providers/GraphProviderContext', () => {
+  const provider = { getNodes: vi.fn().mockResolvedValue([]) }
+  return { useGraphProvider: () => provider, useGraphProviderIfAvailable: () => provider }
+})
 vi.mock('@/hooks/useDataSourceSchema', () => ({
   useDataSourceSchema: () => ({
     entityTypes: [{

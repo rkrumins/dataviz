@@ -23,6 +23,8 @@ import { fieldsOfChange, summarizeFields } from '../model/fieldDiff'
 import { entityTypeStyle } from '@/components/canvas/property-manager/entityTypeStyles'
 import { treeLeafToChange } from '../model/changeTreeModel'
 import { useChangeTreeExpansion, type FetchChildren } from '../hooks/useChangeTreeExpansion'
+import { RelationshipEnds, RelationshipIcon, RelationshipSub } from '@/components/panels/shell/RelationshipEnds'
+import { useEndPathsShown } from '@/hooks/useEndPathsShown'
 
 const pluralize = (type: string, n: number) => (n === 1 || /s$/i.test(type) ? type : `${type}s`)
 
@@ -116,6 +118,10 @@ function LeafRow({ node, depth, origin }: { node: DiffTreeNode; depth: number; o
   const meta = STATUS_META[status]
   const change = useMemo(() => treeLeafToChange(node, origin), [node, origin])
   const summary = useMemo(() => summarizeFields(fieldsOfChange(change)), [change])
+  const edge = node.entityKind === 'edge'
+  // The server names a relationship "Source → Target": its ends, for the card it opens to.
+  const names = edge ? node.label.split(' → ') : []
+  const ends = names.length === 2 ? { from: names[0], to: names[1] } : null
   return (
     <div className={cn('rounded-lg border-l-2 bg-canvas-overlay/40', meta.accent)}>
       <button onClick={() => setLevel((l) => (l === 0 ? 1 : 0))} aria-expanded={open}
@@ -123,22 +129,36 @@ function LeafRow({ node, depth, origin }: { node: DiffTreeNode; depth: number; o
         <Indent depth={depth} />
         <ChevronRight className={cn('w-3.5 h-3.5 text-ink-muted/60 transition-transform shrink-0', open && 'rotate-90')} />
         <meta.Icon className={cn('w-3.5 h-3.5 shrink-0', meta.text)} />
-        {node.entityKind === 'edge' ? (
-          <Spline className="w-3.5 h-3.5 shrink-0 text-ink-muted/70" />
+        {edge ? (
+          <RelationshipIcon type={node.entityType} />
         ) : node.entityType ? (
           <span className="w-2 h-2 rounded-full shrink-0" style={{ background: entityTypeStyle(node.entityType).ring }} />
         ) : null}
-        <span className="min-w-0 flex-1 flex items-baseline gap-2">
-          <span className="text-sm text-ink truncate">{node.label}</span>
-          <ChangeSummary summary={summary} status={status} kind={node.entityKind === 'edge' ? 'edge' : 'node'} className="min-w-0" />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-baseline gap-2 min-w-0">
+            <span className="text-sm text-ink truncate">{node.label}</span>
+            <ChangeSummary summary={summary} status={status} kind={edge ? 'edge' : 'node'} className="min-w-0" />
+          </span>
+          {edge && <span className="flex min-w-0 mt-0.5 text-[11px]"><RelationshipSub type={node.entityType} from={node.sourcePath ?? undefined} to={node.targetPath ?? undefined} /></span>}
         </span>
       </button>
       {open && (
-        <div className="px-2.5 pb-2" style={{ paddingLeft: depth * 14 + 28 }}>
-          <EntityDiff change={change} depth={level === 1 ? 'key' : 'all'} onShowAll={() => setLevel(2)} />
+        <div className="px-2.5 pb-2 space-y-2" style={{ paddingLeft: depth * 14 + 28 }}>
+          {ends && <LeafEnds node={node} ends={ends} />}
+          <EntityDiff change={change} depth={level === 1 ? 'key' : 'all'} onShowAll={() => setLevel(2)} endsShown={!!ends} />
         </div>
       )}
     </div>
+  )
+}
+
+/** An opened relationship: its two ends, named and placed as of the change. */
+function LeafEnds({ node, ends }: { node: DiffTreeNode; ends: { from: string; to: string } }) {
+  const shown = useEndPathsShown()
+  return (
+    <RelationshipEnds edgeType={node.entityType ?? ''}
+      from={{ name: ends.from, path: shown && node.sourcePath ? node.sourcePath : null }}
+      to={{ name: ends.to, path: shown && node.targetPath ? node.targetPath : null }} />
   )
 }
 

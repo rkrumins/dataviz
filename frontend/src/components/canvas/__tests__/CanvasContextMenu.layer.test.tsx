@@ -81,6 +81,14 @@ describe('CanvasContextMenu — layer target', () => {
     expect(m.onRecolor).toHaveBeenCalledWith(LAYER_COLORS[4])
   })
 
+  it('in a draft this person cannot change the layout in: says why, and offers no edit', () => {
+    open(model({ canEdit: false, onStartEditing: undefined, lockedReason: 'Only editors of this view can change its columns.' }))
+    expect(screen.getByText('Only editors of this view can change its columns.')).toBeInTheDocument()
+    expect(screen.queryByText(/Layers change in a draft/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /Start editing to change layers/ })).toBeNull()
+    expect(screen.queryByRole('radio')).toBeNull()
+  })
+
   it('outside a draft: explains, offers fold and Start editing, and nothing that edits', () => {
     const m = model({ canEdit: false })
     open(m)

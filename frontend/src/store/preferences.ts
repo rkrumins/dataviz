@@ -257,6 +257,14 @@ interface PreferencesState {
   /** Arrowheads on lineage lines (Display › Direction). */
   showEdgeDirection: boolean
   toggleEdgeDirection: () => void
+  /** Where each end of a relationship sits — its containers, top first — wherever relationships
+   *  are listed or opened: drawers, the Edge Explorer, linking, Review & Save, change lists
+   *  (Display › Relationships). A person's own, like every reading aid. */
+  showEndPaths: boolean
+  toggleEndPaths: () => void
+  /** …and in the tip on a hovered line, too (only while `showEndPaths` is on). */
+  showEndPathsOnHover: boolean
+  toggleEndPathsOnHover: () => void
   /** Incoming (upstream) and outgoing (downstream) lineage colours — one pair
    *  for every surface (lib/lineageDirectionColors.ts). */
   lineageDirectionColors: LineageDirectionColors
@@ -594,6 +602,10 @@ export const usePreferencesStore = create<PreferencesState>()(
       toggleConnectedTrays: () => set((state) => ({ showConnectedTrays: !state.showConnectedTrays })),
       showEdgeDirection: true,
       toggleEdgeDirection: () => set((state) => ({ showEdgeDirection: !(state.showEdgeDirection ?? true) })),
+      showEndPaths: true,
+      toggleEndPaths: () => set((state) => ({ showEndPaths: !(state.showEndPaths ?? true) })),
+      showEndPathsOnHover: true,
+      toggleEndPathsOnHover: () => set((state) => ({ showEndPathsOnHover: !(state.showEndPathsOnHover ?? true) })),
       lineageDirectionColors: DEFAULT_LINEAGE_DIRECTION_COLORS,
       setLineageDirectionColors: (lineageDirectionColors) => set({ lineageDirectionColors }),
       lineagePortSides: 'direction',

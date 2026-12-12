@@ -20,7 +20,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ArrowRight, Check, Download, GitMerge, Loader2, Search, ShieldCheck, X } from 'lucide-react'
+import { Check, Download, GitMerge, Loader2, Search, ShieldCheck, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Backdrop } from '@/components/ui/Backdrop'
 import {
@@ -28,6 +28,7 @@ import {
 } from '@/services/versioningApiService'
 import { useBootstrapReview, useSaveBootstrapReviewChoice } from '../hooks/useVersioning'
 import { effectiveRule, propertyNames, resolveCopies, type ReviewPolicy } from '../model/reviewResolution'
+import { ConnectionEnds } from './ConnectionEnds'
 
 function fmt(v: unknown): { text: string; muted: boolean } {
   if (v === undefined) return { text: '—', muted: true }
@@ -238,11 +239,7 @@ function ConnectionCard({
   return (
     <section className="rounded-xl border border-glass-border bg-canvas-elevated/30" aria-label={`Connection ${item.entityId}`}>
       <header className="flex items-center gap-2 px-3.5 py-2.5 border-b border-glass-border/60 flex-wrap">
-        <span className="min-w-0 truncate font-mono text-[11px] text-ink-secondary" title={item.source ?? ''}>{item.source}</span>
-        <ArrowRight className="w-3 h-3 text-ink-muted shrink-0" />
-        <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-black/[0.04] dark:bg-white/[0.06] text-ink-muted">{item.edgeType}</span>
-        <ArrowRight className="w-3 h-3 text-ink-muted shrink-0" />
-        <span className="min-w-0 truncate font-mono text-[11px] text-ink-secondary" title={item.target ?? ''}>{item.target}</span>
+        <span className="min-w-0 inline-flex items-center gap-1.5 text-[12px]"><ConnectionEnds c={item} /></span>
         <span className="ml-auto inline-flex items-center gap-2 text-[11px] text-ink-muted">
           {state === 'saving' && <span className="inline-flex items-center gap-1" role="status"><Loader2 className="w-3 h-3 animate-spin" aria-hidden /> Saving</span>}
           {state === 'saved' && <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400" role="status"><Check className="w-3 h-3" aria-hidden /> Saved</span>}

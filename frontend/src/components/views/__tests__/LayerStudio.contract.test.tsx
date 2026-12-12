@@ -26,7 +26,7 @@ vi.mock('@/lib/queryClient', () => ({ getQueryClient: () => ({ removeQueries: vi
 const { getChildrenWithEdges } = vi.hoisted(() => ({ getChildrenWithEdges: vi.fn() }))
 vi.mock('@/providers/GraphProviderContext', () => {
   const provider = { getNodes: vi.fn().mockResolvedValue([]), getChildrenWithEdges }
-  return { useGraphProvider: () => provider }
+  return { useGraphProvider: () => provider, useGraphProviderIfAvailable: () => provider }
 })
 
 const entityType = (id: string, plural: string) => ({

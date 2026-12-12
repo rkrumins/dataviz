@@ -19,6 +19,7 @@ import { queuePosition, resumeNote, type ImportPreviewRow, type Job } from '@/se
 import { pluralize } from '@/features/view-transfer/format'
 import { sameDataTarget, useImportSession, type ExistingDataTarget } from './importSession'
 import { useDraftStaging } from './useDraftStaging'
+import { PreviewRowLabel } from '@/features/import-export/PreviewRowLabel'
 
 /** "Read 12,000 rows · applied 4,000 of 12,000" for the data's import job, as far as it has got. */
 function dataProgress(job: Job | null | undefined): string | null {
@@ -228,7 +229,7 @@ function PreviewRow({ row }: { row: ImportPreviewRow }) {
     <li className="flex items-start gap-3 px-4 py-2">
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
-          <span className="text-xs font-medium text-ink truncate">{row.label || `Row ${row.rowIndex + 1}`}</span>
+          <PreviewRowLabel row={row} />
           <span className="text-[10px] uppercase tracking-wide text-ink-muted shrink-0">{row.kind === 'edge' ? 'relationship' : 'entity'}</span>
         </div>
         {row.status === 'invalid' && row.reasons?.[0] && (
