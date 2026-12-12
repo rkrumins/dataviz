@@ -538,6 +538,26 @@ describe('when the copy holds what history cannot keep exactly as it is', () => 
     expect(screen.getByText(/the source graph is not changed/)).toBeInTheDocument()
   })
 
+  it('names a held connection by its ends and readable type, keeping the id on hover', async () => {
+    render_({ ...paused, review: { ...REVIEW,
+      copies: { ...REVIEW.copies, sample: [
+        { ...REVIEW.copies.sample[0], sourceName: 'Orders', sourceType: 'Table', targetName: 'Revenue', targetType: 'Table' },
+        { entityId: 'urn:c|FEEDS|urn:d', edgeType: 'FEEDS', source: 'urn:c', target: 'urn:d', versions: 2, copies: 2 },
+      ] },
+      values: { ...REVIEW.values, sample: [{ entityId: 'e1', seq: 0, entityKind: 'edge', edgeType: 'DATA_FLOWS_TO',
+        source: 'urn:a', target: 'urn:b', sourceName: 'Orders', targetName: 'Revenue', property: 'note',
+        problem: 'nul', storedAs: 'x' }] } } })
+    const held = screen.getByRole('region', { name: 'Connections held more than once' })
+    const [named, unnamed] = within(held).getAllByRole('listitem')
+    expect(named).toHaveTextContent('Orders')
+    expect(named).toHaveTextContent('Calls')
+    expect(named).not.toHaveTextContent('urn:a')
+    fireEvent.mouseEnter(within(named).getByText('Orders').parentElement!)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('urn:a')
+    expect(unnamed).toHaveTextContent('urn:c')                       // no item for its ends: the ids
+    expect(screen.getByText('Orders → Data flows to → Revenue')).toBeInTheDocument()
+  })
+
   it('continues only once every kind held is decided, then asks, and sends the list it was shown', () => {
     render_(paused)
     const steps = screen.getByRole('list', { name: 'Review steps' })

@@ -38,6 +38,7 @@ const CONNECTIONS: BootstrapReviewConnection[] = [
   {
     entityId: 'urn:li:dataset:orders|FEEDS|urn:li:dataset:revenue', edgeType: 'FEEDS',
     source: 'urn:li:dataset:orders', target: 'urn:li:dataset:revenue',
+    sourceName: 'Orders', sourceType: 'Table', targetName: 'Revenue', targetType: 'Table',
     versions: [
       { seq: 1, count: 2, ids: ['f1', 'f7'], confidence: 0.9,
         properties: { 'my prop': 'val1', schedule: 'hourly', owner: 'ana', since: '2024-01-01' } },
@@ -63,7 +64,7 @@ const VALUES: BootstrapReviewValue[] = [
   { entityId: 'urn:li:dataset:orders', seq: 0, entityKind: 'node', name: 'Orders', property: 'score',
     problem: 'nan', storedAs: 'NaN' },
   { entityId: 'f1', seq: 0, entityKind: 'edge', edgeType: 'FEEDS', source: 'urn:li:dataset:orders',
-    target: 'urn:li:dataset:revenue', property: 'note', problem: 'nul', storedAs: 'checked by ops' },
+    target: 'urn:li:dataset:revenue', sourceName: 'Orders', targetName: 'Revenue', property: 'note', problem: 'nul', storedAs: 'checked by ops' },
 ]
 
 const REVIEW_JOB: BootstrapJob = {
@@ -74,7 +75,8 @@ const REVIEW_JOB: BootstrapJob = {
     copies: {
       connections: 37, versions: 81, copies: 96,
       sample: CONNECTIONS.map((c) => ({ entityId: c.entityId, edgeType: c.edgeType, source: c.source,
-        target: c.target, versions: c.versions.length, copies: c.versions.reduce((n, v) => n + v.count, 0) })),
+        target: c.target, sourceName: c.sourceName, sourceType: c.sourceType, targetName: c.targetName,
+        targetType: c.targetType, versions: c.versions.length, copies: c.versions.reduce((n, v) => n + v.count, 0) })),
     },
     values: { count: 12, items: 9, byProblem: { nan: 9, nul: 3 }, sample: VALUES },
     decision: null,

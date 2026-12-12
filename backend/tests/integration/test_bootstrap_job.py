@@ -1129,6 +1129,8 @@ async def _run_properties() -> None:
     review = status["review"]
     assert review["copies"]["connections"] == 2 and review["copies"]["versions"] == 4
     assert review["values"]["count"] == 0 and review["decision"] is None
+    assert {(c["sourceName"], c["targetName"]) for c in review["copies"]["sample"]
+            if c["entityId"] == "urn:a|CALLS|urn:b"} == {("a", "b")}, "the card's sample is named too"
     assert await _counts(gid, await _commit_id(gid)) == (3, 2), \
         "held connections are out of the copy; k1 and k2 say the same under ids of their own"
     page = await review_page(data_source_id=d, kind="copies")
@@ -1139,6 +1141,8 @@ async def _run_properties() -> None:
         (1, 1, {"at": "mon", "who": "ana"}), (2, 1, {"at": "tue"})], \
         "the first said again under its own id folded as it was read"
     assert calls["clashing"] == ["at", "who"]
+    assert (calls["sourceName"], calls["sourceType"], calls["targetName"], calls["targetType"]) == (
+        "a", "Table", "b", "Table"), "each end named as the copy wrote it, not just its id"
     assert (await review_page(data_source_id=d, kind="copies", q="M2"))["items"][0]["entityId"] == "m1"
     lines = "".join([c async for c in await review_csv(data_source_id=d, kind="copies")]).splitlines()
     assert lines[0].startswith("connection,version,copies") and len(lines) == 5
@@ -1187,9 +1191,13 @@ async def _run_properties() -> None:
     assert review["values"]["count"] == 3 and review["values"]["byProblem"] == {
         "nan": 1, "nul": 1, "infinity": 1}
     assert review["copies"]["connections"] == 0
+    assert [(v.get("sourceName"), v.get("targetName")) for v in review["values"]["sample"]
+            if v["entityId"] == "v1"] == [("v", "w")]
     items = (await review_page(data_source_id=d, kind="values"))["items"]
     assert sorted((i["entityId"], i["property"], i["storedAs"]) for i in items) == [
         ("urn:v", "note", "ab"), ("urn:v", "score", "NaN"), ("v1", "hi", "Infinity")]
+    assert [(i.get("sourceName"), i.get("targetName")) for i in items if i["entityId"] == "v1"] == [
+        ("v", "w")], "a connection's ends are named; an item's value has none"
     with pytest.raises(ValueError):
         await decide_review(data_source_id=d, fingerprint=review["fingerprint"], actor="alice")
     await decide_review(data_source_id=d, fingerprint=review["fingerprint"], actor="alice",

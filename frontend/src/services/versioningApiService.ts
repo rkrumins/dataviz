@@ -1580,6 +1580,11 @@ export interface BootstrapReviewConnection {
   edgeType: string | null
   source: string | null
   target: string | null
+  /** Each end's name and type, as the copy wrote it; absent where it holds no item for the end. */
+  sourceName?: string | null
+  sourceType?: string | null
+  targetName?: string | null
+  targetType?: string | null
   versions: BootstrapReviewVersion[]
   /** The properties its versions disagree on ({@link CONFIDENCE_PICK} for its confidence). */
   clashing: string[]
@@ -1596,6 +1601,11 @@ export interface BootstrapReviewValue {
   edgeType?: string | null
   source?: string | null
   target?: string | null
+  /** Each end's name and type, as the copy wrote it; absent where it holds no item for the end. */
+  sourceName?: string | null
+  sourceType?: string | null
+  targetName?: string | null
+  targetType?: string | null
   property: string
   problem: 'nan' | 'infinity' | 'nul' | 'unsupported'
   storedAs: string
@@ -1611,7 +1621,8 @@ export interface BootstrapReview {
     versions: number
     copies: number
     sample: Array<{ entityId: string; edgeType: string | null; source: string | null;
-      target: string | null; versions: number; copies: number }>
+      target: string | null; sourceName?: string | null; sourceType?: string | null;
+      targetName?: string | null; targetType?: string | null; versions: number; copies: number }>
   }
   values: {
     count: number

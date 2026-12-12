@@ -735,7 +735,10 @@ ontology, and fails closed for blank models (**422 `ontology_required`**, **503
   values: {count, byProblem, sample}, decision}`). `GET /bootstrap/review?dataSourceId=…&kind=
   copies|values&after&limit(50, max 500)&q` (`_READ`) pages it — each connection with its versions
   side by side, the properties they disagree on (`clashing`) and a person's `choice` — or with
-  `format=csv` the whole list; **404** when nothing was held, kept after the job ends.
+  `format=csv` the whole list; **404** when nothing was held, kept after the job ends. A
+  connection, and a value on one, here and in `review`'s samples, also carries `sourceName`,
+  `sourceType`, `targetName` and `targetType`: each end as the copy wrote it, absent for an end it
+  holds no item for.
   `PUT /bootstrap/review/choice?dataSourceId=…` `{entityId, choice}` (`_MANAGE`) saves one
   connection's choice — `{rule: keep_first|keep|merge, keep, excludeCopies, values:{property:
   version}, excludeProperties}`, null clears it — while the job waits (**409
