@@ -31,6 +31,7 @@ import { saveStagedChangesToDraft } from '../model/saveStagedChangesToDraft'
 import { mapSaveProblems } from '../model/saveProblems'
 import { markConflicts } from '../model/mapConflicts'
 import { copyStagedToNewDraft } from '../model/copyStagedToNewDraft'
+import { forgetAncestry } from '@/hooks/usePlacementAncestry'
 
 export interface CanvasEditGate {
   /** The canvas-versioning scope: the view's own workspace (see canvasScopeWorkspaceId). */
@@ -116,6 +117,8 @@ export function useDraftSave(host: DraftSaveHost): () => Promise<boolean> {
         // Clear only what this save carried (a change staged while it ran stays); no discard
         // hooks run, so the optimistic canvas is kept.
         useStagedChangesStore.getState().clearSaved(stagedChangeList.map(c => c.id))
+        // Where entities sit may have changed: paths shown for relationship ends are asked again.
+        forgetAncestry()
         // A save creates a new draft commit that every versioning surface must reflect — the
         // cumulative branch diff (Changes tab), the commit log (Commits tab), and per-entity
         // history. Invalidate the whole versioning namespace so saved changes appear at once

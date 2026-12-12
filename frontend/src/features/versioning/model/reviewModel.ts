@@ -11,6 +11,7 @@
  */
 import { stagedChangeColor, type StagedChange, type StagedChangeType } from '@/store/stagedChangesStore'
 import { toPayloadShape } from '@/lib/nodeFields'
+import { formatUrnLabel } from '@/lib/urnLabels'
 import { nodeUpdatePatch, propertiesPatch } from './stagedChangesToOps'
 import type { ChangeStatus } from './changeModel'
 import { fieldLabel, propertyChange as property, type FieldChange } from './fieldDiff'
@@ -31,13 +32,22 @@ export interface ReviewGroup {
   typeId?: string
   /** A relationship's type. */
   edgeType?: string
-  /** A relationship's two ends, by id. */
-  ends?: { source: string; target: string }
+  /** A relationship's two ends: by id, named, and typed where the canvas knows. */
+  ends?: RelationshipEndIds
   status: ChangeStatus
   changes: StagedChange[]
   sentence: Sentence
   /** The canvas node to jump to, if there is one. */
   revealId?: string
+}
+
+export interface RelationshipEndIds {
+  source: string
+  target: string
+  sourceName?: string
+  targetName?: string
+  sourceType?: string
+  targetType?: string
 }
 
 export interface NameLookup {
@@ -55,6 +65,12 @@ const asObj = (v: unknown): Record<string, unknown> =>
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v : undefined)
 
 const labelOf = (d: Record<string, unknown>) => str(d.label) ?? str(d.displayName) ?? str(d.name)
+/** An entity's name for a person to read: the lookup's, or else its id's readable tail — never a
+ *  raw urn. */
+const readable = (nameOf: NameLookup['nameOf'], id: string) => {
+  const name = nameOf(id)
+  return name === id ? formatUrnLabel(id) : name
+}
 
 function statusOf(type: StagedChangeType): ChangeStatus {
   const c = stagedChangeColor(type)
@@ -101,7 +117,8 @@ export function fieldChanges(change: StagedChange): FieldChange[] {
 }
 
 /** The sentence for one change — or its summary, where it carries too little to say more. */
-export function sentenceFor(change: StagedChange, { nameOf }: NameLookup): Sentence {
+export function sentenceFor(change: StagedChange, lookup: NameLookup): Sentence {
+  const nameOf = (id: string) => readable(lookup.nameOf, id)
   const after = asObj(change.after)
   const before = asObj(change.before)
   const id = change.targetUrn ?? change.targetId
@@ -152,7 +169,7 @@ export function sentenceFor(change: StagedChange, { nameOf }: NameLookup): Sente
       const as = e.type ? ` as ${e.type}` : ''
       if (change.type === 'create_edge') return ['Connected ', src, ' → ', tgt, as]
       if (change.type === 'delete_edge') return ['Disconnected ', src, ' → ', tgt]
-      if (change.type === 'reverse_edge') return ['Reversed ', src, ' → ', tgt, ' — it now runs from ', tgt]
+      if (change.type === 'reverse_edge') return ['Reversed ', src, ' → ', tgt, ' — it now runs from ', tgt, ' to ', src]
       return ['Edited the link ', src, ' → ', tgt]
     }
     default:
@@ -172,7 +189,7 @@ class Group implements ReviewGroup {
   name: string
   typeId?: string
   edgeType?: string
-  ends?: { source: string; target: string }
+  ends?: RelationshipEndIds
   status: ChangeStatus
   changes: StagedChange[]
   revealId?: string
@@ -224,14 +241,19 @@ export function buildReviewGroups(changes: readonly StagedChange[], lookup: Name
     const afterName = str(asObj(c.after).displayName)
       ?? (known !== key ? known : labelOf(asObj(c.after)) ?? labelOf(asObj(c.before)) ?? labelOf(asObj(asObj(asObj(c.before).node).data)))
     const ends = kind === 'edge' ? edgeOf(c) : null
+    const endIds: RelationshipEndIds | undefined = ends?.source && ends.target ? {
+      source: ends.source, target: ends.target,
+      sourceName: readable(lookup.nameOf, ends.source), targetName: readable(lookup.nameOf, ends.target),
+      sourceType: lookup.typeOf?.(ends.source), targetType: lookup.typeOf?.(ends.target),
+    } : undefined
     groups.set(`${kind}:${key}`, new Group({
       key,
       kind,
       name: kind === 'node' ? (afterName ?? lookup.nameOf(key))
-        : ends?.source && ends.target ? `${lookup.nameOf(ends.source)} → ${lookup.nameOf(ends.target)}` : c.summary,
+        : endIds ? `${endIds.sourceName} → ${endIds.targetName}` : c.summary,
       typeId: kind === 'node' ? (str(asObj(c.after).entityType) ?? lookup.typeOf?.(key)) : undefined,
       edgeType: ends?.type,
-      ends: ends?.source && ends.target ? { source: ends.source, target: ends.target } : undefined,
+      ends: endIds,
       status: statusOf(c.type),
       changes: [c],
       revealId: kind === 'node' && c.type !== 'delete_entity' ? key : undefined,

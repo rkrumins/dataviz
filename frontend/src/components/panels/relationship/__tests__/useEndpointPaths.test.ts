@@ -34,7 +34,7 @@ beforeEach(() => {
   useCanvasStore.setState({ nodes: [], edges: [] })
 })
 
-const names = (path: readonly { displayName: string }[] | undefined) => path?.map((a) => a.displayName)
+const names = (path: readonly { displayName: string }[] | null | undefined) => path?.map((a) => a.displayName)
 
 describe('useEndpointPaths', () => {
   it('asks the data source where a saved end sits, top first; a root sits nowhere', async () => {
@@ -73,3 +73,31 @@ describe('useEndpointPaths', () => {
 
 const IDS_SAVED = ['orders', 'platform']
 const IDS_STAGED = ['urn:staged:t']
+
+describe('useEndpointPaths — the reader turned paths off', () => {
+  it('asks nothing, and says nothing of where either end sits', async () => {
+    const { usePreferencesStore } = await import('@/store/preferences')
+    usePreferencesStore.setState({ showEndPaths: false })
+    try {
+      const { result } = renderHook(() => useEndpointPaths(IDS_SAVED))
+      expect(result.current.get('orders')).toBeNull()
+      await new Promise((r) => setTimeout(r, 10))
+      expect(h.provider!.getAncestorChains).not.toHaveBeenCalled()
+    } finally {
+      usePreferencesStore.setState({ showEndPaths: true })
+    }
+  })
+
+  it('the hover tip has its own switch, under the first', async () => {
+    const { usePreferencesStore } = await import('@/store/preferences')
+    usePreferencesStore.setState({ showEndPathsOnHover: false })
+    try {
+      const hover = renderHook(() => useEndpointPaths(IDS_SAVED, 'hover'))
+      expect(hover.result.current.get('orders')).toBeNull()
+      const lists = renderHook(() => useEndpointPaths(IDS_SAVED))
+      await waitFor(() => expect(lists.result.current.get('orders')).toBeTruthy())
+    } finally {
+      usePreferencesStore.setState({ showEndPathsOnHover: true })
+    }
+  })
+})

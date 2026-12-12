@@ -46,6 +46,11 @@ five times the changes.
 
 ### Changed
 
+- **Where an entity sits is looked up once.** Every drawer, tip, list and canvas asks for the
+  containers above an entity through one shared lookup per data source, batched, instead of each
+  asking again: hovering a line or reopening a drawer no longer sends a request each time. Saving
+  a draft asks again. An end that is no longer in the graph shows its name without containers,
+  rather than "…" for good.
 - **A relationship keeps its id from one environment to the next.** Importing an export or a View
   package (dev → UAT → prod) kept each node's `urn:uuid:` id but gave each new relationship an id
   derived from its ends, so the same relationship had a different id in each environment. A new

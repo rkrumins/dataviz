@@ -58,9 +58,8 @@ import { cn } from '@/lib/utils'
 import { edgeTypeCopy } from '@/lib/relationshipLabel'
 import { MOTION } from '@/lib/motion'
 import { useEndpoints, type Endpoint } from './relationship/useEndpoints'
-import { useEndpointPaths } from './relationship/useEndpointPaths'
+import { useEndpointPaths, type EndPaths } from './relationship/useEndpointPaths'
 import { EntityPath } from './shell/EntityPath'
-import type { AncestorRef } from '@/types/search'
 
 // ============================================
 // Types
@@ -692,7 +691,7 @@ interface EdgeCardProps {
     nodeMap: Map<string, LineageNode>
     /** Each end by name, and where it sits (useEndpoints / useEndpointPaths). */
     ends: ReadonlyMap<string, Endpoint>
-    paths: ReadonlyMap<string, readonly AncestorRef[]>
+    paths: EndPaths
     isExpanded: boolean
     isHighlighted: boolean
     onToggleExpand: () => void

@@ -55,6 +55,15 @@ describe('sentenceFor', () => {
     }), lookup))).toBe('Deleted Orders — with 3 items inside it and 2 relationships')
     expect(text(sentenceFor(change({ type: 'move_entity', after: { childId: 'urn:orders', parentId: 'urn:db' } }), lookup)))
       .toBe('Moved Orders inside Warehouse')
+    expect(text(sentenceFor(change({ type: 'reverse_edge', before: { edge: { source: 'urn:orders', target: 'urn:sales' } } }), lookup)))
+      .toBe('Reversed Orders → Sales — it now runs from Sales to Orders')
+  })
+
+  it('names an end the canvas has not loaded by its id’s readable tail, never the raw urn', () => {
+    const groups = buildReviewGroups([change({ type: 'delete_edge', before: { edge: { source: 'urn:li:dataset:orders_raw', target: 'urn:sales' } } })], lookup)
+    expect(groups[0].name).toBe('orders_raw → Sales')
+    expect(groups[0].ends?.sourceName).toBe('orders_raw')
+    expect(text(groups[0].sentence)).toBe('Disconnected orders_raw → Sales')
   })
 
   it('falls back to the change’s own summary when it carries too little to say more', () => {
@@ -79,8 +88,10 @@ describe('buildReviewGroups', () => {
       ['layout', 'a summary', 'modified', 1],
     ])
     expect(groups[0].typeId).toBe('table')
-    // A relationship keeps its ends by id, so its row can say where each sits.
-    expect(groups[2].ends).toEqual({ source: 'urn:orders', target: 'urn:sales' })
+    // A relationship keeps its ends by id, so its row can say where each sits — named and typed.
+    expect(groups[2].ends).toEqual({
+      source: 'urn:orders', target: 'urn:sales', sourceName: 'Orders', targetName: 'Sales', sourceType: 'dataset', targetType: 'dataset',
+    })
     expect(groups[1].ends).toBeUndefined()
     expect(describeScope(groups)).toBe('3 data changes (every view) and 1 view change (only this view)')
     expect(describeScope(groups.slice(0, 1), 'this view and 3 others on Retail')).toBe('1 data change (this view and 3 others on Retail)')

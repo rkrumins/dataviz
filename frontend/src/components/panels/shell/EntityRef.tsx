@@ -8,7 +8,7 @@ import { useEntityColorSet, useEntityTypeLabel } from '@/hooks/useEntityVisual'
 import { cn } from '@/lib/utils'
 import { IconButton } from '@/components/ui/Button'
 import type { Endpoint } from '../relationship/useEndpoints'
-import type { AncestorRef } from '@/types/search'
+import type { EndPaths } from '@/components/panels/relationship/useEndpointPaths'
 import { EntityPath } from './EntityPath'
 
 /** An entity type as a small tag in the type's own colour. */
@@ -52,7 +52,7 @@ export function CopyableId({ id, className }: { id: string; className?: string }
 export function EntityRef({ endpoint, onOpen, paths }: {
   endpoint: Endpoint
   onOpen?: (id: string) => void
-  paths?: ReadonlyMap<string, readonly AncestorRef[]>
+  paths?: EndPaths
 }) {
   return (
     <span className="block min-w-0">

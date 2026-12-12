@@ -45,6 +45,7 @@ import { DraftViewChanges } from './DraftViewChanges'
 import { ReviewerPicker } from './ReviewerPicker'
 import type { ChangeSet } from '../model/changeModel'
 import { refusalCopy } from '../model/provenance'
+import { formatUrnLabel } from '@/lib/urnLabels'
 
 /** Shared values a refused publish lists before it says how many more there are. */
 const UNIQUE_SHOWN = 10
@@ -470,7 +471,7 @@ function FieldViolationRow({ v, onOpen }: { v: FieldViolation; onOpen: () => voi
   const ends = useCanvasStore((s) => {
     if (!edge) return null
     const nodes = nodeIndexOf(s.nodes)
-    const named = (end?: string) => (end ? (nodes.get(end)?.data?.label as string | undefined) || end : '?')
+    const named = (end?: string) => (end ? (nodes.get(end)?.data?.label as string | undefined) || formatUrnLabel(end) : '?')
     return `${named(v.source)} → ${named(v.target)}`
   })
   const name = ends ?? (v.name || v.urn || v.entity_id)

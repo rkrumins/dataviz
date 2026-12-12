@@ -28,9 +28,8 @@ import { DrawerBody, DrawerHeader, DrawerShell } from '../shell/DrawerShell'
 import { DrawerTopBar, KindBadge } from '../shell/DrawerTopBar'
 import { Bridge, Notice, TypeChip } from './RelationshipParts'
 import { useEndpoints, useOpenEndpoint, type Endpoint } from './useEndpoints'
-import { useEndpointPaths } from './useEndpointPaths'
-import { EntityPath } from '../shell/EntityPath'
-import type { AncestorRef } from '@/types/search'
+import { useEndpointPaths, type EndPaths } from './useEndpointPaths'
+import { EndPathsLine } from '../shell/EndPathsLine'
 import type { GraphEdge } from '@/providers/GraphDataProvider'
 import { openInEdgeExplorer, relationshipCopy } from './relationshipModel'
 
@@ -268,7 +267,7 @@ function MemberRow({ member, label, source, target, paths, onOpen }: {
   label: string
   source?: Endpoint
   target?: Endpoint
-  paths: ReadonlyMap<string, readonly AncestorRef[]>
+  paths: EndPaths
   onOpen: () => void
 }) {
   const color = useEdgeVisual(member.edgeType).strokeColor
@@ -294,13 +293,7 @@ function MemberRow({ member, label, source, target, paths, onOpen }: {
             <span className="text-ink-muted flex-shrink-0" aria-hidden>→</span>
             <EndName endpoint={target} id={member.target} />
           </span>
-          {!(fromPath?.length === 0 && toPath?.length === 0) && (
-            <span className="flex items-center gap-1 min-w-0" data-testid="member-paths">
-              <EntityPath path={fromPath} topLevel="Top level" className="max-w-[50%]" />
-              <span className="text-[11px] text-ink-muted flex-shrink-0" aria-hidden>→</span>
-              <EntityPath path={toPath} topLevel="Top level" className="max-w-[50%]" />
-            </span>
-          )}
+          <EndPathsLine from={fromPath} to={toPath} testId="member-paths" />
         </span>
         <ChevronRight className="w-4 h-4 text-ink-muted flex-shrink-0" />
       </button>

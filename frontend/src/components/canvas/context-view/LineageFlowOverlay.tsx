@@ -2658,7 +2658,7 @@ function FocusHitLayer({ visibleEdges, focusNodeId, hoveredEdgeId, highlightedEd
  *  the answers re-render this line alone, not the overlay. */
 function HoverEndPaths({ source, target }: { source: string; target: string }) {
   const ids = useMemo(() => [source, target], [source, target])
-  const paths = useEndpointPaths(ids)
+  const paths = useEndpointPaths(ids, 'hover')
   const from = paths.get(source)
   const to = paths.get(target)
   if (!from?.length && !to?.length) return null

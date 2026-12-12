@@ -4,29 +4,39 @@
  * A saved entity's are asked of the data source (usePlacementAncestry: batched, draft-aware through
  * the provider). One still staged — a temp urn no server knows — climbs the canvas's own containment
  * links to its first saved ancestor, whose path the data source gives. An absent id is not known
- * yet: show "…", never a wrong path. Pass a memoised `ids` array.
+ * yet: show "…", never a wrong path. null: the data source doesn't hold it now (deleted) — say
+ * nothing of where it sits. Pass a memoised `ids` array.
+ *
+ * Where the reader has turned paths off (Display › Relationships; `where` names which switch), nothing
+ * is asked and every end is null: each surface leaves its path out.
  */
 import { useMemo } from 'react'
 import { useCanvasStore, type LineageEdge, type LineageNode } from '@/store/canvas'
 import { usePersonaStore } from '@/store/persona'
 import { isContainmentEdgeType, normalizeEdgeType } from '@/store/schema'
 import { useViewContainmentEdgeTypes } from '@/hooks/useViewSchema'
-import { usePlacementAncestry } from '@/hooks/usePlacementAncestry'
+import { useAncestry } from '@/hooks/usePlacementAncestry'
+import { useEndPathsShown } from '@/hooks/useEndPathsShown'
 import { resolveEntityName } from '@/lib/entityDisplayName'
 import { isTempUrn } from '@/components/canvas/context-view/assignmentMutations'
 import type { AncestorRef } from '@/types/search'
 
+/** End id → its ancestors (root first), null where it isn't in the graph now; absent while unknown. */
+export type EndPaths = ReadonlyMap<string, readonly AncestorRef[] | null>
+
 const NO_EDGES: LineageEdge[] = []
+const NO_IDS: string[] = []
 const NO_NODES: LineageNode[] = []
 
 /** A staged end's climb: the staged ancestors above it (root first), and the saved one they hang
  *  from — null when the climb reached the top. */
 interface Climb { saved: string | null; staged: AncestorRef[] }
 
-export function useEndpointPaths(ids: readonly string[]): ReadonlyMap<string, readonly AncestorRef[]> {
+export function useEndpointPaths(ids: readonly string[], where: 'lists' | 'hover' = 'lists'): EndPaths {
+  const shown = useEndPathsShown(where)
   const containmentTypes = useViewContainmentEdgeTypes()
   const mode = usePersonaStore((s) => s.mode)
-  const anyStaged = ids.some(isTempUrn)
+  const anyStaged = shown && ids.some(isTempUrn)
   // Read only while a staged end is shown: otherwise no canvas change re-renders the caller.
   const edges = useCanvasStore((s) => (anyStaged ? s.edges : NO_EDGES))
   const nodes = useCanvasStore((s) => (anyStaged ? s.nodes : NO_NODES))
@@ -60,20 +70,24 @@ export function useEndpointPaths(ids: readonly string[]): ReadonlyMap<string, re
     ...ids.filter((id) => !isTempUrn(id)),
     ...[...climbs.values()].flatMap((c) => (c.saved ? [c.saved] : [])),
   ])], [ids, climbs])
-  const known = usePlacementAncestry(asked)
+  const known = useAncestry(shown ? asked : NO_IDS)
 
   return useMemo(() => {
-    const out = new Map<string, readonly AncestorRef[]>()
+    const out = new Map<string, readonly AncestorRef[] | null>()
+    if (!shown) {
+      for (const id of ids) out.set(id, null)
+      return out
+    }
     for (const id of ids) {
       const climb = climbs.get(id)
       if (!climb) {
-        const path = known.get(id)
-        if (path) out.set(id, path)
+        if (known.has(id)) out.set(id, known.get(id)!)
         continue
       }
       if (climb.saved === null) { out.set(id, climb.staged); continue }
-      const above = known.get(climb.saved)
-      if (!above) continue
+      if (!known.has(climb.saved)) continue
+      // A saved container the data source no longer holds: the path starts at it.
+      const above = known.get(climb.saved) ?? []
       const node = nodes.find((n) => n.id === climb.saved)
       const saved: AncestorRef = {
         urn: climb.saved,
@@ -83,5 +97,5 @@ export function useEndpointPaths(ids: readonly string[]): ReadonlyMap<string, re
       out.set(id, [...above, saved, ...climb.staged])
     }
     return out
-  }, [ids, climbs, known, nodes, mode])
+  }, [shown, ids, climbs, known, nodes, mode])
 }

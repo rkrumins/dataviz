@@ -8,7 +8,7 @@ import { useEdgeVisual } from '@/hooks/useEntityVisual'
 import { cn } from '@/lib/utils'
 import { EntityTypeTag } from '../shell/EntityRef'
 import { EntityPath } from '../shell/EntityPath'
-import type { AncestorRef } from '@/types/search'
+import type { EndPaths } from './useEndpointPaths'
 import type { Endpoint } from './useEndpoints'
 
 /**
@@ -25,7 +25,7 @@ export function Bridge({ source, target, label, color, bidirectional, onOpen, pe
   onOpen: (id: string) => void
   pendingId?: string | null
   unreachableId?: string | null
-  paths?: ReadonlyMap<string, readonly AncestorRef[]>
+  paths?: EndPaths
 }) {
   const Arrow = bidirectional ? ArrowUpDown : ArrowDown
   return (
@@ -54,7 +54,7 @@ function EndpointCard({ role, endpoint, onOpen, pending, unreachable, paths }: {
   onOpen: (id: string) => void
   pending: boolean
   unreachable: boolean
-  paths?: ReadonlyMap<string, readonly AncestorRef[]>
+  paths?: EndPaths
 }) {
   return (
     <button
