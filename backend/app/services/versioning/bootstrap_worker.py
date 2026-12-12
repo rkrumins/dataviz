@@ -2547,7 +2547,7 @@ async def review_page(*, data_source_id: str, kind: str, after: Optional[str] = 
     connection — its ends and type, each version (its properties, confidence, how many copies say
     it, their ids), the properties they disagree on (``clashing``) and the person's ``choice`` —
     and for ``values`` one per value stored as text. ``q`` narrows to the connections or items
-    whose id, ends, property or value holds it (any case). :class:`LookupError` when nothing was
+    whose id, ends (by id or by the name the copy wrote), property or value holds it (any case). :class:`LookupError` when nothing was
     held; :class:`ValueError` for an unknown kind."""
     if kind not in REVIEW_KINDS:
         raise ValueError(f"kind must be one of {', '.join(REVIEW_KINDS)}")
@@ -2555,7 +2555,11 @@ async def review_page(*, data_source_id: str, kind: str, after: Optional[str] = 
     async with db.graphver_session() as s:
         job = await _review_job(s, data_source_id, workspace_id)
         like = f"%{q.strip().lower()}%" if q and q.strip() else None
-        match = ("AND (lower(entity_id) LIKE :q OR lower(detail::text) LIKE :q) " if like else "")
+        # An end's name lives on the item the copy wrote, not in what was held: one index probe a row.
+        match = ("AND (lower(entity_id) LIKE :q OR lower(detail::text) LIKE :q OR EXISTS ("
+                 f'SELECT 1 FROM {_t("node_versions")} nv WHERE nv.graph_id = :g '
+                 "AND nv.entity_id IN (detail->>'source', detail->>'target') "
+                 "AND lower(nv.display_name) LIKE :q)) " if like else "")
         if kind == "copies":
             ids = (await s.execute(text(
                 f'SELECT DISTINCT entity_id FROM {_t("bootstrap_review")} WHERE graph_id = :g '

@@ -211,6 +211,10 @@ five times the changes.
   Preferences → Relationships turn the containers off, for you only: ends are then named without
   them, and the canvas doesn't look them up. A second switch, on the Context View and in
   Preferences, turns them off in the tip on a hovered line alone. Both are on by default.
+- **Find a held connection by its ends' names.** The review that turning on version control can
+  pause for finds a connection, or a value on one, by either end's name, in any case, as well as
+  by its id, a property or a value: "Find by name, id or value…". It matched ids and raw values
+  alone, so "Orders" found nothing in a list that reads "Orders → Revenue".
 
 ### Changed
 

@@ -144,7 +144,7 @@ export function ConnectionCopiesResolver({
             <div className="relative ml-auto">
               <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-ink-muted/60 pointer-events-none" />
               <input
-                value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a connection or value…"
+                value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find by name, id or value…"
                 aria-label="Find a connection"
                 className="w-56 pl-7 pr-2 py-1 rounded-md bg-canvas border border-glass-border text-[11px] text-ink placeholder:text-ink-muted/50 focus:outline-none focus:border-accent-lineage/40"
               />
