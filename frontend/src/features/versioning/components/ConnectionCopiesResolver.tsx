@@ -237,7 +237,8 @@ function ConnectionCard({
   const copies = item.versions.reduce((n, v) => n + v.count, 0)
 
   return (
-    <section className="rounded-xl border border-glass-border bg-canvas-elevated/30" aria-label={`Connection ${item.entityId}`}>
+    <section className="rounded-xl border border-glass-border bg-canvas-elevated/30" aria-label={item.sourceName && item.targetName
+      ? `Connection ${item.sourceName} to ${item.targetName}` : `Connection ${item.entityId}`}>
       <header className="flex items-center gap-2 px-3.5 py-2.5 border-b border-glass-border/60 flex-wrap">
         <span className="min-w-0 inline-flex items-center gap-1.5 text-[12px]"><ConnectionEnds c={item} ids /></span>
         <span className="ml-auto inline-flex items-center gap-2 text-[11px] text-ink-muted">

@@ -58,7 +58,8 @@ describe('a connection held more than once', () => {
 
   it('names the connection by its ends and readable type, the ids on hover', async () => {
     open({ ...CALLS, sourceName: 'Orders', sourceType: 'Table', targetName: 'Revenue', targetType: 'Table' })
-    const header = screen.getByRole('region', { name: 'Connection urn:a|CALLS|urn:b' }).querySelector('header')!
+    // Said by its ends to a screen reader too, not by its id.
+    const header = screen.getByRole('region', { name: 'Connection Orders to Revenue' }).querySelector('header')!
     fireEvent.mouseEnter(within(header).getByText('Revenue').parentElement!)
     expect(await screen.findByRole('tooltip')).toHaveTextContent('urn:b')
     expect(within(header).getByText('Calls')).toBeInTheDocument()

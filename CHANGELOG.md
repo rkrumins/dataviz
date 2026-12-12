@@ -229,6 +229,9 @@ five times the changes.
   asking again: hovering a line or reopening a drawer no longer sends a request each time. Saving
   a draft asks again. An end that is no longer in the graph shows its name without containers,
   rather than "…" for good.
+- **A held connection reads by its ends throughout the enable review.** A screen reader names one
+  by its ends ("Connection Orders to Revenue") rather than its id, and a value on a connection
+  shows its ends and readable type as the connections above it do, in place of plain text.
 - **A relationship keeps its id from one environment to the next.** Importing an export or a View
   package (dev → UAT → prod) kept each node's `urn:uuid:` id but gave each new relationship an id
   derived from its ends, so the same relationship had a different id in each environment. A new
