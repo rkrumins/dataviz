@@ -709,9 +709,11 @@ interface ToggleRowProps {
   active: boolean
   onClick: () => void
   accent: 'cyan' | 'purple'
+  /** Shown but not switchable — another switch it depends on is off. */
+  disabled?: boolean
 }
 
-export function ToggleRow({ label, description, icon: Icon, active, onClick, accent }: ToggleRowProps) {
+export function ToggleRow({ label, description, icon: Icon, active, onClick, accent, disabled }: ToggleRowProps) {
   const activeBg = accent === 'cyan'
     ? 'bg-cyan-500/12 border-cyan-500/35 shadow-sm shadow-cyan-500/10 dark:bg-cyan-400/15 dark:border-cyan-400/30'
     : 'bg-purple-500/12 border-purple-500/35 shadow-sm shadow-purple-500/10 dark:bg-purple-400/15 dark:border-purple-400/30'
@@ -722,9 +724,11 @@ export function ToggleRow({ label, description, icon: Icon, active, onClick, acc
       type="button"
       role="switch"
       aria-checked={active}
+      disabled={disabled}
       onClick={onClick}
       className={cn(
         'w-full flex items-center gap-3 px-2.5 py-2 rounded-lg border text-left transition-colors',
+        disabled && 'opacity-50 cursor-not-allowed',
         active
           ? activeBg
           : 'bg-black/[0.02] border-transparent hover:bg-black/[0.05] hover:border-black/[0.08] dark:bg-white/[0.02] dark:hover:bg-white/[0.05] dark:hover:border-white/[0.06]',

@@ -7,7 +7,7 @@
  */
 import { render, screen, fireEvent, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DisplayMenu } from '../header/DisplayMenu'
+import { CanvasDisplayMenu, DisplayMenu } from '../header/DisplayMenu'
 import { usePreferencesStore } from '@/store/preferences'
 import { usePersonaStore } from '@/store/persona'
 
@@ -421,5 +421,61 @@ describe('DisplayMenu — layer headers, off-screen markers and empty layers', (
     fireEvent.click(within(empty).getByRole('radio', { name: /^Never/ }))
     expect(usePreferencesStore.getState().emptyLayerMessage).toBe('never')
     expect(screen.getByRole('button', { name: 'Reset' })).toBeInTheDocument()
+  })
+})
+
+describe('DisplayMenu — where relationship ends sit', () => {
+  afterEach(() => {
+    usePreferencesStore.setState({ showEndPaths: true, showEndPathsOnHover: true })
+    usePersonaStore.setState({ mode: 'technical' })
+  })
+
+  it.each(['technical', 'business'] as const)('offers both switches in the %s view, on by default, even with Lineage off', (mode) => {
+    usePersonaStore.setState({ mode })
+    render(<DisplayMenu {...baseProps()} lineageEnabled={false} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Display' }))
+
+    expect(screen.getByText('Relationships')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Where ends sit/ })).toHaveTextContent('2 on')
+    const shown = screen.getByRole('switch', { name: /Show where each end sits/ })
+    const onHover = screen.getByRole('switch', { name: /In the tip on a hovered line/ })
+    expect(shown).toHaveAttribute('aria-checked', 'true')
+    expect(shown).toBeEnabled()
+    expect(onHover).toHaveAttribute('aria-checked', 'true')
+    expect(onHover).toBeEnabled()
+  })
+
+  it('turning the first off stores it, and leaves the hover switch off and out of reach', () => {
+    render(<DisplayMenu {...baseProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Display' }))
+
+    fireEvent.click(screen.getByRole('switch', { name: /Show where each end sits/ }))
+    expect(usePreferencesStore.getState().showEndPaths).toBe(false)
+    const onHover = screen.getByRole('switch', { name: /In the tip on a hovered line/ })
+    expect(onHover).toHaveAttribute('aria-checked', 'false')
+    expect(onHover).toBeDisabled()
+    expect(onHover).toHaveTextContent('Turn on the switch above first')
+    expect(screen.getByRole('button', { name: /Where ends sit/ })).toHaveTextContent('0 on')
+    // A personal reading aid, not a canvas setting: nothing to Reset.
+    expect(screen.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+  })
+
+  it('the hover switch alone is stored', () => {
+    render(<DisplayMenu {...baseProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Display' }))
+
+    fireEvent.click(screen.getByRole('switch', { name: /In the tip on a hovered line/ }))
+    expect(usePreferencesStore.getState().showEndPathsOnHover).toBe(false)
+    expect(usePreferencesStore.getState().showEndPaths).toBe(true)
+    expect(screen.getByRole('button', { name: /Where ends sit/ })).toHaveTextContent('1 on')
+  })
+
+  it('the Graph and Hierarchy menus offer the first switch, with no hover tip to switch', () => {
+    render(<CanvasDisplayMenu />)
+    fireEvent.click(screen.getByRole('button', { name: 'Display' }))
+
+    fireEvent.click(screen.getByRole('switch', { name: /Show where each end sits/ }))
+    expect(usePreferencesStore.getState().showEndPaths).toBe(false)
+    expect(screen.queryByRole('switch', { name: /In the tip on a hovered line/ })).not.toBeInTheDocument()
   })
 })

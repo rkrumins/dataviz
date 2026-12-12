@@ -53,6 +53,10 @@ five times the changes.
   where the ends sat then. Relationships a delete takes with it are named by their ends and type
   (they showed the last characters of each id), as are a comment thread on one, a conflict on one,
   and a Publish check that names one.
+- **Switches for where relationship ends sit.** Display → Relationships (on every canvas) and
+  Preferences → Relationships turn the containers off, for you only: ends are then named without
+  them, and the canvas doesn't look them up. A second switch, on the Context View and in
+  Preferences, turns them off in the tip on a hovered line alone. Both are on by default.
 
 ### Changed
 
