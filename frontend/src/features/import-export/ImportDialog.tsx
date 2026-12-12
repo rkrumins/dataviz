@@ -24,6 +24,7 @@ import {
 } from '@/services/importExportApiService'
 import { prettyBytes } from './format'
 import { RefusedRowsPanel } from './RefusedRowsPanel'
+import { PreviewRowLabel } from './PreviewRowLabel'
 import { formatIdentifier, identifierLabel, parseIdentifier, type Match } from './identifier'
 import { matchTypes, whereOf, type FileRead, type TypeMap, type TypeRef } from './fileRows'
 import { downloadSimpleTemplate, useFileIntake, type FileIntake } from './useFileIntake'
@@ -573,7 +574,7 @@ function DoneStep({ summary, previewRows, identifier, wsId, graphId, jobId, job 
                 <PreviewIcon status={r.status} />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline gap-2">
-                    <span className="text-xs font-medium text-ink truncate">{r.label || `Row ${r.rowIndex + 1}`}</span>
+                    <PreviewRowLabel row={r} />
                     <span className="text-[10px] uppercase tracking-wide text-ink-muted flex-shrink-0">{r.kind}</span>
                   </div>
                   {/* Why a row was refused — or a note on one that applied (e.g. a urn it doesn't store). */}

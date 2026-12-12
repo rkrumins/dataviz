@@ -54,7 +54,8 @@ five times the changes.
   (they showed the last characters of each id), as are a comment thread on one, a conflict on one,
   and a Publish check that names one. Review & Save's sentence names the type as it reads —
   "Connected Orders → Sales as feeds", not "as FEEDS" — and the canvas and Reviews tours now
-  point to both the ends and the switch for their containers.
+  point to both the ends and the switch for their containers. An import's preview names a
+  relationship it wrote by its two ends and type, in place of the file's keys.
 - **Switches for where relationship ends sit.** Display → Relationships (on every canvas) and
   Preferences → Relationships turn the containers off, for you only: ends are then named without
   them, and the canvas doesn't look them up. A second switch, on the Context View and in

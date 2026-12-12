@@ -509,10 +509,54 @@ class ImportExportService:
                        "reasons": r.reasons or [], "code": r.code, "at": raw[r.row_index].get("_at"),
                        **({"fix": FIXES.get(r.code or "invalid_row")} if r.status == "invalid" else {})}
                       for r in rows]
+            await self._name_edge_ends(s, job, rows, sample)
         return {"job": job, "summary": job.get("summary"), "sample": sample,
                 "nextAfter": rows[-1].row_index if len(rows) == limit else None,
                 "previewDownloadUrl": job.get("previewUri"),
                 "rejectedDownloadUrl": job.get("reportUri")}
+
+    async def _name_edge_ends(self, s, job: Dict[str, Any], rows, sample: List[dict]) -> None:
+        """Each applied edge row of a preview, named by its two ends as the import left them:
+        ``edgeType``, ``sourceName``/``sourceType`` and ``targetName``/``targetType``, read from its
+        draft — or from main, for what it deleted or once the draft is gone. A row it can't name
+        keeps only its ``label``; naming never fails the preview."""
+        edge_of = {r.row_index: r.matched_entity_id for r in rows
+                   if r.kind == "edge" and r.status != "invalid" and r.matched_entity_id}
+        if not edge_of:
+            return
+        graph_id = job["graphId"]
+        try:
+            main_id = await self._svc._main_branch_id(s, graph_id)
+            branch_id = job.get("branchId") or main_id
+            if branch_id != main_id and await s.get(BranchORM, branch_id) is None:
+                branch_id = main_id
+
+            async def read(ids) -> Dict[str, dict]:
+                ids = list(dict.fromkeys(ids))
+                got = {k: v for k, v in (await self._svc._current_values(
+                    s, graph_id, branch_id, ids)).items() if v}
+                gone = [i for i in ids if i not in got]
+                if gone and branch_id != main_id:
+                    got.update({k: v for k, v in (await self._svc._current_values(
+                        s, graph_id, main_id, gone)).items() if v})
+                return got
+
+            edges = await read(edge_of.values())
+            nodes = await read([e for v in edges.values()
+                                for e in (v.get("sourceEntityId"), v.get("targetEntityId")) if e])
+        except Exception:  # noqa: BLE001 — the preview stands with its labels
+            logger.warning("import preview: naming edge ends of %s failed", job.get("jobId"), exc_info=True)
+            return
+        for item in sample:
+            edge = edges.get(edge_of.get(item["rowIndex"]) or "")
+            if not edge:
+                continue
+            src = nodes.get(edge.get("sourceEntityId") or "") or {}
+            tgt = nodes.get(edge.get("targetEntityId") or "") or {}
+            if src.get("displayName") and tgt.get("displayName"):
+                item.update(edgeType=edge.get("edgeType"),
+                            sourceName=src["displayName"], sourceType=src.get("entityType"),
+                            targetName=tgt["displayName"], targetType=tgt.get("entityType"))
 
     async def list_jobs(
         self, *, graph_id: Optional[str] = None, data_source_id: Optional[str] = None,

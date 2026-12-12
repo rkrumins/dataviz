@@ -251,6 +251,12 @@ export interface ImportPreviewRow {
   fix?: string | null
   /** Where it is in its file. */
   at?: RowAt | null
+  /** An applied relationship, named by its ends as the import left them (absent where it couldn't be). */
+  edgeType?: string | null
+  sourceName?: string | null
+  sourceType?: string | null
+  targetName?: string | null
+  targetType?: string | null
 }
 
 export interface ImportPreview {

@@ -88,7 +88,8 @@ editing dozens of nodes on the canvas.
    says how many are ahead of it. A multi-GB import takes a while: allow about
    an hour for every 5 million rows.
 8. When it's done, you get a breakdown — how many items are new, updated,
-   deleted, or need fixing — and a preview of the actual rows. Nothing has
+   deleted, or need fixing — and a preview of the actual rows, with each
+   relationship named by its two ends and its type. Nothing has
    touched Published. Choose **Review changes**: the **Changes & Reviews**
    panel opens on **Changes**, listing everything the import put in your draft.
    Up to 20,000 changes are laid out by container. A larger import is counted
