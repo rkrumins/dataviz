@@ -28,6 +28,7 @@ vi.mock('@/store/versioningPanelStore', () => ({
 }))
 
 import { BootstrapDecisionError, type BootstrapJob } from '@/services/versioningApiService'
+import { usePersonaStore } from '@/store/persona'
 import { BootstrapProgress } from '../BootstrapProgress'
 
 const base: BootstrapJob = {
@@ -555,7 +556,25 @@ describe('when the copy holds what history cannot keep exactly as it is', () => 
     fireEvent.mouseEnter(within(named).getByText('Orders').parentElement!)
     expect(await screen.findByRole('tooltip')).toHaveTextContent('urn:a')
     expect(unnamed).toHaveTextContent('urn:c')                       // no item for its ends: the ids
-    expect(screen.getByText('Orders → Data flows to → Revenue')).toBeInTheDocument()
+    const value = within(screen.getByRole('region', { name: "Values that can't be stored as they are" }))
+      .getAllByRole('listitem')[0]
+    expect(within(value).getByText('Orders')).toBeInTheDocument()
+    expect(within(value).getByText('Data flows to')).toBeInTheDocument()   // the chip, as the rows above
+    expect(within(value).getByText('Revenue')).toBeInTheDocument()
+  })
+
+  it('names an end with no item by the readable end of its id for a business reader, the id on hover', async () => {
+    usePersonaStore.setState({ mode: 'business' })
+    render_({ ...paused, review: { ...REVIEW, copies: { ...REVIEW.copies, sample: [
+      { entityId: 'urn:li:dataset:users|CALLS|urn:li:dataset:events', edgeType: 'CALLS',
+        source: 'urn:li:dataset:users', target: 'urn:li:dataset:events', versions: 2, copies: 2 },
+    ] } } })
+    const held = screen.getByRole('region', { name: 'Connections held more than once' })
+    const [row] = within(held).getAllByRole('listitem')
+    expect(row).toHaveTextContent('users')
+    expect(row).not.toHaveTextContent('urn:li:dataset:users')
+    fireEvent.mouseEnter(within(row).getByText('users').parentElement!)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('urn:li:dataset:users')
   })
 
   it('continues only once every kind held is decided, then asks, and sends the list it was shown', () => {

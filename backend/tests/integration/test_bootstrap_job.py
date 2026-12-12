@@ -1110,7 +1110,8 @@ async def _run_properties() -> None:
 
     # ══ P2. copies of one connection: the same fold, different ones wait for a review ══
     d = ds()
-    fake = FakeGraph([_node("urn:a"), _node("urn:b"), _node("urn:c")], [
+    fake = FakeGraph([_node("urn:a", displayName="Orders"), _node("urn:b", displayName="Revenue"),
+                      _node("urn:c")], [
         _edge(0, 1, etype="CALLS", at="mon", who="ana"),          # no id: urn:a|CALLS|urn:b
         _edge(0, 1, etype="CALLS", at="tue"),                     # ...the same, said otherwise
         _edge(0, 1, etype="CALLS", at="mon", who="ana"),          # ...the first, once more
@@ -1130,7 +1131,8 @@ async def _run_properties() -> None:
     assert review["copies"]["connections"] == 2 and review["copies"]["versions"] == 4
     assert review["values"]["count"] == 0 and review["decision"] is None
     assert {(c["sourceName"], c["targetName"]) for c in review["copies"]["sample"]
-            if c["entityId"] == "urn:a|CALLS|urn:b"} == {("a", "b")}, "the card's sample is named too"
+            if c["entityId"] == "urn:a|CALLS|urn:b"} == {("Orders", "Revenue")}, \
+        "the card's sample is named too"
     assert await _counts(gid, await _commit_id(gid)) == (3, 2), \
         "held connections are out of the copy; k1 and k2 say the same under ids of their own"
     page = await review_page(data_source_id=d, kind="copies")
@@ -1142,7 +1144,11 @@ async def _run_properties() -> None:
         "the first said again under its own id folded as it was read"
     assert calls["clashing"] == ["at", "who"]
     assert (calls["sourceName"], calls["sourceType"], calls["targetName"], calls["targetType"]) == (
-        "a", "Table", "b", "Table"), "each end named as the copy wrote it, not just its id"
+        "Orders", "Table", "Revenue", "Table"), "each end named as the copy wrote it, not just its id"
+    async def found(q):
+        return {i["entityId"] for i in (await review_page(data_source_id=d, kind="copies", q=q))["items"]}
+    assert await found("ORDERS") == {"urn:a|CALLS|urn:b"}, "found by an end's name, in any case"
+    assert await found("revenue") == {"urn:a|CALLS|urn:b", "m1"}
     assert (await review_page(data_source_id=d, kind="copies", q="M2"))["items"][0]["entityId"] == "m1"
     lines = "".join([c async for c in await review_csv(data_source_id=d, kind="copies")]).splitlines()
     assert lines[0].startswith("connection,version,copies") and len(lines) == 5

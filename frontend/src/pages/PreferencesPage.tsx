@@ -20,8 +20,8 @@
  * and the page says so rather than implying they follow you to another device.
  */
 import {
-    AlertTriangle, ArrowDown, ArrowUp, Briefcase, Code2, FolderTree, LayoutDashboard, MousePointer2, PanelRightOpen, Spline,
-    Workflow,
+    AlertTriangle, ArrowDown, ArrowUp, Briefcase, Code2, Fingerprint, FolderTree, LayoutDashboard, MousePointer2,
+    PanelRightOpen, Spline, Workflow,
 } from 'lucide-react'
 
 import { AccountCard, AccountShell } from '@/components/account/AccountShell'
@@ -44,6 +44,8 @@ export function PreferencesPage() {
     const toggleEndPaths = usePreferencesStore((s) => s.toggleEndPaths)
     const showEndPathsOnHover = usePreferencesStore((s) => s.showEndPathsOnHover) ?? true
     const toggleEndPathsOnHover = usePreferencesStore((s) => s.toggleEndPathsOnHover)
+    const showEntityIds = usePreferencesStore((s) => s.showCanvasEntityIds) ?? true
+    const toggleEntityIds = usePreferencesStore((s) => s.toggleCanvasEntityIds)
 
     return (
         <AccountShell title="Preferences" blurb="How the app works for you. Saved in this browser.">
@@ -100,6 +102,29 @@ export function PreferencesPage() {
                             />
                         </div>
                     ))}
+                </div>
+            </AccountCard>
+
+            <AccountCard icon={Fingerprint} title="Entity IDs"
+                         blurb="For the Technical view: each entity’s ID beside its name. The Business view never shows them. The canvas’s Display menu has the same switch.">
+                <div className="flex items-start justify-between gap-4">
+                    <label htmlFor="pref-entity-ids" className="min-w-0 cursor-pointer">
+                        <span className="flex items-center gap-2 text-sm font-semibold text-ink">
+                            <Code2 className="w-4 h-4 text-ink-muted" aria-hidden />
+                            Show entity IDs
+                        </span>
+                        <span className="block text-xs text-ink-muted mt-1 max-w-xl">
+                            Under each name on the canvas, and under each end of a relationship where changes are
+                            reviewed, with a copy button.
+                        </span>
+                    </label>
+                    <ToggleSwitch
+                        id="pref-entity-ids"
+                        size="sm"
+                        aria-label="Show entity IDs, for the Technical view"
+                        checked={showEntityIds}
+                        onChange={toggleEntityIds}
+                    />
                 </div>
             </AccountCard>
 

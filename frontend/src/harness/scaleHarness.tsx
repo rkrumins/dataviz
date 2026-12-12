@@ -24,6 +24,7 @@
  *
  *   npm run harness
  *   open http://localhost:5199/scale-harness.html?fixture=review&theme=dark
+ *   (`persona=technical` for the Technical view; Business otherwise)
  *
  * `npm run harness:scale` drives each fixture through Chromium, times it against its budget
  * (`window.__scale`, below) and writes PNGs to .harness/.
@@ -64,7 +65,7 @@ const fixture = params.get('fixture') ?? 'review'
 const dark = params.get('theme') === 'dark'
 const N = Number(params.get('n') ?? (fixture === 'changes' || fixture === 'tree' ? 100_000 : 50_000))
 MotionGlobalConfig.skipAnimations = true
-usePersonaStore.setState({ mode: 'business' })
+usePersonaStore.setState({ mode: params.get('persona') === 'technical' ? 'technical' : 'business' })
 usePreferencesStore.setState({ changeListLayout: fixture === 'tree' || fixture === 'review-tree' ? 'tree' : 'list' })
 
 /** What the driver reads: the timings, the long tasks (ms) each step caused, and what a fixture
