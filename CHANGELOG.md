@@ -143,6 +143,11 @@ five times the changes.
   export files named in `backend/tests/ci-import-export-e2e-files.txt` first, and a failure there
   fails the job. The rest of its list runs after them and stays informational.
 
+### Removed
+
+- `GraphChangesReviewDialog`, a review dialog nothing opened any more: Review & Save took its
+  place.
+
 ### Fixed
 
 - **A view editor's column changes are saved.** Reordering, renaming, resizing or grouping a
