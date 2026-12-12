@@ -398,6 +398,24 @@ async def test_main_counts_are_mains_own_session():
     assert published_data_version("", main) == ""
 
 
+async def test_a_draft_read_from_postgres_counts_on_mains_own_sessions():
+    """A draft too large to overlay is read from Postgres and searches the published graph: its
+    counts, membership and catalog are main's own sessions, as an overlay's main half is, so the
+    commits an import makes to it never re-key them."""
+    main = Main()
+    reader = VersionedBranchProvider(object(), graph_id="g", branch_id="d1", search_base=main,
+                                     read_ns="draftpg@1")
+    query = SearchQuery(predicate=RULES["gold"], scope=SCOPE)
+    assert (await reader.deep_search_count(query, context=CONTEXT))["count"] == \
+        (await main.deep_search_count(query, context=CONTEXT))["count"]
+    main.versions.clear()
+    await reader.deep_search_count(query, context=CONTEXT)
+    await reader.deep_search_membership(SCOPE, [("gold", RULES["gold"])], ["c1"], context=CONTEXT)
+    await reader.deep_search_catalog(SCOPE, context=CONTEXT, wait_ms=100)
+    assert main.versions == [published_data_version(CONTEXT.data_version, main)] * 3
+    assert reader.is_overlay and reader.physical_graph_id() == "draftpg@1"
+
+
 async def test_a_count_reads_a_large_draft_a_step_at_a_time(monkeypatch):
     monkeypatch.setattr(draft_search, "BATCH", 1)
     draft = _first_draft()

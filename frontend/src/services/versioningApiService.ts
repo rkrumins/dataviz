@@ -1961,6 +1961,8 @@ export interface BranchFreshness {
   /** With `sinceSeq`: what others committed to it since, and who (most commits first). */
   savedSince?: { commits: number; changes: number; by: string[]; capped: boolean } | null
   userNames?: Record<string, string>
+  /** Where the canvas reads the draft from: laid over published, or past the cutoff, Postgres. */
+  readsFrom?: 'overlay' | 'postgres' | null
 }
 
 /** Live "is this draft behind main?" — O(1), safe to poll while editing so a branch owner learns a

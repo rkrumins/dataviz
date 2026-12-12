@@ -44,7 +44,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import aliased
 
-from . import build_policy, candidates, config, db, keymigrate
+from . import build_policy, candidates, config, db, draft_heads, keymigrate
 from .changeset import Delta, fold_batch_ops, materialize, net_delta, diff_states
 from backend.common.property_patch import apply_patch, compose_patches, strip_deletes
 from backend.common.service_accounts import is_service_account
@@ -808,8 +808,9 @@ _FRESHNESS_OVERLAP_MAX = 10_000
 _FORK_DISTANCE = ("ahead", "behind", "update_recommended", "reads_from", "counts_capped")
 
 # A fork's candidate count (_fork_candidates) per version of the fork and ceiling, as each engine a
-# request builds for a fork asks for it (fork_reads_from): at 145,000 candidates it costs 70 ms.
-_FORK_COUNTS: "OrderedDict[tuple, int]" = OrderedDict()
+# request builds for a fork asks for it (fork_reads_from): at 145,000 candidates it costs 70 ms. And
+# where a draft's reads go (draft_reads_from), per version of the draft and limits.
+_FORK_COUNTS: "OrderedDict[tuple, int | str]" = OrderedDict()
 _FORK_COUNTS_KEPT = 4096
 
 # An "enable version control" job in one of these states means its graph isn't a graph yet: the
@@ -7424,7 +7425,10 @@ class GraphVersioningService:
         there are no containment children), matching FalkorDB's ``0 as childCount``."""
         ids = {nd["entityId"] for nd in node_dicts}
         counts: Dict[str, int] = {}
-        if cset and ids:
+        d = await self._draft_heads(s, graph_id, branch_id, as_of_seq) if cset and ids else None
+        if d is not None:
+            counts = await draft_heads.child_counts(s, d, ids, cset)
+        elif cset and ids:
             inc = await self._incident_live_edges(s, graph_id, branch_id, ids, as_of_seq)
             for _eid, p in inc.items():
                 if (p.get("edgeType") or "").upper() not in cset:
@@ -7487,6 +7491,18 @@ class GraphVersioningService:
             if branch_id is None:
                 branch_id = await self._main_branch_id(s, graph_id)
             main_id = await self._main_branch_id(s, graph_id)
+            d = await draft_heads.draft_of(s, graph_id, branch_id, main_id, as_of_seq)
+            if d is not None:
+                # A draft's page, found through its head pointers: the values of that page only.
+                ids = await draft_heads.node_page(s, d, types=type_set, urns=urn_set, q=q,
+                                                  offset=offset, limit=limit)
+                vals = await self._current_values(s, graph_id, branch_id, ids)
+                page = [_graphnode_dict(eid, p.get("urn") or f"gv:{eid}", p)
+                        for eid in ids if (p := vals.get(eid)) is not None]
+                if include_child_count:
+                    cset = {t.upper() for t in (containment_edge_types or [])}
+                    await self._attach_child_counts(s, graph_id, branch_id, page, cset, as_of_seq)
+                return page
             base_seq, overlay_seq = await self._branch_read_seqs(
                 s, graph_id, branch_id, main_id, as_of_seq)
             overlay_ids: List[str] = []
@@ -7547,6 +7563,11 @@ class GraphVersioningService:
             if branch_id is None:
                 branch_id = await self._main_branch_id(s, graph_id)
             main_id = await self._main_branch_id(s, graph_id)
+            d = await draft_heads.draft_of(s, graph_id, branch_id, main_id, as_of_seq)
+            if d is not None:
+                return await self._draft_edge_page(
+                    s, d, source_urns=source_urns, target_urns=target_urns, any_urns=any_urns,
+                    edge_types=edge_types, min_confidence=min_confidence, offset=offset, limit=limit)
 
             src_ids = await self._eids_for_urns(s, graph_id, branch_id, source_urns, as_of_seq) if source_urns else None
             tgt_ids = await self._eids_for_urns(s, graph_id, branch_id, target_urns, as_of_seq) if target_urns else None
@@ -7638,6 +7659,12 @@ class GraphVersioningService:
             parent = await self._eid_for_urn(s, graph_id, branch_id, parent_urn, as_of_seq)
             if parent is None:
                 return empty
+            d = await self._draft_heads(s, graph_id, branch_id, as_of_seq)
+            if d is not None:
+                return await self._draft_children(
+                    s, d, parent, cset, lset, include_lineage_edges=include_lineage_edges,
+                    include_child_count=include_child_count, limit=limit, offset=offset,
+                    lineage_scope=lineage_scope)
             # parent's live incident edges → OUT containment edges name the children
             inc = await self._incident_live_edges(s, graph_id, branch_id, {parent}, as_of_seq)
             cont_edge: Dict[str, Tuple[str, dict]] = {}   # child_eid -> (edge_id, payload)
@@ -7744,6 +7771,11 @@ class GraphVersioningService:
             if branch_id is None:
                 branch_id = await self._main_branch_id(s, graph_id)
             main_id = await self._main_branch_id(s, graph_id)
+            d = await draft_heads.draft_of(s, graph_id, branch_id, main_id, as_of_seq)
+            if d is not None:
+                return await self._draft_top_level(
+                    s, d, cset=cset, rset=rset, type_set=type_set, q=q, cursor=cursor, limit=limit,
+                    include_child_count=include_child_count)
             base_seq, overlay_seq = await self._branch_read_seqs(
                 s, graph_id, branch_id, main_id, as_of_seq)
             overlay_ids: List[str] = []
@@ -7821,6 +7853,119 @@ class GraphVersioningService:
             "orphanCount": orphan_count,
         }
 
+    async def _draft_heads(self, s, graph_id: str, branch_id: str,
+                           as_of_seq: Optional[int]) -> Optional[draft_heads.Draft]:
+        """The draft ``branch_id`` when its head pointers answer its reads a page at a time
+        (:mod:`.draft_heads`); ``None``: the log answers them."""
+        return await draft_heads.draft_of(s, graph_id, branch_id,
+                                          await self._main_branch_id(s, graph_id), as_of_seq)
+
+    @staticmethod
+    def _urns_of(values: Mapping[str, Optional[dict]]) -> Dict[str, str]:
+        """The urn each node of ``values`` is read by; ``gv:<id>`` for one with none, or none live."""
+        return {eid: ((p.get("urn") if (p is not None and not _is_edge_payload(p)) else None)
+                      or f"gv:{eid}") for eid, p in values.items()}
+
+    async def _draft_edge_page(self, s, d: draft_heads.Draft, *, source_urns, target_urns,
+                               any_urns, edge_types, min_confidence, offset: int,
+                               limit: int) -> List[dict]:
+        """:meth:`get_edges_from_state` of a draft its heads answer: the page found through them,
+        then the values of its edges and their ends only."""
+        ends: Dict[str, set] = {}
+        for key, urns in (("src", source_urns), ("tgt", target_urns), ("any_", any_urns)):
+            if urns:
+                ends[key] = await draft_heads.node_ids(s, d, urns)
+                if not ends[key]:
+                    return []
+        ids = await draft_heads.edge_page(s, d, **ends, types=edge_types or None,
+                                          min_confidence=min_confidence, offset=offset, limit=limit)
+        vals = await self._current_values(s, d.graph_id, d.draft_id, ids)
+        edges = [(eid, p) for eid in ids if (p := vals.get(eid)) is not None]
+        node_vals = await self._current_values(
+            s, d.graph_id, d.draft_id, {e for _eid, p in edges for e in _edge_src_tgt(p)})
+        urn_of = self._urns_of(node_vals)
+        return [_graphedge_dict(eid, p, urn_of) for eid, p in edges]
+
+    async def _draft_children(self, s, d: draft_heads.Draft, parent: str, cset: set,
+                              lset: Optional[set], *, include_lineage_edges: bool,
+                              include_child_count: bool, limit: int, offset: int,
+                              lineage_scope: str) -> Dict[str, object]:
+        """:meth:`get_children_with_edges_from_state` of a draft its heads answer: a page of the
+        children found through them, then the values of the page, its containment edges, the
+        lineage among it and those edges' ends only."""
+        gid, bid = d.graph_id, d.draft_id
+        rows, total = (await draft_heads.children_page(s, d, parent, cset, offset=offset, limit=limit)
+                       if cset else ([], 0))
+        vals = await self._current_values(s, gid, bid, [c for _e, c in rows] + [parent])
+        cont = await self._current_values(s, gid, bid, [e for e, _c in rows])
+        page = [(e, c) for e, c in rows if vals.get(c) is not None and cont.get(e) is not None]
+        page_ids = [c for _e, c in page]
+        lineage: List[Tuple[str, dict]] = []
+        child_cc: Dict[str, int] = {}
+        if page_ids and include_child_count:
+            child_cc = await draft_heads.child_counts(s, d, page_ids, cset)
+        if page_ids and include_lineage_edges:
+            near = await draft_heads.edges_near(s, d, page_ids, cset, lset)
+            scope = set(page_ids) | {parent}
+            far = {x for _e, a, b in near for x in (a, b)} - scope
+            if lineage_scope == "siblings" and far:
+                scope |= await draft_heads.contained_in(s, d, parent, far, cset)
+            keep = [e for e, a, b in near if a in scope and b in scope]
+            lineage = [(e, p) for e, p in (await self._current_values(s, gid, bid, keep)).items()
+                       if p is not None]
+            vals.update(await self._current_values(
+                s, gid, bid, {x for _e, p in lineage for x in _edge_src_tgt(p)} - set(vals)))
+        urn_of = self._urns_of(vals)
+        children_out = [_graphnode_dict(c, urn_of.get(c, f"gv:{c}"), vals[c]) for c in page_ids]
+        if include_child_count:
+            for nd in children_out:
+                _set_child_count(nd, child_cc.get(nd["entityId"], 0))
+        has_more = offset + len(page) < total
+        return {
+            "children": children_out,
+            "containmentEdges": [_graphedge_dict(e, cont[e], urn_of) for e, _c in page],
+            "lineageEdges": [_graphedge_dict(e, p, urn_of) for e, p in lineage],
+            "totalChildren": total,
+            "hasMore": has_more,
+            "nextCursor": (children_out[-1]["displayName"] if (children_out and has_more) else None),
+            "nextOffset": offset + len(page),
+        }
+
+    async def _draft_top_level(self, s, d: draft_heads.Draft, *, cset: set, rset: set,
+                               type_set: Optional[set], q: str, cursor: Optional[str], limit: int,
+                               include_child_count: bool) -> Dict[str, object]:
+        """:meth:`top_level_from_state` of a draft its heads answer: the page found through them,
+        then the values of that page only. Paged by (name, id), so a run of equal names is never
+        cut short; a name alone, as the log's reader pages, is still read as a cursor."""
+        rows = await draft_heads.top_level_page(s, d, cset=cset, types=type_set, q=q, cursor=cursor,
+                                                limit=limit)
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        vals = await self._current_values(s, d.graph_id, d.draft_id, [e for e, _n in rows])
+        page = [(e, p) for e, _n in rows if (p := vals.get(e)) is not None]
+        counts = (await draft_heads.child_counts(s, d, [e for e, _p in page], cset)
+                  if include_child_count and cset and page else {})
+        out_nodes: List[dict] = []
+        root_count = orphan_count = 0
+        for eid, p in page:
+            nd = _graphnode_dict(eid, p.get("urn") or f"gv:{eid}", p)
+            if include_child_count:
+                _set_child_count(nd, counts.get(eid, 0))
+            out_nodes.append(nd)
+            if rset and p.get("entityType") in rset:
+                root_count += 1
+            else:
+                orphan_count += 1
+        return {
+            "nodes": out_nodes,
+            # Counting them all is a pass over the whole draft: only a first page that holds them.
+            "totalCount": len(out_nodes) if cursor is None and not has_more else None,
+            "hasMore": has_more,
+            "nextCursor": draft_heads.cursor_after(rows[-1][1], rows[-1][0]) if (rows and has_more) else None,
+            "rootTypeCount": root_count,
+            "orphanCount": orphan_count,
+        }
+
     async def _containment_ancestors(
         self, s, graph_id: str, branch_id: str, node_ids: set,
         cset: set, as_of_seq: Optional[int], max_climb: int = 64,
@@ -7833,7 +7978,8 @@ class GraphVersioningService:
         for _ in range(max_climb):
             if not frontier:
                 break
-            inc = await self._incident_live_edges(s, graph_id, branch_id, frontier, as_of_seq)
+            inc = await self._incident_live_edges(s, graph_id, branch_id, frontier, as_of_seq,
+                                                  sides=("target",), edge_types=cset)
             nxt: set = set()
             for eid, p in inc.items():
                 if (p.get("edgeType") or "").upper() not in cset:
@@ -7899,7 +8045,8 @@ class GraphVersioningService:
         for _ in range(max_depth):
             if not frontier or len(seen) >= cap:
                 break
-            inc = await self._incident_live_edges(s, graph_id, branch_id, frontier, as_of_seq)
+            inc = await self._incident_live_edges(s, graph_id, branch_id, frontier, as_of_seq,
+                                                  sides=("source",), edge_types=cset, skeleton=True)
             nxt: set = set()
             for eid, p in inc.items():
                 if (p.get("edgeType") or "").upper() not in cset:
@@ -8232,7 +8379,9 @@ class GraphVersioningService:
                     if not frontier or len(seen_nodes) >= max_nodes:
                         truncated = truncated or len(seen_nodes) >= max_nodes
                         break
-                    inc = await self._incident_live_edges(s, graph_id, branch_id, frontier, as_of_seq)
+                    inc = await self._incident_live_edges(
+                        s, graph_id, branch_id, frontier, as_of_seq,
+                        sides=("target",) if direction == "up" else ("source",), edge_types=lset)
                     nxt: set = set()
                     for eid, p in inc.items():
                         et = (p.get("edgeType") or "").upper()
@@ -8314,7 +8463,8 @@ class GraphVersioningService:
             lineage_edges: Dict[str, dict] = {}
             result_nodes: set = set()
             for eid, p in (await self._incident_live_edges(
-                    s, graph_id, branch_id, src_sub, as_of_seq)).items():
+                    s, graph_id, branch_id, src_sub, as_of_seq, sides=("source",),
+                    edge_types=lset)).items():
                 et = (p.get("edgeType") or "").upper()
                 if et in cset or (lset is not None and et not in lset):
                     continue
@@ -9031,6 +9181,47 @@ class GraphVersioningService:
         their_urns = await self._current_urns(s, graph_id, main_id, _ends(theirs), as_of_seq=head_seq,
                                               known=theirs)
         return await asyncio.to_thread(_fork_patch, ids, ours, theirs, our_urns, their_urns)
+
+    async def draft_reads_from(self, *, graph_id: str, branch_id: str, version: tuple) -> str:
+        """Where a draft's canvas reads go: ``"overlay"`` (main's reader with the draft's patch set
+        over it, built whole in each process) while the draft and what main changed since it
+        branched add up to at most ``DRAFT_OVERLAY_MAX`` entities, and ``"postgres"`` (a page at a
+        time through its head pointers, :mod:`.draft_heads`) past that, while main holds at most
+        ``DRAFT_PG_MAIN_MAX``: read from Postgres, the top level, type lists and search go through
+        main's nodes too. A merged draft's patch set is empty, and a draft its heads can't answer
+        (on a fork, or before they carry identity) has no page-at-a-time reads: those are overlaid
+        at any size. Counted no further than each limit, and kept per ``version``
+        (:meth:`overlay_version`): while it holds, nothing it counts moves."""
+        cap, main_cap = config.DRAFT_OVERLAY_MAX, config.DRAFT_PG_MAIN_MAX
+        key = ("draft_reads_from", graph_id, branch_id, version, cap, main_cap)
+        route = _FORK_COUNTS.get(key)
+        if route is not None:
+            _FORK_COUNTS.move_to_end(key)
+            return route
+        route = "overlay"
+        async with self._session() as s:
+
+            async def heads(branch: str, most: int) -> int:
+                """How many head pointers ``branch`` holds, counted no further than past ``most``."""
+                ids = select(EntityHeadORM.entity_id).where(
+                    EntityHeadORM.graph_id == graph_id,
+                    EntityHeadORM.branch_id == branch).limit(most + 1)
+                return int(await s.scalar(select(func.count()).select_from(ids.subquery())) or 0)
+
+            branch = await self._get_branch(s, graph_id, branch_id)
+            main_id = await self._main_branch_id(s, graph_id)
+            d = await draft_heads.draft_of(s, graph_id, branch_id, main_id, None)
+            if d is not None and getattr(branch, "status", None) != "merged":
+                total = await heads(branch_id, cap)
+                if total <= cap and d.moved:
+                    head = (await s.get(GraphORM, graph_id)).main_head_commit_seq
+                    total += await self._own_change_count(s, graph_id, main_id, d.base, head, cap)
+                if total > cap and await heads(main_id, main_cap) <= main_cap:
+                    route = "postgres"
+        _FORK_COUNTS[key] = route
+        while len(_FORK_COUNTS) > _FORK_COUNTS_KEPT:
+            _FORK_COUNTS.popitem(last=False)
+        return route
 
     async def overlay_version(self, *, graph_id: str, branch_id: str,
                               root_at: Optional[int] = None) -> tuple:
@@ -11016,7 +11207,7 @@ class GraphVersioningService:
         ``saved_since`` {commits, changes, by (most commits first, then the latest), capped} —
         ``viewer``'s own commits aside, and of others' only the newest ``_SAVED_SINCE_SCAN``. With
         ``viewer``, what they may do with it (``access``), so a write lost to a change of level
-        shows on the next poll."""
+        shows on the next poll. For a draft, where its canvas reads go (``reads_from``)."""
         async with self._session() as s:
             graph = await s.get(GraphORM, graph_id)
             branch = await s.get(BranchORM, branch_id)
@@ -11072,7 +11263,14 @@ class GraphVersioningService:
                 groups = await self._viewer_groups(s, viewer, graph_id=graph_id)
                 role = (await self._my_roles(s, [branch], viewer.actor, groups)).get(branch.id)
                 out["access"] = self._access(branch, role, viewer)
-            return out
+            draft = branch.kind != "main"
+        # Where the draft's canvas reads go, as its reads decide it (:meth:`draft_reads_from`). Kept
+        # per the draft's version: a poll counts again only once the draft or main has moved.
+        out["reads_from"] = await self.draft_reads_from(
+            graph_id=graph_id, branch_id=branch_id,
+            version=await self.overlay_version(graph_id=graph_id, branch_id=branch_id),
+        ) if draft else None
+        return out
 
     async def draft_people(self, *, graph_id: str, branch_id: str, limit: int = 200) -> dict:
         """Who to tell what became of a draft: its ``people`` — its owner, its members (people; a
@@ -14358,12 +14556,19 @@ class GraphVersioningService:
         return out
 
     async def _incident_live_edges(
-        self, s, graph_id: str, branch_id: str, node_ids, as_of_seq: Optional[int] = None,
+        self, s, graph_id: str, branch_id: str, node_ids, as_of_seq: Optional[int] = None, *,
+        sides=("source", "target"), edge_types: Optional[Collection[str]] = None,
+        skeleton: bool = False,
     ) -> Dict[str, dict]:
         """Currently-live edges on a branch incident to any of *node_ids* — bounded by
-        node degree via ix_ev_source/ix_ev_target. Returns {edge_entity_id: payload}."""
-        cand = await self._incident_edge_ids(s, graph_id, branch_id, node_ids, as_of_seq=as_of_seq)
-        vals = await self._current_values(s, graph_id, branch_id, cand, as_of_seq)
+        node degree via ix_ev_source/ix_ev_target. Returns {edge_entity_id: payload}. ``sides``
+        and ``edge_types`` (upper case) narrow the candidates as :meth:`_incident_edge_ids` does,
+        the caller still judging each value; ``skeleton`` reads them as :meth:`_current_skeletons`
+        (no payload)."""
+        cand = await self._incident_edge_ids(s, graph_id, branch_id, node_ids, sides=sides,
+                                             edge_types=edge_types, as_of_seq=as_of_seq)
+        read = self._current_skeletons if skeleton else self._current_values
+        vals = await read(s, graph_id, branch_id, cand, as_of_seq)
         return {eid: p for eid, p in vals.items() if p is not None}
 
     async def _incident_live_edge_skeletons(

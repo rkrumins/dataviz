@@ -3,6 +3,8 @@
 * The freshness poll (``GET …/freshness``) says the draft's own head (``headCommitSeq``), its level
   and what the caller may do with it (``access``): a write lost to a change of level shows on the
   next poll, and a draft they may no longer read is a 404.
+* It says where the canvas reads the draft from (``readsFrom``): laid over published, or, past
+  ``DRAFT_OVERLAY_MAX``, from Postgres a page at a time.
 * With ``sinceSeq`` (the head the client last saw) it says what others committed to the draft since:
   ``savedSince`` {commits, changes, by, capped} — never the caller's own, and the newest of others'
   commits only, so an old ``sinceSeq`` costs no more. ``by``: most commits first, then the latest.
@@ -26,6 +28,7 @@ def _stage(eid: str, **fields) -> dict:
 
 async def _awareness_run(monkeypatch) -> None:
     from httpx import ASGITransport, AsyncClient
+    from backend.app.services.versioning import config as versioning_config
     from backend.app.services.versioning import service as versioning_service
 
     await models.create_schema_and_partitions()
@@ -90,6 +93,13 @@ async def _awareness_run(monkeypatch) -> None:
             r = await poll(d, "alice", since=0)
             assert r.json()["savedSince"] == {"commits": 2, "changes": 2, "by": ["carol", "bob"],
                                               "capped": True}, r.text
+            monkeypatch.undo()
+
+            # Where the canvas reads the draft from: laid over published, or past the cutoff (its two
+            # entities, here), from Postgres a page at a time.
+            assert r.json()["readsFrom"] == "overlay", r.text
+            monkeypatch.setattr(versioning_config, "DRAFT_OVERLAY_MAX", 1)
+            assert (await poll(d, "alice")).json()["readsFrom"] == "postgres"
             monkeypatch.undo()
 
             # Who committed to it, most commits first, then the latest.

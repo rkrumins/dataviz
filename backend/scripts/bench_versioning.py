@@ -33,6 +33,7 @@ FALKORDB_PORT; OBJECT_STORE_BACKEND picks the store, ``database`` by default)::
   python -m backend.scripts.bench_versioning run project --full --keep --label rebuild
   python -m backend.scripts.bench_versioning run property --check
   python -m backend.scripts.bench_versioning run draft-search --check
+  python -m backend.scripts.bench_versioning run draft-read --route postgres --check
   python -m backend.scripts.bench_versioning run undo --check
   python -m backend.scripts.bench_versioning run property --check
   python -m backend.scripts.bench_versioning run publish --field-rules fail --check
@@ -91,6 +92,9 @@ What is NOT the production path, and why:
   provider registry), in the whole data source's scope (no view to resolve). ``main``'s counts and
   catalog are read to the end first, as ``main``'s own readers leave them (their requests are
   reported apart), so the draft's requests are the draft's correction.
+* ``run draft-read`` calls the draft's provider as ``ContextEngine`` builds it for a draft, without
+  the engine: no ontology to resolve (the bench's containment and lineage types are given), and
+  no answer cache, so every read is a first read, as after the draft changed.
 * ``run publish --field-rules`` gives the publish its field rules here, where the API's hook reads
   them from the data source's ontology; a refusal is the job's answer, as the API's hook gives it.
 * ``e2e`` does not kill or terminate lane workers (``--kill``/``--term`` in the plan): that needs
@@ -176,6 +180,12 @@ TARGETS: Dict[str, List[Tuple[str, str, Any, str]]] = {
                   ("rss_peak_mb", "<=", 800, "RSS ≤800 MB"),
                   ("falkor_eq_pg", "==", True, "FalkorDB == Postgres every cycle"),
                   ("values_ok", "==", True, "every entity holds the cycle's value in FalkorDB")],
+    # A draft opened on the canvas, at any size: its first paint and each expand as Published's
+    # would be, in a web process's memory, and no read failing.
+    "draft-read": [("read_errors", "==", 0, "no read failed"),
+                   ("first_paint_s", "<=", 5, "first paint ≤5 s"),
+                   ("expand_max_s", "<=", 3, "expand ≤3 s"),
+                   ("rss_peak_mb", "<=", 512, "RSS ≤512 MB")],
     "draft-search": [("requests", "<=", 60, "answered within 60 requests"),
                      ("answered_ok", "==", True, "exact, or main's with the cutoff note past it"),
                      ("rss_peak_mb", "<=", 512, "RSS ≤512 MB")],
@@ -1916,6 +1926,149 @@ async def run_draft_search(*, graph_id: str, branch_id: str, falkor_graph: str, 
                    redisMb={"before": redis_before, "after": redis_after})
 
 
+async def run_draft_read(*, graph_id: str, branch_id: str, route: str, falkor_graph: Optional[str] = None,
+                         timeout_s: float = 300.0) -> Dict[str, Any]:
+    """The canvas's reads of a draft, each timed on its own, in the order a person opening it makes
+    them: the top level (the bootstrap's roots), nodes by type (a view's root query), the edges
+    among the roots and their aggregated lineage (the bootstrap's second wave), an expand of the
+    first root and of its first child, one node, an identity check, a search, a node's lineage,
+    and the draft's change summary and index. Then the top level again: the overlay builds its
+    patch set once per process and version, so the first read pays for it and the second doesn't.
+
+    ``route``: ``overlay`` reads the draft as the canvas does today (``DraftOverlayProvider`` over
+    main's store: the FalkorDB key ``falkor_graph`` when given, else main's Postgres reader);
+    ``postgres`` reads it straight from Postgres (``VersionedBranchProvider``). Both read through
+    bounded sessions, as ``context_engine._pg_reader`` does, so a statement past the read limit
+    fails as it would for a person. Each read is cut off after ``timeout_s`` and recorded as
+    failed, never waited on past it."""
+    from backend.app.providers.draft_overlay_provider import DraftOverlayProvider
+    from backend.app.providers.versioned_branch_provider import VersionedBranchProvider
+    from backend.app.services.versioning import db as gv_db
+    from backend.app.services.versioning import models
+    from backend.app.services.versioning.change_index import ChangeOrigin
+    from backend.app.services.versioning.service import DiffTooLarge, GraphVersioningService
+    from backend.common.models.graph import EdgeQuery, NodeQuery
+
+    await models.create_schema_and_partitions()
+    svc = GraphVersioningService()
+    main_id = await svc.main_branch_id(graph_id)
+
+    def pg_reader(branch: str):
+        read_svc = GraphVersioningService(gv_db.bounded_read_sessions(graph_id, slot=None))
+        return VersionedBranchProvider(svc, graph_id=graph_id, branch_id=branch, read_svc=read_svc)
+
+    if route == "postgres":
+        provider = pg_reader(branch_id)
+    else:
+        if falkor_graph:
+            from backend.app.providers.falkordb_provider import FalkorDBProvider
+            from backend.common.env_port import env_port
+            base = FalkorDBProvider(host=os.getenv("FALKORDB_HOST", "localhost"),
+                                    port=env_port("FALKORDB_PORT", 6379, store="falkordb"),
+                                    graph_name=falkor_graph)
+            await base._ensure_connected()
+        else:
+            base = pg_reader(main_id)
+        version = await svc.overlay_version(graph_id=graph_id, branch_id=branch_id)
+        provider = DraftOverlayProvider(base, svc=svc, graph_id=graph_id, branch_id=branch_id,
+                                        version=version,
+                                        read_ns="draft@" + ":".join(str(v) for v in version) + "@bench")
+    provider.set_containment_edge_types([CONTAINS])
+    origin = ChangeOrigin(branch_id=branch_id)
+    reads: List[Dict[str, Any]] = []
+    seen: Dict[str, Any] = {}
+
+    async with probing() as probes:
+        async def read(name: str, call: Callable[[], Any], size: Callable[[Any], int],
+                       answers: Tuple[type, ...] = ()) -> Any:
+            probes.mark(name)
+            before = sum(probes.statements.values())
+            families = {k: tuple(v) for k, v in probes.families.items()}
+            t = time.monotonic()
+            row: Dict[str, Any] = {"read": name}
+            try:
+                out = await asyncio.wait_for(call(), timeout_s)
+                row.update(ok=True, rows=size(out))
+            except answers as exc:                            # a refusal that is its answer
+                out = None
+                row.update(ok=True, note=f"{type(exc).__name__}: {str(exc)[:120]}")
+            except Exception as exc:                          # noqa: BLE001 — recorded, not raised
+                out = None
+                row.update(ok=False, error=(f"timed out after {timeout_s:.0f} s"
+                                            if isinstance(exc, asyncio.TimeoutError)
+                                            else f"{type(exc).__name__}: {str(exc)[:160]}"))
+            row.update(secs=round(time.monotonic() - t, 3),
+                       statements=sum(probes.statements.values()) - before, rssMb=round(_rss_mb()))
+            # The statement families this read spent its SQL time in, the costliest first.
+            spent = sorted(((v[1] - families.get(k, (0, 0.0))[1], v[0] - families.get(k, (0, 0.0))[0], k)
+                            for k, v in probes.families.items()), reverse=True)
+            row["top"] = [{"sql": k, "n": n, "secs": round(sec, 2)} for sec, n, k in spent[:2] if n]
+            reads.append(row)
+            return out
+
+        top = await read("top_level", lambda: provider.get_top_level_or_orphan_nodes(
+            limit=100, include_child_count=True), lambda r: len(r.nodes))
+        roots = [n.urn for n in (top.nodes if top else [])]
+        await read("nodes_by_type", lambda: provider.get_nodes(NodeQuery(entity_types=["layer"], limit=100)), len)
+        await read("bootstrap_edges", lambda: provider.get_edges(EdgeQuery(
+            source_urns=roots, target_urns=roots)), len)
+        await read("rollup", lambda: provider.get_aggregated_edges_between(
+            roots, roots, None, [CONTAINS], [LINEAGE]), lambda r: len(r.aggregated_edges))
+        # The first root: in a graph with one root (``--nodes N --edges 2N``), the hub holding every
+        # object.
+        hub = roots[0] if roots else None
+        first = await read("expand_root", lambda: provider.get_children_with_edges(
+            hub, edge_types=[CONTAINS], lineage_edge_types=[LINEAGE], limit=100),
+            lambda r: len(r.children)) if hub else None
+        child = first.children[0].urn if first and first.children else None
+        second = await read("expand_child", lambda: provider.get_children_with_edges(
+            child, edge_types=[CONTAINS], lineage_edge_types=[LINEAGE], limit=100),
+            lambda r: len(r.children)) if child else None
+        leaf = second.children[0].urn if second and second.children else child
+        if leaf:
+            seen["leaf"] = leaf
+            await read("node", lambda: provider.get_node(leaf), lambda r: int(r is not None))
+            await read("resolve", lambda: provider.resolve_identities([leaf, "urn:bench:none:0"]),
+                       lambda r: sum(1 for v in r.values() if v))
+            await read("lineage", lambda: provider.get_edges(EdgeQuery(
+                any_urns=[leaf], edge_types=[LINEAGE], limit=100)), len)
+        await read("search", lambda: provider.search_nodes("attribute_12", limit=10), len)
+        # What the draft bar asks first: the slim diff, refused (409) past the tree's cap after
+        # counting the draft's heads.
+        await read("slim_diff", lambda: svc.diff_branch_vs_base(
+            graph_id=graph_id, branch_id=branch_id, payloads="changes"),
+            lambda r: sum(len(r.get(k) or []) for k in ("added", "removed", "modified")),
+            answers=(DiffTooLarge,))
+        # The count pass itself, as a process that finds no kept change list runs it (the import
+        # keeps one when it ends; a draft changed since, or a kept list lost, is counted again).
+        await read("change_index_build", lambda: svc._build_draft_change_index(
+            graph_id, branch_id, (CONTAINS,)), lambda r: len(r.entries))
+        await read("change_summary", lambda: svc.change_summary(
+            graph_id=graph_id, origin=origin, containment_edge_types=[CONTAINS]),
+            lambda r: int(r.get("total") or 0) if isinstance(r, dict) else 0)
+        await read("change_index", lambda: svc.change_index_compact(
+            graph_id=graph_id, origin=origin, containment_edge_types=[CONTAINS]),
+            lambda r: len(r.get("entries") or []))
+        await read("top_level_again", lambda: provider.get_top_level_or_orphan_nodes(
+            limit=100, include_child_count=True), lambda r: len(r.nodes))
+
+    by = {r["read"]: r for r in reads}
+
+    def secs(*names: str) -> Optional[float]:
+        got = [by[n]["secs"] for n in names if n in by]
+        return round(sum(got), 3) if got else None
+
+    expands = [by[n]["secs"] for n in ("expand_root", "expand_child") if n in by]
+    extra = {"read_errors": sum(1 for r in reads if not r["ok"]),
+             # The bootstrap's three reads one after another: an upper bound on the first paint,
+             # whose second wave (edges and roll-up) runs concurrently.
+             "first_paint_s": secs("top_level", "bootstrap_edges", "rollup"),
+             "expand_max_s": round(max(expands), 3) if expands else None,
+             "read_max_s": round(max(r["secs"] for r in reads), 3) if reads else None}
+    return _result("draft-read", probes.summary(), extra, status="completed", route=route, reads=reads,
+                   graphId=graph_id, branchId=branch_id, falkorGraph=falkor_graph, **seen)
+
+
 async def run_bootstrap(*, graph: str, auto_decide: bool = True, factory=None) -> Dict[str, Any]:
     """"Enable version control" on the FalkorDB graph ``graph``: the pre-flight's pause on its
     duplicates (time to it, and the version rows written by then: none), the decision to collapse
@@ -2468,6 +2621,8 @@ def markdown(results: List[Dict[str, Any]]) -> str:
     for r in results:
         if r.get("modes"):
             lines += ["", _modes_table(r)]
+        if r.get("reads"):
+            lines += ["", _reads_table(r)]
     for r in results:
         if r["run"] == "roundtrip":
             lines += ["", _roundtrip_table(r)]
@@ -2508,6 +2663,19 @@ def markdown(results: List[Dict[str, Any]]) -> str:
         shown = {k: v for k, v in m.items() if k not in ("total_s",)}
         lines.append("- metrics: " + ", ".join(f"{k} {_fmt(v)}" for k, v in shown.items()))
     return "\n".join(lines) + "\n"
+
+
+def _reads_table(r: Dict[str, Any]) -> str:
+    """A draft-read run's reads, one row each: its seconds, the SQL statements it sent, what it
+    answered, and the process's memory after it."""
+    lines = [f"#### {r.get('label') or r['run']} ({r.get('route')}): each read",
+             "| read | s | statements | rows | RSS after (MB) | costliest SQL | note or error |",
+             "|---|---|---|---|---|---|---|"]
+    for x in r["reads"]:
+        top = "; ".join(f"{t['n']}× {t['secs']} s `{t['sql'][:60]}`" for t in x.get("top") or [])
+        lines.append(f"| {x['read']} | {_fmt(x['secs'])} | {_fmt(x['statements'])} | {_fmt(x.get('rows'))} "
+                     f"| {_fmt(x['rssMb'])} | {top} | {x.get('error') or x.get('note') or ''} |")
+    return "\n".join(lines)
 
 
 def _roundtrip_table(r: Dict[str, Any]) -> str:
@@ -2701,6 +2869,17 @@ async def _run(args) -> int:
             result = await run_draft_search(graph_id=made["graphId"], branch_id=made["branchId"],
                                             falkor_graph=projected["falkorGraph"], changed=made["changed"],
                                             op=made["op"])
+        elif args.kind == "draft-read":
+            draft = state.get("draft") or {}
+            graph_id, branch_id = args.graph_id or draft.get("graphId"), args.branch_id or draft.get("branchId")
+            if not (graph_id and branch_id):
+                raise SystemExit("run draft-read needs a draft: run import or property first, "
+                                 "or pass --graph-id and --branch-id")
+            projected = state.get("projected") or {}
+            kept = args.falkor_graph or (projected.get("falkorGraph")
+                                         if projected.get("graphId") == graph_id else None)
+            result = await run_draft_read(graph_id=graph_id, branch_id=branch_id, route=args.route,
+                                          falkor_graph=kept, timeout_s=args.read_timeout)
         elif args.kind == "roundtrip":
             graph_id = args.graph_id or (state.get("published") or {}).get("graphId")
             if not graph_id:
@@ -2896,13 +3075,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.add_argument("--json", help="also write the result(s) as JSON here")
         parser.add_argument("--md", help="also write the Markdown here (run: appended)")
     run.add_argument("kind", choices=("export", "inspect", "import", "project", "publish", "seed", "bootstrap",
-                                     "readmodes", "property", "undo", "draft-search", "roundtrip"))
+                                     "readmodes", "property", "undo", "draft-search", "draft-read",
+                                     "roundtrip"))
     run.add_argument("--package", help="a package to upload (and inspect) first")
     run.add_argument("--upload", help="an inspected upload's record key (default: the state's)")
     run.add_argument("--target", default="empty",
                      help="import into: empty (a new graph), published (the last published one), graph:<id>")
     run.add_argument("--graph-id", help="publish/project/export/property: the graph (default: the state's)")
-    run.add_argument("--branch-id", help="publish: the draft (default: the last import's or property run's)")
+    run.add_argument("--branch-id", help="publish, draft-read: the draft (default: the last import's or property run's)")
     run.add_argument("--containment-types", default=CONTAINS, help="publish, property, undo: comma-separated")
     run.add_argument("--field-rules", choices=("hold", "fail"),
                      help="publish: with field rules every node holds, or every attribute breaks")
@@ -2930,8 +3110,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     run.add_argument("--cycles", type=int, default=3,
                      help="roundtrip: export → change every entity → import → publish → project, this many times")
     run.add_argument("--falkor-graph",
-                     help="roundtrip: a FalkorDB key holding the published graph (default: the state's kept "
-                          "projection of it, else a new key seeded first)")
+                     help="roundtrip, draft-read: a FalkorDB key holding the published graph (default: the "
+                          "state's kept projection of it; roundtrip: else a new key seeded first)")
+    run.add_argument("--route", choices=("overlay", "postgres"), default="overlay",
+                     help="draft-read: read the draft as the canvas does today (overlay), or from Postgres")
+    run.add_argument("--read-timeout", type=float, default=300.0,
+                     help="draft-read: seconds a read may take before it is recorded as failed")
     run.add_argument("--label", help="the result's name in reports")
     run.add_argument("--check", action="store_true", help="exit 1 when a target is missed")
 

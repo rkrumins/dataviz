@@ -7,7 +7,8 @@
  * FalkorDB serves the one it last finished (`served`), and the Technical view says which. Published
  * served from Postgres (the graph holds no version yet, or was unloaded) is transient and says so.
  * A draft always says it: it is an overlay of the
- * draft's changes on whatever serves published, and the draft bar is shown anyway. A fork reads
+ * draft's changes on whatever serves published, and the draft bar is shown anyway — or, past the
+ * cutoff its freshness names (`draftReadsFrom: 'postgres'`), read from Postgres. A fork reads
  * through its root's store; one too far from its parent to lay over (`readsFrom: 'postgres'`) is
  * served from Postgres until it is merged or catches up, and says why. While the newer version is
  * written and the server says how far it is (`progress`), the chip adds that: "63% · about 4 min
@@ -20,10 +21,12 @@ import { useProjectionWatermark } from '../hooks/useVersioning'
 import { UpdateProgress } from './UpdateProgress'
 import { describeProgress } from './updateProgressWords'
 
-export function ReadRouteChip({ workspaceId, graphId, isDraft }: {
+export function ReadRouteChip({ workspaceId, graphId, isDraft, draftReadsFrom }: {
   workspaceId: string
   graphId: string | null
   isDraft: boolean
+  /** Where the draft's reads go, from its freshness poll: past the cutoff, Postgres. */
+  draftReadsFrom?: 'overlay' | 'postgres' | null
 }) {
   const wm = useProjectionWatermark(workspaceId, graphId).data
   const technical = usePersonaMode() === 'technical'
@@ -54,6 +57,21 @@ export function ReadRouteChip({ workspaceId, graphId, isDraft }: {
         <span className="flex min-w-0 items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-medium bg-black/[0.04] dark:bg-white/[0.06] text-ink-muted border border-glass-border">
           <Database className="w-3 h-3" />
           {progress ? said('Catching up') : 'Catching up — may be slower'}
+        </span>
+      </HoverTip>
+    )
+  }
+
+  // A draft too large to lay over published is read from Postgres a page at a time, whatever serves
+  // published, and published's update doesn't move its reads.
+  if (isDraft && draftReadsFrom === 'postgres') {
+    return (
+      <HoverTip className="inline-flex"
+        label="This draft changed too much to be laid over published as it is read"
+        detail="It is read from the system of record a page at a time: reads stay correct, only slower">
+        <span className="flex min-w-0 items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-medium bg-black/[0.04] dark:bg-white/[0.06] text-ink-muted border border-glass-border">
+          <Database className="w-3 h-3" />
+          Serving from Postgres (large draft)
         </span>
       </HoverTip>
     )

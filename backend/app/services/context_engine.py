@@ -373,9 +373,19 @@ class ContextEngine:
                     # So does the version of main its base serves: nothing read over a key catching
                     # up outlives its catching up.
                     version = await svc.overlay_version(graph_id=gid, branch_id=norm)
-                    read_provider = DraftOverlayProvider(
-                        base, svc=svc, graph_id=gid, branch_id=norm, actor=actor, version=version,
-                        read_ns="draft@" + ":".join(str(v) for v in version) + f"@{served}")
+                    if await svc.draft_reads_from(graph_id=gid, branch_id=norm,
+                                                  version=version) == "postgres":
+                        # Too large to build whole in each process: read from Postgres a page at
+                        # a time, keyed by the draft's version as the overlay is. Its search runs
+                        # on the published graph, as an overlaid draft's does.
+                        read_provider = _pg_reader(
+                            registry, svc, gid, norm, actor=actor, search_base=base,
+                            read_ns="draftpg@" + ":".join(str(v) for v in version) + f"@{served}")
+                    else:
+                        read_provider = DraftOverlayProvider(
+                            base, svc=svc, graph_id=gid, branch_id=norm, actor=actor,
+                            version=version,
+                            read_ns="draft@" + ":".join(str(v) for v in version) + f"@{served}")
                     read_branch = norm
                 elif not main_served:
                     # No version of main in FalkorDB to serve (a first seed, a move, a key out of

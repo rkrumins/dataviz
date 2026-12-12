@@ -1206,6 +1206,9 @@ class BranchFreshnessModel(_ApiModel):
     access: Optional[Dict[str, bool]] = None
     saved_since: Optional[SavedSinceModel] = Field(default=None, alias="savedSince")
     user_names: Dict[str, str] = Field(default_factory=dict, alias="userNames")
+    # Where the canvas reads the draft from: laid over published (``overlay``), or past
+    # GRAPHVER_DRAFT_OVERLAY_MAX, from Postgres a page at a time (``postgres``). None for main.
+    reads_from: Optional[Literal["overlay", "postgres"]] = Field(default=None, alias="readsFrom")
 
 
 class RebuildResponse(_ApiModel):
@@ -3156,7 +3159,8 @@ async def get_branch_freshness(
                                 main_head_commit_seq=f["main_head_commit_seq"],
                                 base_commit_seq=f["base_commit_seq"], status=f["status"],
                                 head_commit_seq=f["head_commit_seq"], visibility=f["visibility"],
-                                access=f["access"], saved_since=f["saved_since"], user_names=names)
+                                access=f["access"], saved_since=f["saved_since"], user_names=names,
+                                reads_from=f["reads_from"])
 
 
 async def _watermark_model(session: AsyncSession, wm: dict) -> WatermarkModel:

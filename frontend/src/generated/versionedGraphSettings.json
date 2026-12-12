@@ -308,6 +308,24 @@
       "unit": "changes"
     },
     {
+      "attr": "DRAFT_OVERLAY_MAX",
+      "category": "drafts",
+      "env": "GRAPHVER_DRAFT_OVERLAY_MAX",
+      "kind": "count",
+      "label": "Most changes a draft is drawn over",
+      "means": "Changes a draft, with what was published since it was made, may hold before the canvas reads it from the database a page at a time instead of over the published graph.",
+      "unit": "changes"
+    },
+    {
+      "attr": "DRAFT_PG_MAIN_MAX",
+      "category": "drafts",
+      "env": "GRAPHVER_DRAFT_PG_MAIN_MAX",
+      "kind": "count",
+      "label": "Largest graph a big draft is read from the database for",
+      "means": "Entities the published graph may hold for a draft past the most changes drawn over it to be read from the database; a draft of a larger graph is still drawn over the published graph.",
+      "unit": "entities"
+    },
+    {
       "attr": "IMPORT_COMMIT_WINDOW",
       "category": "imports",
       "env": "IMPORT_COMMIT_WINDOW",
