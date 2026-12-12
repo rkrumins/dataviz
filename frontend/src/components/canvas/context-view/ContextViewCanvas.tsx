@@ -76,6 +76,7 @@ import { canvasScopeWorkspaceId } from '@/lib/canvasScope'
 import { remapIdSet, useDraftSave, useStagedUndoShortcuts } from '@/features/versioning/canvas/useDraftSave'
 import { VERSIONING_KEYS, useResolveGraph } from '@/features/versioning/hooks/useVersioning'
 import { useActiveDraftAccess } from '@/features/versioning/hooks/useActiveDraftAccess'
+import { VIEW_ONLY_DRAFT } from '@/features/versioning/hooks/useEntityEditing'
 import { useViewExecutionContext } from '@/providers/ViewExecutionContext'
 import { deriveViewCapabilities } from '@/lib/viewAccess'
 import { edgeTypeCopy, relationshipLabel } from '@/lib/relationshipLabel'
@@ -1253,6 +1254,15 @@ export function ContextViewCanvas({
     canAdminPerm,
     canPublishPerm,
   })
+  // Who may change this view's layout — the server's own check (PUT /views/{id}/layout:
+  // can_edit_view, plus write access to the draft it lands on). A layout gesture is offered only
+  // when this holds, so nothing is changed on screen that its save would drop.
+  const layoutWritable = viewCaps.canEdit && !viewCaps.readOnlyData && (!isDraft || draftWritable)
+  const layoutDraft = isDraft && layoutWritable
+  // In a draft this person can't change the layout in, the column menu and settings say why.
+  const layoutLockedReason = isDraft && !layoutWritable
+    ? (draftWritable ? 'Only editors of this view can change its columns.' : VIEW_ONLY_DRAFT)
+    : undefined
   // The Import / Export menu's "This view": moving the view itself between environments. Updating
   // it from a file opens the View wizard's Import journey on it, for someone who may edit it.
   // Saving its layers as a template is open to anyone reading it: the layout is what they see.
@@ -1482,9 +1492,9 @@ export function ContextViewCanvas({
       layout: { ...(view.layout ?? {}), referenceLayout },
       content: { ...view.content, entityScope },
     })
-    // Arm the debounced durable save — managers only (viewers' edits stay session-local, matching the
-    // prior blueprint-autosync gate).
-    if (!canManage) return
+    // Arm the debounced durable save — for whoever may change the view's layout (gestures are
+    // offered only to them; a placement made alongside a data edit stays on screen until reload).
+    if (!layoutWritable) return
     // A view that follows another keeps no layers of its own — they are that view's, served on
     // every read — so only where people put things in it is saved.
     const follows = view.membership?.layout?.kind === 'follow'
@@ -1493,7 +1503,7 @@ export function ContextViewCanvas({
       entityScope, branchId: effectiveBranchId,
     }
     armLayoutSave()
-  }, [canManage, armLayoutSave, effectiveBranchId])
+  }, [layoutWritable, armLayoutSave, effectiveBranchId])
 
   // Hooks rendered below the canvas (a move from the drawer or a tree row) write layout through this.
   useEffect(
@@ -2614,7 +2624,7 @@ export function ContextViewCanvas({
   // What "Remove from this view" would take out: the entity right-clicked, or the selection it is part of.
   // Keyed by the ids themselves, so the preview runs once per opening, not once per render.
   const menuTarget = interactions.state.contextMenu.isOpen ? interactions.state.contextMenu.target : null
-  const removalKey = menuTarget?.type === 'node' && isDraft && !traceActive && !serverPlaced
+  const removalKey = menuTarget?.type === 'node' && layoutDraft && !traceActive && !serverPlaced
     ? menuSelection(menuTarget.id, selectedNodeIds).filter((id) => displayMap.has(id) && !displayMap.get(id)!.isLogical).join('\n')
     : ''
   const removalIds = useMemo(() => (removalKey ? removalKey.split('\n') : NO_URNS), [removalKey])
@@ -4289,7 +4299,7 @@ export function ContextViewCanvas({
   // Read-only → device-local override (algorithmic modes only; the menu disables Custom there).
   const handleSetLayerSortMode = useCallback((layerId: string, mode: LayerNodeSortMode | null) => {
     const viewId = useSchemaStore.getState().getActiveView()?.id ?? ''
-    if (!isDraft) {
+    if (!layoutDraft) {
       if (mode === 'custom' || !viewId) return
       usePreferencesStore.getState().setViewSortOverride(viewId, layerId, mode)
       return
@@ -4322,7 +4332,7 @@ export function ContextViewCanvas({
       ? `View default (${sortModeLabel(before.defaultNodeSortMode ?? 'alpha-asc')})`
       : mode === 'custom' ? 'Custom order' : sortModeLabel(mode)
     stageLayerChange(`layer-sort:${layerId}`, before, after, 'sort', `Sort “${layer.name}”: ${label}`)
-  }, [isDraft, currentLayout, persistReferenceLayout, stageLayerChange])
+  }, [layoutDraft, currentLayout, persistReferenceLayout, stageLayerChange])
 
   // "Apply to all layers": promote this column's asc/desc mode to the view default and
   // clear other columns' asc/desc overrides (custom layers keep their arrangement).
@@ -4343,7 +4353,7 @@ export function ContextViewCanvas({
   // orderKey plus the mode override — falling back to the view default.
   // Staged + undoable like every other layout gesture.
   const handleResetCustomOrder = useCallback((layerId: string) => {
-    if (!isDraft) return
+    if (!layoutDraft) return
     const before = currentLayout()
     const layer = before.layers.find(l => l.id === layerId)
     if (!layer) return
@@ -4351,7 +4361,7 @@ export function ContextViewCanvas({
     if (after === before) return
     persistReferenceLayout(after)
     stageLayerChange(`layer-sort:${layerId}`, before, after, 'sort', `Reset custom order in “${layer.name}”`)
-  }, [isDraft, currentLayout, persistReferenceLayout, stageLayerChange])
+  }, [layoutDraft, currentLayout, persistReferenceLayout, stageLayerChange])
 
   // Drag-reorder — the top/bottom drop bands. Works in ANY draft column: a
   // manual reorder AUTO-ADOPTS custom order (the layer flips to 'custom' and
@@ -5350,7 +5360,7 @@ export function ContextViewCanvas({
   // What mapping each column to an entity offers (columnKind.ts `mapOffer`) — in a draft that changes
   // its layers (as the layer menu's edits: no trace, and not a view whose layers or placements come
   // from elsewhere).
-  const mappingEditable = isDraft && !traceActive && !serverPlaced
+  const mappingEditable = layoutDraft && !traceActive && !serverPlaced
   const [mapDialogFor, setMapDialogFor] = useState<string | null>(null)
   // Keyed on the offers themselves: they change with a column's kind or contents, not per node.
   const mapOffersKey = mappingEditable ? JSON.stringify(sortedLayers.map((layer) => {
@@ -7001,7 +7011,7 @@ export function ContextViewCanvas({
   // ── The layer menu: right-click a column header or a Layer Strip pill ──────────────────────────
   // Every layout edit it offers is a staged layer change (reviewable, undoable); outside a draft it
   // offers what a reader can do (fold) and the way into a draft.
-  const layerEditsAllowed = isDraft && !traceActive
+  const layerEditsAllowed = layoutDraft && !traceActive
   const openLayerMenu = useCallback((e: React.MouseEvent, layerId: string) => {
     interactions.openContextMenu(e, { type: 'layer', layerId })
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -7255,12 +7265,13 @@ export function ContextViewCanvas({
         : undefined,
       onDelete: () => setDeleteColumnFor(layer.id),
       onStartEditing: !isDraft && canEnterEdit ? handleEnterEdit : undefined,
+      lockedReason: layoutLockedReason,
       onOpenSettings: () => takeRail(() => setLayerSettingsFor(layer.id)),
       // The header's own actions, in both views: the Business header keeps to the essentials,
       // and a column too narrow for its tray of icons folds them into this menu (its ⋯).
       onAddEntity: canEditGraph && !serverPlaced ? () => openBuilderForLayer(layer.id) : undefined,
       addInside: addInsideNameByLayer.get(layer.id),
-      onNewGroup: isDraft && !traceActive && !serverPlaced ? () => requestNewGroup(layer.id) : undefined,
+      onNewGroup: layoutDraft && !traceActive && !serverPlaced ? () => requestNewGroup(layer.id) : undefined,
       onBuild: canEditGraph && !serverPlaced ? () => openBuildForLayer(layer.id) : undefined,
       // Everything the view places in this layer, found as search's Layer filter finds it.
       onNarrow: narrowEnabled
@@ -7284,7 +7295,7 @@ export function ContextViewCanvas({
       },
     }
   }, [menuLayerId, sortedLayers, layerFold, layerEditsAllowed, subsetFollows, insertLayerBeside, requestLayerRename,
-    recolorLayer, reorderLayer, layerFoldOffered, foldLayersEnabled, isDraft,
+    recolorLayer, reorderLayer, layerFoldOffered, foldLayersEnabled, isDraft, layoutDraft, layoutLockedReason,
     canEnterEdit, handleEnterEdit, narrowEnabled, openNarrow, canEditGraph, subsetView,
     openBuilderForLayer, openBuildForLayer, traceActive, requestNewGroup, setLayerSettingsFor, canvasWritable,
     selectableInLayer, setSelection, addInsideNameByLayer, shownLayers, mapOffers, unmapColumn])
@@ -9314,7 +9325,7 @@ export function ContextViewCanvas({
             // "+" routes to the existing AddLayerColumn at the canvas end —
             // one deliberate creation flow (name input there), not a
             // second create path.
-            onAddLayer={isDraft ? () => {
+            onAddLayer={layoutDraft ? () => {
               const el = horizontalScrollRef.current
               el?.scrollTo({ left: el.scrollWidth, behavior: 'smooth' })
             } : undefined}
@@ -9651,14 +9662,14 @@ export function ContextViewCanvas({
                 placedOut={placedOut}
                 onRevealPlacement={revealPlacementParent}
                 onReturnPlacement={returnToParent}
-                onCreateGroup={isDraft && !traceActive && !serverPlaced ? createGroup : undefined}
-                onRenameGroup={isDraft && !traceActive && !serverPlaced ? renameGroupInLayer : undefined}
-                onDeleteGroup={isDraft && !traceActive && !serverPlaced ? deleteGroupInLayer : undefined}
-                onPlaceInGroup={isDraft && !traceActive && !serverPlaced ? placeInGroup : undefined}
-                onMoveGroup={isDraft && !traceActive && !serverPlaced ? moveGroupInLayer : undefined}
+                onCreateGroup={layoutDraft && !traceActive && !serverPlaced ? createGroup : undefined}
+                onRenameGroup={layoutDraft && !traceActive && !serverPlaced ? renameGroupInLayer : undefined}
+                onDeleteGroup={layoutDraft && !traceActive && !serverPlaced ? deleteGroupInLayer : undefined}
+                onPlaceInGroup={layoutDraft && !traceActive && !serverPlaced ? placeInGroup : undefined}
+                onMoveGroup={layoutDraft && !traceActive && !serverPlaced ? moveGroupInLayer : undefined}
                 groupDestinations={groupDestinations}
-                onMoveGroupContents={isDraft && !traceActive && !serverPlaced ? moveGroupContentsInLayer : undefined}
-                onUngroup={isDraft && !traceActive && !serverPlaced ? ungroupInLayer : undefined}
+                onMoveGroupContents={layoutDraft && !traceActive && !serverPlaced ? moveGroupContentsInLayer : undefined}
+                onUngroup={layoutDraft && !traceActive && !serverPlaced ? ungroupInLayer : undefined}
                 feedMore={feedMoreByLayer.get(layer.id)}
                 onFeedMore={onFeedMore}
                 subsetFeed={subsetFeedByLayer.get(layer.id)}
@@ -9668,13 +9679,13 @@ export function ContextViewCanvas({
                 // A subset of a search's matches is placed by the search alone; in a view that
                 // follows another, people may put a member in another of its layers — on the
                 // published view: a draft's layout of one keeps no placements yet.
-                onAssignToLayer={subsetView || (followsBase && isDraft) ? undefined : handleAssignToLayer}
+                onAssignToLayer={subsetView || (followsBase && isDraft) || !layoutWritable ? undefined : handleAssignToLayer}
                 // Draft-only layer management (create lives in AddLayerColumn; these are per-column).
                 // A subset that follows its base takes its layers from there.
-                onRenameLayer={isDraft && !subsetFollows ? renameLayer : undefined}
-                onDeleteLayer={isDraft && !subsetFollows ? setDeleteColumnFor : undefined}
-                onDeleteWithUndo={isDraft && !subsetFollows ? setDeleteColumnFor : undefined}
-                onReorderLayer={isDraft && !subsetFollows ? reorderLayer : undefined}
+                onRenameLayer={layoutDraft && !subsetFollows ? renameLayer : undefined}
+                onDeleteLayer={layoutDraft && !subsetFollows ? setDeleteColumnFor : undefined}
+                onDeleteWithUndo={layoutDraft && !subsetFollows ? setDeleteColumnFor : undefined}
+                onReorderLayer={layoutDraft && !subsetFollows ? reorderLayer : undefined}
                 // The layer menu (right-click the header), and inserting a layer right here.
                 onHeaderContextMenu={openLayerMenu}
                 layerMenuOpen={interactions.state.contextMenu.isOpen && menuLayerId === layer.id}
@@ -9689,7 +9700,7 @@ export function ContextViewCanvas({
                 sortMode={sortOverrides.get(layer.id) ?? layer.nodeSortMode ?? viewDefaultSortMode}
                 sortIsOverride={sortOverrides.has(layer.id) || layer.nodeSortMode != null}
                 viewDefaultSortMode={viewDefaultSortMode}
-                canPersistSort={isDraft}
+                canPersistSort={layoutDraft}
                 onSetSortMode={nodeSortingEnabled ? handleSetLayerSortMode : undefined}
                 onApplySortToView={nodeSortingEnabled ? handleApplySortToView : undefined}
                 onResetCustomOrder={nodeSortingEnabled && layer.nodeSortMode === 'custom' ? handleResetCustomOrder : undefined}
@@ -9697,7 +9708,7 @@ export function ContextViewCanvas({
                 // auto-adopts custom order, so the user never has to switch
                 // sort mode first. Off during trace (the tree is filtered there,
                 // so neighbor keys wouldn't match what's shown).
-                reorderEnabled={nodeSortingEnabled && isDraft && !traceActive && !serverPlaced}
+                reorderEnabled={nodeSortingEnabled && layoutDraft && !traceActive && !serverPlaced}
                 onReorderDrop={handleReorderNode}
                 reorderAccepts={reorderAccepts}
                 onReorderNudge={nudgeReorder}
@@ -9722,7 +9733,7 @@ export function ContextViewCanvas({
                 resolveNode={resolveTraceNode}
                 onProxyMore={handleProxyMore}
                 onEndReached={rootsHaveMore ? loadMoreRootsGuarded : undefined}
-                onResizeLayer={isDraft ? resizeLayer : undefined}
+                onResizeLayer={layoutDraft ? resizeLayer : undefined}
                 isFolded={layerFold.folded.has(layer.id)}
                 spineWidth={layerFold.spineWidth}
                 foldEpoch={foldEpoch}
@@ -9732,7 +9743,7 @@ export function ContextViewCanvas({
               />
             ))}
             {/* Draft-only: create your own layers (columns) to organise nodes into. */}
-            {isDraft && !subsetFollows && <AddLayerColumn onAdd={addLayer} />}
+            {layoutDraft && !subsetFollows && <AddLayerColumn onAdd={addLayer} />}
           </div>
 
 
@@ -9861,8 +9872,9 @@ export function ContextViewCanvas({
             layer={sortedLayers.find((l) => l.id === layerSettingsFor)!}
             // A layer's settings are the view's layout: a draft's, never during a trace.
             canEdit={layerEditsAllowed && !subsetFollows}
+            lockedReason={layoutLockedReason}
             onSave={(patch) => editLayer(layerSettingsFor, patch)}
-            onDelete={isDraft && !subsetFollows ? () => { setLayerSettingsFor(null); setDeleteColumnFor(layerSettingsFor) } : undefined}
+            onDelete={layoutDraft && !subsetFollows ? () => { setLayerSettingsFor(null); setDeleteColumnFor(layerSettingsFor) } : undefined}
             onStartEditing={!isDraft && canEnterEdit ? handleEnterEdit : undefined}
             onClose={() => setLayerSettingsFor(null)}
           />

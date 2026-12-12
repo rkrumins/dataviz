@@ -104,13 +104,13 @@ const answeringSaves = (url: string, init?: RequestInit) => {
            config: { coverage: body.coverage } }
 }
 
-const openView = async (opts: { draft?: boolean; entityScope?: 'all' | 'curated'; coverage?: 'complete' | 'specialised'; anchorOnly?: boolean } = {}) => {
+const openView = async (opts: { draft?: boolean; viewEditor?: boolean; entityScope?: 'all' | 'curated'; coverage?: 'complete' | 'specialised'; anchorOnly?: boolean } = {}) => {
   const estate = healthEstate()
   // A column that holds its entity as its anchor alone, with no placement of its own (as views
   // mapped before the anchor kept one do).
   if (opts.anchorOnly) delete estate.assignments.Finance
   const h = await renderCanvasWithTrace(estate, {
-    focus: 'Ops', draft: opts.draft ?? true, deferTrace: true, entityTypes: ONTOLOGY,
+    focus: 'Ops', draft: opts.draft ?? true, viewEditor: opts.viewEditor, deferTrace: true, entityTypes: ONTOLOGY,
     entityScope: opts.entityScope, wrapProvider: answeringUnplaced, answer: answeringSaves,
   })
   // The ontology's root type, and whether the view is meant to show everything.
@@ -437,7 +437,7 @@ describe('whether the view is offered new top-level entities', () => {
   }, 30000)
 
   it('a view that never said, to a reader who cannot edit it: no read, and nothing said', async () => {
-    const h = await open()
+    const h = await open({ viewEditor: false })
     await loaded(h)
     expect(asks).toHaveLength(0)
     expect(offer()).toBeNull()

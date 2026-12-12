@@ -120,6 +120,13 @@ five times the changes.
 
 ### Fixed
 
+- **A view editor's column changes are saved.** Reordering, renaming, resizing or grouping a
+  column in a draft was saved only for someone who could also manage the data source, though the
+  server accepts the layout from anyone who may edit the view. A view editor's change showed on
+  screen and was lost on reload. It is now saved for anyone who may edit the view in a draft they
+  can write to. Someone who can't isn't offered the change: the column menu and the column's
+  settings say why ("Only editors of this view can change its columns", or that the draft is
+  someone else's), and sorting a column stays their own choice, on this device, as on Published.
 - **A column's width no longer resets the view's default sort.** Resetting a column's width (a
   double-click on its edge, or the width chip) saved the layout without the view's default sort, so
   every column fell back to A → Z. Any layout change now keeps the default unless it sets one.
