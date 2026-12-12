@@ -52,7 +52,9 @@ five times the changes.
   sends both ends' containers as of the state compared, so a comparison of an older revision says
   where the ends sat then. Relationships a delete takes with it are named by their ends and type
   (they showed the last characters of each id), as are a comment thread on one, a conflict on one,
-  and a Publish check that names one.
+  and a Publish check that names one. Review & Save's sentence names the type as it reads —
+  "Connected Orders → Sales as feeds", not "as FEEDS" — and the canvas and Reviews tours now
+  point to both the ends and the switch for their containers.
 - **Switches for where relationship ends sit.** Display → Relationships (on every canvas) and
   Preferences → Relationships turn the containers off, for you only: ends are then named without
   them, and the canvas doesn't look them up. A second switch, on the Context View and in

@@ -12,6 +12,7 @@
 import { stagedChangeColor, type StagedChange, type StagedChangeType } from '@/store/stagedChangesStore'
 import { toPayloadShape } from '@/lib/nodeFields'
 import { formatUrnLabel } from '@/lib/urnLabels'
+import { relationshipLabel } from '@/lib/relationshipLabel'
 import { nodeUpdatePatch, propertiesPatch } from './stagedChangesToOps'
 import type { ChangeStatus } from './changeModel'
 import { fieldLabel, propertyChange as property, type FieldChange } from './fieldDiff'
@@ -55,6 +56,8 @@ export interface NameLookup {
   nameOf: (id: string) => string
   /** An entity's type by its id or urn. */
   typeOf?: (id: string) => string | undefined
+  /** How a reader knows a relationship type (the ontology's name); else it is spelled out. */
+  relationshipName?: (type: string) => string
 }
 
 /** View-layout changes: presentation only, they never touch the data source. */
@@ -166,7 +169,7 @@ export function sentenceFor(change: StagedChange, lookup: NameLookup): Sentence 
       if (!e.source || !e.target) break
       const src = { name: nameOf(e.source) }
       const tgt = { name: nameOf(e.target) }
-      const as = e.type ? ` as ${e.type}` : ''
+      const as = e.type ? ` as ${(lookup.relationshipName?.(e.type) ?? relationshipLabel(e.type)).toLowerCase()}` : ''
       if (change.type === 'create_edge') return ['Connected ', src, ' → ', tgt, as]
       if (change.type === 'delete_edge') return ['Disconnected ', src, ' → ', tgt]
       if (change.type === 'reverse_edge') return ['Reversed ', src, ' → ', tgt, ' — it now runs from ', tgt, ' to ', src]

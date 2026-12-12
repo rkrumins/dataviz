@@ -58,6 +58,9 @@ describe('Review & Save — a relationship', () => {
   it('is named by its ends, its type said as a reader knows it, and where each end sits', async () => {
     render(<StagedChangesPanel onConfirm={() => {}} />)
     expect(row()).toHaveTextContent(/Orders\s*to\s*Revenue/)
+    // The sentence says the type as the chip does, not as the data spells it.
+    expect(row()).toHaveTextContent('as feeds')
+    expect(row()).not.toHaveTextContent('as FEEDS')
     const sub = within(list()).getByTestId('edge-sub')
     expect(sub).toHaveTextContent('Feeds')
     await waitFor(() => expect(within(sub).getAllByTestId('entity-path').map((p) => p.textContent)).toEqual(['Platform › Sales DB', 'Finance']))

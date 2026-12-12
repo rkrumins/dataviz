@@ -41,13 +41,20 @@ describe('fieldChanges', () => {
 })
 
 describe('sentenceFor', () => {
+  it('names a relationship type as the view does, else spells it out', () => {
+    const created = change({ type: 'create_edge', after: { source: 'urn:orders', target: 'urn:sales', edgeType: 'DATA_FLOWS_TO' } })
+    expect(text(sentenceFor(created, lookup))).toBe('Connected Orders → Sales as data flows to')
+    expect(text(sentenceFor(created, { ...lookup, relationshipName: () => 'Copies into' })))
+      .toBe('Connected Orders → Sales as copies into')
+  })
+
   it('says each kind of change in words', () => {
     expect(text(sentenceFor(change({ type: 'rename_entity', before: { label: 'orders' }, after: { label: 'Orders v2' } }), lookup)))
       .toBe('Renamed orders to Orders v2')
     expect(text(sentenceFor(change({ type: 'create_entity', after: { displayName: 'Refunds', parentUrn: 'urn:db' } }), lookup)))
       .toBe('Added Refunds inside Warehouse')
     expect(text(sentenceFor(change({ type: 'create_edge', after: { source: 'urn:orders', target: 'urn:sales', edgeType: 'FEEDS' } }), lookup)))
-      .toBe('Connected Orders → Sales as FEEDS')
+      .toBe('Connected Orders → Sales as feeds')
     expect(text(sentenceFor(change({ type: 'delete_edge', before: { edge: { source: 'urn:orders', target: 'urn:sales' } } }), lookup)))
       .toBe('Disconnected Orders → Sales')
     expect(text(sentenceFor(change({

@@ -274,7 +274,7 @@ TOURS.push(
         target: '[data-tour="canvas-display"]',
         placement: 'bottom',
         title: 'Tune the display',
-        body: 'Open **Display** to adjust zoom, density and how lineage is drawn — the canvas your way.',
+        body: 'Open **Display** to adjust zoom, density and how lineage is drawn — and, under **Relationships**, whether a relationship says where its ends sit. The canvas your way.',
       },
       {
         title: "You've got the canvas",
@@ -381,6 +381,10 @@ TOURS.push(
         placement: 'top',
         title: 'Every request',
         body: 'Each row is a proposed change. **Open one** to read its diff, leave feedback, approve, and merge.',
+      },
+      {
+        title: 'Relationships, end to end',
+        body: 'A changed relationship reads **Orders → Sales**, with where both ends sit. Open it to see its **From** and **To** ends — or turn the paths off in **Preferences**.',
       },
       {
         target: '[data-tour="reviews-filters"]',

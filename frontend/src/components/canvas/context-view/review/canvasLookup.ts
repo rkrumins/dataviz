@@ -1,9 +1,12 @@
 import { useCanvasStore } from '@/store/canvas'
+import { relationshipCopy } from '@/components/panels/relationship/relationshipModel'
+import type { RelationshipTypeSchema } from '@/types/schema'
 import type { NameLookup } from '@/features/versioning/model/reviewModel'
 import type { Placement } from '@/features/versioning/model/reviewTree'
 
-/** Names for ids and urns, as the canvas holds them — read once per use, never subscribed to. */
-export function canvasLookup(): NameLookup {
+/** Names for ids and urns, as the canvas holds them — read once per use, never subscribed to — and
+ *  for relationship types, as the view's ontology names them. */
+export function canvasLookup(relationshipTypes: RelationshipTypeSchema[] = []): NameLookup {
   let names: Map<string, { label: string; type?: string }> | null = null
   const index = () => {
     if (names) return names
@@ -19,6 +22,7 @@ export function canvasLookup(): NameLookup {
   return {
     nameOf: (id: string) => index().get(id)?.label ?? id,
     typeOf: (id: string) => index().get(id)?.type,
+    relationshipName: (type: string) => relationshipCopy(type, relationshipTypes).label,
   }
 }
 
