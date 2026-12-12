@@ -36,6 +36,7 @@ _NOISE = frozenset({
     "id", "urn", "entityId", "entity_id", "kind", "version", "discriminator", "childCount",
     "lastSyncedAt", "searchableText", "level", "levelDigest", "gvHash", "urnSource", "nameSource",
     "propertiesRaw", "createdAt", "updatedAt", "created_at", "updated_at", "properties",
+    "gxCc", "gxPc", "gxGen", "gxAlt",
 })
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 

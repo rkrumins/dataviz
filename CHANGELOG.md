@@ -386,6 +386,17 @@ five times the changes.
   and `checkpoint_timeout=15min` they wrote 1.8 GB and forced none, and took 6% and 8% less time.
   The `docker-compose.yml` Postgres and the scale workflow's now run with those settings; a
   deployment's values are in `docs/INFRASTRUCTURE_LAUNCH_SCALE.md` §5.2.
+- **This release is the one to roll back to from a release with the new Graph board.** That
+  release keeps the board's stored helpers on the entities of each graph the platform owns
+  (`gxCc`, `gxPc`, `gxGen`, `gxAlt`), with a stamp node (`_GVHelperMeta`) saying whether they can
+  be trusted. An earlier release counts the stamp as an entity. Its first verify after going back
+  holds each such graph's updates back ("FalkorDB holds entities version history does not") and
+  rebuilds the graph in place, with reads on Postgres meanwhile. And an update that removes a
+  property removes the helpers too, while the stamp still says they can be trusted. This release
+  treats both as the platform's own: the verify leaves the stamp out, no write removes the helpers
+  and no reader shows them. Each update to a graph the platform owns first marks the stamp
+  untrusted, and so does clearing a source's caches. So the board's release, once back, counts
+  live until it has written the helpers whole again.
 - **A projection pass reading ahead uses the versioning pool's overflow.** Its second connection
   comes from `GRAPHVER_POOL_MAX_OVERFLOW` (5 by default), which a worker process used to open
   rarely; the pool's ceiling is unchanged. Past that many passes at once in a process, a pass
