@@ -43,6 +43,16 @@ five times the changes.
   Edge Explorer (which showed raw URNs), "Link to…", the type picker after drawing a link, and
   Review & Save. An entity not saved yet is placed by the canvas's own links up to the first saved
   container. Staged-change summaries name the ends instead of giving their URNs.
+- **A relationship reads as its two ends wherever changes are reviewed.** In Review & Save (List
+  and Hierarchy alike), the draft's saved changes, revision and branch comparisons, What changed
+  and a review's page, a relationship's row reads "Orders → Sales", with its type and where both
+  ends sit under it. Opened, it shows a From and To card — each end's name, type and containers,
+  joined by the relationship and its direction — in place of rows of raw ids; a reversed one says
+  which way it now runs, and a new or removed one, which showed nothing, shows its ends. The server
+  sends both ends' containers as of the state compared, so a comparison of an older revision says
+  where the ends sat then. Relationships a delete takes with it are named by their ends and type
+  (they showed the last characters of each id), as are a comment thread on one, a conflict on one,
+  and a Publish check that names one.
 
 ### Changed
 

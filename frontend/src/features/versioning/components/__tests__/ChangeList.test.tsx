@@ -91,14 +91,38 @@ describe('ChangeList', () => {
     wrap(<ChangeList wsId="ws1" graphId="g1" origin={{ fromSeq: 3, toSeq: 9 }} />)
     await screen.findByText('orders')
 
+    // Relationships: each also says where its ends sit (`paths`).
     await user.click(screen.getByRole('radio', { name: /Relationships/ }))
     await waitFor(() => expect(api.getChangeEntries).toHaveBeenLastCalledWith(
-      'ws1', 'g1', { fromSeq: 3, toSeq: 9 }, expect.objectContaining({ kind: 'edge' }), 0, 100, true, false))
+      'ws1', 'g1', { fromSeq: 3, toSeq: 9 }, expect.objectContaining({ kind: 'edge' }), 0, 100, true, true))
 
     const statuses = screen.getByRole('group', { name: /Show changes that were/ })
     await user.click(within(statuses).getByRole('button', { name: /Added/ }))
     await waitFor(() => expect(api.getChangeEntries).toHaveBeenLastCalledWith(
-      'ws1', 'g1', { fromSeq: 3, toSeq: 9 }, expect.objectContaining({ kind: 'edge', statuses: ['added'] }), 0, 100, true, false))
+      'ws1', 'g1', { fromSeq: 3, toSeq: 9 }, expect.objectContaining({ kind: 'edge', statuses: ['added'] }), 0, 100, true, true))
+  })
+
+  it('lists a relationship by its ends: its type as a reader knows it, where each end sits, and opened, its ends', async () => {
+    const edgeRow = {
+      entityId: 'f1', kind: 'edge', status: 'added', type: 'FEEDS', structural: false,
+      sourceEntityId: 'orders', targetEntityId: 'revenue', sourceName: 'Orders', targetName: 'Revenue',
+      sourcePath: ['Platform', 'Sales DB'], targetPath: ['Finance'],
+    }
+    api.getChangeSummary.mockResolvedValue(summary({ entityCounts: NONE }))   // relationships alone
+    api.getChangeEntries.mockResolvedValue(page([edgeRow as never], 0, 1))
+    api.getChangeEntry.mockResolvedValue({ entityId: 'f1', kind: 'edge', status: 'added', before: null,
+      after: { edgeType: 'FEEDS', sourceEntityId: 'orders', targetEntityId: 'revenue', properties: { note: 'daily' } } })
+    const user = userEvent.setup()
+    wrap(<ChangeList wsId="ws1" graphId="g1" origin={{ fromSeq: 3, toSeq: 9 }} />)
+    const sub = await screen.findByTestId('edge-sub')
+    expect(sub).toHaveTextContent('Feeds')
+    expect(within(sub).getAllByTestId('entity-path').map((p) => p.textContent)).toEqual(['Platform › Sales DB', 'Finance'])
+    await user.click(screen.getByRole('button', { name: /Orders/ }))
+    const ends = await screen.findByTestId('relationship-ends')
+    expect(ends).toHaveTextContent(/From.*Orders.*Platform › Sales DB.*To.*Revenue.*Finance/)
+    // Its ends are said once, on the card — not again as raw ids among its fields.
+    await screen.findByText('daily')
+    expect(screen.queryByText('orders')).toBeNull()
   })
 
   it('opens a row to its before and after, fetched for that row alone', async () => {

@@ -56,6 +56,9 @@ import { ShortcutsHint } from '@/components/ui/ShortcutsHint'
 import type { GraphChange } from '../model/changeModel'
 import { changeListSource, useChangeNavigatorStore } from '@/store/changeNavigatorStore'
 import { EntityDiff } from './EntityDiff'
+import { RelationshipEnds, RelationshipIcon, RelationshipSub } from '@/components/panels/shell/RelationshipEnds'
+import { useEndPathsShown } from '@/hooks/useEndPathsShown'
+import { formatUrnLabel } from '@/lib/urnLabels'
 import { ExpandableChangeRow } from './ExpandableChangeRow'
 import { ChangeSummary } from './ChangeSummary'
 import { useExpandableRows, type RowLevel } from '@/hooks/useExpandableRows'
@@ -114,7 +117,8 @@ function itemsOf(rows: ChangeListRow[], counts: Map<string, number>): Item[] {
 
 export function rowLabel(row: ChangeListRow): string {
   if (row.kind === 'node') return row.displayName || row.urn || row.entityId
-  return `${row.sourceName || row.sourceEntityId || '…'} → ${row.targetName || row.targetEntityId || '…'}`
+  const end = (name?: string | null, id?: string | null) => name || (id ? formatUrnLabel(id) : '…')
+  return `${end(row.sourceName, row.sourceEntityId)} → ${end(row.targetName, row.targetEntityId)}`
 }
 
 export interface ChangeListProps {
@@ -208,11 +212,14 @@ export function ChangeList({
     }
   }
   // Each row says what it changed before it is opened (`summary`): counts, and its first few fields.
+  // Paths: where each sits, filtered top-down — and where each end of a relationship sits.
+  const endPaths = useEndPathsShown()
+  const paths = tree || (endPaths && activeKind === 'edge')
   const plainQ = useChangeEntries(wsId, graphId, origin, filter,
-    { enabled: listable && !decisions && !showTree, summary: true, paths: tree })
+    { enabled: listable && !decisions && !showTree, summary: true, paths })
   // A draft's review lists its changes with their decisions — the same list, the same order.
   const reviewQ = useReviewChanges(wsId, review?.prId, { ...filter, decision: decision ?? undefined },
-    listable && !!decisions && !showTree, true, tree)
+    listable && !!decisions && !showTree, true, paths)
   const entriesQ = (decisions ? reviewQ : plainQ) as unknown as typeof plainQ
   const flow = useDecisionFlow(wsId, review?.prId ?? '', decisions?.headCommitId)
   const rows = useMemo(() => entriesQ.data?.pages.flatMap((p) => p.entries) ?? [], [entriesQ.data])
@@ -608,15 +615,19 @@ function Row({
       className={picked ? 'bg-accent-lineage/[0.06] border-accent-lineage/25' : undefined}
       title={edge ? (
         <span className="inline-flex items-center gap-1 min-w-0 max-w-full">
-          <span className="truncate">{row.sourceName || row.sourceEntityId}</span>
+          <RelationshipIcon type={row.type} />
+          <span className="truncate">{row.sourceName || formatUrnLabel(row.sourceEntityId ?? '')}</span>
           <ArrowRight className="w-3 h-3 text-ink-muted/70 shrink-0" aria-label="to" />
-          <span className="truncate">{row.targetName || row.targetEntityId}</span>
+          <span className="truncate">{row.targetName || formatUrnLabel(row.targetEntityId ?? '')}</span>
         </span>
       ) : label}
-      sub={row.path?.length
+      sub={edge
+        // A relationship: its type, and where each of its ends sits.
+        ? <RelationshipSub type={row.type} from={row.sourcePath ?? undefined} to={row.targetPath ?? undefined} />
+        : row.path?.length
         // A search result says where it sits, top down.
         ? <span aria-label={`in ${row.path.join(', ')}`}>{row.path.join(' › ')}</span>
-        : edge ? row.type : (row.qualifiedName && row.qualifiedName !== label ? row.qualifiedName : undefined)}
+        : (row.qualifiedName && row.qualifiedName !== label ? row.qualifiedName : undefined)}
       summary={row.fields ? <ChangeSummary summary={row.fields} status={row.status} kind={row.kind} /> : undefined}
       badges={(comments && comments.total > 0) || decide || inside || viewed ? (
         <>
@@ -693,12 +704,13 @@ function Row({
     >
       {(lvl) => (
         <div className="space-y-2">
+          {edge && <RowEnds row={row} />}
           {lvl === 1 && row.fields && (row.fields.top.length > 0 || row.fields.total === 0)
             // Its key differences, from the row's own summary: nothing to fetch, so browsing is instant.
             ? <EntityDiff change={stubChange(row, origin)} fields={fromSummaryTop(row.fields.top)} depth="key"
-                totalFields={row.fields.total} onShowAll={() => onLevel(2)} />
+                totalFields={row.fields.total} onShowAll={() => onLevel(2)} endsShown={edge} />
             : <RowDetail wsId={wsId} graphId={graphId} origin={origin} row={row} review={review}
-                depth={lvl === 1 ? 'key' : 'all'} onShowAll={() => onLevel(2)} />}
+                depth={lvl === 1 ? 'key' : 'all'} onShowAll={() => onLevel(2)} endsShown={edge} />}
           {lvl === 1 && review && (
             // Its discussion is one step further: every field, its threads, and where to comment.
             <button type="button" onClick={() => onLevel(2)}
@@ -715,6 +727,22 @@ function Row({
   )
 }
 
+/** An opened relationship: its two ends, named and placed as of the state compared (the server's
+ *  paths, where the list asked for them). */
+export function RowEnds({ row }: { row: ChangeListRow }) {
+  const shown = useEndPathsShown()
+  const end = (id: string | null | undefined, name: string | null | undefined, path: string[] | null | undefined) => ({
+    name: name || formatUrnLabel(id ?? ''),
+    // Not asked for, or turned off: say nothing of where it sits, rather than "…".
+    path: shown && path ? path : null,
+  })
+  return (
+    <RelationshipEnds edgeType={row.type ?? ''}
+      from={end(row.sourceEntityId, row.sourceName, row.sourcePath)}
+      to={end(row.targetEntityId, row.targetName, row.targetPath)} />
+  )
+}
+
 /** A row as a change, before its values are read: enough for its key differences to render. */
 function stubChange(row: ChangeListRow, origin: ChangeListOrigin): GraphChange {
   return {
@@ -726,7 +754,7 @@ function stubChange(row: ChangeListRow, origin: ChangeListOrigin): GraphChange {
 }
 
 /** One entity before and after, fetched when its row is opened — in a review, with its threads. */
-export function RowDetail({ wsId, graphId, origin, row, review, depth = 'all', onShowAll, focusThreadId }: {
+export function RowDetail({ wsId, graphId, origin, row, review, depth = 'all', onShowAll, focusThreadId, endsShown }: {
   wsId: string
   graphId: string
   origin: ChangeListOrigin
@@ -736,6 +764,8 @@ export function RowDetail({ wsId, graphId, origin, row, review, depth = 'all', o
   onShowAll?: () => void
   /** One of its threads a link opened: drawn out and scrolled to. */
   focusThreadId?: string | null
+  /** A relationship whose ends are shown above it: its type and ends not listed again. */
+  endsShown?: boolean
 }) {
   const q = useChangeEntry(wsId, graphId, origin, row.entityId)
   const [path, setPath] = useState<string | null>(null)
@@ -769,10 +799,10 @@ export function RowDetail({ wsId, graphId, origin, row, review, depth = 'all', o
       ? { source: 'branch', branchId: origin.branchId }
       : { source: 'compare', fromSeq: origin.fromSeq, toSeq: origin.toSeq },
   }
-  if (!review || depth === 'key') return <EntityDiff change={change} depth={depth} onShowAll={onShowAll} />
+  if (!review || depth === 'key') return <EntityDiff change={change} depth={depth} onShowAll={onShowAll} endsShown={endsShown} />
   return (
     <div className="space-y-2.5">
-      <EntityDiff change={change} fieldAction={(f) => {
+      <EntityDiff change={change} endsShown={endsShown} fieldAction={(f) => {
         const p = fieldPath(f)
         const n = onField.get(p) ?? 0
         if (!n && !review.canComment) return null

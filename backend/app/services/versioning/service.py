@@ -9368,7 +9368,8 @@ class GraphVersioningService:
     async def _with_paths(self, graph_id: str, origin: ChangeOrigin, containment_edge_types,
                           entries: List[dict], viewer: Optional[Viewer]) -> None:
         """Each row's ``path``: its containers' names, top down (from the change tree, built once
-        per version of the list). A failed build leaves the rows without one (logged)."""
+        per version of the list) — and a relationship's, where each of its ends sits
+        (``sourcePath``, ``targetPath``). A failed build leaves the rows without them (logged)."""
         try:
             tree = await self._change_tree(graph_id, origin, containment_edge_types, viewer)
         except (DraftNotReadable, AccessDenied):
@@ -9376,8 +9377,13 @@ class GraphVersioningService:
         except Exception:  # noqa: BLE001 — the page stands without its paths
             logger.warning("change paths for %s unavailable", graph_id, exc_info=True)
             return
+        named = lambda ids: [tree.name_of(p) or p for p in ids]  # noqa: E731
         for e in entries:
-            e["path"] = [tree.name_of(p) or p for p in tree.path(e["entityId"])]
+            e["path"] = named(tree.path(e["entityId"]))
+            src, tgt = e.get("sourceEntityId"), e.get("targetEntityId")
+            if src and tgt:
+                e["sourcePath"] = named(tree.ancestors_of(src))
+                e["targetPath"] = named(tree.ancestors_of(tgt))
 
     async def _change_tree(self, graph_id: str, origin: ChangeOrigin, containment_edge_types,
                            viewer: Optional[Viewer]) -> ChangeTree:
@@ -9434,6 +9440,10 @@ class GraphVersioningService:
             todo = {e.entity_id for e in index.entries if e.kind == "node"}
             todo |= {e.src for e in index.entries if e.kind == "edge" and e.src}
             todo |= {p for p in parent_of.values() if p}
+            # What the tree is laid out from; a relationship's target is climbed too, but only to
+            # say where it sits (``path_parent_of``) — never a row of the tree.
+            seeds = set(todo) | set(parent_of)
+            todo |= {e.tgt for e in index.entries if e.kind == "edge" and e.tgt}
             for _depth in range(32):
                 frontier = sorted(x for x in todo if x not in parent_of)
                 if not frontier or not cset:
@@ -9451,17 +9461,33 @@ class GraphVersioningService:
                 todo = {p for p in found.values() if p and p not in parent_of}
             for x in todo:
                 parent_of.setdefault(x, None)
+            laid_out: Set[str] = set()
+            stack = [x for x in seeds if x]
+            while stack:
+                x = stack.pop()
+                if x in laid_out:
+                    continue
+                laid_out.add(x)
+                up = parent_of.get(x)
+                if up:
+                    stack.append(up)
+            path_parent_of = {x: p for x, p in parent_of.items() if x not in laid_out}
+            for x in path_parent_of:
+                del parent_of[x]
             changed = {e.entity_id for e in index.entries}
             ancestors = sorted({x for x in parent_of if x not in changed} | {p for p in parent_of.values() if p and p not in changed})
+            path_only = sorted({p for p in path_parent_of.values() if p and p not in changed and p not in parent_of})
             names: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
-            if ancestors:
+            if ancestors or path_only:
                 # Untouched by the origin: as main has them — at the draft's base, or the window's end.
                 seq = after_seq if after_seq is not None else before_seq
-                for eid, st in (await self._hashes_at(s, graph_id, main_id, ancestors, seq)).items():
+                for eid, st in (await self._hashes_at(s, graph_id, main_id, ancestors + path_only, seq)).items():
                     names[eid] = (st.name or st.urn, st.type)
                 for eid in ancestors:
                     parent_of.setdefault(eid, None)
-        return await asyncio.to_thread(ChangeTree, index, parent_of, names)
+                for eid in path_only:
+                    path_parent_of.setdefault(eid, None)
+        return await asyncio.to_thread(ChangeTree, index, parent_of, names, path_parent_of)
 
     async def _parents_at(self, s, graph_id: str, branch_id: str, child_ids, cset, seq: Optional[int]) -> Dict[str, str]:
         """Each child's container at a state, from its live containment link's version-row
@@ -10287,8 +10313,22 @@ class GraphVersioningService:
         (containment is stable); mutates ``theirs``/``merged`` in place; no-op when ``cset`` empty."""
         if not cset:
             return
+        # A changed relationship's ends, named and placed: their own values where the states lack
+        # them, and the containers above them — for saying where each end sits, not as rows.
+        ends: set = set()
+        for eid in changed:
+            for p in (after.get(eid), theirs.get(eid)):
+                if p and _is_edge_payload(p) and (p.get("edgeType") or "").upper() not in cset:
+                    ends |= {x for x in (p.get("sourceEntityId") or p.get("source_entity_id"),
+                                         p.get("targetEntityId") or p.get("target_entity_id")) if x}
+        absent = {x for x in ends if x not in changed and merged.get(x) is None and theirs.get(x) is None}
+        if absent:
+            for eid, p in (await self._current_values(s, graph_id, branch_id, absent)).items():
+                if p is not None:
+                    theirs[eid] = p
+                    merged[eid] = p
         skel_nodes, skel_edges = await self._containment_skeleton(
-            s, graph_id, branch_id, changed, after, cset)
+            s, graph_id, branch_id, changed, after, cset, also=ends - changed)
         for eid, p in {**skel_edges, **skel_nodes}.items():
             if eid not in changed:                 # add only the unchanged structure
                 theirs[eid] = p
@@ -10345,8 +10385,9 @@ class GraphVersioningService:
             s, graph_id, branch_id, changed, after, theirs, merged, cset)
         return merged, theirs
 
-    async def _containment_skeleton(self, s, graph_id, branch_id, changed, changed_after, cset):
-        """Walk UP from the changed *live* nodes to their roots via incoming containment edges,
+    async def _containment_skeleton(self, s, graph_id, branch_id, changed, changed_after, cset, also=()):
+        """Walk UP from the changed *live* nodes (and ``also``: unchanged entities, such as the
+        ends of a changed relationship) to their roots via incoming containment edges,
         returning ``({node_eid: payload}, {edge_eid: payload})`` for the unchanged structure
         linking changes to their containers. Bounded by (changed nodes × containment depth)."""
         skel_nodes: Dict[str, dict] = {}
@@ -10354,7 +10395,7 @@ class GraphVersioningService:
         frontier = {
             eid for eid in changed
             if changed_after.get(eid) is not None and not _is_edge_payload(changed_after.get(eid) or {})
-        }
+        } | set(also)
         seen = set(frontier)
         depth = 0
         while frontier and depth < 64:
@@ -15718,15 +15759,21 @@ def _build_diff_hierarchy(
         single = {"added": 0, "modified": 0, "removed": 0}
         if d is not None:
             single[_OP_STATUS[d.op]] += 1
+        ends: dict = {}
         if is_edge(eid):                                  # edge change → "source → target" + edgeType
             src = p.get("sourceEntityId") or p.get("source_entity_id") or "?"
             tgt = p.get("targetEntityId") or p.get("target_entity_id") or "?"
             label = f"{payload_of(src).get('displayName') or src} → {payload_of(tgt).get('displayName') or tgt}"
             entity_type = p.get("edgeType")
+            # Where each end sits: its containers' names, top down.
+            named = lambda ids: [payload_of(a).get("displayName") or payload_of(a).get("urn") or a  # noqa: E731
+                                 for a in reversed(ids)]
+            ends = {"sourcePath": named(ancestors(src)), "targetPath": named(ancestors(tgt))}
         else:
             label = p.get("displayName") or p.get("urn") or eid
             entity_type = p.get("entityType")
         return {
+            **ends,
             "key": eid,
             "kind": "container" if child else "leaf",
             "entityKind": "edge" if is_edge(eid) else "node",

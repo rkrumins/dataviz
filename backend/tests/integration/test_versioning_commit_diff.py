@@ -111,6 +111,8 @@ async def _run() -> None:
     assert sum(lin["entityCounts"].values()) == 0, lin["entityCounts"]        # …not as an entity
     lgrp = _grp(lin)
     assert lgrp["lin1"]["entityKind"] == "edge" and "→" in lgrp["lin1"]["label"], lgrp
+    # …and says where each of its ends sits, top down.
+    assert (lgrp["lin1"]["sourcePath"], lgrp["lin1"]["targetPath"]) == (["Domain"], ["Domain"]), lgrp["lin1"]
 
     # ---- a DRAFT commit: the invariant holds for drafts too, and the head skeleton nests the
     # change under its base-resident container. An EDIT of a base-inherited entity reads as
@@ -127,6 +129,15 @@ async def _run() -> None:
         graph_id=gid, commit_id=c_draft, container_key="T1", containment_edge_types=CONT))["entries"]}
     assert dd["C3"]["status"] == "modified" and dd["C3"]["key"] == "C3", dd                 # not "added"
     assert dd["C3"]["before"]["displayName"] == "c3" and dd["C3"]["after"]["displayName"] == "c3_draft", dd
+    # A draft commit's relationship names its ends and where each sits — the ends unchanged, the
+    # containers above them climbed for that alone.
+    c_dlin = await svc.apply_ops(graph_id=gid, branch_id=d, actor="u2", message="draft link C1->T2",
+                                 containment_edge_types=CONT,
+                                 ops=[{"op": "create", "entity_kind": "edge", "entity_id": "lin2",
+                                       "payload": {"edgeType": "LINEAGE", "sourceEntityId": "C1", "targetEntityId": "T2"}}])
+    dl = _grp(await svc.diff_commit_summary(graph_id=gid, commit_id=c_dlin, containment_edge_types=CONT))
+    assert dl["lin2"]["label"] == "c1_renamed → t2", dl["lin2"]
+    assert (dl["lin2"]["sourcePath"], dl["lin2"]["targetPath"]) == (["Domain", "t1"], ["Domain"]), dl["lin2"]
 
     # ---- a DRAFT DELETE of a base-inherited node must show as REMOVED, not an empty diff. This is
     # the reported bug: 'before' was read only from the draft branch, so a base entity's delete

@@ -10,7 +10,8 @@ import { cn } from '@/lib/utils'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { HoverTip } from '@/components/ui/HoverTip'
 import type { ChangeListOrigin, ChangeListRow, ReviewChangeRow } from '@/services/versioningApiService'
-import { RowDetail, rowLabel } from '@/features/versioning/components/ChangeList'
+import { RowDetail, RowEnds, rowLabel } from '@/features/versioning/components/ChangeList'
+import { RelationshipIcon, RelationshipTypeChip } from '@/components/panels/shell/RelationshipEnds'
 import { ChangeSummary } from '@/features/versioning/components/ChangeSummary'
 import { NodeDiffBadge } from '@/features/versioning/components/NodeDiffBadge'
 import { DecisionBanner, RejectReason, RowDecision, type useDecisionFlow } from '../decisions/DecisionControls'
@@ -67,12 +68,19 @@ export const ReviewChangePane = forwardRef<HTMLDivElement, ReviewChangePaneProps
   const decision = (row as ReviewChangeRow).decision ?? null
   const rejected = decision && !decision.stale && decision.verdict === 'rejected' ? decision : null
   const isViewed = viewed.isViewed(row)
+  const edge = row.kind === 'edge'
   const where = row.path?.length ? row.path.join(' › ') : row.qualifiedName && row.qualifiedName !== label ? row.qualifiedName : row.type
   return (
     <div ref={ref} className="p-4 sm:p-6 space-y-3">
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
-          {where && <p className="text-[11px] text-ink-muted truncate">{where}</p>}
+          {edge ? (
+            // A relationship: what it is, as a reader knows it.
+            <p className="flex items-center gap-1.5 min-w-0">
+              <RelationshipIcon type={row.type} />
+              {row.type ? <RelationshipTypeChip type={row.type} /> : <span className="text-[11px] text-ink-muted">Relationship</span>}
+            </p>
+          ) : where && <p className="text-[11px] text-ink-muted truncate">{where}</p>}
           <div className="flex items-center gap-2 min-w-0 mt-0.5">
             <h2 className="text-base font-semibold text-ink truncate">{label}</h2>
             <NodeDiffBadge status={row.status} withLabel className="shrink-0" />
@@ -121,8 +129,9 @@ export const ReviewChangePane = forwardRef<HTMLDivElement, ReviewChangePaneProps
         </p>
       )}
       {deciding && <DecisionBanner flow={flow} />}
+      {edge && <RowEnds row={row} />}
       <RowDetail key={row.entityId} wsId={wsId} graphId={source.graphId} origin={source.origin} row={row}
-        review={{ prId, ...discussion }} focusThreadId={focusThreadId} />
+        review={{ prId, ...discussion }} focusThreadId={focusThreadId} endsShown={edge} />
     </div>
   )
 })

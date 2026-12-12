@@ -54,8 +54,15 @@ function useWide(): boolean {
 /** A change opened by a link before its page of the list was read: as much as its entity says. */
 function entryRow(d: ChangeListEntry | undefined): ChangeListRow | null {
   if (!d) return null
-  const side = (d.after ?? d.before ?? {}) as { displayName?: string | null }
-  return { entityId: d.entityId, kind: d.kind, status: d.status === 'unchanged' ? 'modified' : d.status, structural: false, displayName: side.displayName ?? null }
+  const side = (d.after ?? d.before ?? {}) as {
+    displayName?: string | null; edgeType?: string | null; sourceEntityId?: string | null; targetEntityId?: string | null
+  }
+  return {
+    entityId: d.entityId, kind: d.kind, status: d.status === 'unchanged' ? 'modified' : d.status, structural: false,
+    displayName: side.displayName ?? null,
+    // A relationship: its type and ends, named by their ids until its row is read.
+    ...(d.kind === 'edge' ? { type: side.edgeType ?? null, sourceEntityId: side.sourceEntityId ?? null, targetEntityId: side.targetEntityId ?? null } : {}),
+  }
 }
 
 export function ReviewPage({ wsId, prId }: { wsId: string; prId: string }) {

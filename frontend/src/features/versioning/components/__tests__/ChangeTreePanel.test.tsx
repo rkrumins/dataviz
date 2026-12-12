@@ -47,6 +47,23 @@ const children: DiffChildrenResponse = {
 const origin = { source: 'branch', branchId: 'br1' } as const
 
 describe('ChangeTreePanel', () => {
+  it('a relationship says what it is and where each end sits — opened, on a From / To card', () => {
+    const edge: DiffSummaryResponse = { ...summary, groups: [{
+      key: 'f1', kind: 'leaf', entityKind: 'edge', label: 'Orders → Revenue', entityType: 'FEEDS', status: 'added',
+      counts: { added: 1, modified: 0, removed: 0 }, childTotal: 0, deleted: false, before: null,
+      after: { edgeType: 'FEEDS', sourceEntityId: 'orders', targetEntityId: 'revenue' },
+      sourcePath: ['Platform', 'Sales DB'], targetPath: ['Finance'],
+    }] }
+    render(<ChangeTreePanel summary={edge} fetchChildren={vi.fn()} origin={origin} />)
+    const sub = screen.getByTestId('edge-sub')
+    expect(sub).toHaveTextContent('Feeds')
+    expect(sub).toHaveTextContent(/Platform › Sales DB.*Finance/)
+    fireEvent.click(screen.getByText('Orders → Revenue'))
+    expect(screen.getByTestId('relationship-ends')).toHaveTextContent(/From.*Orders.*To.*Revenue/)
+    expect(screen.queryByText('orders')).toBeNull()                   // not again as a raw id
+  })
+
+
   it('renders the impact header and a top-level group', () => {
     render(<ChangeTreePanel summary={summary} fetchChildren={vi.fn()} origin={origin} />)
     expect(screen.getByText(/3 changes/i)).toBeInTheDocument()

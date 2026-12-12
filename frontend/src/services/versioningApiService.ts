@@ -441,6 +441,9 @@ export interface DiffTreeNode {
   deleted: boolean
   before?: Record<string, unknown> | null
   after?: Record<string, unknown> | null
+  /** A relationship's: where each of its ends sits, top down. */
+  sourcePath?: string[] | null
+  targetPath?: string[] | null
 }
 
 /** Top of the hierarchical diff: capped top-level groups + global counts (== the flat
@@ -2848,6 +2851,9 @@ export interface ChangeListRow {
   fields?: ChangeFieldSummary | null
   /** Asked for with `paths`: its containers' names, top down. */
   path?: string[] | null
+  /** Asked for with `paths`, on a relationship: where each of its ends sits, top down. */
+  sourcePath?: string[] | null
+  targetPath?: string[] | null
 }
 
 /** A change's fields at a glance, as the server summarizes them (`change_csv.field_summary`). */

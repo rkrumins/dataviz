@@ -468,10 +468,14 @@ class ChangeTree:
     of a list already sorted."""
 
     def __init__(self, index: "ChangeIndex", parent_of: Mapping[str, Optional[str]],
-                 names: Mapping[str, Tuple[Optional[str], Optional[str]]]):
+                 names: Mapping[str, Tuple[Optional[str], Optional[str]]],
+                 path_parent_of: Optional[Mapping[str, Optional[str]]] = None):
         self.index = index
         #: Entity → its container (``None``: at the top). Changed entities and their ancestors.
         self.parent_of: Dict[str, Optional[str]] = dict(parent_of)
+        #: The same, for what only a relationship's target reached: for saying where that end
+        #: sits, never a row of the tree.
+        self.path_parent_of: Dict[str, Optional[str]] = dict(path_parent_of or {})
         #: An unchanged ancestor's name and type, from its version row.
         self.names = dict(names)
         self.position: Dict[str, int] = {e.entity_id: i for i, e in enumerate(index.entries)}
@@ -515,13 +519,26 @@ class ChangeTree:
         i = self.position.get(eid)
         return self.index.entries[i] if i is not None else None
 
+    def _up(self, eid: str) -> Optional[str]:
+        if eid in self.parent_of:
+            return self.parent_of[eid]
+        return self.path_parent_of.get(eid)
+
     def path(self, eid: str) -> List[str]:
         """Its containers from the top down, itself not included."""
+        e = self.entry(eid)
+        return self._climb(self._up(eid) if e is None or e.kind == "node" else (e.src or None))
+
+    def ancestors_of(self, eid: str) -> List[str]:
+        """An entity's containers from the top down, itself not included — any entity the tree
+        climbed from, a relationship's end included."""
+        return self._climb(self._up(eid))
+
+    def _climb(self, at: Optional[str]) -> List[str]:
         out: List[str] = []
-        at = self.parent_of.get(eid) if self.entry(eid) is None or self.entry(eid).kind == "node" else (self.entry(eid).src or None)
         while at and len(out) < 64:
             out.append(at)
-            at = self.parent_of.get(at)
+            at = self._up(at)
         return list(reversed(out))
 
     def name_of(self, eid: str) -> Optional[str]:
@@ -615,11 +632,15 @@ class TreeHierarchy:
         single = _zero()
         if e is not None:
             single[e.status] += 1
+        ends: Dict[str, Any] = {}
         if e is not None and e.kind == "edge":
             label = f"{names.get(e.src or '') or e.src or '?'} → {names.get(e.tgt or '') or e.tgt or '?'}"
+            # Where each end sits: its containers' names, top down.
+            named = lambda x: [self.tree.name_of(a) or a for a in self.tree.ancestors_of(x)] if x else []  # noqa: E731
+            ends = {"sourcePath": named(e.src), "targetPath": named(e.tgt)}
         else:
             label = self.tree.name_of(eid) or eid
-        return {"key": eid, "kind": "container" if kids else "leaf",
+        return {**ends, "key": eid, "kind": "container" if kids else "leaf",
                 "entityKind": "edge" if e is not None and e.kind == "edge" else "node",
                 "label": label, "entityType": self.type_of(eid),
                 "status": e.status if e is not None else "unchanged",

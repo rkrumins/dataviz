@@ -87,3 +87,36 @@ async def _run() -> None:
 @pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"), reason="set GRAPHVER_E2E=1 + a live Postgres to run")
 def test_changes_top_down():
     asyncio.run(_run())
+
+
+async def _run_ends() -> None:
+    """A relationship says where BOTH its ends sit, as of the state compared — the target's
+    containers climbed for that alone: never rows of the tree, nor counted in it."""
+    await models.create_schema_and_partitions()
+    svc = GraphVersioningService()
+    gid = (await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws1", actor="u"))["graph_id"]
+    await svc.apply_ops(graph_id=gid, actor="ana", message="seed", containment_edge_types=CONT, ops=[
+        _n("DB", "warehouse"), _n("S1", "sales"), _n("T1", "orders"),
+        _n("LAKE", "lake"), _n("RAW", "raw"), _n("EV", "events"),
+        _e("e1", "DB", "S1"), _e("e2", "S1", "T1"), _e("e3", "LAKE", "RAW"), _e("e4", "RAW", "EV")])
+    d = await svc.open_draft(graph_id=gid, owner="ana")
+    await svc.stage_changes(graph_id=gid, branch_id=d, actor="ana", ops=[_e("f1", "T1", "EV", "FEEDS")])
+    await svc.checkpoint(graph_id=gid, branch_id=d, actor="ana", containment_edge_types=CONT)
+    origin = ChangeOrigin(branch_id=d)
+
+    rows = (await svc.change_entries(graph_id=gid, origin=origin, containment_edge_types=CONT, paths=True))["entries"]
+    f1 = next(e for e in rows if e["entityId"] == "f1")
+    assert f1["path"] == ["warehouse", "sales", "orders"]          # where it sits: under its source
+    assert f1["sourcePath"] == ["warehouse", "sales"]
+    assert f1["targetPath"] == ["lake", "raw"]
+    # The target's containers are not rows: only the source's side is laid out, and counted.
+    top = await svc.change_tree_level(graph_id=gid, origin=origin, containment_edge_types=CONT)
+    assert [i["id"] for i in top["items"]] == ["DB"]
+    assert top["items"][0]["inside"]["added"] == 1
+
+    await db.dispose_engine()
+
+
+@pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"), reason="set GRAPHVER_E2E=1 + a live Postgres to run")
+def test_a_relationship_says_where_both_ends_sit():
+    asyncio.run(_run_ends())

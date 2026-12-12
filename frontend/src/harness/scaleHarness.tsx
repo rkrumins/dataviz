@@ -127,7 +127,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.includes('/diff/summary')) {
     return json({
       origin: { branchId: 'br1' }, counts: { added: third, modified: third, removed: N - 2 * third },
-      entityCounts: { added: third, modified: third, removed: N - 2 * third }, edgeCounts: { added: 0, modified: 0, removed: 0 },
+      entityCounts: { added: third, modified: third, removed: N - 2 * third }, edgeCounts: { added: 40, modified: 40, removed: 40 },
       structureCounts: { added: 0, modified: 0, removed: 0 }, impact: Object.fromEntries(TYPES.map((t) => [t, Math.floor(N / 5)])),
       byType: TYPES.map((t) => ({ kind: 'node', type: t, added: Math.floor(third / 5), modified: Math.floor(third / 5), removed: Math.floor((N - 2 * third) / 5) })),
       total: N, listed: N, approximate: false, tooLarge: null, window: null,
@@ -171,6 +171,13 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
             { label: 'Name', kind: status === 'added' ? 'added' : 'removed', before: status === 'added' ? null : `entity_${i}`, after: status === 'added' ? `entity_${i}` : null },
             { label: 'Type', kind: status === 'added' ? 'added' : 'removed', before: status === 'added' ? null : 'Table', after: status === 'added' ? 'Table' : null },
             { label: 'owner', kind: status === 'added' ? 'added' : 'removed', before: status === 'added' ? null : 'ana', after: status === 'added' ? 'ana' : null }] }
+      // The Relationships list: each says where its ends sit when asked (`paths=true`).
+      if (u.searchParams.get('kind') === 'edge') {
+        const paths = u.searchParams.get('paths') === 'true'
+        return { entityId: `r${i}`, kind: 'edge', status, type: 'FEEDS', structural: false, sourceEntityId: `e${i - 1}`, targetEntityId: `e${i + 1}`,
+          sourceName: `entity_${i - 1}`, targetName: `entity_${i + 1}`, fields,
+          ...(paths ? { sourcePath: ['warehouse', 'sales'], targetPath: ['lake', `raw_${i % 7}`] } : {}) }
+      }
       return { entityId: `e${i}`, kind: 'node', status, type: TYPES[Math.floor(i / 2000) % 5], structural: false, displayName: `entity_${i}`, urn: `urn:e${i}`, qualifiedName: `warehouse.sales.entity_${i}`, fields }
     })
     return json({ entries, total: N, offset, limit, hasMore: offset + entries.length < N })
@@ -525,6 +532,24 @@ Object.assign(provider, {
     throw new Error(`${path} is not in the harness`)
   },
 })
+/** Review & Save's provider: it answers where each relationship end sits — the hierarchy the
+ *  review-tree fixture draws (10 databases › 100 schemas › the tables), asked in batches. */
+const placeOf = (i: number) => (i < 10 ? [] : i < 110 ? [i % 10] : [10 + (i % 100), (10 + (i % 100)) % 10])
+const placeName = (i: number) => (i < 10 ? `warehouse_${i}` : i < 110 ? `sales_${i}` : `customer_orders_${i}`)
+const reviewProvider = Object.create(RemoteGraphProvider.prototype) as RemoteGraphProvider
+Object.assign(reviewProvider, {
+  fetch: async (path: string, opts?: { body?: string }) => {
+    const body = JSON.parse(opts?.body ?? '{}')
+    if (path === '/nodes/ancestor-chains') {
+      return { chains: Object.fromEntries((body.urns as string[]).filter((u) => u.startsWith('urn:n'))
+        .map((u) => [u, placeOf(Number(u.slice(5))).map((k) => `urn:n${k}`)])) }
+    }
+    if (path === '/nodes/query') {
+      return (body.query.urns as string[]).map((urn) => ({ urn, displayName: placeName(Number(urn.slice(5))), entityType: 'Schema' }))
+    }
+    throw new Error(`${path} is not in the harness`)
+  },
+})
 /** The merge list drawn, once every value it holds has been read. */
 const mergeShown = () => document.querySelector('[role=list][aria-label="Values to merge"] [role=listitem]')
   && ![...document.querySelectorAll('[role=dialog] p')].some((p) => p.textContent?.includes('Reading every value it holds'))
@@ -816,9 +841,13 @@ function Harness() {
     )
   }
   return (
-    <div className="min-h-screen bg-canvas">
-      <StagedChangesPanel onConfirm={() => true} wsId="ws1" graphId="g1" dataSourceId="ds1" viewId="v1" onReveal={() => {}} />
-    </div>
+    <ProviderOverride value={{
+      provider: reviewProvider, isLoading: false, error: null, scopeKind: 'ready', workspaceId: 'ws1', dataSourceId: 'ds1', providerReady: true, providerVersion: 1,
+    } as never}>
+      <div className="min-h-screen bg-canvas">
+        <StagedChangesPanel onConfirm={() => true} wsId="ws1" graphId="g1" dataSourceId="ds1" viewId="v1" onReveal={() => {}} />
+      </div>
+    </ProviderOverride>
   )
 }
 
