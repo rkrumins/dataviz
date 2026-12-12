@@ -256,9 +256,11 @@ async def children_page(s, d: Draft, parent: str, cset: Collection[str], *, offs
 
 
 async def child_counts(s, d: Draft, ids: Collection[str], cset: Collection[str]) -> Dict[str, int]:
-    """How many live containment edges (``cset``) leave each of ``ids``."""
+    """How many children each of ``ids`` holds: the targets of its live containment edges
+    (``cset``), each once. A child held through two containment types, or a legacy copy, is one
+    child, as FalkorDB and the version log count it (and as :func:`children_page` lists it)."""
     where = "c.src = ANY(:ids) AND c.src IS NOT NULL AND NOT c.dead AND upper(c.ltype) = ANY(:cset)"
-    sql = f"SELECT src, count(*) FROM ({_over(d, 'edge', 'c.src', where)}) t GROUP BY src"
+    sql = f"SELECT src, count(DISTINCT tgt) FROM ({_over(d, 'edge', 'c.src, c.tgt', where)}) t GROUP BY src"
     return {r[0]: int(r[1]) for r in await _rows(s, d, sql, ids=list(ids),
                                                     cset=[t.upper() for t in cset])}
 

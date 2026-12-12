@@ -907,7 +907,8 @@ Every new capability ships behind its own switch, off by default.
     edge, and an entity that holds itself stays among its own children but is never placed by that
     edge, so it no longer counts as its own parent. Every child count FalkorDB reads live counts
     distinct children (`count(DISTINCT …)`), as the helpers already did, and so do the Postgres
-    readers of a draft or a past version (an entity, a children page, the top level). With the
+    readers of a draft or a past version (an entity, a children page, the top level), a large
+    draft read a page at a time through its head pointers included. With the
     preview off this fixes, on every canvas, on keys without helpers and in drafts: a container's
     count and its "+N more" over a child held twice, whether all its pages are loaded, and the
     entity drawer's count of loaded children; and an entity whose only containment is to itself
