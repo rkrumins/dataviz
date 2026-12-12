@@ -180,6 +180,11 @@ export interface ViewConfiguration {
   dataSourceId?: string | null;
   /** Display name of the workspace (enriched from API). */
   workspaceName?: string;
+  /** Client-only, never sent: the draft whose layout `layout.referenceLayout` holds, written with
+   *  it when the canvas reads a draft's copy of the view. Absent or null: Published's. A config
+   *  from the server never carries it, so a fresh one reads as Published's until the canvas has
+   *  read the draft's. */
+  layoutBranchId?: string | null;
   /** Whether the current user has bookmarked/favourited this view. */
   isFavourited?: boolean;
 

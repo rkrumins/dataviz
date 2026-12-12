@@ -250,8 +250,9 @@ class ContentionExhausted(LockBusy):
 
 class ChangeListBusy(_HttpMapped, RuntimeError):
     """A statement building a change list (or the history calendar) ran past
-    ``GRAPHVER_CHANGE_INDEX_STATEMENT_TIMEOUT_MS`` and Postgres cancelled it. Answered as a busy
-    store the reader may retry, not as the database being down (the generic 503)."""
+    ``GRAPHVER_CHANGE_INDEX_STATEMENT_TIMEOUT_MS`` and Postgres cancelled it — or a reader waited
+    ``GRAPHVER_CHANGE_LIST_ANSWER_SECS`` for a list still being built, which goes on. Answered as
+    a busy store the reader may retry, not as the database being down (the generic 503)."""
 
     status_code = 503
 

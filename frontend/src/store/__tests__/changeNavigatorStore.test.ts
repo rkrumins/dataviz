@@ -55,7 +55,7 @@ describe('changeNavigatorStore', () => {
 
 describe('changeListSource — saved changes read a page at a time', () => {
   it('reads the page it is asked for, with names, and the next one near its end', async () => {
-    api.getChangeEntries.mockImplementation(async (_w, _g, _o, _f, offset: number, limit: number) =>
+    api.getChangeEntries.mockImplementation(async (_w, _g, _o, _f, { offset }: { offset: number }, limit: number) =>
       ({ entries: rows(offset, Math.min(limit, 1200 - offset)), total: 1200, offset, limit, hasMore: offset + limit < 1200 }))
     const src = changeListSource('ws1', 'g1', { branchId: 'br1' })
     expect(src.total).toBe(-1)
@@ -65,7 +65,7 @@ describe('changeListSource — saved changes read a page at a time', () => {
     expect(src.total).toBe(1200)
     expect(src.at(3)).toEqual({ id: 'urn:e3', name: 'Entity 3', status: 'modified', saved: true })
     expect(api.getChangeEntries).toHaveBeenCalledWith('ws1', 'g1', { branchId: 'br1' },
-      { kind: 'node', statuses: ['added', 'modified'] }, 0, NAV_PAGE)
+      { kind: 'node', statuses: ['added', 'modified'] }, { offset: 0 }, NAV_PAGE)
 
     nav().go(NAV_PAGE - 10)          // near the end of the first page: the second is read ahead
     await flush()
@@ -94,6 +94,18 @@ describe('changeListSource — saved changes read a page at a time', () => {
     nav().start(src, { scope: 'saved' })
     await flush()
     expect(src.tooLarge).toBe(true)
+  })
+
+  it('says a draft listed in saved order is too many to step through', async () => {
+    // Past the cap the server lists a draft a page at a time from a cursor, with no positions.
+    api.getChangeEntries.mockResolvedValue({ entries: rows(0, 3), total: 300000, offset: 0, limit: NAV_PAGE, hasMore: true,
+      cursor: 'e2', order: 'saved', tooLarge: { changed: 300000, limit: 250000 } })
+    const src = changeListSource('ws1', 'g1', { branchId: 'br1' })
+    nav().start(src, { scope: 'saved' })
+    await flush()
+    expect(src.tooLarge).toBe(true)
+    expect(src.total).toBe(0)
+    expect(src.at(0)).toBeUndefined()
   })
 
   it('steps through unsaved, then saved', async () => {

@@ -14,6 +14,7 @@ describe('jobProgressText', () => {
     expect(jobProgressText(job({ phase: 'nodes', processed: 4000, total: 10000 }))).toBe('Applying the changes… 4,000 of 10,000 rows')
     expect(jobProgressText(job({ phase: 'edges', processed: 9000, total: 10000 }))).toBe('Applying the changes… 9,000 of 10,000 rows')
     expect(jobProgressText(job({ phase: 'replace', processed: 10000, total: 10000 }))).toBe('Removing what the file no longer holds…')
+    expect(jobProgressText(job({ phase: 'changes', processed: 10000, total: 10000 }))).toBe('Preparing the list of changes…')
   })
 
   it('tells how far a view package’s export has got, from the records it wrote', () => {

@@ -155,6 +155,9 @@ export interface TypeFeedState {
   /** A subset view's layer (key `layer:<id>`): its matches, paged by the server's
    *  search of the view's own stored query — never by type. */
   search?: SearchFeedState
+  /** A column's pins that didn't load with the view (key `pins:<layerId>`), in the
+   *  order they load, by URN; `offset` of them have been asked for. */
+  pins?: { layerId: string; urns: string[] }
 }
 
 /** Where one layer of a subset view stands, as its last page said. */
@@ -182,6 +185,10 @@ export interface SearchFeedState {
  *  placement to page by yet, and an import of 100,000 is listed in the draft's Changes; the canvas
  *  says how many more there are (`createdRootsNotLoaded`). */
 export const CREATED_ROOTS_LOADED = 200
+
+/** The pins a view loads with it, and each Load more of a column's: an import can pin 100,000s of
+ *  new roots, 100 to a request. The rest wait in their column's feed (`TypeFeedState.pins`). */
+export const PINS_LOADED = 2000
 
 interface CanvasState {
   // Nodes and Edges

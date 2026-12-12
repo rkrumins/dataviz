@@ -80,7 +80,7 @@ describe('ChangeList', () => {
     expect(screen.getByText('Column')).toBeInTheDocument()
     // The second page was asked for from where the first ended.
     expect(api.getChangeEntries).toHaveBeenNthCalledWith(2, 'ws1', 'g1', { branchId: 'br_1' },
-      expect.objectContaining({ kind: 'node' }), 1, 100, true, false)
+      expect.objectContaining({ kind: 'node' }), { offset: 1 }, 100, true, false)
     expect(screen.getByText('4 entities')).toBeInTheDocument()
   })
 
@@ -94,12 +94,12 @@ describe('ChangeList', () => {
     // Relationships: each also says where its ends sit (`paths`).
     await user.click(screen.getByRole('radio', { name: /Relationships/ }))
     await waitFor(() => expect(api.getChangeEntries).toHaveBeenLastCalledWith(
-      'ws1', 'g1', { fromSeq: 3, toSeq: 9 }, expect.objectContaining({ kind: 'edge' }), 0, 100, true, true))
+      'ws1', 'g1', { fromSeq: 3, toSeq: 9 }, expect.objectContaining({ kind: 'edge' }), { offset: 0 }, 100, true, true))
 
     const statuses = screen.getByRole('group', { name: /Show changes that were/ })
     await user.click(within(statuses).getByRole('button', { name: /Added/ }))
     await waitFor(() => expect(api.getChangeEntries).toHaveBeenLastCalledWith(
-      'ws1', 'g1', { fromSeq: 3, toSeq: 9 }, expect.objectContaining({ kind: 'edge', statuses: ['added'] }), 0, 100, true, true))
+      'ws1', 'g1', { fromSeq: 3, toSeq: 9 }, expect.objectContaining({ kind: 'edge', statuses: ['added'] }), { offset: 0 }, 100, true, true))
   })
 
   it('lists a relationship by its ends: its type as a reader knows it, where each end sits, and opened, its ends', async () => {
@@ -165,7 +165,7 @@ describe('ChangeList', () => {
     // The navigator reads what this list lists that is still there, a page at a time, with names.
     await waitFor(() => expect(nav.source?.at(0)).toMatchObject({ id: 'urn:customers', name: 'customers', saved: true }))
     expect(api.getChangeEntries).toHaveBeenLastCalledWith('ws1', 'g1', { branchId: 'br_1' },
-      expect.objectContaining({ kind: 'node', statuses: ['added', 'modified'] }), 0, 500)
+      expect.objectContaining({ kind: 'node', statuses: ['added', 'modified'] }), { offset: 0 }, 500)
     useChangeNavigatorStore.setState({ canReveal: false, active: false })
   })
 

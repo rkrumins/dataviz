@@ -5,7 +5,8 @@
  *
  * A job that failed or was cancelled on the server ends as a failure that says why, never as a
  * finished import. Leaving (unmounting) stops the upload in flight and stops following the job,
- * which carries on on the server.
+ * which carries on on the server. `follow` follows a job already started — from another dialog,
+ * tab or person — as if it had been started here, from where it has got to.
  *
  * The recoveries read a failed (or finished) job: a replace the replace guard held (`blocked`),
  * a replace held for the rows it refused (`heldForRows`), and rows a property alone couldn't find
@@ -77,25 +78,30 @@ export function useImportRun() {
   const [error, setError] = useState<string | null>(null)
   const [previewRows, setPreviewRows] = useState<ImportPreviewRow[]>([])
   const [upload, setUpload] = useState<{ sent: number; total: number } | null>(null)
+  // The job, once its file is up (or from the start, when following one): it runs on without this.
+  const [jobId, setJobId] = useState<string | null>(null)
   const run = useRef<AbortController | null>(null)
   useEffect(() => () => run.current?.abort(), [])
 
-  /** Import `file` into `target`; resolves with the job as it ended (null when it never started,
-   *  or this was left). */
-  const start = useCallback(async (target: ImportTarget, file: File, options: CreateImportOptions): Promise<Job | null> => {
+  /** Run the import that ``created`` names (uploading its file first, for a new one) and follow it
+   *  to its end; resolves with the job as it ended (null when it never started, or this was left). */
+  const go = useCallback(async (
+    target: ImportTarget,
+    created: (signal: AbortSignal) => Promise<{ jobId: string; branchId: string | null }>,
+  ): Promise<Job | null> => {
     setPhase('running')
     setError(null)
     setPreviewRows([])
     setJob(null)
     setUpload(null)
+    setJobId(null)
     const ctl = new AbortController()
     run.current = ctl
     try {
-      const created = await importInParts(target.wsId, target.graphId, file, {
-        ...options, signal: ctl.signal, onProgress: (sent, total) => setUpload({ sent, total }),
-      })
-      setResultBranch(created.branchId)
-      const done = await pollJob(() => getImport(target.wsId, target.graphId, created.jobId), { onTick: setJob, signal: ctl.signal })
+      const it = await created(ctl.signal)
+      setResultBranch(it.branchId)
+      setJobId(it.jobId)
+      const done = await pollJob(() => getImport(target.wsId, target.graphId, it.jobId), { onTick: setJob, signal: ctl.signal })
       setJob(done)
       if (done.status === 'failed' || done.status === 'cancelled') {
         setError(failureText(done))
@@ -106,7 +112,7 @@ export function useImportRun() {
       // A sample of what it staged — added, updated, deleted — and of what couldn't be applied, with why.
       const sum = done.summary as ImportSummary | undefined
       if (sum && sum.new + sum.updated + sum.deleted + sum.invalid > 0) {
-        getImportPreview(target.wsId, target.graphId, created.jobId)
+        getImportPreview(target.wsId, target.graphId, it.jobId)
           .then((p) => setPreviewRows(p.sample))
           .catch(() => {})
       }
@@ -119,6 +125,17 @@ export function useImportRun() {
     }
   }, [])
 
+  /** Import `file` into `target`; resolves with the job as it ended (null when it never started,
+   *  or this was left). */
+  const start = useCallback((target: ImportTarget, file: File, options: CreateImportOptions): Promise<Job | null> =>
+    go(target, (signal) => importInParts(target.wsId, target.graphId, file, {
+      ...options, signal, onProgress: (sent, total) => setUpload({ sent, total }),
+    })), [go])
+
+  /** Follow import ``jobId``, into draft ``branchId``, which was started elsewhere. */
+  const follow = useCallback((target: ImportTarget, jobId: string, branchId: string | null): Promise<Job | null> =>
+    go(target, async () => ({ jobId, branchId })), [go])
+
   /** Back to before it started (the job is kept by the server). */
   const reset = useCallback(() => {
     setPhase('idle')
@@ -126,9 +143,10 @@ export function useImportRun() {
     setError(null)
     setPreviewRows([])
     setUpload(null)
+    setJobId(null)
   }, [])
 
-  return { phase, job, resultBranch, error, previewRows, upload, start, reset }
+  return { phase, job, jobId, resultBranch, error, previewRows, upload, start, follow, reset }
 }
 
 export type ImportRun = ReturnType<typeof useImportRun>

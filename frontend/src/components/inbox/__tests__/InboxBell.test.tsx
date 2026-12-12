@@ -325,3 +325,30 @@ describe('how a bulk property change you started ended', () => {
         expect(navigate).toHaveBeenCalledWith('/views/view_sales?branch=br_1')
     })
 })
+
+describe('how an import you started ended', () => {
+    it('lists both kinds among the ones in use', async () => {
+        const { KNOWN_INBOX_KINDS } = await vi.importActual<typeof import('@/services/inboxService')>(
+            '@/services/inboxService')
+        expect(KNOWN_INBOX_KINDS).toEqual(expect.arrayContaining(['import_completed', 'import_failed']))
+    })
+
+    it.each([
+        ['import_completed', 'Import finished in your Sales draft: 1,204 new, 30 updated', 'lucide-circle-check', 'bg-emerald-500/10'],
+        ['import_failed', 'Import failed in your Sales draft: The file could not be read', 'lucide-triangle-alert', 'bg-rose-500/10'],
+    ])('shows %s with its own icon and tone, and opens the draft', async (kind, title, icon, tile) => {
+        mockList.mockResolvedValue({
+            items: [message({ kind, title, link: '/views/view_sales?branch=br_1', resourceType: 'import_job', resourceId: 'vjob_1' })],
+            unread: 1,
+        })
+        renderBell()
+        fireEvent.click(await screen.findByLabelText('Inbox, 1 unread'))
+        const row = (await screen.findByText(title)).closest('[role="button"]')!
+        expect(row.querySelector(`.${icon}`)).not.toBeNull()
+        expect(row.querySelector('.lucide-bell')).toBeNull()
+        expect(row.firstElementChild?.className).toContain(tile)
+        fireEvent.click(row)
+        await waitFor(() => expect(mockMarkRead).toHaveBeenCalledWith(['ntf_1']))
+        expect(navigate).toHaveBeenCalledWith('/views/view_sales?branch=br_1')
+    })
+})

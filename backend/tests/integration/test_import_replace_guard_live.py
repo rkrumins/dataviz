@@ -42,7 +42,7 @@ async def _scope(_ws, _ds, _view_id, _branch_id):
     return VIEW["scope"]
 
 
-async def _place(_ws, _ds, _view_id, _branch_id, created_nodes, _edges):
+async def _place(_ws, _ds, _view_id, _branch_id, created_nodes, _edges, replace=False):
     """The layout writer: each node an import made placed in the draft's view (none here is
     another's child), where the scope resolver reads it next."""
     urns = {n["urn"] for n in created_nodes}

@@ -502,6 +502,17 @@ const KIND_VISUALS: Record<string, KindVisual> = {
         icon: 'text-slate-500',
         tile: 'bg-slate-500/10',
     },
+    // An import you started: it finished after a minute or more, or it failed.
+    import_completed: {
+        Icon: CheckCircle2,
+        icon: 'text-emerald-500',
+        tile: 'bg-emerald-500/10',
+    },
+    import_failed: {
+        Icon: AlertTriangle,
+        icon: 'text-rose-500',
+        tile: 'bg-rose-500/10',
+    },
     'reconcile.suspended': {
         Icon: ShieldAlert,
         icon: 'text-amber-500',

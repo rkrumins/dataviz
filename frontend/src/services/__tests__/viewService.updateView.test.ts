@@ -70,6 +70,15 @@ describe('viewService.updateView', () => {
         expect(stored().layout.referenceLayout).toEqual(DRAFT_LAYOUT)
         expect(stored().content.entityScope).toBe('curated')
     })
+
+    it('keeps which draft the store’s layout is from', async () => {
+        useSchemaStore.setState({
+            schema: { views: [{ ...storeView(), layoutBranchId: 'br_1' }] } as unknown as WorkspaceSchema,
+        })
+        await viewService.updateView('v1', { name: 'Renamed' })
+        expect(stored().layout.referenceLayout).toEqual(DRAFT_LAYOUT)
+        expect(stored().layoutBranchId).toBe('br_1')
+    })
 })
 
 describe('a settings save keeps what it does not own', () => {

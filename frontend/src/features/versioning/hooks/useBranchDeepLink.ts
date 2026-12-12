@@ -44,6 +44,7 @@ export function useBranchDeepLink({
   const urlBranch = searchParams.get('branch')
   const handledRef = useRef<string | null>(null) // a branch param we've already resolved (apply/reject)
   const wasActiveRef = useRef(false) // have we ever held a non-null branch? distinguishes "left a branch" from a fresh deep-link still mid-apply
+  const tookLinkRef = useRef(false) // URL → store just switched to the link's branch; store → URL's pass still holds the one left
   // The store's branch context is trustworthy for the URL only once it has resolved the ACTIVE
   // view. Until then (mid view-switch) neither read nor write the ?branch= param.
   const viewResolved = scopeViewId === activeViewId
@@ -59,6 +60,7 @@ export function useBranchDeepLink({
     const target = branches.find((b) => b.branchId === urlBranch && b.kind !== 'main' && b.status === 'open')
     if (target) {
       handledRef.current = urlBranch
+      tookLinkRef.current = true
       switchToDraft(target.branchId, target.originatingViewId ?? null)
     } else if (!listRefreshing) {
       // Not accessible / not found on a SETTLED list → drop the param and stay on main.
@@ -76,6 +78,10 @@ export function useBranchDeepLink({
     // Don't reflect the store's branch in the URL until it has resolved the active view —
     // otherwise a view switch momentarily writes the previous view's branch into this view's URL.
     if (!viewResolved) return
+    // URL → store has just switched to the link's branch, and this pass still holds the branch
+    // the store is leaving: writing it would undo that switch, which would undo the write, for
+    // good. The next pass holds the link's branch.
+    if (tookLinkRef.current) { tookLinkRef.current = false; return }
     const cur = searchParams.get('branch')
     if (currentBranchId) {
       if (cur !== currentBranchId) {

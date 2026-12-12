@@ -34,12 +34,13 @@ from backend.app.services.versioning.import_export.import_worker import (
     compute_import_root_assignments,
 )
 from backend.app.services.versioning.import_export.service import ImportExportService
+from backend.app.services.view_placement import PlacementSpec
 
 
 # ── helpers ────────────────────────────────────────────────────────────
 
-def _node(eid, urn=None, layer_signal=None):
-    return {"eid": eid, "urn": urn, "layer_signal": layer_signal}
+def _node(eid, urn=None, layer_signal=None, entity_type=None):
+    return {"eid": eid, "urn": urn, "layer_signal": layer_signal, "entity_type": entity_type}
 
 
 _TWO_LAYERS = [
@@ -122,6 +123,52 @@ def test_non_containment_edge_does_not_make_child():
     edges = [("a", "b", "LINEAGE")]
     out = compute_import_root_assignments(created, edges, ["CONTAINS"], _TWO_LAYERS, {})
     assert set(out) == {"urn:a", "urn:b"}
+
+
+# An Add-more import into an OPEN view passes the view's placement (``spec``): a root the view's
+# rules or its own stamp already show needs no pin. Every pin it still writes is the one written
+# without ``spec``.
+
+def _open_view(scope="all"):
+    return {"content": {"entityScope": scope}, "layout": {"referenceLayout": {
+        "layers": [{"id": "l0", "name": "Domains", "order": 0, "entityTypes": ["domain"]},
+                   {"id": "l1", "name": "Curated", "order": 1}],
+        "assignments": {}}}}
+
+
+def _roots_with_spec(created, config):
+    layers = config["layout"]["referenceLayout"]["layers"]
+    return compute_import_root_assignments(created, [], ["CONTAINS"], layers, {},
+                                           spec=PlacementSpec.from_config(config))
+
+
+def test_open_view_skips_a_root_its_rule_shows():
+    assert _roots_with_spec([_node("r", "urn:r", entity_type="domain")], _open_view()) == {}
+
+
+def test_open_view_skips_a_root_its_stamp_shows():
+    """A ``layerAssignment`` naming a layer by id is the root's stamp: the view shows it there."""
+    created = [_node("r", "urn:r", layer_signal="l1", entity_type="table")]
+    assert _roots_with_spec(created, _open_view()) == {}
+
+
+def test_open_view_pins_a_root_no_rule_shows_to_the_first_layer():
+    out = _roots_with_spec([_node("r", "urn:r", entity_type="table")], _open_view())
+    assert out["urn:r"]["layerId"] == "l0" and out["urn:r"]["assignedBy"] == "import"
+
+
+def test_open_view_pins_a_root_its_signal_names_by_layer_name():
+    """A layer NAME isn't a stamp the view reads, so the pin is what puts the root there."""
+    out = _roots_with_spec([_node("r", "urn:r", layer_signal="Curated", entity_type="domain")],
+                           _open_view())
+    assert out["urn:r"]["layerId"] == "l1"
+
+
+def test_curated_view_pins_every_root_as_before():
+    out = _roots_with_spec([_node("r", "urn:r", entity_type="domain"),
+                            _node("s", "urn:s", layer_signal="l1", entity_type="table")],
+                           _open_view("curated"))
+    assert {k: v["layerId"] for k, v in out.items()} == {"urn:r": "l0", "urn:s": "l1"}
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -218,6 +265,39 @@ async def test_hook_missing_view_returns_zero(
     assert result == {"added": 0}
 
 
+async def test_hook_add_more_into_an_open_view_pins_nothing_its_rules_show(
+    _route_hook_to_test_db, db_session: AsyncSession
+):
+    """An Add-more import into an open view leaves a root its rules show unpinned: the view shows
+    it already, and each pin is one more entry in the layout every open of the draft reads. Only a
+    root no rule shows is pinned."""
+    view = await _seed_view(db_session, config=_open_view())
+
+    shown = await _write_view_import_assignments(
+        "ws", "ds", view.id, "br1", [_node("r", "urn:r", entity_type="domain")], [])
+    assert shown == {"added": 0}
+    assert await view_repo.get_overlay(db_session, view.id, "br1") is None   # no copy made
+
+    unshown = await _write_view_import_assignments(
+        "ws", "ds", view.id, "br1", [_node("t", "urn:t", entity_type="table")], [])
+    assert unshown == {"added": 1}
+    cfg = await view_repo.effective_view_config(db_session, view.id, "br1")
+    assert set(cfg["layout"]["referenceLayout"]["assignments"]) == {"urn:t"}
+
+
+async def test_hook_replace_into_an_open_view_pins_every_root(
+    _route_hook_to_test_db, db_session: AsyncSession
+):
+    """A Replace import keeps pinning: its pins are the scope the view's next Replace deletes in."""
+    view = await _seed_view(db_session, config=_open_view())
+
+    result = await _write_view_import_assignments(
+        "ws", "ds", view.id, "br1", [_node("r", "urn:r", entity_type="domain")], [], replace=True)
+    assert result == {"added": 1}
+    cfg = await view_repo.effective_view_config(db_session, view.id, "br1")
+    assert cfg["layout"]["referenceLayout"]["assignments"]["urn:r"]["layerId"] == "l0"
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # 3. ImportExportService wiring — guard + failure isolation (mocked graphver)
 # ═══════════════════════════════════════════════════════════════════════
@@ -239,7 +319,7 @@ async def test_apply_view_layout_records_added_on_summary(monkeypatch):
     row = SimpleNamespace(summary={}, updated_at=None)
     monkeypatch.setattr(ver_db, "graphver_session", lambda: _session_yielding(row))
 
-    async def _writer(ws, ds, view_id, branch_id, nodes, edges):
+    async def _writer(ws, ds, view_id, branch_id, nodes, edges, replace=False):
         return {"added": 3}
 
     svc = _service(_writer)
@@ -254,7 +334,7 @@ async def test_apply_view_layout_isolates_writer_failure(monkeypatch):
     row = SimpleNamespace(summary={"new": 1}, updated_at=None)
     monkeypatch.setattr(ver_db, "graphver_session", lambda: _session_yielding(row))
 
-    async def _boom(ws, ds, view_id, branch_id, nodes, edges):
+    async def _boom(ws, ds, view_id, branch_id, nodes, edges, replace=False):
         raise RuntimeError("layout boom")
 
     svc = _service(_boom)
@@ -268,7 +348,7 @@ async def test_run_import_skips_layout_write_without_view_id(monkeypatch):
     """No scope_view_id on the job → the layout writer is never called (item 4)."""
     calls = []
 
-    async def _spy(ws, ds, view_id, branch_id, nodes, edges):
+    async def _spy(ws, ds, view_id, branch_id, nodes, edges, replace=False):
         calls.append((view_id, branch_id))
         return {"added": 1}
 
@@ -306,7 +386,7 @@ async def test_run_import_calls_layout_write_with_view_id(monkeypatch):
     view_id gate is the only thing suppressing it in the test above."""
     calls = []
 
-    async def _spy(ws, ds, view_id, branch_id, nodes, edges):
+    async def _spy(ws, ds, view_id, branch_id, nodes, edges, replace=False):
         calls.append((view_id, branch_id))
         return {"added": 2}
 
@@ -330,3 +410,38 @@ async def test_run_import_calls_layout_write_with_view_id(monkeypatch):
     assert summary["new"] == 1
     assert calls == [("v1", "br1")]                # into the import's own draft
     assert row.summary["viewAssignments"] == {"added": 2}
+
+
+@pytest.mark.parametrize("mode", ["upsert", "replace"])
+async def test_run_import_tells_the_writer_whether_it_replaces(monkeypatch, mode):
+    """The writer pins what a Replace adds (the scope of the view's next Replace) and, in an open
+    view, leaves what an Add-more adds to the view's rules — so it is told which this is."""
+    calls = []
+
+    async def _spy(ws, ds, view_id, branch_id, nodes, edges, replace=False):
+        calls.append(replace)
+        return {"added": 1}
+
+    async def _scope(ws, ds, view_id, branch_id):
+        return {"assigned_urns": ["urn:placed"], "inherit_urns": [], "containment_types": []}
+
+    class _FakeWorker:
+        def __init__(self, svc, store, scope=None, ontology=None, facts=True, node_identity=None,
+                     auto_publish=False):
+            self.created_node_facts = [_node("e", "urn:e")]
+            self.batch_edge_facts = []
+
+        async def run(self, job_id):
+            return {"new": 1, "updated": 0, "unchanged": 0, "deleted": 0, "invalid": 0}
+
+    row = SimpleNamespace(
+        workspace_id="ws", data_source_id="ds", scope_view_id="v1",
+        reconcile_mode=mode, branch_id="br1", summary={}, updated_at=None,
+        graph_id="g1", auto_publish=False, import_settings=None)
+    monkeypatch.setattr(ver_db, "graphver_session", lambda: _session_yielding(row))
+    monkeypatch.setattr(service_mod, "ImportWorker", _FakeWorker)
+
+    svc = ImportExportService(versioning=object(), store=object(), layout_writer=_spy,
+                              replace_scope_resolver=_scope)
+    await svc.run_import("job1")
+    assert calls == [mode == "replace"]

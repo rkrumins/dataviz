@@ -83,7 +83,8 @@ class VersionedBranchProvider:
 
     def __init__(self, svc, *, graph_id: str, branch_id: str,
                  actor: Optional[str] = None, as_of_seq: Optional[int] = None,
-                 deep_search_gap: str = _NO_DEEP_SEARCH, read_svc=None):
+                 deep_search_gap: str = _NO_DEEP_SEARCH, read_svc=None,
+                 read_ns: Optional[str] = None, search_base=None):
         self._svc = svc
         # Reads go through ``read_svc`` when given: ContextEngine's, whose sessions are bounded
         # (db.bounded_read_sessions) so a large graph read from Postgres can't take the pool.
@@ -95,6 +96,11 @@ class VersionedBranchProvider:
         self._as_of = as_of_seq
         # Why deep search can't run here, as the 501 says it (a fork's main: FORK_NO_DEEP_SEARCH).
         self._deep_search_gap = deep_search_gap
+        # A draft too large to overlay is read here (ContextEngine): ``read_ns`` names the version
+        # of it every cached answer is keyed by (``physical_graph_id``), and its search runs on
+        # ``search_base``, main's reader, as an overlay's does on its base.
+        self._read_ns = read_ns
+        self._search_base = search_base
         # Containment edge types, pushed in by ContextEngine._resolve_ontology (the same
         # push-down FalkorDB uses) — the structural input for the top-level/orphan read.
         self._containment_types: List[str] = []
@@ -539,7 +545,55 @@ class VersionedBranchProvider:
         makes ``ContextEngine._resolve_ontology``'s graceful-degradation explicit."""
         raise NotImplementedError("VersionedBranchProvider does not introspect ontology")
 
-    # ---- deep search: no engine to run it, and nothing to delegate to ---- #
+    def physical_graph_id(self) -> Optional[str]:
+        """What cached answers of this reader are keyed by: the draft's version it reads (``read_ns``),
+        so a commit to the draft from anywhere moves them. None for main's reader, as before."""
+        return self._read_ns
+
+    # ---- deep search: on the published graph for a large draft, else nowhere ---- #
+    @property
+    def is_overlay(self) -> bool:
+        """Read by ``AdvancedSearchService._build_scope_diagnostics``, as an overlay's: the results
+        are the published graph's, not the draft's."""
+        return self._search_base is not None
+
+    @property
+    def search_scope_note(self) -> str:
+        from .draft_overlay_provider import DRAFT_SEARCH_NOTE   # it imports this module
+        return DRAFT_SEARCH_NOTE
+
+    def _searched(self):
+        """What deep search runs on: the published graph, for a draft read here because it is too
+        large to overlay; else nothing (``NotImplementedError``, which the route answers 501)."""
+        if self._search_base is None:
+            raise NotImplementedError(self._deep_search_gap)
+        return self._search_base
+
+    def _published(self, context):
+        """``context`` keyed by the published graph's version, not the draft's, as an overlay's
+        reads of main's answers are: main's own counts and catalog, shared with main and kept
+        across the draft's commits, which an import makes every few seconds."""
+        if context is None:
+            return context
+        from dataclasses import replace
+        from backend.app.services.graph_reads import published_data_version
+        return replace(context, data_version=published_data_version(context.data_version,
+                                                                    self._search_base))
+
+    def _get_containment_edge_types(self):
+        return self._searched()._get_containment_edge_types()
+
+    def _get_lineage_edge_types(self):
+        return self._searched()._get_lineage_edge_types()
+
+    @property
+    def supports_search_sessions(self) -> bool:
+        return bool(getattr(self._search_base, "supports_search_sessions", False))
+
+    @property
+    def supports_member_scope(self) -> bool:
+        return bool(getattr(self._search_base, "supports_member_scope", False))
+
     async def deep_search(self, query, *, deadline_ms=None):
         """Advanced search has no implementation over composed branch state.
 
@@ -551,59 +605,74 @@ class VersionedBranchProvider:
         state this replaces) surfaced as ``AttributeError`` → 500.
 
         Only reached while the projection lags a commit — a fresh main,
-        and every draft overlaid on one, searches FalkorDB directly."""
-        raise NotImplementedError(self._deep_search_gap)
+        and every draft overlaid on one, searches FalkorDB directly — or for a draft too large to
+        overlay, which searches the published graph as an overlaid draft does."""
+        return await self._searched().deep_search(query, deadline_ms=deadline_ms)
 
     async def deep_search_explain(self, query):
         """Compile-only path — same gap as :meth:`deep_search`."""
-        raise NotImplementedError(self._deep_search_gap)
+        return await self._searched().deep_search_explain(query)
 
     async def deep_search_discover(self, *, sample_per_label: int = 200):
         """Schema discovery — same gap as :meth:`deep_search`."""
-        raise NotImplementedError(self._deep_search_gap)
+        return await self._searched().deep_search_discover(sample_per_label=sample_per_label)
 
     async def deep_search_values(self, *, key, entity_types=None, q="", limit=25):
         """Value suggestions — same gap as :meth:`deep_search`."""
-        raise NotImplementedError(self._deep_search_gap)
+        return await self._searched().deep_search_values(key=key, entity_types=entity_types, q=q,
+                                                         limit=limit)
 
     async def deep_search_resolve_refs(self, scope, refs, *, context, confined=False,
                                        with_paths=False):
         """Name references — same gap as :meth:`deep_search`. A draft overlaid on this
         provider hands them here."""
-        raise NotImplementedError(self._deep_search_gap)
+        return await self._searched().deep_search_resolve_refs(scope, refs, context=context,
+                                                               confined=confined,
+                                                               with_paths=with_paths)
 
     # The uncapped engine's reads — the same gap. A draft overlaid on this provider hands them
     # here too: without these, a draft over a lagging main read counts, rule membership and the
     # property catalog as an ``AttributeError`` — a 500 — where the route has a 501 for it.
     async def deep_search_session(self, query, *, context):
-        raise NotImplementedError(self._deep_search_gap)
+        return await self._searched().deep_search_session(query, context=context)
 
     async def deep_search_count(self, query, *, context, advance=True):
-        raise NotImplementedError(self._deep_search_gap)
+        return await self._searched().deep_search_count(query, context=self._published(context),
+                                                        advance=advance)
 
     async def deep_search_membership(self, scope, items, urns, *, context):
-        raise NotImplementedError(self._deep_search_gap)
+        return await self._searched().deep_search_membership(scope, items, urns,
+                                                             context=self._published(context))
 
     async def deep_search_edge_membership(self, scope, items, edges, *, context):
-        raise NotImplementedError(self._deep_search_gap)
+        return await self._searched().deep_search_edge_membership(
+            scope, items, edges, context=self._published(context))
 
     async def deep_search_catalog(self, scope, *, context, wait_ms, session_id=None,
                                   refresh=False, values_for=None, subject="entities"):
-        raise NotImplementedError(self._deep_search_gap)
+        extra = {"values_for": values_for} if values_for else {}   # as an overlay passes them
+        if subject != "entities":
+            extra["subject"] = subject
+        return await self._searched().deep_search_catalog(
+            scope, context=self._published(context), wait_ms=wait_ms, session_id=session_id,
+            refresh=refresh, **extra)
 
     async def deep_search_export(self, query, *, context, fmt, columns, wait_ms,
                                  session_id=None, with_path=False):
-        raise NotImplementedError(self._deep_search_gap)
+        return await self._searched().deep_search_export(
+            query, context=context, fmt=fmt, columns=columns, wait_ms=wait_ms,
+            session_id=session_id, with_path=with_path)
 
     async def deep_search_export_open(self, session_id, *, context):
-        raise NotImplementedError(self._deep_search_gap)
+        return await self._searched().deep_search_export_open(session_id, context=context)
 
     async def deep_search_ancestor_counts(self, session_id, urns, *, context):
-        raise NotImplementedError(self._deep_search_gap)
+        return await self._searched().deep_search_ancestor_counts(session_id, urns, context=context)
 
     async def relationships_at(self, urns, *, edge_types=None, except_types=(), limit):
         """What a draft's relationship counts read of main's store — the same gap."""
-        raise NotImplementedError(self._deep_search_gap)
+        return await self._searched().relationships_at(urns, edge_types=edge_types,
+                                                       except_types=except_types, limit=limit)
 
     # ---- stats: counts + schema summaries over the composed branch state - #
     async def get_stats(self, bypass_cache: bool = False) -> Dict[str, Any]:

@@ -7,7 +7,12 @@
  *     never as a finished import;
  *   - an import queued for the server's workers says it is waiting, and how many are ahead of it;
  *   - a running import says how far it has got, and that it resumed when a server took it over;
- *   - closing the dialog stops following the import (it carries on on the server);
+ *   - while the file uploads the dialog stays open, saying closing would stop the upload; once it
+ *     is up the dialog may close, which stops following the import (it carries on on the server);
+ *   - opened on a draft an import is running into, it shows that import instead of the form; on
+ *     Published, it lists those running into the graph, each to follow; opened on one (from the
+ *     imports tray), it follows it to its end and offers no other import; one followed to a good
+ *     end is reported as imported;
  *   - the preview says why a row was refused, and shows a note on a row that applied;
  *   - it matches existing items by the graph's default (sending none: the server applies it) unless
  *     you choose another; a property must be named, and one no import matched by yet says it is
@@ -31,13 +36,16 @@ vi.mock('@/services/importExportApiService', async (importOriginal) => ({
   getImport: vi.fn(),
   getImportSettings: vi.fn(),
   getImportPreview: vi.fn(),
+  listRunningImports: vi.fn(),
   pollJob: vi.fn(),
   triggerBrowserDownload: vi.fn(),
 }))
 
 import {
-  getImportPreview, getImportSettings, importInParts, pollJob, triggerBrowserDownload, type ImportSettings,
+  getImportPreview, getImportSettings, importInParts, listRunningImports, pollJob, triggerBrowserDownload,
+  type ImportSettings, type RunningImport,
 } from '@/services/importExportApiService'
+import { followImports, useBackgroundImports } from '../backgroundImports'
 import { ImportDialog } from '../ImportDialog'
 
 let unmount = () => {}
@@ -60,6 +68,7 @@ const values = { identifier: 'urn', replaceMinLive: 1000, replaceDeleteFraction:
 beforeEach(() => {
   vi.mocked(importInParts).mockReset()
   vi.mocked(pollJob).mockReset()
+  vi.mocked(listRunningImports).mockReset().mockResolvedValue([])
   vi.mocked(getImportSettings).mockReset().mockResolvedValue({
     dataSourceId: 'ds1', overrides: { ...values, replaceMinLive: null, replaceDeleteFraction: null,
       replaceCreateFraction: null, replaceMinMatchFraction: null },
@@ -150,9 +159,9 @@ describe('ImportDialog', () => {
 
     expect(await screen.findByText('Applying the changes… 4,000 of 10,000 rows')).toBeInTheDocument()
     expect(screen.getByText('Resumed where it left off (attempt 2).')).toBeInTheDocument()
-    // It cannot be closed while it runs, so it never says to carry on working elsewhere.
-    expect(screen.queryByText(/keep working/i)).not.toBeInTheDocument()
-    expect(screen.getByText(/Keep this open until it finishes/)).toBeInTheDocument()
+    // Its file is up: it runs on the server without the dialog, which may close, and says so.
+    expect(screen.getByText(/You can close this\. The import carries on on the server/)).toBeInTheDocument()
+    for (const close of screen.getAllByRole('button', { name: 'Close' })) expect(close).toBeEnabled()
     const signal = vi.mocked(pollJob).mock.calls[0][1]!.signal!
     unmount()
     await waitFor(() => expect(signal.aborted).toBe(true))
@@ -451,6 +460,100 @@ describe('ImportDialog', () => {
     await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
     expect(await screen.findByText(/The file changed while it was read/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Replace anyway/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('ImportDialog · an import already running', () => {
+  const RUNNING: RunningImport = { jobId: 'j9', jobType: 'ingest', graphId: 'g1', branchId: 'br_draft', branchName: 'Import',
+    status: 'running', phase: 'nodes', processed: 4000, total: 10000, startedBy: 'u2', startedByName: 'Grace' }
+  const ticking = (job: Partial<Job>) => vi.mocked(pollJob).mockImplementation(async (_fetcher, opts) => {
+    opts?.onTick?.({ ...RUNNING, ...job } as Job)
+    return new Promise<Job>(() => {})   // still running
+  })
+  function openOn(props: { branchId?: string; jobId?: string; onImported?: () => void } = {}) {
+    const view = render(<ImportDialog wsId="ws1" graphId="g1" onClose={() => {}} {...props} />)
+    unmount = view.unmount
+    return view
+  }
+
+  it('keeps the dialog open while the file uploads, saying closing would stop the upload', async () => {
+    vi.mocked(importInParts).mockImplementation(async () => new Promise(() => {}))   // still uploading
+    const view = openOn()
+    await userEvent.upload(view.container.querySelector('input[type="file"]') as HTMLInputElement, file('graph.csv', 2048))
+    await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
+
+    expect(await screen.findByText(/closing it stops the upload/)).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Close' })).toHaveLength(1)   // no ✕ while it uploads
+    expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled()
+  })
+
+  it('an import it starts is in the tray at once, not at the tray\'s next read a minute later', async () => {
+    // The tray follows the workspace and read it before this import began: nothing was running then.
+    let started = false
+    vi.mocked(listRunningImports).mockImplementation(async (_ws, filter) =>
+      (!filter && started ? [{ ...RUNNING, jobId: 'j1', branchId: 'br1' }] : []))
+    vi.mocked(importInParts).mockImplementation(async () => {
+      started = true
+      return { jobId: 'j1', branchId: 'br1', sourceUri: 's', status: 'pending' }
+    })
+    ticking({ jobId: 'j1', branchId: 'br1' })
+    useBackgroundImports.setState({ running: [], finished: [], shown: [], showing: null })
+    const stop = followImports('ws1')
+    try {
+      await waitFor(() => expect(listRunningImports).toHaveBeenCalledWith('ws1'))
+      const view = openOn()
+      await userEvent.upload(view.container.querySelector('input[type="file"]') as HTMLInputElement, file('graph.csv', 2048))
+      await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
+      expect(await screen.findByText(/You can close this/)).toBeInTheDocument()
+
+      await waitFor(() => expect(useBackgroundImports.getState().running.map((r) => r.jobId)).toEqual(['j1']))
+    } finally {
+      stop()
+    }
+  })
+
+  it('opened on a draft an import is running into, shows that import instead of the form', async () => {
+    vi.mocked(listRunningImports).mockResolvedValue([RUNNING])
+    ticking({})
+    const view = openOn({ branchId: 'br_draft' })
+
+    expect(await screen.findByText('Applying the changes… 4,000 of 10,000 rows')).toBeInTheDocument()
+    expect(listRunningImports).toHaveBeenCalledWith('ws1', { graphId: 'g1', branchId: 'br_draft' })
+    expect(view.container.querySelector('input[type="file"]')).toBeNull()
+    expect(screen.getByText(/You can close this/)).toBeInTheDocument()
+  })
+
+  it('on Published, lists the imports running into the graph, and follows one on asking', async () => {
+    vi.mocked(listRunningImports).mockResolvedValue([
+      RUNNING,
+      { ...RUNNING, jobId: 'j10', branchId: 'br_other', branchName: 'Q3 refresh', status: 'pending', queuedAhead: 1 },
+    ])
+    ticking({})
+    openOn()
+
+    const list = await screen.findByRole('region', { name: 'Imports running into this graph' })
+    expect(list).toHaveTextContent('2 imports are running into this graph')
+    expect(list).toHaveTextContent('Import · started by Grace')
+    expect(list).toHaveTextContent('Q3 refresh')
+    expect(list).toHaveTextContent('Waiting to start…')
+    expect(screen.getByRole('button', { name: /Download a starter template/ })).toBeInTheDocument()   // or start another
+
+    await userEvent.click(screen.getAllByRole('button', { name: 'View progress' })[0])
+    expect(await screen.findByText('Applying the changes… 4,000 of 10,000 rows')).toBeInTheDocument()
+  })
+
+  it('opened on one import, follows it to its end and offers no other import; a good end is reported', async () => {
+    vi.mocked(pollJob).mockResolvedValue({ ...RUNNING, status: 'completed',
+      summary: { new: 3, updated: 1, deleted: 0, unchanged: 0, invalid: 0 } } as Job)
+    vi.mocked(getImportPreview).mockResolvedValue({ sample: [] } as never)
+    const onImported = vi.fn()
+    openOn({ branchId: 'br_draft', jobId: 'j9', onImported })
+
+    expect(await screen.findByText('4 changes ready to review')).toBeInTheDocument()
+    expect(listRunningImports).not.toHaveBeenCalled()
+    expect(screen.queryByText('Import another')).not.toBeInTheDocument()
+    expect(onImported).toHaveBeenCalledTimes(1)
+    expect(onImported).toHaveBeenCalledWith(expect.objectContaining({ new: 3, updated: 1 }))
   })
 })
 

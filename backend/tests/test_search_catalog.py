@@ -512,6 +512,7 @@ class TestService:
         from backend.app.providers.versioned_branch_provider import VersionedBranchProvider
         provider = VersionedBranchProvider.__new__(VersionedBranchProvider)
         provider._deep_search_gap = "the projection is catching up"
+        provider._search_base = None        # main's own reader: no published graph to search
         for extra in ({}, {"values_for": "owner"}, {"subject": "relationships"}):
             request = SearchCatalogRequest.model_validate({
                 "scope": {"viewId": "v"},

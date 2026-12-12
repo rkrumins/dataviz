@@ -432,6 +432,12 @@ REVISION_SETS_INLINE_FACTOR: float = float(os.getenv("GRAPHVER_REVISION_SETS_INL
 # hold its connection while it does.
 CHANGE_INDEX_STATEMENT_TIMEOUT_MS: int = int(
     os.getenv("GRAPHVER_CHANGE_INDEX_STATEMENT_TIMEOUT_MS", "15000"))
+# Longest a request for a change list's counts, index or page waits for the list being built
+# before it answers "still preparing" (503 change_list_busy, Retry-After) and the reader asks
+# again. The build carries on meanwhile, for every process (change_sets.py), so a later ask is
+# answered from it. Well under the browser's request timeout: a large draft's count is never one
+# request left hanging, then retried from the start.
+CHANGE_LIST_ANSWER_SECS: float = float(os.getenv("GRAPHVER_CHANGE_LIST_ANSWER_SECS", "20"))
 # A draft changing more entities than this publishes (or has its review merged) as a job on the
 # versioning worker, not inside the request: the squash holds every changed payload and hashes
 # them all, which a web pod's memory and event loop can't spare at that size.
@@ -470,6 +476,17 @@ DROP_FORK_COPIES: bool = os.getenv("GRAPHVER_DROP_FORK_COPIES", "false").lower()
 # rollup read keeps), so a web process holds under 512 MB of them. An evicted delta is built again
 # on its next read: 2 to 6 s for 50,000 to 145,000 entries.
 OVERLAY_CACHE_ENTRIES: int = int(os.getenv("GRAPHVER_OVERLAY_CACHE_ENTRIES", "400000"))
+# A draft that changed more entities than this, counting what main changed since it branched, is
+# read from Postgres a page at a time (``draft_heads``), each read loading only what it serves,
+# instead of overlaid on main's reader: the overlay builds the whole of them in each process before
+# its first read (doc 09: about 30 s and 3 GB at a million). Keep it at most
+# OVERLAY_CACHE_ENTRIES, so the one entry the overlay cache keeps whatever its size stays inside it.
+DRAFT_OVERLAY_MAX: int = int(os.getenv("GRAPHVER_DRAFT_OVERLAY_MAX", "200000"))
+# ... while the published graph holds at most this many entities. Read from Postgres, a draft's top
+# level, type lists and search go through the published graph's nodes there too, which takes
+# longer the larger it is (doc 09: 12 s cold at a million, against GRAPHVER_READ_STATEMENT_TIMEOUT_MS,
+# 15 s): a draft of a larger graph stays overlaid, as before.
+DRAFT_PG_MAIN_MAX: int = int(os.getenv("GRAPHVER_DRAFT_PG_MAIN_MAX", "1000000"))
 
 # Default per-data-source audit tier (plan decision #8): commit_only | full_wip.
 DEFAULT_AUDIT_TIER: str = os.getenv("GRAPHVER_DEFAULT_AUDIT_TIER", "commit_only")

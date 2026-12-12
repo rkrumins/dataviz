@@ -163,4 +163,37 @@ describe('the canvas\'s single pending layout-save slot', () => {
     await h.settle()
     expect(updateViewLayoutMock.mock.calls.at(-1)?.[2]).toBe(BRANCH_A)
   }, 30000)
+
+  it('saves no edit made before the new branch\'s layout is read, and says so', async () => {
+    updateViewLayoutMock.mockResolvedValue({})
+    const h = await openCanvas(cfoEstate())
+    const readsOf = getViewMock.getMockImplementation()!
+    const readB = deferred<unknown>()
+    getViewMock.mockImplementation((id: string, branchId?: string) =>
+      branchId === BRANCH_B ? readB.promise : readsOf(id, branchId))
+
+    act(() => { useBranchStore.setState({ currentBranchId: BRANCH_B } as never) })
+    await h.settle()
+    // Branch A's columns are still on screen while B's layout is read. A save of this gesture
+    // would replace B's whole layout with A's.
+    editLayout('made too soon')
+    await pastTheDebounce()
+    await h.settle()
+    expect(updateViewLayoutMock).not.toHaveBeenCalled()
+
+    await act(async () => { readB.resolve(await readsOf('harness-view', BRANCH_B)) })
+    await h.settle()
+    expect(activeLayers().some(l => l.id === B_ONLY.id)).toBe(true)
+    expect(messages().join('\n')).toMatch(/still loading.*wasn.t saved/i)
+
+    // Once B's layout is read, an edit saves B's layout with it.
+    editLayout('made after')
+    await pastTheDebounce()
+    await h.settle()
+    expect(updateViewLayoutMock).toHaveBeenCalledTimes(1)
+    const [, payload, branch] = updateViewLayoutMock.mock.calls[0]
+    expect(branch).toBe(BRANCH_B)
+    expect((payload as { referenceLayout: { layers: ViewLayerConfig[] } }).referenceLayout.layers
+      .some(l => l.id === B_ONLY.id)).toBe(true)
+  }, 30000)
 })

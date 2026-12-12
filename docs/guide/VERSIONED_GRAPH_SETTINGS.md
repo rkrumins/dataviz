@@ -2498,6 +2498,8 @@ These are set by environment variables only, because they size the deployment it
 | `GRAPHVER_DRAFT_SWEEP_SECS` | Drafts & history | **Draft sweep every.** How often the worker closes idle drafts and removes closed drafts' changes. |
 | `GRAPHVER_REAP_POLL_SECS` | Drafts & history | **Trash check every.** How often the trash is checked for data sources past their restore window. |
 | `GRAPHVER_FORK_REWIND_MAX` | Drafts & history | **Most changes a fork reads through.** Changes a fork and the graph it came from may have made since they parted before the fork's reads go to the database. |
+| `GRAPHVER_DRAFT_OVERLAY_MAX` | Drafts & history | **Most changes a draft is drawn over.** Changes a draft, with what was published since it was made, may hold before the canvas reads it from the database a page at a time instead of over the published graph. |
+| `GRAPHVER_DRAFT_PG_MAIN_MAX` | Drafts & history | **Largest graph a big draft is read from the database for.** Entities the published graph may hold for a draft past the most changes drawn over it to be read from the database; a draft of a larger graph is still drawn over the published graph. |
 | `IMPORT_COMMIT_WINDOW` | Imports | **Rows per import step.** Rows an import saves to its draft at a time; the early stop decides after the first such step. |
 | `GRAPHVER_TRANSFER_SLOTS` | Imports | **Jobs per worker.** Import, export and publish jobs each worker runs at once. |
 | `IMPORT_STAGING_GC_DAYS` | Imports | **Staged rows kept for.** Days a finished import's staged rows are kept, to resume or re-run it. |

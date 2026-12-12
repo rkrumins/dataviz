@@ -605,6 +605,7 @@ def compute_import_root_assignments(
     existing_assignments: Dict[str, Any],
     *,
     now: str = None,
+    spec=None,
 ) -> Dict[str, dict]:
     """The NEW canonical assignment entries (``key -> LayerAssignmentEntry``) to add for a view-scoped
     import's newly-created **top-level** entities — so a curated view renders them immediately.
@@ -622,10 +623,17 @@ def compute_import_root_assignments(
     row's ``layerAssignment`` signal when it names a layer id / name in ``layers``, else the first
     layer. ``assignedBy`` is ``'import'``, ``inheritsChildren`` true. Returns ``{}`` when there are no
     layers to place into or no new roots.
+
+    ``spec`` (the view's ``view_placement.PlacementSpec``, passed for an Add-more import) skips, in an
+    OPEN view, a root the view already shows by its own stamp or a layer's rule
+    (``suggest_placement``): the pin would change nothing on the canvas, and each one is an entry in
+    the layout every open of the draft reads. Every entry still written is the one written without
+    ``spec``. A curated view shows only what it places, so it is pinned as before.
     """
     valid_layers = [l for l in (layers or []) if isinstance(l, dict) and l.get("id")]
     if not valid_layers:
         return {}
+    open_spec = spec if spec is not None and spec.scope != "curated" else None
     cont = {str(t).strip().upper() for t in (containment_types or [])}
     child_eids = {tgt for (_src, tgt, etype) in batch_edges
                   if tgt is not None and str(etype).strip().upper() in cont}
@@ -639,13 +647,35 @@ def compute_import_root_assignments(
         key = node.get("urn") or f"gv:{eid}"
         if key in existing_assignments or key in new_entries:
             continue                                 # never overwrite an existing / already-added entry
+        signal = node.get("layer_signal")
+        if open_spec is None:
+            layer_id = _match_layer_signal(signal, valid_layers, fallback_id)
+        else:
+            layer_id, pin = suggest_placement(open_spec, _root_facts(node, key),
+                                              _match_layer_signal(signal, valid_layers, None), fallback_id)
+            if not pin:
+                continue                             # the view's own stamp or rule shows it already
         new_entries[key] = {
-            "layerId": _match_layer_signal(node.get("layer_signal"), valid_layers, fallback_id),
+            "layerId": layer_id,
             "inheritsChildren": True,
             "assignedBy": "import",
             "assignedAt": stamp,
         }
     return new_entries
+
+
+def _root_facts(node: Dict[str, Any], key: str) -> NodeFacts:
+    """What the placement contract reads about a root an import created (``created_node_facts``)."""
+    signal = node.get("layer_signal")
+    tags = node.get("tags")
+    return NodeFacts(
+        urn=key,
+        entity_type=node.get("entity_type") or "",
+        display_name=node.get("display_name"),
+        tags=frozenset(t for t in tags if isinstance(t, str)) if isinstance(tags, list) else frozenset(),
+        properties=node.get("properties") if isinstance(node.get("properties"), dict) else {},
+        stamp=signal if isinstance(signal, str) and signal else None,
+    )
 
 
 def contract_import_root_assignments(
@@ -688,17 +718,8 @@ def contract_import_root_assignments(
         key = node.get("urn") or f"gv:{eid}"
         if key in existing_assignments or key in new_entries:
             continue                                 # never overwrite an existing / already-added entry
-        signal = node.get("layer_signal")
-        tags = node.get("tags")
-        facts = NodeFacts(
-            urn=key,
-            entity_type=node.get("entity_type") or "",
-            display_name=node.get("display_name"),
-            tags=frozenset(t for t in tags if isinstance(t, str)) if isinstance(tags, list) else frozenset(),
-            properties=node.get("properties") if isinstance(node.get("properties"), dict) else {},
-            stamp=signal if isinstance(signal, str) and signal else None,
-        )
-        layer_id, pin = suggest_placement(spec, facts, _match_layer_signal(signal, valid_layers, None))
+        layer_id, pin = suggest_placement(spec, _root_facts(node, key),
+                                          _match_layer_signal(node.get("layer_signal"), valid_layers, None))
         if pin:
             new_entries[key] = {
                 "layerId": layer_id,
@@ -828,12 +849,16 @@ class ImportWorker:
         # A replace keeps the replace guard's verdict beside its tallies.
         guard = ((await self._position(job_id)).summary.get("replaceGuard")
                  if self._reconcile_mode == "replace" else None)
+        if not self._auto_publish:
+            # What it changed, ready before it says it is done: whoever opens the draft then reads
+            # the kept list instead of counting half a million changes while they wait.
+            async with db.graphver_session() as s:
+                await self._lease.checkpoint(s, current_phase="changes")
+            await self._keep_change_list(graph_id, branch_id)
         if not await self._lease.finish("completed", progress=100,
                                         summary={**summary, "replaceGuard": guard} if guard else summary):
             raise Superseded(f"import job {job_id} (epoch {self._lease.epoch}) was taken over "
                              "before it could finish")
-        if not self._auto_publish:
-            await self._keep_change_list(graph_id, branch_id)
         return summary
 
     async def _keep_change_list(self, graph_id: str, branch_id: str) -> None:
@@ -842,16 +867,19 @@ class ImportWorker:
         open them; on ``main``, its newest revisions. Best-effort: the import is done either way."""
         if not hasattr(self._svc, "keep_change_sets"):
             return
-        async with db.graphver_session() as s:
-            branch = await s.get(BranchORM, branch_id)
-        if branch is None:
-            return
-        if branch.kind == "main":
-            await self._svc.keep_recent_revisions(graph_id)
-        else:
-            await self._svc.keep_change_sets(
-                graph_id=graph_id, branch_id=branch_id,
-                containment_edge_types=(self._ontology or {}).get("containment") or [])
+        try:
+            async with db.graphver_session() as s:
+                branch = await s.get(BranchORM, branch_id)
+            if branch is None:
+                return
+            if branch.kind == "main":
+                await self._svc.keep_recent_revisions(graph_id)
+            else:
+                await self._svc.keep_change_sets(
+                    graph_id=graph_id, branch_id=branch_id,
+                    containment_edge_types=(self._ontology or {}).get("containment") or [])
+        except Exception:  # noqa: BLE001 — built when first opened instead
+            logger.warning("keeping the change list of import into %s failed", branch_id, exc_info=True)
 
     # ------------------------------------------------------------------ #
     async def _job(self, job_id: str) -> Dict[str, Any]:
