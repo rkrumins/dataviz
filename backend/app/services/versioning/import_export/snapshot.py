@@ -63,16 +63,16 @@ _HEADS = select(EntityHeadORM.entity_id, EntityHeadORM.head_version_id, EntityHe
                 EntityHeadORM.content_hash, EntityHeadORM.entity_kind).where(
     EntityHeadORM.graph_id == bindparam("graph_id"), EntityHeadORM.branch_id == bindparam("branch_id"),
     EntityHeadORM.entity_id == _ANY)
-# The live heads from each pair's source to its target (:meth:`Snapshot.edges_by_pairs`): each
-# pair's ends bound into its own probe (LATERAL; OFFSET 0 keeps the planner from flattening it back
-# into a join). As a join, a draft its statistics still thought small was hashed whole, every edge
-# it held, for each chunk of pairs.
-_PAIRS = text(
-    f"SELECT x.entity_id FROM unnest(:srcs, :tgts) AS p(s, t) CROSS JOIN LATERAL ("
-    f"SELECT h.entity_id FROM {EntityHeadORM.__table__.fullname} h WHERE h.graph_id = :g "
-    "AND h.branch_id = :b AND h.source_entity_id = p.s AND h.target_entity_id = p.t "
-    "AND h.source_entity_id IS NOT NULL AND NOT h.is_tombstone OFFSET 0) AS x"
-).bindparams(bindparam("srcs", type_=ARRAY(Text)), bindparam("tgts", type_=ARRAY(Text)))
+# The live edge heads with their source (or their target) among the bound ``keys``, and both their
+# ends (:meth:`Snapshot.edges_by_pairs` keeps its pairs'): one statement, so whatever the planner
+# believes, at most one walk of the branch, each head tested against the hashed keys. A probe per
+# pair (LATERAL) walked a draft the statistics didn't know once per pair, ``ix_heads_kind`` costing
+# what the pair's own index did: 12.8 s a window of 10,000 pairs once the draft held 10,000 heads.
+_PAIRS = {end: text(
+    f"SELECT entity_id, source_entity_id, target_entity_id FROM {EntityHeadORM.__table__.fullname} "
+    f"WHERE graph_id = :g AND branch_id = :b AND {end}_entity_id = ANY(:keys) "
+    "AND source_entity_id IS NOT NULL AND target_entity_id IS NOT NULL AND NOT is_tombstone"
+).bindparams(bindparam("keys", type_=ARRAY(Text))) for end in ("source", "target")}
 #: Up to this many targets (an import window's), ``edge_ids_between`` seeks both ends in SQL; past it
 #: (a view's every node), the sources alone, the targets checked here: so many chunks of both would
 #: multiply into too many statements.
@@ -685,10 +685,10 @@ class Snapshot:
 
     async def edges_by_pairs(self, pairs: Iterable[Tuple[str, str]]) -> Dict[tuple, str]:
         """``(source, target, edgeType) -> entity_id`` for the live edges from ``source`` to
-        ``target`` of each of ``pairs``: one index probe per pair through the heads' identity —
-        whatever either end's degree or history — where :meth:`edge_ids_between` reads every edge of
-        every source. The log's set search (:meth:`edge_ids_between`) when the heads can't answer.
-        Of parallel copies (one source, target and type spelling, several ids), the lowest id."""
+        ``target`` of each of ``pairs``: through the heads' identity, each chunk of pairs by the end
+        it has more of — a child's few edges, not its parent's every child's — whatever that end's
+        history. The log's set search (:meth:`edge_ids_between`) when the heads can't answer. Of
+        parallel copies (one source, target and type spelling, several ids), the lowest id."""
         live = await self._live_by_pairs(pairs)
         return {(w.source_id, w.target_id, w.edge_type): eid
                 for eid, w in sorted(live.items(), reverse=True)}
@@ -719,9 +719,11 @@ class Snapshot:
         async with _session() as s:
             for layer in self.layers:
                 for chunk in _chunks(ordered, _LOOKUP_CHUNK):
-                    candidates.update((await s.execute(_PAIRS, {
-                        "g": layer.graph_id, "b": layer.branch_id,
-                        "srcs": [a for a, _b in chunk], "tgts": [b for _a, b in chunk]})).scalars())
+                    srcs, tgts = {a for a, _b in chunk}, {b for _a, b in chunk}
+                    end, keys = ("target", tgts) if len(tgts) > len(srcs) else ("source", srcs)
+                    candidates.update(eid for eid, a, b in (await s.execute(_PAIRS[end], {
+                        "g": layer.graph_id, "b": layer.branch_id, "keys": sorted(keys)})).all()
+                        if (a, b) in pairs)
         for i, layer in enumerate(self.layers):          # after the heads (see _key_hits)
             if isinstance(layer, VersionLayer):
                 corr = await self._correction(i, layer)
