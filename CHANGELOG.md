@@ -254,6 +254,10 @@ five times the changes.
   apply, and UAT's own stay, field by field. A field both changed is listed under Needs fixing,
   naming it, and kept as UAT has it. The preview says so beforehand. Before, dev's values
   overwrote every field of an item both had changed.
+- **An entity's history says which draft each published step came from.** A promoted entity's
+  history shows, on the step that brought it, the draft ("Promote: Finance lineage v7 from dev")
+  and what it says of where the data came from. The history API gives both on each published
+  version (`source_draft_name`, `source_draft_note`).
 
 ### Changed
 

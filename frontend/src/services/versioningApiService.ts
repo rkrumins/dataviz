@@ -522,6 +522,9 @@ export interface EntityRevision {
   created_at: string
   commit_kind?: string | null
   commit_message?: string | null
+  /** A published revision's draft: its name, and what it says of itself (a promotion's origin). */
+  source_draft_name?: string | null
+  source_draft_note?: string | null
   /** Against the value it was made from; `null` when that value is no longer on record. */
   changes: RevisionChange[] | null
   /** The draft's own revision (not yet published). */

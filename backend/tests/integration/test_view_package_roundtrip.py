@@ -701,6 +701,13 @@ async def _merge_promotion_run(root: str, monkeypatch) -> None:
         assert at_v1 <= await _hashes(g["graph_id"], "t1"), "the target holds dev's version as it took it"
     uat_gid, prod_gid = targets["uat"], targets["prod"]
 
+    # Its history in UAT says, on the published step, which draft it came from and what that says.
+    from backend.app.services.versioning.entity_audit import entity_history_page
+    published = [v for v in (await entity_history_page(svc, graph_id=uat_gid, entity_id=_uid("t1")))["versions"]
+                 if v["commit_kind"] == "squash_publish"]
+    assert [v["source_draft_note"] for v in published] == ["Promoted from dev: Sales v1."], published
+    assert published[0]["source_draft_name"]
+
     # UAT edits t1's owner, t2's description and the relationship; dev edits t1's tier, t2's
     # description and the relationship's other property.
     await svc.apply_ops(graph_id=uat_gid, actor="bob", message="uat", ops=[

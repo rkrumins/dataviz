@@ -48,6 +48,7 @@ from . import build_policy, candidates, config, db, draft_heads, keymigrate
 from .changeset import Delta, fold_batch_ops, materialize, net_delta, diff_states
 from backend.common.property_patch import apply_patch, compose_patches, strip_deletes
 from backend.common.service_accounts import is_service_account
+from .entity_audit import source_drafts
 from .entity_serde import edge_payload_from_parts
 from . import change_sets
 from .change_index import (ROOT, ChangeEntry, ChangeIndex, ChangeIndexBuilder, ChangeOrigin, ChangeTree, IndexCache,
@@ -8653,19 +8654,12 @@ class GraphVersioningService:
             if viewer is not None and originating_view_id is not None and not published_only:
                 ok = await self._readable_branch_ids(s, [r.branch_id for r in rows], viewer)
                 rows = [r for r in rows if r.branch_id in ok]
-            # A published revision names the draft it came from, and what that draft says of
-            # itself (a promotion's says where its data came from): drafts are never deleted, so
-            # the revision keeps its origin after the draft's changes are pruned.
-            drafts = {r.source_branch_id for r in rows if r.kind == "squash_publish" and r.source_branch_id}
-            said = {b.id: b for b in (await s.execute(
-                select(BranchORM.id, BranchORM.name, BranchORM.description)
-                .where(BranchORM.id.in_(drafts)))).all()} if drafts else {}
+            # A published revision names the draft it came from (entity_audit.source_drafts).
+            drafts = await source_drafts(s, rows)
             out = []
             for r in rows:
                 meta = self._commit_meta(r)
-                draft = said.get(r.source_branch_id) if r.kind == "squash_publish" else None
-                if draft is not None:
-                    meta["source_draft_name"], meta["source_draft_note"] = draft.name, draft.description
+                meta.update(drafts.get(r.id, {}))
                 out.append(meta)
             return out, has_more
 
