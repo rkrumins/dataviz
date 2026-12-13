@@ -39,7 +39,7 @@ This page links to its companions rather than repeating them:
 5. **Put a transaction-mode pooler in front of Postgres beyond two web pods** and set
    `DB_POOLER_MODE=transaction`. Without one, 400 connections carry about two viz pods,
    and only with the trimmed pools of §10.1 *(derived)*. With the pools as shipped, one pod
-   can open 404 (§4.4).
+   can open 404 (§4.4). §4.10 shows how to add PgBouncer.
 6. **Treat `maxReplicas` as a connection-safety limit**, not only a cost limit (§3).
 7. **Keep Redis on `volatile-lru` while streams and cache share one instance**; split them
    as you grow. Redis Cluster is not supported for either role (§6).
@@ -47,7 +47,12 @@ This page links to its companions rather than repeating them:
    in §8.
 9. **Raise every load-balancer idle timeout above 180 s**, and the rollout grace periods if
    long reads must survive a deploy (§7.4).
-10. **Load-test the target tier with the protection gate on**, change one thing, repeat (§9).
+10. **Size FalkorDB to hold every graph**, under 70 % of `maxmemory`: about 0.75 MiB a graph plus
+    750 bytes a node or relationship (§5.6). A node that fills refuses every write; §5.7 is the
+    runbook.
+11. **Set the platform's read mode to Keep serving, update in place**, so a publish never sends a
+    graph's readers to Postgres (§7.5).
+12. **Load-test the target tier with the protection gate on**, change one thing, repeat (§9).
 
 ---
 
@@ -204,9 +209,11 @@ plus a separate engine for the versioned store.
 | **Per process** | **85** | | |
 | `GRAPHVER` (separate engine) | 10 + 5 = 15 | `GRAPHVER_POOL_SIZE`, `GRAPHVER_POOL_MAX_OVERFLOW` | The versioned store: `GRAPHVER_DB_URL`, else `MANAGEMENT_DB_URL` |
 | `GRAPHVER_ROUTE` (separate engine) | 3 + 2 = 5 | `GRAPHVER_ROUTE_POOL_SIZE`, `GRAPHVER_ROUTE_POOL_MAX_OVERFLOW` | Routing reads of versioned graphs (§4.9), on the same database as `GRAPHVER`. Each statement on it is cut off past 2 s |
+| Lock sessions (no pool) | One connection per holder, opened and closed each time | — | Each projection pass, for its graph's lock: up to `GRAPHVER_PROJECTION_CONCURRENCY` (8) at once in a projection process. Also a draft export's consistent read, and upkeep that takes a lock of its own (heads identity, residency's loads and moves). Same database as `GRAPHVER` |
+| Lease renewals (no pool) | One short connection per renewal | — | Each running job's lease, renewed well within `GRAPHVER_LEASE_TTL` (60 s). Same database as `GRAPHVER` |
 
 The worksheets in §10 count `GRAPHVER` but not `GRAPHVER_ROUTE`: add 5 (3 steady) to each viz
-process there.
+process there. Nor do they count the lock sessions: add 8 to each projection process.
 
 A versioning lane process sizes `GRAPHVER` for its lane when `GRAPHVER_POOL_SIZE` is unset
 (`config.lane_pool_size`): 13 for projection (2 + `GRAPHVER_PROJECTION_CONCURRENCY` 8 + 3),
@@ -396,6 +403,167 @@ connections ([09-scale-limits-and-roadmap.md](versioning/09-scale-limits-and-roa
 - **Watch it:** `graphver_route_cache_total{outcome}` (`hit`, `shared`, `read`, `unchecked`,
   `off`) and `graphver_route_announce_failed_total` (§8).
 
+### 4.10 Adding PgBouncer
+
+When the worksheet's fleet ceiling (§4.3) won't fit `max_connections`, put PgBouncer in
+transaction mode in front of Postgres. Each backend process keeps its pools as they are, and
+Postgres sees only the server connections PgBouncer opens: as many as there are transactions at
+once, not as many as the processes' pools could open. Cloud SQL's managed pooling does the same on
+Cloud SQL (§4.5). This section is for running PgBouncer yourself.
+
+**Before you start:**
+
+- **Run a release that is safe behind a pooler** (changelog: "Safe behind a transaction
+  pooler"). Before it, the versioned store's engines kept prepared statements, and two code
+  paths could leave a lock or a setting on a pooled server connection (§4.8).
+- **Set `DB_POOLER_MODE=transaction` on every backend tier that connects through PgBouncer,**
+  and on none that connects directly.
+- **Run migrations on a direct connection.** The upgrade job holds a session-level advisory lock
+  for the whole upgrade, which a transaction pooler can leave on a pooled server connection.
+  Point the upgrade job's `MANAGEMENT_DB_URL` at Postgres itself.
+
+**The settings that matter** (`pgbouncer.ini`, tested with PgBouncer 1.22):
+
+| Setting | Value | Why |
+|---|---|---|
+| `pool_mode` | `transaction` | Only transaction mode lends one server connection to many clients (§4.5). |
+| `max_client_conn` | At least the fleet ceiling (§4.3), on each replica | Past it, PgBouncer refuses new client connections, and a replica can be left with every client while another restarts. |
+| `pool_size` per database, or `default_pool_size` | From the sizing below | The server connections PgBouncer opens for one database and user. |
+| `reserve_pool_size`, `reserve_pool_timeout` | About a tenth of the pool, `3` | A few more server connections for a client that has waited that many seconds. |
+| `max_db_connections` | This replica's share of `max_connections` | Caps all of a replica's pools to the database. |
+| `query_wait_timeout` | `30`, or `DB_COMMAND_TIMEOUT_SECS` if you changed it | How long a transaction may wait for a server connection. The app gives up on a statement at 30 s anyway, and PgBouncer's refusal at the same moment names the cause in its log. |
+| `max_prepared_statements` | `0` | The app keeps no prepared statements behind a pooler. `0` is the default before PgBouncer 1.24. |
+| `server_reset_query` | empty | Transaction mode leaves nothing on a server connection to reset. |
+| `auth_type` | `scram-sha-256` | With `auth_file`, or `auth_query` against Postgres. |
+
+**Sizing the server pools.** Give the web tier and the workers a pool each, so a burst of canvas
+reads can't take the connections a publish or a projection needs, nor the other way round. Two
+database names for the same database do it:
+
+```ini
+[databases]
+synodic_web     = host=<postgres> port=5432 dbname=synodic pool_size=<web>
+synodic_workers = host=<postgres> port=5432 dbname=synodic pool_size=<workers>
+```
+
+Point viz-service's `MANAGEMENT_DB_URL` (and `GRAPHVER_DB_URL`, if you set it) at
+`…/synodic_web`, and every other tier's at `…/synodic_workers`.
+
+- **Web: three server connections per graph request in flight, plus the short transactions.** A
+  graph request keeps its data-source read's transaction open for the whole request (§4.5), and
+  meanwhile takes connections from other pools: the versioned store's route lookups, a settings
+  or feature-flag read, the user lookup and the ontology's data-source read. Behind a pooler they
+  all draw on the one server pool, so a request can hold up to three server connections at once.
+  - **Measured:** with a pool of 20, 40 concurrent canvas reads took 32 s at the median, and some
+    failed with 503. On direct connections the same reads took 0.4 s.
+  - **The bound:** viz processes × the admission gate's `hard` limit (§4.6) graph requests at
+    once: 32 × 6 = 192 in profile D (§10.2), so up to 576 server connections *(derived)*. Size
+    from the peak you measure in a load test (§9), and keep the bound in mind for bursts.
+- **Workers: their steady connections, plus one per projection slot.** A projection pass, a
+  publish, an export or a bootstrap batch keeps a transaction, and so a server connection, open
+  from start to end. Start from the workers' steady figures in the worksheet (§4.3), and add one
+  connection per projection slot (`GRAPHVER_PROJECTION_CONCURRENCY`, 8 a projection pod) for the
+  lock each pass holds.
+- **Several replicas:** each opens its own pools, so divide the server connections between them.
+  Replicas × (web + workers + reserve) must fit `max_connections`, less
+  `superuser_reserved_connections` and whatever connects directly: migrations, admin tools and
+  monitoring.
+
+**A Kubernetes example**, not shipped in `deploy/`: two replicas spread over zones, the
+configuration in a ConfigMap and the user list (`"<user>" "<password or SCRAM secret>"`) in a
+Secret.
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pgbouncer
+  namespace: synodic
+data:
+  pgbouncer.ini: |
+    [databases]
+    synodic_web     = host=<postgres> port=5432 dbname=synodic pool_size=<web per replica>
+    synodic_workers = host=<postgres> port=5432 dbname=synodic pool_size=<workers per replica>
+
+    [pgbouncer]
+    listen_addr = 0.0.0.0
+    listen_port = 6432
+    pool_mode = transaction
+    max_client_conn = 5000
+    reserve_pool_size = <a tenth of the pools>
+    reserve_pool_timeout = 3
+    max_db_connections = <this replica's share of max_connections>
+    query_wait_timeout = 30
+    max_prepared_statements = 0
+    server_reset_query =
+    auth_type = scram-sha-256
+    auth_file = /etc/pgbouncer/users/userlist.txt
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pgbouncer
+  namespace: synodic
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: pgbouncer}
+  template:
+    metadata:
+      labels: {app: pgbouncer}
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: pgbouncer}
+      containers:
+        - name: pgbouncer
+          image: <a PgBouncer 1.22 or later image>
+          args: ["/etc/pgbouncer/pgbouncer.ini"]   # adapt to how your image starts pgbouncer
+          ports:
+            - containerPort: 6432
+          readinessProbe:
+            tcpSocket: {port: 6432}
+          resources:
+            requests: {cpu: 500m, memory: 128Mi}
+            limits: {cpu: "1", memory: 256Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/pgbouncer/pgbouncer.ini, subPath: pgbouncer.ini}
+            - {name: users, mountPath: /etc/pgbouncer/users, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: pgbouncer}
+        - name: users
+          secret: {secretName: pgbouncer-users}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pgbouncer
+  namespace: synodic
+spec:
+  selector: {app: pgbouncer}
+  ports:
+    - port: 6432
+      targetPort: 6432
+```
+
+Then set, on viz-service, `MANAGEMENT_DB_URL=postgresql+asyncpg://<user>:<password>@pgbouncer.synodic.svc:6432/synodic_web`;
+on every other backend tier, the same with `synodic_workers`; and `DB_POOLER_MODE=transaction`
+on all of them. PgBouncer runs on one thread, so a replica can't use more than one CPU: add
+replicas for throughput and for availability.
+
+**Watch it** on PgBouncer's admin console (`psql -p 6432 pgbouncer`, as a user in
+`admin_users` or `stats_users`):
+
+- `SHOW POOLS;`: `cl_waiting` above 0 for more than a moment, or a rising `maxwait`, means a
+  pool is too small. `sv_active` near `pool_size` means it is in full use.
+- `SHOW STATS;`: transactions a second, and the average time a client waited for a server
+  connection (`avg_wait_time`).
+- On Postgres, `SELECT state, count(*) FROM pg_stat_activity GROUP BY state;` (§4.5).
+
 ---
 
 ## 5. FalkorDB
@@ -468,6 +636,149 @@ Retry-After** (code `PROVIDER_BUSY`), which the canvas retries in place.
 connection-class failures count. A query that runs out of budget (504 `PROVIDER_TIMEOUT`), a
 full queue and a failed advanced search do not, so slow queries never open the breaker for
 every graph read.
+
+### 5.6 Memory: size FalkorDB to hold every graph
+
+As shipped, FalkorDB keeps every versioned graph loaded: Graph residency, which unloads graphs,
+is off (§5.7). So each master's `maxmemory` must hold every graph whose key it holds. A master
+that fills refuses writes (§5.7).
+
+**What a graph takes** *(measured, FalkorDB 4.18.11)*: graphs imported and published through
+the app, each node with a name and one number, each relationship a lineage edge. "Grew" is the
+node's `used_memory` before and after the graph landed: what the node spends on it. The two
+smallest sizes are the average of 20 graphs each.
+
+| Nodes + relationships | `used_memory` grew | Per item | `GRAPH.MEMORY USAGE` |
+|---|--:|--:|--:|
+| 10 + 9 | 0.74 MiB | — | 0 MiB |
+| 1,000 + 999 | 1.5 MiB | 796 B | — |
+| 10,000 + 9,999 | 8.8 MiB | 461 B | 6 MiB |
+| 50,000 + 49,999 | 41.3 MiB | 433 B | 32 MiB |
+| 100,000 + 99,999 | 83.1 MiB | 436 B | 65 MiB |
+
+[09](versioning/09-scale-limits-and-roadmap.md)'s entities carry more properties: 131–150 MB for
+100,000 + 100,000, and 1.05 GB by `GRAPH.MEMORY USAGE` for 1M + 1M.
+
+- **Every graph costs about 0.75 MiB before its first item:** about 370 MiB for 500 graphs.
+- **Each item, a node or a relationship, then costs about 430 bytes** with a name and one
+  property, **and 650–750 bytes** with properties like 09's. Plan with 750 unless you measure your
+  own: `GRAPH.MEMORY USAGE <key>` on a typical graph, times 1.3 (it reports about three quarters
+  of what the node spends), divided by its items. Graph residency estimates 550
+  ([Memory per item, estimated](/guide/versioned-graph-settings#residency-bytesperentity)).
+
+**The formula** *(derived)*:
+
+```
+a graph                          ≈ 0.75 MiB + (nodes + relationships) × bytes per item
+fleet                            = the sum over every graph
+maxmemory, one node              ≥ fleet ÷ 0.7
+maxmemory, each of M masters     ≥ (fleet ÷ M + the largest graph) ÷ 0.7
+```
+
+- **÷ 0.7 keeps the graphs under 70 % of `maxmemory`:** the §8.2 alert's threshold, and Graph
+  residency's stop mark, should you turn it on later (§5.7). The rest is room for each pass's
+  window as it lands, and for growth between reviews.
+- **The largest graph is added per master** because, with residency off, a graph's key lands on
+  whichever master its name hashes to: the large ones need not spread evenly.
+- **Switch when ready needs more** (§7.5). A build copies its graph beside the key, and waits for
+  220 % of the graph's size free on its master ([Free memory a copy
+  needs](/guide/versioned-graph-settings#builds-copyroompct), [With no
+  room](/guide/versioned-graph-settings#builds-noroom)) while readers keep the version they have.
+  So it never waits, add 2.2 × your largest graph to each master. Update in place needs nothing
+  more.
+- **`maxmemory` is not the container limit.** Size the container from it with [the sizing
+  rule](/docs/falkordb-deployment#sizing-the-ceilings-share-one-budget): 1.25 × `maxmemory`, plus
+  query memory, plus the replication buffers.
+
+**Worked example** *(derived)*: 500 graphs, 750 bytes an item.
+
+| Graphs | Each, nodes + relationships | Memory |
+|---|---|--:|
+| 470 | 1,000 to 20,000 nodes; taken as 10,000 + 10,000 on average | 470 × 15.1 MiB = 6.9 GiB |
+| 28 | 100,000 + 100,000 | 28 × 144 MiB = 3.9 GiB |
+| 2 | 1M + 1M | 2 × 1.4 GiB = 2.8 GiB |
+| **All 500** | | **13.6 GiB** |
+
+- **One node:** `maxmemory` ≥ 13.6 ÷ 0.7 ≈ 19.5 GiB, in a container of about 26 GiB by the sizing
+  rule (1.25 × 19.5, plus 2 × 1.3 × 512 MiB of query memory, plus 256 MiB; no replicas). The
+  shipped compose (14 GB) and k8s base (6 GB) are too small for it.
+- **The production cluster, 3 masters:** (13.6 ÷ 3 + 1.4) ÷ 0.7 ≈ 8.5 GiB each, well inside its
+  32 GB.
+- **Switch when ready on the 1M graphs:** add 2.2 × 1.4 ≈ 3.1 GiB to each master.
+
+### 5.7 A FalkorDB node near its limit
+
+**Signs.**
+
+- **`used_memory` ÷ `maxmemory` above 70 %** on a node (§8.2). Act here, while there is time.
+- **At 100 %**, projection passes for that node's graphs fail with FalkorDB's `OOM command not
+  allowed when used memory > 'maxmemory'`, and Admin → Infrastructure's projection panel shows
+  them catching up without landing.
+
+**What a full node does** *(tested on FalkorDB 4.18.11 with `noeviction`, as shipped)*:
+
+- **It refuses every write to every graph on it,** whichever graph filled it: projection passes,
+  lineage summaries, and any query sent as `GRAPH.QUERY`, a read included.
+- **Reads go on.** The app reads FalkorDB with `GRAPH.RO_QUERY`, which a full node still answers.
+- **Published changes stop reaching its graphs.** In the default read mode, their reads then go
+  to Postgres, which sheds past a few at once (§7.5). In Keep serving, update in place, readers
+  stay on the version FalkorDB holds.
+- **Nothing is lost.** Postgres holds every version. Once there is room, the projection's retries
+  land the changes.
+- **Dropping a key frees its memory, and writes resume.** Unloading or moving a graph (below)
+  drops its key. Don't drop keys by hand: the platform keeps track of them.
+
+**Steps.** Graph residency is how the product offloads graphs ([doc 17](versioning/17-forks-and-residency.md) §10–17): it unloads a
+graph from FalkorDB, keeping it in Postgres, and loads it again when it's needed. While a graph
+is unloaded, its reads come from Postgres, more slowly, and deep search, node degrees and native
+queries answer **503** `graph_loading` with `Retry-After` until it's loaded.
+
+1. **Find what fills the node.** Each key's size in MiB, largest first (on a cluster, against
+   each master):
+
+   ```bash
+   for k in $(redis-cli GRAPH.LIST); do
+     echo "$(redis-cli GRAPH.MEMORY USAGE "$k" | sed -n 2p) $k"
+   done | sort -rn | head -20
+   ```
+
+   `graphver.projection_state.falkor_graph_name` says which graph a key is.
+2. **Decide what must stay loaded.** Set those graphs to **Always**, and rarely read ones to
+   **Coldline**: Admin → Versioned graphs → Settings → Memory & residency, for the platform, a
+   workspace or one graph, or `PUT /api/v1/admin/versioning/graphs/{gid}/residency {"class":
+   "always" | "standard" | "coldline"}`. The default, **Standard**, is unloaded once unread for 7
+   days, or earlier under pressure.
+3. **Turn on Graph residency** (Admin → Features; [doc 17](versioning/17-forks-and-residency.md) §16). First run a release with it on
+   every pod, and give every master a `maxmemory` (the shipped configs do). Then:
+   - nothing is unloaded for 90 seconds;
+   - every minute, a pass measures up to 16 more graphs, and a master at 80 % of its `maxmemory`
+     ([Start unloading at](/guide/versioned-graph-settings#residency-unloadstartpct)) unloads
+     measured graphs, Coldline first, by oldest read, until it's at 70 % ([Stop unloading
+     at](/guide/versioned-graph-settings#residency-unloadstoppct));
+   - unread time counts from the switch: Coldline graphs go after an hour unread, Standard after
+     7 days.
+
+   So relief takes minutes, not seconds: another reason to act at 70 %.
+4. **If the node is already full, make room now.** Raise `maxmemory` (`CONFIG SET maxmemory`, and
+   the same in its config), but only as far as [the sizing
+   rule](/docs/falkordb-deployment#sizing-the-ceilings-share-one-budget) allows for its container:
+   past the machine, a full node is killed instead of refusing writes. Or move a large graph to a
+   master or provider with room: `POST /api/v1/admin/versioning/graphs/{gid}/projection/move`
+   seeds a new key there (with residency on, on the master with most room, checked first) and
+   drops the old one once the new has caught up.
+5. **Add capacity for good.** Redo §5.6 with your graphs, then raise `maxmemory` and the container
+   with it, or add masters. With residency on, each new key and each load goes to the master with
+   most room ([doc 17](versioning/17-forks-and-residency.md) §17). Keys already placed stay where
+   they are until moved.
+6. **Keep Switch when ready builds from taking what's left.** While memory is tight, turn
+   **New-version builds** off (Admin → Features): graphs set to Switch when ready then update in
+   place (§7.5).
+7. **Load a graph back on demand:** `POST /api/v1/admin/versioning/graphs/{gid}/load`. A load
+   waits for room under the start mark (`waiting_capacity`). An Always graph is loaded back on its
+   own.
+
+**Turning residency off** unloads nothing more, and loads every unloaded graph back as room allows
+([doc 17](versioning/17-forks-and-residency.md) §16): make room first if many are out.
 
 ---
 
@@ -638,6 +949,30 @@ graphs finish instead of failing. The price:
   so changing one means rebuilding the image. `frontend/Dockerfile` forwards only
   `VITE_API_BASE_URL` as a build argument; add an `ARG` and `ENV` for any `VITE_TIMEOUT_*`
   you override.
+
+### 7.5 Reads of a graph while it updates
+
+After a publish, FalkorDB catches a graph up in its projection pass: seconds for a small change,
+about 25 s for 100,000 nodes and 100,000 relationships, minutes for millions. What readers get
+meanwhile is the graph's read mode (Admin → Versioned graphs → Settings → Reads & consistency,
+for the platform, a workspace or one graph; `GRAPHVER_READ_MODE` sets the platform's default):
+
+| Read mode | While the graph updates | What it costs |
+|---|---|---|
+| **Always the latest** (`latest`, the default) | Reads go to Postgres, which composes each one, and see the newest version. | Postgres admits only a few such reads at once (`GRAPHVER_PG_READS_PER_GRAPH` 4, `GRAPHVER_PG_READS_PER_PROCESS` 8). Past that, readers are asked to retry: "too many requests" (429). |
+| **Keep serving, update in place** (`in_place`) | Reads stay on FalkorDB, on the version it last finished, while the next is written into the same key. | For a moment, a reader may see part of an update applied. |
+| **Keep serving, switch when ready** (`beside`) | Reads stay on FalkorDB, on exactly the version it last finished, while the next is built in a second key; then one switch. | Room in FalkorDB for the second key while it's built: 1.1 to 2 times the graph's memory ([09](versioning/09-scale-limits-and-roadmap.md)). Not allowed until an admin allows it. With New-version builds off, it reads as in place. |
+
+Measured on a graph of 100,000 nodes and 100,000 relationships, read continuously while updates
+of 20,000 rows landed ([09](versioning/09-scale-limits-and-roadmap.md)): the 99th percentile was
+69.4 ms with Always the latest, 8 % of reads going to Postgres, against 9.1 ms in place, every
+read from FalkorDB.
+
+**For hundreds of users, set the platform's read mode to Keep serving, update in place.** A
+publish, however large, then never sends a graph's readers to Postgres, so it can't slow them or
+have them shed. Use Switch when ready for the graphs whose readers must never see an update
+half applied, where FalkorDB has room for the second key (§5.6). The shipped default stays
+Always the latest.
 
 ---
 

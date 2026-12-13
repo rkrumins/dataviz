@@ -9,6 +9,34 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — Scaling guide: PgBouncer, FalkorDB memory and a full node
+
+### Added
+
+- **Adding PgBouncer** (docs/SCALING_CONCURRENT_USERS.md §4.10): transaction mode with
+  `DB_POOLER_MODE=transaction`, the settings that matter, sizing the web and worker pools from
+  what holds a server connection (a graph request, up to three), migrations on a direct
+  connection, a Kubernetes example and what to watch.
+- **FalkorDB memory per graph, measured** (§5.6): about 0.75 MiB a graph, plus 430 to 750 bytes a
+  node or relationship by how many properties they hold. With a formula for `maxmemory`, and a
+  fleet of 500 graphs worked through.
+- **A runbook for a FalkorDB node near its limit** (§5.7). A full node refuses every write to
+  every graph on it, while reads go on. The runbook covers unloading graphs with Graph residency,
+  making room on a full node, and adding capacity.
+- **Which read mode to run at scale** (§7.5): Keep serving, update in place, so a publish never
+  sends a graph's readers to Postgres. The shipped default stays Always the latest.
+
+### Changed
+
+- **The connection budget counts the lock sessions and lease renewals** (§4.1), which open
+  connections outside the pools: add 8 to each projection process.
+- **No guide tells you to set `GRAPHVER_FALKOR_BUDGETS` or `GRAPHVER_FALKOR_MAX_RESIDENT` any
+  more,** which nothing acts on: the production-cluster README and the launch-scale and 250M
+  guides point at Graph residency instead. Their read-lag rows say that `GRAPHVER_READ_MAX_LAG`
+  applies only to graphs that read in place or switch when ready.
+
+---
+
 ## [Unreleased] — A draft of a million changes opens on the canvas
 
 A draft that an import of half a million rows left unpublished never opened. Every web process

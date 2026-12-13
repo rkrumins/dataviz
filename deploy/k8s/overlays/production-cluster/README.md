@@ -79,9 +79,11 @@ make -C deploy/k8s apply OVERLAY=production-cluster TAG=<tag>     # deploy (same
    fallback). Unrouted (env-default) graphs need no row: they follow `FALKORDB_MODE=cluster` +
    `FALKORDB_CLUSTER_NODES` from `common-config`, which this overlay sets.
 
-4. **Eviction budgets** ([Launch Scale §7.3](/docs/infra-launch-scale#73-mandatory-application-settings-in-cluster-mode)):
-   set `GRAPHVER_FALKOR_BUDGETS` / `GRAPHVER_FALKOR_MAX_RESIDENT` ≈ 0.8 × the shard
-   `maxmemory` (32gb) per provider, so cold-graph eviction keeps residency inside it.
+4. **Size the shards to hold every graph** ([Scaling §5.6](/docs/scaling-concurrent-users#56-memory-size-falkordb-to-hold-every-graph)):
+   the graphs on a shard should stay under 70 % of its `maxmemory` (32gb).
+   `GRAPHVER_FALKOR_BUDGETS` and `GRAPHVER_FALKOR_MAX_RESIDENT` are no longer acted on. To
+   unload idle graphs once the shards fill, turn on Graph residency (Admin → Features):
+   [Scaling §5.7](/docs/scaling-concurrent-users#57-a-falkordb-node-near-its-limit).
 
 5. **The shards' data must land on their volumes.** Like the base StatefulSet, the shard
    StatefulSets mount their volume at `/data`, while the FalkorDB image writes its AOF and RDB
