@@ -230,6 +230,7 @@ class PlatformClient:
         sessions: dict[str, str] = {}
         latest: dict[str, Any] = {}
         while True:
+            started = time.monotonic()
             body = await self._call(
                 "POST", self._graph(ws, "/search/counts"),
                 params={"dataSourceId": ds, "viewId": scope.get("viewId")},
@@ -238,7 +239,9 @@ class PlatformClient:
             )
             latest = body.get("counts", {}) if isinstance(body, dict) else {}
             running = {k: v for k, v in latest.items() if v.get("status") == "running"}
-            if not running or time.monotonic() >= deadline:
+            # A round takes about as long as the last: start none that would end past the budget.
+            now = time.monotonic()
+            if not running or now + (now - started) > deadline:
                 return {"counts": latest, "complete": not running}
             sessions = {k: v["sessionId"] for k, v in running.items() if v.get("sessionId")}
             if not sessions:

@@ -120,6 +120,11 @@ def _ent(node: dict, hops: Optional[int] = None, g=None) -> dict:
     return out
 
 
+#: How long a business search or count waits for an exact answer before taking what it has
+#: found: on a graph of a million entities a total can take far longer than an answer should.
+_SEARCH_DEADLINE_MS = 8000
+
+
 async def _search(ctx: ToolContext, predicate: dict, *, scope_mode: str, size: int,
                   by_type: bool = False, by_parent: int = 0) -> dict:
     """A search; *by_type* counts its matches by type, *by_parent* (that many
@@ -134,7 +139,7 @@ async def _search(ctx: ToolContext, predicate: dict, *, scope_mode: str, size: i
     query: dict[str, Any] = {
         "predicate": P.validate(predicate), "scope": target.scope(scope_mode),
         "options": {"results": "both", "pageSize": size, "includeAncestorPath": True,
-                    "softDeadlineMs": 20000, "aggregations": aggregations},
+                    "softDeadlineMs": _SEARCH_DEADLINE_MS, "aggregations": aggregations},
     }
     return await ctx.client.search(target.workspace_id, target.data_source_id, query)
 
@@ -524,8 +529,8 @@ async def _overview(ctx: ToolContext, target) -> tuple[dict, dict]:
 
     async def counts() -> dict:
         try:
-            return (await ctx.client.counts(target.workspace_id, target.data_source_id,
-                                            target.scope("view"), items)).get("counts") or {}
+            return (await ctx.client.counts(target.workspace_id, target.data_source_id, target.scope("view"),
+                                            items, budget_seconds=_SEARCH_DEADLINE_MS / 1000)).get("counts") or {}
         except PlatformError as exc:
             logger.info("overview counts failed: %s", exc)
             return {}
@@ -562,7 +567,12 @@ async def _overview(ctx: ToolContext, target) -> tuple[dict, dict]:
         row = counted.get(rid) or {}
         return row.get("count") if row.get("error") is None else None
 
-    total = n("all") or (g.catalog or {}).get("entities") or 0
+    def floor(rid: str) -> bool:
+        """Cut short: what it found so far, and there may be more."""
+        row = counted.get(rid) or {}
+        return row.get("status") == "running" or bool(row.get("lowerBound"))
+
+    total = (None if floor("all") else n("all")) or (g.catalog or {}).get("entities") or n("all") or 0
     busy_items: list[dict] = []
     if has_flow:
         chosen = None
@@ -602,9 +612,12 @@ async def _overview(ctx: ToolContext, target) -> tuple[dict, dict]:
     if logic_keys:
         coverage.append({"key": "logic", "label": "Record how they're calculated", "count": n("logic"),
                          "of": total})
+    for row in coverage:
+        if floor(row["key"]):    # a floor of nothing says nothing
+            row.update({"atLeast": True} if row["count"] else {"count": None})
 
-    gaps = []
-    described = n("described")
+    gaps = []                    # claimed only from exact counts
+    described = None if floor("described") else n("described")
     if total and described is not None and described < total / 2:
         gaps.append(f"Only {described:,} of {total:,} have a description.")
     for row in coverage:
@@ -651,7 +664,9 @@ async def _overview(ctx: ToolContext, target) -> tuple[dict, dict]:
         "produces": [f"{i['name']} ({i['type']})" for i in (data["ends"] or {}).get("items") or []] or None,
         "busiest": [i["name"] for i in busy_items] or None,
         "describedBy": [f"{d['label']}: {d['relationship']} ({d['count']})" for d in describes] or None,
-        "coverage": [f"{c['label']}: {c['count']} of {c['of']}" for c in coverage],
+        "coverage": [f"{c['label']}: not counted in time" if c["count"] is None else
+                     f"{c['label']}: {'at least ' if c.get('atLeast') else ''}{c['count']} of {c['of']}"
+                     for c in coverage],
         "gaps": gaps or None,
         "shownToPerson": "an overview card with all of this; explain what the view is for and how things "
                          "move through it in plain words, do not repeat the card",

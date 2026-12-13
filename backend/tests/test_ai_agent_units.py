@@ -351,3 +351,24 @@ async def test_an_id_cannot_climb_the_platform_path(bad):
         assert seen == ["/api/v1/views/a%2F..%2Fb"]
     finally:
         await client.aclose()
+
+
+@pytest.mark.parametrize("budget, rounds", [(8, 1), (20, 2), (30, 4)])
+async def test_counts_start_no_round_that_would_end_past_the_budget(monkeypatch, budget, rounds):
+    import httpx
+
+    from backend.ai_service import platform_client
+
+    clock = [0.0]
+    monkeypatch.setattr(platform_client.time, "monotonic", lambda: clock[0])
+
+    def answer(request):
+        clock[0] += 7          # a round on a very large graph
+        return httpx.Response(200, json={"counts": {"all": {"status": "running", "count": 5, "sessionId": "s"}}})
+
+    client = platform_client.PlatformClient("http://viz:8000", "delegation", transport=httpx.MockTransport(answer))
+    try:
+        out = await client.counts("ws", "ds", {}, [{"id": "all", "predicate": {"kind": "all"}}], budget_seconds=budget)
+    finally:
+        await client.aclose()
+    assert clock[0] == 7 * rounds and out["complete"] is False

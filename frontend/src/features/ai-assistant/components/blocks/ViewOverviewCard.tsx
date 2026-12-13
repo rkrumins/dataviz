@@ -101,7 +101,7 @@ export function ViewOverviewCard({ data }: { data: OverviewData }) {
                 <div>
                     <SectionLabel>How complete it is</SectionLabel>
                     <ul className="space-y-2">
-                        {data.coverage.map((c) => <Meter key={c.key} label={c.label} count={c.count} of={c.of} note={c.note} />)}
+                        {data.coverage.map((c) => <Meter key={c.key} label={c.label} count={c.count} of={c.of} note={c.note} atLeast={c.atLeast} />)}
                     </ul>
                 </div>
             )}
@@ -175,7 +175,7 @@ function HierarchyStep({ type, first }: { type: string; first: boolean }) {
 }
 
 /** How many have something, of all: the numbers in words, the bar beside them. */
-function Meter({ label, count, of, note }: { label: string; count: number | null; of: number; note?: string }) {
+function Meter({ label, count, of, note, atLeast }: { label: string; count: number | null; of: number; note?: string; atLeast?: boolean }) {
     const share = count != null && of > 0 ? count / of : null
     return (
         <li>
@@ -183,7 +183,7 @@ function Meter({ label, count, of, note }: { label: string; count: number | null
                 <span className="text-ink-secondary">{label}{note && <span className="text-ink-muted"> · {note}</span>}</span>
                 <span className="shrink-0 tabular-nums text-ink">
                     {count == null ? 'not counted' : (
-                        <><span className="font-semibold">{exact(count)}</span> of {exact(of)}{share != null && <span className="text-ink-muted"> ({Math.round(share * 100)}%)</span>}</>
+                        <>{atLeast && 'at least '}<span className="font-semibold">{exact(count)}</span> of {exact(of)}{share != null && <span className="text-ink-muted"> ({Math.round(share * 100)}%)</span>}</>
                     )}
                 </span>
             </div>

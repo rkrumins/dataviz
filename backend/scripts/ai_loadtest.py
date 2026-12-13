@@ -93,7 +93,8 @@ async def ask(client: httpx.AsyncClient, args, user: str, question: str) -> Answ
 
 async def person(client, args, n: int, out: list[Answer]) -> None:
     for i in range(args.questions):
-        out.append(await ask(client, args, f"{args.user_prefix}{n}", f"{args.question} ({i + 1})"))
+        user = args.user_ids[n % len(args.user_ids)] if args.user_ids else f"{args.user_prefix}{n}"
+        out.append(await ask(client, args, user, f"{args.question} ({i + 1})"))
 
 
 async def run(args, people: int) -> Run:
@@ -140,12 +141,14 @@ def main() -> None:
     parser.add_argument("--questions", type=int, default=3, help="questions each person asks, one after another")
     parser.add_argument("--question", default="Which columns are PII?")
     parser.add_argument("--user-prefix", default="usr_load_")
+    parser.add_argument("--users", help="a file of user ids, one a line, for people who exist on a real platform")
     parser.add_argument("--workspace", default="ws_1")
     parser.add_argument("--data-source", default="ds_1")
     parser.add_argument("--view", default="view_1")
     parser.add_argument("--timeout", type=float, default=180)
     parser.add_argument("--report", help="write the results as JSON here")
     args = parser.parse_args()
+    args.user_ids = [u.strip() for u in open(args.users) if u.strip()] if args.users else []
     reports = []
     for people in (int(p) for p in args.people.split(",")):
         reports.append(summary(asyncio.run(run(args, people))))

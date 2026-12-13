@@ -483,6 +483,30 @@ async def test_an_empty_description_is_no_description(world):
     assert (described["count"], described["of"]) == (11, 23)
 
 
+async def test_a_count_cut_short_reads_as_at_least(world, monkeypatch):
+    """On a very large graph a count stops at its time limit: what it found is a floor."""
+    answer = GraphPlatform.__call__
+
+    def floors(self, request: httpx.Request) -> httpx.Response:
+        response = answer(self, request)
+        if request.url.path.endswith("/search/counts"):
+            body = response.json()
+            body["counts"]["described"] |= {"lowerBound": True}
+            body["counts"]["owned"] |= {"status": "running", "count": 0}   # nothing found yet
+            return httpx.Response(200, json=body)
+        return response
+
+    monkeypatch.setattr(GraphPlatform, "__call__", floors)
+    overview = card(await ask(world, NESTED, ("explain_view", {})), "overview")
+    rows = {c["key"]: c for c in overview["coverage"]}
+    assert rows["described"]["atLeast"] is True and "atLeast" not in rows["checked"]
+    assert rows["owned"]["count"] is None                     # not "at least 0"
+    assert not any("description" in g or "owner" in g for g in overview["gaps"])  # no claim from a floor
+    told = json.loads(world.model.requests[1]["messages"][-1]["content"])
+    assert "Have a description: at least 11 of 23" in told["coverage"]
+    assert "Have an owner: not counted in time" in told["coverage"]
+
+
 async def test_a_generic_graph_without_flow_shows_how_its_kinds_nest(world):
     nesting_only = dataclasses.replace(
         NESTED, relationships={k: v for k, v in NESTED.relationships.items() if k != "FEEDS"},

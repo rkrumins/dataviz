@@ -66,6 +66,13 @@ describe('ViewOverviewCard', () => {
         expect(screen.getByText('62 tables have no checks.')).toBeInTheDocument()
     })
 
+    it('says "at least" for a count a very large graph cut short', () => {
+        const coverage = OVERVIEW.data.coverage.map((c) => c.key === 'described' ? { ...c, atLeast: true } : c)
+        show({ ...OVERVIEW, data: { ...OVERVIEW.data, coverage } })
+        expect(screen.getByText('Have a description').closest('li')).toHaveTextContent('at least 1,418 of 1,773')
+        expect(screen.getByText('Are checked').closest('li')).not.toHaveTextContent('at least')
+    })
+
     it('with no flow, shows how it is organised instead', () => {
         const data: OverviewData = { ...OVERVIEW.data, stages: [], starts: null, ends: null, hierarchy: [['container', 'dataset']] }
         show({ ...OVERVIEW, data })

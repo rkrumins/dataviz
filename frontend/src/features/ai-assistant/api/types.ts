@@ -187,7 +187,8 @@ export interface OverviewData extends BlockScope {
     ends: OverviewSide | null
     busiest: Entity[]
     describes: Array<{ role: LinkRole; label: string; relationship: string; from: string[]; to: string[]; count?: number | null }>
-    coverage: Array<{ key: string; label: string; count: number | null; of: number; note?: string }>
+    /** ``atLeast``: the count was cut short on a very large graph, so there may be more. */
+    coverage: Array<{ key: string; label: string; count: number | null; of: number; note?: string; atLeast?: boolean }>
     gaps: string[]
     records: GraphRecords
 }
