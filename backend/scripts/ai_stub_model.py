@@ -3,7 +3,7 @@
 An OpenAI-compatible endpoint that streams a fixed answer at a chosen pace:
 
     POST /v1/chat/completions   streamed or not; ``--tool-first`` makes the first
-                                call of each turn ask for one ``search``
+                                call of each turn ask for one ``search_entities``
     POST /v1/embeddings         a small fixed vector per input
     POST /token                 a sign-in endpoint (``token_mint``), 300 s tokens
     GET  /stats                 calls, sign-ins, failures and the most at once
@@ -82,8 +82,8 @@ def build(args) -> Starlette:
             try:
                 await asyncio.sleep(args.first_token)
                 if tool_turn:
-                    call = {"index": 0, "id": "call_0", "function": {"name": "search", "arguments": json.dumps(
-                        {"predicate": {"kind": "tag", "op": "has", "values": ["pii"]}})}}
+                    call = {"index": 0, "id": "call_0", "function": {"name": "search_entities", "arguments": json.dumps(
+                        {"predicate": {"kind": "tag", "op": "has", "values": ["pii"]}, "title": "PII columns"})}}
                     yield f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [call]}}]})}\n\n"
                 else:
                     words = ANSWER.split(" ")
@@ -140,7 +140,7 @@ def main() -> None:
     parser.add_argument("--first-token", type=float, default=0.8, help="seconds before the first word")
     parser.add_argument("--chunks", type=int, default=20, help="pieces the answer streams in")
     parser.add_argument("--chunk-delay", type=float, default=0.05, help="seconds between pieces")
-    parser.add_argument("--tool-first", action="store_true", help="each turn first asks for one search")
+    parser.add_argument("--tool-first", action="store_true", help="each turn first asks for one search_entities")
     parser.add_argument("--fail-rate", type=float, default=0.0, help="share of calls answered 503")
     parser.add_argument("--platform", action="store_true", help="also answer the platform's reads")
     args = parser.parse_args()

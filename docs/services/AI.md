@@ -215,22 +215,23 @@ Tool calls are limited per person (`AI_MCP_RATE_LIMIT`, 60 a minute), apart from
 
 ## Capacity
 
-Measured on one replica (one process, 4 vCPUs) with Postgres, a stand-in model and the fake platform from the tests (`backend/scripts/ai_stub_model.py --platform --tool-first`; each answer is a `search` and then 20 streamed pieces, so two model calls, with 0.8 s to the first token and about 1 s of streaming each). Every person is a different user, asking three questions one after another (`backend/scripts/ai_loadtest.py`). Times are per answer.
+Measured on one replica (one process, 4 vCPUs) with Postgres, a stand-in model and the fake platform from the tests (`backend/scripts/ai_stub_model.py --platform --tool-first`; each answer is a `search_entities` call, which runs a search on the platform, and then 20 streamed pieces, so two model calls, with 0.8 s to the first token and about 1 s of streaming each). Every person is a different user, asking three questions one after another (`backend/scripts/ai_loadtest.py`). Times are per answer.
 
 | People at once | Model slots | Answers per second | First words, p50 / p95 | Whole answer, p50 / p95 | Waited for a slot | Ended |
 |---|---|---|---|---|---|---|
-| 10 | 16 (default) | 3.0 | 1.9 s / 2.1 s | 3.3 s / 3.5 s | none | all answered |
-| 50 | 16 | 4.9 | 7.7 s / 9.6 s | 9.0 s / 11.0 s | all, up to 37 back | all answered |
-| 100 | 16 | 5.2 | 16.8 s / 18.7 s | 18.1 s / 20.1 s | all, up to 87 back | all answered |
-| 10 | 128 | 3.0 | 1.9 s / 2.2 s | 3.2 s / 3.6 s | none | all answered |
-| 50 | 128 | 10.9 | 2.8 s / 3.5 s | 4.2 s / 5.7 s | none | all answered |
-| 100 | 128 | 14.8 | 4.5 s / 5.6 s | 6.4 s / 8.2 s | none | all answered |
-| 50, a fifth of model calls failing | 128 | 9.9 | 3.0 s / 4.4 s | 4.5 s / 6.0 s | none | 148 of 150 answered |
+| 1 | 16 (default) | 0.3 | 1.7 s / 1.8 s | 2.9 s / 3.0 s | none | all answered |
+| 10 | 16 | 3.1 | 1.8 s / 2.1 s | 3.2 s / 3.4 s | none | all answered |
+| 50 | 16 | 4.9 | 7.7 s / 9.6 s | 9.0 s / 11.0 s | all, up to 34 back | all answered |
+| 100 | 16 | 5.2 | 16.6 s / 19.1 s | 17.9 s / 20.4 s | all, up to 84 back | all answered |
+| 10 | 128 | 3.0 | 2.0 s / 2.2 s | 3.3 s / 3.5 s | none | all answered |
+| 50 | 128 | 11.3 | 2.7 s / 3.5 s | 4.0 s / 5.5 s | none | all answered |
+| 100 | 128 | 16.1 | 4.1 s / 5.2 s | 5.8 s / 8.0 s | none | all answered |
+| 50, a fifth of model calls failing | 128 | 9.4 | 3.1 s / 4.3 s | 4.5 s / 6.1 s | none | 149 of 150 answered |
 
 What it says:
 - **The model slots set throughput.** With 16, a replica answers about five questions a second when each takes two model calls of 1.5 s; past that, people wait in line and see their place. At 100 at once the wait nears the 20-second queue timeout, so size `AI_MAX_INFLIGHT_MODEL_CALLS` to what the gateway allows, and add replicas past it.
-- **The service itself** answered 100 people at once in 4.5 s to first words, against 1.9 s unloaded, at about 60% of a CPU and 460 MB.
-- **Retries** carried 148 of 150 answers through a fifth of model calls failing; the two lost hit three failures in a row. A fallback connection would have answered those.
+- **The service itself** answered 100 people at once in 4.1 s to first words, against 1.7 s for one person alone, at about 60% of a CPU and 460 MB.
+- **Retries** carried 149 of 150 answers through a fifth of model calls failing; the one lost hit three failures in a row. A fallback connection would have answered it.
 - **Not measured here:** a real model's latency and quota, and the platform's reads under this load (each new person's first question reads the view's grounding; after that it is cached for five minutes).
 
 ## Configuration
