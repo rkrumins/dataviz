@@ -16,6 +16,8 @@ from backend.ai_service.internal_auth import (
 )
 
 DEFAULT_CASES = Path(__file__).with_name("golden_data_lake.json")
+#: The questions a business person asks, on three kinds of graph (each case names its ``graph``).
+BUSINESS_CASES = Path(__file__).with_name("golden_business.json")
 
 
 def parse_sse(text: str) -> list[tuple[str, Any]]:
@@ -55,6 +57,7 @@ def judge(case: dict, events: list[tuple[str, Any]]) -> list[str]:
             failures.append("no paths (why)")
         if expect.get("impactDirection") and impact.get("direction") != expect["impactDirection"]:
             failures.append(f"direction {impact.get('direction')}, wanted {expect['impactDirection']}")
+    failures += _judge_business(expect, blocks)
     words = expect.get("textIncludesAny")
     if words and not any(w.lower() in text.lower() for w in words):
         failures.append(f"the answer mentions none of {words}")
@@ -63,10 +66,64 @@ def judge(case: dict, events: list[tuple[str, Any]]) -> list[str]:
     return failures
 
 
+def _names(items: Any) -> set:
+    return {(i.get("entity") or i).get("name") for i in items or [] if isinstance(i, dict)}
+
+
+def _missing(wanted: list, have: set, what: str) -> list[str]:
+    return [f"{w!r} not among {what} {sorted(n for n in have if n)}" for w in wanted if w not in have]
+
+
+def _judge_business(expect: dict, blocks: list[dict]) -> list[str]:
+    """The overview, profile, calculation and finding cards, against what the case expects."""
+    card = {b["type"]: b["data"] for b in blocks}
+    failures: list[str] = []
+    overview = card.get("overview")
+    if overview is not None:
+        failures += _missing(expect.get("overviewEndsInclude", []),
+                             _names((overview.get("ends") or {}).get("items")), "what the view produces")
+        failures += _missing(expect.get("overviewStartsInclude", []),
+                             _names((overview.get("starts") or {}).get("items")), "where the view begins")
+        first = expect.get("overviewFirstStage")
+        stages = overview.get("stages") or []
+        if first and (not stages or first not in {t["label"] for t in stages[0]["types"]}):
+            failures.append(f"the flow does not begin with {first!r}")
+        failures += _missing(expect.get("overviewDescribesInclude", []),
+                             {d.get("label") for d in overview.get("describes") or []}, "what describes it")
+        gaps = " ".join(overview.get("gaps") or []).lower()
+        failures += [f"no gap mentions {g!r}" for g in expect.get("overviewGapsInclude", []) if g.lower() not in gaps]
+    profile = card.get("profile")
+    if profile is not None:
+        states = {s["key"]: s["state"] for s in profile.get("signals") or []}
+        for key, state in (expect.get("profileSignals") or {}).items():
+            if states.get(key) != state:
+                failures.append(f"signal {key} is {states.get(key)!r}, wanted {state!r}")
+        failures += _missing(expect.get("profileOwnersInclude", []),
+                             {o.get("owner") for o in profile.get("owners") or []}, "the owners")
+        failures += _missing(expect.get("profileMeaningInclude", []), _names(profile.get("meaning")), "its meaning")
+    derivation = card.get("derivation")
+    if derivation is not None:
+        if "derivationHasLogic" in expect and derivation.get("hasLogic") != expect["derivationHasLogic"]:
+            failures.append(f"hasLogic is {derivation.get('hasLogic')}, wanted {expect['derivationHasLogic']}")
+        shown_on = expect.get("derivationShownOn")
+        if shown_on and (derivation.get("shownOn") or {}).get("name") != shown_on:
+            failures.append(f"not followed through {shown_on!r}")
+        failures += _missing(expect.get("derivationSourcesInclude", []), _names(derivation.get("sources")),
+                             "the sources")
+    results = card.get("results")
+    if results is not None:
+        items = results.get("items") or []
+        failures += _missing(expect.get("findTopIncludes", []), {i.get("name") for i in items[:5]}, "the top five")
+        failures += _missing(expect.get("findReadyIncludes", []),
+                             {i.get("name") for i in items if i.get("group") == "ready"}, "ready to use")
+    return failures
+
+
 async def run(args) -> int:
     from backend.app.auth import delegation
 
-    cases = json.loads(Path(args.cases).read_text())["cases"]
+    cases = [c for c in json.loads(Path(args.cases).read_text())["cases"]
+             if not args.graph or c.get("graph") in (None, args.graph)]
     context = {"workspaceId": args.workspace, "dataSourceId": args.data_source, "viewId": args.view}
     results = []
     async with httpx.AsyncClient(base_url=args.base_url, timeout=180,
@@ -102,6 +159,7 @@ def main() -> None:
     parser.add_argument("--data-source", required=True)
     parser.add_argument("--view", required=True, help="a view over the seeded data source")
     parser.add_argument("--cases", default=str(DEFAULT_CASES))
+    parser.add_argument("--graph", help="only the cases for this graph (a business case names its graph)")
     parser.add_argument("--report", help="write the results as JSON here")
     sys.exit(asyncio.run(run(parser.parse_args())))
 

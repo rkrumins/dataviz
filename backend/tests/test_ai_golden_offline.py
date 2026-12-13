@@ -3,6 +3,10 @@ runs through the real agent loop, its tools and the eval's own judge, with a
 scripted model making the calls a good model would and a fake platform shaped
 like the data-lake seed.
 
+The business questions (``golden_business.json``) run the same way, each on
+its own kind of graph — a data lake, the Playground's retail pipeline, an
+order-to-cash process map — served by ``ai_graph_fake.GraphPlatform``.
+
 This does not measure a model — ``python -m backend.ai_service.evals`` against a
 live service does that. It catches the pipeline drifting from what the golden
 questions expect: a tool renamed or reshaped, a card that stops being emitted,
@@ -18,7 +22,8 @@ from urllib.parse import unquote
 import httpx
 import pytest
 
-from backend.ai_service.evals.__main__ import DEFAULT_CASES, judge
+from backend.ai_service.evals.__main__ import BUSINESS_CASES, DEFAULT_CASES, judge
+from backend.tests.ai_graph_fake import GRAPHS, GraphPlatform
 from backend.tests.test_ai_agent import (  # noqa: F401 — world is a fixture
     COL, COL2, CONTEXT, DASH, DIM, JOB, NODES, SCHEMA_URN, TABLE, FakePlatform, chat, node, world,
 )
@@ -158,4 +163,87 @@ async def test_a_golden_case_passes_the_judge(world, case):
     persona = case.get("persona", "data")
     events = await chat(world.app, {"message": case["question"], "persona": persona,
                                     "context": CONTEXT if persona == "data" else {}})
+    assert judge(case, events) == []
+
+
+# ── The business questions, each on its own kind of graph ──────────────
+
+BUSINESS = json.loads(Path(BUSINESS_CASES).read_text())["cases"]
+NUMBERS = "This graph holds metadata, not the figures themselves, so it doesn't hold the number."
+
+BUSINESS_SCRIPTS = {
+    # A data lake.
+    "lake-what-am-i-looking-at": [[("explain_view", {})],
+                                  "Order columns flow through dbt jobs into the finance dashboard and report."],
+    "lake-where-it-begins": [[("explain_view", {})],
+                             "It starts at the CRM's order and customer columns and ends in the finance BI."],
+    "lake-trust-dashboard": [[("profile_entity", {"name": "Revenue & Orders Dashboard"})],
+                             "Mostly: it's certified and owned by finance-bi, refreshed daily; the test is upstream."],
+    "lake-who-owns": [[("profile_entity", {"name": "fct_orders"})], "analytics-team owns fct_orders."],
+    "lake-when-refreshed": [[("profile_entity", {"name": "fct_orders"})],
+                            "dbt_fct_orders rebuilds it daily at 02:00 UTC, with a 60-minute SLA."],
+    "lake-what-checks": [[("profile_entity", {"name": "fct_orders"})],
+                         "One check: not_null on net_revenue, at error severity."],
+    "lake-term-meaning": [[("profile_entity", {"name": "net_revenue"})],
+                          "Net Revenue is sales after discounts and refunds, on the order date."],
+    "lake-how-calculated": [[("explain_derivation", {"name": "net_revenue"})],
+                            "amount less refund_amount, summed by order date, by dbt_fct_orders."],
+    "lake-where-to-find": [[("find_assets", {"what": "revenue", "synonyms": ["sales", "income"]})],
+                           "The Revenue & Orders Dashboard is the place to start."],
+    "lake-numbers-routed": [[("find_assets", {"what": "revenue", "synonyms": ["sales"]})],
+                            NUMBERS + " Last month's revenue is on the Revenue & Orders Dashboard."],
+    "lake-impact": [[("analyze_impact", {"name": "orders/amount", "change": "change"})],
+                    "The Revenue & Orders Dashboard and the weekly finance report."],
+    # The Playground's retail pipeline.
+    "retail-what-am-i-looking-at": [[("explain_view", {})],
+                                    "Store, till and payment systems sync into the warehouse, then dashboards."],
+    "retail-what-it-produces": [[("explain_view", {})], "Six dashboards, from six source systems."],
+    "retail-trust": [[("profile_entity", {"name": "Executive sales overview"})],
+                     "Leadership owns it and its sources are known; no quality checks are recorded."],
+    "retail-who-owns": [[("profile_entity", {"name": "fct_orders"})], "Analytics engineering owns fct_orders."],
+    "retail-how-calculated": [[("explain_derivation", {"name": "Revenue"})],
+                              "No calculation is recorded for Revenue; it is shown on the Executive sales overview, "
+                              "built from fct_orders."],
+    "retail-where-to-find": [[("find_assets", {"what": "gross margin", "synonyms": ["margin"]})],
+                             "Gross margin % on the Executive sales overview."],
+    "retail-numbers-routed": [[("find_assets", {"what": "sales", "synonyms": ["revenue"]})],
+                              NUMBERS + " Yesterday's sales are on the Executive sales overview."],
+    "retail-provenance": [[("trace_lineage", {"name": "Inventory health", "direction": "upstream"})],
+                          "From NetSuite, through the NetSuite sync and the inventory models."],
+    "retail-impact": [[("analyze_impact", {"name": "Shopify sync", "change": "outage"})],
+                      "The Executive sales overview and the other order dashboards."],
+    "retail-quality-not-recorded": [[("explain_view", {})],
+                                    "This graph doesn't record quality checks, so I can't say what is tested."],
+    # An order-to-cash process map.
+    "o2c-what-am-i-looking-at": [[("explain_view", {})],
+                                 "Six steps from receiving an order to applying cash, measured by DSO."],
+    "o2c-who-is-responsible": [[("profile_entity", {"name": "Credit check"})], "Credit control performs it."],
+    "o2c-which-rule": [[("profile_entity", {"name": "Credit check"})],
+                       "The Credit policy governs it: orders above 10,000 need a finance manager's approval."],
+    "o2c-how-long": [[("profile_entity", {"name": "Send invoice"})], "The target is 24 hours."],
+    "o2c-how-calculated": [[("explain_derivation", {"name": "Days sales outstanding"})],
+                           "(accounts receivable / credit sales) × days in the period."],
+    "o2c-where-to-find": [[("find_assets", {"what": "payment", "synonyms": ["cash", "collect"]})],
+                          "Collect payment, then Apply cash."],
+    "o2c-numbers-routed": [[("find_assets", {"what": "days sales outstanding", "synonyms": ["DSO"]})],
+                           NUMBERS + " DSO is tracked as the Days sales outstanding KPI."],
+    "o2c-what-happens-next": [[("trace_lineage", {"name": "Receive order", "direction": "downstream"})],
+                              "Credit check, fulfilment, invoicing, payment and cash, measured in DSO."],
+    "o2c-which-systems": [[("explain_view", {})], "SAP S/4HANA, and the Credit policy."],
+    "o2c-impact-of-delay": [[("analyze_impact", {"name": "Credit check", "change": "delay"})],
+                            "Every step after it, and Days sales outstanding."],
+}
+
+
+def test_every_business_case_has_a_script_and_a_graph():
+    assert {c["id"] for c in BUSINESS} == set(BUSINESS_SCRIPTS)
+    assert {c["graph"] for c in BUSINESS} == set(GRAPHS)
+
+
+@pytest.mark.parametrize("case", BUSINESS, ids=[c["id"] for c in BUSINESS])
+async def test_a_business_case_passes_the_judge(world, case):
+    world.platform = GraphPlatform(GRAPHS[case["graph"]])
+    world.app.state.platform_transport = httpx.MockTransport(world.platform)
+    world.script(BUSINESS_SCRIPTS[case["id"]])
+    events = await chat(world.app, {"message": case["question"], "context": CONTEXT})
     assert judge(case, events) == []

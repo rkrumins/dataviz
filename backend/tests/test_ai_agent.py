@@ -497,7 +497,8 @@ async def test_the_data_mcp_answers_as_the_person_without_a_model(world):
         tools = {t["name"]: t for t in listed.json()["result"]["tools"]}
         assert (await client.get("/mcp/data", headers=HEADERS)).status_code == 405
     assert set(tools) == {"find_views", "describe_view", "find_entities", "get_entity", "search_entities",
-                          "count_entities", "trace_lineage", "analyze_impact"}
+                          "count_entities", "trace_lineage", "analyze_impact",
+                          "explain_view", "profile_entity", "explain_derivation", "find_assets"}
     assert all(t["annotations"]["readOnlyHint"] for t in tools.values())
     grammar = tools["search_entities"]["description"]
     assert '"kind":"related"' in grammar and "resultSet" not in grammar   # no conversation here

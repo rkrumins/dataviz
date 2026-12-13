@@ -26,6 +26,8 @@ import copy
 import re
 from typing import Any, Optional
 
+from . import roles
+
 #: Type names that say nothing about what a thing is.
 _GENERIC_TYPE = re.compile(
     r"^(node|entity|resource|asset|object|thing|item|record|vertex|element|artifact|artefact)s?$", re.I)
@@ -150,6 +152,13 @@ def caveats(g) -> list[dict]:
             out.append({"code": "unclassified_edges",
                         "text": f"{len(other)} kind{'s' if len(other) != 1 else ''} of connection ({names}) "
                                 "are neither hierarchy nor lineage, so traces don't follow them."})
+    missing = roles.not_recorded(g) if g.target.view_id else []
+    if missing:
+        listed = missing[0] if len(missing) == 1 else ", ".join(missing[:-1]) + " or " + missing[-1]
+        out.append({"code": "not_recorded",
+                    "text": f"Nothing here records {listed}, so questions about "
+                            f"{'that' if len(missing) == 1 else 'those'} can only be answered with "
+                            "“not recorded”."})
     if g.target.view_only:
         out.append({"code": "view_only",
                     "text": "You're reading this view through a share, so searches stay inside it and "
@@ -460,6 +469,10 @@ def for_model(g) -> dict:
     elif tp:
         card["typeProperty"] = {"status": "suggested", "on": tp["on"], "key": tp["key"],
                                 "values": tp["values"][:20]}
+    if brief["kind"] in ("view", "data_source", "explorer") and g.catalog:
+        records = roles.for_model(g)
+        if records:
+            card["records"] = records
     if brief.get("caveats"):
         card["caveats"] = [c["text"] for c in brief["caveats"]][:6]
     return card

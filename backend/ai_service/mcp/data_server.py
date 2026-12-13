@@ -32,7 +32,7 @@ from typing import Any, Awaitable, Callable, Optional
 from ..agent import brief
 from ..agent import concepts as C
 from ..agent import grounding as G
-from ..agent import impact, views
+from ..agent import business, impact, views
 from ..agent import tools as T
 from ..agent.events import Turn
 from ..agent.policy import DataPolicy
@@ -165,10 +165,10 @@ async def _count_entities(ctx: T.ToolContext, args: dict) -> dict:
     return await T._count_entities(ctx, args)
 
 
-def _reported(tool: Run) -> Run:
+def _reported(tool: Run, kind: str = "impact") -> Run:
     async def run(ctx: T.ToolContext, args: dict) -> dict:
         summary = await tool(ctx, args)
-        return _card(ctx, "impact") or summary
+        return _card(ctx, kind) or summary
     return run
 
 
@@ -251,6 +251,29 @@ def build_server() -> McpServer:
                  _schema({**_TARGET, "change": {"type": "string",
                                                 "enum": ["drop", "remove", "rename", "type_change"]}}),
                  _reported(impact.analyze_impact)),
+            tool("explain_view", "Explain a view",
+                 "A view as a whole, for 'what am I looking at': what it is for, how things move through "
+                 "it stage by stage, where it begins and what it produces, its busiest points, what "
+                 "describes it, how much of it is documented, owned, checked and timed, and its gaps.",
+                 _schema({}), _reported(business.explain_view, "overview")),
+            tool("profile_entity", "Profile an entity",
+                 "Everything recorded about one entity: what it means (description, definitions, domain, "
+                 "tags), who owns it, where it comes from and what uses it, its schedules and time limits, "
+                 "the checks on it and before it, trust signals with their evidence, and what is not "
+                 "recorded.",
+                 _schema({k: v for k, v in _TARGET.items() if k != "depth"}),
+                 _reported(business.profile_entity, "profile")),
+            tool("explain_derivation", "Explain how it is calculated",
+                 "How an entity is calculated, derived or decided: the steps from its sources to it, each "
+                 "with the logic, formula or rule recorded on it, and its definition.",
+                 _schema({k: v for k, v in _TARGET.items() if k != "depth"}),
+                 _reported(business.explain_derivation, "derivation")),
+            tool("find_assets", "Find where something is",
+                 "Where to find something by meaning: matches by name, description or a linked term or "
+                 "domain, the ends of the flow (what people use) first, each with why it matched.",
+                 _schema({"what": {"type": "string"},
+                          "synonyms": {"type": "array", "items": {"type": "string"}}}, ("what",)),
+                 _reported(business.find_assets, "results")),
         ],
     )
 

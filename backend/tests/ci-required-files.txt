@@ -41,6 +41,7 @@ tests/test_aggregation_scan_shrink.py
 tests/test_aggregation_settings.py
 tests/test_ai_agent.py
 tests/test_ai_agent_units.py
+tests/test_ai_business.py
 tests/test_ai_delegation.py
 tests/test_ai_golden_offline.py
 tests/test_ai_knowledge.py

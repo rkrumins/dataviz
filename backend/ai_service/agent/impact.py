@@ -32,21 +32,22 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter, defaultdict, deque
+from dataclasses import dataclass
 from typing import Any, Optional
 
 from ..platform_client import PlatformError
 from . import predicates as P
+from . import roles
 from .events import new_id
 from .tools import ToolContext, ToolFailed, ensure_searchable
 
 logger = logging.getLogger(__name__)
 
 _NODE_BUDGET = 2000
-_SCHEDULE_KEYS = re.compile(r"schedule|cron|interval|frequency|trigger", re.I)
-_TRANSFORM_KEYS = re.compile(r"transform|expression|logic|sql|mapping|formula|rule|derivation", re.I)
-_OWNER_KEYS = ("owner", "owners", "data_owner", "dataOwner", "steward", "data_steward",
-               "owner_email", "ownerEmail", "team", "owning_team", "contact")
-_CRITICAL = re.compile(r"certified|critical|gold|tier ?[01]|sla|regulated|gdpr", re.I)
+_SCHEDULE_KEYS = roles.SCHEDULE_KEYS
+_TRANSFORM_KEYS = roles.TRANSFORM_KEYS
+_OWNER_KEYS = roles.OWNER_KEYS
+_CRITICAL = roles.CRITICAL
 
 
 def _name(node: dict) -> str:
@@ -145,19 +146,117 @@ async def _resolve_target(ctx: ToolContext, args: dict) -> Optional[dict]:
     except PlatformError as exc:
         raise ToolFailed(exc.for_model())
     node["_path"] = [_name(c) for c in reversed(chain)]
+    node["_chain"] = list(chain)  # nearest container first
     return node
 
 
-async def _closure(ctx: ToolContext, urn: str, direction: str, depth: int, grain: str) -> dict:
+async def _closure(ctx: ToolContext, urn: str, direction: str, depth: int, grain: str,
+                   budget: int = _NODE_BUDGET) -> dict:
     target = ctx.target
     body = {
         "urn": urn, "direction": direction,
         "upstreamDepth": depth if direction == "upstream" else 0,
         "downstreamDepth": depth if direction == "downstream" else 0,
-        "maxNodes": _NODE_BUDGET, "grain": grain,
+        "maxNodes": budget, "grain": grain,
     }
     return await ctx.client.trace_closure(target.workspace_id, target.data_source_id, body,
                                           view_id=target.view_id)
+
+
+@dataclass
+class Walk:
+    """One lineage walk from an entity, read: what it reached, how far away
+    each thing is, and the way back to the start."""
+    urn: str
+    direction: str
+    body: dict
+    nodes: dict
+    edges: list
+    parents: dict
+    #: What the walk reached, less the start and what is inside it.
+    reached: set
+    inside: set
+    frontier: list
+    truncated: bool
+    forward: dict
+    hops: dict
+    came_from: dict
+
+    def ends(self, terminal: Optional[set] = None) -> list[str]:
+        """Where the walk ends — consumers downstream, sources upstream —
+        nearest first, the types *terminal* names first (and only those, when
+        any are reached)."""
+        has_next = {s for s, outs in self.forward.items() if outs}
+        frontier_urns = {f.get("urn") for f in self.frontier}
+        ends = [u for u in self.reached
+                if u in self.nodes and u not in has_next and u not in frontier_urns]
+        ends.sort(key=lambda u: (bool(terminal) and self.nodes[u].get("entityType") not in terminal,
+                                 self.hops.get(u, 99), u))
+        if terminal:
+            ends = [u for u in ends if self.nodes[u].get("entityType") in terminal] or ends
+        return ends
+
+    def path(self, end: str) -> Optional[tuple[list[str], list[dict]]]:
+        """The way between the start and *end*, in the direction things flow
+        (source first): the urns and the edges between them."""
+        chain_nodes, chain_edges = [end], []
+        cursor = end
+        guard = 0
+        while cursor in self.came_from and guard < 30:
+            prev, edge = self.came_from[cursor]
+            chain_nodes.append(prev)
+            chain_edges.append(edge)
+            cursor = prev
+            guard += 1
+        if len(chain_nodes) < 2:
+            return None
+        if self.direction == "downstream":
+            chain_nodes.reverse()
+            chain_edges.reverse()
+        return chain_nodes, chain_edges
+
+
+def read_walk(ctx: ToolContext, body: dict, urn: str, direction: str) -> Walk:
+    """A closure response, read as a :class:`Walk`."""
+    g = ctx.grounding
+    nodes = {n["urn"]: n for n in body.get("nodes") or [] if n.get("urn")}
+    for n in nodes.values():
+        n["entityType"] = g.display_type(n)
+    edges = body.get("edges") or []
+    parents = {e.get("targetUrn"): e.get("sourceUrn") for e in body.get("containmentEdges") or []}
+    reached_key = "downstreamUrns" if direction == "downstream" else "upstreamUrns"
+    reached = set(body.get(reached_key) or [])
+    inside = {u for u in nodes if _is_inside(u, urn, parents)} | {urn}
+    reached -= inside
+    frontier = body.get("frontierDown" if direction == "downstream" else "frontierUp") or []
+    truncated = bool(body.get("truncated")) or bool(frontier) or bool(body.get("seedTruncated"))
+    # Hops and the way back, from the start and what is inside it.
+    forward = defaultdict(list)
+    for e in edges:
+        s, t = (e.get("sourceUrn"), e.get("targetUrn"))
+        if direction == "upstream":
+            s, t = t, s
+        forward[s].append((t, e))
+    hops: dict[str, int] = {u: 0 for u in inside}
+    came_from: dict[str, tuple[str, dict]] = {}
+    queue = deque(sorted(inside))
+    while queue:
+        u = queue.popleft()
+        for v, e in forward.get(u, []):
+            if v not in hops:
+                hops[v] = hops[u] + 1
+                came_from[v] = (u, e)
+                queue.append(v)
+    return Walk(urn=urn, direction=direction, body=body, nodes=nodes, edges=edges, parents=parents,
+                reached=reached, inside=inside, frontier=frontier, truncated=truncated,
+                forward=forward, hops=hops, came_from=came_from)
+
+
+async def walk(ctx: ToolContext, urn: str, direction: str, depth: int, *,
+               budget: int = _NODE_BUDGET) -> Walk:
+    """Walk lineage from *urn* at the finest grain, up to *budget* entities."""
+    body = await _closure(ctx, urn, direction, depth, "fine", budget)
+    return read_walk(ctx, body, urn, direction)
 
 
 def _type_rules(ctx: ToolContext, seen: Counter) -> list[tuple[str, str, dict]]:
@@ -242,17 +341,14 @@ async def _report(ctx: ToolContext, args: dict, *, direction: str, change: Optio
     depth = max(1, min(25, int(args.get("depth") or 10)))
     step = ctx.turn.step(f"Walking {direction} lineage from {_name(target_node)}")
     try:
-        fine = await _closure(ctx, urn, direction, depth, "fine")
+        w = await walk(ctx, urn, direction, depth)
     except PlatformError as exc:
         ctx.turn.finish_step(step, status="error", detail=exc.message)
         raise ToolFailed(exc.for_model())
 
-    nodes = {n["urn"]: n for n in fine.get("nodes") or [] if n.get("urn")}
+    fine, nodes, parents = w.body, w.nodes, w.parents
     g = ctx.grounding
-    for n in [*nodes.values(), target_node]:
-        n["entityType"] = g.display_type(n)
-    edges = fine.get("edges") or []
-    parents = {e.get("targetUrn"): e.get("sourceUrn") for e in fine.get("containmentEdges") or []}
+    target_node["entityType"] = g.display_type(target_node)
 
     def ent(u: str, hop: Optional[int] = None) -> dict:
         """An entity named with its container when the walk knows it —
@@ -262,32 +358,11 @@ async def _report(ctx: ToolContext, args: dict, *, direction: str, change: Optio
         if parent is not None:
             out["name"] = f"{_name(parent)}.{out['name']}"
         return out
-    reached_key = "downstreamUrns" if direction == "downstream" else "upstreamUrns"
-    reached = set(fine.get(reached_key) or [])
-    inside = {u for u in nodes if _is_inside(u, urn, parents)} | {urn}
-    reached -= inside
-    frontier = fine.get("frontierDown" if direction == "downstream" else "frontierUp") or []
-    truncated = bool(fine.get("truncated")) or bool(frontier) or bool(fine.get("seedTruncated"))
+    reached, inside, truncated = w.reached, w.inside, w.truncated
     ctx.turn.finish_step(step, detail=f"{len(reached):,} entities reached"
                          + (" (cut short — counting exactly next)" if truncated else ""))
 
-    # Hops and parents along lineage, from the target and what is inside it.
-    forward = defaultdict(list)
-    for e in edges:
-        s, t = (e.get("sourceUrn"), e.get("targetUrn"))
-        if direction == "upstream":
-            s, t = t, s
-        forward[s].append((t, e))
-    hops: dict[str, int] = {u: 0 for u in inside}
-    came_from: dict[str, tuple[str, dict]] = {}
-    queue = deque(inside)
-    while queue:
-        u = queue.popleft()
-        for v, e in forward.get(u, []):
-            if v not in hops:
-                hops[v] = hops[u] + 1
-                came_from[v] = (u, e)
-                queue.append(v)
+    hops = w.hops
 
     type_counts = Counter(nodes[u].get("entityType") for u in reached if u in nodes)
     totals = {
@@ -332,16 +407,10 @@ async def _report(ctx: ToolContext, args: dict, *, direction: str, change: Optio
     ]
 
     # Who: consumers at the end (or sources at the start), and owners.
-    has_next = {s for s, outs in forward.items() if outs}
-    frontier_urns = {f.get("urn") for f in frontier}
-    ends = [u for u in reached if u in nodes and u not in has_next and u not in frontier_urns]
     # The ends of lineage are the consumers (or, upstream, the sources). The
     # semantic layer may say which types lineage ends at; those come first.
     terminal = g.terminal_types() if direction == "downstream" else None
-    ends.sort(key=lambda u: (bool(terminal) and nodes[u].get("entityType") not in terminal,
-                             hops.get(u, 99)))
-    if terminal:
-        ends = [u for u in ends if nodes[u].get("entityType") in terminal] or ends
+    ends = w.ends(terminal)
     consumers = [ent(u, hops.get(u)) for u in ends[:12]]
 
     owner_ref = ctx.state.confirmed("owner", target.data_source_id)
@@ -364,24 +433,12 @@ async def _report(ctx: ToolContext, args: dict, *, direction: str, change: Optio
 
     # Why: the path to each end.
     def path_to(end: str) -> Optional[dict]:
-        chain_nodes, chain_edges = [end], []
-        cursor = end
-        guard = 0
-        while cursor in came_from and guard < 30:
-            prev, edge = came_from[cursor]
-            chain_nodes.append(prev)
-            chain_edges.append({"type": edge.get("edgeType"), "detail": _transform_detail(edge)})
-            cursor = prev
-            guard += 1
-        if len(chain_nodes) < 2:
+        found = w.path(end)
+        if found is None:
             return None
-        chain_nodes.reverse()
-        chain_edges.reverse()
-        if direction == "upstream":
-            chain_nodes.reverse()
-            chain_edges.reverse()
+        chain_nodes, chain_edges = found
         return {"nodes": [ent(n) if n in nodes else {"urn": n, "name": n} for n in chain_nodes],
-                "edges": chain_edges}
+                "edges": [{"type": e.get("edgeType"), "detail": _transform_detail(e)} for e in chain_edges]}
 
     paths = [p for p in (path_to(c["urn"]) for c in consumers[:5]) if p]
 

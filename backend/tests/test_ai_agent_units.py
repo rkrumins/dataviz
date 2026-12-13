@@ -132,6 +132,15 @@ def test_persona_follows_the_question():
     assert persona("How do I find the downstream dashboards of orders?", viewId="v") == "data"
     assert persona("What breaks if orders is dropped?") == "data"
     assert choose_persona(ChatRequest(message="How do I share?"), {"data": True, "help": False}) == "data"
+    # A business person's questions, asked in a view, are about the graph.
+    assert persona("Where can I find revenue numbers?", viewId="v") == "data"
+    assert persona("Where do I find gross margin?", viewId="v") == "data"
+    assert persona("Can I trust the Executive sales overview?", viewId="v") == "data"
+    assert persona("How is net revenue calculated?", viewId="v") == "data"
+    # …unless they name part of the app, or there is no graph in front of them.
+    assert persona("Where can I find the share button?", viewId="v") == "help"
+    assert persona("Where do I find my saved views?", viewId="v") == "help"
+    assert persona("Where can I find revenue numbers?") == "help"
 
 
 def test_conversation_state_round_trips():

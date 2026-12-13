@@ -322,6 +322,20 @@ def _aggregate_rows(page: dict, index: int) -> list[dict]:
 
 async def run_search(ctx: ToolContext, predicate: dict, *, title: str, scope_mode: str,
                      limit: int = 25, emit: bool = True) -> dict:
+    data, summary, _ = await search_block(ctx, predicate, title=title, scope_mode=scope_mode, limit=limit)
+    if emit:
+        ctx.turn.block("results", data)
+        ctx.turn.add_actions([
+            {"id": new_id("act"), "kind": "open_search", "label": "Open in Advanced Search",
+             "payload": {"viewId": data["viewId"], "predicate": predicate}},
+        ])
+    return summary
+
+
+async def search_block(ctx: ToolContext, predicate: dict, *, title: str, scope_mode: str,
+                       limit: int = 25) -> tuple[dict, dict, list[dict]]:
+    """Run a search: the results card's data, the model's summary of it, and
+    the hits themselves."""
     target = await ensure_searchable(ctx)
     # What actually runs: a view read through a share stays inside the view.
     scope_mode = target.scope(scope_mode)["scopeMode"]
@@ -376,13 +390,7 @@ async def run_search(ctx: ToolContext, predicate: dict, *, title: str, scope_mod
         "workspaceId": target.workspace_id, "dataSourceId": target.data_source_id,
         "viewId": target.view_id, "notes": notes,
     }
-    if emit:
-        ctx.turn.block("results", data)
-        ctx.turn.add_actions([
-            {"id": new_id("act"), "kind": "open_search", "label": "Open in Advanced Search",
-             "payload": {"viewId": target.view_id, "predicate": predicate}},
-        ])
-    return {
+    return data, {
         "resultRef": ref.id, "total": total, "exact": exact,
         "byType": [{"type": r["type"], "count": r["count"]} for r in by_type],
         "byContainer": [{"name": r["entity"]["name"], "type": r["entity"]["type"], "count": r["count"]}
@@ -391,7 +399,7 @@ async def run_search(ctx: ToolContext, predicate: dict, *, title: str, scope_mod
                    for i in items],
         "notes": notes,
         "shownToPerson": "a results card with the counts, containers and first items",
-    }
+    }, hits[:limit]
 
 
 # ── Tools ───────────────────────────────────────────────────────────────
@@ -717,7 +725,7 @@ _SCOPE = {"type": "string", "enum": ["view", "data_source"],
 
 
 def _tools() -> dict[str, Tool]:
-    from . import impact, views
+    from . import business, impact, views
     from ..knowledge import tools as knowledge_tools
 
     spec = ToolSpec
@@ -787,6 +795,34 @@ def _tools() -> dict[str, Tool]:
                            "direction": {"type": "string", "enum": ["upstream", "downstream"]},
                            "depth": {"type": "integer", "minimum": 1, "maximum": 25}}, ("direction",))),
              impact.trace_lineage, "Tracing lineage"),
+        Tool(spec("explain_view",
+                  "What the person is looking at, as a whole: what the view is for, how things move "
+                  "through it stage by stage, where it begins and what it produces, its busiest "
+                  "points, what describes it (definitions, domains, tags, checks) and how much of it "
+                  "is documented, owned, checked and timed. Shows an overview card.",
+                  _schema({})),
+             business.explain_view, "Reading the view"),
+        Tool(spec("profile_entity",
+                  "Everything recorded about one entity, for 'tell me about X', 'what is X', 'can I "
+                  "trust X', 'who owns X': what it means, who owns it, where it comes from and what "
+                  "uses it, when it runs, what checks it, and what is not recorded. Shows a profile card.",
+                  _schema({"urn": {"type": "string"},
+                           "name": {"type": "string", "description": "When no urn: a name or path"}})),
+             business.profile_entity, "Reading about it"),
+        Tool(spec("explain_derivation",
+                  "How an entity is calculated, derived or decided: the steps from where it starts to "
+                  "it, each with the logic, formula or rule recorded on it, and its definition. Shows "
+                  "a calculation card.",
+                  _schema({"urn": {"type": "string"},
+                           "name": {"type": "string", "description": "When no urn: a name or path"}})),
+             business.explain_derivation, "Following how it is built"),
+        Tool(spec("find_assets",
+                  "Where to find something in this data source, by meaning: matches by name, "
+                  "description or a linked term or domain, what people use (the ends of the flow) "
+                  "first, each with why it matched. Give what to find and 2–5 synonyms.",
+                  _schema({"what": {"type": "string"},
+                           "synonyms": {"type": "array", "items": {"type": "string"}}}, ("what",))),
+             business.find_assets, "Finding where it is"),
         Tool(spec("explain_rollup",
                   "The physical lineage edges behind a rolled-up (aggregated) link between two "
                   "containers — evidence for 'why are these connected'.",

@@ -78,7 +78,15 @@ _HOW_TO = re.compile(
 )
 _DATA_WORDS = re.compile(
     r"\b(dataset|table|column|field|dashboard|lineage|downstream|upstream|pii|owner|feeds?|"
-    r"consumers?|impact|breaks?|records?|rows?)\b", re.I,
+    r"consumers?|impact|breaks?|records?|rows?|trust|rely|reliable|certified|calculated?|calculation|"
+    r"computed|derived|definition|defined|metrics?|kpis?|sla)\b", re.I,
+)
+#: "Where can I find …" — about the graph when asked in a view, unless it names part of the app.
+_FIND = re.compile(r"^where (can|do|would|should) (i|we) (find|see|get|look)", re.I)
+_APP_WORDS = re.compile(
+    r"\b(settings?|button|menu|page|tab|panel|toolbar|share|sharing|export|import|upload|invite|password|"
+    r"account|permissions?|access|theme|shortcut|layout|admin|preferences?|notifications?|sidebar|canvas|"
+    r"view|views)\b", re.I,
 )
 
 
@@ -128,6 +136,9 @@ class ChatRequest:
 def choose_persona(request: ChatRequest, enabled: dict) -> str:
     if request.persona in ("data", "help"):
         persona = request.persona
+    elif (request.context.get("viewId") and _FIND.search(request.message or "")
+          and not _APP_WORDS.search(request.message or "")):
+        persona = "data"
     elif _HOW_TO.search(request.message or "") and not _DATA_WORDS.search(request.message or ""):
         persona = "help"
     elif not request.context.get("viewId") and _HOW_TO.search(request.message or ""):
