@@ -223,3 +223,10 @@ def test_every_property_an_export_writes_comes_back_as_it_was():
 
     for ordinary in ("plain", "n", "flag", "list", "draft"):
         assert f"prop.{ordinary}" in rec, f"{ordinary} keeps its own editable column"
+
+
+def test_a_package_rows_prior_versions_are_kept_and_anything_else_dropped():
+    row = normalize({"kind": "node", "urn": "urn:x", "baseVersion": "h3",
+                     "priorVersions": ["h2", " h1 ", "", 7]}, "node")
+    assert row["baseVersion"] == "h3" and row["priorVersions"] == ["h2", "h1"]
+    assert "priorVersions" not in normalize({"kind": "node", "urn": "urn:x", "priorVersions": "h1"}, "node")

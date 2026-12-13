@@ -371,6 +371,16 @@ five times the changes.
   history shows, under each published revision, the draft it came from and that draft's
   description, opening a long one in full. The revision log gives both
   (`source_draft_name`, `source_draft_note`).
+- **A promotion keeps what the target changed since the last one.** A View's package names each
+  item's versions at the View's earlier packages (`priorVersions`). Where UAT changed an item
+  after it was promoted, the next promotion merges from the version UAT took: dev's changes since
+  apply, and UAT's own stay, field by field. A field both changed is listed under Needs fixing,
+  naming it, and kept as UAT has it. The preview says so beforehand. Before, dev's values
+  overwrote every field of an item both had changed.
+- **An entity's history says which draft each published step came from.** A promoted entity's
+  history shows, on the step that brought it, the draft ("Promote: Finance lineage v7 from dev")
+  and what it says of where the data came from. The history API gives both on each published
+  version (`source_draft_name`, `source_draft_note`).
 
 ### Changed
 

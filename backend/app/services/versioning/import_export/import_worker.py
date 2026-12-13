@@ -52,7 +52,7 @@ import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 from sqlalchemy import (BigInteger, Text, and_, any_, bindparam, delete, exists, false, func, null,
                         or_, select, text, tuple_)
@@ -2527,10 +2527,19 @@ async def _bases(snap, kind: str, rows, hash_of: Dict[str, str]) -> Dict[tuple, 
     """``{(entity id, baseVersion): payload}``: the versions stale rows were exported at — rows
     naming a live entity by its id with a ``baseVersion`` its head has since moved past — that
     this graph holds, in any of its layers. Bounded by the window; a version it doesn't hold
-    (another graph's export) is left out, and its row applies as it stands."""
-    wanted = sorted({(r["entity_id"], r["baseVersion"]) for r in rows
-                     if r.get("baseVersion") and r.get("entity_id") in hash_of
-                     and hash_of[r["entity_id"]] != r["baseVersion"]})
+    (another graph's export) is left out, and its row applies as it stands. A view package's row
+    also asks for its ``priorVersions`` newer than the head (``resolve._arrived``)."""
+    asked: Set[tuple] = set()
+    for r in rows:
+        eid, at = r.get("entity_id"), r.get("baseVersion")
+        if not at or eid not in hash_of or hash_of[eid] == at:
+            continue
+        asked.add((eid, at))
+        for prior in r.get("priorVersions") or ():
+            if prior == hash_of[eid]:
+                break
+            asked.add((eid, prior))
+    wanted = sorted(asked)
     if not wanted:
         return {}
     model = NodeVersionORM if kind == "node" else EdgeVersionORM
