@@ -9051,7 +9051,8 @@ class GraphVersioningService:
         """What reading a fork's ``main`` takes, read in one session: its version (as
         :meth:`overlay_version` gives it — the reader is handed it, so its first read does not
         compute it again); how it is read (``reads_from``, :meth:`fork_reads_from`'s answer from
-        the count kept per version); its root (graph, ``main``, data source, in the trash or not);
+        the count kept per version) and that count (``candidates``: what its overlay's build
+        reserves, at least the entities it holds); its root (graph, ``main``, data source, in the trash or not);
         and the root's store as its ``projection_state`` row says it is now: its committed and
         projected seqs, its status (``fresh`` by :func:`serves_head`), the version of the root's
         main its key serves (``serving``, :func:`serving_seq`), whether a window is in flight or a
@@ -9091,6 +9092,7 @@ class GraphVersioningService:
                 "version": (branch.head_commit_id, tuple(at for _g, _b, at in layers), root_at,
                             getattr(branch, "status", None)),
                 "reads_from": "postgres" if n > config.FORK_REWIND_MAX else "overlay",
+                "candidates": n,
                 "root_id": root_id, "root_main": root_main,
                 "root_data_source_id": root.data_source_id, "root_trashed": root.deleted_at is not None,
                 "committed": committed, "projected": projected, "status": status,
@@ -9207,19 +9209,30 @@ class GraphVersioningService:
     async def draft_reads_from(self, *, graph_id: str, branch_id: str, version: tuple) -> str:
         """Where a draft's canvas reads go: ``"overlay"`` (main's reader with the draft's patch set
         over it, built whole in each process) while the draft and what main changed since it
-        branched add up to at most ``DRAFT_OVERLAY_MAX`` entities, and ``"postgres"`` (a page at a
-        time through its head pointers, :mod:`.draft_heads`) past that, while main holds at most
+        branched add up to at most ``DRAFT_OVERLAY_MAX`` entities and fit a process's overlay
+        cache (``OVERLAY_CACHE_ENTRIES``), and ``"postgres"`` (a page at a time through its head
+        pointers, :mod:`.draft_heads`) past that, while main holds at most
         ``DRAFT_PG_MAIN_MAX``: read from Postgres, the top level, type lists and search go through
         main's nodes too. A merged draft's patch set is empty, and a draft its heads can't answer
         (on a fork, or before they carry identity) has no page-at-a-time reads: those are overlaid
         at any size. Counted no further than each limit, and kept per ``version``
         (:meth:`overlay_version`): while it holds, nothing it counts moves."""
-        cap, main_cap = config.DRAFT_OVERLAY_MAX, config.DRAFT_PG_MAIN_MAX
-        key = ("draft_reads_from", graph_id, branch_id, version, cap, main_cap)
-        route = _FORK_COUNTS.get(key)
-        if route is not None:
+        return (await self.draft_read_plan(graph_id=graph_id, branch_id=branch_id,
+                                           version=version))[0]
+
+    async def draft_read_plan(self, *, graph_id: str, branch_id: str,
+                              version: tuple) -> Tuple[str, int]:
+        """:meth:`draft_reads_from`'s answer, and the count it was decided by: the entities the
+        draft's overlay holds, which its build reserves in the process's cache before it starts
+        (``draft_overlay_provider._DeltaCache``) — counted for every draft, a fork's too, and 0
+        for a merged one, whose patch set is empty."""
+        cap = min(config.DRAFT_OVERLAY_MAX, config.OVERLAY_CACHE_ENTRIES)
+        main_cap = config.DRAFT_PG_MAIN_MAX
+        key = ("draft_read_plan", graph_id, branch_id, version, cap, main_cap)
+        plan = _FORK_COUNTS.get(key)
+        if plan is not None:
             _FORK_COUNTS.move_to_end(key)
-            return route
+            return plan
         route = "overlay"
         async with self._session() as s:
 
@@ -9231,19 +9244,22 @@ class GraphVersioningService:
                 return int(await s.scalar(select(func.count()).select_from(ids.subquery())) or 0)
 
             branch = await self._get_branch(s, graph_id, branch_id)
-            main_id = await self._main_branch_id(s, graph_id)
-            d = await draft_heads.draft_of(s, graph_id, branch_id, main_id, None)
-            if d is not None and getattr(branch, "status", None) != "merged":
+            total = 0
+            if getattr(branch, "status", None) != "merged":
+                main_id = await self._main_branch_id(s, graph_id)
+                head = (await s.get(GraphORM, graph_id)).main_head_commit_seq or 0
+                base = branch.base_commit_seq or 0
                 total = await heads(branch_id, cap)
-                if total <= cap and d.moved:
-                    head = (await s.get(GraphORM, graph_id)).main_head_commit_seq
-                    total += await self._own_change_count(s, graph_id, main_id, d.base, head, cap)
-                if total > cap and await heads(main_id, main_cap) <= main_cap:
+                if total <= cap and head > base:
+                    total += await self._own_change_count(s, graph_id, main_id, base, head, cap)
+                if (total > cap
+                        and await draft_heads.draft_of(s, graph_id, branch_id, main_id, None) is not None
+                        and await heads(main_id, main_cap) <= main_cap):
                     route = "postgres"
-        _FORK_COUNTS[key] = route
+        plan = _FORK_COUNTS[key] = (route, total)
         while len(_FORK_COUNTS) > _FORK_COUNTS_KEPT:
             _FORK_COUNTS.popitem(last=False)
-        return route
+        return plan
 
     async def overlay_version(self, *, graph_id: str, branch_id: str,
                               root_at: Optional[int] = None) -> tuple:

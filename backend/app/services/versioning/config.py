@@ -22,6 +22,8 @@ import json
 import logging
 import os
 
+from backend.app.providers import process_memory as _process_memory
+
 # In-graph bookkeeping nodes that live in a FalkorDB cache graph but are NOT
 # committed-main entities: the projector's rollup watermark, the aggregation
 # pipeline's run stamp, and the dedicated-projection scaffolding. They are the
@@ -470,17 +472,45 @@ FORK_REWIND_WARN: int = int(os.getenv("GRAPHVER_FORK_REWIND_WARN", "50000"))
 # Drop the FalkorDB copies earlier releases made of forks (Reaper.fork_copies). Off by default:
 # pods still running such a release read and project them. Turn it on once every pod runs this one.
 DROP_FORK_COPIES: bool = os.getenv("GRAPHVER_DROP_FORK_COPIES", "false").lower() in ("1", "true", "yes")
-# Entries the overlay deltas a process keeps for drafts' and forks' reads may hold together; the
-# least recently read go first, the newest is kept whatever its size. Sized at about 1.2 KB an
-# entry (measured: 0.74 KB a draft's, 0.87 KB a fork's, before allocator slack and the chains a
-# rollup read keeps), so a web process holds under 512 MB of them. An evicted delta is built again
-# on its next read: 2 to 6 s for 50,000 to 145,000 entries.
-OVERLAY_CACHE_ENTRIES: int = int(os.getenv("GRAPHVER_OVERLAY_CACHE_ENTRIES", "400000"))
+# What an overlay delta's entry costs a process, measured as its resident memory's growth: 41 MB
+# building a draft of 20,000 entries, 381 MB one of 200,000 (what a build takes for a while, the
+# allocator keeps for the next, not given back).
+OVERLAY_ENTRY_BYTES = 2048
+# The share of a container's memory limit its processes' overlay deltas may take together; the
+# rest is theirs to run in (about 260 MB a web process serving reads, measured) and their other
+# caches'. Four web processes serving five drafts at once under the cap this gives a 2 GiB pod
+# peaked at 1.6 GB together, against 3 GB uncapped.
+OVERLAY_CACHE_SHARE = 0.3
+
+
+def overlay_cache_entries(limit_mb: float | None, processes: int) -> int:
+    """GRAPHVER_OVERLAY_CACHE_ENTRIES unset: OVERLAY_CACHE_SHARE of the container's memory limit
+    (``limit_mb``) split across its ``processes``, at OVERLAY_ENTRY_BYTES an entry — 78,643 in each
+    of four processes under 2 GiB. With no limit known, 250,000: about 500 MB a process."""
+    if limit_mb is None:
+        return 250_000
+    return int(limit_mb * 2 ** 20 * OVERLAY_CACHE_SHARE / max(1, processes) / OVERLAY_ENTRY_BYTES)
+
+
+def _web_processes() -> int:
+    """The processes sharing this container's memory: its web processes (GUNICORN_WORKERS), else
+    one."""
+    workers = os.getenv("GUNICORN_WORKERS", "").strip()
+    return int(workers) if workers.isdigit() and int(workers) > 0 else 1
+
+
+# Entries the overlay deltas a process keeps and builds for drafts', forks' and revisions' reads
+# may hold together: the least recently read go to make room, a build waits while there is none,
+# one build always proceeds, and the newest delta is kept, whatever their size. An evicted delta is
+# built again on its next read: 2 to 6 s for 50,000 to 145,000 entries. Unset, it fits the
+# container (``overlay_cache_entries``), read once at start.
+OVERLAY_CACHE_ENTRIES: int = int(os.getenv("GRAPHVER_OVERLAY_CACHE_ENTRIES") or overlay_cache_entries(
+    _process_memory.read_mem_limit_mb(), _web_processes()))
 # A draft that changed more entities than this, counting what main changed since it branched, is
 # read from Postgres a page at a time (``draft_heads``), each read loading only what it serves,
 # instead of overlaid on main's reader: the overlay builds the whole of them in each process before
-# its first read (doc 09: about 30 s and 3 GB at a million). Keep it at most
-# OVERLAY_CACHE_ENTRIES, so the one entry the overlay cache keeps whatever its size stays inside it.
+# its first read (doc 09: about 30 s and 3 GB at a million). So is a draft past
+# OVERLAY_CACHE_ENTRIES, which its process could not hold.
 DRAFT_OVERLAY_MAX: int = int(os.getenv("GRAPHVER_DRAFT_OVERLAY_MAX", "200000"))
 # ... while the published graph holds at most this many entities. Read from Postgres, a draft's top
 # level, type lists and search go through the published graph's nodes there too, which takes

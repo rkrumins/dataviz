@@ -216,7 +216,7 @@ async def _run_large() -> None:
 
     prev = (vconfig.VERSIONED_WRITES_ENABLED, vconfig.DRAFT_OVERLAY_MAX, vconfig.DRAFT_PG_MAIN_MAX,
             ContextEngine._resolve_ontology, data_source_repo.get_data_source_orm,
-            GraphVersioningService.branch_overlay_delta)
+            GraphVersioningService.branch_overlay_delta, vconfig.OVERLAY_CACHE_ENTRIES)
     vconfig.VERSIONED_WRITES_ENABLED = False
     vconfig.DRAFT_OVERLAY_MAX = 3
 
@@ -233,9 +233,18 @@ async def _run_large() -> None:
     try:
         # Two changes: overlaid on main's reader. The draft's freshness, which its canvas polls, says
         # where its reads go, as each step below does; main's says nothing.
-        assert isinstance((await _for_workspace(ds, small)).provider, DraftOverlayProvider)
+        overlaid = (await _for_workspace(ds, small)).provider
+        assert isinstance(overlaid, DraftOverlayProvider)
+        assert overlaid._size == 2                  # what its build reserves in the process's cache
         assert (await svc.branch_freshness(graph_id=gid, branch_id=small))["reads_from"] == "overlay"
         assert (await svc.branch_freshness(graph_id=gid, branch_id=main))["reads_from"] is None
+
+        # Four, past what a process's overlay cache holds (three here), whatever DRAFT_OVERLAY_MAX
+        # says: read from Postgres too.
+        vconfig.DRAFT_OVERLAY_MAX, vconfig.OVERLAY_CACHE_ENTRIES = 1000, 3
+        assert isinstance((await _for_workspace(ds, large)).provider, VersionedBranchProvider)
+        assert (await svc.branch_freshness(graph_id=gid, branch_id=large))["reads_from"] == "postgres"
+        vconfig.DRAFT_OVERLAY_MAX, vconfig.OVERLAY_CACHE_ENTRIES = 3, prev[6]
 
         # Four: read from Postgres a page at a time, its patch set never built; its search runs on
         # main's reader, and says so.
@@ -283,14 +292,15 @@ async def _run_large() -> None:
     finally:
         (vconfig.VERSIONED_WRITES_ENABLED, vconfig.DRAFT_OVERLAY_MAX, vconfig.DRAFT_PG_MAIN_MAX,
          ContextEngine._resolve_ontology, data_source_repo.get_data_source_orm,
-         GraphVersioningService.branch_overlay_delta) = prev
+         GraphVersioningService.branch_overlay_delta, vconfig.OVERLAY_CACHE_ENTRIES) = prev
     await db.dispose_engine()
 
 
 @pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"), reason="set GRAPHVER_E2E=1 + a live Postgres to run")
 def test_a_draft_past_the_cutoff_is_read_from_postgres_a_page_at_a_time():
-    """A draft that changed more than ``DRAFT_OVERLAY_MAX`` entities, counting what main changed
-    since it branched, is read from Postgres a page at a time and never overlaid, unless main holds
+    """A draft that changed more than ``DRAFT_OVERLAY_MAX`` entities, or than a process's overlay
+    cache holds, counting what main changed since it branched, is read from Postgres a page at a
+    time and never overlaid, unless main holds
     more than ``DRAFT_PG_MAIN_MAX``; a published draft, and a fork's, are overlaid whatever their
     size. The draft's freshness says which, as its reads do."""
     asyncio.run(_run_large())

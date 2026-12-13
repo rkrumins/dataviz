@@ -254,7 +254,8 @@ async def test_a_fork_read_postgres_serves_while_its_roots_key_is_behind_counts_
     plan = {"reads_from": "overlay", "root_id": "g_root", "root_main": "br_root",
             "root_data_source_id": "ds_root", "root_trashed": False, "committed": 9,
             "fresh": False, "window_rows": None, "last_error": None, "falkor_provider": None,
-            "falkor_graph_name": "g_ds_root", "version": ("c_1", (1,), 9, "open"), **root}
+            "falkor_graph_name": "g_ds_root", "version": ("c_1", (1,), 9, "open"),
+            "candidates": 0, **root}
     monkeypatch.setattr(gvs.GraphVersioningService, "fork_read_plan", _returns(plan))
     monkeypatch.setattr(residency, "on_read", _returns(None))
     await ce.ContextEngine._fork_main_reader(_Registry(), SimpleNamespace(), "ws_1",

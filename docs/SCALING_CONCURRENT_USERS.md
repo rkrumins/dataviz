@@ -172,6 +172,13 @@ What the table doesn't say:
   That is early, which is good for latency and expensive in connections.
 - **`maxReplicas` is a connection budget.** Every replica you allow must fit the
   worksheet in §4. A runaway HPA is a connection storm.
+- **Memory follows the drafts being read.** A web process starts at about 260 MB. Each also
+  keeps the drafts it serves (`GRAPHVER_OVERLAY_CACHE_ENTRIES`), at about 2 KB a change, and by
+  default takes 30 % of the pod's memory limit for them, split across its `GUNICORN_WORKERS`:
+  about 154 MB a process in a 2 GiB pod of four. Four processes serving five drafts at once
+  peaked at 1.6 GB together, against 3 GB before the cap *(measured)*. A larger draft is read
+  from Postgres. If drafts of tens of thousands of changes are read together often, raise the
+  pod's memory limit: the cache grows with it, and drafts stop evicting each other.
 - **A PDB of `minAvailable: 1` on a one-replica Deployment blocks node drains**
   (aggregation-controlplane in the base, and the dev overlay's single replicas).
 - **The production overlay spreads replicas across nodes.** Its preferred anti-affinity for

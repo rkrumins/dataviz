@@ -685,12 +685,15 @@ NOTES: dict[str, tuple[str, str | None]] = {
         None,
     ),
     "GRAPHVER_OVERLAY_CACHE_ENTRIES": (
-        "Entries the overlay deltas of drafts' and forks' reads may hold together in each process; "
-        "the least recently read go first, and the newest is kept whatever its size. An entry holds "
-        "about 1.2 KB (0.74 KB a draft's, 0.87 KB a fork's, measured, before allocator slack and the "
-        "chains a rollup read keeps), so the default, 400,000, holds under 512 MB in each web "
-        "process. An evicted delta is built again on its next read: 2 to 6 s at 50,000 to 145,000 "
-        "entries.",
+        "Entries the overlay deltas of drafts', forks' and past revisions' reads may hold and be "
+        "built with together in each process: the least recently read go to make room, a build "
+        "waits while there is none, one build always proceeds, and the newest is kept, whatever "
+        "their size. An entry costs a process about 2 KB (measured: 41 MB at 20,000 entries, "
+        "381 MB at 200,000). Unset, it is 30 % of the container's memory limit split across its "
+        "web processes (`GUNICORN_WORKERS`): 78,643 in each of four processes under 2 GiB, about "
+        "154 MB each; with no limit known, 250,000, about 500 MB. A draft with more changes than "
+        "this is read from Postgres a page at a time. An evicted delta is built again on its next "
+        "read: 2 to 6 s at 50,000 to 145,000 entries.",
         None,
     ),
     "GRAPHVER_CHANGE_LIST_MAX": (
@@ -711,7 +714,7 @@ NOTES: dict[str, tuple[str, str | None]] = {
         "Entities the published graph may have changed since a past revision for that revision "
         "to open on the canvas (the revision history viewer, behind the `revisionViewerEnabled` "
         "preview). A revision is the graph as it is now with what changed since put back, so "
-        "opening one costs what changed since, never the graph: about 1.2 KB an entity in each "
+        "opening one costs what changed since, never the graph: about 2 KB an entity in each "
         "web process that reads it, 2 to 4 s to build at the default, 100,000. A revision "
         "further back answers 409 `revision_too_far`; its change list, a comparison and an "
         "export still reach it.",
@@ -723,7 +726,8 @@ NOTES: dict[str, tuple[str, str | None]] = {
         "first read, about 30 s and 3 GB at 1,000,000. Past it the draft is read from Postgres a "
         "page at a time, each read loading only what it shows (about 140 MB a process and a first "
         "view in about 3 s at 1,000,000), and its search shows the published graph's results, "
-        "said so. Keep it at most `GRAPHVER_OVERLAY_CACHE_ENTRIES`.",
+        "said so. So is a draft with more changes than `GRAPHVER_OVERLAY_CACHE_ENTRIES`, which "
+        "a process could not hold.",
         None,
     ),
     "GRAPHVER_DRAFT_PG_MAIN_MAX": (

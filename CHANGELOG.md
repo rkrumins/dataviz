@@ -9,6 +9,57 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — A web pod's draft caches fit its memory
+
+### Fixed
+
+- **A web pod no longer runs out of memory when several drafts are read at once.** Each web
+  process keeps the drafts it serves (their overlay deltas) so the next read is fast. It kept up to
+  400,000 changes' worth, and also built as many more at once as reads of other drafts asked for. A
+  change costs a process about 2 KB, not the 1.2 KB the setting was sized at, so each of a
+  production pod's four processes could hold 800 MB of them, plus whatever it was building. Four
+  processes serving five drafts at once (four of 40,000 changes, one of 120,000) peaked at 3 GB
+  together, against the pod's 2 GiB limit. Now:
+  - A build reserves its draft's size before it starts. The least recently read drafts go to make
+    room, and a build waits its turn while there is none. One build always proceeds.
+  - By default the cache takes 30 % of the container's memory limit, split across its web
+    processes (`GUNICORN_WORKERS`): 78,643 changes in each of four processes under 2 GiB. The same
+    five drafts then peaked at 1.6 GB together.
+  - A draft with more changes than a process's cache holds is read from Postgres a page at a time,
+    as a draft past `GRAPHVER_DRAFT_OVERLAY_MAX` already was.
+
+### Changed
+
+- `GRAPHVER_OVERLAY_CACHE_ENTRIES` has no fixed default. Unset, it fits the container as above;
+  with no memory limit known, it is 250,000 (about 500 MB a process). Set, it decides, as before.
+- In a 2 GiB pod of four web processes, drafts of 78,644 to 200,000 changes are now read from
+  Postgres instead of drawn over the published graph (from 39,322 in a 1 GiB pod, as the Helm chart
+  sets). As for larger drafts, their search shows the published graph's results, and says so.
+
+### Upgrading
+
+- Nothing to run. To keep the old cache size, set `GRAPHVER_OVERLAY_CACHE_ENTRIES=400000`, but only
+  where each web process has 800 MB to spare for it.
+
+### Known limitations
+
+- **Many large drafts read at once are slower in a small pod.** In the run above, the median read
+  took 4.7 s, against 1.5 s before, though the slowest took 8.4 s, against 12.2 s. A process can
+  hold one of those 40,000-change drafts at a time, so they are built again more often, and the
+  120,000-change one is read from Postgres. Where that is common, raise the pod's memory limit; the
+  cache grows with it.
+- **Some reads larger than the cache are still built whole:** a fork, up to
+  `GRAPHVER_FORK_REWIND_MAX` (200,000); a past revision, up to `GRAPHVER_REVISION_REWIND_MAX`
+  (100,000); and, at any size, a fork's draft, a draft of a graph whose heads carry no identity yet,
+  and any draft while `GRAPHVER_HEADS_INDEX_READS` is off. Such a build runs alone in its process
+  and evicts the rest, so the process builds them one at a time.
+- **A draft of a published graph larger than `GRAPHVER_DRAFT_PG_MAIN_MAX`** is still drawn over the
+  published graph at any size, as before.
+- The memory limit is read once, at start: a pod resized in place keeps its old cap until it
+  restarts.
+
+---
+
 ## [Unreleased] — A draft of a million changes opens on the canvas
 
 A draft that an import of half a million rows left unpublished never opened. Every web process
