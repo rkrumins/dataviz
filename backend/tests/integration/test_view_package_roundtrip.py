@@ -10,6 +10,7 @@ Older packages still import: one whose manifest never said what its data holds b
 on inspection), and one in format 2, whose lines carry each payload whole (lossless).
 """
 import asyncio
+import contextlib
 import json
 import os
 import tempfile
@@ -453,3 +454,182 @@ async def _new_source_run(root: str, monkeypatch) -> None:
 def test_a_package_makes_a_new_source_whose_views_import_live(monkeypatch):
     with tempfile.TemporaryDirectory() as root:
         asyncio.run(_new_source_run(root, monkeypatch))
+
+
+# ── A View's promotion: dev's removals carried, containers ensured ──────────
+
+def _uid(name: str) -> str:
+    """A canvas-made entity's id (and urn): a urn:uuid, named for the test."""
+    return f"urn:uuid:0192f5a4-0000-7000-8000-{name.encode().hex():0>12}"
+
+
+async def _containment_ontology(_ws, _ds):
+    return {"node_types": ["Warehouse", "Database", "Schema", "Table"],
+            "edge_types": ["CONTAINS", "FEEDS"], "containment": ["CONTAINS"]}
+
+
+def _node_op(name, etype, **props):
+    return {"op": "create", "entity_kind": "node", "entity_id": _uid(name),
+            "payload": {"urn": _uid(name), "entityType": etype, "displayName": name, "properties": props}}
+
+
+def _edge_op(name, parent, child, etype="CONTAINS"):
+    return {"op": "create", "entity_kind": "edge", "entity_id": _uid(name),
+            "payload": {"edgeType": etype, "sourceEntityId": _uid(parent), "targetEntityId": _uid(child)}}
+
+
+def _gone(kind, name):
+    return {"op": "delete", "entity_kind": kind, "entity_id": _uid(name), "payload": None}
+
+
+async def _view_package(svc, ie, store, root, gid, version, scopes, monkeypatch):
+    """Version ``version`` of the view ``view_p`` and its data, from ``gid``'s main, as a package:
+    its manifest and its upload's record key. ``scopes``: each version's data scope."""
+    async def bundle_of(_session, options, _ws, _ds):
+        return json.loads(BUNDLE), scopes[options["views"][0]["version"]]
+
+    async def version_scopes(_view_id, numbers, _ws, _ds):
+        return {n: scopes.get(n) for n in numbers}
+    monkeypatch.setattr(package, "build_bundle", bundle_of)
+    monkeypatch.setattr(package, "_version_scopes", version_scopes)
+    graph = await svc.get_graph(gid)
+    created = await ie.create_export_job(
+        workspace_id=graph["workspace_id"], data_source_id=graph["data_source_id"], graph_id=gid,
+        actor="alice", as_of_seq=graph["main_head_commit_seq"], scope_view_id="view_p",
+        package={"fileName": f"sales.v{version}.view-package.zip", "scope": "view",
+                 "dataVersion": "published", "views": [{"viewId": "view_p", "version": version}],
+                 "actor": "alice"})
+    await ie.run_export(created["job_id"])
+    job = await ie.get_job(created["job_id"])
+    assert job["status"] == "completed", job
+    path = os.path.join(root, job["resultUri"])
+    with open(path, "rb") as f:
+        return read_package(path).manifest, await _upload(store, ie, f.read())
+
+
+async def _into(svc, ie, gid, source, *, draft=None, description=None):
+    """``source`` into a draft of ``gid`` (a new one unless ``draft``): the job and the draft."""
+    graph = await svc.get_graph(gid)
+    job = await ie.create_import_job(workspace_id=graph["workspace_id"],
+                                     data_source_id=graph["data_source_id"], graph_id=gid,
+                                     actor="bob", import_format="ndjson", source_uri=source,
+                                     branch_id=draft, reconcile_mode="upsert",
+                                     description=description)
+    await ie.run_import(job["job_id"])
+    done = await ie.get_job(job["job_id"])
+    assert done["status"] == "completed", done
+    return done, job["branch_id"]
+
+
+async def _view_promotion_run(root: str, monkeypatch) -> None:
+    """A View promoted dev → UAT → prod. Its containers come along, made only where the target has
+    none — one the target has keeps its own name and place. What dev deleted, of what the View held
+    at its earlier package, is removed in the target when the import carries it, unless the target
+    changed it since; what dev only took out of the View, and what only the target has, stay. The
+    preview counts what the import then does; the draft says where it came from; every id is dev's."""
+    from sqlalchemy import select
+
+    from backend.app.services.view_placement import ContainmentTypes
+
+    await models.create_schema_and_partitions()
+    svc = GraphVersioningService()
+    store = LocalFsObjectStore(root)
+    ie = ImportExportService(versioning=svc, store=store, ontology_resolver=_containment_ontology)
+    cont = ContainmentTypes(["CONTAINS"], {"CONTAINS": False})
+    scopes = {1: {"assigned_urns": [_uid("sch"), _uid("x1")], "inherit_urns": [_uid("sch")],
+                  "containment_types": cont},
+              2: {"assigned_urns": [_uid("sch")], "inherit_urns": [_uid("sch")], "containment_types": cont}}
+
+    dev = await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws_dev",
+                                 actor="alice")
+    dev_gid = dev["graph_id"]
+    await svc.apply_ops(graph_id=dev_gid, actor="alice", message="seed", containment_edge_types=["CONTAINS"], ops=[
+        _node_op("wh", "Warehouse"), _node_op("db", "Database"), _node_op("sch", "Schema"),
+        *[_node_op(t, "Table") for t in ("t1", "t2", "t3", "t4", "x1")],
+        _edge_op("c_wd", "wh", "db"), _edge_op("c_ds", "db", "sch"), _edge_op("c_dx", "db", "x1"),
+        *[_edge_op(f"c_s{i}", "sch", f"t{i}") for i in range(1, 5)],
+        _edge_op("f1", "t1", "t2", "FEEDS"), _edge_op("f2", "t2", "t3", "FEEDS"),
+        _edge_op("f3", "t1", "t4", "FEEDS")])
+
+    # ── v1 to UAT: the View's entities and the containers above them ────────────
+    first, v1 = await _view_package(svc, ie, store, root, dev_gid, 1, scopes, monkeypatch)
+    assert (first["data"]["nodes"], first["data"]["edges"]) == (8, 10), "6 held + wh and db above"
+    assert "removals" not in first["data"], "nothing held before: nothing to carry"
+    uat = await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws_uat", actor="bob")
+    uat_gid = uat["graph_id"]
+    _job, d1 = await _into(svc, ie, uat_gid, v1)
+    state = await svc.materialize_state(graph_id=uat_gid, branch_id=d1)
+    assert sorted(state["nodes"]) == sorted(_uid(n) for n in ("wh", "db", "sch", "t1", "t2", "t3", "t4", "x1"))
+    assert _uid("c_wd") in state["edges"] and _uid("c_ds") in state["edges"], "dev's ids, the links too"
+    await svc.publish(graph_id=uat_gid, branch_id=d1, actor="bob", message="promote v1")
+
+    # UAT's own changes: its warehouse renamed, its database moved under another one, a table of
+    # its own in the schema, and t4 edited.
+    await svc.apply_ops(graph_id=uat_gid, actor="bob", message="uat", containment_edge_types=["CONTAINS"], ops=[
+        {"op": "update", "entity_kind": "node", "entity_id": _uid("wh"), "payload": {"displayName": "UAT warehouse"}},
+        _gone("edge", "c_wd"), _node_op("wh2", "Warehouse"), _edge_op("c_w2d", "wh2", "db"),
+        _node_op("u1", "Table"), _edge_op("c_su", "sch", "u1"),
+        {"op": "update", "entity_kind": "node", "entity_id": _uid("t4"), "payload": {"properties": {"owner": "uat"}}}])
+
+    # Dev deletes t3 and t4 (and their links) and the relationship t1 → t2, and takes x1 out of the View.
+    await svc.apply_ops(graph_id=dev_gid, actor="alice", message="tidy", containment_edge_types=["CONTAINS"], ops=[
+        _gone("edge", "c_s3"), _gone("edge", "f2"), _gone("node", "t3"),
+        _gone("edge", "c_s4"), _gone("edge", "f3"), _gone("node", "t4"), _gone("edge", "f1")])
+    second, v2 = await _view_package(svc, ie, store, root, dev_gid, 2, scopes, monkeypatch)
+    assert second["data"]["removals"] == {"nodes": 2, "edges": 1}, "t3, t4 and f1: x1 is still dev's"
+    record = await uploads.read_record(store, v2)
+    assert record["removals"]["member"] == package.REMOVALS_PART
+
+    # ── The preview says what the import then does ─────────────────────────────
+    carried = uploads.with_removals(v2)
+    async with contextlib.aclosing(uploads.open_source(store, carried)) as chunks:
+        preview = await ie.validate_import(graph_id=uat_gid, workspace_id="ws_uat",
+                                           data_source_id=(await svc.get_graph(uat_gid))["data_source_id"],
+                                           branch_id=None, chunks=chunks, native=True, import_format="ndjson")
+    job, d2 = await _into(svc, ie, uat_gid, carried, description="Promoted from dev: Sales v2.")
+    for key in ("new", "updated", "deleted", "invalid"):
+        assert preview["summary"][key] == job["summary"][key], (key, preview["summary"], job["summary"])
+    assert preview["summary"]["deleted"] == 2, "t3 and f1"
+    assert preview["summary"]["invalid"] == 1, "t4: UAT changed it since"
+    kept, = [r for r in preview["rows"] if r["op"] == "invalid"]
+    assert kept["code"] == "changed_since_export" and kept["reasons"][0].startswith(
+        "changed here since it arrived"), kept
+    assert [(r["kind"], r.get("name") or r.get("sourceName")) for r in preview["removals"]] == [
+        ("node", "t3"), ("edge", "t1")], "each named: a relationship by its ends"
+    assert preview["removedWith"] == {"nodes": 0, "edges": 2}, "t3's link and its t2 → t3"
+
+    state = await svc.materialize_state(graph_id=uat_gid, branch_id=d2)
+    nodes, edges = state["nodes"], state["edges"]
+    assert _uid("t3") not in nodes and _uid("f1") not in edges, "what dev deleted is removed"
+    assert nodes[_uid("t4")]["properties"]["owner"] == "uat", "changed in UAT since: kept, refused"
+    assert _uid("x1") in nodes and _uid("u1") in nodes, "dev's still and UAT's own stay"
+    assert nodes[_uid("wh")]["displayName"] == "UAT warehouse", "a container UAT has keeps its own"
+    db_parents = sorted(e["sourceEntityId"] for e in edges.values()
+                        if e["edgeType"] == "CONTAINS" and e["targetEntityId"] == _uid("db"))
+    assert db_parents == [_uid("wh2")], "and its own place"
+    async with db.graphver_session() as s:
+        said = (await s.execute(select(models.BranchORM.description)
+                                .where(models.BranchORM.id == d2))).scalar_one()
+    assert said == "Promoted from dev: Sales v2.", "the draft says where it came from"
+
+    # Without carrying them, nothing is removed.
+    _job, d3 = await _into(svc, ie, uat_gid, v2)
+    assert _uid("t3") in (await svc.materialize_state(graph_id=uat_gid, branch_id=d3))["nodes"]
+
+    # Imported again into the same draft: nothing more to do.
+    again, _d = await _into(svc, ie, uat_gid, carried, draft=d2)
+    assert (again["summary"]["new"], again["summary"]["updated"], again["summary"]["deleted"]) == (0, 0, 0)
+
+    # ── v2 to a fresh prod: the containers made, the removals harmless ──────────
+    prod = await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws_prod", actor="bob")
+    _job, dp = await _into(svc, ie, prod["graph_id"], carried)
+    in_prod = await svc.materialize_state(graph_id=prod["graph_id"], branch_id=dp)
+    assert sorted(in_prod["nodes"]) == sorted(_uid(n) for n in ("wh", "db", "sch", "t1", "t2"))
+    assert sorted(in_prod["edges"]) == sorted(_uid(n) for n in ("c_wd", "c_ds", "c_s1", "c_s2"))
+    await db.dispose_engine()
+
+
+@pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"), reason="set GRAPHVER_E2E=1 + a live Postgres to run")
+def test_a_views_promotion_carries_devs_removals_and_its_containers(monkeypatch):
+    with tempfile.TemporaryDirectory() as root:
+        asyncio.run(_view_promotion_run(root, monkeypatch))

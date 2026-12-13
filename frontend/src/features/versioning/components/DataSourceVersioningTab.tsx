@@ -8,7 +8,7 @@
  * (Update from parent, Propose to parent, the trash and back), pausing editing and the settings
  * drawer; the editing loop lives on the canvas.
  */
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { GitBranch, GitCommitHorizontal, History, Loader2, Sparkles, GitMerge, User, GitPullRequestArrow, ChevronRight, RefreshCw, GitFork, Trash2, RotateCcw, Pause, Play, ArrowUpRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -352,6 +352,11 @@ export function DataSourceVersioningTab({ wsId, dataSourceId, itemCount, label }
               const stats = (c.stats ?? {}) as Record<string, number>
               const total = (stats.create ?? 0) + (stats.update ?? 0) + (stats.delete ?? 0)
               const kind = kindMeta(c.kind)
+              // A published revision's draft, when it says more than the message already does:
+              // its name, and its note (a promotion's says where its data came from).
+              const draftName = (c.source_draft_name as string | null | undefined)?.trim() || null
+              const draftNote = (c.source_draft_note as string | null | undefined)?.trim() || null
+              const fromDraft = draftName && draftName !== c.message ? draftName : null
               return (
                 <li key={(c.commit_id as string) ?? i} className="relative">
                   <span className="absolute -left-[1.36rem] top-0.5 w-2.5 h-2.5 rounded-full bg-accent-lineage ring-2 ring-canvas-elevated" />
@@ -378,6 +383,7 @@ export function DataSourceVersioningTab({ wsId, dataSourceId, itemCount, label }
                       </>
                     )}
                   </p>
+                  {(fromDraft || draftNote) && <FromDraft name={fromDraft} note={draftNote} />}
                 </li>
               )
             })}
@@ -510,4 +516,35 @@ function ForkRow({ wsId, fork, parentDataSourceId, canManage, canPublish, forksO
 
 function RowSkeleton() {
   return <div className="h-10 rounded-lg bg-canvas-overlay/40 animate-pulse" />
+}
+
+/** Where a published revision came from: its draft's name (when the message doesn't already say
+ *  it) and what that draft says of itself, a promotion's origin among them. A note cut off at its
+ *  two lines, at the width it has, opens in full. */
+function FromDraft({ name, note }: { name: string | null; note: string | null }) {
+  const [open, setOpen] = useState(false)
+  const [clipped, setClipped] = useState(false)
+  const noteRef = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    const el = noteRef.current
+    if (!el || open) return
+    const watch = new ResizeObserver(() => setClipped(el.scrollHeight > el.clientHeight + 1))
+    watch.observe(el)
+    return () => watch.disconnect()
+  }, [note, open])
+  return (
+    <div className="mt-1.5 flex items-start gap-1.5 min-w-0 rounded-lg bg-black/[0.025] dark:bg-white/[0.03] px-2 py-1.5">
+      <GitBranch className="w-3 h-3 mt-0.5 shrink-0 text-ink-muted" aria-hidden />
+      <div className="min-w-0 flex-1 text-[11px] leading-snug">
+        {name && <p className="truncate font-medium text-ink-secondary" title={`From draft “${name}”`}>From draft “{name}”</p>}
+        {note && <p ref={noteRef} className={cn('text-ink-muted break-words', !open && 'line-clamp-2')}>{note}</p>}
+        {(open || clipped) && (
+          <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open}
+            className="mt-0.5 text-[11px] font-medium text-accent-lineage hover:underline">
+            {open ? 'Show less' : 'Show all'}
+          </button>
+        )}
+      </div>
+    </div>
+  )
 }

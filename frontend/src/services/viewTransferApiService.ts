@@ -12,7 +12,7 @@ import { TIMEOUTS } from '@/config/timeouts'
 import { useHealthStore } from '@/store/health'
 import { fetchWithTimeout } from './fetchWithTimeout'
 import {
-  pollJob, remember, remembered, sendInParts, triggerBrowserDownload, type JobStatus, type PartsUpload,
+  pollJob, remember, remembered, sendInParts, triggerBrowserDownload, type ImportForecast, type JobStatus, type PartsUpload,
 } from './importExportApiService'
 import type { View } from './viewApiService'
 import type { ViewDefinitionDiff, ViewVersionSummary } from './viewVersionsApiService'
@@ -571,6 +571,9 @@ export interface PackageInspectResult extends InspectResult {
     scope: PackageScope | null
     data: {
       version?: PackageDataVersion; nodes?: number | null; edges?: number | null; typeStats?: PackageTypeStats | null
+      /** What its source deleted since an earlier package of its view held it: an import removes
+       *  them here only when asked (`carryRemovals`). */
+      removals?: { nodes: number; edges: number } | null
     } | null
     createdAt?: string | null
     parts: Record<string, PackagePart>
@@ -689,9 +692,18 @@ export interface PackageDataStarted {
  *  (`upload_expired`) once the upload is about to expire: the file goes up again. */
 export function importPackageData(
   uploadId: string,
-  body: { workspaceId: string; dataSourceId: string; viewId?: string | null; draftName?: string | null },
+  body: { workspaceId: string; dataSourceId: string; viewId?: string | null; draftName?: string | null; carryRemovals?: boolean },
 ): Promise<PackageDataStarted> {
   return postJson<PackageDataStarted>(`/packages/${uploadId}/data`, body)
+}
+
+/** What bringing an inspected package's data into the target would do, against what is published
+ *  there: nothing written, no draft opened. `carryRemovals`: with the removals it carries. */
+export function previewPackageData(
+  uploadId: string,
+  body: { workspaceId: string; dataSourceId: string; viewId?: string | null; carryRemovals?: boolean },
+): Promise<ImportForecast & { carryRemovals: boolean }> {
+  return postJson<ImportForecast & { carryRemovals: boolean }>(`/packages/${uploadId}/data/preview`, body)
 }
 
 /** A brand-new data source for a package's data, as the person named it: on a graph connection
