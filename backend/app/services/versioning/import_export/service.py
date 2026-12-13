@@ -18,7 +18,7 @@ import json
 import logging
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -109,6 +109,8 @@ def _refusal(exc: Exception) -> Dict[str, Any]:
 
 #: How many changed rows a dry run lists (its summary counts them all).
 _VALIDATE_SAMPLE = 200
+#: How many of what a dry run would remove it names, in its list.
+_REMOVALS_SAMPLE = 10
 
 #: How many times an import that publishes itself pulls main into its draft when main moved under
 #: it (``_publish_own_draft``), before it waits for someone to publish it.
@@ -263,8 +265,10 @@ class ImportExportService:
         identifier: Optional[str] = None,
         allow_mass_delete: bool = False,
         import_settings: Optional[Dict[str, Any]] = None,
+        description: Optional[str] = None,
     ) -> Dict[str, str]:
-        """Open/append the working draft and create the import job.
+        """Open/append the working draft and create the import job. ``description``: the draft's,
+        when this opens it (a promotion says where it came from).
 
         Returns ``{job_id, branch_id, source_uri}``. When ``source_uri`` is omitted it is minted
         from the traceable ``{ws}/{ds}/{graph}/{job}/source.<fmt>`` layout (the caller then streams
@@ -304,9 +308,14 @@ class ImportExportService:
                         s, graph_id=graph_id, owner=actor, name=name or "Import",
                         originating_view_id=originating_view_id,
                         visibility=draft_visibility or "private")
+                    opened = True
+                else:
+                    opened = False
                 branch = await self._svc._lock_branch(s, graph_id, draft_id)
                 if branch.kind == "main":
                     raise MainWriteForbidden()
+                if opened and description:
+                    branch.description = description
                 self._svc._require_open(branch)
                 await self._svc._require_edit(s, branch, actor, ())
                 active = await self._import_on(s, draft_id, idempotency_key)
@@ -1742,22 +1751,35 @@ class ImportExportService:
 
     async def validate_import(self, *, graph_id: str, workspace_id: str,
                               data_source_id: Optional[str], branch_id: Optional[str],
-                              data: bytes, import_format: str,
+                              data: Optional[bytes] = None, import_format: str,
                               identifier: Optional[str] = None,
-                              identity_required: bool = False) -> Dict[str, Any]:
+                              identity_required: bool = False,
+                              chunks: Optional[AsyncIterator[bytes]] = None, native: bool = False,
+                              reconcile_mode: str = "upsert", replace_scope: str = "all",
+                              view_id: Optional[str] = None) -> Dict[str, Any]:
         """A dry run of importing ``data``: parsed, normalized and resolved against ``main`` (or
         the draft ``branch_id``) as an import resolves a window — the same matching, the same new
         ids, the same reasons a row is refused — and nothing written: no draft opened, no job
         made. One window at most (``IMPORT_COMMIT_WINDOW`` rows; ``ValueError`` past it): a larger
         file is imported into a draft, which is itself a dry run until published. Not run here:
-        the write gate a strict graph applies at commit, and the deletions a ``replace`` would
-        make — the import's preview shows those. ``identifier``: what its rows find their entities
+        the write gate a strict graph applies at commit. ``identifier``: what its rows find their entities
         by, as an import naming it would (:mod:`.identifier`); the platform's when None.
         ``identity_required``: each node row must give its identifier, as an import into the
-        Playground's data sources must (the job's ``identityRequired``)."""
+        Playground's data sources must (the job's ``identityRequired``).
+
+        What it would remove is counted too (``summary.deleted``, ``removals``, and beside them
+        ``removedWith``, so ``summary`` stays an import's own): what its delete rows name, what a ``replace`` removes for
+        leaving it out (``replace_scope``, and the view ``view_id``'s scope, as the import's own,
+        ``ValueError`` when it places nothing), and the
+        edges and contents that go with a removed node. ``chunks`` reads the file as a stream in
+        place of ``data`` (a view package's data, ``native`` its lines)."""
         adapter = get_adapter(import_format)
 
         async def _chunks():
+            if chunks is not None:
+                async for chunk in chunks:
+                    yield chunk
+                return
             yield data
 
         records: List[Dict[str, Any]] = []
@@ -1766,7 +1788,7 @@ class ImportExportService:
         async for page in _record_pages(adapter, _chunks()):
             records += [r for r in page if isinstance(r, dict)          # a row, not a skipped record
                         and str(r.get("kind") or "").strip().lower() in ("node", "edge")]
-            page_rows, page_skipped = await asyncio.to_thread(_normalize_page, page, False)
+            page_rows, page_skipped = await asyncio.to_thread(_normalize_page, page, native)
             skipped += page_skipped
             rows += [{**row, "_row_index": len(rows) + i} for i, (_kind, row) in enumerate(page_rows)]
             if len(rows) > config.IMPORT_COMMIT_WINDOW:
@@ -1812,6 +1834,25 @@ class ImportExportService:
                    "label": _label(by_index[res["_row_index"]]), "reasons": res.get("reasons") or [],
                    "code": res.get("code")}
                   for res in sorted(changed, key=lambda r: r["_row_index"])[:_VALIDATE_SAMPLE]]
+        scope = None
+        if reconcile_mode == "replace" and view_id:
+            if self._replace_scope_resolver is not None:
+                scope = await self._replace_scope_resolver(workspace_id, data_source_id, view_id, branch_id)
+            if not scope:
+                raise ValueError("This view has nothing placed in it, so an import that replaces the "
+                                 "view's contents has nothing it may delete.")
+        removed = await self._forecast_removals(
+            worker, snap, resolutions, by_index, ontology, reconcile_mode, replace_scope, scope)
+        summary["deleted"] = removed["count"]
+        # A relationship the file names that is already here, named by its ends as the list reads.
+        edge_rows = [(item, item["matchedEntityId"]) for item in sample
+                     if item["kind"] == "edge" and item.get("matchedEntityId")]
+        if edge_rows:
+            named_edges = await self._name_removals(snap, [("edge", e) for _i, e in edge_rows])
+            for (item, _e), named in zip(edge_rows, named_edges):
+                if named.get("sourceName") and named.get("targetName"):
+                    item.update({k: named[k] for k in ("edgeType", "sourceName", "sourceType",
+                                                       "targetName", "targetType")})
         hints: List[str] = []
         gone = sum(1 for res in resolutions if _ALREADY_GONE in (res.get("reasons") or ()))
         if gone:                             # unchanged, so not among the rows listed
@@ -1830,7 +1871,79 @@ class ImportExportService:
                 "identifier": worker._identifier,
                 "schemaVersion": contract.FORMAT_VERSION, "summary": summary, "rows": sample,
                 "rowsTruncated": len(changed) > len(sample),
+                "removals": removed["named"], "removalsTruncated": removed["count"] > len(removed["named"]),
+                "removedWith": removed["with"],
                 "unknownColumns": contract.unknown_columns(records), "hints": hints}
+
+    async def _forecast_removals(self, worker, snap, resolutions, by_index, ontology,
+                                 reconcile_mode: str, replace_scope: str,
+                                 scope: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """What a dry run's import would remove, read and never written: the entities its delete
+        rows name; with ``replace``, those in scope no row matched nor names, found as
+        ``ImportWorker._delete_absent`` finds them; and what goes with a removed node — the edges
+        on it and the nodes inside it (by the ontology's containment types), but for what a row
+        names, as the import's own cascade leaves them. ``{count, with: {nodes, edges}, named}``:
+        ``named`` lists the first :data:`_REMOVALS_SAMPLE`, by name and type (an edge by its ends)."""
+        from backend.app.services.view_placement import containment_directions
+        named = ({r["matched_entity_id"] for r in resolutions if r.get("matched_entity_id")
+                  and r["resolved_op"] != "delete"}
+                 | {m for r in resolutions for m in r.get("mentions") or ()})
+        removed: Dict[str, List[str]] = {"node": [], "edge": []}
+        for r in resolutions:
+            if r["resolved_op"] == "delete" and r.get("matched_entity_id"):
+                removed[by_index[r["_row_index"]]["kind"]].append(r["matched_entity_id"])
+        if reconcile_mode == "replace":
+            worker._scope, worker._replace_scope = scope, replace_scope
+            keep = (await stream.view_entities(snap, scope))["keep"] if scope else None
+            for kind in ("edge", "node"):
+                listed = set(removed[kind])
+                async for page in worker._scope_pages(snap, kind, keep):
+                    removed[kind] += [e for e in page if e not in named and e not in listed]
+        count = len(removed["node"]) + len(removed["edge"])
+        inside: set = set()
+        edges_with: set = set()
+        if removed["node"]:
+            dirs = containment_directions((ontology or {}).get("containment"))
+            gone = set(removed["node"])
+            if dirs:
+                inside = await snap.containment_descendants(
+                    gone, set(dirs), {t for t, up in dirs.items() if up}) - gone - named
+            edges_with = await snap.incident_edges(gone | inside) - set(removed["edge"]) - named
+        sample = [("node", e) for e in removed["node"]] + [("edge", e) for e in removed["edge"]]
+        return {"count": count, "with": {"nodes": len(inside), "edges": len(edges_with)},
+                "named": await self._name_removals(snap, sample[:_REMOVALS_SAMPLE])}
+
+    @staticmethod
+    async def _name_removals(snap, sample: List[Tuple[str, str]]) -> List[Dict[str, Any]]:
+        """Each of ``sample`` (``(kind, entity id)``) as a dry run lists it: a node by its name and
+        type, an edge by its type and its two ends'; the id alone where it can't be read."""
+        if not sample:
+            return []
+        edges = await snap.lookup_live("edge", [e for k, e in sample if k == "edge"], payload=True)
+        ends = {w.source_id for w in edges.values()} | {w.target_id for w in edges.values()}
+        nodes = await snap.lookup_live("node", [e for k, e in sample if k == "node"] + list(ends),
+                                       payload=True)
+
+        def body(w) -> Dict[str, Any]:
+            try:
+                return json.loads(w.payload) if w is not None and w.payload else {}
+            except (TypeError, ValueError):
+                return {}
+
+        out: List[Dict[str, Any]] = []
+        for kind, eid in sample:
+            if kind == "node":
+                w = nodes.get(eid)
+                out.append({"kind": "node", "entityId": eid, "urn": w.urn if w else None,
+                            "name": body(w).get("displayName"), "entityType": w.entity_type if w else None})
+                continue
+            w = edges.get(eid)
+            src, tgt = (nodes.get(w.source_id), nodes.get(w.target_id)) if w else (None, None)
+            out.append({"kind": "edge", "entityId": eid, "edgeType": w.edge_type if w else None,
+                        "source": w.source_id if w else None, "target": w.target_id if w else None,
+                        "sourceName": body(src).get("displayName"), "sourceType": src.entity_type if src else None,
+                        "targetName": body(tgt).get("displayName"), "targetType": tgt.entity_type if tgt else None})
+        return out
 
     async def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
         """Job as a camelCase dict (frontend wire shape). READ-ONLY: polled by every open dialog, so

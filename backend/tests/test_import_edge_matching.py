@@ -231,3 +231,34 @@ def test_a_row_held_back_counts_as_held_and_one_refused_counts_nothing():
     # Retried, a row that applies has landed; one refused again has not.
     created = {"_row_index": 0, "resolved_op": "create", "status": "new"}
     assert _counted([created, refused], retry=True) == {"landedOnRetry": 1}
+
+
+# ── ensure: a view package's links above its entities ───────────────────────
+
+def test_an_ensure_link_leaves_a_child_placed_elsewhere_where_it_is():
+    """A container a view package carries sits, in the target, where the target put it: its
+    ``ensure`` row moves nothing, and names the child and both parents so a replace keeps them."""
+    ops, res = _resolve([_edge(0, "s2", "CONTAINS", "t2", op="ensure")],
+                        edges=[("c4", "s1", "CONTAINS", "t2")], links={"t2": {"c4": ("s1", "CONTAINS")}})
+    assert ops == [] and (res[0]["resolved_op"], res[0]["matched_entity_id"]) == ("unchanged", None)
+    assert set(res[0]["mentions"]) >= {"s2", "t2"}
+
+
+def test_an_ensure_link_the_target_holds_is_unchanged_whatever_its_row_says():
+    ops, res = _resolve([_edge(0, "s1", "CONTAINS", "t2", op="ensure", properties={"since": "2024"})],
+                        edges=[("c4", "s1", "CONTAINS", "t2")], links={"t2": {"c4": ("s1", "CONTAINS")}})
+    assert ops == [] and (res[0]["resolved_op"], res[0]["matched_entity_id"]) == ("unchanged", "c4")
+
+
+def test_an_ensure_link_to_a_child_in_no_place_is_made():
+    ops, res = _resolve([_edge(0, "t3", "BELONGS_TO", "s1", op="ensure")])
+    new = _derived("t3", "s1", "BELONGS_TO")
+    assert ops == [{"op": "create", "entity_kind": "edge", "entity_id": new,
+                    "payload": _held("t3", "BELONGS_TO", "s1")}]
+    assert res[0]["resolved_op"] == "create"
+
+
+def test_an_ensure_link_after_a_row_that_placed_its_child_elsewhere_is_unchanged_not_refused():
+    ops, res = _resolve([_edge(0, "s1", "CONTAINS", "t3"), _edge(1, "s2", "CONTAINS", "t3", op="ensure")])
+    assert [o["op"] for o in ops] == ["create"]
+    assert (res[0]["resolved_op"], res[1]["resolved_op"]) == ("create", "unchanged")

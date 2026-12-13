@@ -155,6 +155,54 @@ def _stale(row: Mapping[str, Any], eid: str, hash_of: Mapping[str, str],
     return bases.get((eid, at))
 
 
+def _arrived(row: Mapping[str, Any], eid: str, hash_of: Mapping[str, str],
+             bases: Mapping[tuple, dict]) -> Optional[dict]:
+    """A view package's row whose ``baseVersion`` this graph doesn't hold (its source changed
+    the entity since an earlier package): the version it arrived at with that package — the newest
+    of its ``priorVersions`` this graph holds — when the entity has changed here since, to merge
+    from, so the changes made here are kept. None when it hasn't changed here since it arrived (the
+    row applies as it stands), or never arrived (as for any row from elsewhere)."""
+    head = hash_of.get(eid)
+    if head is None:
+        return None
+    for prior in row.get("priorVersions") or ():
+        if prior == head:
+            return None
+        base = bases.get((eid, prior))
+        if base is not None:
+            return base
+    return None
+
+
+_BLANK = (None, "", [], {})
+
+
+def _moved_on(row: Mapping[str, Any], eid: str, hash_of: Mapping[str, str],
+              bases: Mapping[tuple, dict], said: Mapping[str, Any], cur: Mapping[str, Any],
+              fields: Sequence[str]) -> bool:
+    """A delete row exported from another graph — its baseVersion a version this graph doesn't
+    hold, as a promotion's removals carry — whose entity here no longer reads as the row says it
+    did (``said``, its payload; ``fields``, what one carries): changed here since it arrived, so
+    the removal isn't the row's to make. Compared both ways (a property added here counts), blank
+    as absent; the urn is its identity, not its content."""
+    at = row.get("baseVersion")
+    if not at or not cur or eid not in hash_of or hash_of[eid] == at or (eid, at) in bases:
+        return False
+    for field in [f for f in fields if f != "urn"] + ["tags", "properties"]:
+        a, b = said.get(field), cur.get(field)
+        if field == "properties":
+            a = {k: v for k, v in (a or {}).items() if v not in _BLANK}
+            b = {k: v for k, v in (b or {}).items() if v not in _BLANK}
+            if a.keys() != b.keys() or not all(_scalar_eq(v, b[k]) for k, v in a.items()):
+                return True
+        elif field == "tags":
+            if set(a or []) != set(b or []):
+                return True
+        elif (a in _BLANK) != (b in _BLANK) or (a not in _BLANK and not _scalar_eq(a, b)):
+            return True
+    return False
+
+
 def _rebase(patch: Mapping[str, Any], base: Mapping[str, Any],
             cur: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
     """patch cut to its user's own edits since base, the version its row was exported at,
@@ -195,8 +243,17 @@ def _changed_since(fields: List[str]) -> str:
             "baseVersion to overwrite")
 
 
+def _changed_both(fields: List[str]) -> str:
+    """A promotion's row merged from the version it last arrived at (:func:`_arrived`), clashing."""
+    return (f"changed both here and where this file was made since it last arrived: "
+            f"{', '.join(fields)} — change it here, or in the source and promote again")
+
+
 _STALE_DELETE = ("changed since you exported it — export again, or clear baseVersion to delete it "
                  "anyway")
+#: A removal from another environment (a promotion's) whose entity changed here since it arrived.
+_MOVED_ON_DELETE = ("changed here since it arrived from where this file was made, so it's kept — "
+                    "delete it here if it should go")
 
 
 #: A delete of what the graph doesn't hold — deleted already (a delta sent again), or never there:
@@ -826,7 +883,7 @@ def resolve_rows(
                                            code=ambiguous[0],
                                            mentions=[] if row.get("op") == "delete" else named_too))
             continue
-        if (require_identifier and row.get("op") == "upsert" and by != "entity_id" and not row_urn
+        if (require_identifier and row.get("op") in ("upsert", "ensure") and by != "entity_id" and not row_urn
                 and not (identity_prop and key_value(props.get(identity_prop)))):
             # Found by its qualifiedName or a team key, or new: the thing would be left (or made)
             # with no identifier of its own for the next file to find it by.
@@ -840,6 +897,10 @@ def resolve_rows(
                                                reasons=[_named_already(first, "node")]))
             elif matched_eid and _stale(row, matched_eid, hash_of, bases) is not None:
                 resolutions.append(_resolution(row, "invalid", matched_eid, reasons=[_STALE_DELETE],
+                                               code="changed_since_export"))
+            elif matched_eid and _moved_on(row, matched_eid, hash_of, bases, _node_payload(row),
+                                           after.get(matched_eid) or current.get(matched_eid), _NODE_FIELDS):
+                resolutions.append(_resolution(row, "invalid", matched_eid, reasons=[_MOVED_ON_DELETE],
                                                code="changed_since_export"))
             elif matched_eid:
                 ops.append({"op": "delete", "entity_kind": "node", "entity_id": matched_eid, "payload": None})
@@ -896,7 +957,7 @@ def resolve_rows(
                         and key_value(held[identity_prop]) != cur.get("urn")):
                     np["properties"] = {k: v for k, v in held.items() if k != identity_prop}
             clash = keys.clash(np.get("entityType") or cur.get("entityType"), props,
-                               but=matched_eid) if keys else None
+                               but=matched_eid) if keys and row.get("op") != "ensure" else None
             if clash:
                 resolutions.append(_resolution(row, "invalid", matched_eid, reasons=[clash],
                                                code="duplicate_value"))
@@ -909,18 +970,25 @@ def resolve_rows(
                     u2e.setdefault(name, matched_eid)
             if fallback and row_urn:
                 urn_hits.setdefault(row_urn, matched_eid)
+            if row.get("op") == "ensure":                         # a view package's container:
+                seen.setdefault(matched_eid, row.get("_row_index"))   # the target's stays as it is
+                resolutions.append(_resolution(row, "unchanged", matched_eid, reasons=notes))
+                continue
             np, unclear = _settle_dates(np, cur)
             if unclear:
                 resolutions.append(_resolution(row, "invalid", matched_eid, code="ambiguous_date",
                                                reasons=[_unclear_dates(unclear, np.get("properties") or {})]))
                 continue
-            base = _stale(row, matched_eid, hash_of, bases)
+            base, arrived = _stale(row, matched_eid, hash_of, bases), False
+            if base is None:                                      # a promotion's, changed here too
+                base = _arrived(row, matched_eid, hash_of, bases)
+                arrived = base is not None
             if base is not None:                                  # changed since it was exported
                 np, clashes = _rebase(np, base, cur)
                 if clashes:                                   # a second row's clash is its own
                     resolutions.append(_resolution(row, "invalid", matched_eid, reasons=[
                         _named_already(first, "node") if first is not None
-                        else _changed_since(clashes), *notes],
+                        else (_changed_both if arrived else _changed_since)(clashes), *notes],
                         code="named_already" if first is not None else "changed_since_export"))
                     continue
             changed = _changed_fields(np, cur)
@@ -1128,6 +1196,11 @@ def resolve_rows(
             elif matched_eid and _stale(row, matched_eid, hash_of, bases) is not None:
                 resolutions.append(_resolution(row, "invalid", matched_eid, reasons=[_STALE_DELETE],
                                                code="changed_since_export"))
+            elif matched_eid and _moved_on(row, matched_eid, hash_of, bases, _edge_payload(row, seid, teid),
+                                           after.get(matched_eid) or current.get(matched_eid),
+                                           ("edgeType", "confidence")):
+                resolutions.append(_resolution(row, "invalid", matched_eid, reasons=[_MOVED_ON_DELETE],
+                                               code="changed_since_export"))
             elif matched_eid:
                 ops.append({"op": "delete", "entity_kind": "edge", "entity_id": matched_eid, "payload": None})
                 resolutions.append(_resolution(row, "delete", matched_eid))
@@ -1147,7 +1220,8 @@ def resolve_rows(
             here = placed.get(child)
             first_place = here or min(((earlier[link], p, t) for link, (p, t) in
                                        (links.get(child) or {}).items() if link in earlier), default=None)
-            if first_place is not None and first_place[1:] != (parent, key[2]):
+            if (first_place is not None and first_place[1:] != (parent, key[2])
+                    and row.get("op") != "ensure"):
                 resolutions.append(_resolution(row, "invalid", None, code="placed_already", reasons=[
                     _placed_already(first_place[0], _end_named(row, "source" if up else "target"),
                                     first_place[1], first_place[2])], mentions=ends))
@@ -1155,6 +1229,14 @@ def resolve_rows(
             if here is None:
                 moving = sorted(link for link in (links.get(child) or {})
                                 if link != matched_eid and link not in gone)
+        if row.get("op") == "ensure" and (matched_eid or moving
+                                          or (up is not None and first_place is not None)):
+            # A view package's link above its entities: the target's stays as it is — the link,
+            # and a place its child already has, here or by an earlier row.
+            if matched_eid:
+                seen.setdefault(matched_eid, row.get("_row_index"))
+            resolutions.append(_resolution(row, "unchanged", matched_eid, mentions=ends))
+            continue
         if matched_eid:
             ep = _edge_payload(row, seid, teid)
             # The matched edge keeps its spelling: a case variant is the same edge, not a retype.
@@ -1167,13 +1249,16 @@ def resolve_rows(
                                                reasons=[_unclear_dates(unclear, ep.get("properties") or {})],
                                                mentions=ends))
                 continue
-            base = _stale(row, matched_eid, hash_of, bases)
+            base, arrived = _stale(row, matched_eid, hash_of, bases), False
+            if base is None:                              # a promotion's, changed here too
+                base = _arrived(row, matched_eid, hash_of, bases)
+                arrived = base is not None
             if base is not None:                          # changed since it was exported
                 ep, clashes = _rebase(ep, base, cur)
                 if clashes:
                     resolutions.append(_resolution(row, "invalid", matched_eid, reasons=[
                         _named_already(first, "edge") if first is not None
-                        else _changed_since(clashes)],
+                        else (_changed_both if arrived else _changed_since)(clashes)],
                         code="named_already" if first is not None else "changed_since_export",
                         mentions=ends))
                     continue

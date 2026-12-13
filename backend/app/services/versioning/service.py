@@ -1145,6 +1145,21 @@ def _move_not_made(ps) -> None:
     ps.last_error = f"the move to '{key}' was not made: another graph projects into it"
 
 
+async def source_drafts(s, commits: Sequence[Any]) -> Dict[str, Dict[str, Optional[str]]]:
+    """``{commit id: {source_draft_name, source_draft_note}}`` for the published revisions among
+    ``commits`` (each with ``id``, ``kind`` and ``source_branch_id``): the draft each came from, and
+    what that draft says of itself — a promotion's says where its data came from. Drafts are never
+    deleted, so a revision keeps its origin after the draft's changes are pruned."""
+    of = {c.id: c.source_branch_id for c in commits if c.kind == "squash_publish" and c.source_branch_id}
+    if not of:
+        return {}
+    said = {b.id: b for b in (await s.execute(
+        select(BranchORM.id, BranchORM.name, BranchORM.description)
+        .where(BranchORM.id.in_(set(of.values()))))).all()}
+    return {cid: {"source_draft_name": said[bid].name, "source_draft_note": said[bid].description}
+            for cid, bid in of.items() if bid in said}
+
+
 class GraphVersioningService:
     """Service over the ``graphver`` store.  Each public method is one
     transaction (via :func:`db.graphver_session`) unless a session is passed."""
@@ -8655,7 +8670,14 @@ class GraphVersioningService:
             if viewer is not None and originating_view_id is not None and not published_only:
                 ok = await self._readable_branch_ids(s, [r.branch_id for r in rows], viewer)
                 rows = [r for r in rows if r.branch_id in ok]
-            return [self._commit_meta(r) for r in rows], has_more
+            # A published revision names the draft it came from (source_drafts).
+            drafts = await source_drafts(s, rows)
+            out = []
+            for r in rows:
+                meta = self._commit_meta(r)
+                meta.update(drafts.get(r.id, {}))
+                out.append(meta)
+            return out, has_more
 
     async def squashed_commits(
         self, *, graph_id: str, commit_id: str, limit: int = 100, offset: int = 0,

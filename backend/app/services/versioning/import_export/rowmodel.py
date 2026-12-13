@@ -8,7 +8,8 @@ One shared column schema across every format (xlsx/csv/tsv/ndjson/json):
     edge core       : edgeType, sourceQualifiedName, targetQualifiedName, sourceUrn, targetUrn,
                       source_entity_id, target_entity_id, confidence
     properties      : dynamic ``prop.<name>`` columns + a ``properties_json`` overflow
-    op              : ``_op`` (blank = upsert, ``delete`` = delete)
+    op              : ``_op`` (blank = upsert, ``delete`` = delete, ``ensure`` = create only if
+                      absent: what is already there is left exactly as it is)
     informational   : parentUrn, parentName, parentType, path, pathUrns — where a node sits, as an
                       export may write it; never read
 
@@ -98,7 +99,7 @@ def normalize(raw: Dict[str, Any], kind: str, *, native: bool = False) -> Dict[s
     comes from a view package, whose lines may be format 2 (an object ``payload``) — only there:
     in a plain NDJSON import a ``payload`` key is the user's own column, not a format."""
     out: Dict[str, Any] = {"kind": kind}
-    # ``_op`` accepts only blank/'upsert' or 'delete'. An unexpected value almost always means the
+    # ``_op`` accepts only blank/'upsert', 'delete' or 'ensure'. An unexpected value almost always means the
     # user's columns are shifted (e.g. a property value that fell into the _op slot) — flag it as
     # invalid rather than silently swallowing it as an upsert (which would drop their edit).
     _op = str(raw.get("_op") or "").strip().lower()
@@ -106,16 +107,23 @@ def normalize(raw: Dict[str, Any], kind: str, *, native: bool = False) -> Dict[s
         out["op"] = "upsert"
     elif _op == "delete":
         out["op"] = "delete"
+    elif _op == "ensure":
+        out["op"] = "ensure"
     else:
         out["op"] = "invalid"
         out["op_error"] = (
             f"unexpected _op value {str(raw.get('_op')).strip()!r} — the _op column only accepts "
-            "blank or 'delete'; a property value here usually means your columns are shifted")
+            "blank, 'delete' or 'ensure'; a property value here usually means your columns are shifted")
     # Identity is always carried (empty string for a brand-new row) so the resolver can tell
     # "no id supplied → create" from "id supplied → match".
     out["entity_id"] = str(raw.get("entity_id") or "").strip()
     if not _blank(raw.get("baseVersion")):
         out["baseVersion"] = _clean(raw["baseVersion"])
+    priors = raw.get("priorVersions")
+    if isinstance(priors, list):
+        priors = [str(h).strip() for h in priors if isinstance(h, str) and h.strip()]
+        if priors:
+            out["priorVersions"] = priors
     if native and isinstance(raw.get("payload"), dict):
         _expand_payload(out, raw, kind)
         return out

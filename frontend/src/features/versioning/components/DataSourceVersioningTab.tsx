@@ -39,6 +39,7 @@ import { UpdateFromParentButton } from './UpdateFromParentButton'
 import { kindMeta } from '../model/commitKind'
 import { actorName, ownerName } from '../model/branchVocab'
 import { CommitProvenance } from './CommitProvenance'
+import { FromDraft } from './FromDraft'
 
 // A missing actor (e.g. a genesis/import commit) is "system" — distinct from an actor id
 // that failed to resolve to a name (which falls back to 'Unknown' via ownerName).
@@ -352,6 +353,11 @@ export function DataSourceVersioningTab({ wsId, dataSourceId, itemCount, label }
               const stats = (c.stats ?? {}) as Record<string, number>
               const total = (stats.create ?? 0) + (stats.update ?? 0) + (stats.delete ?? 0)
               const kind = kindMeta(c.kind)
+              // A published revision's draft, when it says more than the message already does:
+              // its name, and its note (a promotion's says where its data came from).
+              const draftName = (c.source_draft_name as string | null | undefined)?.trim() || null
+              const draftNote = (c.source_draft_note as string | null | undefined)?.trim() || null
+              const fromDraft = draftName && draftName !== c.message ? draftName : null
               return (
                 <li key={(c.commit_id as string) ?? i} className="relative">
                   <span className="absolute -left-[1.36rem] top-0.5 w-2.5 h-2.5 rounded-full bg-accent-lineage ring-2 ring-canvas-elevated" />
@@ -378,6 +384,7 @@ export function DataSourceVersioningTab({ wsId, dataSourceId, itemCount, label }
                       </>
                     )}
                   </p>
+                  {(fromDraft || draftNote) && <FromDraft name={fromDraft} note={draftNote} />}
                 </li>
               )
             })}

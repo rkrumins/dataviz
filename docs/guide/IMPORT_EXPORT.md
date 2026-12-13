@@ -540,10 +540,14 @@ them as you choose, as it does for any View.
 Drop a `.view-package.zip` in the same place. The journey is the same, with one
 more step:
 
-- **Data.** The package's data goes into a **new draft** of the data source you
-  chose — it only adds and updates, never deletes, and nothing is live yet. You
-  see how many entities are new, updated or unchanged, and anything that couldn't
-  be applied.
+- **Data.** Before anything is written, the step says what the data will do in
+  the data source you chose: how many entities and relationships it adds,
+  updates, removes and leaves as they are, what it removes by name, and any row
+  that won't apply. The data then goes into a **new draft** of that data source,
+  so nothing is live yet. It adds and updates; it removes something only when
+  you carry the removals made where the package came from (see below). You see
+  how many entities are new, updated, removed or unchanged, and anything that
+  couldn't be applied.
 - **Match** then checks the View against that draft, so the entities the data just
   brought count as found, and the View goes into the **same draft**. Publish the
   draft, or send it for review, and the View and its data go live together.
@@ -569,18 +573,63 @@ keeps its own id, so importing it again updates it rather than making a copy.
 To promote:
 
 1. In dev, export the View with its data.
-2. In UAT, import the package into the data source with **Update**. Review the
-   draft it makes, then publish it.
-3. Export from UAT and import into prod the same way.
+2. In UAT, import the package into the data source that already has the View.
+   The **Data** step says what it will do there before you start.
+3. If dev deleted something the View held, turn on **Also remove what was
+   deleted in dev** to remove it in UAT too. The switch names the environment
+   the package came from. The step lists what goes, and asks you to confirm when
+   it is a lot.
+4. Review the draft it makes, then publish it, or send it for review.
+5. Export from UAT and import into prod the same way.
 
-Importing the same package again changes only what changed. Some things don't
-travel:
+Importing the same package again changes only what changed.
 
-- **Deletions.** A package only adds and updates. Delete in UAT or prod what
-  you deleted in dev.
-- **What sits above a View's entities.** A package of one View carries what the
-  View places. The containers above them come only with a package of the whole
-  data source.
+**Edits made in the target are kept.** Someone may change an entity in UAT
+after it was promoted. The next promotion then merges instead of overwriting:
+dev's changes since the last promotion apply, and UAT's own changes stay, field
+by field and property by property. If dev and UAT changed the same field
+differently, the entity is listed under **Needs fixing**, naming the field, and
+kept as UAT has it. Change it in UAT, or change it in dev and promote again.
+This needs the target to have imported an earlier package of the same View, one
+of its last 20. Otherwise the package's values are set as they are.
+
+**Dev's changes arrive as one step.** A promotion is squashed, like
+`git merge --squash`. However many times dev changed an entity, UAT gets one
+step, from its own value to dev's latest, and the whole promotion is one
+published revision. Dev's in-between values, and who made each one and when,
+stay in dev's history.
+
+**What dev deleted.** A package of one View carries what dev deleted of what
+the View held when it was last exported as a package. **Also remove what was
+deleted in dev** is off by default. Turned on, it removes those in the target, with what they
+contain and their relationships, as in dev. It never removes:
+
+- what dev only took out of the View but still has, which other Views may show;
+- what exists only in the target, such as entities added in UAT;
+- anything the target changed since it was promoted. That one is listed under
+  **Needs fixing** and kept, for you to decide.
+
+Every removal is a version, so a draft or a past revision can bring it back.
+
+**The containers above a View's entities.** A package of one View carries the
+containers its entities sit in, up to the top. The target creates any it is
+missing, and leaves alone any it already has, with their own properties and
+place. A target older than this version can't read those rows: it lists them
+under **Needs fixing** and imports the rest.
+
+**Where it came from.** The promotion's draft is named for what it brings, such
+as *Promote: Finance lineage v7 from dev*, and its description says where the
+data came from: the environment, the View and its version, the package file,
+who exported it and when, and the removals it carries. The revision it
+publishes keeps that: the data source's history, and each entity's own history,
+show the draft each published revision came from, with its description. The
+View's own version history
+travels in the package, with each version's author and message.
+
+Some things don't travel:
+
+- **A whole data source's package** only adds and updates. Delete in the
+  target what you deleted in the source.
 - **References to other Views.** A View that reads another View's entities
   needs that View imported too.
 

@@ -52,7 +52,7 @@ import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 from sqlalchemy import (BigInteger, Text, and_, any_, bindparam, delete, exists, false, func, null,
                         or_, select, text, tuple_)
@@ -2147,6 +2147,13 @@ class ImportWorker:
                     .where(NodeVersionORM.graph_id == graph_id,
                            NodeVersionORM.branch_id == branch_id,
                            NodeVersionORM.entity_id.in_(chunk), NodeVersionORM.op == "create"))).all())
+            # The containers a view package carries above its entities (``_op: ensure``), made here
+            # or already here: never one of the view's roots, nor a parent that makes a root a child.
+            context = set((await s.execute(_with_raw(
+                select(ImportRowORM.matched_entity_id)
+                .where(ImportRowORM.job_id == job_id, ImportRowORM.kind == "node",
+                       ImportRowORM.resolved_op.in_(("create", "unchanged")),
+                       _RAW["op"].astext == "ensure")))).scalars().all())
             edge_ids = (await s.execute(select(ImportRowORM.matched_entity_id)
                                         .where(*created, ImportRowORM.kind == "edge"))).scalars().all()
             edges = []
@@ -2161,8 +2168,8 @@ class ImportWorker:
             {"eid": eid, "urn": stored.get(eid) or urn, "layer_signal": signal, "entity_type": etype,
              "display_name": name, "tags": tags,
              "properties": {k: v for k, v in (props or {}).items() if v != PROP_DELETE}}
-            for eid, urn, signal, etype, name, tags, props in nodes]
-        self.batch_edge_facts = [tuple(edge) for edge in edges]
+            for eid, urn, signal, etype, name, tags, props in nodes if eid not in context]
+        self.batch_edge_facts = [tuple(edge) for edge in edges if not context.intersection(edge[:2])]
 
     async def _delete_absent(self, job_id, snap, graph_id, branch_id, actor) -> int:
         """Replace mode: the file is the authoritative snapshot for its scope, so every entity in
@@ -2460,10 +2467,19 @@ async def _bases(snap, kind: str, rows, hash_of: Dict[str, str]) -> Dict[tuple, 
     """``{(entity id, baseVersion): payload}``: the versions stale rows were exported at — rows
     naming a live entity by its id with a ``baseVersion`` its head has since moved past — that
     this graph holds, in any of its layers. Bounded by the window; a version it doesn't hold
-    (another graph's export) is left out, and its row applies as it stands."""
-    wanted = sorted({(r["entity_id"], r["baseVersion"]) for r in rows
-                     if r.get("baseVersion") and r.get("entity_id") in hash_of
-                     and hash_of[r["entity_id"]] != r["baseVersion"]})
+    (another graph's export) is left out, and its row applies as it stands. A view package's row
+    also asks for its ``priorVersions`` newer than the head (``resolve._arrived``)."""
+    asked: Set[tuple] = set()
+    for r in rows:
+        eid, at = r.get("entity_id"), r.get("baseVersion")
+        if not at or eid not in hash_of or hash_of[eid] == at:
+            continue
+        asked.add((eid, at))
+        for prior in r.get("priorVersions") or ():
+            if prior == hash_of[eid]:
+                break
+            asked.add((eid, prior))
+    wanted = sorted(asked)
     if not wanted:
         return {}
     model = NodeVersionORM if kind == "node" else EdgeVersionORM
