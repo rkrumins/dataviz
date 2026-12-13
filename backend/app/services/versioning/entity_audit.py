@@ -35,7 +35,6 @@ __all__ = [
     "entity_summary",
     "entity_history_page",
     "entity_revision",
-    "source_drafts",
 ]
 
 HISTORY_DEFAULT_LIMIT = 50
@@ -269,21 +268,6 @@ async def entity_summary(
         return out
 
 
-async def source_drafts(s, commits: Sequence[Any]) -> Dict[str, Dict[str, Optional[str]]]:
-    """``{commit id: {source_draft_name, source_draft_note}}`` for the published revisions among
-    ``commits`` (each with ``id``, ``kind`` and ``source_branch_id``): the draft each came from, and
-    what that draft says of itself — a promotion's says where its data came from. Drafts are never
-    deleted, so a revision keeps its origin after the draft's changes are pruned."""
-    of = {c.id: c.source_branch_id for c in commits if c.kind == "squash_publish" and c.source_branch_id}
-    if not of:
-        return {}
-    said = {b.id: b for b in (await s.execute(
-        select(BranchORM.id, BranchORM.name, BranchORM.description)
-        .where(BranchORM.id.in_(set(of.values()))))).all()}
-    return {cid: {"source_draft_name": said[bid].name, "source_draft_note": said[bid].description}
-            for cid, bid in of.items() if bid in said}
-
-
 async def entity_history_page(
     svc, *, graph_id: str, entity_id: str, branch_id: Optional[str] = None, scope: str = "all",
     limit: int = HISTORY_DEFAULT_LIMIT, before: Optional[str] = None, include_payload: bool = False,
@@ -329,6 +313,7 @@ async def entity_history_page(
                 select(CommitORM.id, CommitORM.kind, CommitORM.message, CommitORM.source_branch_id).where(
                     CommitORM.graph_id == graph_id, CommitORM.id.in_(commit_ids)))).all()
             commits = {c.id: (c.kind, c.message) for c in found}
+            from .service import source_drafts
             drafts = await source_drafts(s, found)
 
         versions: List[dict] = []
