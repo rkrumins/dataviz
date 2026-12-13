@@ -80,6 +80,22 @@ def _segment(value: str) -> str:
     return quote(text, safe="")
 
 
+#: One connection pool per platform URL (and event loop) for the whole process: building
+#: a client loads the certificate store, which cost a busy replica a quarter of its CPU,
+#: and a shared pool keeps connections open between turns. Each person's credentials go
+#: on each request, never on the pool.
+_POOLS: dict[tuple[str, asyncio.AbstractEventLoop], httpx.AsyncClient] = {}
+
+
+def _pool(base_url: str) -> httpx.AsyncClient:
+    key = (base_url, asyncio.get_running_loop())
+    client = _POOLS.get(key)
+    if client is None or client.is_closed:
+        client = _POOLS[key] = httpx.AsyncClient(
+            base_url=base_url, limits=httpx.Limits(max_connections=None, max_keepalive_connections=100))
+    return client
+
+
 class PlatformClient:
     """One person's view of the platform, for one turn."""
 
@@ -89,28 +105,26 @@ class PlatformClient:
         correlation_id: Optional[str] = None,
     ) -> None:
         self.delegation = delegation
-        headers = {"Authorization": f"Bearer {delegation}", "Accept": "application/json"}
+        self._base_url = base_url.rstrip("/")
+        self._headers = {"Authorization": f"Bearer {delegation}", "Accept": "application/json"}
         if correlation_id:
-            headers["X-Request-ID"] = correlation_id
-        self._client = httpx.AsyncClient(
-            base_url=base_url.rstrip("/"), headers=headers,
-            timeout=httpx.Timeout(timeout, connect=5.0), transport=transport,
-        )
-        self._anonymous = httpx.AsyncClient(
-            base_url=base_url.rstrip("/"), timeout=httpx.Timeout(10.0, connect=5.0),
-            transport=transport,
-        )
+            self._headers["X-Request-ID"] = correlation_id
+        self._timeout = httpx.Timeout(timeout, connect=5.0)
+        # A transport given (tests): a client of its own, closed with this one.
+        self._own = httpx.AsyncClient(base_url=self._base_url, transport=transport) if transport else None
 
     async def aclose(self) -> None:
-        await self._client.aclose()
-        await self._anonymous.aclose()
+        if self._own is not None:
+            await self._own.aclose()
 
     async def _call(self, method: str, path: str, *, params=None, json=None,
                     anonymous: bool = False) -> Any:
-        client = self._anonymous if anonymous else self._client
+        client = self._own or _pool(self._base_url)
         clean = {k: v for k, v in (params or {}).items() if v is not None and v != ""}
         try:
-            response = await client.request(method, path, params=clean, json=json)
+            response = await client.request(
+                method, path, params=clean, json=json, headers=None if anonymous else self._headers,
+                timeout=httpx.Timeout(10.0, connect=5.0) if anonymous else self._timeout)
         except httpx.TimeoutException as exc:
             raise PlatformError(504, "timeout", "The platform took too long to answer.") from exc
         except httpx.HTTPError as exc:

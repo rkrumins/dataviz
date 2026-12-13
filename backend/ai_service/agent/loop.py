@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from sqlalchemy import select
+from sqlalchemy.exc import TimeoutError as DatabasePoolTimeout
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -420,6 +421,9 @@ async def run_turn(
         turn.error("busy" if exc.code == "busy" else "llm_error", _llm_message(exc))
     except PlatformError as exc:
         turn.error("platform_error", exc.for_model())
+    except DatabasePoolTimeout:
+        logger.warning("AI turn found no free database connection")
+        turn.error("busy", _llm_message(LlmError("busy", "no database connection")))
     except Exception:  # noqa: BLE001
         logger.exception("AI turn failed")
         turn.error("internal", "Something went wrong answering that. Try again.")

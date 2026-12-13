@@ -26,7 +26,7 @@ import logging
 import os
 import socket
 import time
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import AsyncIterator, Coroutine, Optional
@@ -156,39 +156,58 @@ async def finish(session, turn: Turn) -> None:
         row.heartbeat_at = row.finished_at = _now()
 
 
+#: The turns beating on this replica, and the one task that beats for all of them: one
+#: write a beat for the replica, not one per answer (two hundred at once were two hundred
+#: transactions a second, enough to empty the connection pool).
+_beating: dict[str, Turn] = {}
+_beater: Optional[asyncio.Task] = None
+
+
 @asynccontextmanager
 async def beating(turn: Turn) -> AsyncIterator[None]:
     """While the turn runs: save its heartbeat and snapshot, and stop it when
     asked from another replica."""
-    task = asyncio.create_task(_beat(turn))
+    global _beater
+    _beating[turn.message_id] = turn
+    if _beater is None or _beater.done() or _beater.get_loop() is not asyncio.get_running_loop():
+        _beater = asyncio.create_task(_beat())
     try:
         yield
     finally:
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        _beating.pop(turn.message_id, None)
 
 
-async def _beat(turn: Turn) -> None:
-    saved = -1
-    while True:
+async def _beat() -> None:
+    """Every beat, in one transaction: each running turn's heartbeat, the
+    snapshot of each that has moved on, and which were asked to stop. Ends
+    when no turn is left; the next to start starts it again."""
+    saved: dict[str, int] = {}
+    while _beating:
         await asyncio.sleep(HEARTBEAT_SECONDS)
-        seq = turn.seq
-        values: dict = {"heartbeat_at": _now()}
-        if seq != saved:
-            values["snapshot"] = json.dumps(turn.snapshot(), default=str)
+        live = dict(_beating)
+        if not live:
+            return
+        moved = {i: (t.seq, json.dumps(t.snapshot(), default=str))
+                 for i, t in live.items() if t.seq != saved.get(i)}
         try:
             async with session_scope() as session:
-                asked = await session.scalar(
+                rows = (await session.execute(
                     update(AiTurnORM)
-                    .where(AiTurnORM.id == turn.message_id, AiTurnORM.status == "running")
-                    .values(**values).returning(AiTurnORM.cancel_requested))
-            saved = seq
+                    .where(AiTurnORM.id.in_(list(live)), AiTurnORM.status == "running")
+                    .values(heartbeat_at=_now())
+                    .returning(AiTurnORM.id, AiTurnORM.cancel_requested))).all()
+                for turn_id, (_, snapshot) in moved.items():
+                    await session.execute(
+                        update(AiTurnORM)
+                        .where(AiTurnORM.id == turn_id, AiTurnORM.status == "running")
+                        .values(snapshot=snapshot))
         except Exception as exc:  # noqa: BLE001 — a missed beat is not a failed answer
             logger.warning("AI turn heartbeat failed: %s", exc)
             continue
-        if asked:
-            stop(turn.message_id)
+        saved = {i: seq for i, seq in {**saved, **{i: m[0] for i, m in moved.items()}}.items() if i in _beating}
+        for turn_id, asked in rows:
+            if asked:
+                stop(turn_id)
 
 
 async def settle_if_stale(session, row: AiTurnORM) -> bool:

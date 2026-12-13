@@ -193,6 +193,33 @@ async def test_stop_asked_of_another_replica_reaches_the_turn_through_its_heartb
     assert events[-1][:2] == ("done", {"status": "stopped"})
 
 
+async def test_one_heartbeat_write_a_beat_for_every_answer_on_the_replica(world, monkeypatch):
+    """Two hundred answers at once were two hundred writes a second: now one a beat."""
+    monkeypatch.setattr(turns, "HEARTBEAT_SECONDS", 0.05)
+    writes = []
+    real = turns.session_scope
+
+    def counting():
+        writes.append(1)
+        return real()
+
+    monkeypatch.setattr(turns, "session_scope", counting)
+    model = slow(world, [None, None, "One.", "Two."])
+    async with client(world.app) as c:
+        asks = [asyncio.create_task(c.post("/chat/stream", json={"message": f"q{i}", "context": CONTEXT},
+                                           headers=HEADERS)) for i in range(2)]
+        for _ in range(500):                 # both answers waiting on the model
+            if None not in model.replies:
+                break
+            await asyncio.sleep(0.01)
+        writes.clear()
+        await asyncio.sleep(0.5)             # about ten beats, nothing else writing
+        during = len(writes)
+        model.release.set()
+        await asyncio.gather(*asks)
+    assert 2 <= during <= 12                 # not two a beat
+
+
 # ── Turns whose replica went away ───────────────────────────────────────
 
 
@@ -277,6 +304,20 @@ async def test_a_busy_refusal_leaves_an_existing_conversation_as_it_was(world):
     events = await chat(world.app, {"message": "again", "conversationId": conversation_id, "context": CONTEXT})
     assert of(events, "error")[0]["code"] == "busy"
     assert len(await rows(AiMessageORM, conversation_id=conversation_id)) == 2
+
+
+async def test_a_full_database_pool_reads_as_busy_not_as_a_failure(world, monkeypatch):
+    """Overloaded, the service runs out of database connections: say so, as for the model."""
+    from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+    async def full(*args, **kwargs):
+        raise PoolTimeout("QueuePool limit of size 8 overflow 4 reached")
+
+    monkeypatch.setattr(agent_loop, "_usage_today", full)
+    world.script(["Hello."])
+    events = await chat(world.app, {"message": "hi", "context": CONTEXT})
+    assert of(events, "error") == [{"code": "busy", "message": agent_loop._llm_message(
+        agent_loop.LlmError("busy", ""))}]
 
 
 async def test_answers_whose_replica_went_away_do_not_count(world):

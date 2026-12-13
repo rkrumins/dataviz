@@ -372,3 +372,33 @@ async def test_counts_start_no_round_that_would_end_past_the_budget(monkeypatch,
     finally:
         await client.aclose()
     assert clock[0] == 7 * rounds and out["complete"] is False
+
+
+async def test_platform_clients_share_one_pool_and_send_their_own_person(monkeypatch):
+    """Building a client loads the certificate store: one pool for the process, each
+    person's credentials on each request."""
+    import httpx
+
+    from backend.ai_service import platform_client
+
+    seen = []
+    transport = httpx.MockTransport(lambda r: seen.append(r.headers.get("authorization")) or httpx.Response(200, json={}))
+    built = []
+    real = httpx.AsyncClient
+
+    def counting(*args, **kwargs):
+        built.append(kwargs)
+        return real(*args, **{**kwargs, "transport": transport})
+
+    monkeypatch.setattr(platform_client, "_POOLS", {})
+    monkeypatch.setattr(platform_client.httpx, "AsyncClient", counting)
+    ann = platform_client.PlatformClient("http://viz:8000", "ann-token")
+    bob = platform_client.PlatformClient("http://viz:8000/", "bob-token")
+    await ann.get_view("v1")
+    await bob.get_view("v1")
+    await ann.aclose()                       # a person's client closing leaves the pool open
+    await bob.get_view("v1")
+    await bob.branding()                     # read anonymously: no one's credentials
+    assert len(built) == 1
+    assert seen == ["Bearer ann-token", "Bearer bob-token", "Bearer bob-token", None]
+    await platform_client._POOLS.popitem()[1].aclose()

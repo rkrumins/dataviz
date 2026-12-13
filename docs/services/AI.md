@@ -287,6 +287,38 @@ What it says:
 - **Retries** carried 149 of 150 answers through a fifth of model calls failing; the one lost hit three failures in a row. A fallback connection would have answered it.
 - **Not measured here:** a real model's latency and quota, and the platform's reads under this load (each new person's first question reads the view's grounding; after that it is cached for five minutes).
 
+### On a real platform
+
+Measured on the dev stack: a real platform (one web worker), Postgres, Redis and FalkorDB, the data-lake view, and the same stand-in model. Everything ran in one 4-vCPU container: the platform, the AI service, the databases, the model and the load generator. Each person was a real platform user (a workspace viewer) asking three questions in a row. The first model call of each question made a real tool call (`--tool-first --tool …`).
+
+| Question | People at once | Model slots | Answers per second | First words, p50 / p95 | Whole answer, p50 / p95 | Ended |
+|---|---|---|---|---|---|---|
+| "What am I looking at?" (`explain_view`) | 10 | 16 | 3.1 | 1.9 s / 1.9 s | 3.2 s / 3.3 s | all answered |
+| | 50 | 16 | 4.8 | 6.5 s / 13.6 s | 7.8 s / 14.9 s | all answered |
+| | 100 | 16 | 5.1 | 15.8 s / 27.5 s | 17.1 s / 28.7 s | all answered |
+| | 200 | 16 | 5.2 | 34.3 s / 46.8 s | 35.6 s / 48.1 s | all answered |
+| "What breaks if orders changes?" (`analyze_impact`, 78 entities) | 10 | 16 | 2.4 | 2.8 s / 3.1 s | 4.1 s / 4.4 s | all answered |
+| | 50 | 16 | 5.0 | 7.7 s / 10.0 s | 9.0 s / 11.3 s | all answered |
+| | 100 | 16 | 5.2 | 16.7 s / 19.5 s | 18.0 s / 20.8 s | all answered |
+| | 200 | 16 | 5.2 | 32.2 s / 36.7 s | 33.5 s / 38.0 s | 556 answered, 44 told the assistant is busy |
+| | 200 | 128 | 10.2 | 7.7 s / 38.6 s | 9.3 s / 39.8 s | all answered |
+
+What it says:
+- **The model slots set throughput here too.** With 16 slots, a replica answered about five questions a second, as against the fake platform. At 200 at once, waits passed the 20-second queue timeout, and those people were told the assistant is busy.
+- **With the model out of the way, the platform is the limit.** At 128 slots, the platform's one web worker ran at 90% of a CPU on average, while the AI service ran at 47%. Production runs several web workers (`GUNICORN_WORKERS`).
+- **Two fixes came out of this run.**
+  - Before: each turn built its own HTTP clients for the platform, loading the certificate store each time, which was a quarter of the service's CPU. Each running answer also wrote its own heartbeat every second. At 200 at once, the service ran at 76% of a CPU, and 2 or 3 answers in 600 failed when its database connections ran out.
+  - Now: the platform clients share one connection pool, and one heartbeat a second covers every answer on a replica. A full pool reads as "busy", not as a failure.
+- **On a graph of a million entities** (`scripts/seed_large_lineage.py --scale 10`), each tool, called through the data MCP endpoint:
+
+  | Tool | Time |
+  |---|---|
+  | `explain_view` | 6.5 s; 0.05 s from its cache |
+  | `find_assets` | 3.2 s |
+  | Every other tool | under 0.3 s |
+
+  Totals that take longer than 8 s are cut short and shown as "at least N".
+
 ## Configuration
 
 Operator settings are environment variables (see [Configuration](/docs/configuration), section *AI assistant*): `AI_SERVICE_URL` and `AI_INTERNAL_TOKEN` on both sides; `AI_PLATFORM_API_URL`, `AI_EGRESS_ALLOWED_HOSTS`, `AI_OUTBOUND_TLS_CA_CERTS`, `AI_VECTOR_DB_URL`, `AI_INDEXER_API_KEY`, `AI_MAX_INFLIGHT_MODEL_CALLS`, `AI_MODEL_QUEUE_TIMEOUT_SECONDS` and the timeouts on the AI service; `AI_DELEGATION_SIGNING_KEY`, `AI_DELEGATION_TTL_SECONDS`, `AI_RATE_LIMIT` and `AI_MCP_RATE_LIMIT` on the web tier. What an administrator decides — connections, personas, data sharing, limits, retention, vocabulary, external sources — is under **Administration → AI**.
@@ -301,6 +333,30 @@ Operator settings are environment variables (see [Configuration](/docs/configura
 - **Tracing a question.** The web tier's request id travels with it: the AI service logs it on every line (`[req-…]`), passes it to the platform on every read and sends it to the model and the token endpoint as `X-Request-ID`, so one id finds a question in all three logs and at the gateway.
 - **Performance** under **Administration → AI → Usage**: time to first words and to the whole answer (typical and the slowest 1 in 20), the share that failed or was stopped, which connection answered, how much of the input the prompt cache served, and unhelpful answers per day.
 - **Knowledge state**: **Administration → AI → Knowledge** shows each collection's version, model, size, last sync and errors, and rebuilds one on request.
+- **Suggested alerts** (no rules ship with the service):
+  - `ai_breaker_open` at 1 for 5 minutes;
+  - `ai_turns_total{outcome="error"}` above 5% of turns;
+  - p95 `ai_first_token_seconds` above 10 s;
+  - `ai_model_queue_waiting` above 0 for 10 minutes;
+  - any `ai_token_mints_total{outcome="refused"}`.
+
+## Readiness checks
+
+Run on the dev stack on 13 December 2026, with a stand-in model, before going live:
+
+- **Graphs.** The business and impact questions, through the web tier, and all 12 data MCP tools, with an API key, on four kinds of graph:
+  - the data lake;
+  - an order-to-cash process flow;
+  - a generic nested graph (Root Nodes and Nodes);
+  - the Playground's retail sample, asked as a Playground member.
+
+  Every card was checked against the graph, and each tool answered in under 1 s.
+- **The AI service stopped mid-answer.** The open stream ended at once. Reconnecting after the restart gave back what had been said; after the 30-second stale limit the answer was saved as interrupted, with its partial text and "Ask again".
+- **The model gateway down.** Each question was tried three times, then answered by the fallback connection (service-account sign-in). After three failures the breaker opened, and the next question went straight to the fallback. **Usage** showed which connection answered.
+- **The token endpoint refusing.** Three questions made one sign-in attempt between them: the refusal is held for a minute. Each person was told an administrator needs to check the sign-in. Once the endpoint accepted again, the next question signed in and was answered.
+- **The graph database not answering.** With FalkorDB paused, the impact question ended in 12 s with its step marked failed and the platform's reason, not at the 90-second limit. Once FalkorDB was back, the same question answered in 3 s.
+- **Load and a million entities:** see *Capacity*.
+- **Not checked:** answer quality from a real model (see *Measuring answers*).
 
 ## Measuring answers
 
