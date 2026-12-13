@@ -213,10 +213,13 @@ async def _run() -> None:
         assert review["tooLarge"]["limit"] == 2 and review["counts"] == again["counts"]
         with pytest.raises(DiffTooLarge):
             await svc.diff_pr(pr_id=pr)
-        # ...and the whole-payload diffs the screens moved off, in either mode.
-        for mode in ("changes", "all"):
-            with pytest.raises(DiffTooLarge):
-                await svc.diff_branch_vs_base(graph_id=gid, branch_id=d, payloads=mode)
+        # ...and the whole-payload diff the screens moved off; the slim one says how many it
+        # changed, listing none, as the draft bar opens on.
+        with pytest.raises(DiffTooLarge):
+            await svc.diff_branch_vs_base(graph_id=gid, branch_id=d, payloads="all")
+        assert await svc.diff_branch_vs_base(graph_id=gid, branch_id=d, payloads="changes") == {
+            "added": [], "removed": [], "modified": [],
+            "tooLarge": {"changed": again["total"], "limit": 2}}
         with pytest.raises(DiffTooLarge):
             await svc.diff_window(graph_id=gid, branch_id=main, from_seq=0, to_seq=head)
         assert (await svc.diff_window(graph_id=gid, branch_id=main, from_seq=head - 1, to_seq=head))[

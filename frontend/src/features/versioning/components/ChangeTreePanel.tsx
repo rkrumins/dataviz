@@ -7,13 +7,14 @@
  * container's own — reads as one line until opened, then its key differences, then all of them
  * (the same `EntityDiff` the flat ChangesPanel uses).
  */
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { ChevronRight, Loader2, AlertCircle, Folder, Boxes, Spline, RefreshCw } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { ChangeOrigin } from '../model/changeModel'
 import { changeListExportUrl, type ChangeListOrigin, type DiffSummaryResponse, type DiffTreeNode } from '@/services/versioningApiService'
 import { triggerBrowserDownload } from '@/services/importExportApiService'
-import { ChangeList } from './ChangeList'
+import { ChangeList, type ChangeListInitialFilter } from './ChangeList'
+import { HoverTip } from '@/components/ui/HoverTip'
 import { PreparingNote } from './PreparingNote'
 import { ExportMenu } from './ExportMenu'
 import { STATUS_META, NodeDiffBadge } from './NodeDiffBadge'
@@ -29,64 +30,128 @@ import { formatUrnLabel } from '@/lib/urnLabels'
 
 const pluralize = (type: string, n: number) => (n === 1 || /s$/i.test(type) ? type : `${type}s`)
 
-function CountBadges({ counts }: { counts: { added: number; modified: number; removed: number } }) {
+type Counts = { added: number; modified: number; removed: number }
+
+const STATUS_WORD: Record<keyof Counts, string> = { added: 'new', modified: 'edited', removed: 'removed' }
+const CHANGE_NOUN: Record<keyof Counts, [string, string]> = {
+  added: ['addition', 'additions'], modified: ['edit', 'edits'], removed: ['removal', 'removals'],
+}
+
+/** Each count, by status; given `open`, each opens the changes it counts — of `noun`, or all of them. */
+function CountBadges({ counts, open, noun }: {
+  counts: Counts
+  open?: (status: keyof Counts) => void
+  noun?: [string, string]
+}) {
+  const label = (st: keyof Counts) => {
+    const n = counts[st]
+    return noun ? `Show the ${n.toLocaleString()} ${STATUS_WORD[st]} ${noun[n === 1 ? 0 : 1]}`
+      : `Show the ${n.toLocaleString()} ${CHANGE_NOUN[st][n === 1 ? 0 : 1]}`
+  }
   return (
     <span className="inline-flex items-center gap-1 shrink-0">
-      {counts.added > 0 && <NodeDiffBadge status="added" count={counts.added} />}
-      {counts.modified > 0 && <NodeDiffBadge status="modified" count={counts.modified} />}
-      {counts.removed > 0 && <NodeDiffBadge status="removed" count={counts.removed} />}
+      {(['added', 'modified', 'removed'] as const).map((st) => counts[st] > 0 && (
+        <Opens key={st} open={open && (() => open(st))} label={label(st)}>
+          <NodeDiffBadge status={st} count={counts[st]} />
+        </Opens>
+      ))}
     </span>
   )
 }
 
-const sumCounts = (c?: { added: number; modified: number; removed: number }) =>
-  c ? c.added + c.modified + c.removed : 0
+/** A count that, given `open`, opens what it counts. */
+function Opens({ open, label, children }: { open?: () => void; label: string; children: ReactNode }) {
+  if (!open) return <>{children}</>
+  return (
+    <HoverTip className="inline-flex" label={label} detail="Opens them in Changes">
+      <button type="button" onClick={open} aria-label={label}
+        className="inline-flex items-center gap-1 rounded-md -mx-0.5 px-0.5 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 transition-colors">
+        {children}
+      </button>
+    </HoverTip>
+  )
+}
+
+const sumCounts = (c?: Counts | null) => (c ? c.added + c.modified + c.removed : 0)
+
+/** What ImpactHeader counts: a tree's summary, or a change list's. */
+export interface ImpactCounts {
+  counts: Counts
+  /** Split of `counts`: entities (nodes) vs relationships (non-containment edges). */
+  entityCounts?: Counts | null
+  edgeCounts?: Counts | null
+  /** Changed entities by type. */
+  impact: Record<string, number>
+}
 
 /** At-a-glance scope of the change, split into the two dimensions the user cares about: ENTITIES
  *  (nodes — with the per-type rollup "17 tables · 40 columns") and RELATIONSHIPS (edges). Each line
- *  carries its own add/modify/remove badges so it's immediately clear what changed and how. */
-function ImpactHeader({ summary }: { summary: DiffSummaryResponse }) {
-  const items = useMemo(
+ *  carries its own add/modify/remove badges so it's immediately clear what changed and how.
+ *  Given `onOpen`, every count opens the changes it counts; given `maxTypes`, the largest types
+ *  alone are named, then how many more. */
+export function ImpactHeader({ summary, onOpen, maxTypes, className }: {
+  summary: ImpactCounts
+  onOpen?: (filter: ChangeListInitialFilter) => void
+  maxTypes?: number
+  className?: string
+}) {
+  const sorted = useMemo(
     () => Object.entries(summary.impact).sort((a, b) => b[1] - a[1]),
     [summary.impact],
   )
+  const items = maxTypes != null ? sorted.slice(0, maxTypes) : sorted
+  const moreTypes = sorted.length - items.length
   const total = summary.counts.added + summary.counts.modified + summary.counts.removed
   const entityTotal = sumCounts(summary.entityCounts)
   const edgeTotal = sumCounts(summary.edgeCounts)
   const hasSplit = entityTotal > 0 || edgeTotal > 0
+  const open = onOpen && ((filter: ChangeListInitialFilter) => () => onOpen(filter))
+  // "Other" counts what has no type, which no type filter picks.
+  const openType = (type: string) => (open && type !== 'Other' ? open({ kind: 'node', type }) : undefined)
   return (
-    <div className="rounded-xl border border-glass-border bg-canvas-elevated/40 px-3.5 py-3 space-y-2">
+    <div className={cn('rounded-xl border border-glass-border bg-canvas-elevated/40 px-3.5 py-3 space-y-2', className)}>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold text-ink-muted uppercase tracking-wider">
-          {total} change{total === 1 ? '' : 's'}
+        <span className="text-[11px] font-semibold text-ink-muted uppercase tracking-wider tabular-nums">
+          {total.toLocaleString()} change{total === 1 ? '' : 's'}
         </span>
-        <CountBadges counts={summary.counts} />
+        <CountBadges counts={summary.counts} open={onOpen && ((st) => onOpen({ statuses: [st] }))} />
       </div>
 
       {entityTotal > 0 && (
         <div className="flex items-center gap-x-2 gap-y-1 flex-wrap text-[12px] text-ink-muted">
-          <span className="inline-flex items-center gap-1 font-medium text-ink">
-            <Boxes className="w-3.5 h-3.5 text-ink-muted" />
-            <span className="tabular-nums">{entityTotal}</span> {entityTotal === 1 ? 'entity' : 'entities'}
-          </span>
-          <CountBadges counts={summary.entityCounts!} />
+          <Opens open={open?.({ kind: 'node' })} label={`Show the ${entityTotal.toLocaleString()} changed entities`}>
+            <span className="inline-flex items-center gap-1 font-medium text-ink">
+              <Boxes className="w-3.5 h-3.5 text-ink-muted" />
+              <span className="tabular-nums">{entityTotal.toLocaleString()}</span> {entityTotal === 1 ? 'entity' : 'entities'}
+            </span>
+          </Opens>
+          <CountBadges counts={summary.entityCounts!} noun={['entity', 'entities']}
+            open={onOpen && ((st) => onOpen({ kind: 'node', statuses: [st] }))} />
           {items.map(([type, n]) => (
             <span key={type} className="inline-flex items-center gap-1.5">
               <span className="text-ink-muted/40">·</span>
-              <span className="w-2 h-2 rounded-full shrink-0" style={{ background: entityTypeStyle(type).ring }} />
-              <span className="tabular-nums text-ink">{n}</span> {pluralize(type, n)}
+              <Opens open={openType(type)} label={`Show the ${n.toLocaleString()} changed ${pluralize(type, n)}`}>
+                <span className="w-2 h-2 rounded-full shrink-0" style={{ background: entityTypeStyle(type).ring }} />
+                <span className="tabular-nums text-ink">{n.toLocaleString()}</span> {pluralize(type, n)}
+              </Opens>
             </span>
           ))}
+          {moreTypes > 0 && (
+            <span className="text-ink-muted/70">· {moreTypes.toLocaleString()} more {moreTypes === 1 ? 'type' : 'types'}</span>
+          )}
         </div>
       )}
 
       {edgeTotal > 0 && (
         <div className="flex items-center gap-x-2 gap-y-1 flex-wrap text-[12px] text-ink-muted">
-          <span className="inline-flex items-center gap-1 font-medium text-ink">
-            <Spline className="w-3.5 h-3.5 text-ink-muted" />
-            <span className="tabular-nums">{edgeTotal}</span> {edgeTotal === 1 ? 'relationship' : 'relationships'}
-          </span>
-          <CountBadges counts={summary.edgeCounts!} />
+          <Opens open={open?.({ kind: 'edge' })} label={`Show the ${edgeTotal.toLocaleString()} changed relationships`}>
+            <span className="inline-flex items-center gap-1 font-medium text-ink">
+              <Spline className="w-3.5 h-3.5 text-ink-muted" />
+              <span className="tabular-nums">{edgeTotal.toLocaleString()}</span> {edgeTotal === 1 ? 'relationship' : 'relationships'}
+            </span>
+          </Opens>
+          <CountBadges counts={summary.edgeCounts!} noun={['relationship', 'relationships']}
+            open={onOpen && ((st) => onOpen({ kind: 'edge', statuses: [st] }))} />
         </div>
       )}
 
@@ -97,7 +162,7 @@ function ImpactHeader({ summary }: { summary: DiffSummaryResponse }) {
             <span key={type} className="inline-flex items-center gap-1.5">
               {i > 0 && <span className="text-ink-muted/40">·</span>}
               <span className="w-2 h-2 rounded-full shrink-0" style={{ background: entityTypeStyle(type).ring }} />
-              <span className="tabular-nums text-ink">{n}</span> {pluralize(type, n)}
+              <span className="tabular-nums text-ink">{n.toLocaleString()}</span> {pluralize(type, n)}
             </span>
           ))}
           <span className="text-ink-muted/70">affected</span>
@@ -310,7 +375,7 @@ export function ChangeTreePanel({
   className?: string
   /** The same changes as a change list, which lists them a page at a time once they are too many
    *  to lay out as a tree. Without it, a set that large is counted and not listed. */
-  list?: { wsId: string; graphId: string; origin: ChangeListOrigin }
+  list?: { wsId: string; graphId: string; origin: ChangeListOrigin; initialFilter?: ChangeListInitialFilter | null }
   /** Show only the impact summary, with the detail tree behind a toggle (the cumulative branch
    *  view). Off for already-drilled-in contexts like a single commit's diff. */
   summaryFirst?: boolean
@@ -351,7 +416,8 @@ export function ChangeTreePanel({
             </button>
           )}
         </div>
-        {list && <ChangeList wsId={list.wsId} graphId={list.graphId} origin={list.origin} emptyHint={emptyHint} />}
+        {list && <ChangeList key={JSON.stringify(list.initialFilter ?? null)} wsId={list.wsId} graphId={list.graphId}
+            origin={list.origin} emptyHint={emptyHint} initialFilter={list.initialFilter} />}
       </div>
     )
   }
@@ -362,7 +428,8 @@ export function ChangeTreePanel({
       <div className={cn('space-y-2.5', className)}>
         <ImpactHeader summary={summary} />
         {list ? (
-          <ChangeList wsId={list.wsId} graphId={list.graphId} origin={list.origin} emptyHint={emptyHint} />
+          <ChangeList key={JSON.stringify(list.initialFilter ?? null)} wsId={list.wsId} graphId={list.graphId}
+            origin={list.origin} emptyHint={emptyHint} initialFilter={list.initialFilter} />
         ) : (
           <p className="text-[12px] text-ink-muted px-1">
             {summary.tooLarge.changed.toLocaleString()} entities changed — too many to lay out here.

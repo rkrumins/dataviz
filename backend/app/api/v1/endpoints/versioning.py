@@ -1430,6 +1430,9 @@ class DiffVsMainResponse(_ApiModel):
     added: List[DiffEntry]
     removed: List[DiffEntry]
     modified: List[DiffEntry]
+    # ``payloads=changes`` of a draft past ``GRAPHVER_DIFF_TREE_MAX_CHANGES``: how many it changed,
+    # the lists empty (its change list lists them).
+    too_large: Optional[Dict[str, int]] = Field(default=None, alias="tooLarge")
 
 
 class DiffTreeNode(_ApiModel):

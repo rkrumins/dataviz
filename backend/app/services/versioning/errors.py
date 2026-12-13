@@ -249,10 +249,11 @@ class ContentionExhausted(LockBusy):
 
 
 class ChangeListBusy(_HttpMapped, RuntimeError):
-    """A statement building a change list (or the history calendar) ran past
-    ``GRAPHVER_CHANGE_INDEX_STATEMENT_TIMEOUT_MS`` and Postgres cancelled it — or a reader waited
-    ``GRAPHVER_CHANGE_LIST_ANSWER_SECS`` for a list still being built, which goes on. Answered as
-    a busy store the reader may retry, not as the database being down (the generic 503)."""
+    """A read of a change list (a page of a draft too large to list, the history calendar) ran
+    past ``GRAPHVER_CHANGE_INDEX_STATEMENT_TIMEOUT_MS`` and Postgres cancelled it — or a reader
+    waited ``GRAPHVER_CHANGE_LIST_ANSWER_SECS`` for a list still being built, which goes on.
+    Answered as a busy store the reader may retry, not as the database being down (the generic
+    503)."""
 
     status_code = 503
 
@@ -260,6 +261,19 @@ class ChangeListBusy(_HttpMapped, RuntimeError):
         super().__init__("this list is taking too long to prepare; try again in a moment",
                          {"type": "change_list_busy", "retryable": True},
                          {"Retry-After": str(retry_after)})
+
+
+class ChangeListFailed(_HttpMapped, RuntimeError):
+    """Building a change list failed: one of its statements ran past
+    ``GRAPHVER_CHANGE_INDEX_BUILD_STATEMENT_TIMEOUT_MS`` and Postgres cancelled it. Nothing was
+    kept, so asking at once would only fail the same way: answered as a failure, not as a list
+    still being prepared. The next ask builds it again."""
+
+    status_code = 503
+
+    def __init__(self):
+        super().__init__("these changes couldn't be prepared: the database took too long",
+                         {"type": "change_list_failed", "retryable": False})
 
 
 class GraphReadBusy(_HttpMapped, RuntimeError):
@@ -708,7 +722,7 @@ class PartialMergeUnsupported(_HttpMapped, RuntimeError):
 
 HTTP_MAPPED = (BranchNotOpen, MainWriteForbidden, NotDraftOwner, DraftRoleRequired, SelfReview,
                PersonRequired, GroupsUnavailable, IneligibleMember, ServiceAccountMember, HeadMoved,
-               LockBusy, ChangeListBusy, GraphReadBusy, RevisionUnsupported, RevisionTooFar, RevisionReadOnly,
+               LockBusy, ChangeListBusy, ChangeListFailed, GraphReadBusy, RevisionUnsupported, RevisionTooFar, RevisionReadOnly,
                JobActive, UndoRefused, CurationAtRisk, MassDeleteBlocked, ForkLimit, NotAFork, LiveForks,
                ForkNotRestorable, GraphMoved, ProjectionNotAdopted, ProjectionAlreadyAdopted,
                ProjectionPassInFlight, ProjectionKeyInUse,

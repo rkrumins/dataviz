@@ -156,7 +156,7 @@ describe('ChangeTreePanel', () => {
       <ChangeTreePanel summary={tooLarge} fetchChildren={vi.fn()} origin={origin}
         emptyHint="Nothing here." summaryFirst />,
     )
-    expect(screen.getByText('100000 changes')).toBeInTheDocument()
+    expect(screen.getByText('100,000 changes')).toBeInTheDocument()
     expect(screen.getByText(/100,000 entities changed — too many to lay out here/)).toBeInTheDocument()
     expect(screen.queryByText('Nothing here.')).not.toBeInTheDocument()
     expect(screen.queryByText(/Show details/)).not.toBeInTheDocument()
@@ -168,7 +168,7 @@ describe('ChangeTreePanel', () => {
       <ChangeTreePanel summary={tooLarge} fetchChildren={vi.fn()} origin={origin} emptyHint="Nothing here."
         summaryFirst list={{ wsId: 'ws1', graphId: 'g1', origin: { branchId: 'br_1' } }} />,
     )
-    expect(screen.getByText('100000 changes')).toBeInTheDocument()
+    expect(screen.getByText('100,000 changes')).toBeInTheDocument()
     expect(screen.getByText('the change list')).toBeInTheDocument()
     expect(listed).toHaveBeenCalledWith(expect.objectContaining({
       wsId: 'ws1', graphId: 'g1', origin: { branchId: 'br_1' },

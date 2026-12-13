@@ -7,9 +7,7 @@
  */
 import { useMemo } from 'react'
 import { createPortal } from 'react-dom'
-import { Loader2 } from 'lucide-react'
-import { Backdrop } from '@/components/ui/Backdrop'
-import { useChangeSummary } from '../hooks/useVersioning'
+import { useChangeSummary, useDraftChangedTotal } from '../hooks/useVersioning'
 import { fromChangeCounts } from '../model/changeAdapters'
 import { EMPTY_CHANGE_SET } from '../model/changeModel'
 import { CommitDialog, type CommitDialogProps } from './CommitDialog'
@@ -35,25 +33,17 @@ export function PublishDraftDialog({
     () => (summaryQ.data ? fromChangeCounts(summaryQ.data.counts) : EMPTY_CHANGE_SET),
     [summaryQ.data],
   )
-  if (summaryQ.isLoading) {
-    return createPortal(
-      <>
-        <Backdrop open={summaryQ.isLoading} zClassName="z-[100]" className="bg-black/40 backdrop-blur-sm" />
-        <div className="fixed inset-0 z-[100] flex items-center justify-center pointer-events-none">
-          <div className="pointer-events-auto flex items-center gap-2 px-4 py-3 rounded-xl bg-canvas-elevated border border-glass-border text-sm text-ink-muted">
-            <Loader2 className="w-4 h-4 animate-spin" /> Preparing publish…
-          </div>
-        </div>
-      </>,
-      document.body,
-    )
-  }
+  // How many it changes is one count, known at once at any size: the dialog opens on it rather than
+  // waiting for the counts by kind, which a draft of 500,000 changes takes a while to make.
+  const { total } = useDraftChangedTotal(wsId, graphId, branchId)
   return createPortal(
     <CommitDialog
       workspaceId={wsId}
       graphId={graphId}
       branchId={branchId}
       changeSet={changeSet}
+      changedTotal={total}
+      changesLoading={total == null && summaryQ.isLoading}
       onClose={onClose}
       onLeave={onLeave}
       onPublished={onPublished}

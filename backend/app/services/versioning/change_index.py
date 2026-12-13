@@ -21,11 +21,17 @@ the store is :class:`GraphVersioningService`'s (``change_summary`` and its sibli
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
+import time
 from array import array
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple
+
+from .errors import ChangeListFailed
+
+logger = logging.getLogger(__name__)
 
 STATUSES = ("added", "modified", "removed")
 #: What a list can be narrowed to: entities, relationships, or the containment links that say
@@ -334,13 +340,22 @@ class IndexCache:
         if task is None or task.get_loop() is not asyncio.get_running_loop():
             task = asyncio.ensure_future(build())
             self._building[key] = task
-            task.add_done_callback(lambda t, k=key: self._settle(k, t))
+            began = time.monotonic()
+            task.add_done_callback(lambda t, k=key: self._settle(k, t, began))
         return await asyncio.shield(task)
 
-    def _settle(self, key: tuple, task: asyncio.Task) -> None:
+    def _settle(self, key: tuple, task: asyncio.Task, began: float) -> None:
         if self._building.get(key) is task:
             del self._building[key]
-        if task.cancelled() or task.exception() is not None:
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            # Its readers may all have been answered "still preparing" and gone: said here, or nowhere.
+            # A build its statement limit cancelled is logged where that is known, with the statement.
+            if not isinstance(exc, ChangeListFailed):
+                logger.warning("building the change list %s failed after %.1f s: %r",
+                               key, time.monotonic() - began, exc)
             return
         index = task.result()
         old = self._items.pop(key, None)

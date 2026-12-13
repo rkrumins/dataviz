@@ -43,7 +43,7 @@ import {
 } from '@/features/versioning/model/reviewIndex'
 import { fromChangeCounts } from '@/features/versioning/model/changeAdapters'
 import { EMPTY_CHANGE_SET, type ChangeSet, type ChangeStatus } from '@/features/versioning/model/changeModel'
-import { useChangeSummary, useDataSourceDraftsPolicy } from '@/features/versioning/hooks/useVersioning'
+import { useChangeSummary, useDataSourceDraftsPolicy, useDraftChangedTotal } from '@/features/versioning/hooks/useVersioning'
 import { useActiveDraftAccess } from '@/features/versioning/hooks/useActiveDraftAccess'
 import { ChangesPanel, ChangeCountChips } from '@/features/versioning/components/ChangesPanel'
 import { ChangeList } from '@/features/versioning/components/ChangeList'
@@ -754,12 +754,18 @@ function PublishStep({ wsId, graphId, branchId, dataSourceId, viewId, destinatio
   // The whole draft's counts — just refetched by the save — not only what this save carried.
   const origin = useMemo(() => ({ branchId }), [branchId])
   const summaryQ = useChangeSummary(wsId, graphId, origin)
-  const changeSet = useMemo(() => (summaryQ.data ? fromChangeCounts(summaryQ.data.counts) : EMPTY_CHANGE_SET), [summaryQ.data])
+  // Counts read before the save would say less than the draft now holds: none until they are read again.
+  const fresh = summaryQ.data && !summaryQ.isFetching ? summaryQ.data : null
+  const changeSet = useMemo(() => (fresh ? fromChangeCounts(fresh.counts) : EMPTY_CHANGE_SET), [fresh])
+  // How many it changes: one count, read again by the save at once at any size — what is offered on,
+  // rather than waiting for the counts by kind, which a large draft takes a while to make again.
+  const changed = useDraftChangedTotal(wsId, graphId, branchId)
   const access = useActiveDraftAccess(wsId, graphId, viewId, branchId)
   const flow = usePublishFlow({
     workspaceId: wsId, graphId, branchId, changeSet, onClose, dataSourceId,
     canPublishDraft: access.canManage, canPublish: access.canPublish, initialTitle,
-    changesLoading: summaryQ.isLoading || summaryQ.isFetching,
+    changedTotal: changed.isFetching ? undefined : changed.total,
+    changesLoading: changed.isFetching || (changed.total == null && (summaryQ.isLoading || summaryQ.isFetching)),
   })
   // A publish in flight holds the dialog, as a save does.
   useEffect(() => {
