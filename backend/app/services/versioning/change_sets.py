@@ -197,10 +197,14 @@ class _Lock:
         try:
             await asyncio.shield(conn.rollback())       # ends the transaction, and its lock with it
             await asyncio.shield(conn.close())
-        except BaseException:  # noqa: BLE001 — a connection that can't be ended is dropped, its lock with it
+        except (Exception, asyncio.CancelledError) as exc:
+            # A connection that can't be ended is dropped, its lock with it; so is one whose
+            # release was cancelled, which stays cancelled.
             with contextlib.suppress(Exception):
                 await conn.invalidate()
                 await conn.close()
+            if isinstance(exc, asyncio.CancelledError):
+                raise
 
 
 async def shared(store: ChangeSetStore, graph_id: str, key: str, origin: str, *, build, dump, load,

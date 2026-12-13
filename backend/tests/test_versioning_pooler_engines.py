@@ -72,3 +72,39 @@ def test_a_route_session_sets_its_own_limit_behind_a_pooler_only(monkeypatch):
         ("SELECT set_config('statement_timeout', :ms, true)", {"ms": "2000"})]
     monkeypatch.delenv("DB_POOLER_MODE")
     assert _route_statements(monkeypatch) == []
+
+
+def test_a_cancelled_release_of_the_change_list_lock_drops_its_connection_and_stays_cancelled():
+    """The change-list lock is its transaction (``change_sets._Lock``): releasing it ends the
+    transaction on its connection. A release cancelled meanwhile drops the connection, and the
+    lock with it, and its caller stays cancelled: it used to carry on as if it had not been."""
+    from backend.app.services.versioning.change_sets import _Lock
+
+    class Conn:
+        def __init__(self):
+            self.ended = asyncio.Event()
+            self.dropped = False
+
+        async def rollback(self):
+            await self.ended.wait()                       # a slow end: the release is cancelled
+
+        async def close(self):
+            pass
+
+        async def invalidate(self):
+            self.dropped = True
+
+    async def run():
+        conn = Conn()
+        release = asyncio.ensure_future(_Lock(conn).release())
+        await asyncio.sleep(0)
+        release.cancel()
+        try:
+            await release
+        except asyncio.CancelledError:
+            pass
+        else:
+            raise AssertionError("the cancelled release carried on")
+        assert conn.dropped
+        conn.ended.set()
+    asyncio.run(run())
