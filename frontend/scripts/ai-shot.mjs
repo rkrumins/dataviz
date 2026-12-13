@@ -24,7 +24,7 @@ const SHOTS = process.argv.slice(2).length ? process.argv.slice(2) : [
   'empty', 'empty:dark', 'emptyApp', 'helpEmpty', 'notConfigured', 'notConfigured:dark',
   'impact:top', 'impact', 'impact:dark:top', 'impact:w360:top', 'upstream:top',
   'pii', 'pii:dark', 'results:top', 'results:dark:top', 'results:w360:top',
-  'help', 'help:dark', 'views', 'query:top', 'query:dark:top', 'error',
+  'help', 'help:dark', 'views', 'query:top', 'query:dark:top', 'error', 'answerImage', 'answerImage:dark',
   'thinking', 'streaming', 'streaming:dark',
   // What it knows about the page: the card over the chip, as an answer's card, on a generic
   // schema, the type confirmation, a workspace and a guide page.

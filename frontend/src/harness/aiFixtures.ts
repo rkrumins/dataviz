@@ -452,6 +452,17 @@ export const AI_FIXTURES: Record<string, AiFixture> = {
         ],
     },
 
+    answerImage: {
+        note: 'an image in an answer (say, from a graph description) shown as a link: nothing loads unless clicked',
+        question: 'What is dim_customer?',
+        frames: [
+            meta(),
+            ...words('**dim_customer** holds one row per customer, built nightly from the CRM. '
+                + '![Customer model diagram](https://images.example.com/customer-model.png)'),
+            done(),
+        ],
+    },
+
     thinking: {
         note: 'still working: the live steps, and the shimmer where the answer will be',
         question: 'What breaks if first_name is dropped?',
