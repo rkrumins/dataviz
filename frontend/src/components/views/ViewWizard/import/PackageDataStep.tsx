@@ -2,24 +2,59 @@
  * The Data step of importing a view with its data: the package's graph data goes into a new draft
  * of the target data source, before the view is checked against it.
  *
- * It starts when the person says so (it opens a draft and writes into it), then follows the
- * import job (the rows read, then those applied) and shows what it did: new, updated, unchanged,
- * and anything it couldn't apply. A package's data only ever adds and updates; nothing here is
- * deleted, and nothing is live until the draft is published. The job reads the package where it
- * was uploaded, so another target takes it into a draft of its own, until the upload expires (a
- * day after it was sent): then the file is chosen again.
+ * Before it starts, it says what it will do there — the import's dry run against what is
+ * published: what it adds, updates and removes, each removal by name. It starts when the person
+ * says so (it opens a draft and writes into it), then follows the import job (the rows read, then
+ * those applied) and shows what it did: new, updated, removed, unchanged, and anything it couldn't
+ * apply. A package's data adds and updates; it removes only what its source deleted since an
+ * earlier package of its view, and only when asked — never what exists only here, nor what was
+ * changed here since. Nothing is live until the draft is published, and the draft is named for
+ * where the data came from ("Promote: Sales v12 from dev"). The job reads the package where it was
+ * uploaded, so another target takes it into a draft of its own, until the upload expires (a day
+ * after it was sent): then the file is chosen again.
  */
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   AlertTriangle, ArrowRight, CheckCircle2, DatabaseZap, Equal, FileUp, GitPullRequestDraft, Loader2, Lock,
-  Pencil, Plus, RefreshCw,
+  Minus, Pencil, Plus, RefreshCw,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { queuePosition, resumeNote, type ImportPreviewRow, type Job } from '@/services/importExportApiService'
+import { previewPackageData } from '@/services/viewTransferApiService'
 import { pluralize } from '@/features/view-transfer/format'
+import { Switch } from '@/components/ui/Switch'
 import { sameDataTarget, useImportSession, type ExistingDataTarget } from './importSession'
 import { useDraftStaging } from './useDraftStaging'
 import { PreviewRowLabel } from '@/features/import-export/PreviewRowLabel'
+import { ImportForecast, Tile } from '@/features/import-export/ImportForecast'
+import type { ForecastState } from '@/features/import-export/forecast'
+
+/** Past this many things removed (with what goes with them), the person confirms first. */
+export const CONFIRM_REMOVALS_AT = 25
+
+/** The import's dry run for this target, asked again when the target or the removals choice
+ *  changes, while `enabled`. */
+function useDataForecast(uploadId: string | undefined, target: ExistingDataTarget, carry: boolean, enabled: boolean) {
+  const [asked, setAsked] = useState(0)
+  const { workspaceId, dataSourceId, viewId } = target
+  // Each answer is kept with the question it answers: a newer question reads as loading.
+  const question = JSON.stringify([uploadId, workspaceId, dataSourceId, viewId ?? null, carry, asked])
+  const [answer, setAnswer] = useState<{ question: string; state: ForecastState } | null>(null)
+  useEffect(() => {
+    if (!enabled || !uploadId) return
+    let live = true
+    previewPackageData(uploadId, { workspaceId, dataSourceId, viewId, carryRemovals: carry })
+      .then((result) => { if (live) setAnswer({ question, state: { status: 'ready', result } }) })
+      .catch((err) => {
+        if (live) {
+          setAnswer({ question, state: { status: 'error', message: err instanceof Error ? err.message : 'The check failed.' } })
+        }
+      })
+    return () => { live = false }
+  }, [question, uploadId, workspaceId, dataSourceId, viewId, carry, enabled])
+  const state: ForecastState = answer?.question === question ? answer.state : { status: 'loading' }
+  return { state, retry: () => setAsked(n => n + 1) }
+}
 
 /** "Read 12,000 rows · applied 4,000 of 12,000" for the data's import job, as far as it has got. */
 function dataProgress(job: Job | null | undefined): string | null {
@@ -42,14 +77,30 @@ export function PackageDataStep({ target, targetLabel, onChooseFileAgain }: {
   const info = pkg?.info
   const nodes = info?.data?.nodes ?? null
   const edges = info?.data?.edges ?? null
-  const draftName = `Import: ${view?.metadata.name ?? 'view'}`
+  // Named for where it came from, as the server names one asked for without a name.
+  const from = session.inspect?.bundle?.generator?.environment || null
+  const viewName = view?.metadata.name ?? 'view'
+  const draftName = from ? `Promote: ${viewName}${view?.version ? ` v${view.version}` : ''} from ${from}` : `Import: ${viewName}`
+  const removals = info?.data?.removals ?? null
+  const removable = removals ? removals.nodes + removals.edges : 0
+  const [carry, setCarry] = useState(false)
+  // A confirmation holds for the removals it was given for: another count asks again.
+  const [confirmedFor, setConfirmedFor] = useState<string | null>(null)
   // What's shown is only ever about this target: a try elsewhere (the person went back and chose
   // another) doesn't count here.
   const mine = data.target && sameDataTarget(data.target, target) ? data : null
   const queued = queuePosition(mine?.job)
   const progress = dataProgress(mine?.job)
   const resumed = resumeNote(mine?.job)
-  const start = () => void session.startData({ ...target, draftName })
+  const waiting = !mine?.preview && !mine?.running && !mine?.expired && !mine?.error
+  const forecast = useDataForecast(pkg?.uploadId, target, carry && removable > 0, waiting && staging.allowed)
+  const ready = forecast.state.status === 'ready' ? forecast.state.result : null
+  const removing = ready && !ready.tooLarge
+    ? ready.summary.deleted + (ready.removedWith?.nodes ?? 0) + (ready.removedWith?.edges ?? 0)
+    : 0
+  const mustConfirm = carry && removing >= CONFIRM_REMOVALS_AT
+  const confirmed = confirmedFor === `${removing}`
+  const start = () => void session.startData({ ...target, draftName, carryRemovals: carry && removable > 0 })
 
   const heading = (
     <div>
@@ -141,25 +192,62 @@ export function PackageDataStep({ target, targetLabel, onChooseFileAgain }: {
           <p>{mine.error}</p>
           {mine.started && (
             <p>
-              It runs again into the same draft, “{mine.started.draftName}”: only adding and updating, so nothing that did arrive is
-              brought in twice. The draft is yours either way: abandon it from its data source if nothing in it is needed.
+              It runs again into the same draft, “{mine.started.draftName}”, so nothing that did arrive is brought in twice. The draft is yours either way: abandon it from its data source if nothing in it is needed.
             </p>
           )}
           <ActionButton icon={<RefreshCw className="w-4 h-4" />} onClick={start}>Try again</ActionButton>
         </Notice>
       ) : (
-        <div className="rounded-2xl border-2 border-dashed border-violet-200 dark:border-violet-900/60 px-6 py-8 flex flex-col items-center gap-3 text-center">
-          <p className="text-sm font-semibold text-ink">Ready to bring the data into a draft</p>
-          <p className="text-[11px] text-ink-muted max-w-md leading-relaxed">
-            It only adds and updates: nothing here is deleted, and nothing is live until the draft is published.
-            {data.started && !mine
-              ? ` It already went into “${data.started.draftName}”, where you chose before: that draft is yours to abandon if nothing in it is needed.`
-              : ''}
-          </p>
-          <button type="button" onClick={start}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-violet-500 text-white hover:bg-violet-600 shadow-sm shadow-violet-500/20">
-            <DatabaseZap className="w-4 h-4" /> Bring the data into a draft
-          </button>
+        <div className="rounded-2xl border border-glass-border bg-canvas-elevated p-5 space-y-4">
+          <div>
+            <p className="text-sm font-semibold text-ink">What it will do in {targetLabel}</p>
+            <p className="text-[11px] text-ink-muted mt-0.5">
+              Checked against what is published there now. Nothing is written until you bring it in, and nothing is live until the draft is published.
+            </p>
+          </div>
+          {removable > 0 && (
+            <div className={cn('flex items-start gap-3 rounded-xl border px-4 py-3 transition-colors',
+              carry ? 'border-rose-200 dark:border-rose-900/60 bg-rose-50/40 dark:bg-rose-950/15' : 'border-glass-border')}>
+              <div className="min-w-0 flex-1">
+                <label htmlFor="carry-removals" className="text-xs font-semibold text-ink cursor-pointer">
+                  Also remove what was deleted in {from ?? 'its source'}
+                </label>
+                <p id="carry-removals-help" className="text-[11px] text-ink-muted mt-0.5 leading-relaxed">
+                  {removals!.nodes > 0 && pluralize(removals!.nodes, 'entity', 'entities')}
+                  {removals!.nodes > 0 && removals!.edges > 0 && ' and '}
+                  {removals!.edges > 0 && pluralize(removals!.edges, 'relationship')}
+                  {' '}the view held when it was last packaged {removable === 1 ? 'was' : 'were'} deleted there since. Only
+                  those are removed here: anything that exists only here, or was changed here since, stays.
+                </p>
+              </div>
+              <Switch id="carry-removals" size="sm" checked={carry} onChange={setCarry} aria-describedby="carry-removals-help" />
+            </div>
+          )}
+          <ImportForecast state={forecast.state} where={targetLabel} onRetry={forecast.retry} />
+          {mustConfirm && (
+            <label className="flex items-start gap-2.5 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/50 dark:bg-rose-950/20 px-4 py-3 cursor-pointer">
+              <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmedFor(e.target.checked ? `${removing}` : null)}
+                className="mt-0.5 rounded border-rose-300 text-rose-600 focus:ring-rose-500" />
+              <span className="text-[11px] text-rose-800 dark:text-rose-200 leading-relaxed">
+                <span className="font-semibold">Remove {removing.toLocaleString()} things in the draft.</span> I’ve checked what it
+                removes; the draft’s review still shows each one before anything is published.
+              </span>
+            </label>
+          )}
+          <div className="flex items-center justify-between gap-4 pt-1">
+            <p className="text-[11px] text-ink-muted max-w-md leading-relaxed">
+              {carry && removable > 0
+                ? `It adds and updates, and removes what was deleted in ${from ?? 'its source'}.`
+                : 'It only adds and updates: nothing here is removed.'}
+              {data.started && !mine
+                ? ` It already went into “${data.started.draftName}”, where you chose before: that draft is yours to abandon if nothing in it is needed.`
+                : ''}
+            </p>
+            <button type="button" onClick={start} disabled={mustConfirm && !confirmed}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-violet-500 text-white hover:bg-violet-600 shadow-sm shadow-violet-500/20 shrink-0 disabled:opacity-40 disabled:cursor-not-allowed">
+              <DatabaseZap className="w-4 h-4" /> Bring the data into a draft
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -171,7 +259,7 @@ function DataImported() {
   const session = useImportSession()!
   const { preview, started } = session.data
   const s = preview?.summary ?? null
-  const changes = s ? s.new + s.updated : 0
+  const changes = s ? s.new + s.updated + s.deleted : 0
   const rows = (preview?.sample ?? []).slice(0, 8)
   return (
     <div className="space-y-4">
@@ -191,9 +279,10 @@ function DataImported() {
         </div>
       </div>
       {s && (
-        <div className="grid grid-cols-4 gap-3">
+        <div className={cn('grid gap-3', s.deleted > 0 ? 'grid-cols-5' : 'grid-cols-4')}>
           <Tile n={s.new} label="New" icon={<Plus className="w-4 h-4" />} tone="emerald" />
           <Tile n={s.updated} label="Updated" icon={<Pencil className="w-4 h-4" />} tone="blue" />
+          {s.deleted > 0 && <Tile n={s.deleted} label="Removed" icon={<Minus className="w-4 h-4" />} tone="rose" />}
           <Tile n={s.unchanged} label="Unchanged" icon={<Equal className="w-4 h-4" />} tone="slate" />
           <Tile n={s.invalid} label="Needs fixing" icon={<AlertTriangle className="w-4 h-4" />} tone="amber" />
         </div>
@@ -219,6 +308,7 @@ function DataImported() {
 const ROW_STATUS: Record<string, { label: string; cls: string }> = {
   new: { label: 'New', cls: 'text-emerald-600 dark:text-emerald-400' },
   updated: { label: 'Updated', cls: 'text-blue-600 dark:text-blue-400' },
+  deleted: { label: 'Removed', cls: 'text-rose-600 dark:text-rose-400' },
   unchanged: { label: 'Unchanged', cls: 'text-ink-muted' },
   invalid: { label: 'Skipped', cls: 'text-amber-600 dark:text-amber-400' },
 }
@@ -238,23 +328,6 @@ function PreviewRow({ row }: { row: ImportPreviewRow }) {
       </div>
       <span className={cn('text-[10px] font-semibold uppercase tracking-wide shrink-0 mt-0.5', status.cls)}>{status.label}</span>
     </li>
-  )
-}
-
-function Tile({ n, label, icon, tone }: { n: number; label: string; icon: ReactNode; tone: 'emerald' | 'blue' | 'slate' | 'amber' }) {
-  const tones = {
-    emerald: 'text-emerald-500 bg-emerald-50/60 dark:bg-emerald-950/20',
-    blue: 'text-blue-500 bg-blue-50/60 dark:bg-blue-950/20',
-    slate: 'text-ink-muted bg-black/[0.02] dark:bg-white/[0.02]',
-    amber: 'text-amber-500 bg-amber-50/60 dark:bg-amber-950/20',
-  }
-  const muted = n === 0
-  return (
-    <div className={cn('rounded-xl border border-glass-border p-3.5 flex flex-col gap-1', muted ? 'opacity-50' : tones[tone])}>
-      <span className={muted ? 'text-ink-muted' : ''}>{icon}</span>
-      <span className={cn('text-xl font-bold tabular-nums', muted ? 'text-ink-muted' : 'text-ink')}>{n.toLocaleString()}</span>
-      <span className="text-[10px] font-medium uppercase tracking-wide text-ink-muted">{label}</span>
-    </div>
   )
 }
 
