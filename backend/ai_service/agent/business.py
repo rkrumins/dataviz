@@ -94,6 +94,25 @@ def _props(node: Optional[dict]) -> dict:
     return dict((node or {}).get("properties") or {})
 
 
+def _role(g, key: Any) -> Optional[str]:
+    """A property's part, read with the semantic layer's field for it."""
+    return roles.property_role(key, g.fields().get(str(key)))
+
+
+def _is_check(g, node: Optional[dict]) -> bool:
+    """Whether *node* is a check, by its type or — on a generic graph — its kind."""
+    return roles.is_check(node, g.display_type(node))
+
+
+def _of_kinds(g, kinds: list[str]) -> dict:
+    """Entities of these types — or, on a generic graph, of these kinds."""
+    tp = g.type_property
+    if not tp:
+        return P.of_types(kinds)
+    return P.rewrite_types(P.of_types(kinds), on=tp["on"], key=tp["key"],
+                           kinds={str(v["value"]) for v in g.display_types()})
+
+
 def _ent(node: dict, hops: Optional[int] = None, g=None) -> dict:
     out = entity(node, g=g)
     if hops is not None:
@@ -106,7 +125,10 @@ async def _search(ctx: ToolContext, predicate: dict, *, scope_mode: str, size: i
     """A search; *by_type* counts its matches by type, *by_parent* (that many
     buckets) by what holds each."""
     target = ctx.target
-    aggregations = [{"by": "entityType", "maxBuckets": 8, "sampleHitsPerBucket": 0}] if by_type else []
+    tp = ctx.grounding.type_property
+    # On a generic graph, what kind each thing is is its type property, not its type.
+    by = {"by": "property", "propertyKey": tp["key"]} if tp else {"by": "entityType"}
+    aggregations = [{**by, "maxBuckets": 8, "sampleHitsPerBucket": 0}] if by_type else []
     if by_parent:
         aggregations.append({"by": "parent", "maxBuckets": by_parent, "sampleHitsPerBucket": 0})
     query: dict[str, Any] = {
@@ -167,7 +189,7 @@ async def _linked(ctx: ToolContext, urn: str, *, anchor_type: Any = None, parent
             link, reverse = _link_for(links, node.get("entityType"), anchor)
             out.append({"role": link["role"], "relationship": link["name"], "reverse": reverse, "via": via,
                         "node": node, "entity": _ent(node, g=g), "description": _describe(node),
-                        "check": roles.is_check(node)})
+                        "check": _is_check(g, node)})
         return out
 
     rows = await asyncio.gather(*(one(*place) for place in places))
@@ -195,8 +217,10 @@ def _check_predicate(g) -> Optional[dict]:
     type whose name says so. None when nothing does."""
     keys = [p["key"] for p in roles.graph_roles(g)["properties"].get("check", [])][:8]
     types = sorted(t for t in {**g.source_counts(), **g.type_counts()} if roles.is_check({"entityType": t}))
+    kinds = sorted(str(v["value"]) for v in g.display_types() if roles.is_check({}, v["value"]))
     return _or(*[{"kind": "hasProperty", "key": k} for k in keys],
-               {"kind": "entityType", "op": "in", "values": types} if types else None)
+               {"kind": "entityType", "op": "in", "values": types} if types else None,
+               _of_kinds(g, kinds) if kinds else None)
 
 
 def _flow_side(direction: str, check: Optional[dict], *, none: bool = False) -> dict:
@@ -235,9 +259,9 @@ async def _checks_near(ctx: ToolContext, check: Optional[dict], where: Optional[
     return [h.get("node") or {} for h in page.get("hits") or []]
 
 
-def _check_detail(node: dict) -> Optional[str]:
+def _check_detail(g, node: dict) -> Optional[str]:
     parts = [roles.display_value(v, 60) for k, v in _props(node).items()
-             if roles.property_role(k) in ("check", "status")]
+             if _role(g, k) in ("check", "status")]
     return " · ".join(parts[:3]) or None
 
 
@@ -278,15 +302,23 @@ def _fine_types(g) -> dict[str, str]:
     return out
 
 
-def _flow_stages(g, starts: tuple = ()) -> list[dict]:
+def _flow_stages(g, starts: tuple = (), kinds: Optional[dict] = None) -> list[dict]:
     """The view's types in the order things flow through them, from the
     semantic layer's flow relationships, with how many of each are here. A
     type kept inside another (columns in tables) sits in its stage. A cycle
     (columns → jobs → columns) is broken at the types flow begins with
-    (*starts*)."""
-    present = {t: n for t, n in {**g.source_counts(), **g.type_counts()}.items() if n}
-    in_view = g.type_counts()
-    fine = _fine_types(g)
+    (*starts*). On a generic graph, *kinds* (:func:`_kind_structure`) says
+    which kinds feed and hold which, read from the data instead."""
+    if kinds:
+        present = in_view = kinds["counts"]
+        fine = kinds["fine"]
+        pairs = kinds["feeds"]
+    else:
+        present = {t: n for t, n in {**g.source_counts(), **g.type_counts()}.items() if n}
+        in_view = g.type_counts()
+        fine = _fine_types(g)
+        pairs = [(a, b) for rel in (g.schema or {}).get("relationshipTypes") or []
+                 if roles.relationship_class(rel) == "flow" for a in rel.get("from") or [] for b in rel.get("to") or []]
 
     def grain(t: str) -> str:
         while t in fine:
@@ -294,15 +326,11 @@ def _flow_stages(g, starts: tuple = ()) -> list[dict]:
         return t
 
     edges, shown = set(), set()
-    for rel in (g.schema or {}).get("relationshipTypes") or []:
-        if roles.relationship_class(rel) != "flow":
-            continue
-        for a in rel.get("from") or []:
-            for b in rel.get("to") or []:
-                if a != b and a in present and b in present:
-                    shown.update((a, b))
-                    if grain(a) != grain(b):
-                        edges.add((grain(a), grain(b)))
+    for a, b in pairs:
+        if a != b and a in present and b in present:
+            shown.update((a, b))
+            if grain(a) != grain(b):
+                edges.add((grain(a), grain(b)))
     if len(shown) < 2:
         return []
     types = sorted({t for e in edges for t in e} | {grain(t) for t in shown})
@@ -331,6 +359,64 @@ def _flow_stages(g, starts: tuple = ()) -> list[dict]:
     return [{"types": sorted(stages[i], key=lambda r: -(r["count"] or 0))} for i in sorted(stages)]
 
 
+#: The most kinds of thing a generic graph's structure is read for.
+_KINDS_MAX = 8
+
+
+async def _kind_structure(ctx: ToolContext, flows: bool) -> Optional[dict]:
+    """On a generic graph — everything a ``Node``, nested in ``Node``s under
+    root nodes, its kind in a property — the semantic layer can only say a
+    Node feeds and holds a Node. Which kinds feed (one hop of flow) and hold
+    (one level of nesting) which is read from the data instead: per kind, one
+    search for what it feeds and one for what it holds, counted by kind.
+    None when no type property is confirmed."""
+    g = ctx.grounding
+    if not g.type_property:
+        return None
+    counts = {str(v["value"]): int(v.get("count") or 0) for v in g.display_types()
+              if not roles.is_check({}, v["value"])}
+    kinds = sorted(counts, key=lambda k: -counts[k])[:_KINDS_MAX]
+    # The other types here — root nodes above the nested ones — hold kinds too.
+    others = sorted((t for t, n in g.type_counts().items() if n and t != g.type_property["on"]),
+                    key=lambda t: -g.type_counts()[t])[:4]
+
+    async def row(axis: str, kind: str) -> list[tuple[str, str]]:
+        where = P.of_types([kind]) if kind in others else _of_kinds(g, [kind])
+        predicate = {"kind": "related", "axis": axis, "where": where}
+        if axis == "upstream":
+            predicate["maxHops"] = 1
+        try:
+            page = await _search(ctx, predicate, scope_mode="view", size=1, by_type=True)
+        except (PlatformError, ToolFailed) as exc:
+            logger.info("overview: kinds read failed: %s", exc)
+            return []
+        return [(kind, str(t["type"])) for t in _bucket_types(page, g)
+                if t["count"] and str(t["type"]) in counts]
+
+    rows = await asyncio.gather(*([row("upstream", k) for k in kinds] if flows else []),
+                                *(row("parent", k) for k in [*others, *kinds]))
+    feeds = sorted({p for r in rows[:len(kinds)] for p in r}) if flows else []
+    holds = sorted({p for r in (rows[len(kinds):] if flows else rows) for p in r})
+    counts.update({t: g.type_counts()[t] for t in others})
+    flowing = {k for pair in feeds for k in pair}
+    fine: dict[str, str] = {}
+    for parent, child in sorted(holds, key=lambda p: (-counts.get(p[0], 0), p)):
+        if parent != child and parent in flowing and child in flowing:
+            fine.setdefault(child, parent)
+    return {"counts": counts, "feeds": feeds, "holds": holds, "fine": fine}
+
+
+def _kind_chains(structure: dict) -> list[list[str]]:
+    """How the kinds nest, top to bottom, as the semantic layer's types would."""
+    from .brief import hierarchy_chains  # noqa: PLC0415 — brief imports nothing of this
+
+    contains: dict[str, list[str]] = defaultdict(list)
+    for parent, child in structure["holds"]:
+        contains[parent].append(child)
+    pseudo = {"entityTypes": [{"id": k, "canContain": v} for k, v in contains.items()]}
+    return hierarchy_chains(pseudo, present=structure["counts"])
+
+
 _WHOLE_CANDIDATES = 128
 
 
@@ -357,7 +443,7 @@ async def _whole_things(ctx: ToolContext, predicate: dict, parts_moving: dict) -
         moving |= {b.get("ancestorUrn") for b in (inner.get("aggregates") or [[]])[0] if (b.get("matchCount") or 0)}
     kept = [h for h in candidates if (h.get("node") or {}).get("urn") not in moving]
     complete = (page.get("totalCount") or 0) <= len(candidates)
-    by_type = Counter((h.get("node") or {}).get("entityType") for h in kept)
+    by_type = Counter(ctx.grounding.display_type(h.get("node") or {}) for h in kept)
     return {"totalCount": len(kept) if complete else None, "hits": kept[:8],
             "aggregates": [[{"ancestorUrn": t, "ancestorDisplayName": t, "matchCount": c}
                             for t, c in by_type.most_common()]]}
@@ -450,7 +536,9 @@ async def _overview(ctx: ToolContext, target) -> tuple[dict, dict]:
             logger.info("overview search failed: %s", exc)
             return None
 
-    fine = sorted(_fine_types(g)) if has_flow else []
+    # A generic graph's kinds, and how they feed and nest, from the data.
+    kinds = await _kind_structure(ctx, has_flow) if g.type_property else None
+    fine = sorted((kinds or {}).get("fine") or {}) if kinds else sorted(_fine_types(g)) if has_flow else []
 
     async def whole(predicate: dict, parts_moving: dict) -> Optional[dict]:
         """Whole things first — a table, not its columns — each only when none
@@ -458,8 +546,7 @@ async def _overview(ctx: ToolContext, target) -> tuple[dict, dict]:
         its columns feed the next table is not where flow ends. The parts
         themselves when that leaves nothing."""
         if fine:
-            kept = await _whole_things(ctx, P.all_of(predicate, _not({"kind": "entityType", "op": "in",
-                                                                       "values": fine})), parts_moving)
+            kept = await _whole_things(ctx, P.all_of(predicate, _not(_of_kinds(g, fine))), parts_moving)
             if kept and kept.get("hits"):
                 return kept
         return await page(predicate)
@@ -542,13 +629,16 @@ async def _overview(ctx: ToolContext, target) -> tuple[dict, dict]:
     }.items() if v}
     from .brief import hierarchy_chains  # noqa: PLC0415 — brief imports nothing of this
 
-    stages = _flow_stages(g, tuple(b["type"] for b in _bucket_types(start_page or {}, g))) if has_flow else []
+    stages = _flow_stages(g, tuple(b["type"] for b in _bucket_types(start_page or {}, g)),
+                          kinds) if has_flow else []
     present = {**g.source_counts(), **{t: c for t, c in g.type_counts().items() if c}}
+    nesting = (_kind_chains(kinds) if kinds and kinds["holds"] else []) or \
+        hierarchy_chains(g.schema, present=present or None)
     data = {
         "about": about, "entities": total,
         "layers": [{"name": l.get("name"), "types": l.get("types")} for l in (g.view or {}).get("layers") or []][:12],
         "stages": stages,
-        "hierarchy": hierarchy_chains(g.schema, present=present or None) if not stages else [],
+        "hierarchy": nesting if not stages else [],
         "starts": side(start_page), "ends": side(end_page), "busiest": busy_items,
         "describes": describes, "coverage": coverage, "gaps": gaps, "records": rec,
         **_scope_fields(target),
@@ -584,6 +674,18 @@ def _owner(node: dict, chain: list[dict], keys: list[str]) -> Optional[dict]:
     return None
 
 
+def _belongs_values(g, node: dict, chain: list[dict]) -> list[dict]:
+    """The domain, area or unit its properties record — or, when it records
+    none, the nearest container's (a column is in its table's domain)."""
+    for i, current in enumerate([node, *chain][:6]):
+        found = [{"key": k, "label": roles.label(k, g.fields()), "value": roles.display_value(v, 120),
+                  "on": None if i == 0 else impact._name(current)}
+                 for k, v in _props(current).items() if v not in (None, "", []) and _role(g, k) == "belongs_to"]
+        if found:
+            return found[:4]
+    return []
+
+
 async def profile_entity(ctx: ToolContext, args: dict) -> Any:
     node = await impact._resolve_target(ctx, args)
     if node is None:
@@ -616,7 +718,8 @@ async def profile_entity(ctx: ToolContext, args: dict) -> Any:
                          f"{len(up.reached) if up else 0} upstream · {len(down.reached) if down else 0} downstream")
     rec = roles.records(g)
     summary = G.entity_summary(node) or {}
-    by_role = roles.properties_by_role(summary.get("properties") or _props(node))
+    fields = g.fields()
+    by_role = roles.properties_by_role(summary.get("properties") or _props(node), fields)
 
     # Meaning. A link pointing here is something this describes, not its meaning.
     forward = [r for r in linked if not r["reverse"]]
@@ -626,6 +729,10 @@ async def profile_entity(ctx: ToolContext, args: dict) -> Any:
                 "via": r["via"]} for r in forward if r["role"] == "meaning"][:8]
     belongs = [{"entity": r["entity"], "relationship": r["relationship"], "via": r["via"]}
                for r in forward if r["role"] == "belongs_to" and r["via"] != "inside"][:6]
+    # What its own properties say it means, or what it belongs to.
+    definitions = [{"key": k, "label": roles.label(k, fields), "value": roles.display_value(v, 600)}
+                   for k, v in by_role.get("meaning", [])][:4]
+    belongs_values = _belongs_values(g, node, chain)
     classified = [r["entity"]["name"] for r in forward if r["role"] == "classified_as" and r["via"] == "on"][:10]
     other_links = [{"entity": r["entity"], "relationship": r["relationship"], "via": r["via"]}
                    for r in forward if r["role"] in ("uses", "linked") and r["via"] != "inside"][:8]
@@ -636,7 +743,7 @@ async def profile_entity(ctx: ToolContext, args: dict) -> Any:
     owners = []
     found = _owner(node, chain, owner_keys)
     if found:
-        owners.append(found)
+        owners.append({**found, "label": roles.label(found["property"], fields)})
     owners += [{"owner": r["entity"]["name"], "property": None, "relationship": r["relationship"],
                 "on": impact._name(chain[0]) if r["via"] == "parent" else None}
                for r in forward if r["role"] == "owned_by" and r["via"] != "inside"][:4]
@@ -653,9 +760,9 @@ async def profile_entity(ctx: ToolContext, args: dict) -> Any:
     upstream = flow_side(up)
     downstream = flow_side(down, g.terminal_types())
     def check_row(n: dict) -> dict:
-        return {"entity": _ent(n, g=g), "detail": _check_detail(n), "description": _describe(n)}
+        return {"entity": _ent(n, g=g), "detail": _check_detail(g, n), "description": _describe(n)}
 
-    checks_on = {r["entity"]["urn"]: {"entity": r["entity"], "detail": _check_detail(r["node"]),
+    checks_on = {r["entity"]["urn"]: {"entity": r["entity"], "detail": _check_detail(g, r["node"]),
                                       "description": r["description"]}
                  for r in forward if r["role"] == "checked_by" and r["via"] != "parent"}
     checks_on.update({n["urn"]: check_row(n) for n in checks_on_nodes if n.get("urn") not in checks_on})
@@ -664,25 +771,27 @@ async def profile_entity(ctx: ToolContext, args: dict) -> Any:
     checks_on = list(checks_on.values())
     timing = []
     for key, value in by_role.get("schedule", []) + by_role.get("timebound", []):
-        timing.append({"entity": None, "key": key, "value": roles.display_value(value, 80),
-                       "human": impact.humanize_cron(str(value)) if roles.property_role(key) == "schedule" else None})
+        timing.append({"entity": None, "key": key, "label": roles.label(key, fields),
+                       "value": roles.display_value(value, 80),
+                       "human": impact.humanize_cron(str(value)) if _role(g, key) == "schedule" else None})
     if up:
         jobs = sorted((u for u in up.reached if u in up.nodes and not roles.is_check(up.nodes[u])
-                       and any(roles.property_role(k) in ("schedule", "timebound") for k in _props(up.nodes[u]))),
+                       and any(_role(g, k) in ("schedule", "timebound") for k in _props(up.nodes[u]))),
                       key=lambda u: (up.hops.get(u, 99), u))
         for u in jobs[:3]:
             n = up.nodes[u]
             for key, value in _props(n).items():
-                role = roles.property_role(key)
+                role = _role(g, key)
                 if role in ("schedule", "timebound") and value not in (None, ""):
                     timing.append({"entity": _ent(n, up.hops.get(u), g=g), "key": key,
-                                   "value": roles.display_value(value, 80),
+                                   "label": roles.label(key, fields), "value": roles.display_value(value, 80),
                                    "human": impact.humanize_cron(str(value)) if role == "schedule" else None})
 
-    facts = [{"key": k, "value": roles.display_value(v), "role": role}
-             for role in ("measure", "status", "updated", "audience", "logic", "synced")
+    facts = [{"key": k, "label": roles.label(k, fields), "value": roles.display_value(v), "role": role}
+             for role in ("measure", "status", "updated", "audience", "logic", "check", "synced")
              for k, v in by_role.get(role, [])][:16]
-    other = [{"key": k, "value": roles.display_value(v, 200)} for k, v in by_role.get("other", [])][:30]
+    other = [{"key": k, "label": roles.label(k, fields), "value": roles.display_value(v, 200)}
+             for k, v in by_role.get("other", [])][:30]
 
     # Signals, each with its evidence.
     description = summary.get("description") or _describe(node)
@@ -703,11 +812,12 @@ async def profile_entity(ctx: ToolContext, args: dict) -> Any:
                 unlisted = meaning_links[0]
         except (PlatformError, ToolFailed) as exc:
             logger.info("definition probe failed: %s", exc)
-    if meaning or unlisted or (rec.get("meaning") and not is_definition):
+    if meaning or unlisted or definitions or (rec.get("meaning") and not is_definition):
         own = [m for m in meaning if m["via"] == "on"]
         signals.append({"key": "defined", "label": "Defined",
-                        "state": "yes" if own or unlisted else "partly" if meaning else "no",
+                        "state": "yes" if own or unlisted or definitions else "partly" if meaning else "no",
                         "evidence": f"{own[0]['relationship']} {own[0]['entity']['name']}." if own
+                        else f"Its {definitions[0]['label']} says what it means." if definitions
                         else f"It has a {unlisted['name']} link, but search here can't list "
                              f"{', '.join(g.plural(t) for t in unlisted['to']) or 'what it links to'}, "
                              "so its name isn't shown." if unlisted
@@ -752,7 +862,8 @@ async def profile_entity(ctx: ToolContext, args: dict) -> Any:
     target_entity = {**_ent(node, g=g), "path": node.get("_path")}
     data = {
         "target": target_entity, "description": description,
-        "meaning": meaning, "belongsTo": belongs, "tags": tags, "links": other_links,
+        "meaning": meaning, "definitions": definitions, "belongsTo": belongs,
+        "belongsToValues": belongs_values, "tags": tags, "links": other_links,
         "referencedBy": referenced_by,
         "owners": owners, "upstream": upstream, "downstream": downstream,
         "checks": {"onIt": checks_on[:8], "upstream": len(checks_up), "upstreamItems": checks_up[:5]},
@@ -775,9 +886,12 @@ async def profile_entity(ctx: ToolContext, args: dict) -> Any:
         "meaning": [{"name": m["entity"]["name"], "description": m["description"],
                      **({"on": "what it holds" if m["via"] == "inside" else "what holds it"}
                         if m["via"] != "on" else {})} for m in meaning] or None,
+        "definitions": {d["label"]: d["value"] for d in definitions} or None,
         "referencedBy": [f"{r['entity']['name']} ({r['relationship']})" for r in referenced_by] or None,
-        "belongsTo": [b["entity"]["name"] for b in belongs] or None, "tags": tags or None,
-        "owners": [{"properties": {o.get("property") or o.get("relationship") or "owner": o["owner"]},
+        "belongsTo": [b["entity"]["name"] for b in belongs]
+        + [f"{b['value']} ({b['label']}{', on ' + b['on'] if b['on'] else ''})" for b in belongs_values] or None,
+        "tags": tags or None,
+        "owners": [{"properties": {o.get("label") or o.get("relationship") or "owner": o["owner"]},
                     "on": o.get("on")} for o in owners] or None,
         "upstream": {"total": (upstream or {}).get("total"),
                      "sources": [i["name"] for i in (upstream or {}).get("items") or []]} if upstream else None,
@@ -786,7 +900,7 @@ async def profile_entity(ctx: ToolContext, args: dict) -> Any:
         "checks": {"onIt": [c["entity"]["name"] for c in checks_on], "upstream": len(checks_up)},
         "timing": [{"on": (t["entity"] or {}).get("name") or name, "properties": {t["key"]: t["value"]},
                     "human": t["human"]} for t in timing[:4]] or None,
-        "properties": {f["key"]: f["value"] for f in facts} or None,
+        "properties": {f["label"]: f["value"] for f in facts} or None,
         "signals": {s["key"]: s["state"] for s in signals}, "notRecorded": missing or None,
         "shownToPerson": "a profile card with all of this; answer the question in two or three "
                          "sentences and say plainly what is not recorded",
@@ -800,9 +914,9 @@ async def _none() -> None:
 # ── How is X calculated? ────────────────────────────────────────────────
 
 
-def _logic(node: Optional[dict]) -> list[dict]:
-    return [{"key": k, "value": roles.display_value(v, 400)} for k, v in _props(node).items()
-            if roles.property_role(k) == "logic" and v not in (None, "")]
+def _logic(g, node: Optional[dict]) -> list[dict]:
+    return [{"key": k, "label": roles.label(k, g.fields()), "value": roles.display_value(v, 400)}
+            for k, v in _props(node).items() if _role(g, k) == "logic" and v not in (None, "")]
 
 
 async def explain_derivation(ctx: ToolContext, args: dict) -> Any:
@@ -845,7 +959,7 @@ async def explain_derivation(ctx: ToolContext, args: dict) -> Any:
                 n = w.nodes.get(u) or (basis if u == basis.get("urn") else {"urn": u, "displayName": u})
                 via = edges[i - 1] if i else None
                 steps.append({
-                    "entity": _ent(n, g=g), "description": _describe(n), "logic": _logic(n),
+                    "entity": _ent(n, g=g), "description": _describe(n), "logic": _logic(g, n),
                     "via": {"type": via.get("edgeType"), "detail": impact._transform_detail(via)} if via else None,
                 })
             if len(steps) > _CHAIN_STEPS:
@@ -858,7 +972,7 @@ async def explain_derivation(ctx: ToolContext, args: dict) -> Any:
             candidates.append((informative + named, len(steps), steps))
         candidates.sort(key=lambda c: (-c[0], -c[1]))
         paths = [{"steps": c[2]} for c in candidates[:3]]
-    formula = _logic(node) + ([] if basis is node else _logic(basis))
+    formula = _logic(g, node) + ([] if basis is node else _logic(g, basis))
     definition = [{"entity": r["entity"], "description": r["description"], "relationship": r["relationship"]}
                   for r in linked if r["role"] == "meaning" and not r["reverse"]][:4]
     has_logic = bool(formula) or any(s.get("logic") or (s.get("via") or {}).get("detail")
@@ -893,7 +1007,7 @@ async def explain_derivation(ctx: ToolContext, args: dict) -> Any:
             return {"skipped": s["gap"]}
         out: dict[str, Any] = {"name": s["entity"]["name"], "type": s["entity"]["type"]}
         if s.get("logic"):
-            out["properties"] = {l["key"]: l["value"] for l in s["logic"]}
+            out["properties"] = {l["label"]: l["value"] for l in s["logic"]}
         if (s.get("via") or {}).get("detail"):
             out["via"] = {"properties": {"transform": s["via"]["detail"]}}
         return out
@@ -901,7 +1015,7 @@ async def explain_derivation(ctx: ToolContext, args: dict) -> Any:
     return {
         "target": name, "shownOn": shown_on["name"] if shown_on else None,
         "definition": [{"name": d["entity"]["name"], "description": d["description"]} for d in definition] or None,
-        "formula": {"properties": {f["key"]: f["value"] for f in formula}} if formula else None,
+        "formula": {"properties": {f["label"]: f["value"] for f in formula}} if formula else None,
         "paths": [[step_text(s) for s in p["steps"]] for p in paths], "hasLogic": has_logic,
         "notes": notes or None,
         "shownToPerson": "a calculation card with each step and its logic; explain it in plain words, "
@@ -922,7 +1036,25 @@ def _terms(args: dict) -> list[str]:
     return out[:6]
 
 
-def _why(node: dict, terms: list[str]) -> str:
+#: How many of a graph's text properties (definitions, formulas, domains) a search reads.
+_TEXT_KEYS = 8
+#: Properties a "where do I find" search reads besides names and descriptions.
+_TEXT_ROLES = ("meaning", "logic", "belongs_to")
+
+
+def _text_keys(g) -> list[str]:
+    """The graph's definition, calculation and domain properties that hold
+    text, most used first: read directly, a phrase is found in them on a graph
+    whose entities carry no combined search text (bulk-loaded ones don't)."""
+    fields = g.fields()
+    rows = [p for p in g.properties()
+            if roles.property_role(p.get("key"), fields.get(str(p.get("key")))) in _TEXT_ROLES
+            and "String" in (p.get("kinds") or {"String": 1})]
+    rows.sort(key=lambda p: -int(p.get("count") or 0))
+    return [str(p["key"]) for p in rows[:_TEXT_KEYS]]
+
+
+def _why(node: dict, terms: list[str], g=None) -> str:
     name = str(node.get("displayName") or "").lower()
     description = str((G.entity_summary(node) or {}).get("description") or "").lower()
     for t in terms:
@@ -937,7 +1069,7 @@ def _why(node: dict, terms: list[str]) -> str:
     for t in terms:
         for key, value in _props(node).items():
             if isinstance(value, str) and t.lower() in value.lower():
-                return f"Its {key} mentions “{t}”"
+                return f"Its {roles.label(key, g.fields() if g else None)} mentions “{t}”"
     return f"Linked to something named like “{terms[0]}”"
 
 
@@ -960,6 +1092,13 @@ async def find_assets(ctx: ToolContext, args: dict) -> Any:
     searches += [P.validate({"kind": "related", "axis": "neighbor", "edgeTypes": link_ids,
                              "where": {"kind": "text", "value": t, "target": "name", "match": "substring"}})
                  for t in terms[:3]] if link_ids else []
+    # Descriptions, definitions, formulas and domains, read field by field:
+    # "any" reads them only through the combined text a bulk load doesn't write.
+    text_keys = _text_keys(g)
+    searches += [P.validate(P.all_of(P.any_of(
+        {"kind": "text", "value": t, "target": "description", "match": "substring"},
+        *[{"kind": "text", "value": t, "target": "property", "propertyKey": k, "match": "substring"}
+          for k in text_keys]), bound)) for t in terms[:3]]
     title = f"Where to find {terms[0]}"
     step = ctx.turn.step(f"Looking for {terms[0]}")
 
@@ -1029,8 +1168,8 @@ async def find_assets(ctx: ToolContext, args: dict) -> Any:
 
     def rank(h: dict) -> tuple:
         node = h.get("node") or {}
-        why = _why(node, terms)
-        return (roles.is_check(node), not roles.is_critical(node), node.get("entityType") in parts,
+        why = _why(node, terms, g)
+        return (_is_check(g, node), not roles.is_critical(node), g.display_type(node) in parts,
                 next((i for i, w in enumerate(why_order) if why.startswith(w)), 9),
                 str(node.get("displayName") or ""))
 
@@ -1040,7 +1179,7 @@ async def find_assets(ctx: ToolContext, args: dict) -> Any:
     items = []
     for h in ordered[:25]:
         node = h.get("node") or {}
-        items.append({**entity(node, path=h.get("ancestorPath"), g=g), "why": _why(node, terms),
+        items.append({**entity(node, path=h.get("ancestorPath"), g=g), "why": _why(node, terms, g),
                       "group": "ready" if node.get("urn") in ready_urns else "also",
                       "certified": roles.is_critical(node) or None})
     data["items"] = items

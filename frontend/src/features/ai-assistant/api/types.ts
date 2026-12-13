@@ -215,22 +215,33 @@ export interface ProfileCheck {
     description?: string | null
 }
 
+/** A property's value, `label` the name its semantic layer field gives the `key`. */
+export interface PropertyValue {
+    key: string
+    label?: string
+    value: string
+}
+
 export interface ProfileData extends BlockScope {
     target: Entity
     description?: string | null
     meaning: LinkedEntity[]
+    /** What its own properties say it means (a "Business definition" field). */
+    definitions?: PropertyValue[]
     belongsTo: LinkedEntity[]
+    /** The domain or unit its properties record — `on`: the container's, when it records none. */
+    belongsToValues?: Array<PropertyValue & { on: string | null }>
     tags: string[]
     links: LinkedEntity[]
     /** What points here: what this defines, owns or describes. */
     referencedBy: LinkedEntity[]
-    owners: Array<{ owner: string; property: string | null; on: string | null; relationship?: string }>
+    owners: Array<{ owner: string; property: string | null; label?: string; on: string | null; relationship?: string }>
     upstream: { total: number; exact: boolean; items: Array<Entity & { hops?: number }> } | null
     downstream: { total: number; exact: boolean; items: Array<Entity & { hops?: number }> } | null
     checks: { onIt: ProfileCheck[]; upstream: number; upstreamItems: ProfileCheck[] }
-    timing: Array<{ entity: (Entity & { hops?: number }) | null; key: string; value: string; human?: string | null }>
-    facts: Array<{ key: string; value: string; role: string }>
-    properties: Array<{ key: string; value: string }>
+    timing: Array<PropertyValue & { entity: (Entity & { hops?: number }) | null; human?: string | null }>
+    facts: Array<PropertyValue & { role: string }>
+    properties: PropertyValue[]
     signals: ProfileSignal[]
     missing: string[]
     trace: { urn: string } | null
@@ -239,7 +250,7 @@ export interface ProfileData extends BlockScope {
 export interface DerivationStep {
     entity: Entity
     description?: string | null
-    logic: Array<{ key: string; value: string }>
+    logic: PropertyValue[]
     /** The connection into this step, and what it records doing. */
     via: { type: string; detail?: string | null } | null
 }
@@ -249,7 +260,7 @@ export interface DerivationData extends BlockScope {
     /** When it has no flow of its own: what shows it, whose making is traced instead. */
     shownOn: Entity | null
     definition: LinkedEntity[]
-    formula: Array<{ key: string; value: string }>
+    formula: PropertyValue[]
     /** From a source to it, most informative first; `gap`: steps left out of a long chain. */
     paths: Array<{ steps: Array<DerivationStep | { gap: number }> }>
     hasLogic: boolean

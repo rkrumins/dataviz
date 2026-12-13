@@ -50,6 +50,9 @@ PROPERTY_ROLES: tuple[tuple[str, re.Pattern], ...] = (
                        "synonyms?")),
     ("owner", _words(r"owners?", "steward", "responsible", "accountable", "assignee", "team",
                      "owning_team", "contact", "approver")),
+    ("belongs_to", _words(r"domains?", "data_domain", "business_domain", "subject_area", "business_area",
+                          r"areas?", "department", "business_unit", "division", "line_of_business", "lob",
+                          "portfolio", "org_unit")),
     ("schedule", _words("schedule", r"schedule_\w+", "cron", "interval", "frequency", "trigger",
                         "run_after", "cadence")),
     ("timebound", _words("sla", r"sla_\w+", "deadline", "duration", r"\w*_hours", r"\w*_minutes",
@@ -69,29 +72,43 @@ PROPERTY_ROLES: tuple[tuple[str, re.Pattern], ...] = (
 )
 
 
-def property_role(key: Any) -> Optional[str]:
-    """The part a property plays, or None when its key says nothing."""
+#: A semantic layer field's kind of value, when neither its key nor its name says more.
+_FIELD_TYPE_ROLES = {"user": "owner", "status": "status", "progress": "measure"}
+
+
+def property_role(key: Any, field: Optional[dict] = None) -> Optional[str]:
+    """The part a property plays, or None when nothing says. Its key is read
+    first, then — when the semantic layer declares it (*field*: its ``name``
+    and ``type``) — the name people see and the kind of value it holds, so a
+    field keyed ``attr_7`` but named "Data steward" is an owner."""
     k = snake(key)
     if not k or k.replace("_", "") in SYSTEM_KEYS - {"description"}:
         return None
     if k.replace("_", "") in CATALOGUE_SYNC_KEYS or k in CATALOGUE_SYNC_KEYS:
         return "synced"
-    for role, pattern in PROPERTY_ROLES:
-        if pattern.search(k):
-            return role
-    return None
+    for text in (k, snake((field or {}).get("name"))):
+        for role, pattern in PROPERTY_ROLES:
+            if text and pattern.search(text):
+                return role
+    return _FIELD_TYPE_ROLES.get(str((field or {}).get("type") or "").lower())
 
 
-def properties_by_role(props: Optional[dict]) -> dict[str, list[tuple[str, Any]]]:
+def label(key: Any, fields: Optional[dict] = None) -> str:
+    """What people call a property: its semantic layer field's name, else its key."""
+    return str(((fields or {}).get(str(key)) or {}).get("name") or key)
+
+
+def properties_by_role(props: Optional[dict], fields: Optional[dict] = None) -> dict[str, list[tuple[str, Any]]]:
     """An entity's set properties, grouped by the part they play; the rest
-    under ``other``."""
+    under ``other``. *fields*: the semantic layer's fields by key."""
     out: dict[str, list[tuple[str, Any]]] = {}
     for key, value in (props or {}).items():
         if value in (None, "", [], {}):
             continue
         if snake(key).replace("_", "") in SYSTEM_KEYS:
             continue
-        out.setdefault(property_role(key) or "other", []).append((str(key), value))
+        role = property_role(key, (fields or {}).get(str(key)))
+        out.setdefault(role or "other", []).append((str(key), value))
     return out
 
 
@@ -169,13 +186,15 @@ def backwards_flow(schema: Optional[dict]) -> list[dict]:
 _CHECK_WORDS = re.compile(r"(^|_)(tests?|checks?|assert\w*|expectations?|quality|validation|monitors?|dq)(_|$)")
 
 
-def is_check(node: Optional[dict]) -> bool:
-    """Whether an entity is a check on something: its type or name says so,
-    or its properties record what a check records."""
+def is_check(node: Optional[dict], kind: Any = None) -> bool:
+    """Whether an entity is a check on something: its type (or *kind*, what
+    a generic graph's type property says it is) says so, or its properties
+    record what a check records."""
     if not isinstance(node, dict):
         return False
-    if _CHECK_WORDS.search(snake(node.get("entityType") or node.get("type") or "")):
-        return True
+    for t in (node.get("entityType") or node.get("type"), kind):
+        if t and _CHECK_WORDS.search(snake(t)):
+            return True
     keys = (node.get("properties") or {}).keys()
     return any(property_role(k) == "check" for k in keys)
 
@@ -205,8 +224,9 @@ def graph_roles(g) -> dict:
                       "to": [type_names.get(t, t) for t in rel.get("to") or []],
                       "count": counts.get(str(rel.get("id") or "").lower())})
     props: dict[str, list[dict]] = {}
+    fields = g.fields()
     for p in g.properties():
-        role = property_role(p.get("key"))
+        role = property_role(p.get("key"), fields.get(str(p.get("key"))))
         if role and role not in ("description", "synced"):
             props.setdefault(role, []).append({"key": p.get("key"), "count": int(p.get("count") or 0)})
     return {"links": links, "properties": props}
@@ -227,7 +247,8 @@ def records(g) -> dict:
         found = bool(link_roles & set(links)) or bool(prop_roles & set(props))
         return True if found else (False if known else None)
 
-    check_types = any(is_check({"entityType": t}) for t in g.type_counts())
+    check_types = any(is_check({"entityType": t}) for t in
+                      [*g.type_counts(), *(str(v.get("value")) for v in g.display_types())])
     return {
         "owners": has(links=("owned_by",), props=("owner",)),
         "checks": True if check_types else has(links=("checked_by",), props=("check",)),

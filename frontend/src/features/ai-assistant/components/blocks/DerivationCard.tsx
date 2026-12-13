@@ -8,7 +8,7 @@ import { useState } from 'react'
 import { ArrowDown, Calculator, GitBranch, MoreVertical, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { useEntityTypeLabel } from '@/hooks/useEntityVisual'
-import type { DerivationData, DerivationStep } from '../../api/types'
+import type { DerivationData, DerivationStep, PropertyValue } from '../../api/types'
 import { useAssistantActions, useMountedCanvasViewId } from '../../lib/useAssistantActions'
 import { Caveats, CardShell, EntityChip, SectionLabel } from './parts'
 
@@ -119,12 +119,12 @@ function Gap({ n }: { n: number }) {
     )
 }
 
-function Logic({ rows }: { rows: Array<{ key: string; value: string }> }) {
+function Logic({ rows }: { rows: PropertyValue[] }) {
     return (
         <dl className="space-y-1">
             {rows.map((r) => (
                 <div key={r.key}>
-                    <dt className="text-2xs text-ink-muted">{r.key}</dt>
+                    <dt className="text-2xs text-ink-muted">{r.label ?? r.key}</dt>
                     <dd>
                         <code className="block whitespace-pre-wrap break-words rounded-md bg-black/[0.04] px-2 py-1 font-mono text-[11px] leading-relaxed text-ink dark:bg-white/[0.06]">
                             {r.value}

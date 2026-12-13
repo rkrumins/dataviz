@@ -16,7 +16,11 @@ fails here:
 * :data:`RETAIL` — the Playground's retail pipeline sample, as it ships;
 * :data:`ORDER_TO_CASH` — a process map: steps handing off to each other,
   roles that perform them, a policy that governs one, time targets and an
-  approval rule, and a KPI with its formula.
+  approval rule, and a KPI with its formula;
+* :data:`NESTED` — a generic graph: root nodes holding ``Node``s nested in
+  ``Node``s, what kind each is in a ``kind`` property, and what its
+  properties mean only in the semantic layer's field names (``f_def`` is the
+  "Business definition").
 """
 from __future__ import annotations
 
@@ -55,13 +59,17 @@ class Graph:
     key: str
     semantic_layer: str
     view: dict
-    #: type id → (name, plural, description)
+    #: type id → (name, plural, description[, fields]); a field is
+    #: ``{"id", "name", "type"}`` as the semantic layer declares it
     types: dict
     #: relationship id → :func:`rel`
     relationships: dict
     nodes: list
     #: (source urn, relationship id, target urn, edge properties)
     edges: list
+    #: (type, property): on a generic graph, the property the workspace confirmed
+    #: says what kind of thing each entity of that type is
+    kind: Optional[tuple] = None
     by_urn: dict = field(init=False)
 
     def __post_init__(self) -> None:
@@ -75,6 +83,22 @@ class Graph:
 
     def of_kind(self, kind: str) -> set:
         return {r for r, d in self.relationships.items() if d["kind"] == kind}
+
+
+async def remember_kind(graph: Graph) -> None:
+    """Remember, for the workspace, the property *graph* keeps each entity's kind in."""
+    if not graph.kind:
+        return
+    from backend.ai_service import db as ai_db
+    from backend.ai_service.models import AiConceptMappingORM
+
+    on, key = graph.kind
+    async with ai_db.session_scope() as session:
+        session.add(AiConceptMappingORM(
+            workspace_id=WS, data_source_id=DS, scope="workspace", concept="entitytype",
+            label=f"The property “{key}” on {on}", created_at="x", updated_at="x",
+            predicate=json.dumps({"kind": "group", "op": "and", "children": [
+                {"kind": "entityType", "op": "in", "values": [on]}, {"kind": "hasProperty", "key": key}]})))
 
 
 #: The platform's answer when a shared view's reader searches along relationships.
@@ -95,26 +119,29 @@ class GraphPlatform(FakePlatform):
     *unlisted*: types a search never returns, though conditions still see them,
     as the platform does for types outside the view's hierarchy."""
 
-    def __init__(self, graph: Graph, *, shared: bool = False, unlisted: tuple = ()) -> None:
+    def __init__(self, graph: Graph, *, shared: bool = False, unlisted: tuple = (),
+                 searchable: bool = True) -> None:
         super().__init__()
         self.graph = graph
         self.shared = shared
         self.unlisted = set(unlisted)
+        self.searchable = searchable
         contains, lineage = graph.of_kind("containment"), graph.of_kind("lineage")
         self.edges = [{"source": s, "type": t, "target": d, **(p or {})} for s, t, d, p in graph.edges]
         self.stub = StubDeepSearchProvider(
-            nodes=[self._flat(n) for n in graph.nodes], edges=self.edges,
+            nodes=[self._flat(n, searchable) for n in graph.nodes], edges=self.edges,
             containment_edge_types=sorted(contains), lineage_edge_types=sorted(lineage))
         self.parent = {e["target"]: e["source"] for e in self.edges if e["type"] in contains}
         self.lineage = [e for e in self.edges if e["type"] in lineage]
 
     @staticmethod
-    def _flat(n: dict) -> dict:
+    def _flat(n: dict, searchable: bool = True) -> dict:
         """A node as the in-memory evaluator reads it: its properties at the top,
-        and the text a search of ``any`` reads, built as the platform builds it."""
-        return {**n["properties"], **{k: n[k] for k in _TOP_LEVEL if n.get(k) is not None},
-                "searchableText": _compute_searchable_text(n["displayName"], None, n.get("description"),
-                                                           n["properties"], tags=n["tags"])}
+        and the text a search of ``any`` reads, built as the platform builds it —
+        unless not *searchable*: a bulk load writes none."""
+        text = {"searchableText": _compute_searchable_text(n["displayName"], None, n.get("description"),
+                                                           n["properties"], tags=n["tags"])} if searchable else {}
+        return {**n["properties"], **{k: n[k] for k in _TOP_LEVEL if n.get(k) is not None}, **text}
 
     def _chain(self, urn: str) -> list[str]:
         out, at = [], urn
@@ -195,8 +222,9 @@ class GraphPlatform(FakePlatform):
             ends[e["type"]][0].add(g.by_urn[e["source"]]["entityType"])
             ends[e["type"]][1].add(g.by_urn[e["target"]]["entityType"])
         return {
-            "entityTypes": [{"id": t, "name": name, "pluralName": plural, "description": description}
-                            for t, (name, plural, description) in g.types.items()],
+            "entityTypes": [{"id": t, "name": name, "pluralName": plural, "description": description,
+                             "fields": [{"showInNode": True, **f} for f in (rest[0] if rest else [])]}
+                            for t, (name, plural, description, *rest) in g.types.items()],
             "relationshipTypes": [{
                 "id": r, "name": d["name"], "description": d["description"],
                 "isContainment": d["kind"] == "containment", "isLineage": d["kind"] == "lineage",
@@ -224,6 +252,7 @@ class GraphPlatform(FakePlatform):
             "entityTypes": [{"type": t, "count": c} for t, c in Counter(n["entityType"] for n in g.nodes).items()],
             "properties": [{"key": k, "count": sum(by.values()), "byEntityType": dict(by),
                             "kinds": {"String": sum(by.values())},
+                            "distinct": len(values[k]), "distinctExact": True,
                             "values": [{"value": json.loads(v), "kind": "String", "count": c}
                                        for v, c in values[k].most_common(10)]}
                            for k, by in keys.items()],
@@ -257,9 +286,15 @@ class GraphPlatform(FakePlatform):
                 counted = Counter(g.by_urn[u]["entityType"] for u in urns)
             elif spec.get("by") == "parent":
                 counted = Counter(self.parent[u] for u in urns if u in self.parent)
+            elif spec.get("by") == "property":
+                held = (g.by_urn[u]["properties"].get(spec["propertyKey"]) for u in urns)
+                counted = Counter(str(v) for v in held if v not in (None, ""))
             else:
                 continue
-            aggregates.append([{"ancestorUrn": k, "ancestorDisplayName": k, "ancestorEntityType": "",
+            # A property's bucket is named by its value, with no urn — as the platform answers it.
+            by_value = spec.get("by") == "property"
+            aggregates.append([{"ancestorUrn": "" if by_value else k, "ancestorDisplayName": k,
+                                "ancestorEntityType": spec.get("propertyKey", "") if by_value else "",
                                 "ancestorDepthFromScopeRoot": 0, "matchCount": c}
                                for k, c in counted.most_common(spec.get("maxBuckets"))])
         return {"totalCount": len(urns), "countStatus": "exact", "status": "complete", "hits": hits,
@@ -342,7 +377,7 @@ def _lake() -> Graph:
         node(f"{L}report:weekly_finance", "report", "Weekly finance report", "Revenue for the leadership team.",
              schedule="weekly", distribution="finance leadership"),
         node(f"{L}glossaryTerm:net_revenue", "glossaryTerm", "Net Revenue",
-             "Sales after discounts and refunds, recognised on the order date."),
+             "Sales after discounts and refunds, recognised on the order date.", domain="Finance"),
         node(f"{L}glossaryTerm:customer", "glossaryTerm", "Customer", "A person or company that has ordered."),
         node(f"{L}domain:finance", "domain", "Finance", "Money in and out."),
     ]
@@ -475,7 +510,81 @@ def _order_to_cash() -> Graph:
         nodes=nodes, edges=edges)
 
 
+# ── A generic graph: root nodes, and nodes nested in nodes ──────────────
+
+#: What a generic layer's ``Node`` declares: its kind, and fields whose keys say
+#: nothing — only the names people see say what they hold.
+NESTED_FIELDS = [
+    {"id": "kind", "name": "Kind", "type": "status"},
+    {"id": "f_poc", "name": "Data steward", "type": "user"},
+    {"id": "f_org", "name": "Business domain", "type": "string"},
+    {"id": "f_expr", "name": "Formula", "type": "markdown"},
+    {"id": "f_def", "name": "Business definition", "type": "markdown"},
+    {"id": "schedule", "name": "Schedule", "type": "string"},
+]
+
+
+def _nested() -> Graph:
+    N = "urn:node:"
+    n = lambda key, kind, name, description=None, **kw: node(N + key, "node", name, description,  # noqa: E731
+                                                             kind=kind, **kw)
+    columns = {"gl_entries": ("entry_id", "account", "amount", "refund", "currency", "posted_at"),
+               "revenue_summary": ("month", "account", "currency"),
+               "customers": ("customer_id", "segment", "region_code")}
+    nodes = [
+        node(N + "finance", "rootNode", "Finance platform", "Where the ledger is kept and revenue is built."),
+        node(N + "bi", "rootNode", "Analytics", "What the business reads."),
+        n("finance_db", "Database", "finance_db", "The finance warehouse."),
+        n("gl_entries", "Table", "gl_entries", "General ledger entries, one per posting.",
+          f_org="Finance", f_poc="ledger-team"),
+        n("revenue_summary", "Table", "revenue_summary", "Monthly revenue by account.",
+          f_org="Finance", f_poc="fin-analytics"),
+        n("customers", "Table", "customers", "Everyone who has bought.", f_org="Sales"),
+        n("revenue_summary/net_revenue", "Column", "net_revenue", "Revenue less refunds.",
+          f_expr="SUM(amount) - SUM(refund)",
+          f_def="Revenue after refunds, recognised in the month it is earned."),
+        *[n(f"{t}/{c}", "Column", c) for t, cs in columns.items() for c in cs],
+        n("build_revenue", "Job", "build_revenue", "Builds the monthly revenue summary.",
+          schedule="0 6 * * *", f_poc="data-eng"),
+        n("revenue_dashboard", "Dashboard", "Revenue dashboard", "Revenue for the finance leadership.",
+          f_org="Finance"),
+        n("revenue_dashboard/kpi", "Metric", "Net revenue KPI", "This month's net revenue."),
+        n("ledger_balances", "Test", "ledger_balances", "Fails when the ledger's debits and credits differ."),
+    ]
+    contains = [("finance", "finance_db"), ("finance_db", "gl_entries"), ("finance_db", "revenue_summary"),
+                ("finance_db", "customers"), ("revenue_summary", "revenue_summary/net_revenue"),
+                *[(t, f"{t}/{c}") for t, cs in columns.items() for c in cs],
+                ("finance", "build_revenue"), ("bi", "revenue_dashboard"),
+                ("revenue_dashboard", "revenue_dashboard/kpi"), ("bi", "ledger_balances")]
+    feeds = [("gl_entries/amount", "build_revenue"), ("gl_entries/refund", "build_revenue"),
+             ("gl_entries/account", "build_revenue"), ("gl_entries/posted_at", "build_revenue"),
+             ("build_revenue", "revenue_summary/net_revenue"), ("build_revenue", "revenue_summary/account"),
+             ("build_revenue", "revenue_summary/month"),
+             ("revenue_summary/net_revenue", "revenue_dashboard/kpi"),
+             # Recorded at the table's grain as well.
+             ("gl_entries", "build_revenue"), ("build_revenue", "revenue_summary"),
+             ("revenue_summary", "revenue_dashboard")]
+    edges = [*[(N + a, "CONTAINS", N + b, None) for a, b in contains],
+             *[(N + a, "FEEDS", N + b, None) for a, b in feeds],
+             (N + "ledger_balances", "VALIDATES", N + "gl_entries", None),
+             (N + "customers", "RELATED_TO", N + "revenue_summary", None)]
+    return Graph(
+        key="nested", semantic_layer="Generic graph",
+        view={"name": "Company estate", "description": "Everything as nodes, nested under root nodes.",
+              "dataSource": "Estate"},
+        types={"rootNode": ("Root Node", "Root Nodes", "A node at the top: nothing holds it."),
+               "node": ("Node", "Nodes", "Anything, held by a root node or by another node.", NESTED_FIELDS)},
+        relationships={
+            "CONTAINS": rel("containment", "Contains"),
+            "FEEDS": rel("lineage", "Feeds"),
+            "VALIDATES": rel("other", "Validates", "A test that checks a node"),
+            "RELATED_TO": rel("other", "Related to"),
+        },
+        nodes=nodes, edges=edges, kind=("node", "kind"))
+
+
 DATA_LAKE = _lake()
 RETAIL = _sample("retail-pipeline")
 ORDER_TO_CASH = _order_to_cash()
-GRAPHS = {g.key: g for g in (DATA_LAKE, RETAIL, ORDER_TO_CASH)}
+NESTED = _nested()
+GRAPHS = {g.key: g for g in (DATA_LAKE, RETAIL, ORDER_TO_CASH, NESTED)}

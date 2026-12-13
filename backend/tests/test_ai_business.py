@@ -14,14 +14,18 @@ import httpx
 import pytest
 
 from backend.ai_service.agent import roles
-from backend.tests.ai_graph_fake import (DATA_LAKE, ORDER_TO_CASH, RETAIL, Graph, GraphPlatform,
-                                        follows_relationships, node, rel)
+from backend.tests.ai_graph_fake import (DATA_LAKE, NESTED, ORDER_TO_CASH, RETAIL, Graph, GraphPlatform,
+                                        follows_relationships, node, rel, remember_kind)
 from backend.tests.test_ai_agent import CONTEXT, VIEW, chat, context_card, data_tool, of, world  # noqa: F401 — world is a fixture
 
 
 async def ask(world, graph: Graph, *calls, headers: dict | None = None, shared: bool = False,
-              unlisted: tuple = ()) -> list:
-    world.platform = GraphPlatform(graph, shared=shared, unlisted=unlisted)
+              unlisted: tuple = (), searchable: bool = True, remember: bool = True) -> list:
+    """*searchable*: entities carry the combined search text (a bulk load writes none);
+    *remember*: a generic graph's kind property is already confirmed."""
+    world.platform = GraphPlatform(graph, shared=shared, unlisted=unlisted, searchable=searchable)
+    if remember:
+        await remember_kind(graph)
     world.app.state.platform_transport = httpx.MockTransport(world.platform)
     world.model = world.script([[call] for call in calls] + ["Done."])
     return await chat(world.app, {"message": "a question", "persona": "data", "context": CONTEXT},
@@ -62,9 +66,29 @@ def test_a_link_is_read_by_what_it_does(relationship, role):
     ("sla_minutes", "timebound"), ("target_hours", "timebound"), ("payment_terms_days", "timebound"),
     ("schedule", "schedule"), ("test_type", "check"), ("owner", "owner"), ("team", "owner"),
     ("distribution", "audience"), ("lastSyncedAt", "synced"), ("platform", None), ("retry_count", None),
+    ("domain", "belongs_to"), ("subject_area", "belongs_to"), ("business_unit", "belongs_to"),
+    ("department", "belongs_to"),
 ])
 def test_a_property_is_read_by_what_it_records(key, role):
     assert roles.property_role(key) == role
+
+
+@pytest.mark.parametrize("key,field,role", [
+    # A key that says nothing: the name the semantic layer gives it does.
+    ("f_poc", {"name": "Data steward", "type": "string"}, "owner"),
+    ("f_org", {"name": "Business domain", "type": "string"}, "belongs_to"),
+    ("f_expr", {"name": "Formula", "type": "markdown"}, "logic"),
+    ("f_def", {"name": "Business definition", "type": "markdown"}, "meaning"),
+    # Nor its name: the kind of value it holds.
+    ("f_lead", {"name": "Lead", "type": "user"}, "owner"),
+    ("f_rag", {"name": "RAG", "type": "status"}, "status"),
+    # The key wins over the name, as it did before the semantic layer was read.
+    ("sla_minutes", {"name": "Target", "type": "number"}, "timebound"),
+    ("f_note", {"name": "Comment", "type": "string"}, "description"),
+    ("f_zz", {"name": "Zone", "type": "string"}, None),
+])
+def test_a_property_is_read_by_its_semantic_layer_field(key, field, role):
+    assert roles.property_role(key, field) == role
 
 
 # ── What am I looking at? ──────────────────────────────────────────────
@@ -188,7 +212,7 @@ async def test_a_profile_says_where_a_definition_attaches(world):
     column = card(await ask(world, DATA_LAKE, ("profile_entity", {"name": "fct_orders/net_revenue"})), "profile")
     assert signals(column)["defined"] == "yes"
     # Its owner is recorded on the table it sits in.
-    assert column["owners"][0] == {"owner": "analytics-team", "property": "owner", "on": "fct_orders"}
+    assert column["owners"][0] == {"owner": "analytics-team", "property": "owner", "on": "fct_orders", "label": "owner"}
 
 
 async def test_a_term_is_profiled_as_a_definition_without_walking_lineage(world):
@@ -287,7 +311,8 @@ async def test_a_measure_with_no_flow_is_followed_through_what_shows_it(world):
 async def test_a_kpi_formula_is_its_calculation(world):
     derivation = card(await ask(world, ORDER_TO_CASH, ("explain_derivation", {"name": "Days sales outstanding"})),
                       "derivation")
-    assert derivation["formula"] == [{"key": "formula", "value": "(accounts receivable / credit sales) × days in period"}]
+    assert derivation["formula"] == [{"key": "formula", "label": "formula",
+                                      "value": "(accounts receivable / credit sales) × days in period"}]
     steps = derivation["paths"][0]["steps"]
     assert steps[0]["entity"]["name"] == "Receive order"
     assert any(l["key"] == "approval_rule" for s in steps for l in s.get("logic") or [])
@@ -310,21 +335,27 @@ async def test_find_puts_what_people_use_first_and_says_why(world):
     assert results["terms"] == ["revenue", "sales"]
 
 
+def nesting(p: dict) -> int:
+    """How deep the platform reads a condition: a group, a relationship, and a
+    text search of ``any`` (an OR of the fields it reads) each a level."""
+    if p.get("kind") == "text":
+        return 1 if p.get("target", "any") == "any" else 0
+    inner = [*(p.get("children") or []), *([p["where"]] if p.get("where") else [])]
+    deeper = max((nesting(c) for c in inner), default=0)
+    return deeper + 1 if p.get("kind") in ("group", "related") else deeper
+
+
 async def test_find_looks_for_each_word_on_its_own_bounded_by_type(world):
-    """An OR of free-text searches can outgrow what the graph database will
-    read, and a view with no boundaries refuses a word on its own."""
+    """The platform refuses a search nested more than two deep — an OR of
+    text searches of ``any`` is one (on the live lake) — and a view with no
+    boundaries refuses a word on its own."""
     events = await ask(world, DATA_LAKE, ("find_assets", {"what": "revenue", "synonyms": ["sales", "income"]}))
     texts = [c[2]["predicate"] for c in world.platform.calls if c[1].endswith("/search/advanced")
              and "text" in json.dumps(c[2]["predicate"])]
-
-    def ors_of_text(p: dict) -> bool:
-        if p.get("kind") != "group":
-            return False
-        return (p["op"] == "or" and sum(c.get("kind") == "text" for c in p["children"]) > 1) or any(
-            ors_of_text(c) for c in p["children"])
-    assert texts and not any(ors_of_text(p) for p in texts)
+    assert texts and max(nesting(p) for p in texts) == 2
     bounded = [p for p in texts if p.get("kind") == "group" and p["op"] == "and"]
-    assert len(bounded) == 3 and all(any(c.get("kind") == "entityType" for c in p["children"]) for p in bounded)
+    # A word anywhere, and in descriptions, definitions and formulas field by field, each bounded.
+    assert len(bounded) == 6 and all(any(c.get("kind") == "entityType" for c in p["children"]) for p in bounded)
     found = card(events, "results")
     assert found["items"][0]["name"] == "Revenue & Orders Dashboard"
     assert found["notes"] and "one at a time" in found["notes"][0]
@@ -386,3 +417,79 @@ async def test_the_data_mcp_answers_business_questions_with_the_cards(world):
     assert profile["structuredContent"]["owners"][0]["owner"] == "Credit control"
     found = (await data_tool(world.app, "find_assets", {"viewId": VIEW, "what": "payment"}))["structuredContent"]
     assert found["items"][0]["why"].startswith("Name matches")
+
+
+# ── Every property, read by what the semantic layer calls it ───────────
+
+async def test_a_domain_property_is_what_it_belongs_to(world):
+    """The lake keeps a glossary term's domain as a property as well as a link."""
+    profile = card(await ask(world, DATA_LAKE, ("profile_entity", {"name": "Net Revenue"})), "profile")
+    assert [(b["label"], b["value"], b["on"]) for b in profile["belongsToValues"]] == [("domain", "Finance", None)]
+    assert "domain" not in {p["key"] for p in profile["properties"]}
+
+
+async def test_find_reads_formulas_without_the_combined_search_text(world):
+    """A bulk load writes no combined search text, so a search of ``any`` reads
+    names alone there: a phrase only in a formula is found field by field."""
+    found = card(await ask(world, DATA_LAKE, ("find_assets", {"what": "coalesce"}), searchable=False), "results")
+    assert [(i["name"], i["why"]) for i in found["items"]] == [("net_revenue", "Its transformLogic mentions “coalesce”")]
+
+
+async def test_find_reads_descriptions_without_the_combined_search_text(world):
+    found = card(await ask(world, NESTED, ("find_assets", {"what": "posting"}), searchable=False), "results")
+    assert [(i["name"], i["why"]) for i in found["items"]] == [("gl_entries", "Description mentions “posting”")]
+
+
+# ── A generic graph: root nodes, and nodes nested in nodes ──────────────
+
+async def test_a_generic_graph_flows_by_kind_not_by_node(world):
+    """Everything is a Node, so the semantic layer says only that a Node feeds
+    a Node: which kinds feed which is read from the data, columns in their
+    tables' stage, the metric in its dashboard's."""
+    overview = card(await ask(world, NESTED, ("explain_view", {})), "overview")
+    stages = [{t["label"] for t in s["types"]} for s in overview["stages"]]
+    assert stages == [{"Tables", "Columns"}, {"Jobs", "Dashboards", "Metrics"}]
+    assert [(b["type"], b["count"]) for b in overview["starts"]["byType"]] == [("Table", 1)]
+    assert names(overview["starts"]["items"]) == ["gl_entries"]
+    assert names(overview["ends"]["items"]) == ["Revenue dashboard"]
+    checked = next(c for c in overview["coverage"] if c["key"] == "checked")
+    assert checked["note"] == "1 checks"          # the Test node, by its kind
+
+
+async def test_a_generic_graph_without_flow_shows_how_its_kinds_nest(world):
+    nesting_only = dataclasses.replace(
+        NESTED, relationships={k: v for k, v in NESTED.relationships.items() if k != "FEEDS"},
+        edges=[e for e in NESTED.edges if e[1] != "FEEDS"])
+    overview = card(await ask(world, nesting_only, ("explain_view", {})), "overview")
+    assert overview["stages"] == []
+    assert overview["hierarchy"][0] == ["rootNode", "Database", "Table", "Column"]
+
+
+async def test_a_generic_graph_unconfirmed_says_what_it_can(world):
+    """Before anyone says which property holds the kind, Nodes are Nodes."""
+    overview = card(await ask(world, NESTED, ("explain_view", {}), remember=False), "overview")
+    assert overview["stages"] == []
+    assert overview["hierarchy"] == [["rootNode", "node"]]
+
+
+async def test_a_generic_profile_reads_its_fields_by_their_names(world):
+    profile = card(await ask(world, NESTED, ("profile_entity", {"name": "net_revenue"})), "profile")
+    assert profile["target"]["type"] == "Column"
+    assert [(d["label"], d["value"]) for d in profile["definitions"]] == [
+        ("Business definition", "Revenue after refunds, recognised in the month it is earned.")]
+    assert ("Formula", "SUM(amount) - SUM(refund)") in [(f["label"], f["value"]) for f in profile["facts"]]
+    # Its table's domain and steward: a column records neither itself.
+    assert [(b["label"], b["value"], b["on"]) for b in profile["belongsToValues"]] == [
+        ("Business domain", "Finance", "revenue_summary")]
+    assert [(o["owner"], o["label"], o["on"]) for o in profile["owners"]] == [
+        ("fin-analytics", "Data steward", "revenue_summary")]
+    assert {k: signals(profile)[k] for k in ("defined", "owned", "checked", "timed")} == {
+        "defined": "yes", "owned": "yes", "checked": "partly", "timed": "yes"}
+
+
+async def test_a_generic_derivation_reads_the_formula_field(world):
+    derivation = card(await ask(world, NESTED, ("explain_derivation", {"name": "Net revenue KPI"})), "derivation")
+    steps = derivation["paths"][0]["steps"]
+    assert [s["entity"]["name"] for s in steps][-2:] == ["net_revenue", "Net revenue KPI"]
+    assert steps[-2]["logic"] == [{"key": "f_expr", "label": "Formula", "value": "SUM(amount) - SUM(refund)"}]
+    assert derivation["hasLogic"] is True

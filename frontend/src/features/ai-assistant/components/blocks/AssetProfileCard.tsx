@@ -28,6 +28,8 @@ export function AssetProfileCard({ data }: { data: ProfileData }) {
     const typeLabel = useEntityTypeLabel(data.target.type) ?? data.target.type
     const where = data.target.path?.length ? data.target.path.join(' › ') : null
     const certified = data.signals.some((s) => s.key === 'certified' && s.state === 'yes')
+    const definitions = data.definitions ?? []
+    const belongsToValues = data.belongsToValues ?? []
     const related = [...(data.upstream?.items ?? []), ...(data.downstream?.items ?? [])].map((e) => e.urn)
     const type = data.target.type
     const Glyph = useMemo(() => ({ className }: { className?: string }) => <TypeGlyph type={type} className={className} />, [type])
@@ -81,14 +83,27 @@ export function AssetProfileCard({ data }: { data: ProfileData }) {
                 </div>
             )}
 
-            {(data.meaning.length > 0 || data.belongsTo.length > 0 || data.tags.length > 0) && (
+            {(data.meaning.length > 0 || definitions.length > 0 || data.belongsTo.length > 0
+                || belongsToValues.length > 0 || data.tags.length > 0) && (
                 <div>
                     <SectionLabel>What it means</SectionLabel>
                     <div className="space-y-1.5">
+                        {definitions.map((d) => (
+                            <div key={d.key} className="rounded-lg border border-glass-border px-2.5 py-1.5">
+                                <p className="text-xs text-ink-muted">{d.label ?? d.key}</p>
+                                <p className="mt-0.5 text-xs leading-relaxed text-ink-secondary">{d.value}</p>
+                            </div>
+                        ))}
                         {data.meaning.map((m) => <Linked key={m.entity.urn} link={m} viewId={data.viewId} />)}
-                        {data.belongsTo.length > 0 && (
+                        {(data.belongsTo.length > 0 || belongsToValues.length > 0) && (
                             <Row label="Belongs to">
                                 {data.belongsTo.map((b) => <EntityChip key={b.entity.urn} entity={b.entity} viewId={data.viewId} />)}
+                                {belongsToValues.map((b) => (
+                                    <span key={b.key} title={b.on ? `${b.label ?? b.key}, on ${b.on}` : (b.label ?? b.key)}
+                                          className="rounded-md bg-black/[0.04] px-1.5 py-0.5 text-xs text-ink-secondary dark:bg-white/[0.06]">
+                                        {b.value}<span className="text-ink-muted"> · {b.label ?? b.key}{b.on && `, on ${b.on}`}</span>
+                                    </span>
+                                ))}
                             </Row>
                         )}
                         {data.tags.length > 0 && (
@@ -109,7 +124,7 @@ export function AssetProfileCard({ data }: { data: ProfileData }) {
                         {data.owners.map((o) => (
                             <li key={`${o.owner}:${o.on ?? ''}`}>
                                 <span className="font-medium text-ink">{o.owner}</span>
-                                <span className="text-ink-muted"> · {o.property ?? o.relationship ?? 'owner'}{o.on && `, on ${o.on}`}</span>
+                                <span className="text-ink-muted"> · {o.label ?? o.property ?? o.relationship ?? 'owner'}{o.on && `, on ${o.on}`}</span>
                             </li>
                         ))}
                     </ul>
@@ -149,7 +164,7 @@ export function AssetProfileCard({ data }: { data: ProfileData }) {
                         {data.timing.map((t, i) => (
                             <li key={i} className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                                 {t.entity && <EntityChip entity={t.entity} viewId={data.viewId} />}
-                                <span className="text-ink-muted">{t.key}</span>
+                                <span className="text-ink-muted">{t.label ?? t.key}</span>
                                 <span className="font-medium text-ink">{t.human || t.value}</span>
                                 {t.human && <code className="font-mono text-2xs text-ink-muted">{t.value}</code>}
                             </li>
@@ -240,7 +255,7 @@ function Facts({ facts, properties }: { facts: ProfileData['facts']; properties:
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
                 {[...facts, ...(open ? properties : [])].map((f) => (
                     <div key={f.key} className="contents">
-                        <dt className="text-ink-muted">{f.key}</dt>
+                        <dt className="text-ink-muted">{f.label ?? f.key}</dt>
                         <dd className="break-words text-ink">{f.value}</dd>
                     </div>
                 ))}

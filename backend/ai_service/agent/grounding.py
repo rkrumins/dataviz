@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from ..platform_client import PlatformClient, PlatformError
+from . import roles
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +117,7 @@ class Grounding:
     type_property: Optional[dict] = None
     #: What a page other than a view is about (workspace, data source, ontology, doc).
     page: Optional[dict] = None
+    _fields: Optional[tuple] = field(default=None, repr=False, compare=False)
 
     # ── derived views of the schema, for tools ─────────────────────
 
@@ -130,6 +132,17 @@ class Grounding:
     @property
     def containment_edge_types(self) -> list[str]:
         return list((self.schema or {}).get("containmentEdgeTypes") or [])
+
+    def fields(self) -> dict[str, dict]:
+        """The semantic layer's fields by property key — the ``name`` people
+        see and the ``type`` of value — the first type's when several declare one."""
+        if self._fields is None or self._fields[0] is not self.schema:
+            out: dict[str, dict] = {}
+            for et in self.entity_types:
+                for f in et.get("fields") or []:
+                    out.setdefault(str(f["key"]), f)
+            self._fields = (self.schema, out)
+        return self._fields[1]
 
     def type_label(self, type_id: str) -> str:
         for et in self.entity_types:
@@ -213,8 +226,12 @@ class Grounding:
         from .concepts import tokens_for
 
         toks = tokens_for("owner")
+        fields = self.fields()
+        # A key that says owner, or a field the semantic layer names or types as one.
         found = [p for p in self.properties()
-                 if any(t in re.sub(r"[^a-z0-9]", "", str(p.get("key") or "").lower()) for t in toks)]
+                 if any(t in re.sub(r"[^a-z0-9]", "", str(p.get("key") or "").lower()) for t in toks)
+                 or (str(p.get("key")) in fields
+                     and roles.property_role(p.get("key"), fields[str(p.get("key"))]) == "owner")]
         found.sort(key=lambda p: -int(p.get("count") or 0))
         keys = ([confirmed] if confirmed else []) + [str(p["key"]) for p in found[:4]]
         return list(dict.fromkeys(k for k in keys if k))
@@ -585,6 +602,7 @@ def _slim_schema(schema: dict) -> dict:
             "level": hierarchy.get("level"),
             "canContain": hierarchy.get("canContain") or hierarchy.get("can_contain") or [],
             "canBeContainedBy": contained_by,
+            "fields": _slim_fields(et.get("fields")),
         })
     roots = set(schema.get("rootEntityTypes") or [])
     for et in entity_types:
@@ -605,6 +623,21 @@ def _slim_schema(schema: dict) -> dict:
         "lineageEdgeTypes": [e for e in schema.get("lineageEdgeTypes") or [] if e not in _SYSTEM_EDGES],
         "_meta": {k: v for k, v in (schema.get("_meta") or {}).items() if k in ("status", "source", "updated_at")},
     }
+
+
+#: The most fields kept for a type: enough for any real one, bounded for a runaway layer.
+_FIELDS_MAX = 60
+
+
+def _slim_fields(raw: Any) -> list[dict]:
+    """A type's fields as roles read them: the property ``key``, the ``name``
+    people see and the ``type`` of value."""
+    out = []
+    for f in raw if isinstance(raw, list) else []:
+        if isinstance(f, dict) and f.get("id"):
+            out.append({"key": str(f["id"]), "name": str(f.get("name") or f["id"]),
+                        "type": str(f.get("type") or "")})
+    return out[:_FIELDS_MAX]
 
 
 def _slim_introspection(body: Any) -> Optional[dict]:
@@ -648,6 +681,7 @@ def _slim_ontology(onto: dict) -> dict:
             "description": _described(d.get("description")), "level": h.get("level"),
             "canContain": h.get("canContain") or h.get("can_contain") or [],
             "canBeContainedBy": h.get("canBeContainedBy") or h.get("can_be_contained_by") or [],
+            "fields": _slim_fields(d.get("fields")),
         })
     for rel_id, d in defs(onto.get("relationshipTypeDefinitions")):
         containment = d.get("isContainment", d.get("is_containment"))

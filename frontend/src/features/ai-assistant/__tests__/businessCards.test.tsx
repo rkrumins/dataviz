@@ -114,6 +114,22 @@ describe('AssetProfileCard', () => {
         expect(screen.getByText('materialization')).toBeInTheDocument()
     })
 
+    it('shows a definition and a domain its properties record, by the names its semantic layer gives them', () => {
+        const data: ProfileData = {
+            ...PROFILE.data,
+            definitions: [{ key: 'f_def', label: 'Business definition', value: 'Revenue after refunds, recognised when earned.' }],
+            belongsToValues: [{ key: 'f_org', label: 'Business domain', value: 'Finance', on: 'revenue_summary' }],
+            facts: [{ key: 'f_expr', label: 'Formula', value: 'SUM(amount) - SUM(refund)', role: 'logic' }],
+        }
+        show({ ...PROFILE, data })
+        expect(screen.getByText('Revenue after refunds, recognised when earned.').previousElementSibling)
+            .toHaveTextContent('Business definition')
+        const domain = screen.getByText('Finance')
+        expect(domain.closest('span')).toHaveTextContent('Finance · Business domain, on revenue_summary')
+        expect(screen.getByText('Formula')).toBeInTheDocument()
+        expect(screen.queryByText('f_expr')).not.toBeInTheDocument()
+    })
+
     it('says certified in the header when it is, and opens its trace on the canvas', () => {
         const data: ProfileData = { ...PROFILE.data, signals: [{ key: 'certified', label: 'Certified', state: 'yes', evidence: 'tagged certified' }] }
         const canvas = canvasOn(PROFILE.data.viewId!)

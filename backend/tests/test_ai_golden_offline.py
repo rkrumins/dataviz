@@ -23,7 +23,7 @@ import httpx
 import pytest
 
 from backend.ai_service.evals.__main__ import BUSINESS_CASES, DEFAULT_CASES, judge
-from backend.tests.ai_graph_fake import GRAPHS, GraphPlatform
+from backend.tests.ai_graph_fake import GRAPHS, GraphPlatform, remember_kind
 from backend.tests.test_ai_agent import (  # noqa: F401 — world is a fixture
     COL, COL2, CONTEXT, DASH, DIM, JOB, NODES, SCHEMA_URN, TABLE, FakePlatform, chat, node, world,
 )
@@ -232,6 +232,16 @@ BUSINESS_SCRIPTS = {
     "o2c-which-systems": [[("explain_view", {})], "SAP S/4HANA, and the Credit policy."],
     "o2c-impact-of-delay": [[("analyze_impact", {"name": "Credit check", "change": "delay"})],
                             "Every step after it, and Days sales outstanding."],
+    # A generic graph: everything a Node, nested under root nodes, its kind a property.
+    "nested-what-am-i-looking-at": [[("explain_view", {})],
+                                    "Ledger tables feed the revenue job, which builds the summary behind the "
+                                    "revenue dashboard."],
+    "nested-tell-me-about": [[("profile_entity", {"name": "net_revenue"})],
+                             "Revenue after refunds, in Finance; fin-analytics looks after its table."],
+    "nested-how-calculated": [[("explain_derivation", {"name": "Net revenue KPI"})],
+                              "It shows net_revenue: SUM(amount) - SUM(refund), built by build_revenue."],
+    "nested-where-to-find": [[("find_assets", {"what": "recognised", "synonyms": ["revenue"]})],
+                             "net_revenue, whose definition says it's recognised in the month earned."],
 }
 
 
@@ -244,6 +254,7 @@ def test_every_business_case_has_a_script_and_a_graph():
 async def test_a_business_case_passes_the_judge(world, case):
     world.platform = GraphPlatform(GRAPHS[case["graph"]])
     world.app.state.platform_transport = httpx.MockTransport(world.platform)
+    await remember_kind(GRAPHS[case["graph"]])
     world.script(BUSINESS_SCRIPTS[case["id"]])
     events = await chat(world.app, {"message": case["question"], "context": CONTEXT})
     assert judge(case, events) == []

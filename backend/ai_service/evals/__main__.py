@@ -101,6 +101,11 @@ def _judge_business(expect: dict, blocks: list[dict]) -> list[str]:
         failures += _missing(expect.get("profileOwnersInclude", []),
                              {o.get("owner") for o in profile.get("owners") or []}, "the owners")
         failures += _missing(expect.get("profileMeaningInclude", []), _names(profile.get("meaning")), "its meaning")
+        failures += _missing(expect.get("profileBelongsToInclude", []),
+                             _names(profile.get("belongsTo")) | {b.get("value") for b in profile.get("belongsToValues") or []},
+                             "what it belongs to")
+        failures += _missing(expect.get("profileDefinitionsInclude", []),
+                             {d.get("label") for d in profile.get("definitions") or []}, "its definitions")
     derivation = card.get("derivation")
     if derivation is not None:
         if "derivationHasLogic" in expect and derivation.get("hasLogic") != expect["derivationHasLogic"]:

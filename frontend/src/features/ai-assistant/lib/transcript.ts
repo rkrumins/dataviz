@@ -219,7 +219,7 @@ export function answerAsText(turn: AssistantTurn): string {
         } else if (b.type === 'profile') {
             parts.push(b.data.target.name, ...b.data.signals.map((sg) => `- ${sg.label}: ${sg.state} — ${sg.evidence}`))
         } else if (b.type === 'derivation') {
-            parts.push(`How ${b.data.target.name} is calculated`, ...b.data.formula.map((f) => `- ${f.key}: ${f.value}`))
+            parts.push(`How ${b.data.target.name} is calculated`, ...b.data.formula.map((f) => `- ${f.label ?? f.key}: ${f.value}`))
         } else if (b.type === 'citations') {
             parts.push(...b.data.items.map((c) => `[${c.n}] ${c.title}${c.section ? ` — ${c.section}` : ''}${c.href ? ` (${c.href})` : ''}`))
         }
