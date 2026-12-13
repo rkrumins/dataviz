@@ -148,7 +148,10 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=180)
     parser.add_argument("--report", help="write the results as JSON here")
     args = parser.parse_args()
-    args.user_ids = [u.strip() for u in open(args.users) if u.strip()] if args.users else []
+    args.user_ids = []
+    if args.users:
+        with open(args.users) as listed:
+            args.user_ids = [u.strip() for u in listed if u.strip()]
     reports = []
     for people in (int(p) for p in args.people.split(",")):
         reports.append(summary(asyncio.run(run(args, people))))

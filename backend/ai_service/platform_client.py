@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
 import json
 import time
 from typing import Any, Mapping, Optional
@@ -101,17 +100,17 @@ def _pool(base_url: str) -> httpx.AsyncClient:
 
 
 def _reach_of(delegation: str) -> str:
-    """A short digest of a delegation's scope and the API key it came with.
+    """A delegation's scope and the API key it came with, as a cache key.
     Read without checking the signature: the platform checks that on every
     read, and this only keeps cached answers apart. A token that does not
     parse is a reach of its own."""
     try:
         body = delegation.split(".")[1]
         claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
-        basis = json.dumps([claims.get("scope"), claims.get("key")], sort_keys=True)
+        return json.dumps([claims.get("scope"), claims.get("key")], sort_keys=True)
     except (IndexError, ValueError, AttributeError):
-        basis = delegation
-    return hashlib.sha256(basis.encode()).hexdigest()[:16]
+        return delegation
+
 
 class PlatformClient:
     """One person's view of the platform, for one turn."""
