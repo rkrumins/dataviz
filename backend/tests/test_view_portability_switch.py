@@ -26,9 +26,9 @@ ROUTES = sorted(set(_routes()))
 
 
 def test_every_route_is_counted():
-    # Fourteen transfer routes and six version routes; a router that lost its routes would make the
+    # Fifteen transfer routes and six version routes; a router that lost its routes would make the
     # tests below pass by testing nothing.
-    assert len(ROUTES) == 20
+    assert len(ROUTES) == 21
 
 
 def _refused(resp) -> bool:

@@ -1063,3 +1063,18 @@ def test_in_one_pass_an_edge_whose_node_row_was_refused_above_says_so():
     assert res[2]["code"] == "end_refused" and res[2]["reasons"] == [
         "its source urn:svc:domain is the node of the file's line 1, which was refused (no_key): fix "
         "that row, and this edge finds it"], res[2]
+
+
+def test_an_ensure_node_row_leaves_the_node_the_target_has_exactly_as_it_is():
+    """A view package's container (``_op: ensure``): made where the target has none, and one it
+    has is left as it is — its name, type and properties are the target's own."""
+    ops, res = resolve_rows([
+        {"_row_index": 0, "kind": "node", "op": "ensure", "entity_id": "", "urn": "urn:A",
+         "entityType": "Table", "displayName": "Renamed in dev", "properties": {"owner": "dev"}},
+        {"_row_index": 1, "kind": "node", "op": "ensure", "entity_id": "", "urn": "urn:NEW",
+         "entityType": "Table", "displayName": "New"},
+    ], _indexes(), mint_id=lambda: "ent_NEW")
+    by_row = {r["_row_index"]: r for r in res}
+    assert (by_row[0]["resolved_op"], by_row[0]["matched_entity_id"]) == ("unchanged", "ent_A")
+    assert (by_row[1]["resolved_op"], by_row[1]["matched_entity_id"]) == ("create", "ent_NEW")
+    assert [(o["op"], o["entity_id"]) for o in ops] == [("create", "ent_NEW")]

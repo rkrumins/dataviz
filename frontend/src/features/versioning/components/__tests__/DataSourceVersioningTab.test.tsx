@@ -22,6 +22,9 @@
  * Its header says what changed since you last looked (DigestChip), which opens the list of it
  * (DigestSheet), with no comparison here: there is no canvas. A watcher's notification opens the tab
  * with the list showing (`whatsnew=1`), and closing it takes that off the address.
+ * Its recent history says, of each published revision, the draft it came from when its message
+ * doesn't already, and what that draft says of itself (a promotion's origin), a note its two lines
+ * cut off opening in full.
  * The data hooks are stubbed; the cards themselves have their own specs.
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -535,6 +538,57 @@ describe('DataSourceVersioningTab — recent history', () => {
     expect(screen.getByText('Service account')).toBeInTheDocument()
     expect(screen.getByText('Nightly loader')).toBeInTheDocument()
     expect(screen.getAllByText('Service account')).toHaveLength(1)   // a person by hand: no chip
+  })
+
+  it('says which draft a published revision came from, and where a promotion’s data came from', () => {
+    const note = 'Promoted from dev: Finance lineage v7. Package finance-lineage.zip. Exported by Ana Lee on '
+      + '2026-12-01. Carries 3 removals made there.'
+    commitLog = {
+      commits: [
+        { commit_id: 'c3', commit_seq: 3, kind: 'squash_publish', message: 'Publish draft', actor: 'usr_a',
+          created_at: '2026-11-10T09:00:00Z', source_draft_name: 'Promote: Finance lineage v7 from dev',
+          source_draft_note: note },
+        { commit_id: 'c2', commit_seq: 2, kind: 'squash_publish', message: 'Rename Sales', actor: 'usr_a',
+          created_at: '2026-11-09T09:00:00Z', source_draft_name: 'Rename Sales', source_draft_note: null },
+      ],
+      userNames: { usr_a: 'Ana Lee' },
+    }
+    renderTab()
+    expect(screen.getByText('From draft “Promote: Finance lineage v7 from dev”')).toBeInTheDocument()
+    expect(screen.getByText(note)).toHaveClass('line-clamp-2')
+    // Its two lines hold it at this width: nothing more to show.
+    expect(screen.queryByRole('button', { name: 'Show all' })).not.toBeInTheDocument()
+    // A draft named as its message says nothing more.
+    expect(screen.queryByText('From draft “Rename Sales”')).not.toBeInTheDocument()
+  })
+
+  it('opens a draft’s note in full only when its two lines cut it off', () => {
+    const note = 'Promoted from dev: Finance lineage v7. Package finance-lineage.zip. Carries 3 removals made there.'
+    commitLog = {
+      commits: [{ commit_id: 'c3', commit_seq: 3, kind: 'squash_publish', message: 'Publish draft', actor: 'usr_a',
+        created_at: '2026-11-10T09:00:00Z', source_draft_name: 'Promote: Finance lineage v7 from dev',
+        source_draft_note: note }],
+    }
+    // A narrow panel: the note runs past its two lines, and the observer says so on first look.
+    const Stub = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class {
+      constructor(private seen: () => void) {}
+      observe() { this.seen() }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+    const tall = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(48)
+    const shown = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(32)
+    try {
+      renderTab()
+    } finally {
+      globalThis.ResizeObserver = Stub
+      tall.mockRestore()
+      shown.mockRestore()
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Show all' }))
+    expect(screen.getByText(note)).not.toHaveClass('line-clamp-2')
+    expect(screen.getByRole('button', { name: 'Show less' })).toHaveAttribute('aria-expanded', 'true')
   })
 })
 

@@ -112,6 +112,16 @@ class _ImportExport:
                 job["summary"] = await package.inspect_upload(self.store, job["source_uri"])
                 job["status"] = "completed"
 
+    async def validate_import(self, **kwargs):
+        """The dry run: what it was asked, and the file it read."""
+        self.validated = {k: v for k, v in kwargs.items() if k != "chunks"}
+        self.validated["read"] = b"".join([c async for c in kwargs["chunks"]])
+        if getattr(self, "too_large", False):
+            from backend.app.services.versioning.import_export.service import DryRunTooLarge
+            raise DryRunTooLarge("a dry run checks up to 10,000 rows")
+        return {"summary": {"new": 1, "updated": 0, "unchanged": 1, "deleted": 1, "invalid": 0},
+                "rows": [], "removals": [{"kind": "node", "name": "gone"}], "removalsTruncated": False}
+
     async def requeue_failed(self, job_id):
         if self.jobs[job_id]["status"] != "failed":
             return False
@@ -285,19 +295,21 @@ _PLACED_DATA = (b'{"kind":"node","urn":"urn:a","entityType":"dataset","parentUrn
                 b'"parentType":null,"path":[],"pathUrns":[]}\n')
 
 
-async def _package_file(test_client, view_id, placed=False) -> bytes:
+async def _package_file(test_client, view_id, placed=False, removals=b"") -> bytes:
     """A package of the view: the real bundle, with some graph data, as an export job writes one;
-    ``placed``, as one asked for with where each entity sits."""
+    ``placed``, as one asked for with where each entity sits; ``removals``, its removals part."""
     async def data():
         yield _PLACED_DATA if placed else _DATA
 
     def manifest_of(found):
-        return {"format": "view-package", "formatVersion": 1, "scope": "view",
-                "data": {"version": "published", "nodes": 2, "edges": 0}, "parts": found}
+        data = {"version": "published", "nodes": 2, "edges": 0}
+        if removals:
+            data["removals"] = {"nodes": removals.count(b"\n"), "edges": 0}
+        return {"format": "view-package", "formatVersion": 1, "scope": "view", "data": data, "parts": found}
 
     resp = await test_client.post(f"{_TRANSFER}/export", json={"views": [{"viewId": view_id}], "withPath": placed})
     assert resp.status_code == 200, resp.text
-    return b"".join([c async for c in package.write_package(resp.content, data(), manifest_of)])
+    return b"".join([c async for c in package.write_package(resp.content, data(), manifest_of, removals)])
 
 
 async def _upload(client, raw: bytes, *, complete: bool = True) -> str:
@@ -678,3 +690,71 @@ async def test_a_source_matches_its_own_semantic_layer_only_in_its_own_environme
     for made_in, here in (("prod", "uat"), (None, "uat"), ("uat", None), (None, None)):
         monkeypatch.setattr(export, "environment_id", lambda here=here: here)
         assert (await sources.ontology_match(db_session, admin, described, made_in))["same"] == elsewhere
+
+
+_REMOVALS = b'{"kind":"node","entity_id":"urn:uuid:0192f5a4-0000-7000-8000-000000000001","_op":"delete"}\n'
+
+
+async def test_a_promotion_is_named_for_where_it_came_from_and_carries_removals_only_when_asked(
+        test_client, db_session, graph, services, small_parts, monkeypatch):
+    """Its draft says what it brings and from where, and keeps that as its description; the
+    removals its package carries are read only when asked — then by a job of their own."""
+    from backend.app.services.view_transfer import export as view_export
+
+    monkeypatch.setattr(view_export, "environment_id", lambda: "dev")
+    versioning, jobs = services
+    dev, uat = await _workspace(test_client, "Dev"), await _workspace(test_client, "UAT")
+    ds = await _data_source(db_session, uat)
+    versioning.track(uat, ds)
+    upload = await _upload(test_client, await _package_file(
+        test_client, await _view(test_client, dev), removals=_REMOVALS))
+    await jobs.inspect_queued()
+    url = f"{_TRANSFER}/packages/{upload}/data"
+
+    carried = await test_client.post(url, json={"workspaceId": uat, "dataSourceId": ds, "carryRemovals": True})
+    assert carried.status_code == 200, carried.text
+    [job] = jobs.of("imp")
+    assert job["name"].startswith("Promote: Finance lineage v") and job["name"].endswith(" from dev"), job["name"]
+    assert job["description"].startswith("Promoted from dev: Finance lineage v"), job["description"]
+    assert "Package p.zip." in job["description"] and job["description"].endswith("Carries 1 removal made there.")
+    record_key = f"transfer-uploads/{upload}/upload.json"
+    assert (job["idempotency_key"], job["source_uri"], job["reconcile_mode"]) == (
+        f"pkgdata:{upload}:-:removals", uploads.with_removals(record_key), "upsert")
+    read = b"".join([c async for c in uploads.open_source(jobs.store, job["source_uri"])])
+    assert read == _DATA + b"\n" + _REMOVALS, "the data, then its removals"
+
+    plain = await test_client.post(url, json={"workspaceId": uat, "dataSourceId": ds})
+    assert plain.status_code == 200 and plain.json()["jobId"] != carried.json()["jobId"]
+    job = jobs.of("imp")[1]
+    assert (job["idempotency_key"], job["source_uri"]) == (f"pkgdata:{upload}:-", record_key)
+    assert "removal" not in job["description"], "nothing said of removals it doesn't carry"
+
+
+async def test_a_packages_data_is_previewed_against_the_target_without_writing(
+        test_client, db_session, graph, services, small_parts):
+    versioning, jobs = services
+    dev, uat = await _workspace(test_client, "Dev"), await _workspace(test_client, "UAT")
+    ds = await _data_source(db_session, uat)
+    versioning.track(uat, ds)
+    upload = await _upload(test_client, await _package_file(
+        test_client, await _view(test_client, dev), removals=_REMOVALS), complete=False)
+    url = f"{_TRANSFER}/packages/{upload}/data/preview"
+    early = await test_client.post(url, json={"workspaceId": uat, "dataSourceId": ds})
+    assert early.status_code == 409 and early.json()["detail"]["type"] == "not_inspected"
+    assert (await test_client.post(f"{_TRANSFER}/packages/uploads/{upload}/complete")).status_code == 202
+    await jobs.inspect_queued()
+
+    shown = await test_client.post(url, json={"workspaceId": uat, "dataSourceId": ds, "carryRemovals": True})
+    assert shown.status_code == 200, shown.text
+    body = shown.json()
+    assert (body["tooLarge"], body["carryRemovals"], body["summary"]["deleted"]) == (False, True, 1)
+    asked = jobs.validated
+    assert (asked["branch_id"], asked["native"], asked["import_format"], asked["read"]) == (
+        None, True, "ndjson", _DATA + b"\n" + _REMOVALS), "against what is published, reading the upload"
+    assert jobs.of("imp") == [] and versioning.drafts == [], "nothing written, no draft opened"
+
+    await test_client.post(url, json={"workspaceId": uat, "dataSourceId": ds})
+    assert jobs.validated["read"] == _DATA, "removals only when asked"
+    jobs.too_large = True
+    big = await test_client.post(url, json={"workspaceId": uat, "dataSourceId": ds})
+    assert big.status_code == 200 and big.json() == {"tooLarge": True, "carryRemovals": False}
