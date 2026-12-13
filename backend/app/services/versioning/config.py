@@ -119,6 +119,11 @@ def empty_hash() -> str:
 POOL_SIZE: int = int(os.getenv("GRAPHVER_POOL_SIZE", "10"))
 POOL_MAX_OVERFLOW: int = int(os.getenv("GRAPHVER_POOL_MAX_OVERFLOW", "5"))
 POOL_TIMEOUT_SECS: int = int(os.getenv("GRAPHVER_POOL_TIMEOUT_SECS", "10"))
+# How Postgres plans that engine's statements (``db.get_engine``), read at start:
+# ``force_custom_plan`` (the default, and any value but ``auto``) plans each run for its values;
+# ``auto`` leaves it to Postgres, whose plan for a prepared statement's sixth run on is made for no
+# graph in particular.
+PLAN_CACHE_MODE: str = os.getenv("GRAPHVER_PLAN_CACHE_MODE", "force_custom_plan")
 # The small pool of its own that routes every read of a versioned graph (its pin, its watermark, its
 # main branch; ``db.get_route_engine``): apart from the pool above, so reads that fill that one
 # can't take routing down with them. Each statement on it is cut off past two seconds.
