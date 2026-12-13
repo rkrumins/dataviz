@@ -584,6 +584,21 @@ To promote:
 
 Importing the same package again changes only what changed.
 
+**Edits made in the target are kept.** Someone may change an entity in UAT
+after it was promoted. The next promotion then merges instead of overwriting:
+dev's changes since the last promotion apply, and UAT's own changes stay, field
+by field and property by property. If dev and UAT changed the same field
+differently, the entity is listed under **Needs fixing**, naming the field, and
+kept as UAT has it. Change it in UAT, or change it in dev and promote again.
+This needs the target to have imported an earlier package of the same View, one
+of its last 20. Otherwise the package's values are set as they are.
+
+**Dev's changes arrive as one step.** A promotion is squashed, like
+`git merge --squash`. However many times dev changed an entity, UAT gets one
+step, from its own value to dev's latest, and the whole promotion is one
+published revision. Dev's in-between values, and who made each one and when,
+stay in dev's history.
+
 **What dev deleted.** A package of one View carries what dev deleted of what
 the View held when it was last exported as a package. **Also remove what was
 deleted in dev** is off by default. Turned on, it removes those in the target, with what they
@@ -606,8 +621,9 @@ under **Needs fixing** and imports the rest.
 as *Promote: Finance lineage v7 from dev*, and its description says where the
 data came from: the environment, the View and its version, the package file,
 who exported it and when, and the removals it carries. The revision it
-publishes keeps that: the data source's history shows the draft each published
-revision came from, with its description. The View's own version history
+publishes keeps that: the data source's history, and each entity's own history,
+show the draft each published revision came from, with its description. The
+View's own version history
 travels in the package, with each version's author and message.
 
 Some things don't travel:

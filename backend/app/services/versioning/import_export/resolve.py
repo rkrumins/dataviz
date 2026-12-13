@@ -155,6 +155,25 @@ def _stale(row: Mapping[str, Any], eid: str, hash_of: Mapping[str, str],
     return bases.get((eid, at))
 
 
+def _arrived(row: Mapping[str, Any], eid: str, hash_of: Mapping[str, str],
+             bases: Mapping[tuple, dict]) -> Optional[dict]:
+    """A view package's row whose ``baseVersion`` this graph doesn't hold (its source changed
+    the entity since an earlier package): the version it arrived at with that package — the newest
+    of its ``priorVersions`` this graph holds — when the entity has changed here since, to merge
+    from, so the changes made here are kept. None when it hasn't changed here since it arrived (the
+    row applies as it stands), or never arrived (as for any row from elsewhere)."""
+    head = hash_of.get(eid)
+    if head is None:
+        return None
+    for prior in row.get("priorVersions") or ():
+        if prior == head:
+            return None
+        base = bases.get((eid, prior))
+        if base is not None:
+            return base
+    return None
+
+
 _BLANK = (None, "", [], {})
 
 
@@ -222,6 +241,12 @@ def _rebase(patch: Mapping[str, Any], base: Mapping[str, Any],
 def _changed_since(fields: List[str]) -> str:
     return (f"changed since you exported it: {', '.join(fields)} — export again, or clear "
             "baseVersion to overwrite")
+
+
+def _changed_both(fields: List[str]) -> str:
+    """A promotion's row merged from the version it last arrived at (:func:`_arrived`), clashing."""
+    return (f"changed both here and where this file was made since it last arrived: "
+            f"{', '.join(fields)} — change it here, or in the source and promote again")
 
 
 _STALE_DELETE = ("changed since you exported it — export again, or clear baseVersion to delete it "
@@ -954,13 +979,16 @@ def resolve_rows(
                 resolutions.append(_resolution(row, "invalid", matched_eid, code="ambiguous_date",
                                                reasons=[_unclear_dates(unclear, np.get("properties") or {})]))
                 continue
-            base = _stale(row, matched_eid, hash_of, bases)
+            base, arrived = _stale(row, matched_eid, hash_of, bases), False
+            if base is None:                                      # a promotion's, changed here too
+                base = _arrived(row, matched_eid, hash_of, bases)
+                arrived = base is not None
             if base is not None:                                  # changed since it was exported
                 np, clashes = _rebase(np, base, cur)
                 if clashes:                                   # a second row's clash is its own
                     resolutions.append(_resolution(row, "invalid", matched_eid, reasons=[
                         _named_already(first, "node") if first is not None
-                        else _changed_since(clashes), *notes],
+                        else (_changed_both if arrived else _changed_since)(clashes), *notes],
                         code="named_already" if first is not None else "changed_since_export"))
                     continue
             changed = _changed_fields(np, cur)
@@ -1221,13 +1249,16 @@ def resolve_rows(
                                                reasons=[_unclear_dates(unclear, ep.get("properties") or {})],
                                                mentions=ends))
                 continue
-            base = _stale(row, matched_eid, hash_of, bases)
+            base, arrived = _stale(row, matched_eid, hash_of, bases), False
+            if base is None:                              # a promotion's, changed here too
+                base = _arrived(row, matched_eid, hash_of, bases)
+                arrived = base is not None
             if base is not None:                          # changed since it was exported
                 ep, clashes = _rebase(ep, base, cur)
                 if clashes:
                     resolutions.append(_resolution(row, "invalid", matched_eid, reasons=[
                         _named_already(first, "edge") if first is not None
-                        else _changed_since(clashes)],
+                        else (_changed_both if arrived else _changed_since)(clashes)],
                         code="named_already" if first is not None else "changed_since_export",
                         mentions=ends))
                     continue

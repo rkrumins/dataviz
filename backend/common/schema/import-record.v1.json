@@ -177,6 +177,22 @@
           "description": "The same containers by urn: a list, or one text with the urns joined by `; `. Informational, as an export writes it: ignored on import.",
           "title": "Pathurns"
         },
+        "priorVersions": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A view package's: the entity's content hashes at the view's earlier packages, newest first. Where the target holds one (it imported that package) and has changed the entity since, the row merges from it as from a `baseVersion`: the target's own changes are kept, and a field both changed differently is refused, naming it.",
+          "title": "Priorversions"
+        },
         "properties_json": {
           "anyOf": [
             {
@@ -487,6 +503,22 @@
           "default": null,
           "description": "The same containers by urn: a list, or one text with the urns joined by `; `. Informational, as an export writes it: ignored on import.",
           "title": "Pathurns"
+        },
+        "priorVersions": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A view package's: the entity's content hashes at the view's earlier packages, newest first. Where the target holds one (it imported that package) and has changed the entity since, the row merges from it as from a `baseVersion`: the target's own changes are kept, and a field both changed differently is refused, naming it.",
+          "title": "Priorversions"
         },
         "properties_json": {
           "anyOf": [

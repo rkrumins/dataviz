@@ -121,6 +121,11 @@ class ExportWorker:
         context = (await stream.context_above(snap, self._scope, keep)
                    if self._package is not None and keep is not None else None)
         selection = stream.Selection.of(keep=keep, ids=ids, types=self._select_types, context=context)
+        removals, removed = b"", {}
+        if self._package is not None and self._scope is not None:
+            # What its view held at its earlier packages: deleted since, and each entity's version
+            # then (what a target that took one holds), read before the data streams.
+            removals, removed, selection.priors = await self._package.earlier(job_id, graph_id, snap)
         # A spreadsheet makes every property its own column: existing ones + any the user asked to
         # add, so a brand-new property is an empty column ready to fill.
         tally = {"node": 0, "edge": 0}
@@ -170,9 +175,6 @@ class ExportWorker:
                                                             place=place if placed else None)),
             fmt=fmt, props=self._extra_props, placed=place is not None))
         if self._package is not None:
-            # What its view held at its earlier packages, deleted since: read before the data streams.
-            removals, removed = (await self._package.removals(job_id, graph_id, snap)
-                                 if self._scope is not None else (b"", {}))
             body = self._package.write(body, tally, stats, removals, removed)
         async with contextlib.aclosing(body):           # its turn goes back even if the store fails
             stat = await self._store.put_stream(result_uri, counted(body))
