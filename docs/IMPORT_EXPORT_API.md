@@ -235,7 +235,7 @@ object, one per node or edge. CSV and TSV files start with a UTF-8 byte-order ma
 | `sourceUrn`, `targetUrn`, `sourceQualifiedName`, `targetQualifiedName` | edge | Its ends' urns and qualified names |
 | `prop.<name>` | both | One property per column. The data source's name property, `prop.name` unless it names another, is kept in step with `displayName`: edit either |
 | `properties_json` | both | Properties too nested for a column, as a JSON object |
-| `_op` | both | Blank to create or update; `delete` to delete |
+| `_op` | both | Blank to create or update; `delete` to delete; `ensure` to create only if the target has none, leaving one it has exactly as it is (a view package writes it on the containers above the View's entities) |
 | `parentUrn`, `parentName`, `parentType`, `path`, `pathUrns` | node | **Informational**, only in an export asked `withPath=true`: where the node sits. Its direct container, then every container from the top of the graph down to it, by name and by urn. Empty at the top of the graph and on an edge row. Lists in NDJSON and JSON; in CSV, TSV and Excel `path` reads `A / B` and `pathUrns` `a; b`. **An import ignores them**: they never become properties, and the graph's containment edges stay what says where a node sits. A file with them imports exactly as the same file without them, in every format, an edge row that carries them too |
 
 An Excel workbook has a **Nodes** and an **Edges** sheet instead of the `kind` column, with the
