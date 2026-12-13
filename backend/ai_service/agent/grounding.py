@@ -268,7 +268,7 @@ async def resolve_target(client: PlatformClient, context: dict, *, user_id: str 
 
 
 async def _view_row(client: PlatformClient, user_id: str, view_id: str) -> Optional[dict]:
-    key = ("viewrow", user_id, view_id)
+    key = ("viewrow", user_id, client.reach, view_id)
     cached = _cached(key)
     if cached is not None:
         return cached
@@ -357,7 +357,7 @@ async def build(client: PlatformClient, *, user_id: str, context: dict,
 async def _ground_view(client: PlatformClient, grounding: Grounding, *, user_id: str,
                        include_values: bool) -> None:
     target = grounding.target
-    key = ("view", user_id, target.view_id, include_values)
+    key = ("view", user_id, client.reach, target.view_id, include_values)
     cached = _cached(key)
     if cached is None:
         ws, ds = target.workspace_id, target.data_source_id
@@ -419,7 +419,7 @@ async def _ground_page(client: PlatformClient, grounding: Grounding, *, user_id:
             info.update(name=ws.get("workspace"), description=ws.get("description"),
                         dataSources=ws.get("dataSources") or [], workspaceId=ws.get("workspaceId"))
     elif kind == "data_source":
-        item = await _cached_read(("catalog", user_id, page_id), client.get_catalog_item(page_id)) if page_id else None
+        item = await _cached_read(("catalog", user_id, client.reach, page_id), client.get_catalog_item(page_id)) if page_id else None
         if item:
             info.update(name=item.get("name"), description=item.get("description"),
                         provider=item.get("providerType") or item.get("providerName"))
@@ -433,7 +433,7 @@ async def _ground_page(client: PlatformClient, grounding: Grounding, *, user_id:
         through_ds = context.get("dataSourceId") or grounding.target.data_source_id
         info["name"] = page.get("title") or "Explorer"
     elif kind == "ontology":
-        onto = await _cached_read(("ontology", user_id, page_id), client.get_ontology(page_id)) if page_id else None
+        onto = await _cached_read(("ontology", user_id, client.reach, page_id), client.get_ontology(page_id)) if page_id else None
         if onto:
             info.update(name=onto.get("name"), description=onto.get("description"),
                         version=onto.get("version"), ontology=_slim_ontology(onto))
@@ -480,7 +480,7 @@ async def _semantic_layer(client: PlatformClient, user_id: str, ws: Optional[str
                 onto_id = source.get("ontologyId")
                 if not onto_id:
                     return {"id": None, "name": None}
-                onto = await _cached_read(("ontology", user_id, onto_id), client.get_ontology(onto_id))
+                onto = await _cached_read(("ontology", user_id, client.reach, onto_id), client.get_ontology(onto_id))
                 return {"id": onto_id, "name": (onto or {}).get("name")}
     return None
 
@@ -490,7 +490,7 @@ async def _sources(client: PlatformClient, user_id: str, narrowed_to: Optional[s
     request's delegation to the workspace it names, so the list is cached per
     person *and* that narrowing — a list read for one workspace is not the
     person's whole estate."""
-    key = ("sources", user_id, narrowed_to or "")
+    key = ("sources", user_id, client.reach, narrowed_to or "")
     cached = _cached(key)
     if cached is not None:
         return cached

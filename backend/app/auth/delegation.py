@@ -144,13 +144,15 @@ def _narrowest(*levels: str) -> str:
     return "read" if all(level in ("read", "write") for level in levels) else "none"
 
 
-def narrow_to_key(scope: DelegationScope, key_scope) -> DelegationScope:
+def narrow_to_key(scope: DelegationScope, key_scope, *, home: Optional[str] = None) -> DelegationScope:
     """*scope* held to an API key's own scope: never more than the key covers,
     and never more than reading.
 
     ``key_scope`` is a ``permission_service.KeyScope``. A key limited to some
     workspaces, views or data sources passes that selection on; a key that
-    covers everything passes *scope*'s own selection on.
+    covers everything passes *scope*'s own selection on. *home* is the
+    workspace the views and data sources *scope* selects live in, when the
+    caller knows it: a key that covers that workspace whole admits them.
     """
     views = _narrowest(scope.views, key_scope.views)
     data = _narrowest(scope.data, key_scope.data)
@@ -167,18 +169,19 @@ def narrow_to_key(scope: DelegationScope, key_scope) -> DelegationScope:
             view_ids=frozenset(key_scope.view_ids),
             data_source_ids=frozenset(key_scope.data_source_ids),
         )
-    # Both select: what both reach. A workspace the key covers whole admits
-    # everything *scope* selects inside it; otherwise only the ids both name.
+    # Both select: what both reach. The key's workspace that *scope*'s ids
+    # live in admits them all; otherwise only the ids both name.
     key_ws = frozenset(key_scope.workspaces)
+    at_home = home is not None and home in key_ws
     return DelegationScope(
         views=views, data=data, all_resources=False,
         workspaces=scope.workspaces & key_ws,
         view_ids=(scope.view_ids & frozenset(key_scope.view_ids)) | (
-            scope.view_ids if key_ws else frozenset()
+            scope.view_ids if at_home else frozenset()
         ),
         data_source_ids=(
             scope.data_source_ids & frozenset(key_scope.data_source_ids)
-        ) | (scope.data_source_ids if key_ws else frozenset()),
+        ) | (scope.data_source_ids if at_home else frozenset()),
     )
 
 

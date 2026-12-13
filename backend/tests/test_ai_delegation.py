@@ -313,6 +313,46 @@ async def test_an_api_key_is_held_to_its_owners_ai_permission_and_reads_as_the_k
     assert len(upstream.requests) == 2
 
 
+
+async def test_an_api_key_reaches_no_view_outside_its_own_scope(client, db_session):
+    # The owner reads v_b_granted (ws_b) through a grant; a key limited to ws_a
+    # must not reach it — the platform's own API refuses that key there too.
+    from backend.app.db.models import PermissionORM, RolePermissionORM
+
+    db_session.add(PermissionORM(id="workspace:ai:use", description="", category="workspace"))
+    await db_session.flush()
+    db_session.add(RolePermissionORM(role_name="workspace_member", permission_id="workspace:ai:use"))
+    await db_session.commit()
+    in_ws_a = await mint(db_session, views="read", data="read", resources={"workspaces": ["ws_a"]})
+    the_view = await mint(db_session, views="read", data="read", resources={"views": ["v_b_granted"]})
+    upstream = Upstream()
+    ai_endpoints.set_client_for_tests(httpx.AsyncClient(
+        transport=httpx.MockTransport(upstream), base_url="http://ai-service"))
+    try:
+        shared = tool_call("search_entities", {"viewId": "v_b_granted", "predicate": {"kind": "all"}})
+        outside = await client.post("/api/v1/ai/mcp/data", headers=in_ws_a.headers, json=shared)
+        missing = await client.post("/api/v1/ai/mcp/data", headers=in_ws_a.headers,
+                                    json=tool_call("describe_view", {"viewId": "v_nowhere"}))
+        named = await client.post("/api/v1/ai/mcp/data", headers=the_view.headers, json=shared)
+    finally:
+        ai_endpoints.set_client_for_tests(None)
+    assert outside.status_code == 403 and missing.status_code == 403    # alike: says nothing of the view
+    assert error(outside) == error(missing) == "missing_permission"
+    assert named.status_code == 200, named.text                         # a key that names the view reaches it
+    assert len(upstream.requests) == 1
+    grant = delegation.verify(upstream.requests[0].headers[DELEGATION_HEADER])
+    assert grant.scope.view_ids == {"v_b_granted"} and not grant.scope.workspaces
+
+
+def test_a_key_narrows_a_shared_view_by_where_the_view_lives():
+    shared = delegation.DelegationScope(all_resources=False, view_ids=frozenset({"v_b"}))
+    other_ws = KeyScope(key_id="apk_1", views="read", data="read", workspaces=frozenset({"ws_a"}))
+    its_ws = KeyScope(key_id="apk_2", views="read", data="read", workspaces=frozenset({"ws_b"}))
+    assert delegation.narrow_to_key(shared, other_ws, home="ws_b").view_ids == frozenset()
+    assert delegation.narrow_to_key(shared, its_ws, home="ws_b").view_ids == {"v_b"}
+    assert delegation.narrow_to_key(shared, its_ws).view_ids == frozenset()   # where it lives unknown: nothing
+
+
 # ── The data MCP endpoint ───────────────────────────────────────────────
 
 

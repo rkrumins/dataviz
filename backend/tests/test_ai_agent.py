@@ -611,6 +611,31 @@ async def test_the_context_card_holds_layers_types_hierarchy_and_connections(wor
     assert "secret_outside_the_view" not in response.text        # introspection's sample names never leave
 
 
+
+def delegation_for(resources, key=None) -> str:
+    """A delegation as the web tier writes one; the platform fake does not check it."""
+    import jwt as pyjwt
+
+    claim = {"views": "read", "data": "read", "resources": resources}
+    return "nxdlg_" + pyjwt.encode({"sub": "user_1", "key": key, "scope": claim, "jti": str(id(claim))},
+                                   "not-checked-here", algorithm="HS256")
+
+
+async def test_what_one_reach_cached_is_never_served_to_another(world):
+    # The same person in the browser, then through an API key narrowed to
+    # elsewhere: the key's answer comes from its own reads, never the cache.
+    browser = {"X-AI-Delegation": delegation_for({"workspaces": ["ws_1"], "views": [], "dataSources": []})}
+    again = {"X-AI-Delegation": delegation_for({"workspaces": ["ws_1"], "views": [], "dataSources": []})}
+    keyed = {"X-AI-Delegation": delegation_for({"workspaces": [], "views": [], "dataSources": []}, key="apk_1"),
+             "X-AI-Origin": "api_key"}
+    assert (await context_card(world.app, browser, viewId=VIEW)).status_code == 200
+    reads = len(world.platform.calls)
+    assert (await context_card(world.app, again, viewId=VIEW)).status_code == 200
+    assert len(world.platform.calls) == reads           # the same reach: one set of reads
+    await context_card(world.app, keyed, viewId=VIEW)
+    assert len(world.platform.calls) > reads            # another reach reads for itself
+
+
 async def test_the_model_sees_the_brief_within_its_budget(world):
     model = world.script(["Fine."])
     await chat(world.app, {"message": "What is this view about?", "context": CONTEXT})

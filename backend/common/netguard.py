@@ -30,6 +30,8 @@ import socket
 from typing import Iterable, Optional
 from urllib.parse import urlsplit
 
+import httpx
+
 logger = logging.getLogger(__name__)
 
 
@@ -145,7 +147,13 @@ def assert_url_connectable(
     checks only where the URL resolves.
     """
     parts = urlsplit(url)
-    host = parts.hostname
+    try:
+        # The name as httpx puts it on the wire (IDNA 2008): the socket
+        # module would spell a non-ASCII name another way (IDNA 2003), and
+        # the check would resolve a name the connection never asks for.
+        host = httpx.URL(url).raw_host.decode("ascii")
+    except (httpx.InvalidURL, UnicodeError):
+        host = ""
     if not host:
         raise AddressRefused(f"no host in {url!r}", reason="no_host")
     scheme = (parts.scheme or "").lower()

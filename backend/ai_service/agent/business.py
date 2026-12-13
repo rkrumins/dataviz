@@ -464,7 +464,7 @@ def _bucket_types(page: dict, g) -> list[dict]:
 async def explain_view(ctx: ToolContext, args: dict) -> Any:
     target = await ensure_searchable(ctx)
     g = ctx.grounding
-    key = ("overview", ctx.user_id, target.view_only, target.view_id,
+    key = ("overview", ctx.user_id, ctx.client.reach, target.view_only, target.view_id,
            (g.type_property or {}).get("key"))
     cached = G._cached(key)
     if cached is None:

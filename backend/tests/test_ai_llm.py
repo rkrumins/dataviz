@@ -329,6 +329,25 @@ def test_egress_allowlist_unlocks_a_private_host_but_never_metadata():
         check_destination("http://169.254.169.254/", frozenset({"169.254.169.254:80"}))
 
 
+
+def test_egress_checks_the_name_the_connection_resolves(monkeypatch):
+    # The socket module spells faß as "fass" (IDNA 2003); httpx connects to
+    # "xn--fa-hia" (IDNA 2008). A domain's owner can point the two apart.
+    import socket
+    from backend.common import netguard
+
+    addresses = {"fass.example.com": "93.184.216.34", "xn--fa-hia.example.com": "169.254.169.254"}
+
+    def resolve(host, port, *args, **kwargs):
+        ip = addresses[host.encode("idna").decode("ascii")]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+    monkeypatch.setattr(netguard.socket, "getaddrinfo", resolve)
+    with pytest.raises(LlmError) as info:
+        check_destination("http://faß.example.com/token", frozenset())
+    assert "non-routable" in str(info.value)
+
+
 def test_egress_refuses_plain_http_in_production(monkeypatch):
     monkeypatch.setenv("ENV", "production")
     with pytest.raises(LlmError):

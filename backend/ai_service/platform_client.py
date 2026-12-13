@@ -14,6 +14,9 @@ than "something failed".
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import json
 import time
 from typing import Any, Mapping, Optional
 from urllib.parse import quote
@@ -96,6 +99,20 @@ def _pool(base_url: str) -> httpx.AsyncClient:
     return client
 
 
+
+def _reach_of(delegation: str) -> str:
+    """A short digest of a delegation's scope and the API key it came with.
+    Read without checking the signature: the platform checks that on every
+    read, and this only keeps cached answers apart. A token that does not
+    parse is a reach of its own."""
+    try:
+        body = delegation.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        basis = json.dumps([claims.get("scope"), claims.get("key")], sort_keys=True)
+    except (IndexError, ValueError, AttributeError):
+        basis = delegation
+    return hashlib.sha256(basis.encode()).hexdigest()[:16]
+
 class PlatformClient:
     """One person's view of the platform, for one turn."""
 
@@ -105,6 +122,9 @@ class PlatformClient:
         correlation_id: Optional[str] = None,
     ) -> None:
         self.delegation = delegation
+        # What this delegation may read, for keying caches: one reach's
+        # answers are never served to another (an API key's narrower one).
+        self.reach = _reach_of(delegation)
         self._base_url = base_url.rstrip("/")
         self._headers = {"Authorization": f"Bearer {delegation}", "Accept": "application/json"}
         if correlation_id:

@@ -121,8 +121,8 @@ def _refuse_delegated(request: Request) -> None:
         )
 
 
-def _require_use(claims: PermissionClaims, workspace_id: Optional[str]) -> None:
-    allowed = (
+def _require_use(claims: PermissionClaims, workspace_id: Optional[str], *, refuse: bool = False) -> None:
+    allowed = not refuse and (
         has_permission(claims, PERMISSION, workspace_id=workspace_id)
         if workspace_id else has_permission_any_workspace(claims, PERMISSION)
     )
@@ -150,14 +150,29 @@ async def _users_claims(request: Request, db, user: User, claims: PermissionClai
     return claims
 
 
-async def _reach(db, user: User, claims: PermissionClaims, *, workspace_id: Optional[str],
-                 view_id: Optional[str]) -> tuple[Optional[str], Optional[delegation.DelegationScope]]:
+def _key_scope(request: Request):
+    """The ``KeyScope`` of the API key a request came with, if any."""
+    context = getattr(request.state, "api_key", None)
+    if isinstance(context, api_key_auth.ApiKeyContext) and context.claims is not None:
+        return getattr(context.claims, "key_scope", None)
+    return None
+
+
+async def _reach(request: Request, db, user: User, claims: PermissionClaims, *,
+                 workspace_id: Optional[str], view_id: Optional[str],
+                 ) -> tuple[Optional[str], Optional[delegation.DelegationScope]]:
     """The workspace a request acts in, and — for a view read through a share
     — the narrower delegation it gets. A named view decides the workspace:
-    the request may carry the person's active one from elsewhere."""
+    the request may carry the person's active one from elsewhere. With an API
+    key, a named view must be one the key reaches, as on the platform's own
+    API: the owner's share does not stretch the key."""
     if view_id:
         view = (await db.execute(
             select(ViewORM).where(ViewORM.id == view_id, view_is_live()))).scalar_one_or_none()
+        key = _key_scope(request)
+        if key is not None and not key.selects_view(view_id, view.workspace_id if view else None):
+            # Refused as a view that does not exist is: never says which.
+            _require_use(claims, workspace_id, refuse=True)
         if view is not None:
             if has_permission(claims, PERMISSION, workspace_id=view.workspace_id):
                 return view.workspace_id, None
@@ -191,11 +206,11 @@ def _scope_for(request: Request, workspace_id: Optional[str],
         delegation.DelegationScope(all_resources=False, workspaces=frozenset({workspace_id}))
         if workspace_id else delegation.DelegationScope()
     )
-    context = getattr(request.state, "api_key", None)
-    if isinstance(context, api_key_auth.ApiKeyContext) and context.claims is not None:
-        key_scope = getattr(context.claims, "key_scope", None)
-        if key_scope is not None:
-            return delegation.narrow_to_key(scope, key_scope), context.key_id
+    key_scope = _key_scope(request)
+    if key_scope is not None:
+        # An override is a view's own delegation, and _reach acts in that view's workspace.
+        home = workspace_id if override is not None else None
+        return delegation.narrow_to_key(scope, key_scope, home=home), request.state.api_key.key_id
     return scope, None
 
 
@@ -372,7 +387,7 @@ async def chat_stream(
     _refuse_delegated(request)
     body = await request.body()
     workspace_id, parsed = _ws_from_body(body)
-    workspace_id, override = await _reach(db, user, claims, workspace_id=workspace_id,
+    workspace_id, override = await _reach(request, db, user, claims, workspace_id=workspace_id,
                                           view_id=_view_from(parsed))
     await _rate_limit(user)
     persona = str(parsed.get("persona") or "data")[:16]
@@ -395,7 +410,7 @@ async def query_draft(
     _refuse_delegated(request)
     body = await request.body()
     workspace_id, parsed = _ws_from_body(body)
-    workspace_id, override = await _reach(db, user, claims, workspace_id=workspace_id,
+    workspace_id, override = await _reach(request, db, user, claims, workspace_id=workspace_id,
                                           view_id=_view_from(parsed))
     await _rate_limit(user)
     headers = _forward_headers(request, user, workspace_id=workspace_id, override=override)
@@ -413,7 +428,7 @@ async def context_preview(
     question about it would be. A read: no rate limit, no activity record."""
     _refuse_delegated(request)
     workspace_id, override = await _reach(
-        db, user, claims, workspace_id=request.query_params.get("workspaceId") or None,
+        request, db, user, claims, workspace_id=request.query_params.get("workspaceId") or None,
         view_id=request.query_params.get("viewId") or None)
     headers = _forward_headers(request, user, workspace_id=workspace_id, override=override)
     return await _forward(request, "/context", headers)
@@ -452,7 +467,8 @@ async def mcp_data(
     _refuse_delegated(request)
     body = await request.body()
     calls, workspace_id, view_id = _tool_call_place(body)
-    workspace_id, override = await _reach(db, user, await _users_claims(request, db, user, claims),
+    owners = await _users_claims(request, db, user, claims)
+    workspace_id, override = await _reach(request, db, user, owners,
                                           workspace_id=workspace_id, view_id=view_id)
     if calls:
         await _rate_limit(user, scope=_MCP_RATE_SCOPE, rate=_MCP_RATE)
@@ -500,7 +516,7 @@ async def proxy(
     ``?workspaceId=``, or in any workspace."""
     _refuse_delegated(request)
     workspace_id, override = await _reach(
-        db, user, claims, workspace_id=request.query_params.get("workspaceId") or None,
+        request, db, user, claims, workspace_id=request.query_params.get("workspaceId") or None,
         view_id=request.query_params.get("viewId") or None)
     body = await request.body() if request.method in ("POST", "PUT", "PATCH") else None
     headers = _forward_headers(request, user, workspace_id=workspace_id, override=override)
