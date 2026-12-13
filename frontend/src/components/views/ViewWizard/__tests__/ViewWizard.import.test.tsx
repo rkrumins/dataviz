@@ -66,6 +66,7 @@ const suggestMock = vi.fn()
 const createLayerMock = vi.fn()
 const getPackageMock = vi.fn()
 const getUploadMock = vi.fn()
+const previewDataMock = vi.fn()
 let requestIds = 0
 const NOT_VERSIONED = { versioned: false, allowed: false, checking: false }
 let staging: typeof NOT_VERSIONED & { graphId?: string | null } = NOT_VERSIONED
@@ -77,6 +78,7 @@ vi.mock('@/services/viewTransferApiService', async (importOriginal) => {
     inspectViewFile: (...args: unknown[]) => inspectMock(...args),
     inspectViewPackage: (...args: unknown[]) => inspectPackageMock(...args),
     importPackageData: (...args: unknown[]) => packageDataMock(...args),
+    previewPackageData: (...args: unknown[]) => previewDataMock(...args),
     reconcileViews: (...args: unknown[]) => reconcileMock(...args),
     importView: (...args: unknown[]) => importMock(...args),
     createNewSourceFromPackage: (...args: unknown[]) => newSourceMock(...args),
@@ -221,6 +223,7 @@ vi.mock('../steps/ScopeStep', async (importOriginal) => {
 
 import { ViewTransferError, rememberNewSource } from '@/services/viewTransferApiService'
 import { PullRequestExistsError, type BootstrapJob } from '@/services/versioningApiService'
+import type { ImportForecast } from '@/services/importExportApiService'
 import { VERSIONING_KEYS } from '@/features/versioning/hooks/useVersioning'
 import { useSchemaStore } from '@/store/schema'
 import { useWorkspacesStore } from '@/store/workspaces'
@@ -934,6 +937,14 @@ const DATA_STARTED = {
   draftName: 'Import: Finance lineage',
 }
 
+function forecast(over: Partial<ImportForecast['summary']> = {}, removals: ImportForecast['removals'] = [],
+  removedWith = { nodes: 0, edges: 0 }) {
+  return {
+    summary: { new: 118, updated: 2, unchanged: 40, deleted: 0, invalid: 0, ...over },
+    rows: [], removals, removalsTruncated: false, removedWith, tooLarge: false, carryRemovals: false,
+  }
+}
+
 function renderPackage() {
   const file = new File(['PK'], 'finance.v7.view-package.zip', { type: 'application/zip' })
   return renderImport({ importFile: file })
@@ -945,6 +956,7 @@ describe('ViewWizard — a view with its data', () => {
     inspectPackageMock.mockResolvedValue(inspectedPackage())
     reconcileMock.mockResolvedValue(reconciled())
     packageDataMock.mockResolvedValue(DATA_STARTED)
+    previewDataMock.mockResolvedValue(forecast())
     getImportMock.mockResolvedValue({ jobId: 'imp_1', jobType: 'ingest', status: 'completed', graphId: 'g1', branchId: 'br_data' })
     importPreviewMock.mockResolvedValue({
       job: { jobId: 'imp_1', jobType: 'ingest', status: 'completed', graphId: 'g1' },
@@ -991,7 +1003,7 @@ describe('ViewWizard — a view with its data', () => {
 
     expect(await screen.findByText('The data is in the draft')).toBeInTheDocument()
     expect(packageDataMock).toHaveBeenCalledWith('up_1', {
-      workspaceId: 'ws1', dataSourceId: 'ds1', viewId: null, draftName: 'Import: Finance lineage',
+      workspaceId: 'ws1', dataSourceId: 'ds1', viewId: null, draftName: 'Promote: Finance lineage v7 from dev',
     })
     expect(screen.getByText('118')).toBeInTheDocument()
     await next()                                          // → Match, against the draft
@@ -1530,5 +1542,68 @@ describe('the blank journey (the Playground’s Start a new graph)', () => {
     const scope = await screen.findByTestId('scope-step')
     expect(scope).toHaveAttribute('data-mode', 'blank')
     expect(scope).toHaveAttribute('data-provider', 'p1')
+  })
+})
+
+
+describe('ViewWizard — a view with its data, what it will do', () => {
+  beforeEach(() => {
+    staging = VERSIONED
+    reconcileMock.mockResolvedValue(reconciled())
+    packageDataMock.mockResolvedValue(DATA_STARTED)
+    previewDataMock.mockResolvedValue(forecast())
+  })
+
+  it('says what it will do before it starts, and removes what dev deleted only when asked', async () => {
+    const pkg = inspectedPackage()
+    inspectPackageMock.mockResolvedValue({
+      ...pkg, package: { ...pkg.package, data: { ...pkg.package.data, removals: { nodes: 2, edges: 1 } } },
+    })
+    renderPackage()
+    await screen.findByText('Import a view with its data')
+    await next()                                          // → Target
+    await next()                                          // → Data
+    expect(await screen.findByText(/this adds 118 and updates 2\. It leaves 40 as they are\./)).toBeInTheDocument()
+    expect(previewDataMock).toHaveBeenLastCalledWith('up_1', {
+      workspaceId: 'ws1', dataSourceId: 'ds1', viewId: null, carryRemovals: false,
+    })
+    expect(screen.getByText(/It only adds and updates: nothing here is removed/)).toBeInTheDocument()
+
+    previewDataMock.mockResolvedValue(forecast({ deleted: 3 }, [
+      { kind: 'node', entityId: 'urn:uuid:t3', name: 'orders_2019', entityType: 'dataset' },
+      { kind: 'edge', entityId: 'urn:uuid:f1', edgeType: 'FEEDS', source: 'urn:uuid:a', target: 'urn:uuid:b',
+        sourceName: 'orders', sourceType: 'dataset', targetName: 'revenue', targetType: 'dataset' },
+    ], { nodes: 0, edges: 30 }))
+    fireEvent.click(screen.getByRole('switch', { name: /Also remove what was deleted in dev/ }))
+    expect(await screen.findByText('What it removes')).toBeInTheDocument()
+    expect(previewDataMock).toHaveBeenLastCalledWith('up_1', expect.objectContaining({ carryRemovals: true }))
+    expect(screen.getByText('orders_2019')).toBeInTheDocument()
+    expect(screen.getByText('orders')).toBeInTheDocument()
+    expect(screen.getByText(/with them go 30 relationships/)).toBeInTheDocument()
+
+    // 33 things go: confirmed first.
+    const bring = screen.getByRole('button', { name: /Bring the data into a draft/ })
+    expect(bring).toBeDisabled()
+    fireEvent.click(screen.getByRole('checkbox', { name: /Remove 33 things in the draft/ }))
+    expect(bring).toBeEnabled()
+    fireEvent.click(bring)
+    await waitFor(() => expect(packageDataMock).toHaveBeenCalledWith('up_1', expect.objectContaining({
+      draftName: 'Promote: Finance lineage v7 from dev', carryRemovals: true,
+    })))
+  })
+
+  it('offers no removals for a package that carries none, and goes ahead when the check fails', async () => {
+    inspectPackageMock.mockResolvedValue(inspectedPackage())
+    previewDataMock.mockRejectedValue(new Error('The graph is busy.'))
+    renderPackage()
+    await screen.findByText('Import a view with its data')
+    await next()
+    await next()
+    expect(await screen.findByText(/Couldn’t work out what it will do/)).toBeInTheDocument()
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+    previewDataMock.mockResolvedValue({ ...forecast(), tooLarge: true })
+    fireEvent.click(screen.getByRole('button', { name: /Try again/ }))
+    expect(await screen.findByText(/Too large to preview here/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Bring the data into a draft/ })).toBeEnabled()
   })
 })

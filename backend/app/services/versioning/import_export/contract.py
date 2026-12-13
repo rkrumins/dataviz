@@ -63,9 +63,11 @@ class _Record(BaseModel):
     properties_json: Optional[Union[Dict[str, Any], str]] = Field(
         None, description="Properties too nested for a column, as a JSON object. A `null` value "
         "removes the property.")
-    op: Optional[Literal["", "upsert", "delete"]] = Field(
+    op: Optional[Literal["", "upsert", "delete", "ensure"]] = Field(
         None, alias="_op", description="Blank or `upsert` creates or updates; `delete` deletes the "
-        "entity the row names.")
+        "entity the row names; `ensure` creates it only where there is none, and leaves one that is "
+        "there exactly as it is (a relationship too, and a node it would move: a view package's "
+        "containers above its entities).")
     parentUrn: _InfoText = Field(None, description=f"The node's direct container, by urn; empty "
                                  f"at the top of the graph. {_INFORMATIONAL}")
     parentName: _InfoText = Field(None, description=f"Its direct container's name. {_INFORMATIONAL}")

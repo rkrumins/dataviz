@@ -23,9 +23,13 @@
  *     nothing, can be replaced anyway, into the draft its rows are on;
  *   - rows a property alone refused that their urn would find are offered "Find them by their urn",
  *     whether the import was held or completed, which imports again into its draft;
- *   - a replace that deletes only what holds its property says so, before and after.
+ *   - a replace that deletes only what holds its property says so, before and after;
+ *   - before it runs, it says what the import will do (from a dry run, a moment after the last
+ *     change), asking again with each option, and reading as loading, never as the last answer,
+ *     until the new one comes; a file past what a dry run reads says it is too large to preview,
+ *     without asking; a failed check says why and can be tried again.
  */
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Job } from '@/services/importExportApiService'
@@ -39,11 +43,12 @@ vi.mock('@/services/importExportApiService', async (importOriginal) => ({
   listRunningImports: vi.fn(),
   pollJob: vi.fn(),
   triggerBrowserDownload: vi.fn(),
+  validateImport: vi.fn(),
 }))
 
 import {
   getImportPreview, getImportSettings, importInParts, listRunningImports, pollJob, triggerBrowserDownload,
-  type ImportSettings, type RunningImport,
+  validateImport, type ImportForecast, type ImportSettings, type RunningImport,
 } from '@/services/importExportApiService'
 import { followImports, useBackgroundImports } from '../backgroundImports'
 import { ImportDialog } from '../ImportDialog'
@@ -65,7 +70,10 @@ function file(name: string, size: number, content = 'kind,urn\n'): File {
 const values = { identifier: 'urn', replaceMinLive: 1000, replaceDeleteFraction: 0.5,
   replaceCreateFraction: 0.5, replaceMinMatchFraction: 0.05 }
 
+const unchanged: ImportForecast = { summary: { new: 0, updated: 0, unchanged: 1, deleted: 0, invalid: 0 } }
+
 beforeEach(() => {
+  vi.mocked(validateImport).mockReset().mockResolvedValue(unchanged)
   vi.mocked(importInParts).mockReset()
   vi.mocked(pollJob).mockReset()
   vi.mocked(listRunningImports).mockReset().mockResolvedValue([])
@@ -619,5 +627,57 @@ describe('ImportDialog · the simple files', () => {
     openWithTypes()
     await userEvent.click(screen.getByRole('button', { name: 'things.csv' }))
     expect(triggerBrowserDownload).toHaveBeenLastCalledWith('blob:things', 'things.csv')
+  })
+})
+
+describe('ImportDialog: what it will do', () => {
+  const upserting: ImportForecast = { summary: { new: 3, updated: 1, unchanged: 10, deleted: 0, invalid: 0 } }
+  const replacing: ImportForecast = {
+    summary: { new: 0, updated: 1, unchanged: 10, deleted: 2, invalid: 0 },
+    removals: [
+      { kind: 'node', entityId: 'urn:uuid:orders', name: 'Orders', entityType: 'dataset' },
+      { kind: 'edge', entityId: 'urn:uuid:f1', edgeType: 'FEEDS', source: 'urn:uuid:orders', target: 'urn:uuid:rev',
+        sourceName: 'Orders', targetName: 'Revenue' },
+    ],
+  }
+
+  it('says what the import will do, and asks again, as a replace, when the mode changes', async () => {
+    let answer: (f: ImportForecast) => void = () => {}
+    vi.mocked(validateImport).mockResolvedValueOnce(upserting)
+      .mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    await userEvent.upload(open(), file('graph.csv', 2048))
+
+    const section = await screen.findByRole('region', { name: 'What the import will do' })
+    expect(await within(section).findByText('In this data source, this adds 3 and updates 1. It leaves 10 as they are.'))
+      .toBeInTheDocument()
+    expect(vi.mocked(validateImport).mock.calls[0].slice(0, 2)).toEqual(['ws1', 'g1'])
+    expect(vi.mocked(validateImport).mock.calls[0][3]).toMatchObject({ format: 'csv', reconcileMode: 'upsert' })
+
+    await userEvent.click(screen.getByRole('button', { name: /Replace \(authoritative\)/ }))
+    // Until the replace's answer comes, it reads as loading, never as the upsert's.
+    expect(within(section).queryByText(/this adds 3 and updates 1/)).not.toBeInTheDocument()
+    expect(within(section).getByLabelText('Working out what the import will do')).toBeInTheDocument()
+    await waitFor(() => expect(validateImport).toHaveBeenCalledTimes(2))
+    expect(vi.mocked(validateImport).mock.calls[1][3]).toMatchObject({ reconcileMode: 'replace' })
+    answer(replacing)
+
+    expect(await within(section).findByText('In this data source, this updates 1 and removes 2. It leaves 10 as they are.'))
+      .toBeInTheDocument()
+    expect(within(section).getByText('What it removes')).toBeInTheDocument()
+    expect(within(section).getByText('Revenue')).toBeInTheDocument()
+  })
+
+  it('says a file past what a dry run reads is too large to preview, without asking', async () => {
+    await userEvent.upload(open(), file('graph.csv', 9 * 1024 * 1024))
+    expect(await screen.findByText(/Too large to preview here\./)).toBeInTheDocument()
+    expect(validateImport).not.toHaveBeenCalled()
+  })
+
+  it('says why it couldn’t tell, and asks again when asked', async () => {
+    vi.mocked(validateImport).mockRejectedValueOnce(new Error('The server is busy.')).mockResolvedValueOnce(upserting)
+    await userEvent.upload(open(), file('graph.csv', 2048))
+    expect(await screen.findByText(/The server is busy\./)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Try again/ }))
+    expect(await screen.findByText(/this adds 3 and updates 1/)).toBeInTheDocument()
   })
 })

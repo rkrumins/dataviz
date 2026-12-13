@@ -636,6 +636,59 @@ class PackageDataRequest(BaseModel):
     #: The view here the package's view will update, if it updates one: the draft is for it.
     viewId: Optional[str] = Field(None, max_length=128)
     draftName: Optional[str] = Field(None, max_length=200)
+    #: Also remove what the package's source deleted since an earlier package of its view held it
+    #: (its removals part). A package without one has nothing to carry.
+    carryRemovals: bool = False
+
+
+async def _package_origin(ie, record: Dict[str, Any]) -> Dict[str, Any]:
+    """Where a checked package came from, as its views' file says: the environment, who exported
+    it and when, and each view's name and version. ``{}`` where the file can't be read: a promotion
+    is recorded with what is known."""
+    try:
+        key = uploads.upload_key(record, package.UPLOAD_BUNDLE)
+        bundle = json.loads(b"".join([c async for c in ie.store.open_stream(key)]))
+    except Exception:  # noqa: BLE001 — what is known is recorded
+        return {}
+    if not isinstance(bundle, dict):
+        return {}
+    views = [{"name": (v.get("metadata") or {}).get("name"), "version": v.get("version"),
+              "portableId": v.get("portableId")}
+             for v in bundle.get("views") or [] if isinstance(v, dict)]
+    return {"environment": (bundle.get("generator") or {}).get("environment"),
+            "exportedAt": bundle.get("exportedAt"),
+            "exportedBy": (bundle.get("exportedBy") or {}).get("displayName"),
+            "fileName": record.get("fileName"), "views": views}
+
+
+def _promotion_name(origin: Dict[str, Any], fallback: str) -> str:
+    """A promotion's draft, named for what it brings and from where: "Promote: Sales v12 from dev"."""
+    views = origin.get("views") or []
+    if not origin.get("environment") or len(views) != 1 or not views[0].get("name"):
+        return fallback
+    version = f" v{views[0]['version']}" if views[0].get("version") is not None else ""
+    return f"Promote: {views[0]['name']}{version} from {origin['environment']}"
+
+
+def _promotion_note(origin: Dict[str, Any], removals: Optional[Dict[str, int]]) -> Optional[str]:
+    """What a promotion's draft says of where its data came from: kept as the draft's description,
+    so the revision it publishes can be traced to its package."""
+    if not origin:
+        return None
+    views = ", ".join(f"{v.get('name') or 'a view'}" + (f" v{v['version']}" if v.get("version") is not None else "")
+                      for v in origin.get("views") or [])
+    parts = [f"Promoted from {origin.get('environment') or 'another environment'}"
+             + (f": {views}" if views else "") + "."]
+    if origin.get("fileName"):
+        parts.append(f"Package {origin['fileName']}.")
+    who, when = origin.get("exportedBy"), (origin.get("exportedAt") or "")[:10]
+    if who or when:
+        parts.append("Exported" + (f" by {who}" if who else "") + (f" on {when}" if when else "") + ".")
+    if removals is not None:
+        n = int(removals.get("nodes") or 0) + int(removals.get("edges") or 0)
+        parts.append(f"Carries {n} removal{'s' if n != 1 else ''} made there." if n else
+                     "Carries no removals.")
+    return " ".join(parts)[:2000]
 
 
 #: How close to its expiry an upload stops taking new imports: a job created now is pinned against
@@ -687,9 +740,14 @@ async def import_package_data(
         if view_ds is None or view_ds.id != body.dataSourceId:
             raise HTTPException(status_code=422, detail="That view reads another data source.")
 
-    key = f"pkgdata:{upload_id}:{body.viewId or '-'}"
+    carry = bool(body.carryRemovals and record.get("removals"))
+    key = f"pkgdata:{upload_id}:{body.viewId or '-'}" + (":removals" if carry else "")
     names = record.get("views") or []
-    name = (body.draftName or (f"Import: {names[0]}" if len(names) == 1 else f"Import: {len(names)} views"))[:200]
+    origin = await _package_origin(ie, record)
+    name = (body.draftName or _promotion_name(
+        origin, f"Import: {names[0]}" if len(names) == 1 else f"Import: {len(names)} views"))[:200]
+    inspection = await _read_json(ie.store, uploads.upload_key(record, package.INSPECTION)) or {}
+    removals = ((inspection.get("package") or {}).get("data") or {}).get("removals") if carry else None
     # Once checked, the upload's record is never written again: its imports read it while they run.
     started = await ie.find_job(graph_id=graph["graph_id"], idempotency_key=key)
     if started is not None:
@@ -710,8 +768,11 @@ async def import_package_data(
         try:                                # its draft is opened with the job: none is left behind
             created = await ie.create_import_job(
                 workspace_id=body.workspaceId, data_source_id=body.dataSourceId, graph_id=graph["graph_id"],
-                actor=user.id, import_format="ndjson", source_uri=uploads.record_key(record),
+                actor=user.id, import_format="ndjson",
+                source_uri=(uploads.with_removals(uploads.record_key(record)) if carry
+                            else uploads.record_key(record)),
                 reconcile_mode="upsert", idempotency_key=key, name=name, originating_view_id=body.viewId,
+                description=_promotion_note(origin, removals if carry else None),
                 # An update's data places the roots it creates in the draft's copy of that view (its
                 # staged view keeps them), or a curated view shows none of them.
                 scope_view_id=body.viewId, identifier=identifier, import_settings=settings,
@@ -722,6 +783,64 @@ async def import_package_data(
     await ie.start_import(created["job_id"])
     return _data_started({"jobId": created["job_id"], "branchId": created["branch_id"],
                           "graphId": graph["graph_id"]}, body, name)
+
+
+@router.post("/packages/{upload_id}/data/preview", dependencies=[Depends(require_feature("viewImportEnabled"))])
+async def preview_package_data(
+    upload_id: str,
+    body: PackageDataRequest = Body(...),
+    user=Depends(get_optional_user),
+    claims: PermissionClaims = Depends(get_permission_claims),
+    session: AsyncSession = Depends(get_db_session),
+    svc: GraphVersioningService = Depends(get_versioning_service),
+    ie=Depends(get_import_export_service),
+):
+    """What ``/data`` would do with a checked package's data in the target data source, without
+    doing it: the import's dry run against what is published there — what it would add, update,
+    leave as it is or refuse, and with ``carryRemovals`` what it would remove (``summary.deleted``,
+    ``removals``), with what goes with it (``removedWith``). Nothing is written and no draft
+    is opened. A package's data past ``IMPORT_COMMIT_WINDOW`` rows answers ``{tooLarge: true}``:
+    its import, into a draft reviewed before it is published, is its preview. The same checks as
+    ``/data``; 409 until the package is checked."""
+    from contextlib import aclosing
+
+    from backend.app.services.versioning.import_export import keys as matching
+    from backend.app.services.versioning.import_export.service import DryRunTooLarge, IdentityUnavailable
+
+    await _importer(user)
+    record = await _package_to_read(ie, upload_id, user)
+    if not record.get("archive"):
+        state = await _upload_state(ie, record)
+        raise HTTPException(status_code=409, detail={
+            "type": "not_inspected", "status": state["status"],
+            "message": "This package hasn't been checked yet. Wait for its check to finish."})
+    workspace = await session.get(WorkspaceORM, body.workspaceId)
+    if workspace is None or workspace.deleted_at is not None:
+        raise HTTPException(status_code=404, detail=f"Workspace '{body.workspaceId}' not found")
+    ds = await data_source_repo.get_data_source_orm(session, body.dataSourceId)
+    if ds is None or ds.workspace_id != body.workspaceId:
+        raise HTTPException(status_code=422, detail="That data source isn't part of this workspace.")
+    graph = await _draft_graph(svc, importing.Target(body.workspaceId, body.dataSourceId), claims)
+    identifier, settings = await _import_settings_for(
+        session, body.dataSourceId, None, fork=bool(graph.get("fork_parent_graph_id")))
+    carry = bool(body.carryRemovals and record.get("removals"))
+    source = uploads.with_removals(uploads.record_key(record)) if carry else uploads.record_key(record)
+    try:
+        async with aclosing(uploads.open_source(ie.store, source)) as chunks:
+            checked = await ie.validate_import(
+                graph_id=graph["graph_id"], workspace_id=body.workspaceId, data_source_id=body.dataSourceId,
+                branch_id=None, chunks=chunks, native=True, import_format="ndjson",
+                identifier=identifier, identity_required=bool(settings.get("identityRequired")))
+    except DryRunTooLarge:
+        return {"tooLarge": True, "carryRemovals": carry}
+    except IdentityUnavailable as exc:
+        raise HTTPException(status_code=503, headers={"Retry-After": "15"},
+                            detail={"type": "identity_unavailable", "message": str(exc)})
+    except matching.NotIndexed as exc:
+        raise HTTPException(status_code=409, detail={"type": "identifier_not_indexed", "message": str(exc)})
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail={"type": "invalid_file", "message": str(exc)})
+    return {**checked, "tooLarge": False, "carryRemovals": carry}
 
 
 def _data_started(job: Dict[str, Any], body: PackageDataRequest, draft_name: str) -> Dict[str, Any]:

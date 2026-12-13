@@ -41,6 +41,8 @@ export type PackageDataTarget =
     viewId?: string | null
     /** What the new draft is called (the server names it after the package's view otherwise). */
     draftName?: string | null
+    /** Also remove what the package's source deleted (its removals). */
+    carryRemovals?: boolean
   }
   | {
     kind: 'new'
@@ -390,8 +392,10 @@ export function useImportSessionState(opts: {
     dataRun.current = run
     setData({ ...NO_DATA, target, running: true })
     try {
-      const { workspaceId, dataSourceId, viewId, draftName } = target
-      const started = await importPackageData(pkg.uploadId, { workspaceId, dataSourceId, viewId, draftName })
+      const { workspaceId, dataSourceId, viewId, draftName, carryRemovals } = target
+      const started = await importPackageData(pkg.uploadId, {
+        workspaceId, dataSourceId, viewId, draftName, ...(carryRemovals ? { carryRemovals: true } : {}),
+      })
       if (run.signal.aborted) return
       setData(d => ({ ...d, started }))
       const job = await pollJob(() => getImport(started.workspaceId, started.graphId, started.jobId), {

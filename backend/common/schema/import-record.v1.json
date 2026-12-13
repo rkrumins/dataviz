@@ -35,7 +35,8 @@
               "enum": [
                 "",
                 "upsert",
-                "delete"
+                "delete",
+                "ensure"
               ],
               "type": "string"
             },
@@ -44,7 +45,7 @@
             }
           ],
           "default": null,
-          "description": "Blank or `upsert` creates or updates; `delete` deletes the entity the row names.",
+          "description": "Blank or `upsert` creates or updates; `delete` deletes the entity the row names; `ensure` creates it only where there is none, and leaves one that is there exactly as it is (a relationship too, and a node it would move: a view package's containers above its entities).",
           "title": "Op"
         },
         "baseVersion": {
@@ -314,7 +315,8 @@
               "enum": [
                 "",
                 "upsert",
-                "delete"
+                "delete",
+                "ensure"
               ],
               "type": "string"
             },
@@ -323,7 +325,7 @@
             }
           ],
           "default": null,
-          "description": "Blank or `upsert` creates or updates; `delete` deletes the entity the row names.",
+          "description": "Blank or `upsert` creates or updates; `delete` deletes the entity the row names; `ensure` creates it only where there is none, and leaves one that is there exactly as it is (a relationship too, and a node it would move: a view package's containers above its entities).",
           "title": "Op"
         },
         "baseVersion": {

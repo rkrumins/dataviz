@@ -221,6 +221,33 @@ five times the changes.
   comparisons, a review's page and the change tree, and on a held connection in the enable
   review. The Business view shows none, and names an end the copy holds no item for by the
   readable end of its id (`users`, not `urn:li:dataset:users`), the whole id on hover.
+- **See what an import will do before it starts.** The Data step of a View package's import, and
+  the Import dialog for a file of up to 8 MiB, say in one sentence what the import will do where it
+  goes ("In UAT · Sales, this adds 12, updates 40 and removes 3. It leaves 512 as they are."), with
+  a tile for each count, what it removes by name (a relationship by its ends), what goes with
+  those, and the rows that won't apply and why. The Technical view adds each removal's ID with a
+  copy button. A larger file says it is too large to preview: its draft's review is its preview.
+  Changing a choice asks again, and reads as loading until the new answer comes. The dry run
+  (`POST …/imports/validate`) now takes `reconcileMode`, `replaceScope` and `viewId` and counts
+  what it would remove; `POST /views/transfer/packages/{uploadId}/data/preview` asks it of a
+  package.
+- **Carry dev's removals to UAT and prod.** A View's package now carries what its source deleted of
+  what the View held when it was last exported as a package. On the Data step, **Also remove what
+  was deleted in dev** (off by default; it names the package's environment) removes those in the
+  target too, with what they contain and their relationships, and asks to confirm at 25 or more.
+  It never removes what dev only took out of the View, what exists only in the target, or what the
+  target changed since it was promoted: that one is listed under Needs fixing and kept. A whole
+  data source's package still only adds and updates.
+- **A View's package carries the containers above its entities.** The target creates any it is
+  missing, and leaves one it already has as it is, with its own properties and place. They travel
+  as rows with a new `_op`, `ensure`: create the entity if the target has none, otherwise change
+  nothing. They are never pinned to the View as its roots.
+- **A promotion records where it came from.** Its draft is named for what it brings ("Promote:
+  Finance lineage v7 from dev"), and its description gives the environment, the View and version,
+  the package file, who exported it and when, and the removals it carries. The data source's
+  history shows, under each published revision, the draft it came from and that draft's
+  description, opening a long one in full. The revision log gives both
+  (`source_draft_name`, `source_draft_note`).
 
 ### Changed
 
@@ -319,6 +346,11 @@ five times the changes.
 
 ### Fixed
 
+- **A delete row from another environment no longer removes what the target changed since.** A
+  row's `baseVersion` is checked only against versions the target holds, so a delete exported
+  from dev removed the entity in UAT whatever UAT had done to it. Where the target never held that
+  version, the row's values are now compared with the target's: if they differ, the row is
+  refused as `changed_since_export` and the entity kept.
 - **A view editor's column changes are saved.** Reordering, renaming, resizing or grouping a
   column in a draft was saved only for someone who could also manage the data source, though the
   server accepts the layout from anyone who may edit the view. A view editor's change showed on
@@ -513,6 +545,13 @@ five times the changes.
   every containment link's target as the child** (`_containment_ancestors`,
   `_containment_descendants`). In a `BELONGS_TO` hierarchy they read the containment upside down;
   writes and imports judge it by direction.
+- **A target older than this version refuses a package's container rows.** It doesn't know
+  `_op: ensure`, lists those rows under Needs fixing, and imports the rest.
+- **Removals are carried only from a View's earlier package exports of the same data source**, the
+  last 20. A deletion made before the View was first exported as a package isn't carried; delete
+  it in the target by hand.
+- **The forecast is of the target as published.** A draft opened there meanwhile isn't counted,
+  and a package past 10,000 rows, or a file past 8 MiB, isn't previewed.
 
 ## [Unreleased] — A place to start, people to ask, and data you can trust
 

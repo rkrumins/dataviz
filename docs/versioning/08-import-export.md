@@ -780,7 +780,7 @@ Import/export uses **one shared flat schema across every format** (`rowmodel.py:
 | **Node core** | `entityType`, `displayName`, `qualifiedName`, `description`, `sourceSystem`, `layerAssignment`, `tags` |
 | **Edge core** | `edgeType`, `sourceQualifiedName`, `targetQualifiedName`, `source_entity_id`, `target_entity_id`, `confidence` |
 | **Properties** | one dynamic **`prop.<name>`** column per property + a `properties_json` **overflow** column |
-| **Op** | `_op` — blank/`upsert` (default) or `delete` |
+| **Op** | `_op` — blank/`upsert` (default), `delete`, or `ensure` (create if the target has none, else leave it exactly as it is: a view package's containers above its entities) |
 | **Informational** | `parentUrn`, `parentName`, `parentType`, `path`, `pathUrns` — where a node sits, written only by an export asked `withPath` (after the node core, only when present); **ignored on import** |
 
 > **Decision — where a node sits travels with it when asked, read by nothing.** Every file of

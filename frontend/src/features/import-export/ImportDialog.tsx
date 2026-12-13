@@ -20,9 +20,11 @@ import { cn } from '@/lib/utils'
 import { Backdrop } from '@/components/ui/Backdrop'
 import {
   getImportSettings, jobProgressText, listRunningImports, queuePosition, resumeNote, templateDownloadUrl,
-  triggerBrowserDownload, type ImportFormat, type ImportPreviewRow, type ImportSettings, type ImportSummary, type Job,
-  type ReconcileMode, type RunningImport,
+  triggerBrowserDownload, validateImport, type ImportFormat, type ImportPreviewRow, type ImportSettings, type ImportSummary,
+  type Job, type ReconcileMode, type RunningImport,
 } from '@/services/importExportApiService'
+import { ImportForecast } from './ImportForecast'
+import type { ForecastState } from './forecast'
 import { prettyBytes } from './format'
 import { RefusedRowsPanel } from './RefusedRowsPanel'
 import { PreviewRowLabel } from './PreviewRowLabel'
@@ -149,6 +151,14 @@ export function ImportDialog({ wsId, graphId, branchId, viewId, types, jobId, on
 
   const ready = !!intake.read && !intake.reading && !intake.warning && !note?.block
     && (!inPlayground || !!identifier.check?.ok)
+  // The file as it would go up: read again only when the files or their reading change.
+  const forecastable = phase === 'choose' && ready
+  const upload = intake.upload
+  const asUploaded = useMemo(() => (forecastable ? upload(typeMap, identifier.read) : null),
+    [forecastable, upload, typeMap, identifier.read])
+  const forecast = useForecast(asUploaded, {
+    wsId, graphId, reconcileMode, viewId, keyedOnly, identifier: match ? formatIdentifier(match) : undefined,
+  })
   // Once its file is up the import runs on the server without this dialog: it may close.
   const closable = phase !== 'running' || !!run.jobId
   // Sending the file again (past a guard, without refused rows, by another key) needs it here.
@@ -192,11 +202,19 @@ export function ImportDialog({ wsId, graphId, branchId, viewId, types, jobId, on
               intake={intake} inputRef={inputRef} types={types} read={identifier.read}
               identifier={inPlayground && identifier.read ? <IdentifierStep choice={identifier} /> : null}
               options={
-                <ImportOptions
-                  reconcile={{ mode: reconcileMode, onChange: setReconcileMode, viewScoped: !!viewId }}
-                  match={match} onMatch={setMatch} graphDefault={settings?.effective.identifier ?? null} note={note}
-                  keyedOnly={{ value: keyedOnly, onChange: setKeyedOnly }}
-                />
+                <>
+                  <ImportOptions
+                    reconcile={{ mode: reconcileMode, onChange: setReconcileMode, viewScoped: !!viewId }}
+                    match={match} onMatch={setMatch} graphDefault={settings?.effective.identifier ?? null} note={note}
+                    keyedOnly={{ value: keyedOnly, onChange: setKeyedOnly }}
+                  />
+                  {forecast.state && (
+                    <section aria-label="What the import will do" className="space-y-2">
+                      <h4 className="text-xs font-semibold text-ink">What it will do</h4>
+                      <ImportForecast state={forecast.state} where="this data source" onRetry={forecast.retry} />
+                    </section>
+                  )}
+                </>
               }
               onDownloadTemplate={(fmt) => triggerBrowserDownload(templateDownloadUrl(wsId, graphId, fmt), `import-template.${fmt}`)}
             />
@@ -264,6 +282,54 @@ export function ImportDialog({ wsId, graphId, branchId, viewId, types, jobId, on
     </div>
     </>
   )
+}
+
+/** A dry run reads a file up to this size; a larger one's import, into a draft, is its preview. */
+const FORECAST_MAX_BYTES = 8 * 1024 * 1024
+const TOO_LARGE: ForecastState = {
+  status: 'ready', result: { summary: { new: 0, updated: 0, unchanged: 0, deleted: 0, invalid: 0 }, tooLarge: true },
+}
+
+/** What the import will do, from its dry run against what is published, asked again (a moment
+ *  after the last change) as `up` (the file as it goes up, null while there is none to ask about)
+ *  or the options change. */
+function useForecast(
+  up: { file: File; format: ImportFormat } | null,
+  opts: { wsId: string; graphId: string; reconcileMode: ReconcileMode; viewId?: string; keyedOnly: boolean; identifier?: string },
+) {
+  const [asked, setAsked] = useState(0)
+  const { wsId, graphId, reconcileMode, viewId, keyedOnly, identifier } = opts
+  const fits = !!up && up.file.size <= FORECAST_MAX_BYTES
+  // Each answer is kept with the question it answers (the file and every option it is asked
+  // with): a newer question reads as loading, never as the last answer.
+  const question = useMemo(() => (fits ? { up: up!, asked, reconcileMode, viewId, keyedOnly, identifier } : null),
+    [fits, up, asked, reconcileMode, viewId, keyedOnly, identifier])
+  const [answer, setAnswer] = useState<{ question: object; state: ForecastState } | null>(null)
+  useEffect(() => {
+    if (!question) return
+    const ctl = new AbortController()
+    const timer = setTimeout(() => {
+      const q = question
+      validateImport(wsId, graphId, q.up.file, {
+        format: q.up.format, reconcileMode: q.reconcileMode, viewId: q.viewId,
+        replaceScope: q.reconcileMode === 'replace' && q.keyedOnly ? 'keyed' : undefined, identifier: q.identifier,
+        signal: ctl.signal,
+      })
+        .then((result) => { if (!ctl.signal.aborted) setAnswer({ question, state: { status: 'ready', result } }) })
+        .catch((err) => {
+          if (ctl.signal.aborted) return
+          setAnswer({
+            question,
+            state: (err as { status?: number })?.status === 413 ? TOO_LARGE
+              : { status: 'error', message: err instanceof Error ? err.message : 'The check failed.' },
+          })
+        })
+    }, 400)
+    return () => { clearTimeout(timer); ctl.abort() }
+  }, [question, wsId, graphId])
+  const state: ForecastState | null = !up ? null : !fits ? TOO_LARGE
+    : answer?.question === question ? answer.state : { status: 'loading' }
+  return { state, retry: () => setAsked(n => n + 1) }
 }
 
 /** The simple files' types the graph's data model has none of: their rows would be refused. */

@@ -1387,6 +1387,9 @@ class CommitLogEntry(_ApiModel):
     correlation_id: Optional[str] = None
     automation: bool = False
     change_reason: Optional[str] = None    # a sync's source, an import's reason
+    # A published revision's draft: its name, and what it says of itself (a promotion's origin).
+    source_draft_name: Optional[str] = None
+    source_draft_note: Optional[str] = None
 
 
 class CommitLogResponse(_ApiModel):
@@ -5169,6 +5172,9 @@ async def validate_import(
     format: str = Query("ndjson"),
     branch_id: Optional[str] = Query(None, alias="branchId"),
     identifier: Optional[str] = _IDENTIFIER,
+    reconcile_mode: str = Query("upsert", alias="reconcileMode", pattern="^(upsert|replace)$"),
+    replace_scope: str = Query("all", alias="replaceScope", pattern="^(all|keyed)$"),
+    view_id: Optional[str] = Query(None, alias="viewId", max_length=128),
     _user: User = Depends(requires(_READ, workspace="ws_id")),
     viewer: Viewer = Depends(viewer_ctx),
     meta: dict = Depends(graph_in_workspace),
@@ -5181,7 +5187,9 @@ async def validate_import(
     unchanged or delete, the ids new nodes would take, and why a row would be refused — and
     nothing written, no draft opened, no job made. The body is the file (up to 8 MiB and
     ``IMPORT_COMMIT_WINDOW`` rows; **413** past either). **422** when the file can't be read. A
-    strict graph's write gate, which runs at commit, can still refuse a row that passes here."""
+    strict graph's write gate, which runs at commit, can still refuse a row that passes here.
+    ``reconcileMode``, ``replaceScope`` and ``viewId`` are the import's own: with ``replace``, what
+    it would remove for leaving it out is counted and named (``removals``) too."""
     from backend.app.services.versioning.import_export.formats import get_adapter
     from backend.app.services.versioning.import_export import keys as matching
     from backend.app.services.versioning.import_export.service import (
@@ -5207,7 +5215,8 @@ async def validate_import(
         checked = await ie.validate_import(
             graph_id=graph_id, workspace_id=ws_id, data_source_id=meta.get("data_source_id"),
             branch_id=branch_id, data=bytes(body), import_format=format.lower(),
-            identifier=identifier, identity_required=bool(settings.get("identityRequired")))
+            identifier=identifier, identity_required=bool(settings.get("identityRequired")),
+            reconcile_mode=reconcile_mode, replace_scope=replace_scope, view_id=view_id)
         return {**checked, "identifierSource": settings["identifierSource"]}
     except DryRunTooLarge as exc:
         raise HTTPException(status_code=413, detail={"type": "too_large", "message": str(exc)})

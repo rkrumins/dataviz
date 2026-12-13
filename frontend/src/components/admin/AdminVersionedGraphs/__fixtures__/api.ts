@@ -449,7 +449,13 @@ export const COMMITS = {
         { commit_id: 'cm_214', commit_seq: 214, kind: 'import', message: 'Q4 import', actor: 'usr_alice', actor_kind: 'human', automation: false,
             created_at: '2026-11-16T16:21:00Z', stats: { create: 1200, update: 16_900, delete: 300 } },
         { commit_id: 'cm_213', commit_seq: 213, kind: 'squash_publish', message: 'Q3 corrections', actor: 'usr_alice', actor_kind: 'human', automation: false,
-            created_at: '2026-11-16T15:02:00Z', stats: { create: 0, update: 42, delete: 1 } },
+            created_at: '2026-11-16T15:02:00Z', stats: { create: 0, update: 42, delete: 1 },
+            source_draft_name: 'Q3 corrections', source_draft_note: null },
+        { commit_id: 'cm_212', commit_seq: 212, kind: 'squash_publish', message: 'Promote Finance lineage to UAT', actor: 'usr_alice',
+            actor_kind: 'human', automation: false, created_at: '2026-11-15T10:40:00Z', stats: { create: 9, update: 18, delete: 3 },
+            source_draft_name: 'Promote: Finance lineage v7 from dev',
+            source_draft_note: 'Promoted from dev: Finance lineage v7. Package finance-lineage.view-package.zip. Exported by '
+                + 'Ana Lee on 2026-11-14. Carries 3 removals made there.' },
     ],
     userNames: { usr_alice: 'Alice Martin' },
 }

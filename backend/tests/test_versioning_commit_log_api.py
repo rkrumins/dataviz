@@ -25,7 +25,9 @@ def _commit(seq: int, **extra) -> dict:
         "created_at": "2026-10-20T09:00:00+00:00",
         # How it was made (GraphVersioningService._commit_meta).
         "actor_kind": "human", "api_key_id": None, "correlation_id": None, "automation": False,
-        "change_reason": None, **extra,
+        "change_reason": None,
+        # A published revision's draft (GraphVersioningService.commit_log_page).
+        "source_draft_name": "Sales fixes", "source_draft_note": None, **extra,
     }
 
 
