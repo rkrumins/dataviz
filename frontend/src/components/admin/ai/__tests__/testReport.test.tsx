@@ -91,7 +91,7 @@ describe('the connection list', () => {
     beforeEach(() => {
         vi.clearAllMocks()
         svc.listConnections.mockResolvedValue([CONNECTION])
-        svc.getSettings.mockResolvedValue({ chatConnectionId: 'llm_1', fastConnectionId: null, embeddingConnectionId: 'llm_1' })
+        svc.getSettings.mockResolvedValue({ chatConnectionId: 'llm_1', fastConnectionId: null, embeddingConnectionId: 'llm_1', fallbackConnectionId: null })
         svc.testConnection.mockResolvedValue(REPORT)
     })
 

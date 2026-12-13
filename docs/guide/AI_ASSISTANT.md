@@ -177,6 +177,15 @@ The token is fetched once and shared by every question until 80% of its life has
 
 If the gateway or the identity provider asks for a client certificate (mutual TLS), open **Client certificate** under any sign-in method and paste the certificate and its private key in PEM.
 
+#### Which connection does what
+
+Under **Assistant → Which connection does what**:
+
+- **Chat** answers questions.
+- **Fast jobs** drafts searches in Advanced Search and summarises long conversations, so the model keeps their gist without being sent every message. A cheaper model is usually enough; with none, the chat connection does these.
+- **Fallback** answers when the chat connection can't be reached, times out or is rate limited. People see *Corp gateway didn't answer, so this answer comes from Backup gateway* on those answers. After three such failures in a row the chat connection is skipped for 30 seconds. A refused sign-in never falls back: fix the sign-in. Pick a connection on a different endpoint or region, or it fails at the same time.
+- **Embeddings** finds guide pages and views by meaning.
+
 > **Tip:** An endpoint on your private network must be allowed by an operator first: they list its `host:port` in `AI_EGRESS_ALLOWED_HOSTS`. Cloud metadata and loopback addresses are never reachable.
 
 ### Data sharing and limits
@@ -201,7 +210,9 @@ What a word means in a data source — *PII is the tag pii*. People's remembered
 
 ### Usage and feedback
 
-Requests and tokens by day, and the answers people marked 👎 with their comments — the questions the docs or the metadata do not answer yet.
+- **Questions and tokens** per day.
+- **How answers went**: how soon the first words came and how long whole answers took (typical, and the slowest 1 in 20), the share that failed or were stopped, which connection answered — the fallback appearing here means the chat connection had trouble — and how much of what was sent the endpoint's prompt cache served.
+- **What people thought**: 👍 and 👎, unhelpful answers per day, and the latest 👎 with their comments — the questions the docs or the metadata do not answer yet.
 
 ---
 
@@ -247,6 +258,9 @@ Tools: `find_views`, `describe_view`, `find_entities`, `get_entity`, `search_ent
 | *The AI connection's sign-in was refused* | The endpoint rejected the credentials | **Test connection**; rotate the secret |
 | *…may not reach* | The endpoint is on a private network not allowed, or plain http in production | An operator adds it to `AI_EGRESS_ALLOWED_HOSTS`; use https |
 | *You have used today's assistant budget* | The daily token limit per person | Wait until midnight UTC, or an administrator raises it |
+| *Waiting for a free model slot — number 3 in line* | Many people are asking at once, and this service makes only so many model calls at a time | The answer starts when its turn comes. If it is common, an operator raises `AI_MAX_INFLIGHT_MODEL_CALLS` or adds replicas |
+| *Many questions are being answered right now* | The wait for a model slot passed 20 seconds | Ask again in a minute |
+| *…didn't answer, so this answer comes from…* | The chat connection failed, and the fallback answered | Nothing, for you. An administrator checks the chat connection with **Test connection** |
 | *You already have answers on the way* | You have as many answers running as the limit allows, in any tab | Wait for one to finish, or stop one |
 | *The answer stopped before it finished* | The connection was lost for over a minute, or the service making the answer went away | What arrived is kept; ask again |
 | Counts say *at least* | The data source was too large to count in time | The rest of the answer stands; narrow the question for an exact count |

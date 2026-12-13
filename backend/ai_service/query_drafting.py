@@ -130,7 +130,7 @@ async def _draft_search(provider, client, grounding, policy, card, question, cur
     last_error = None
     for _attempt in range(_REPAIRS + 1):
         result = await provider.complete(CompletionRequest(messages=messages, json_mode=True,
-                                                           temperature=0, role="chat"))
+                                                           temperature=0, role="fast"))
         try:
             reply = _json_reply(result.text)
             raw = reply.get("predicate")
@@ -184,7 +184,7 @@ async def _draft_cypher(provider, card: str, question: str) -> dict:
     guard = {"ok": False, "message": "No query was written."}
     for _attempt in range(_REPAIRS + 1):
         result = await provider.complete(CompletionRequest(messages=messages, json_mode=True,
-                                                           temperature=0, role="chat"))
+                                                           temperature=0, role="fast"))
         try:
             reply = _json_reply(result.text)
         except (ValueError, json.JSONDecodeError) as exc:

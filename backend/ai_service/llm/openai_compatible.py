@@ -33,6 +33,10 @@ import logging
 import random
 from typing import Any, AsyncIterator, Mapping, Optional
 
+import httpx
+
+from backend.app.common import activity_context
+
 from .auth import AuthStrategy
 from .auth.strategies import MintedTokenAuth
 from .egress import GuardedClient
@@ -123,6 +127,15 @@ def _status_error(status: int, retry_after: Optional[float]) -> LlmError:
                     status=status)
 
 
+def _usage(raw: Any) -> Usage:
+    """An answer's ``usage``, with what the endpoint's prompt cache served."""
+    if not isinstance(raw, dict):
+        return Usage()
+    details = raw.get("prompt_tokens_details") if isinstance(raw.get("prompt_tokens_details"), dict) else {}
+    return Usage(int(raw.get("prompt_tokens") or 0), int(raw.get("completion_tokens") or 0),
+                 int(details.get("cached_tokens") or 0))
+
+
 def _retry_after(headers: Mapping[str, str]) -> Optional[float]:
     raw = headers.get("retry-after")
     if not raw:
@@ -188,6 +201,9 @@ class OpenAICompatibleProvider:
 
     async def _prepare(self) -> tuple[dict[str, str], dict[str, str]]:
         headers = {"Content-Type": "application/json", **self._headers}
+        request_id = activity_context.current().correlation_id
+        if request_id:
+            headers.setdefault("X-Request-ID", request_id)
         params = dict(self._query)
         await self._auth.apply(headers, params)
         return headers, params
@@ -197,8 +213,16 @@ class OpenAICompatibleProvider:
         attempt = 0
         while True:
             headers, params = await self._prepare()
-            response = await self._http.request("POST", url, json=payload, headers=headers,
-                                                params=params)
+            try:
+                response = await self._http.request("POST", url, json=payload, headers=headers,
+                                                    params=params)
+            except LlmError as exc:
+                # No answer arrived (the endpoint could not be reached): try again, as for a 5xx.
+                if exc.code != "unavailable" or attempt >= self._max_retries:
+                    raise
+                attempt += 1
+                await asyncio.sleep(_backoff(attempt, None))
+                continue
             if response.status_code in (401, 403) and not reauthed:
                 reauthed = True
                 await self._auth.invalidate()
@@ -259,11 +283,10 @@ class OpenAICompatibleProvider:
                 id=str(raw.get("id") or f"call_{index}"), name=str(fn.get("name") or ""),
                 arguments=arguments, raw_arguments=fn.get("arguments") or "", parse_error=error,
             ))
-        usage = body.get("usage") or {}
         return CompletionResult(
             text=_text_of(message.get("content")),
             tool_calls=calls,
-            usage=Usage(int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)),
+            usage=_usage(body.get("usage")),
             finish_reason=str(choices[0].get("finish_reason") or "stop"),
             model=str(body.get("model") or payload["model"]),
         )
@@ -285,8 +308,17 @@ class OpenAICompatibleProvider:
         while True:
             headers, params = await self._prepare()
             headers["Accept"] = "text/event-stream"
-            async with self._http.stream("POST", url, json=payload, headers=headers,
-                                         params=params) as response:
+            try:
+                opened = self._http.stream("POST", url, json=payload, headers=headers, params=params)
+                response = await opened.__aenter__()
+            except LlmError as exc:
+                # No answer arrived (the endpoint could not be reached): try again, as for a 5xx.
+                if exc.code != "unavailable" or attempt >= self._max_retries:
+                    raise
+                attempt += 1
+                await asyncio.sleep(_backoff(attempt, None))
+                continue
+            async with _Opened(opened, response):
                 status = response.status_code
                 if status >= 400:
                     await response.aread()
@@ -311,7 +343,7 @@ class OpenAICompatibleProvider:
         usage = Usage()
         served_model = model
         saw_any = False
-        async for line in response.aiter_lines():
+        async for line in _lines(response):
             line = line.strip()
             if not line or line.startswith(":") or not line.startswith("data:"):
                 continue
@@ -326,8 +358,7 @@ class OpenAICompatibleProvider:
             if chunk.get("model"):
                 served_model = str(chunk["model"])
             if isinstance(chunk.get("usage"), dict):
-                u = chunk["usage"]
-                usage = Usage(int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0))
+                usage = _usage(chunk["usage"])
             if isinstance(chunk.get("error"), dict):
                 raise LlmError("unavailable", "The endpoint reported an error mid-answer.")
             for choice in chunk.get("choices") or []:
@@ -398,6 +429,31 @@ class OpenAICompatibleProvider:
 
     async def aclose(self) -> None:
         await self._http.aclose()
+
+
+class _Opened:
+    """Closes a streamed response opened outside ``async with`` (so opening it
+    could be retried)."""
+
+    def __init__(self, cm, response) -> None:
+        self._cm, self._response = cm, response
+
+    async def __aenter__(self):
+        return self._response
+
+    async def __aexit__(self, *exc_info):
+        return await self._cm.__aexit__(*exc_info)
+
+
+async def _lines(response) -> AsyncIterator[str]:
+    """The stream's lines; a connection lost mid-answer is the endpoint being unavailable."""
+    try:
+        async for line in response.aiter_lines():
+            yield line
+    except httpx.TimeoutException as exc:
+        raise LlmError("timeout", "The endpoint stopped answering mid-answer.") from exc
+    except httpx.HTTPError as exc:
+        raise LlmError("unavailable", f"The connection to the endpoint broke mid-answer ({type(exc).__name__}).") from exc
 
 
 def _backoff(attempt: int, retry_after: Optional[float]) -> float:

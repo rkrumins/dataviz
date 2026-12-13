@@ -97,6 +97,8 @@ export interface AiSettings {
     chatConnectionId: string | null
     fastConnectionId: string | null
     embeddingConnectionId: string | null
+    /** Answers when the chat connection can't be reached, times out or is rate limited. */
+    fallbackConnectionId: string | null
     personas: { data: boolean; help: boolean }
     dataPolicy: {
         sendDescriptions: boolean
@@ -178,7 +180,21 @@ export interface ConceptMapping {
 }
 
 export interface UsageReport {
-    days: { day: string; requests: number; inputTokens: number; outputTokens: number }[]
+    days: { day: string; requests: number; inputTokens: number; outputTokens: number; cachedInputTokens: number }[]
+    /** How answers went over the same window. */
+    performance: {
+        answers: number
+        firstWordMs: { p50: number | null; p95: number | null }
+        totalMs: { p50: number | null; p95: number | null }
+        /** Answers that failed or were cut off, as a share of all answers. */
+        errorRate: number
+        stoppedRate: number
+        /** Which connection answered: more than one means the fallback stepped in. */
+        byConnection: { name: string; answers: number }[]
+        /** Share of the input tokens the endpoints served from their prompt cache. */
+        cachedInputShare: number
+    }
+    feedbackByDay: { day: string; up: number; down: number }[]
     feedback: { up: number; down: number }
     recentDown: { messageId: string; question: string; comment: string | null; createdAt: string }[]
 }

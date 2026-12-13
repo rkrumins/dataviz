@@ -14,6 +14,9 @@ from typing import Any, Mapping, Optional, Protocol
 
 import httpx
 
+from backend.app.common import activity_context
+from backend.app.jobs import metrics
+
 from ..types import LlmError
 
 logger = logging.getLogger(__name__)
@@ -168,10 +171,12 @@ class TokenCache:
             try:
                 token, ttl = await self._mint()
             except LlmError as exc:
+                metrics.increment("ai_token_mints_total", outcome=exc.code)
                 hold = REFUSED_HOLD_SECONDS if exc.code == "auth" else (
                     UNAVAILABLE_HOLD_SECONDS if exc.retryable else 0.0)
                 self._held = (self._now() + hold, exc) if hold else None
                 raise
+            metrics.increment("ai_token_mints_total", outcome="ok")
             self._held = None
             life = self._default_ttl if ttl is None else max(MIN_LIFETIME_SECONDS, ttl)
             self.lifetime = life
@@ -303,6 +308,9 @@ class MintedTokenAuth:
     async def _mint(self) -> tuple[str, Optional[float]]:
         spec = self._spec
         headers = {"Accept": "application/json"}
+        request_id = activity_context.current().correlation_id
+        if request_id:
+            headers["X-Request-ID"] = request_id
         headers.update({k: str(v) for k, v in render_template(spec.headers or {}, self._values).items()})
         kwargs: dict[str, Any] = {"headers": headers}
         body = render_template(spec.body or {}, self._values)

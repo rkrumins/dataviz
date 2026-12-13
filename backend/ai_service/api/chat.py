@@ -18,6 +18,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy import delete, select
 
+from backend.app.jobs import metrics
+
 from .. import connections, settings_store
 from ..agent import brief
 from ..agent import concepts as C
@@ -144,11 +146,13 @@ async def turn_events(turn_id: str, request: Request, after: int = 0, who: Calle
         raise _bad("Last-Event-ID is an event number.")
     live = turns.get(turn_id)
     if live is not None and live.user_id == who.user_id:
+        metrics.increment("ai_turn_reattach_total", where="here")
         return _event_stream(_follow(request, live.turn, after))
     async with session_scope() as session:
         row = await session.get(AiTurnORM, turn_id)
         if row is None or row.user_id != who.user_id:
             raise _no_turn()
+    metrics.increment("ai_turn_reattach_total", where="elsewhere")
     return _event_stream(_poll(request, turn_id, after))
 
 
@@ -181,17 +185,19 @@ async def query_draft(request: Request, who: Caller = Depends(caller)):
     config = get_config()
     async with session_scope() as session:
         settings = await settings_store.load(session)
-        row = await session.get(AiLlmConnectionORM, settings.chat_connection_id) \
-            if settings.chat_connection_id else None
-    if row is None or not row.enabled:
-        raise HTTPException(status_code=409, detail={
-            "code": "not_configured", "message": "No AI model is connected yet."})
-    provider = connections.registry.get(row, allow_hosts=config.egress_allowed_hosts,
-                                        timeout=config.llm_timeout_seconds)
+        if await loop._usage_today(session, who.user_id) >= int(settings.limits["dailyTokensPerUser"]):
+            raise HTTPException(status_code=429, detail={
+                "code": "budget_exhausted",
+                "message": "You have used today's assistant budget. It resets at midnight UTC."})
+        try:
+            provider = await connections.for_role(session, settings, "fast")
+        except LlmError as exc:
+            raise HTTPException(status_code=409, detail={"code": "not_configured", "message": str(exc)})
     policy = DataPolicy.from_settings(settings.data_policy)
     client = PlatformClient(config.platform_api_url, who.delegation,
                             timeout=config.platform_timeout_seconds,
-                            transport=getattr(request.app.state, "platform_transport", None))
+                            transport=getattr(request.app.state, "platform_transport", None),
+                            correlation_id=request.headers.get("x-request-id"))
     try:
         grounding = await G.build(client, user_id=who.user_id, context=context,
                                   include_values=policy.send_sample_values, view_only=who.view_only)
@@ -212,6 +218,9 @@ async def query_draft(request: Request, who: Caller = Depends(caller)):
                             detail={"code": exc.code, "message": exc.message})
     finally:
         await client.aclose()
+        if provider.usage.input_tokens or provider.usage.output_tokens:
+            async with session_scope() as session:
+                await loop._add_usage(session, who.user_id, provider.usage)
 
 
 @router.get("/context")
@@ -228,7 +237,8 @@ async def context_preview(request: Request, viewId: str = "", workspaceId: str =
     config = get_config()
     client = PlatformClient(config.platform_api_url, who.delegation,
                             timeout=config.platform_timeout_seconds,
-                            transport=getattr(request.app.state, "platform_transport", None))
+                            transport=getattr(request.app.state, "platform_transport", None),
+                            correlation_id=request.headers.get("x-request-id"))
     try:
         grounding = await G.build(client, user_id=who.user_id, context=context, include_values=True,
                                   view_only=who.view_only)

@@ -26,7 +26,7 @@ vi.mock('@/services/aiAdminService', async (importOriginal) => {
 vi.mock('@/components/ui/notifications', () => ({ useAppNotifications: () => ({ notify }) }))
 
 const SETTINGS: AiSettings = {
-    chatConnectionId: 'llm_1', fastConnectionId: null, embeddingConnectionId: null,
+    chatConnectionId: 'llm_1', fastConnectionId: null, embeddingConnectionId: null, fallbackConnectionId: null,
     personas: { data: true, help: true },
     dataPolicy: { sendDescriptions: true, sendPropertyValues: true, sendSampleValues: false, maxResultRows: 25, redactPatterns: ['\\b\\d{16}\\b'] },
     limits: { maxStepsPerTurn: 8, dailyTokensPerUser: 400000, maxConcurrentTurnsPerUser: 2 },
@@ -121,5 +121,20 @@ describe('the Assistant tab', () => {
             retentionDays: 30,
         })
         expect(notify).toHaveBeenCalledWith('success', 'Saved the assistant settings')
+    })
+
+    it('offers a fallback other than the chat connection, and says it lets more leave', async () => {
+        svc.listConnections.mockResolvedValue([...CONNECTIONS, { id: 'llm_2', name: 'Backup gateway', enabled: true, models: { chat: 'gpt-4o-mini' } }])
+        renderTab()
+        const select = await screen.findByLabelText(/^Fallback/)
+        await waitFor(() => expect(within(select).getByRole('option', { name: 'Backup gateway' })).toBeInTheDocument())
+        expect(within(select).getByRole('option', { name: 'Corp gateway (the chat connection)' })).toBeDisabled()
+        await userEvent.selectOptions(select, 'llm_2')
+        await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+        const dialog = await screen.findByRole('dialog', { name: 'Save the assistant settings' })
+        expect(dialog).toHaveTextContent('Fallback connection: none → Backup gateway')
+        await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+        await waitFor(() => expect(svc.saveSettings).toHaveBeenCalledTimes(1))
+        expect(svc.saveSettings.mock.calls[0][0]).toMatchObject({ fallbackConnectionId: 'llm_2' })
     })
 })

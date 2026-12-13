@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -54,6 +55,10 @@ class Turn:
     status: str = "ok"
     failure: Optional[dict] = None
     closed: bool = False
+    started: float = field(default_factory=time.monotonic)
+    #: When the first words were sent (monotonic), for time-to-first-word.
+    first_text_at: Optional[float] = None
+    _step_started: dict[str, float] = field(default_factory=dict)
 
     def _emit(self, event: str, data: Any) -> None:
         if self.closed:
@@ -103,6 +108,7 @@ class Turn:
         if detail:
             record["detail"] = detail
         self.steps[sid] = record
+        self._step_started[sid] = time.monotonic()
         self._emit("step", record)
         return sid
 
@@ -114,13 +120,26 @@ class Turn:
             record["label"] = label
         if detail:
             record["detail"] = detail
+        began = self._step_started.pop(step_id, None)
+        if began is not None:
+            record["durationMs"] = int((time.monotonic() - began) * 1000)
         self.steps[step_id] = record
         self._emit("step", record)
 
     def say(self, delta: str) -> None:
         if delta:
+            if self.first_text_at is None:
+                self.first_text_at = time.monotonic()
             self.text.append(delta)
             self._emit("text", {"delta": delta})
+
+    def queued(self, position: int) -> None:
+        """Waiting for a model slot, ``position`` in line; 0 when it goes."""
+        self._emit("queued", {"position": position})
+
+    @property
+    def first_token_ms(self) -> Optional[int]:
+        return None if self.first_text_at is None else int((self.first_text_at - self.started) * 1000)
 
     def block(self, kind: str, data: dict) -> str:
         bid = new_id("blk")

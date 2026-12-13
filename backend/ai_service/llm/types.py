@@ -42,11 +42,14 @@ class ChatMessage:
 class Usage:
     input_tokens: int = 0
     output_tokens: int = 0
+    #: Of the input, how much the endpoint served from its prompt cache.
+    cached_input_tokens: int = 0
 
     def __add__(self, other: "Usage") -> "Usage":
         return Usage(
             self.input_tokens + other.input_tokens,
             self.output_tokens + other.output_tokens,
+            self.cached_input_tokens + other.cached_input_tokens,
         )
 
 
@@ -112,8 +115,9 @@ class LlmError(Exception):
     credentials), ``rate_limited``, ``timeout``, ``unavailable`` (5xx, or not
     reachable), ``refused_destination`` (the network guard said no),
     ``bad_request`` (the endpoint rejected what was sent), ``protocol`` (an
-    answer this adapter cannot read), ``not_configured``. The message never
-    holds a credential or a response body.
+    answer this adapter cannot read), ``not_configured``, ``busy`` (this
+    replica's model calls stayed full for longer than the queue waits). The
+    message never holds a credential or a response body.
     """
 
     def __init__(

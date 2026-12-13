@@ -83,6 +83,8 @@ class AiSettingsORM(Base):
     chat_connection_id = Column(Text, nullable=True)
     fast_connection_id = Column(Text, nullable=True)
     embedding_connection_id = Column(Text, nullable=True)
+    #: Answers (and drafts) when the chat or fast connection can't be reached.
+    fallback_connection_id = Column(Text, nullable=True)
     personas = Column(Text, nullable=True)
     data_policy = Column(Text, nullable=True)
     limits = Column(Text, nullable=True)
@@ -105,6 +107,10 @@ class AiConversationORM(Base):
     #: confirmed in this conversation. JSON.
     state = Column(Text, nullable=False, default="{}", server_default="{}")
     message_count = Column(Integer, nullable=False, default=0, server_default="0")
+    #: The messages up to ``summary_through`` (a message's created_at), in a
+    #: few sentences — sent to the model instead of them.
+    summary = Column(Text, nullable=True)
+    summary_through = Column(Text, nullable=True)
     created_at = Column(Text, nullable=False, default=_now)
     updated_at = Column(Text, nullable=False, default=_now)
     deleted_at = Column(Text, nullable=True)
@@ -131,7 +137,13 @@ class AiMessageORM(Base):
     model = Column(Text, nullable=True)
     input_tokens = Column(Integer, nullable=False, default=0, server_default="0")
     output_tokens = Column(Integer, nullable=False, default=0, server_default="0")
+    #: Of the input, how much the endpoint served from its prompt cache.
+    cached_input_tokens = Column(Integer, nullable=False, default=0, server_default="0")
     latency_ms = Column(Integer, nullable=True)
+    #: From the question to the answer's first words.
+    first_token_ms = Column(Integer, nullable=True)
+    #: The connection that answered (the fallback's name when it did).
+    served_by = Column(Text, nullable=True)
     feedback = Column(Integer, nullable=True)  # -1, 1
     feedback_comment = Column(Text, nullable=True)
     created_at = Column(Text, nullable=False, default=_now)
@@ -184,6 +196,7 @@ class AiUsageDailyORM(Base):
     requests = Column(Integer, nullable=False, default=0, server_default="0")
     input_tokens = Column(Integer, nullable=False, default=0, server_default="0")
     output_tokens = Column(Integer, nullable=False, default=0, server_default="0")
+    cached_input_tokens = Column(Integer, nullable=False, default=0, server_default="0")
 
 
 class AiTurnORM(Base):

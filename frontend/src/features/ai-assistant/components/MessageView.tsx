@@ -4,7 +4,7 @@
  * it helped. While the answer is being worked out and nothing is written yet, a shimmer holds
  * its place.
  */
-import { AlertCircle, Bot, RotateCcw, Square } from 'lucide-react'
+import { AlertCircle, Bot, Hourglass, RotateCcw, Square } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { citationNumbers } from '../lib/citations'
@@ -109,6 +109,13 @@ export function AssistantMessage({ turn, isLast, busy, onAsk, onRetry, onClarify
                             )}
                         </div>
                     </div>
+                )}
+
+                {turn.queuedAt !== undefined && !turn.finished && (
+                    <p role="status" className="flex items-center gap-1.5 text-xs text-ink-muted">
+                        <Hourglass className="h-3 w-3" aria-hidden />
+                        Waiting for a free model slot — {turn.queuedAt === 1 ? 'you’re next' : `number ${turn.queuedAt} in line`}…
+                    </p>
                 )}
 
                 {turn.reconnecting && (

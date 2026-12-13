@@ -19,10 +19,11 @@ import { ConnectionEditorDrawer } from './ConnectionEditorDrawer'
 import { TestReportView } from './TestReportView'
 import { capabilityBadges, hostOf } from './connectionFormat'
 
-const ROLES: { key: 'chatConnectionId' | 'fastConnectionId' | 'embeddingConnectionId'; label: string }[] = [
+const ROLES: { key: 'chatConnectionId' | 'fastConnectionId' | 'embeddingConnectionId' | 'fallbackConnectionId'; label: string }[] = [
     { key: 'chatConnectionId', label: 'Answering questions' },
     { key: 'fastConnectionId', label: 'Small jobs' },
     { key: 'embeddingConnectionId', label: 'Embeddings' },
+    { key: 'fallbackConnectionId', label: 'Fallback' },
 ]
 
 export function ConnectionsTab({ adding, onAddingChange }: {

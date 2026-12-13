@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { ContextBrief } from '../api/types'
 import { linkCitations } from '../lib/citations'
+import { errorCopy } from '../lib/errorCopy'
 import type { SseFrame } from '../lib/sseStream'
 import { answerAsText, applyFrame, emptyAssistantTurn, endTurn, markClarified, turnsFromConversation } from '../lib/transcript'
 
@@ -86,6 +87,24 @@ describe('an answer followed again elsewhere', () => {
 
     it('a turn the person stopped ends as stopped', () => {
         expect(applyFrame(emptyAssistantTurn(), f('done', { status: 'stopped' }))).toMatchObject({ status: 'stopped', finished: true })
+    })
+})
+
+describe('waiting for a model slot', () => {
+    it('shows its place in line until it goes, and forgets it when the answer ends', () => {
+        let turn = applyFrame(emptyAssistantTurn(), f('queued', { position: 3 }))
+        expect(turn.queuedAt).toBe(3)
+        turn = applyFrame(turn, f('queued', { position: 0 }))
+        expect(turn.queuedAt).toBeUndefined()
+        turn = applyFrame(applyFrame(turn, f('queued', { position: 1 })), f('error', { code: 'busy', message: 'Many questions are being answered right now. Try again in a minute.' }))
+        expect(turn.queuedAt).toBeUndefined()
+    })
+
+    it('says which kind of busy it was', () => {
+        expect(errorCopy('busy', 'Many questions are being answered right now. Try again in a minute.').hint)
+            .toBe('Many questions are being answered right now. Try again in a minute.')
+        expect(errorCopy('busy').hint).toBe('Try again in a moment.')
+        expect(errorCopy('timeout', 'ignored').hint).toBe('Try again, or ask something narrower — one table, one view.')
     })
 })
 

@@ -176,6 +176,8 @@ class GuardedClient:
         await self._check(url)
         try:
             return await self._client.request(method, url, **kwargs)
+        except httpx.ConnectTimeout as exc:
+            raise LlmError("unavailable", "The endpoint could not be reached (ConnectTimeout).") from exc
         except httpx.TimeoutException as exc:
             raise LlmError("timeout", "The endpoint did not answer in time.") from exc
         except httpx.HTTPError as exc:
@@ -199,6 +201,8 @@ class _StreamContext:
         self._cm = self._owner._client.stream(self._method, self._url, **self._kwargs)
         try:
             return await self._cm.__aenter__()
+        except httpx.ConnectTimeout as exc:
+            raise LlmError("unavailable", "The endpoint could not be reached (ConnectTimeout).") from exc
         except httpx.TimeoutException as exc:
             raise LlmError("timeout", "The endpoint did not answer in time.") from exc
         except httpx.HTTPError as exc:

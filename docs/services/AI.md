@@ -98,6 +98,13 @@ An administrator adds **connections** under **Administration → AI**. A connect
 
 Secrets are encrypted with `CREDENTIAL_ENCRYPTION_KEY`, write-only (an answer says which are configured, never what they are), merged on update and never logged. Minted tokens are cached, refreshed at 80% of their life by one caller at a time and dropped on a 401, after which the call is retried once. A token's lifetime is read from the answer as seconds to live, a Unix time or an ISO-8601 time, else from a JWT's `exp`, else the default. A refused sign-in (401, 403, or OAuth `invalid_grant`, `invalid_client`, `unauthorized_client`) is held for 60 s and a failed one for 5 s, so a wrong service-account password cannot lock the account by being retried per question; the endpoint's `error_description` is shown with secrets masked. An endpoint without tool calling is used through a strict JSON protocol instead. **Test connection** checks that it answers, that it can call a tool and that it can embed, and records what it found.
 
+**When a model is slow or down** (`llm/gate.py`, `llm/failover.py`):
+- **Retries.** A call that can't connect, times out connecting, or gets a 429, 502, 503 or 504 is tried again (`maxRetries`, 2 by default) with backoff, honouring `Retry-After`. A connection that breaks once the answer has started is reported as unavailable, not retried.
+- **Fallback connection.** An administrator can name one under **Assistant**. When the chat connection can't be reached, times out, is rate limited or sends an answer the adapter can't read, before producing anything, the fallback answers, and the answer says so ("Corp gateway didn't answer, so this answer comes from Backup gateway"). A refused sign-in or a rejected request never fails over: the fallback would be refused the same way, or the request is at fault.
+- **Breaker.** Three such failures in a row open a connection's breaker for 30 seconds; while it is open the connection is skipped for the fallback, or the answer fails fast.
+- **Model slots.** Each replica makes at most `AI_MAX_INFLIGHT_MODEL_CALLS` model calls at once (16). A call past that waits its turn, and the person sees how many are ahead ("Waiting for a free model slot — number 3 in line"); one that waits longer than `AI_MODEL_QUEUE_TIMEOUT_SECONDS` (20) ends as busy. Set it to what the gateway's quota allows per replica.
+- **The fast connection** drafts searches and summarises long conversations, on its `fast` model when it names one, else on the chat connection. Its tokens count toward the person's daily budget.
+
 Every outbound call — model, token endpoint, MCP server — goes through the shared network guard (`backend/common/netguard.py`, the same classifier the SSO fetches use): loopback, link-local (cloud metadata) and reserved addresses are always refused; private addresses only when an operator lists their `host:port` in `AI_EGRESS_ALLOWED_HOSTS`; plain http is refused in production; redirects are never followed.
 
 **What is sent to a model** is set under **Administration → AI → Assistant → Data sharing**: names and structure always; descriptions, property values and sample values each switchable; a cap on result rows; patterns redacted from everything sent. The person's own answer cards carry the full data — they could read it anyway.
@@ -108,8 +115,8 @@ A turn (`agent/loop.py`):
 
 1. **Checks** — a chat connection is set; the persona is on; the person has budget left today (`dailyTokensPerUser`) and fewer turns running than `maxConcurrentTurnsPerUser`, counted across every replica. All of this is checked before the question is saved, so a refused question leaves nothing behind.
 2. **Grounds** — for the data persona, the **context brief** (`agent/brief.py`): the view's details, layers and scope; the semantic layer's types with their counts in the view (catalogue) and in the whole source (introspection), how they nest, every kind of connection with its class, direction and count; the property catalogue and tags; caveats about the source's shape; plus the confirmed vocabulary, what the person has selected, and earlier results. Every graph read names the view; cached per person and view for five minutes. The model gets a ranked, bounded version under the data-sharing policy, fitted to its budget by shedding detail (values, later descriptions, the long tail of properties and tags) rather than cutting it mid-structure. On a workspace, data source, semantic layer or Explorer page the brief describes that page — a data source or Explorer page reads through the source's most used view so searches work — and on a guide page the Help persona knows the page's title and sections.
-3. **Answers** — the model streams text and calls tools, at most `maxStepsPerTurn` times, within `AI_TURN_TIMEOUT_SECONDS`.
-4. **Keeps** — the question, the answer with its cards, steps and follow-ups, the result references and confirmed concepts, the tokens spent — including tokens spent on an answer that failed, timed out or was stopped.
+3. **Answers** — the model streams text and calls tools, at most `maxStepsPerTurn` times, within `AI_TURN_TIMEOUT_SECONDS`. It is told the conversation so far as its latest ten messages; once a conversation passes twelve, the fast connection folds all but the latest six into a summary of at most 1,200 characters after each answer, and the model gets the summary and the messages after it. A failed summary changes nothing.
+4. **Keeps** — the question, the answer with its cards, steps (each with how long it took) and follow-ups, the result references and confirmed concepts, the tokens spent — including tokens spent on an answer that failed, timed out or was stopped, and how many of them the endpoint's prompt cache served — how soon the first words came, and which connection answered.
 
 **Answers outlive the connection** (`agent/turns.py`, ADR-034). A turn runs to its end whether or not anyone is still reading it.
 - **Numbered events.** Every event carries an SSE `id:`. A reader whose connection dropped follows the turn again with `GET /chat/turns/{id}/events` and `Last-Event-ID`.
@@ -206,9 +213,29 @@ Authenticate with an API key (`Authorization: Bearer nxpat_…` or a service acc
 
 Tool calls are limited per person (`AI_MCP_RATE_LIMIT`, 60 a minute), apart from questions; `initialize` and `tools/list` are not counted. Unlike questions, calls are not recorded in the activity log.
 
+## Capacity
+
+Measured on one replica (one process, 4 vCPUs) with Postgres, a stand-in model and the fake platform from the tests (`backend/scripts/ai_stub_model.py --platform --tool-first`; each answer is a `search` and then 20 streamed pieces, so two model calls, with 0.8 s to the first token and about 1 s of streaming each). Every person is a different user, asking three questions one after another (`backend/scripts/ai_loadtest.py`). Times are per answer.
+
+| People at once | Model slots | Answers per second | First words, p50 / p95 | Whole answer, p50 / p95 | Waited for a slot | Ended |
+|---|---|---|---|---|---|---|
+| 10 | 16 (default) | 3.0 | 1.9 s / 2.1 s | 3.3 s / 3.5 s | none | all answered |
+| 50 | 16 | 4.9 | 7.7 s / 9.6 s | 9.0 s / 11.0 s | all, up to 37 back | all answered |
+| 100 | 16 | 5.2 | 16.8 s / 18.7 s | 18.1 s / 20.1 s | all, up to 87 back | all answered |
+| 10 | 128 | 3.0 | 1.9 s / 2.2 s | 3.2 s / 3.6 s | none | all answered |
+| 50 | 128 | 10.9 | 2.8 s / 3.5 s | 4.2 s / 5.7 s | none | all answered |
+| 100 | 128 | 14.8 | 4.5 s / 5.6 s | 6.4 s / 8.2 s | none | all answered |
+| 50, a fifth of model calls failing | 128 | 9.9 | 3.0 s / 4.4 s | 4.5 s / 6.0 s | none | 148 of 150 answered |
+
+What it says:
+- **The model slots set throughput.** With 16, a replica answers about five questions a second when each takes two model calls of 1.5 s; past that, people wait in line and see their place. At 100 at once the wait nears the 20-second queue timeout, so size `AI_MAX_INFLIGHT_MODEL_CALLS` to what the gateway allows, and add replicas past it.
+- **The service itself** answered 100 people at once in 4.5 s to first words, against 1.9 s unloaded, at about 60% of a CPU and 460 MB.
+- **Retries** carried 148 of 150 answers through a fifth of model calls failing; the two lost hit three failures in a row. A fallback connection would have answered those.
+- **Not measured here:** a real model's latency and quota, and the platform's reads under this load (each new person's first question reads the view's grounding; after that it is cached for five minutes).
+
 ## Configuration
 
-Operator settings are environment variables (see [Configuration](/docs/configuration), section *AI assistant*): `AI_SERVICE_URL` and `AI_INTERNAL_TOKEN` on both sides; `AI_PLATFORM_API_URL`, `AI_EGRESS_ALLOWED_HOSTS`, `AI_OUTBOUND_TLS_CA_CERTS`, `AI_VECTOR_DB_URL`, `AI_INDEXER_API_KEY` and the timeouts on the AI service; `AI_DELEGATION_SIGNING_KEY`, `AI_DELEGATION_TTL_SECONDS`, `AI_RATE_LIMIT` and `AI_MCP_RATE_LIMIT` on the web tier. What an administrator decides — connections, personas, data sharing, limits, retention, vocabulary, external sources — is under **Administration → AI**.
+Operator settings are environment variables (see [Configuration](/docs/configuration), section *AI assistant*): `AI_SERVICE_URL` and `AI_INTERNAL_TOKEN` on both sides; `AI_PLATFORM_API_URL`, `AI_EGRESS_ALLOWED_HOSTS`, `AI_OUTBOUND_TLS_CA_CERTS`, `AI_VECTOR_DB_URL`, `AI_INDEXER_API_KEY`, `AI_MAX_INFLIGHT_MODEL_CALLS`, `AI_MODEL_QUEUE_TIMEOUT_SECONDS` and the timeouts on the AI service; `AI_DELEGATION_SIGNING_KEY`, `AI_DELEGATION_TTL_SECONDS`, `AI_RATE_LIMIT` and `AI_MCP_RATE_LIMIT` on the web tier. What an administrator decides — connections, personas, data sharing, limits, retention, vocabulary, external sources — is under **Administration → AI**.
 
 ## Operations
 
@@ -216,6 +243,9 @@ Operator settings are environment variables (see [Configuration](/docs/configura
 - **Deploy**: Compose services `ai-service` and `vectordb`; Kubernetes `services/ai-service` and `infrastructure/vectordb` with network policies (the web tier to the service, the service to the platform API, Postgres and the vector store); Helm `services.ai`, with egress for model endpoints in `networkPolicy.aiEgressCidrs`.
 - **Retention**: conversations older than the retention period (30 days by default) are deleted hourly. The same sweep settles answers whose replica went away and removes `ai_turns` rows finished over an hour ago.
 - **Audit**: questions (`workspace.ai.question_asked`, who and where, never what), connection, settings and knowledge-source changes (`platform.ai.*`).
+- **Metrics** on the AI service's `GET /metrics`, off unless `METRICS_ENABLED` and `METRICS_TOKEN` are set, as on the platform: `ai_turns_total{persona,outcome}`, `ai_turn_seconds`, `ai_first_token_seconds`, `ai_model_calls_total{connection,outcome}`, `ai_model_call_seconds`, `ai_tokens_total{connection,kind}` (`input`, `output`, `cached_input`), `ai_failovers_total{from,to}`, `ai_breaker_open{connection}`, `ai_model_queue_waiting`, `ai_model_queue_wait_seconds`, `ai_tool_calls_total{tool,outcome}`, `ai_tool_seconds{tool}`, `ai_token_mints_total{outcome}`, `ai_turn_reattach_total{where}`.
+- **Tracing a question.** The web tier's request id travels with it: the AI service logs it on every line (`[req-…]`), passes it to the platform on every read and sends it to the model and the token endpoint as `X-Request-ID`, so one id finds a question in all three logs and at the gateway.
+- **Performance** under **Administration → AI → Usage**: time to first words and to the whole answer (typical and the slowest 1 in 20), the share that failed or was stopped, which connection answered, how much of the input the prompt cache served, and unhelpful answers per day.
 - **Knowledge state**: **Administration → AI → Knowledge** shows each collection's version, model, size, last sync and errors, and rebuilds one on request.
 
 ## Limitations

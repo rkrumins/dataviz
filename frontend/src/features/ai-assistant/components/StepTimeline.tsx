@@ -57,7 +57,13 @@ export function StepTimeline({ steps, live }: { steps: Step[]; live: boolean }) 
                                         {s.status === 'running' ? ' — in progress' : s.status === 'error' ? ' — didn’t work' : ' — done'}
                                     </span>
                                 </div>
-                                {s.detail && <div className="break-words text-xs text-ink-muted">{s.detail}</div>}
+                                {(s.detail || s.durationMs !== undefined) && (
+                                    <div className="break-words text-xs text-ink-muted">
+                                        {s.detail}
+                                        {s.detail && s.durationMs !== undefined && ' · '}
+                                        {s.durationMs !== undefined && <span className="tabular-nums">{formatDuration(s.durationMs)}</span>}
+                                    </div>
+                                )}
                             </div>
                         </li>
                     ))}
@@ -65,6 +71,12 @@ export function StepTimeline({ steps, live }: { steps: Step[]; live: boolean }) 
             )}
         </div>
     )
+}
+
+/** 0.4 s, 2.3 s, 12 s — enough to see which step was slow. */
+function formatDuration(ms: number): string {
+    if (ms < 10_000) return `${Math.max(0.1, ms / 1000).toFixed(1)} s`
+    return `${Math.round(ms / 1000)} s`
 }
 
 function StepIcon({ status }: { status: Step['status'] }) {

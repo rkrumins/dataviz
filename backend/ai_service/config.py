@@ -49,6 +49,11 @@ class AiServiceConfig:
     vector_db_url: str = ""
     #: A whole turn — every model call and tool call in it.
     turn_timeout_seconds: int = 90
+    #: Model calls this replica makes at once; more wait their turn, and the
+    #: person is told their place in line.
+    max_inflight_model_calls: int = 16
+    #: How long a model call waits for its turn before the answer fails as busy.
+    model_queue_timeout_seconds: int = 20
     #: The views collection's sync: how often it looks for changed views, and
     #: whether the indexer runs in this process at all.
     indexer_enabled: bool = True
@@ -75,6 +80,8 @@ class AiServiceConfig:
             llm_timeout_seconds=_int("AI_LLM_TIMEOUT_SECONDS", 60, low=5, high=300),
             vector_db_url=os.getenv("AI_VECTOR_DB_URL", "").strip(),
             turn_timeout_seconds=_int("AI_TURN_TIMEOUT_SECONDS", 90, low=10, high=170),
+            max_inflight_model_calls=_int("AI_MAX_INFLIGHT_MODEL_CALLS", 16, low=1, high=512),
+            model_queue_timeout_seconds=_int("AI_MODEL_QUEUE_TIMEOUT_SECONDS", 20, low=1, high=120),
             indexer_enabled=_bool("AI_INDEXER_ENABLED", True),
             views_sync_interval_seconds=_int(
                 "AI_VIEWS_SYNC_INTERVAL_SECONDS", 300, low=30, high=86400,

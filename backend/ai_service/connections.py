@@ -29,6 +29,7 @@ from backend.common.credential_crypto import REDACTION_MARKER
 
 from .llm.auth import AUTH_TYPES, SECRET_FIELDS, describe_auth_fields
 from .llm.egress import client_tls
+from .llm.failover import Answering, Route
 from .llm.provider import KINDS, CompletionProvider, build_provider, spec_from_row
 from .llm.types import ChatMessage, CompletionRequest, LlmError, ToolSpec
 from .models import AiLlmConnectionORM
@@ -266,6 +267,39 @@ async def _quietly_close(provider) -> None:
 
 
 registry = ProviderRegistry()
+
+
+async def for_role(session, settings, role: str, *, on_failover=None) -> Answering:
+    """The model for a role, with the fallback connection behind it.
+
+    ``chat`` answers questions; ``fast`` drafts queries and summarises
+    conversations, on the fast connection when one is set and on, else chat.
+    """
+    from .config import get_config
+
+    config = get_config()
+    wanted = [settings.fast_connection_id, settings.chat_connection_id] if role == "fast" \
+        else [settings.chat_connection_id]
+    primary = None
+    for connection_id in wanted:
+        row = await session.get(AiLlmConnectionORM, connection_id) if connection_id else None
+        if row is not None and row.enabled:
+            primary = row
+            break
+    if primary is None:
+        raise LlmError("not_configured", "No AI model is connected yet. An administrator can connect "
+                                         "one under Administration → AI.")
+
+    def route(row: AiLlmConnectionORM) -> Route:
+        return Route(row.id, row.name, registry.get(row, allow_hosts=config.egress_allowed_hosts,
+                                                    timeout=config.llm_timeout_seconds))
+
+    fallback = None
+    if settings.fallback_connection_id and settings.fallback_connection_id != primary.id:
+        row = await session.get(AiLlmConnectionORM, settings.fallback_connection_id)
+        if row is not None and row.enabled:
+            fallback = route(row)
+    return Answering(route(primary), fallback, on_failover=on_failover)
 
 
 # ── Testing a connection ────────────────────────────────────────────────

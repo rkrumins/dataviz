@@ -109,7 +109,7 @@ async def delete_connection(connection_id: str, _: Caller = Depends(admin_caller
         raise _missing("connection")
     settings = await settings_store.load(session)
     if connection_id in (settings.chat_connection_id, settings.fast_connection_id,
-                         settings.embedding_connection_id):
+                         settings.embedding_connection_id, settings.fallback_connection_id):
         raise HTTPException(status_code=409, detail={
             "code": "in_use", "message": "The assistant uses this connection. Choose another under "
                                          "Assistant first."})
@@ -147,7 +147,7 @@ async def get_settings(_: Caller = Depends(admin_caller), session=Depends(get_se
 @router.patch("/settings")
 async def patch_settings(request: Request, who: Caller = Depends(admin_caller), session=Depends(get_session)):
     body = await _json(request)
-    for key in ("chatConnectionId", "fastConnectionId", "embeddingConnectionId"):
+    for key in ("chatConnectionId", "fastConnectionId", "embeddingConnectionId", "fallbackConnectionId"):
         if body.get(key) and await session.get(AiLlmConnectionORM, body[key]) is None:
             raise _invalid(f"{key} names no connection.")
     try:
@@ -368,7 +368,8 @@ async def usage(days: int = 30, _: Caller = Depends(admin_caller), session=Depen
     since = (datetime.now(timezone.utc) - timedelta(days=days - 1)).strftime("%Y-%m-%d")
     rows = (await session.execute(
         select(AiUsageDailyORM.day, func.sum(AiUsageDailyORM.requests),
-               func.sum(AiUsageDailyORM.input_tokens), func.sum(AiUsageDailyORM.output_tokens))
+               func.sum(AiUsageDailyORM.input_tokens), func.sum(AiUsageDailyORM.output_tokens),
+               func.sum(AiUsageDailyORM.cached_input_tokens))
         .where(AiUsageDailyORM.day >= since).group_by(AiUsageDailyORM.day).order_by(AiUsageDailyORM.day)
     )).all()
     up = (await session.execute(select(func.count()).where(AiMessageORM.feedback == 1))).scalar() or 0
@@ -387,9 +388,68 @@ async def usage(days: int = 30, _: Caller = Depends(admin_caller), session=Depen
         )).scalar()
         questions[message.id] = question
     return {
-        "days": [{"day": d, "requests": int(r or 0), "inputTokens": int(i or 0), "outputTokens": int(o or 0)}
-                 for d, r, i, o in rows],
+        "days": [{"day": d, "requests": int(r or 0), "inputTokens": int(i or 0), "outputTokens": int(o or 0),
+                  "cachedInputTokens": int(c or 0)} for d, r, i, o, c in rows],
+        "performance": await _performance(session, since),
+        "feedbackByDay": await _feedback_by_day(session, since),
         "feedback": {"up": int(up), "down": int(down)},
         "recentDown": [{"messageId": m.id, "question": questions.get(m.id), "comment": m.feedback_comment,
                         "createdAt": m.created_at} for m in recent],
     }
+
+
+async def _percentiles(session, column, since: str) -> dict:
+    """p50 and p95 of an answer timing; computed by PostgreSQL, or here elsewhere."""
+    answers = (AiMessageORM.role == "assistant", AiMessageORM.created_at >= since, column.is_not(None))
+    if session.get_bind().dialect.name == "postgresql":
+        p50, p95 = (await session.execute(select(
+            func.percentile_cont(0.5).within_group(column),
+            func.percentile_cont(0.95).within_group(column)).where(*answers))).one()
+        return {"p50": None if p50 is None else round(p50), "p95": None if p95 is None else round(p95)}
+    values = sorted(v for (v,) in (await session.execute(select(column).where(*answers))).all())
+
+    def at(q: float):
+        return values[min(len(values) - 1, int(q * len(values)))] if values else None
+
+    return {"p50": at(0.5), "p95": at(0.95)}
+
+
+async def _performance(session, since: str) -> dict:
+    """How answers went in the window: how soon they started and finished, how
+    many failed or were stopped, which connection answered, and how much of the
+    input the endpoints' prompt caches served."""
+    by_status = dict((await session.execute(
+        select(AiMessageORM.status, func.count())
+        .where(AiMessageORM.role == "assistant", AiMessageORM.created_at >= since)
+        .group_by(AiMessageORM.status))).all())
+    answers = sum(by_status.values())
+    by_connection = (await session.execute(
+        select(AiMessageORM.served_by, func.count())
+        .where(AiMessageORM.role == "assistant", AiMessageORM.created_at >= since,
+               AiMessageORM.served_by.is_not(None))
+        .group_by(AiMessageORM.served_by).order_by(func.count().desc()))).all()
+    tokens, cached = (await session.execute(
+        select(func.sum(AiUsageDailyORM.input_tokens), func.sum(AiUsageDailyORM.cached_input_tokens))
+        .where(AiUsageDailyORM.day >= since[:10]))).one()
+    failed = by_status.get("error", 0) + by_status.get("interrupted", 0)
+    return {
+        "answers": answers,
+        "firstWordMs": await _percentiles(session, AiMessageORM.first_token_ms, since),
+        "totalMs": await _percentiles(session, AiMessageORM.latency_ms, since),
+        "errorRate": round(failed / answers, 4) if answers else 0.0,
+        "stoppedRate": round(by_status.get("stopped", 0) / answers, 4) if answers else 0.0,
+        "byConnection": [{"name": name, "answers": int(n)} for name, n in by_connection],
+        "cachedInputShare": round(int(cached or 0) / int(tokens), 4) if tokens else 0.0,
+    }
+
+
+async def _feedback_by_day(session, since: str) -> list[dict]:
+    day = func.substr(AiMessageORM.created_at, 1, 10)
+    rows = (await session.execute(
+        select(day, AiMessageORM.feedback, func.count())
+        .where(AiMessageORM.feedback.is_not(None), AiMessageORM.created_at >= since)
+        .group_by(day, AiMessageORM.feedback).order_by(day))).all()
+    out: dict[str, dict] = {}
+    for d, rating, n in rows:
+        out.setdefault(d, {"day": d, "up": 0, "down": 0})["up" if rating == 1 else "down"] += int(n)
+    return list(out.values())

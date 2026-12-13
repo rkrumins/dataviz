@@ -60,6 +60,7 @@ class AiSettings:
     chat_connection_id: Optional[str] = None
     fast_connection_id: Optional[str] = None
     embedding_connection_id: Optional[str] = None
+    fallback_connection_id: Optional[str] = None
     personas: Mapping[str, bool] = field(default_factory=lambda: dict(DEFAULT_PERSONAS))
     data_policy: Mapping[str, Any] = field(default_factory=lambda: copy.deepcopy(DEFAULT_DATA_POLICY))
     limits: Mapping[str, int] = field(default_factory=lambda: dict(DEFAULT_LIMITS))
@@ -72,6 +73,7 @@ class AiSettings:
             "chatConnectionId": self.chat_connection_id,
             "fastConnectionId": self.fast_connection_id,
             "embeddingConnectionId": self.embedding_connection_id,
+            "fallbackConnectionId": self.fallback_connection_id,
             "personas": dict(self.personas),
             "dataPolicy": dict(self.data_policy),
             "limits": dict(self.limits),
@@ -102,6 +104,7 @@ def _from_row(row: Optional[AiSettingsORM]) -> AiSettings:
         chat_connection_id=row.chat_connection_id,
         fast_connection_id=row.fast_connection_id,
         embedding_connection_id=row.embedding_connection_id,
+        fallback_connection_id=row.fallback_connection_id,
         personas=_merged(row.personas, DEFAULT_PERSONAS),
         data_policy=_merged(row.data_policy, DEFAULT_DATA_POLICY),
         limits=_merged(row.limits, DEFAULT_LIMITS),
@@ -138,7 +141,7 @@ def _validate_patch(patch: Mapping[str, Any]) -> dict[str, Any]:
     import re
 
     out: dict[str, Any] = {}
-    for key in ("chatConnectionId", "fastConnectionId", "embeddingConnectionId"):
+    for key in ("chatConnectionId", "fastConnectionId", "embeddingConnectionId", "fallbackConnectionId"):
         if key in patch:
             value = patch[key]
             if value is not None and not isinstance(value, str):
@@ -195,6 +198,8 @@ async def save(session: AsyncSession, patch: Mapping[str, Any], *, user_id: str)
         row.fast_connection_id = clean["fastConnectionId"]
     if "embeddingConnectionId" in clean:
         row.embedding_connection_id = clean["embeddingConnectionId"]
+    if "fallbackConnectionId" in clean:
+        row.fallback_connection_id = clean["fallbackConnectionId"]
     if "personas" in clean:
         row.personas = json.dumps({**current.personas, **clean["personas"]})
     if "dataPolicy" in clean:

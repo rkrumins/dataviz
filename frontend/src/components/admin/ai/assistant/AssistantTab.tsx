@@ -75,10 +75,20 @@ function AssistantForm({ settings, connections }: { settings: AiSettings; connec
                             {choices(d.chatConnectionId).map(c => <option key={c.id} value={c.id}>{c.name}{c.enabled ? '' : ' (off)'}</option>)}
                         </SelectField>
                     </Field>
-                    <Field label="Fast jobs" hint="Titles and other small jobs. Usually a cheaper model.">
+                    <Field label="Fast jobs" hint="Drafting searches and summarising long conversations. Usually a cheaper model.">
                         <SelectField value={d.fastConnectionId} onChange={e => set('fastConnectionId', e.target.value)}>
                             <option value="">The chat connection</option>
                             {choices(d.fastConnectionId).map(c => <option key={c.id} value={c.id}>{c.name}{c.enabled ? '' : ' (off)'}</option>)}
+                        </SelectField>
+                    </Field>
+                    <Field label="Fallback" hint="Answers when the chat connection can't be reached, times out or is rate limited. Answers it gives say so.">
+                        <SelectField value={d.fallbackConnectionId} onChange={e => set('fallbackConnectionId', e.target.value)}>
+                            <option value="">None — a failing chat connection fails the answer</option>
+                            {choices(d.fallbackConnectionId).map(c => (
+                                <option key={c.id} value={c.id} disabled={c.id === d.chatConnectionId}>
+                                    {c.name}{c.id === d.chatConnectionId ? ' (the chat connection)' : ''}{c.enabled ? '' : ' (off)'}
+                                </option>
+                            ))}
                         </SelectField>
                     </Field>
                     <Field label="Embeddings" hint="Finds guide pages and views by meaning. With none, they are found by their words.">

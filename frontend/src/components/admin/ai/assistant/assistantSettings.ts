@@ -9,6 +9,7 @@ export interface SettingsDraft {
     chatConnectionId: string
     fastConnectionId: string
     embeddingConnectionId: string
+    fallbackConnectionId: string
     personaData: boolean
     personaHelp: boolean
     sendDescriptions: boolean
@@ -40,6 +41,7 @@ export function draftFromSettings(s: AiSettings): SettingsDraft {
         chatConnectionId: s.chatConnectionId ?? '',
         fastConnectionId: s.fastConnectionId ?? '',
         embeddingConnectionId: s.embeddingConnectionId ?? '',
+        fallbackConnectionId: s.fallbackConnectionId ?? '',
         personaData: s.personas.data,
         personaHelp: s.personas.help,
         sendDescriptions: s.dataPolicy.sendDescriptions,
@@ -104,6 +106,7 @@ export function settingsPatch(d: SettingsDraft): AiSettingsPatch {
         chatConnectionId: d.chatConnectionId || null,
         fastConnectionId: d.fastConnectionId || null,
         embeddingConnectionId: d.embeddingConnectionId || null,
+        fallbackConnectionId: d.fallbackConnectionId || null,
         personas: { data: d.personaData, help: d.personaHelp },
         dataPolicy: {
             sendDescriptions: d.sendDescriptions,
@@ -146,6 +149,10 @@ export function settingsChanges(saved: SettingsDraft, d: SettingsDraft, connecti
     })
     add(saved.embeddingConnectionId !== d.embeddingConnectionId, {
         label: 'Embedding connection', from: name(saved.embeddingConnectionId, 'none'), to: name(d.embeddingConnectionId, 'none'),
+    })
+    add(saved.fallbackConnectionId !== d.fallbackConnectionId, {
+        label: 'Fallback connection', from: name(saved.fallbackConnectionId, 'none'), to: name(d.fallbackConnectionId, 'none'),
+        widens: Boolean(d.fallbackConnectionId),
     })
     add(saved.personaData !== d.personaData, { label: 'Ask about data', from: onOff(saved.personaData), to: onOff(d.personaData) })
     add(saved.personaHelp !== d.personaHelp, { label: 'Help & docs', from: onOff(saved.personaHelp), to: onOff(d.personaHelp) })

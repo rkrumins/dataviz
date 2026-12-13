@@ -80,6 +80,8 @@ export interface Step {
     label: string
     status: StepStatus
     detail?: string
+    /** How long it took, once finished. */
+    durationMs?: number
 }
 
 export type ActionKind = 'open_view' | 'open_trace' | 'open_search' | 'reveal' | 'open_doc' | 'open_cypher'

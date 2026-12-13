@@ -37,6 +37,8 @@ export interface AssistantTurn {
     finished: boolean
     /** The connection dropped mid-answer and is being made again. */
     reconnecting?: boolean
+    /** Waiting for a free model slot: how many are ahead, counting this one. */
+    queuedAt?: number
 }
 
 export type Turn = UserTurn | AssistantTurn
@@ -100,10 +102,13 @@ export function applyFrame(turn: AssistantTurn, frame: SseFrame): AssistantTurn 
         case 'error': {
             const err = isObject(data) ? data : {}
             return {
-                ...turn, status: 'error',
+                ...turn, status: 'error', queuedAt: undefined,
                 error: { code: typeof err.code === 'string' ? err.code : 'internal', message: typeof err.message === 'string' ? err.message : '' },
             }
         }
+        case 'queued':
+            return isObject(data) && typeof data.position === 'number'
+                ? { ...turn, queuedAt: data.position > 0 ? data.position : undefined } : turn
         case 'snapshot':
             return isObject(data) ? fromSnapshot(turn, data) : turn
         case 'done': {
@@ -111,7 +116,7 @@ export function applyFrame(turn: AssistantTurn, frame: SseFrame): AssistantTurn 
             const status: TurnStatus = turn.status === 'error' || said === 'error' ? 'error'
                 : said === 'clarify' || turn.status === 'clarify' ? 'clarify'
                     : said === 'stopped' ? 'stopped' : 'ok'
-            return { ...turn, status, finished: true, steps: settleSteps(turn.steps, status) }
+            return { ...turn, status, finished: true, queuedAt: undefined, steps: settleSteps(turn.steps, status) }
         }
         default:
             return turn

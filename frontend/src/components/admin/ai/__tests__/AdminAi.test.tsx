@@ -45,8 +45,9 @@ beforeEach(() => {
     svc.listConnections.mockResolvedValue([])
     svc.getSettings.mockResolvedValue({ chatConnectionId: null })
     svc.usage.mockResolvedValue({
-        days: [{ day: '2026-11-20', requests: 7, inputTokens: 100, outputTokens: 50 }, { day: '2026-11-21', requests: 5, inputTokens: 0, outputTokens: 0 }],
-        feedback: { up: 4, down: 2 }, recentDown: [],
+        days: [{ day: '2026-11-20', requests: 7, inputTokens: 100, outputTokens: 50, cachedInputTokens: 0 }, { day: '2026-11-21', requests: 5, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 }],
+        performance: { answers: 0, firstWordMs: { p50: null, p95: null }, totalMs: { p50: null, p95: null }, errorRate: 0, stoppedRate: 0, byConnection: [], cachedInputShare: 0 },
+        feedbackByDay: [], feedback: { up: 4, down: 2 }, recentDown: [],
     })
     svc.knowledge.mockResolvedValue({ store: 'pgvector', collections: [{ name: 'docs', status: 'ready' }, { name: 'views', status: 'building' }] })
     svc.listConcepts.mockResolvedValue([
