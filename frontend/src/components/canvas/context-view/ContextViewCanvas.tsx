@@ -75,7 +75,8 @@ import { graphStoreLimitsPath } from '@/components/admin/shared/aggregationKnobs
 import { canvasScopeWorkspaceId } from '@/lib/canvasScope'
 import { useCanvasBranchId } from '@/hooks/useCanvasBranchId'
 import { remapIdSet, useDraftSave, useStagedUndoShortcuts } from '@/features/versioning/canvas/useDraftSave'
-import { VERSIONING_KEYS, useResolveGraph } from '@/features/versioning/hooks/useVersioning'
+import { VERSIONING_KEYS, useBranchFreshness, useDraftChangedTotal, useResolveGraph } from '@/features/versioning/hooks/useVersioning'
+import { useChangesInside } from '@/features/versioning/hooks/useChangesInside'
 import { useActiveDraftAccess } from '@/features/versioning/hooks/useActiveDraftAccess'
 import { VIEW_ONLY_DRAFT } from '@/features/versioning/hooks/useEntityEditing'
 import { useViewExecutionContext } from '@/providers/ViewExecutionContext'
@@ -1213,6 +1214,15 @@ export function ContextViewCanvas({
   // A past revision is read-only too, but keeps the versioning bar: it is the way back.
   const atRevision = (viewExecCtx?.asOfSeq ?? null) != null
   const canEnterEdit = !!graphId && !readOnly && !atRevision
+  // On a draft, how many saved changes each loaded container holds, at any depth: the badge on a
+  // row not yet opened (a person's switch, Display › Canvas; off while saved changes are hidden).
+  const showChangesInside = usePreferencesStore(s => s.showChangesInside) ?? true
+  const savedChangesHidden = useBranchStore(s => s.committedDiffHidden)
+  const draftFreshness = useBranchFreshness(scopeWsId ?? undefined, graphId, isDraft ? effectiveBranchId : null)
+  useChangesInside(scopeWsId ?? undefined, graphId, effectiveBranchId, {
+    enabled: isDraft && versioningEnabled && showChangesInside && !savedChangesHidden && !atRevision,
+    version: draftFreshness.data?.headCommitSeq,
+  })
   // The branch switcher moved down here out of CanvasVersioningBar, into the slot
   // the duplicated title block used to occupy. It must appear on exactly the terms
   // the bar did — CanvasRouter mounts that bar only when versioning is on, the view
@@ -1944,9 +1954,12 @@ export function ContextViewCanvas({
   const stagedCount = useStagedChangesStore(s => s.changes.length)
   const stagedRedoCount = useStagedChangesStore(s => s.redoStack.length)
   const stagedPastCount = useStagedChangesStore(s => s.past.length)
-  // What the draft already holds (saved edits, imports): Review & Save can publish it.
-  const draftChangeCount = useBranchStore(s => s.activeChangeSet
+  // What the draft already holds (saved edits, imports): Review & Save can publish it. A large
+  // draft's breakdown by type takes a while to count; its total is known at once.
+  const draftBreakdownCount = useBranchStore(s => s.activeChangeSet
     ? s.activeChangeSet.counts.added + s.activeChangeSet.counts.modified + s.activeChangeSet.counts.removed : 0)
+  const draftTotal = useDraftChangedTotal(scopeWsId ?? undefined, graphId, isDraft ? effectiveBranchId : null).total ?? 0
+  const draftChangeCount = Math.max(draftBreakdownCount, draftTotal)
   // Nothing is undone under a save in flight (the ⌘Z handler below holds the same rule).
   const stagedSaving = useStagedChangesStore(s => s.applyStatus === 'applying')
   const isStagedPanelOpen = useStagedChangesStore(s => s.isReviewPanelOpen)
@@ -9065,8 +9078,8 @@ export function ContextViewCanvas({
              or the pending-changes badge. Single source of truth for reviewing
              and confirming a batch of staged edits before they hit the backend. */}
         {/* Steps through changed entities on the canvas, when something starts it. */}
-        <ChangeNavigator reveal={revealOnCanvas} />
-        <StagedChangesPanel describe={describeStagedChange} reach={dataReach}
+        <ChangeNavigator reveal={revealOnCanvas} savedTotal={draftChangeCount} />
+        <StagedChangesPanel describe={describeStagedChange} reach={dataReach} draftTotal={draftChangeCount}
           wsId={scopeWsId} graphId={graphId} dataSourceId={dataSourceId} viewId={activeView?.id ?? null}
           onReveal={(id) => {
             useCanvasStore.getState().openNodeDrawer(id)

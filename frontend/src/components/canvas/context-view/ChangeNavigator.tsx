@@ -44,7 +44,11 @@ function sourceOf(scope: NavScope): NavSource | null {
   return scope === 'saved' ? saved : concatSources(unsaved, saved)
 }
 
-export function ChangeNavigator({ reveal }: { reveal: (id: string) => Promise<RevealOutcome | void> }) {
+export function ChangeNavigator({ reveal, savedTotal }: {
+  reveal: (id: string) => Promise<RevealOutcome | void>
+  /** The draft's saved changes, counted before their breakdown by type is. */
+  savedTotal?: number
+}) {
   const active = useChangeNavigatorStore((s) => s.active)
   const source = useChangeNavigatorStore((s) => s.source)
   const index = useChangeNavigatorStore((s) => s.index)
@@ -52,10 +56,12 @@ export function ChangeNavigator({ reveal }: { reveal: (id: string) => Promise<Re
   const narrowed = useChangeNavigatorStore((s) => s.narrowed)
   useChangeNavigatorStore((s) => s.version)   // a page arrived: draw what it holds
   const stagedCount = useStagedChangesStore((s) => s.changes.length)
-  const savedCount = useBranchStore((s) => {
+  const savedBreakdown = useBranchStore((s) => {
     const c = s.activeChangeSet?.counts
     return c ? c.added + c.modified + c.removed : 0
   })
+  // A large draft's total is known before its breakdown by type is counted.
+  const savedCount = Math.max(savedBreakdown, savedTotal ?? 0)
   /** What the last reveal found, for the stop it was made for. */
   const [outcome, setOutcome] = useState<{ id: string; result: RevealOutcome } | null>(null)
 

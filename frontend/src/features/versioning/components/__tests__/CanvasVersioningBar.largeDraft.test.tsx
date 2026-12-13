@@ -15,6 +15,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { DiffTooLargeError, type ChangeListIndex } from '@/services/versioningApiService'
 import { useCanvasStore } from '@/store/canvas'
+import { useChangeNavigatorStore } from '@/store/changeNavigatorStore'
 import type { ChangeSet } from '../../model/changeModel'
 
 type Q = { data?: unknown; error?: unknown; isLoading?: boolean; isError?: boolean; isSuccess?: boolean; refetch?: () => void }
@@ -104,6 +105,8 @@ beforeEach(() => {
   panelProps.mockClear()
   commitProps.mockClear()
   useCanvasStore.setState({ createdRootsNotLoaded: 0 })
+  localStorage.removeItem('nx-draft-overview-hidden')
+  useChangeNavigatorStore.setState({ active: false, source: null, index: 0, canReveal: false })
   diffQ = { data: { added: [], removed: [], modified: [], tooLarge: { changed: 500_005, limit: 20_000 } },
     error: null, isLoading: false, isError: false }
   summaryQ = { data: summary, isLoading: false, isError: false, isSuccess: true, refetch: vi.fn() }
@@ -192,6 +195,31 @@ describe('CanvasVersioningBar on a draft too large for the tree', () => {
     fireEvent.click(within(overview()).getByRole('button', { name: 'Hide this overview' }))
     expect(screen.queryByRole('region', { name: 'What this draft changes' })).not.toBeInTheDocument()
     expect(screen.getByTestId('counts')).toBeInTheDocument()
+  })
+
+  it('stays hidden for this draft when the canvas opens again, until shown from the bar', () => {
+    const first = bar()
+    fireEvent.click(within(overview()).getByRole('button', { name: 'Hide this overview' }))
+    first.unmount()
+    bar()
+    expect(screen.queryByRole('region', { name: 'What this draft changes' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Show the overview' }))
+    expect(overview()).toBeInTheDocument()
+    expect(JSON.parse(localStorage.getItem('nx-draft-overview-hidden') ?? '[]')).toEqual([])
+  })
+
+  it('steps through the draft’s changes on a canvas that can show each one', () => {
+    act(() => { useChangeNavigatorStore.setState({ canReveal: true }) })
+    bar()
+    fireEvent.click(within(overview()).getByRole('button', { name: /Step through/ }))
+    const nav = useChangeNavigatorStore.getState()
+    expect(nav.active).toBe(true)
+    expect(nav.scope).toBe('saved')
+  })
+
+  it('offers no step-through where the canvas can’t show each change', () => {
+    bar()
+    expect(within(overview()).queryByRole('button', { name: /Step through/ })).not.toBeInTheDocument()
   })
 
   it('counts no new entities it did not load when it asks about the loaded ones alone', () => {
