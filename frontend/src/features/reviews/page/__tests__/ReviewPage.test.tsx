@@ -138,6 +138,24 @@ describe('ReviewPage', () => {
     expect(within(screen.getByRole('banner', { name: 'This review' })).queryByText(/From draft/)).not.toBeInTheDocument()
   })
 
+  it('opens a relationship to its ends: what each is and where each sits', async () => {
+    const edge = {
+      entityId: 'f1', kind: 'edge', status: 'added', type: 'FEEDS', structural: false, decision: null,
+      sourceEntityId: 'T1', targetEntityId: 'T2', sourceName: 'Orders', targetName: 'Sales', sourceType: 'Table', targetType: 'Dashboard',
+    }
+    const placed = { ...edge, sourcePath: ['Platform', 'Sales DB'], targetPath: ['Finance'] }
+    // As the server answers: where each end sits only when asked.
+    api.listReviewChanges.mockImplementation((_ws, _pr, _f, _o, _l, _summary, paths?: boolean) =>
+      Promise.resolve({ entries: [paths ? placed : edge], total: 1, offset: 0, limit: 100, hasMore: false }))
+    api.getChangeEntry.mockResolvedValue({ entityId: 'f1', kind: 'edge', status: 'added', before: null,
+      after: { edgeType: 'FEEDS', sourceEntityId: 'T1', targetEntityId: 'T2' } })
+    renderPage('?change=f1')
+    const ends = await within(await screen.findByRole('main', { name: 'The change open' })).findByTestId('relationship-ends')
+    expect(ends).toHaveTextContent(/From.*Orders.*Platform › Sales DB.*To.*Sales.*Finance/)
+    expect(within(ends).getByText('Table')).toBeInTheDocument()
+    expect(within(ends).getByText('Dashboard')).toBeInTheDocument()
+  })
+
   it('lays out the changes, the change open and where the review stands', async () => {
     renderPage()
     expect(await screen.findByRole('heading', { name: 'Tidy owners' })).toBeInTheDocument()

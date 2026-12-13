@@ -275,6 +275,12 @@ five times the changes.
 
 ### Changed
 
+- **A relationship opened in a review says what each end is and where it sits.** The change open
+  on a review page showed a relationship's ends without where they sit; it now asks for them, and
+  that change list's ends card and a revision's tree give each end's entity type too. A revision's
+  tree takes its ends' names from the server rather than from its label, so a relationship whose
+  ends' names hold "→" keeps its From / To card. Change-list rows and tree leaves give each end's
+  type (`sourceType`, `targetType`), and leaves each end's name (`sourceName`, `targetName`).
 - **The import preview says when it can't merge.** It counts the items that share no earlier
   version with the file ("3 entities share no earlier version with this file"), whose values the
   file then replaces, so they can be checked in the draft first. A dry run gives the count beside

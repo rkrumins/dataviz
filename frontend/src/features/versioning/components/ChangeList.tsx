@@ -743,16 +743,18 @@ function Row({
  *  paths, where the list asked for them). */
 export function RowEnds({ row }: { row: ChangeListRow }) {
   const shown = useEndPathsShown()
-  const end = (id: string | null | undefined, name: string | null | undefined, path: string[] | null | undefined) => ({
+  const end = (id: string | null | undefined, name: string | null | undefined, type: string | null | undefined,
+    path: string[] | null | undefined) => ({
     name: name || formatUrnLabel(id ?? ''),
     id,
+    type: type ?? undefined,
     // Not asked for, or turned off: say nothing of where it sits, rather than "…".
     path: shown && path ? path : null,
   })
   return (
     <RelationshipEnds edgeType={row.type ?? ''}
-      from={end(row.sourceEntityId, row.sourceName, row.sourcePath)}
-      to={end(row.targetEntityId, row.targetName, row.targetPath)} />
+      from={end(row.sourceEntityId, row.sourceName, row.sourceType, row.sourcePath)}
+      to={end(row.targetEntityId, row.targetName, row.targetType, row.targetPath)} />
   )
 }
 
