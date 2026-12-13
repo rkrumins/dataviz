@@ -259,6 +259,12 @@ Operator settings are environment variables (see [Configuration](/docs/configura
 - **Performance** under **Administration → AI → Usage**: time to first words and to the whole answer (typical and the slowest 1 in 20), the share that failed or was stopped, which connection answered, how much of the input the prompt cache served, and unhelpful answers per day.
 - **Knowledge state**: **Administration → AI → Knowledge** shows each collection's version, model, size, last sync and errors, and rebuilds one on request.
 
+## Measuring answers
+
+- **The golden questions** (`ai_service/evals/golden_data_lake.json`) say what a good answer to each holds — which cards, which consumers, whether it asked before using a reading of a word.
+- **Against a model:** `python -m backend.ai_service.evals --user … --workspace … --data-source … --view …` runs them against a live AI service with the data-lake seed loaded, and reports the pass rate. Run it when the prompts, the tools or the model change.
+- **In CI:** `backend/tests/test_ai_golden_offline.py` runs the same cases through the real agent loop and the same judge, with a scripted model making the calls a good model would. It measures the pipeline, not a model, and a new case needs a script there.
+
 ## Limitations
 
 - Searches and closure walks need FalkorDB; Neo4j and Spanner sources get partial answers, DataHub none.

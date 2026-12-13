@@ -45,6 +45,20 @@ Companions:
   how they nest, every kind of connection, what its entities carry and what limits answers there.
 - **Generic schemas** — when everything is a `Node` and a property such as `kind` says what each one
   is, the assistant finds it, asks once, remembers it, and from then on "tables" means tables.
+- **Answers that outlive the connection** — a dropped connection reconnects and picks the answer up
+  where it was, from any replica; **Stop** works from anywhere; a replica that goes away leaves its
+  answer marked interrupted, not lost.
+- **Steady under load** — a limit on model calls in flight per replica, with people told their place
+  in line; retries; a fallback connection behind a circuit breaker; the fast connection for drafts
+  and summaries; long conversations summarised; metrics, and one request id from the browser to the
+  model gateway. Measured: one replica answered 100 people at once (see `services/AI.md`, *Capacity*).
+- **Service accounts at the gateway** — token-mint sign-in with a username and password, held back
+  for a minute after a refusal so a wrong password costs one failed login, not one per question;
+  expiry read from seconds, epoch, ISO times or the token itself; tokens from JSON, text or a
+  header; client certificates (mTLS) for every sign-in method.
+- **With the canvas, and kept** — impact reports highlight on the open view; **Ask AI** on a
+  selection; charts; @-mentions; edit a question or answer it again; questions saved to a view for
+  all its readers, each run with their own access; impact watches that say what changed.
 
 ## 2. How accuracy is protected
 
@@ -79,8 +93,11 @@ Companions:
 
 ## 4. Rollout
 
-1. Upgrade (the migration adds the `ai_*` tables and grants `workspace:ai:use` to every role
-   that reads data sources).
+1. Upgrade (`20261121_1000_ai_assistant` adds the `ai_*` tables and grants `workspace:ai:use` to
+   every role that reads data sources; `20261212_1000_merge_ai` grants it to the Playground member;
+   `20261213_1000_ai_durable_turns`, `20261213_1100_ai_resilience` and
+   `20261213_1200_ai_saved_watches` add answers in progress, the fallback connection and
+   performance columns, saved questions and impact watches).
 2. Deploy `ai-service` and `vectordb` (Compose services; Kubernetes `services/ai-service` and
    `infrastructure/vectordb`; Helm `services.ai`). Or point `AI_VECTOR_DB_URL` at a managed
    Postgres with pgvector, or leave it unset for keyword-only retrieval.
@@ -100,14 +117,16 @@ Companions:
 - **Knowledge** shows `docs` ready (or lexical) and, with the service account, `views` ready.
 - Ask *How do I share a view?* in **Help** — a cited answer. Ask *What breaks if … is removed?* on a
   view — an impact report.
-- Backend tests: `test_ai_llm.py`, `test_ai_agent.py`, `test_ai_agent_units.py`,
-  `test_ai_knowledge.py`, `test_ai_delegation.py`.
+- Backend tests: every `test_ai_*.py`, all required in CI — among them `test_ai_golden_offline.py`,
+  which runs the golden questions through the real agent loop and the eval's judge with a scripted
+  model, so a change that breaks what they expect fails the build.
+- With a model connected: `python -m backend.ai_service.evals` against a running AI service and the
+  data-lake seed measures the answers themselves.
 
 ## 6. Not in this release
 
 - Provider kinds beyond OpenAI-compatible (Anthropic, Bedrock, Vertex, a custom HTTP template).
 - Entity-level semantic matching (designed: selective by type, opted in per data source).
-- Data-plane MCP tools (search, trace, impact) for other teams' agents.
 - Reading a generic edge type's own "kind" property; lineage-following searches on views shared
   from outside your workspaces.
 - Questions across several data sources at once; Neo4j and Spanner closure walks.

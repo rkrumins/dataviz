@@ -10,5 +10,6 @@ Each case asks one question and checks what came back: which cards, which
 entities in them, whether the assistant asked instead of guessing, which
 words the answer used. It is informational — run it when the prompts, the
 tools or the model change, and compare the pass rate — not a CI gate: a live
-model is not deterministic.
+model is not deterministic. ``backend/tests/test_ai_golden_offline.py`` is the
+CI gate: the same cases and judge, with a scripted model.
 """

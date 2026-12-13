@@ -56,6 +56,18 @@ is meant rather than guessing. Off until an administrator turns it on and connec
   counts and impact reports. Impact reports no longer depend on type names.
 - Views shared with you, or visible across the organisation, can be asked about without a role in
   their workspace; the assistant then reads that view alone.
+- **Answers outlive the connection**: a dropped connection reconnects and picks the answer up from
+  any replica (`GET /chat/turns/{id}/events`, `Last-Event-ID`); **Stop** works from any replica;
+  the per-person answer limit is counted across replicas.
+- **Under load**: model calls in flight are limited per replica (`AI_MAX_INFLIGHT_MODEL_CALLS`),
+  with people told their place in line; transport errors are retried; a **fallback connection**
+  answers behind a circuit breaker; the fast connection drafts searches and summarises long
+  conversations; metrics on `/metrics`; one request id from the edge to the model gateway; time to
+  first words, failures and prompt-cache share under **Usage**.
+- **Service-account sign-in**: token-mint sign-in holds a refusal for a minute, so a wrong password
+  costs one failed login rather than one per question; reads expiry as seconds, epoch, ISO time or
+  the token's own `exp`; takes the token from JSON, text or a response header; client certificates
+  (mTLS) for every sign-in method; **Test** reports the sign-in.
 - **Working with the canvas**: impact reports highlight what they name on the open view; **Ask
   AI** in the canvas selection bar asks about what is selected.
 - **Charts**: counts by type, container or property come back as a bar chart with its table.
@@ -84,7 +96,9 @@ is meant rather than guessing. Off until an administrator turns it on and connec
 
 - Migration `20261121_1000_ai_assistant` adds the `ai_*` tables and grants `workspace:ai:use` to
   every role that reads data sources; `20261212_1000_merge_ai` grants it to the Playground member.
-  `20261213_1200_ai_saved_watches` adds `ai_saved_questions` and `ai_impact_watches`.
+  `20261213_1000_ai_durable_turns` adds `ai_turns`; `20261213_1100_ai_resilience` adds the fallback
+  connection, conversation summaries and answer timings; `20261213_1200_ai_saved_watches` adds
+  `ai_saved_questions` and `ai_impact_watches`.
 - Deploy `ai-service` (and `vectordb`, or point `AI_VECTOR_DB_URL` at a managed Postgres with
   pgvector). Set `AI_INTERNAL_TOKEN` on viz-service and ai-service — required with `ENV=production`.
 - For view matching by meaning, set `AI_INDEXER_API_KEY` to a read-only service account's key.
