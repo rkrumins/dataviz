@@ -204,6 +204,25 @@ async def test_a_discarded_index_is_built_again_and_gives_back_its_share():
     assert builds == ["a", "b", "c", "a"]
 
 
+async def test_a_failed_build_is_logged_once_unless_its_statement_limit_said_so(caplog):
+    from backend.app.services.versioning.errors import ChangeListFailed
+    cache = IndexCache(lambda: 10)
+
+    async def boom():
+        raise RuntimeError("store down")
+
+    async def timed_out():
+        raise ChangeListFailed()
+
+    with caplog.at_level("WARNING", logger="backend.app.services.versioning.change_index"):
+        with pytest.raises(RuntimeError):
+            await cache.get(("x",), boom)
+        with pytest.raises(ChangeListFailed):        # logged where it was cancelled, with the statement
+            await cache.get(("y",), timed_out)
+    said = [r.getMessage() for r in caplog.records]
+    assert len(said) == 1 and "('x',) failed after" in said[0] and "store down" in said[0], said
+
+
 async def test_a_failed_build_is_not_kept():
     cache = IndexCache(lambda: 10)
 

@@ -432,6 +432,12 @@ REVISION_SETS_INLINE_FACTOR: float = float(os.getenv("GRAPHVER_REVISION_SETS_INL
 # hold its connection while it does.
 CHANGE_INDEX_STATEMENT_TIMEOUT_MS: int = int(
     os.getenv("GRAPHVER_CHANGE_INDEX_STATEMENT_TIMEOUT_MS", "15000"))
+# The same, for a statement building a change list or a draft's ordering that is then kept for every
+# reader. Nobody waits on a build: its readers are answered within CHANGE_LIST_ANSWER_SECS while it
+# carries on. Cancelled sooner, a step a slow or busy database takes longer over would fail every
+# build of it, and the list would never be ready.
+CHANGE_INDEX_BUILD_STATEMENT_TIMEOUT_MS: int = int(
+    os.getenv("GRAPHVER_CHANGE_INDEX_BUILD_STATEMENT_TIMEOUT_MS", "120000"))
 # Longest a request for a change list's counts, index or page waits for the list being built
 # before it answers "still preparing" (503 change_list_busy, Retry-After) and the reader asks
 # again. The build carries on meanwhile, for every process (change_sets.py), so a later ask is
