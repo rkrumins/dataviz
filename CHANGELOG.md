@@ -258,9 +258,23 @@ five times the changes.
   history shows, on the step that brought it, the draft ("Promote: Finance lineage v7 from dev")
   and what it says of where the data came from. The history API gives both on each published
   version (`source_draft_name`, `source_draft_note`).
+- **Every import merges from the last version both sides share, whichever way the file travels.**
+  NDJSON, JSON and Excel exports, and View packages, list each item's earlier versions
+  (`priorVersions`): its last 20, its versions at the View's earlier packages, and its first. Excel
+  keeps them in a hidden column; CSV and TSV leave them out. An import merges from the newest it
+  holds, so a fix brought back from UAT or prod to dev, an export from another environment edited
+  offline, and a promotion after weeks of work on UAT all keep the target's own edits, field by
+  field. Before, such a file's values overwrote every field of an item both had changed, unless
+  the target had taken an earlier package of the same View.
 
 ### Changed
 
+- **The import preview says when it can't merge.** It counts the items that share no earlier
+  version with the file ("3 entities share no earlier version with this file"), whose values the
+  file then replaces, so they can be checked in the draft first. A dry run gives the count beside
+  its summary (`unshared`). A clash between two environments reads the same for any file: "changed
+  both here and where this file was made, since the last version they shared: description —
+  change it here, or there and export again".
 - **Where an entity sits is looked up once.** Every drawer, tip, list and canvas asks for the
   containers above an entity through one shared lookup per data source, batched, instead of each
   asking again: hovering a line or reopening a drawer no longer sends a request each time. Saving
