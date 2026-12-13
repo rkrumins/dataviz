@@ -1,31 +1,32 @@
 """Every import merges from the last version both sides share, whichever way the file travels —
 needs Postgres.
 
-Each exported row carries its entity's earlier versions where it was exported (``priorVersions``:
-its newest, its versions at the View's earlier packages, its first), so the target merges from the
-newest of them it holds: the source's changes apply, the target's own stay, and a field both
-changed is refused, naming it. The workflows:
+Each exported row carries the earlier versions of its entity another environment can hold
+(``priorVersions``: what arrived with an import where it was exported, and its versions at the
+View's earlier packages), so the target merges from the newest of them it holds: the source's
+changes apply, the target's own stay, and a field both changed is refused, naming it. The
+workflows:
 
   - promoting dev → UAT → prod, cycle after cycle (each target keeps its own edits);
   - working on UAT for a long time, then promoting it to prod;
   - starting over: bringing a fix made in UAT back to dev, as a View package, an NDJSON file or a
     workbook, before or after many more changes in UAT;
-  - nothing in common (an entity each made on its own, or a CSV, which carries no earlier
-    versions): the file's values are set, and the preview counts them (``unshared``).
+  - nothing in common (an entity each made on its own, a CSV, which carries no earlier versions,
+    or a data file promoted again, which remembers no earlier sending): the file's values are set,
+    and the preview counts them (``unshared``).
 
-And :meth:`Snapshot.recent_versions` reads what they come from: newest first, a draft's own above
-main's, a past revision's bounded by it, never a deletion, and the first.
+And :meth:`Snapshot.import_points` / :meth:`Snapshot.arrived_versions` read what arrived: the
+versions published imports made, never an edit made here or an import not yet published, bounded
+by the revision read; nothing at all where nothing was imported.
 """
 import asyncio
 import os
 import tempfile
 
 import pytest
-from sqlalchemy import select
 
 from backend.app.services.storage.object_store import LocalFsObjectStore
 from backend.app.services.versioning import db, models
-from backend.app.services.versioning.import_export import stream
 from backend.app.services.versioning.import_export.service import ImportExportService
 from backend.app.services.versioning.import_export.snapshot import open_snapshot
 from backend.app.services.versioning.service import GraphVersioningService
@@ -36,53 +37,55 @@ from backend.tests.integration.test_view_package_roundtrip import (
 _E2E = pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"), reason="set GRAPHVER_E2E=1 + a live Postgres to run")
 
 
-async def _versions(gid, name):
-    """The entity's content hashes in ``gid``, oldest first, with each one's op."""
-    async with db.graphver_session() as s:
-        return [(h, op) for h, op in (await s.execute(
-            select(models.NodeVersionORM.content_hash, models.NodeVersionORM.op)
-            .where(models.NodeVersionORM.graph_id == gid, models.NodeVersionORM.entity_id == _uid(name))
-            .order_by(models.NodeVersionORM.commit_seq))).all()]
+async def _publish_file(svc, ie, store, root, gid, nodes):
+    """An NDJSON of ``nodes``, made in an environment of its own, imported into ``gid`` and
+    published: the import's draft and the commit that published it."""
+    src = await _env(svc, "src")
+    await svc.apply_ops(graph_id=src, actor="u", message="made there", ops=nodes)
+    source = await _export(ie, svc, src, "ndjson")
+    job, _nodes_ = await _file_into(svc, ie, gid, source, "ndjson")
+    await svc.publish(graph_id=gid, branch_id=job["branch_id"], actor="alice", message="publish")
+    return job["branch_id"], (await svc.get_graph(gid))["main_head_commit_seq"]
 
 
-async def _recent_run() -> None:
+async def _head(svc, gid, name):
+    return (await (await open_snapshot(graph_id=gid)).lookup_live("node", [_uid(name)]))[_uid(name)].content_hash
+
+
+async def _arrivals_run(root: str) -> None:
     await models.create_schema_and_partitions()
     svc = GraphVersioningService()
-    gid = (await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws", actor="u"))["graph_id"]
+    store = LocalFsObjectStore(root)
+    ie = ImportExportService(versioning=svc, store=store, ontology_resolver=_containment_ontology)
+    gid = await _env(svc, "here")
     await svc.apply_ops(graph_id=gid, actor="u", message="seed",
-                        ops=[_node_op("t1", "Table", n=0), _node_op("t9", "Table")])
-    pinned = None
-    for i in range(1, 4):
-        await svc.apply_ops(graph_id=gid, actor="u", message=f"edit {i}", ops=[
-            _update("node", "t1", properties={"n": i})])
-        if i == 1:
-            pinned = (await svc.get_graph(gid))["main_head_commit_seq"]
-    await svc.apply_ops(graph_id=gid, actor="u", message="gone", ops=[
-        {"op": "delete", "entity_kind": "node", "entity_id": _uid("t9"), "payload": None}])
-    h = [x for x, _op in await _versions(gid, "t1")]
-    (h9, _), (tomb, op) = await _versions(gid, "t9")
-    assert op == "delete"
+                        ops=[_node_op("t1", "Table", n=0), _node_op("t2", "Table", n=0)])
+    main = await open_snapshot(graph_id=gid)
+    assert await main.import_points(20) == {}, "nothing imported: nothing to read"
+    before = (await svc.get_graph(gid))["main_head_commit_seq"]
+
+    _draft, seq = await _publish_file(svc, ie, store, root, gid,
+                                      [_node_op("t1", "Table", n=7), _node_op("t5", "Table", n=7)])
+    came = {n: await _head(svc, gid, n) for n in ("t1", "t5")}
+    await svc.apply_ops(graph_id=gid, actor="u", message="edit here", ops=[
+        _update("node", "t1", properties={"n": 8}), _update("node", "t2", properties={"n": 8})])
+    pending = await svc.open_draft(graph_id=gid, owner="u")       # an import's draft, never published
+    await svc.apply_ops(graph_id=gid, branch_id=pending, actor="u", ops=[_update("node", "t1", properties={"n": 9})])
 
     main = await open_snapshot(graph_id=gid)
-    got = await main.recent_versions("node", [_uid("t1"), _uid("t9")], 1)
-    assert got[_uid("t1")] == ([h[3], h[2]], h[0]), "newest first, limit + 1 of them, and the first"
-    assert got[_uid("t9")] == ([h9], h9) and tomb not in got[_uid("t9")][0], "a deletion is no version"
-
-    then = await open_snapshot(graph_id=gid, as_of_seq=pinned)
-    assert (await then.recent_versions("node", [_uid("t1")], 5))[_uid("t1")] == ([h[1], h[0]], h[0])
-
-    draft = await svc.open_draft(graph_id=gid, owner="u")
-    await svc.apply_ops(graph_id=gid, branch_id=draft, actor="u", ops=[_update("node", "t1", properties={"n": 9})])
-    mine = [x for x, _op in await _versions(gid, "t1") if x not in h]
-    on_draft = await open_snapshot(graph_id=gid, branch_id=draft)
-    assert (await on_draft.recent_versions("node", [_uid("t1")], 2))[_uid("t1")] == (
-        [mine[-1], h[3], h[2]], h[0]), "the draft's own above main's"
+    points = await main.import_points(20)
+    assert list(points.values()) == [[seq]], points
+    got = await main.arrived_versions("node", [_uid("t1"), _uid("t2"), _uid("t5")], points)
+    assert got == {_uid("t1"): [came["t1"]], _uid("t5"): [came["t5"]]}, "what arrived, not what was made here"
+    then = await open_snapshot(graph_id=gid, as_of_seq=before)
+    assert await then.import_points(20) == {}, "bounded by the revision read"
     await db.dispose_engine()
 
 
 @_E2E
-def test_recent_versions_are_newest_first_with_the_first_never_a_deletion():
-    asyncio.run(_recent_run())
+def test_what_arrived_is_the_versions_published_imports_made():
+    with tempfile.TemporaryDirectory() as root:
+        asyncio.run(_arrivals_run(root))
 
 
 # ── The workflows ───────────────────────────────────────────────────────────────
@@ -158,7 +161,8 @@ async def _cycles_run(root: str, monkeypatch) -> None:
     await svc.apply_ops(graph_id=prod, actor="carol", message="prod", ops=[_update("node", "t1", properties={"owner": "carol"})])
     _m, u3 = await _view_package(svc, ie, store, root, uat, 3, scopes, monkeypatch)
     t1 = {r["entity_id"]: r for r in await _lines(store, u3)}[_uid("t1")]
-    assert len(t1["priorVersions"]) > stream.PRIOR_VERSIONS, "its newest, its packages' and its first"
+    sent = [{r["entity_id"]: r for r in await _lines(store, u)}[_uid("t1")]["baseVersion"] for u in (u2, u1)]
+    assert t1["priorVersions"] == sent, "what arrived and what its packages sent, never its 25 own edits"
     job = await _promote(svc, ie, prod, u3)
     assert job["summary"]["invalid"] == 0, job["summary"]
     t1 = (await _nodes(svc, prod))[_uid("t1")]
@@ -181,7 +185,8 @@ async def _export(ie, svc, gid, fmt):
 
 
 async def _file_into(svc, ie, gid, source, fmt):
-    """A data file into a new draft of ``gid``: the job and the draft's nodes."""
+    """A data file into a new draft of ``gid``: the job (with its draft, ``branch_id``) and the
+    draft's nodes."""
     graph = await svc.get_graph(gid)
     job = await ie.create_import_job(workspace_id=graph["workspace_id"], data_source_id=graph["data_source_id"],
                                      graph_id=gid, actor="alice", import_format=fmt, source_uri=source,
@@ -189,7 +194,7 @@ async def _file_into(svc, ie, gid, source, fmt):
     await ie.run_import(job["job_id"])
     done = await ie.get_job(job["job_id"])
     assert done["status"] == "completed", done
-    return done, await _nodes(svc, gid, job["branch_id"])
+    return {**done, "branch_id": job["branch_id"]}, await _nodes(svc, gid, job["branch_id"])
 
 
 async def _preview(svc, ie, store, gid, source, fmt):
@@ -224,7 +229,7 @@ async def _diverged(svc, ie, store, root, scopes, monkeypatch):
 def _merged(nodes):
     assert nodes[_uid("t1")]["properties"] == {"owner": "uat-fix", "tier": "silver"}, "UAT's fix, dev's tier"
     assert nodes[_uid("t2")]["description"] == "dev's", "both changed it: dev's kept, refused"
-    assert nodes[_uid("t3")]["description"] == "uat 24", "after 25 changes in UAT: from its first"
+    assert nodes[_uid("t3")]["description"] == "uat 24", "after 25 changes in UAT: from what arrived"
     assert nodes[_uid("t3")]["properties"] == {"tier": "platinum"}
 
 
@@ -274,6 +279,31 @@ async def _back_run(root: str, monkeypatch) -> None:
 def test_starting_over_brings_uats_fix_back_to_dev_keeping_devs_changes(monkeypatch):
     with tempfile.TemporaryDirectory() as root:
         asyncio.run(_back_run(root, monkeypatch))
+
+
+async def _again_run(root: str) -> None:
+    """A data file promoted again remembers no earlier sending: dev's NDJSON into UAT a second time,
+    where UAT changed since what dev changed, is counted (``unshared``) and set as the file has it.
+    (A View package merges there: what its earlier packages sent travels with it.)"""
+    await models.create_schema_and_partitions()
+    svc = GraphVersioningService()
+    store = LocalFsObjectStore(root)
+    ie = ImportExportService(versioning=svc, store=store, ontology_resolver=_containment_ontology)
+    dev, uat = (await _env(svc, "dev")), (await _env(svc, "uat"))
+    await svc.apply_ops(graph_id=dev, actor="alice", message="seed", containment_edge_types=["CONTAINS"], ops=_seed())
+    job, _nodes_ = await _file_into(svc, ie, uat, await _export(ie, svc, dev, "ndjson"), "ndjson")
+    await svc.publish(graph_id=uat, branch_id=job["branch_id"], actor="alice", message="promote")
+    await svc.apply_ops(graph_id=dev, actor="alice", message="dev", ops=[_update("node", "t1", properties={"tier": "silver"})])
+    await svc.apply_ops(graph_id=uat, actor="bob", message="uat", ops=[_update("node", "t1", properties={"owner": "bob"})])
+    preview = await _preview(svc, ie, store, uat, await _export(ie, svc, dev, "ndjson"), "ndjson")
+    assert preview["unshared"] == 1 and preview["summary"]["invalid"] == 0, preview["unshared"]
+    await db.dispose_engine()
+
+
+@_E2E
+def test_a_data_file_promoted_again_is_counted_where_it_cant_merge():
+    with tempfile.TemporaryDirectory() as root:
+        asyncio.run(_again_run(root))
 
 
 async def _same_env_run(root: str) -> None:

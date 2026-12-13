@@ -296,8 +296,8 @@ _INSTRUCTION_LINES = [
     ("• baseVersion records the version you exported: if someone changes an item before you import,"
      " only the cells you changed are applied, and a row whose cell they changed too is refused,"
      " naming it.", _PLAIN),
-    ("• A hidden column, priorVersions, lists each item's earlier versions, so this file merges the"
-     " same way when you import it into another environment. Leave it as it is.", _PLAIN),
+    ("• A hidden column, priorVersions, lists the versions of each item that arrived here with an"
+     " import, so this file merges the same way back where they came from. Leave it as it is.", _PLAIN),
     ("• You only need the ROWS and COLUMNS you're changing. Deleting rows or columns from this"
      " file changes nothing — untouched entities and fields are left exactly as they are.", _PLAIN),
     ("• Add a NEW property = add a column named 'prop.<name>' (e.g. prop.owner) and fill only the"

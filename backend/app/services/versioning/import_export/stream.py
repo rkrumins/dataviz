@@ -54,8 +54,9 @@ SPREADSHEET_FORMATS = ("csv", "tsv", "xlsx")
 #: The formats whose records carry ``priorVersions`` (:attr:`Selection.history`): every one but the
 #: plain-text tables, where a column of version hashes would sit in the way of the edits.
 PRIOR_FORMATS = ("ndjson", "json", "xlsx")
-#: How many of an entity's newest versions an export carries as ``priorVersions``, besides its first.
-PRIOR_VERSIONS = 20
+#: How many of the graph's newest published imports an export reads what arrived with
+#: (:meth:`Snapshot.import_points`), for ``priorVersions``.
+IMPORT_POINTS = 20
 
 MEDIA_TYPES = {
     "ndjson": "application/x-ndjson",
@@ -100,8 +101,8 @@ class Selection:
     #: A view's package: each entity's versions at the view's earlier packages, newest first
     #: (``PackageExport.earlier``), written as its record's ``priorVersions``.
     priors: Dict[str, List[str]] = field(default_factory=dict)
-    #: Each record carries its entity's own recent versions and its first as ``priorVersions``
-    #: (:data:`PRIOR_FORMATS`), so an import in another environment merges from one it holds.
+    #: Each record carries the versions of its entity that arrived here with an import as
+    #: ``priorVersions`` (:data:`PRIOR_FORMATS`), so an import where they came from merges from one.
     history: bool = False
 
     @classmethod
@@ -421,22 +422,21 @@ async def _context_pages(snap: Snapshot, sel: Selection, kind: str,
         yield records
 
 
-async def _with_priors(snap: Snapshot, sel: Selection, kind: str,
-                       records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Each record with ``priorVersions``, newest first, never the version it is exported at: under
-    :attr:`Selection.history`, its entity's newest versions here (:meth:`Snapshot.recent_versions`),
-    then its versions at the view's earlier packages not among them (``sel.priors``: one that isn't
-    is older than all of them), then its first. An import where the file is taken merges from the
-    newest it holds. A record with none is left as it is."""
-    if not sel.history and not sel.priors:
+async def _with_priors(snap: Snapshot, sel: Selection, kind: str, records: List[Dict[str, Any]],
+                       points: Dict[str, List[int]]) -> List[Dict[str, Any]]:
+    """Each record with ``priorVersions``, newest first, never the version it is exported at: its
+    entity's versions that arrived here with an import (``points``,
+    :meth:`Snapshot.arrived_versions`), then its versions at the view's earlier packages
+    (``sel.priors``). An import where the file is taken merges from the newest it holds. A record
+    with none is left as it is; with neither, nothing is read."""
+    if not points and not sel.priors:
         return records
-    recent = (await snap.recent_versions(kind, [r.get("entity_id") for r in records], PRIOR_VERSIONS)
-              if sel.history else {})
+    arrived = (await snap.arrived_versions(kind, [r.get("entity_id") for r in records], points)
+               if points else {})
     for r in records:
         eid = r.get("entity_id") or ""
-        newest, first = recent.get(eid, ((), None))
         earlier: List[str] = []
-        for h in (*newest, *sel.priors.get(eid, ()), *([first] if first else [])):
+        for h in (*arrived.get(eid, ()), *sel.priors.get(eid, ())):
             if h and h != r.get("baseVersion") and h not in earlier:
                 earlier.append(h)
         if earlier:
@@ -454,11 +454,12 @@ async def record_pages(snap: Snapshot, sel: Selection, tally: Optional[Dict[str,
     tally.update(node=0, edge=0, passes=tally.get("passes", 0) + 1)
     if stats is not None:
         stats.clear()
+    points = await snap.import_points(IMPORT_POINTS) if sel.history else {}
     async for records in _read_ahead(_node_pages(snap, sel, place)):
         tally["node"] += len(records)
         if stats is not None:
             stats.add("node", (r.get("entityType") for r in records))
-        yield await _with_priors(snap, sel, "node", records)
+        yield await _with_priors(snap, sel, "node", records, points)
     async for records in _context_pages(snap, sel, "node", place):
         tally["node"] += len(records)
         if stats is not None:
@@ -470,7 +471,7 @@ async def record_pages(snap: Snapshot, sel: Selection, tally: Optional[Dict[str,
             tally["edge"] += len(records)
             if stats is not None:
                 stats.add("edge", (r.get("edgeType") for r in records))
-            yield await _with_priors(snap, sel, "edge", records)
+            yield await _with_priors(snap, sel, "edge", records, points)
     async for records in _context_pages(snap, sel, "edge", None):
         tally["edge"] += len(records)
         if stats is not None:

@@ -258,14 +258,14 @@ five times the changes.
   history shows, on the step that brought it, the draft ("Promote: Finance lineage v7 from dev")
   and what it says of where the data came from. The history API gives both on each published
   version (`source_draft_name`, `source_draft_note`).
-- **Every import merges from the last version both sides share, whichever way the file travels.**
-  NDJSON, JSON and Excel exports, and View packages, list each item's earlier versions
-  (`priorVersions`): its last 20, its versions at the View's earlier packages, and its first. Excel
-  keeps them in a hidden column; CSV and TSV leave them out. An import merges from the newest it
-  holds, so a fix brought back from UAT or prod to dev, an export from another environment edited
-  offline, and a promotion after weeks of work on UAT all keep the target's own edits, field by
-  field. Before, such a file's values overwrote every field of an item both had changed, unless
-  the target had taken an earlier package of the same View.
+- **A fix brought back to where its data came from keeps the edits made there.** NDJSON, JSON and
+  Excel exports, as View packages already did, list the versions of each item that arrived with an
+  import (`priorVersions`, from the 20 newest published imports). Excel keeps them in a hidden
+  column; CSV and TSV leave them out. An import merges from the newest it holds, so bringing UAT's
+  or prod's fixes back to dev, as a package or as a data file edited offline or not, keeps dev's own
+  edits, field by field. Before, such a file's values overwrote every field of an item both had
+  changed. Only an item changed since it arrived carries any, so an export grows by nothing where
+  nothing was imported, and an import reads at most 50 of a row's versions.
 
 ### Changed
 

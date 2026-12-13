@@ -47,8 +47,8 @@ class _Snap:
     async def lookup_live(self, kind, entity_ids, payload=False):
         return {eid: self._serve(self._by[kind][eid], payload) for eid in entity_ids if eid in self._by[kind]}
 
-    async def recent_versions(self, kind, entity_ids, limit):
-        return {}                                   # each entity's one version: nothing earlier
+    async def import_points(self, limit):
+        return {}                                   # never took an import: nothing arrived
 
 
 def node(eid: str, payload: dict, *, text: str = None) -> Winner:

@@ -155,13 +155,15 @@ Whichever identifier an import names:
   `prop.<name>` cell removes that property.
 - **A row an export wrote carries `baseVersion`**, and is merged three ways with what changed since
   the export: only the cells you changed apply.
-- **An NDJSON, JSON, Excel or view package export's row also carries `priorVersions`**: the item's
-  earlier versions where it was exported, newest first — its last 20, its versions at the View's
-  earlier packages (a package's), and its first. Excel keeps them in a hidden column; CSV and TSV
-  leave them out. Where the target doesn't hold the row's `baseVersion` but holds one of these (the
-  newest it holds is the last version both shared) and has changed the item since, the row merges
-  from it the same way: the source's changes apply, and the target's own are kept. That's what lets
-  a file travel either way between environments, a fix brought back to dev included.
+- **An NDJSON, JSON, Excel or view package export's row also carries `priorVersions`**: the
+  item's versions that arrived where it was exported, with its 20 newest published imports, and a
+  package's versions of it at the View's earlier packages; newest first. Excel keeps them in a
+  hidden column; CSV and TSV leave them out. Where the target doesn't hold the row's `baseVersion`
+  but holds one of these (the newest it holds is the last version both shared) and has changed the
+  item since, the row merges from it the same way: the source's changes apply, and the target's own
+  are kept. That's what lets a file brought back to where its data came from, such as a fix from
+  UAT to dev, merge there. An import reads the first 50. A plain data file remembers no earlier
+  sending: promoted again, its rows set their values, and the dry run counts them (`unshared`).
 - **A dry run counts the updates that share nothing** (`unshared`, beside `summary`): rows exported
   elsewhere whose `baseVersion` and `priorVersions` the target holds none of. They apply as they
   stand, their values replacing the target's.
@@ -239,7 +241,7 @@ object, one per node or edge. CSV and TSV files start with a UTF-8 byte-order ma
 | `entity_id` | both | The item's platform id. It is the item: leave it as exported |
 | `urn` | node | The node's urn: its name in the system it came from, or its id when it was given none |
 | `baseVersion` | both | The version the export wrote the row at (a content hash): the base of the three-way merge |
-| `priorVersions` | both | The item's earlier versions where it was exported (content hashes), newest first: its last 20, its versions at the View's earlier packages (a package's), and its first. Where the target holds one of them, not the `baseVersion`, and changed the item since, the base of the merge in place of `baseVersion`. Written by NDJSON, JSON, Excel (a hidden column) and view package exports, not CSV or TSV; an import reads it from any format, a cell holding it as a JSON list |
+| `priorVersions` | both | The item's versions that arrived where it was exported (content hashes), newest first: with its 20 newest published imports, and a package's at the View's earlier packages. Where the target holds one of them, not the `baseVersion`, and changed the item since, the base of the merge in place of `baseVersion`. Written by NDJSON, JSON, Excel (a hidden column) and view package exports, not CSV or TSV; an import reads the first 50 from any format, a cell holding them as a JSON list |
 | `entityType`, `displayName`, `qualifiedName`, `description`, `sourceSystem`, `layerAssignment`, `tags` | node | The node's own fields. `tags` is a list, or one comma-separated cell |
 | `edgeType`, `confidence` | edge | The edge's type, and an optional confidence from 0 to 1 |
 | `source_entity_id`, `target_entity_id` | edge | Its ends' entity ids |

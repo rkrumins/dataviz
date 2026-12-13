@@ -190,7 +190,7 @@
             }
           ],
           "default": null,
-          "description": "The entity's earlier content hashes where the file was exported, newest first: its newest versions there, its versions at the view's earlier packages (a view package's), and its first. Where the target doesn't hold the row's `baseVersion` but holds one of these (the newest it holds is the version both last shared) and has changed the entity since, the row merges from it as from a `baseVersion`: the target's own changes are kept, and a field both changed differently is refused, naming it. An Excel export keeps it in a hidden column; a CSV export leaves it out.",
+          "description": "The entity's earlier content hashes where the file was exported, newest first: the versions that arrived there with an import, and its versions at the view's earlier packages (a view package's). The first 50 are read. Where the target doesn't hold the row's `baseVersion` but holds one of these (the newest it holds is the version both last shared) and has changed the entity since, the row merges from it as from a `baseVersion`: the target's own changes are kept, and a field both changed differently is refused, naming it. An Excel export keeps it in a hidden column; a CSV export leaves it out.",
           "title": "Priorversions"
         },
         "properties_json": {
@@ -517,7 +517,7 @@
             }
           ],
           "default": null,
-          "description": "The entity's earlier content hashes where the file was exported, newest first: its newest versions there, its versions at the view's earlier packages (a view package's), and its first. Where the target doesn't hold the row's `baseVersion` but holds one of these (the newest it holds is the version both last shared) and has changed the entity since, the row merges from it as from a `baseVersion`: the target's own changes are kept, and a field both changed differently is refused, naming it. An Excel export keeps it in a hidden column; a CSV export leaves it out.",
+          "description": "The entity's earlier content hashes where the file was exported, newest first: the versions that arrived there with an import, and its versions at the view's earlier packages (a view package's). The first 50 are read. Where the target doesn't hold the row's `baseVersion` but holds one of these (the newest it holds is the version both last shared) and has changed the entity since, the row merges from it as from a `baseVersion`: the target's own changes are kept, and a field both changed differently is refused, naming it. An Excel export keeps it in a hidden column; a CSV export leaves it out.",
           "title": "Priorversions"
         },
         "properties_json": {

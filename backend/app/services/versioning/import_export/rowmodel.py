@@ -74,6 +74,10 @@ def _is_scalar_or_flat_list(v: Any) -> bool:
 # a ``null`` value in properties_json.
 _DELETE_TOKENS = {"\\n", "\\N", "\\NULL"}
 
+#: How many of a row's ``priorVersions`` an import reads: more than an export writes (its imports'
+#: and its view's packages', 20 each), so a damaged or oversized list costs no more than that.
+PRIORS_READ = 50
+
 
 def _assemble_properties(raw: Dict[str, Any]) -> Dict[str, Any]:
     props: Dict[str, Any] = {}
@@ -123,7 +127,7 @@ def normalize(raw: Dict[str, Any], kind: str, *, native: bool = False) -> Dict[s
     if isinstance(priors, str):                         # a spreadsheet's cell: the list as JSON
         priors = _list_in(priors)
     if isinstance(priors, list):
-        priors = [str(h).strip() for h in priors if isinstance(h, str) and h.strip()]
+        priors = [str(h).strip() for h in priors[:PRIORS_READ] if isinstance(h, str) and h.strip()]
         if priors:
             out["priorVersions"] = priors
     if native and isinstance(raw.get("payload"), dict):

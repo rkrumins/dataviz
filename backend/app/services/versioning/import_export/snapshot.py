@@ -39,7 +39,8 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.expression import ClauseElement, Executable
 
 from .. import db
-from ..models import BranchORM, EdgeVersionORM, EntityHeadORM, GraphORM, NodeVersionORM
+from ..models import (BranchORM, CommitORM, EdgeVersionORM, EntityHeadORM, GraphORM, JobORM,
+                      NodeVersionORM)
 from ..service import _latest_versions, fork_base_at
 
 #: Rows per page. Big enough that per-page overhead is noise, small enough to hold comfortably.
@@ -478,42 +479,57 @@ class Snapshot:
             remaining -= found.keys()
         return out
 
-    async def recent_versions(self, kind: str, entity_ids: Iterable[str],
-                              limit: int) -> Dict[str, Tuple[List[str], Optional[str]]]:
-        """``{entity id: (newest, first)}``, by content hash, from the versions on the layers'
-        branches: up to ``limit + 1`` of its newest, newest first and without repeats (the one it
-        has now among them), and its first (its creation, or its arrival here). What another
-        environment may hold of it, for an import there to merge from (``priorVersions``). A
-        deletion is no version to hold. One windowed read per layer, top layer first, on the
-        per-entity index (``ix_nv_entity_hist`` / ``ix_ev_entity_hist``)."""
+    async def import_points(self, limit: int) -> Dict[str, List[int]]:
+        """``{branch id: [commit seq, …]}``: the commits that published an import (a ``squash_publish``
+        of an ``ingest`` job's draft), the ``limit`` newest on each published layer, at or before its
+        seq. What another environment may hold of an entity is a version that arrived here from it
+        (``priorVersions``), or one a view's package sent (``Selection.priors``). One read per
+        layer, on the branch's commits."""
+        out: Dict[str, List[int]] = {}
+        async with _session() as s:
+            for layer in self.layers:
+                if not isinstance(layer, VersionLayer):
+                    continue
+                drafts = select(JobORM.branch_id).where(
+                    JobORM.job_type == "ingest", JobORM.graph_id == layer.graph_id,
+                    JobORM.branch_id.is_not(None))
+                seqs = (await s.execute(
+                    select(CommitORM.commit_seq)
+                    .where(CommitORM.graph_id == layer.graph_id, CommitORM.branch_id == layer.branch_id,
+                           CommitORM.kind == "squash_publish", CommitORM.commit_seq <= layer.seq,
+                           CommitORM.source_branch_id.in_(drafts))
+                    .order_by(CommitORM.commit_seq.desc()).limit(limit))).scalars().all()
+                if seqs:
+                    out[layer.branch_id] = list(seqs)
+        return out
+
+    async def arrived_versions(self, kind: str, entity_ids: Iterable[str],
+                               points: Mapping[str, Sequence[int]]) -> Dict[str, List[str]]:
+        """``{entity id: [content hash, …]}``, newest first: the versions of ``entity_ids`` that
+        published imports made (:meth:`import_points`), top layer first. A deletion is no version to
+        hold. One read per layer, on the per-entity index, over the seqs its imports span."""
         ids = [e for e in dict.fromkeys(entity_ids) if e]
-        newest: Dict[str, List[str]] = {}
-        first: Dict[str, str] = {}
+        out: Dict[str, List[str]] = {}
         if not ids:
-            return {}
+            return out
         model = _model(kind)
-        late = func.row_number().over(partition_by=model.entity_id,
-                                      order_by=(model.commit_seq.desc(), model.created_at.desc()))
-        early = func.row_number().over(partition_by=model.entity_id,
-                                       order_by=(model.commit_seq.asc(), model.created_at.asc()))
         async with _session() as s:
             for layer in reversed(self.layers):
-                bound = [model.commit_seq <= layer.seq] if isinstance(layer, VersionLayer) else []
-                ranked = (select(model.entity_id, model.content_hash, late.label("late"), early.label("early"))
-                          .where(model.graph_id == layer.graph_id, model.branch_id == layer.branch_id,
-                                 model.op != "delete", model.entity_id == _ANY, *bound)
-                          .subquery())
-                stmt = (select(ranked.c.entity_id, ranked.c.content_hash, ranked.c.late, ranked.c.early)
-                        .where((ranked.c.late <= limit + 1) | (ranked.c.early == 1))
-                        .order_by(ranked.c.entity_id, ranked.c.late))
+                seqs = points.get(layer.branch_id) if isinstance(layer, VersionLayer) else None
+                if not seqs:
+                    continue
+                wanted = set(seqs)
+                stmt = (select(model.entity_id, model.content_hash, model.commit_seq)
+                        .where(model.graph_id == layer.graph_id, model.branch_id == layer.branch_id,
+                               model.entity_id == _ANY, model.op != "delete",
+                               model.commit_seq.between(min(seqs), max(seqs)))
+                        .order_by(model.entity_id, model.commit_seq.desc()))
                 for chunk in _chunks(ids, _LOOKUP_CHUNK):
-                    for eid, h, rank, start in (await s.execute(stmt, {"ids": list(chunk)})).all():
-                        seen = newest.setdefault(eid, [])
-                        if rank <= limit + 1 and h not in seen and len(seen) <= limit:
+                    for eid, h, seq in (await s.execute(stmt, {"ids": list(chunk)})).all():
+                        seen = out.setdefault(eid, []) if seq in wanted else None
+                        if seen is not None and h not in seen:
                             seen.append(h)
-                        if start == 1:                    # a lower layer's is older
-                            first[eid] = h
-        return {eid: (newest.get(eid, []), first.get(eid)) for eid in set(newest) | set(first)}
+        return out
 
     def _branches(self) -> Dict[str, List[str]]:
         """The branches the layers read, by graph: the only rows a candidate can come from (other
