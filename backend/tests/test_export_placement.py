@@ -50,13 +50,17 @@ class _PlacedSnap(_Snap):
 
 
 def _graph():
+    return _PlacedSnap(*_graph_parts())
+
+
+def _graph_parts():
     nodes = [node("db", {"urn": "urn:db", "entityType": "Database", "displayName": "Warehouse"}),
              node("sc", {"entityType": "Schema", "displayName": "gold"}),         # no URN
              node("t1", {"urn": "urn:t1", "entityType": "Table", "displayName": "orders",
                          "properties": {"owner": "team"}})]
     edges = [edge("c1", "db", "sc", "CONTAINS"), edge("c2", "sc", "t1", "CONTAINS"),
              edge("l1", "t1", "db", "FEEDS")]
-    return _PlacedSnap(nodes, edges, {"sc": "db", "t1": "sc", "lost": "gone"})
+    return nodes, edges, {"sc": "db", "t1": "sc", "lost": "gone"}
 
 
 async def _records(snap, place=None):
@@ -173,3 +177,50 @@ async def test_a_property_named_like_them_stays_a_property(fmt):
     for records, ask in (([placed], True), ([own], False)):
         [(_kind, row)] = _checked(await _read(fmt, await _written(records, fmt, placed=ask)))
         assert row["properties"] == {"path": "/data/x.csv", "parentName": "Ops"}, fmt
+
+
+class _ScopedSnap(_PlacedSnap):
+    """``_PlacedSnap`` that finds a view's placements by URN and edges between two sets."""
+
+    async def nodes_by_urn(self, urns):
+        urns = set(urns)
+        return {w.urn: eid for eid, w in self._by["node"].items() if w.urn in urns}
+
+    async def edge_ids_between(self, sources, targets):
+        s, t = set(sources), set(targets)
+        return sorted(e for e, w in self._by["edge"].items() if w.source_id in s and w.target_id in t)
+
+    async def containment_descendants(self, roots, types, child_is_source=frozenset()):
+        out, frontier = set(), set(roots)
+        while frontier:
+            frontier = {c for c, p in self.parents.items() if p in frontier} - out
+            out |= frontier
+        return out
+
+
+async def test_a_view_package_carries_the_containers_above_its_entities_to_ensure():
+    """A view's package carries the containers its entities sit in, up to the top, marked
+    ``_op: ensure`` with the links between them; its top entity's own link to its container is
+    its content (an upsert). No other edge to them travels."""
+    snap = _ScopedSnap(*_graph_parts())
+    scope = {"assigned_urns": ["urn:t1"], "inherit_urns": ["urn:t1"], "containment_types": CONTAINMENT}
+    keep = (await stream.view_entities(snap, scope))["keep"]
+    context = await stream.context_above(snap, scope, keep)
+    assert context == {"nodes": {"sc", "db"}, "links": {"c1"}, "own": {"c2"}}
+    sel = stream.Selection.of(keep=keep, context=context)
+    tally, stats = {}, stream.TypeStats()
+    records = [r async for page in stream.record_pages(snap, sel, tally=tally, stats=stats) for r in page]
+    assert [(r["entity_id"], r["_op"]) for r in records] == [
+        ("t1", ""), ("db", "ensure"), ("sc", "ensure"), ("c1", "ensure"), ("c2", "")]
+    assert (tally["node"], tally["edge"]) == (3, 2) and stats.as_dict()["edgeTypeCounts"] == {"CONTAINS": 2}
+    rows, _skipped = _normalize_page(records)
+    assert [row["op"] for _kind, row in rows] == ["upsert", "ensure", "ensure", "ensure", "upsert"]
+
+
+async def test_a_container_the_view_holds_ends_the_chain_and_a_view_at_the_top_carries_none():
+    snap = _ScopedSnap(*_graph_parts())
+    scope = {"assigned_urns": ["urn:t1", "gv:sc"], "inherit_urns": [], "containment_types": CONTAINMENT}
+    keep = (await stream.view_entities(snap, scope))["keep"]
+    assert await stream.context_above(snap, scope, keep) == {"nodes": {"db"}, "links": set(), "own": {"c1"}}
+    top = {"assigned_urns": ["urn:db"], "inherit_urns": ["urn:db"], "containment_types": CONTAINMENT}
+    assert await stream.context_above(snap, top, {"db"}) == {"nodes": set(), "links": set(), "own": set()}

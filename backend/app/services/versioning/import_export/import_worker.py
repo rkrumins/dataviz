@@ -2147,6 +2147,13 @@ class ImportWorker:
                     .where(NodeVersionORM.graph_id == graph_id,
                            NodeVersionORM.branch_id == branch_id,
                            NodeVersionORM.entity_id.in_(chunk), NodeVersionORM.op == "create"))).all())
+            # The containers a view package carries above its entities (``_op: ensure``), made here
+            # or already here: never one of the view's roots, nor a parent that makes a root a child.
+            context = set((await s.execute(_with_raw(
+                select(ImportRowORM.matched_entity_id)
+                .where(ImportRowORM.job_id == job_id, ImportRowORM.kind == "node",
+                       ImportRowORM.resolved_op.in_(("create", "unchanged")),
+                       _RAW["op"].astext == "ensure")))).scalars().all())
             edge_ids = (await s.execute(select(ImportRowORM.matched_entity_id)
                                         .where(*created, ImportRowORM.kind == "edge"))).scalars().all()
             edges = []
@@ -2161,8 +2168,8 @@ class ImportWorker:
             {"eid": eid, "urn": stored.get(eid) or urn, "layer_signal": signal, "entity_type": etype,
              "display_name": name, "tags": tags,
              "properties": {k: v for k, v in (props or {}).items() if v != PROP_DELETE}}
-            for eid, urn, signal, etype, name, tags, props in nodes]
-        self.batch_edge_facts = [tuple(edge) for edge in edges]
+            for eid, urn, signal, etype, name, tags, props in nodes if eid not in context]
+        self.batch_edge_facts = [tuple(edge) for edge in edges if not context.intersection(edge[:2])]
 
     async def _delete_absent(self, job_id, snap, graph_id, branch_id, actor) -> int:
         """Replace mode: the file is the authoritative snapshot for its scope, so every entity in

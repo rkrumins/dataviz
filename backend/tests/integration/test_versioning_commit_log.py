@@ -3,7 +3,8 @@
 commit_log returns a graph's main-branch history newest-first, with the genesis at
 the tail, parent-chain links, per-commit kind/message/actor/stats, limit/offset
 pagination, exclusive ``commit_seq`` bounds that page without skips or repeats, and
-nothing above main's head.
+nothing above main's head. A published revision names the draft it came from and what that draft
+says of itself (a promotion's origin); no other commit does.
 """
 import asyncio
 import os
@@ -79,6 +80,23 @@ async def _run() -> None:
     async with db.graphver_session() as s:
         (await s.get(models.GraphORM, pg)).main_head_commit_seq = 6
     assert (await svc.commit_log(graph_id=pg, limit=1))[0]["commit_id"] == "cmt_not_landed"
+
+    # a published revision names its draft, and what that draft says of itself
+    d = await svc.open_draft(graph_id=pg, owner="alice", name="Promote: Sales v7 from dev")
+    async with db.graphver_session() as s:
+        (await s.get(models.BranchORM, d)).description = "Promoted from dev: Sales v7. Package sales.zip."
+    await svc.stage_changes(graph_id=pg, branch_id=d, actor="alice", ops=[_n("D")])
+    await svc.checkpoint(graph_id=pg, branch_id=d, actor="alice")
+    await svc.publish(graph_id=pg, branch_id=d, actor="alice", message="Publish draft")
+    newest, = await svc.commit_log(graph_id=pg, limit=1)
+    assert newest["kind"] == "squash_publish" and newest["source_branch_id"] == d
+    assert newest["source_draft_name"] == "Promote: Sales v7 from dev"
+    assert newest["source_draft_note"] == "Promoted from dev: Sales v7. Package sales.zip."
+    # every published revision names its draft; nothing else does (its draft's own commits, say)
+    named = {c["commit_seq"]: c.get("source_draft_name", "-") for c in await svc.commit_log(graph_id=pg)}
+    assert all(c.get("source_draft_name", "-") == "-" for c in await svc.commit_log(graph_id=pg, branch_id=d))
+    assert named[1] == "-" and named[4] == "-"                         # genesis, revert
+    assert "-" not in (named[2], named[3])                             # add A, add B
 
     await db.dispose_engine()
 
