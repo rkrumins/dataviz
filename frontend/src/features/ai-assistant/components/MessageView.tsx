@@ -111,6 +111,13 @@ export function AssistantMessage({ turn, isLast, busy, onAsk, onRetry, onClarify
                     </div>
                 )}
 
+                {turn.reconnecting && (
+                    <p role="status" className="flex items-center gap-1.5 text-xs text-ink-muted">
+                        <RotateCcw className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden />
+                        Reconnecting — the answer is still being made…
+                    </p>
+                )}
+
                 {turn.status === 'stopped' && (
                     <p className="flex items-center gap-1.5 text-xs text-ink-muted">
                         <Square className="h-3 w-3" aria-hidden /> Stopped — what arrived is above.

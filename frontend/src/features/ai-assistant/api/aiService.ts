@@ -8,7 +8,7 @@
  * access dialog.
  */
 import { authFetch } from '@/services/apiClient'
-import { postEventStream, type SseFrame } from '../lib/sseStream'
+import { getEventStream, postEventStream, type SseFrame } from '../lib/sseStream'
 import type {
     AiStatus, ChatRequest, Concept, ContextBrief, ContextBriefParams, Conversation, ConversationSummary, DraftRequest,
     DraftResponse,
@@ -47,6 +47,17 @@ export const aiService = {
     /** Stream one turn. `onFrame` sees every event in order; resolves once the stream ends. */
     streamChat(req: ChatRequest, opts: { onFrame: (frame: SseFrame) => void; signal?: AbortSignal }): Promise<void> {
         return postEventStream(`${API}/chat/stream`, req, opts)
+    },
+
+    /** Follow an answer again after the connection dropped: every event after `after`, then live. */
+    followTurn(turnId: string, after: string | undefined, opts: { onFrame: (frame: SseFrame) => void; signal?: AbortSignal }): Promise<void> {
+        return getEventStream(`${API}/chat/turns/${encodeURIComponent(turnId)}/events`,
+            { ...opts, headers: after ? { 'Last-Event-ID': after } : {} })
+    },
+
+    /** Stop an answer on the server; what it said so far is kept. */
+    cancelTurn(turnId: string): Promise<void> {
+        return authFetch<void>(`${API}/chat/turns/${encodeURIComponent(turnId)}/cancel`, { ...QUIET, method: 'POST' })
     },
 
     listConversations(limit = 30): Promise<{ items: ConversationSummary[] }> {

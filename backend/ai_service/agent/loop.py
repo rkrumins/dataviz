@@ -2,7 +2,8 @@
 
 1. **Can we answer?** The assistant is configured (a chat connection), the
    persona is on, the person has budget left today and fewer turns running
-   than the limit.
+   than the limit, on any replica (``turns.claim``) — checked before the
+   question is saved, so a refused question leaves nothing behind.
 2. **Which conversation, which question.** A new or existing conversation of
    theirs; a choice made on a clarification card finishes the question that
    needed it.
@@ -12,7 +13,11 @@
    times; every tool reads the platform as the person; a tool that asks the
    person something ends the turn.
 5. **Keep it** — the question, the answer with its blocks and steps, the
-   result references and confirmed concepts, the tokens spent.
+   result references and confirmed concepts, the tokens spent — including
+   those spent on an answer that failed, timed out or was stopped.
+
+The turn runs to its end whether or not the person is still connected
+(``turns``); Stop ends it from any replica.
 """
 from __future__ import annotations
 
@@ -26,6 +31,8 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from .. import connections, settings_store
 from ..config import AiServiceConfig
@@ -40,6 +47,7 @@ from ..platform_client import PlatformClient, PlatformError
 from . import concepts as C
 from . import grounding as G
 from . import tools as T
+from . import turns
 from .brief import fit
 from .brief import summary as brief_summary
 from .events import Turn, new_id
@@ -66,7 +74,14 @@ _DATA_WORDS = re.compile(
     r"consumers?|impact|breaks?|records?|rows?)\b", re.I,
 )
 
-_running: dict[str, int] = {}
+
+
+@dataclass
+class _Spent:
+    """Tokens spent so far, model call by model call — kept however the turn ends."""
+
+    usage: Usage = field(default_factory=Usage)
+    model: str = ""
 
 
 @dataclass
@@ -125,13 +140,16 @@ async def _usage_today(session, user_id: str) -> int:
 
 
 async def _add_usage(session, user_id: str, usage: Usage) -> None:
-    row = await session.get(AiUsageDailyORM, (user_id, _today()))
-    if row is None:
-        row = AiUsageDailyORM(user_id=user_id, day=_today(), requests=0, input_tokens=0, output_tokens=0)
-        session.add(row)
-    row.requests = (row.requests or 0) + 1
-    row.input_tokens = (row.input_tokens or 0) + usage.input_tokens
-    row.output_tokens = (row.output_tokens or 0) + usage.output_tokens
+    """One upsert: two answers finishing at once both count, on the first of a day too."""
+    insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+    stmt = insert(AiUsageDailyORM).values(user_id=user_id, day=_today(), requests=1,
+                                          input_tokens=usage.input_tokens, output_tokens=usage.output_tokens)
+    await session.execute(stmt.on_conflict_do_update(
+        index_elements=["user_id", "day"],
+        set_={"requests": AiUsageDailyORM.requests + stmt.excluded.requests,
+              "input_tokens": AiUsageDailyORM.input_tokens + stmt.excluded.input_tokens,
+              "output_tokens": AiUsageDailyORM.output_tokens + stmt.excluded.output_tokens},
+    ))
 
 
 def _summarise_blocks(blocks: list[dict]) -> str:
@@ -182,8 +200,7 @@ async def run_turn(
     knowledge: Any = None, platform_transport=None, correlation_id: Optional[str] = None,
 ) -> None:
     started = time.monotonic()
-    usage = Usage()
-    model_name = ""
+    spent = _Spent()
     conversation: Optional[AiConversationORM] = None
     state = ConversationState()
     user_text = request.message
@@ -208,13 +225,18 @@ async def run_turn(
 
             # The conversation, and a pending choice being answered.
             if request.conversation_id:
-                conversation = await session.get(AiConversationORM, request.conversation_id)
-                if conversation is None or conversation.user_id != caller.user_id or conversation.deleted_at:
+                found = await session.get(AiConversationORM, request.conversation_id)
+                if found is None or found.user_id != caller.user_id or found.deleted_at:
                     turn.error("not_found", "That conversation does not exist.")
                     return
+                conversation = found
                 state = ConversationState.loads(conversation.state)
             persona = choose_persona(request, settings.personas)
             turn.persona = persona
+            if not await turns.claim(session, turn, caller.user_id, int(limits["maxConcurrentTurnsPerUser"])):
+                turn.error("busy", "You already have answers on the way. Wait for one to finish.")
+                conversation = None  # nothing was asked: nothing to save
+                return
             if conversation is None:
                 conversation = AiConversationORM(
                     id=turn.conversation_id, user_id=caller.user_id, persona=persona,
@@ -239,27 +261,29 @@ async def run_turn(
                 state.pending = None
                 shown = request.message
             history = await _history(session, conversation.id)
+            turn.user_message_id = new_id("msg")
             session.add(AiMessageORM(
-                conversation_id=conversation.id, user_id=caller.user_id, role="user",
-                content=shown, created_at=_now(),
+                id=turn.user_message_id, conversation_id=conversation.id, user_id=caller.user_id,
+                role="user", content=shown, created_at=_now(),
             ))
             conversation.message_count = (conversation.message_count or 0) + 1
 
-        if _running.get(caller.user_id, 0) >= int(limits["maxConcurrentTurnsPerUser"]):
-            turn.error("busy", "You already have answers on the way. Wait for one to finish.")
-            return
-        _running[caller.user_id] = _running.get(caller.user_id, 0) + 1
-        turn.meta(connectionName=connection_name)
+        turn.meta(connectionName=connection_name, turnId=turn.message_id,
+                  userMessageId=turn.user_message_id)
+        work = asyncio.ensure_future(_answer(
+            request=request, caller=caller, config=config, turn=turn, provider=provider,
+            settings=settings, state=state, user_text=user_text, hints=hints,
+            history=history, persona=persona, knowledge=knowledge,
+            platform_transport=platform_transport, correlation_id=correlation_id, spent=spent,
+        ))
+        turns.set_work(turn.message_id, work)
         try:
-            async with asyncio.timeout(config.turn_timeout_seconds):
-                usage, model_name = await _answer(
-                    request=request, caller=caller, config=config, turn=turn, provider=provider,
-                    settings=settings, state=state, user_text=user_text, hints=hints,
-                    history=history, persona=persona, knowledge=knowledge,
-                    platform_transport=platform_transport, correlation_id=correlation_id,
-                )
-        finally:
-            _running[caller.user_id] = max(0, _running.get(caller.user_id, 1) - 1)
+            async with turns.beating(turn):
+                await asyncio.wait_for(work, config.turn_timeout_seconds)
+        except asyncio.CancelledError:
+            if not turns.stopping(turn.message_id):
+                raise
+            turn.stopped()
     except TimeoutError:
         turn.error("timeout", "That took too long. Try a narrower question.")
     except LlmError as exc:
@@ -273,12 +297,12 @@ async def run_turn(
     finally:
         if conversation is not None:
             try:
-                await _persist(conversation, turn, state, caller, usage, model_name,
+                await _persist(conversation, turn, state, caller, spent.usage, spent.model,
                                int((time.monotonic() - started) * 1000))
             except Exception:  # noqa: BLE001
                 logger.exception("Could not save the AI turn")
-        if usage.input_tokens or usage.output_tokens:
-            turn.usage(usage.input_tokens, usage.output_tokens, model_name)
+        if spent.usage.input_tokens or spent.usage.output_tokens:
+            turn.usage(spent.usage.input_tokens, spent.usage.output_tokens, spent.model)
         turn.close()
 
 
@@ -342,7 +366,7 @@ async def _mark_answered(session, conversation_id: str, clarification_id: str, l
 
 
 async def _answer(*, request, caller, config, turn, provider, settings, state, user_text, hints,
-                  history, persona, knowledge, platform_transport, correlation_id) -> tuple[Usage, str]:
+                  history, persona, knowledge, platform_transport, correlation_id, spent: _Spent) -> None:
     policy = DataPolicy.from_settings(settings.data_policy)
     max_steps = int(settings.limits["maxStepsPerTurn"])
     client = PlatformClient(config.platform_api_url, caller.delegation,
@@ -407,8 +431,6 @@ async def _answer(*, request, caller, config, turn, provider, settings, state, u
         tools = T.for_persona(persona)
         specs = [t.spec for t in tools]
         by_name = {t.spec.name: t for t in tools}
-        total = Usage()
-        model = ""
         for step_no in range(max_steps + 1):
             final_round = step_no == max_steps
             request_ = CompletionRequest(
@@ -426,8 +448,8 @@ async def _answer(*, request, caller, config, turn, provider, settings, state, u
                 elif isinstance(event, ToolCallsReady):
                     calls = event.calls
                 elif isinstance(event, UsageReport):
-                    total = total + event.usage
-                    model = event.model or model
+                    spent.usage = spent.usage + event.usage
+                    spent.model = event.model or spent.model
                 elif isinstance(event, Finished):
                     pass
             if not calls:
@@ -441,7 +463,6 @@ async def _answer(*, request, caller, config, turn, provider, settings, state, u
                     break
             if ctx.stopped:
                 break
-        return total, model
     finally:
         await client.aclose()
 
@@ -481,6 +502,7 @@ async def _run_tool(ctx: T.ToolContext, by_name: dict, call) -> Any:
 async def _persist(conversation: AiConversationORM, turn: Turn, state: ConversationState,
                    caller: Caller, usage: Usage, model: str, latency_ms: int) -> None:
     async with session_scope() as session:
+        await turns.finish(session, turn)
         conv = await session.get(AiConversationORM, conversation.id)
         if conv is None:
             return

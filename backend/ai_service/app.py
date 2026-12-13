@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI
 
 from . import connections
+from .agent import turns
 from .api import admin, chat, mcp
 from .config import get_config
 from .internal_auth import assert_auth_mode_allowed, bind_forwarded_activity, require_internal_token
@@ -23,6 +24,9 @@ async def _retention_loop() -> None:
             removed = await chat.purge_expired()
             if removed:
                 logger.info("AI retention: removed %d expired conversations", removed)
+            settled = await turns.sweep()
+            if settled:
+                logger.info("AI turns: settled %d answers whose replica went away", settled)
         except Exception:  # noqa: BLE001
             logger.exception("AI retention sweep failed")
         await asyncio.sleep(_RETENTION_SWEEP_SECONDS)

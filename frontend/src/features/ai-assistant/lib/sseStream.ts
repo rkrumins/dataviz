@@ -12,6 +12,9 @@
  * a multi-byte character — may arrive split across any number of chunks.
  *
  * Aborting the signal stops the read wherever it is and rejects with an `AbortError`.
+ *
+ * Every frame the assistant sends carries an `id:` — its number in the answer — so a reader whose
+ * connection dropped can ask for the rest from there (`getEventStream` with `Last-Event-ID`).
  */
 import { fetchWithTimeout } from '@/services/fetchWithTimeout'
 import { extractErrorMessageFromText } from '@/lib/errorMessage'
@@ -83,7 +86,7 @@ export function createSseParser(): SseParser {
     }
 }
 
-const abortError = () => new DOMException('The stream was stopped.', 'AbortError')
+export const abortError = () => new DOMException('The stream was stopped.', 'AbortError')
 
 /** The read was stopped on purpose (the signal), not broken. */
 export function isAbortError(e: unknown): boolean {
@@ -130,22 +133,31 @@ export async function readSseStream(
  * the same shape `authFetch` does — a readable message, with `status` and the body's `detail` on
  * the error — so a caller can tell a missing permission from a busy server.
  */
-export async function postEventStream(
-    url: string,
-    body: unknown,
-    { onFrame, signal, timeoutMs = 60_000 }: {
-        onFrame: (frame: SseFrame) => void
-        signal?: AbortSignal
-        /** How long to wait for the answer to START; the stream itself may run longer. */
-        timeoutMs?: number
-    },
-): Promise<void> {
+export function postEventStream(url: string, body: unknown, opts: EventStreamOptions): Promise<void> {
+    return openEventStream(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        body: JSON.stringify(body),
+    }, opts)
+}
+
+/** GET a stream of server-sent events — following an answer again, from `Last-Event-ID`. */
+export function getEventStream(url: string, opts: EventStreamOptions & { headers?: Record<string, string> }): Promise<void> {
+    return openEventStream(url, { method: 'GET', headers: { Accept: 'text/event-stream', ...opts.headers } }, opts)
+}
+
+export interface EventStreamOptions {
+    onFrame: (frame: SseFrame) => void
+    signal?: AbortSignal
+    /** How long to wait for the answer to START; the stream itself may run longer. */
+    timeoutMs?: number
+}
+
+async function openEventStream(url: string, init: RequestInit, { onFrame, signal, timeoutMs = 60_000 }: EventStreamOptions): Promise<void> {
     let res: Response
     try {
         res = await fetchWithTimeout(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-            body: JSON.stringify(body),
+            ...init,
             signal,
             timeoutMs,
             // A refusal is told in the panel, not in the app-wide access dialog.

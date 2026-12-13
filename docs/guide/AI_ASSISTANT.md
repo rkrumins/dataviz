@@ -52,6 +52,8 @@ The switch at the top of the panel chooses who answers:
 
 The **context chip** says what the assistant is looking at — *View Supply chain · 2 selected*. Remove it to ask about anything you can access.
 
+An answer keeps being made if your connection drops. The panel shows *Reconnecting* and picks it up where it was. You can also open another conversation and come back: the answer will be there, finished or still arriving. **Stop** ends it; what it said so far is kept.
+
 ---
 
 ## Asking about data
@@ -245,6 +247,8 @@ Tools: `find_views`, `describe_view`, `find_entities`, `get_entity`, `search_ent
 | *The AI connection's sign-in was refused* | The endpoint rejected the credentials | **Test connection**; rotate the secret |
 | *…may not reach* | The endpoint is on a private network not allowed, or plain http in production | An operator adds it to `AI_EGRESS_ALLOWED_HOSTS`; use https |
 | *You have used today's assistant budget* | The daily token limit per person | Wait until midnight UTC, or an administrator raises it |
+| *You already have answers on the way* | You have as many answers running as the limit allows, in any tab | Wait for one to finish, or stop one |
+| *The answer stopped before it finished* | The connection was lost for over a minute, or the service making the answer went away | What arrived is kept; ask again |
 | Counts say *at least* | The data source was too large to count in time | The rest of the answer stands; narrow the question for an exact count |
 | No owners or schedules in a report | The metadata doesn't record them | Add `owner` and schedule properties at ingestion |
 | A Neo4j or Spanner source gives partial answers | Search and closure walks need FalkorDB | — |

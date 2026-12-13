@@ -1019,6 +1019,36 @@ Details: [AI Service](/docs/services-ai#semantic-matching-and-knowledge).
 
 ---
 
+## ADR-034: Answers outlive the connection, tracked in the management database
+
+**Status:** Accepted
+**Date:** 2026-12-13
+**Context:** An answer used to be tied to the request that asked for it. A dropped connection — a laptop sleeping, a proxy timing out, a network blip — cancelled the answer, lost what it had said and still spent the tokens. A per-process counter enforced the per-person concurrent-answer limit, so each replica added to the limit. Stop could only work by dropping the connection.
+
+**Decision:**
+- **Turns run detached from the request.** The replica that receives the question holds the turn. Its events are numbered (SSE `id:`) and kept in memory until two minutes after it ends, so a reader who reconnects there is sent what it missed, then follows live.
+- **One row per running answer in `ai_turns`, in the management database.** The row holds who the answer is for, which replica runs it, a heartbeat, and a snapshot of what it has said, saved about once a second.
+  - A reader who reconnects to another replica follows the snapshots.
+  - Stop sets a flag on the row, which the running replica reads on its next heartbeat.
+  - A row whose heartbeat stopped for 30 seconds is settled as interrupted, saving its snapshot as the answer.
+- **The concurrent limit counts rows**, under a per-person `pg_advisory_xact_lock`. It is checked in the transaction that saves the question, so two questions at once can't both pass it, and a refused question saves nothing.
+- **Tokens are counted per model call**, so a failed, timed-out or stopped answer still counts against the budget. The daily total is one upsert.
+
+Considered and not chosen:
+- **Redis Streams.** The AI service has no Redis access or configuration, and it would be a new dependency only for this.
+- **Pinning each conversation to a replica.** That needs sticky routing at the edge, and loses the answer when that replica goes.
+- **Saving every event as a row.** That means hundreds of writes per answer, where a snapshot each second is enough for a reader elsewhere.
+
+**Trade-offs:**
+- (+) A dropped connection costs nothing. Stop and the limit work across replicas.
+- (+) No new infrastructure: one small table and one write per running answer per second.
+- (-) A reader on another replica gets the answer a second at a time rather than word by word.
+- (-) If a replica dies mid-answer, the answer is cut short, though not lost: the last snapshot is kept, up to a second behind.
+
+Details: [AI Service](/docs/services-ai#the-agent).
+
+---
+
 ## Decision Summary
 
 | # | Decision | Status | Risk Level |
@@ -1056,6 +1086,7 @@ Details: [AI Service](/docs/services-ai#semantic-matching-and-knowledge).
 | 031 | The AI service is a separate process behind the web tier | Accepted | Medium (a new service and egress) |
 | 032 | Read-only delegations for the AI service | Accepted | Low (key machinery reused) |
 | 033 | Semantic matching on pgvector, behind a store port, as derived data | Accepted | Low (rebuildable) |
+| 034 | Answers outlive the connection, tracked in the management database | Accepted | Low |
 
 ---
 

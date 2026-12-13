@@ -106,10 +106,19 @@ Every outbound call — model, token endpoint, MCP server — goes through the s
 
 A turn (`agent/loop.py`):
 
-1. **Checks** — a chat connection is set; the persona is on; the person has budget left today (`dailyTokensPerUser`) and fewer turns running than `maxConcurrentTurnsPerUser`.
+1. **Checks** — a chat connection is set; the persona is on; the person has budget left today (`dailyTokensPerUser`) and fewer turns running than `maxConcurrentTurnsPerUser`, counted across every replica. All of this is checked before the question is saved, so a refused question leaves nothing behind.
 2. **Grounds** — for the data persona, the **context brief** (`agent/brief.py`): the view's details, layers and scope; the semantic layer's types with their counts in the view (catalogue) and in the whole source (introspection), how they nest, every kind of connection with its class, direction and count; the property catalogue and tags; caveats about the source's shape; plus the confirmed vocabulary, what the person has selected, and earlier results. Every graph read names the view; cached per person and view for five minutes. The model gets a ranked, bounded version under the data-sharing policy, fitted to its budget by shedding detail (values, later descriptions, the long tail of properties and tags) rather than cutting it mid-structure. On a workspace, data source, semantic layer or Explorer page the brief describes that page — a data source or Explorer page reads through the source's most used view so searches work — and on a guide page the Help persona knows the page's title and sections.
 3. **Answers** — the model streams text and calls tools, at most `maxStepsPerTurn` times, within `AI_TURN_TIMEOUT_SECONDS`.
-4. **Keeps** — the question, the answer with its cards, steps and follow-ups, the result references and confirmed concepts, the tokens spent.
+4. **Keeps** — the question, the answer with its cards, steps and follow-ups, the result references and confirmed concepts, the tokens spent — including tokens spent on an answer that failed, timed out or was stopped.
+
+**Answers outlive the connection** (`agent/turns.py`, ADR-034). A turn runs to its end whether or not anyone is still reading it.
+- **Numbered events.** Every event carries an SSE `id:`. A reader whose connection dropped follows the turn again with `GET /chat/turns/{id}/events` and `Last-Event-ID`.
+- **Same replica.** The replica running the turn keeps its events in memory for two minutes after it ends, and replays what the reader missed before continuing live.
+- **Another replica.** It reads the turn's row in `ai_turns`, where the running replica saves a heartbeat and a snapshot of the answer so far about once a second. The reader gets a `snapshot` event each time the snapshot changes, then `done`.
+- **Stop** (`POST /chat/turns/{id}/cancel`) works from any replica: the running replica picks it up on its next heartbeat. What the answer said so far is saved, marked stopped.
+- **A replica that goes away.** A turn not heard from for 30 seconds is settled as interrupted: its snapshot is saved as the answer. This happens when someone opens the conversation or follows the turn, or in the hourly sweep, which also removes rows finished more than an hour ago.
+- **The concurrent-answer limit** counts the person's running rows, ignoring ones whose heartbeat has stopped. On PostgreSQL the count runs under a per-person advisory lock, so two questions at once can't both pass it.
+- **In the panel.** A cut-off answer reconnects after 1, 2, 4… seconds, and gives up after a minute without progress. Opening another conversation only stops listening; `GET /conversations/{id}` names an answer still being made (`runningTurnId`), so coming back picks it up.
 
 **Tools** (`agent/tools.py`) read through the platform API and return two things: cards for the person, with all the data and every caveat; and a compact, policy-filtered summary for the model, so a million-entity answer costs a few hundred tokens.
 
@@ -149,9 +158,11 @@ All under `/api/v1/ai/`, through the edge.
 |---|---|---|
 | GET | `/status` | Whether a model is connected, which personas are on, the knowledge collections' state, the data-sharing policy |
 | GET | `/context` | The context brief for a view (`viewId`) or page (`pageKind`, `pageId`, `pageTitle`) — for the person, unfiltered, no model called; gated as a question about it would be |
-| POST | `/chat/stream` | Ask; the answer streams as server-sent events: `meta`, `step`, `text`, `block`, `clarify`, `actions`, `followups`, `usage`, `error`, `done` |
+| POST | `/chat/stream` | Ask; the answer streams as server-sent events: `meta` (with `turnId` and `userMessageId`), `step`, `text`, `block`, `clarify`, `actions`, `followups`, `usage`, `error`, `done`. Each event carries an `id:`, its number in the turn |
+| GET | `/chat/turns/{id}/events` | Follow an answer again from `Last-Event-ID` (or `?after=`): what was missed, then live; from another replica, `snapshot` events of the answer so far |
+| POST | `/chat/turns/{id}/cancel` | Stop an answer; what it said so far is kept |
 | POST | `/query/draft` | A search (`mode: search`, validated and counted) or Cypher (`mode: cypher`, guard-checked) for a question |
-| GET, DELETE | `/conversations`, `/conversations/{id}` | The person's own conversations |
+| GET, DELETE | `/conversations`, `/conversations/{id}` | The person's own conversations; one still being answered names it (`runningTurnId`) |
 | POST | `/messages/{id}/feedback` | 👍 or 👎, with a comment |
 | GET, DELETE | `/concepts`, `/concepts/{id}` | The person's remembered readings |
 | * | `/admin/*` | Connections and their test, settings, knowledge and re-index, external sources, business vocabulary, usage (`system:admin`) |
@@ -203,7 +214,7 @@ Operator settings are environment variables (see [Configuration](/docs/configura
 
 - **Health**: `GET /health` on port 8093 (Compose healthcheck, Kubernetes probes).
 - **Deploy**: Compose services `ai-service` and `vectordb`; Kubernetes `services/ai-service` and `infrastructure/vectordb` with network policies (the web tier to the service, the service to the platform API, Postgres and the vector store); Helm `services.ai`, with egress for model endpoints in `networkPolicy.aiEgressCidrs`.
-- **Retention**: conversations older than the retention period (30 days by default) are deleted hourly.
+- **Retention**: conversations older than the retention period (30 days by default) are deleted hourly. The same sweep settles answers whose replica went away and removes `ai_turns` rows finished over an hour ago.
 - **Audit**: questions (`workspace.ai.question_asked`, who and where, never what), connection, settings and knowledge-source changes (`platform.ai.*`).
 - **Knowledge state**: **Administration → AI → Knowledge** shows each collection's version, model, size, last sync and errors, and rebuilds one on request.
 
@@ -215,7 +226,6 @@ Operator settings are environment variables (see [Configuration](/docs/configura
 - On a view shared with someone outside its workspace, searches cannot follow lineage past the view's edge (the platform refuses it); traces can.
 - Entity-level semantic matching is not built yet; view and docs matching are.
 - The first provider kind is OpenAI-compatible; Anthropic, Bedrock, Vertex and a custom HTTP template are next.
-- Per-person concurrency is counted per AI service process.
 
 ## Where to next
 

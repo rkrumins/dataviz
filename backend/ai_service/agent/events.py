@@ -4,6 +4,11 @@ A turn writes events to a :class:`Turn`; the chat route reads them as
 server-sent events. The same object keeps what the stored answer needs —
 the text, blocks, steps, follow-ups — so what was streamed and what is saved
 cannot differ.
+
+Every event is numbered (the SSE ``id:`` line) and kept, so a reader who
+lost the stream can reconnect and be sent what it missed (``listen(after)``),
+and a reader on another replica can be sent the turn so far
+(``snapshot()``, the ``snapshot`` event).
 """
 from __future__ import annotations
 
@@ -20,9 +25,10 @@ def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:10]}"
 
 
-def sse(event: str, data: Any) -> bytes:
+def sse(event: str, data: Any, seq: Optional[int] = None) -> bytes:
     payload = json.dumps(data, separators=(",", ":"), default=str)
-    return f"event: {event}\ndata: {payload}\n\n".encode("utf-8")
+    number = f"id: {seq}\n" if seq is not None else ""
+    return f"event: {event}\ndata: {payload}\n{number}\n".encode("utf-8")
 
 
 KEEPALIVE = b": keep-alive\n\n"
@@ -35,18 +41,54 @@ class Turn:
     conversation_id: str
     message_id: str
     persona: str
-    queue: "asyncio.Queue[Optional[bytes]]" = field(default_factory=asyncio.Queue)
+    user_message_id: Optional[str] = None
+    seq: int = 0
+    #: Every event sent, numbered — replayed to a reader who reconnects.
+    log: list[tuple[int, bytes]] = field(default_factory=list)
+    listeners: list["asyncio.Queue[Optional[bytes]]"] = field(default_factory=list)
     text: list[str] = field(default_factory=list)
     blocks: list[dict] = field(default_factory=list)
     steps: dict[str, dict] = field(default_factory=dict)
     actions: list[dict] = field(default_factory=list)
     followups: list[str] = field(default_factory=list)
     status: str = "ok"
+    failure: Optional[dict] = None
     closed: bool = False
 
     def _emit(self, event: str, data: Any) -> None:
-        if not self.closed:
-            self.queue.put_nowait(sse(event, data))
+        if self.closed:
+            return
+        self.seq += 1
+        frame = sse(event, data, self.seq)
+        self.log.append((self.seq, frame))
+        for queue in self.listeners:
+            queue.put_nowait(frame)
+
+    def listen(self, after: int = 0) -> "asyncio.Queue[Optional[bytes]]":
+        """A reader: every event after ``after``, then each new one; None at the end."""
+        queue: asyncio.Queue[Optional[bytes]] = asyncio.Queue()
+        for seq, frame in self.log:
+            if seq > after:
+                queue.put_nowait(frame)
+        if self.closed:
+            queue.put_nowait(None)
+        else:
+            self.listeners.append(queue)
+        return queue
+
+    def unlisten(self, queue: "asyncio.Queue[Optional[bytes]]") -> None:
+        if queue in self.listeners:
+            self.listeners.remove(queue)
+
+    def snapshot(self) -> dict:
+        """The turn so far, as one event: what a reader elsewhere is sent."""
+        return {
+            "seq": self.seq, "conversationId": self.conversation_id, "messageId": self.message_id,
+            "userMessageId": self.user_message_id, "persona": self.persona, "text": self.content,
+            "blocks": self.blocks, "steps": list(self.steps.values()), "actions": self.actions,
+            "followups": self.followups, "status": self.status, "error": self.failure,
+            "closed": self.closed,
+        }
 
     def meta(self, **extra: Any) -> None:
         self._emit("meta", {
@@ -113,7 +155,12 @@ class Turn:
 
     def error(self, code: str, message: str) -> None:
         self.status = "error"
-        self._emit("error", {"code": code, "message": message})
+        self.failure = {"code": code, "message": message}
+        self._emit("error", self.failure)
+
+    def stopped(self) -> None:
+        """The person stopped it: what it said so far stands."""
+        self.status = "stopped"
 
     def close(self) -> None:
         if self.closed:
@@ -122,7 +169,9 @@ class Turn:
             self._emit("followups", self.followups)
         self._emit("done", {"status": self.status})
         self.closed = True
-        self.queue.put_nowait(None)
+        for queue in self.listeners:
+            queue.put_nowait(None)
+        self.listeners.clear()
 
     @property
     def content(self) -> str:

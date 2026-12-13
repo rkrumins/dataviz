@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from backend.ai_service import connections, db as ai_db, settings_store
 from backend.ai_service.agent import grounding as G
 from backend.ai_service.agent import loop as agent_loop
+from backend.ai_service.agent import turns
 from backend.ai_service.app import create_app
 from backend.ai_service.config import AiServiceConfig, set_config_for_tests
 from backend.ai_service.knowledge.service import KnowledgeService
@@ -254,7 +255,7 @@ async def world(monkeypatch):
     ai_db.set_session_factory(async_sessionmaker(engine, expire_on_commit=False))
     settings_store.invalidate()
     G.clear_cache()
-    agent_loop._running.clear()
+    turns._live.clear()
     config = AiServiceConfig(platform_api_url="http://platform", turn_timeout_seconds=60)
     set_config_for_tests(config)
     platform = FakePlatform()

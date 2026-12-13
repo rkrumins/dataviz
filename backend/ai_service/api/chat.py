@@ -1,10 +1,18 @@
-"""The person-facing routes: chat, query drafting, conversations, status, concepts."""
+"""The person-facing routes: chat, query drafting, conversations, status, concepts.
+
+An answer runs to its end whether or not the person stays connected
+(``agent/turns.py``): ``POST /chat/stream`` starts it and follows it;
+``GET /chat/turns/{id}/events`` follows it again after a dropped connection,
+from the last event the reader saw (``Last-Event-ID``); ``POST
+/chat/turns/{id}/cancel`` stops it, from any replica.
+"""
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
 from datetime import datetime, timezone
+from typing import AsyncIterator
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
@@ -14,14 +22,14 @@ from .. import connections, settings_store
 from ..agent import brief
 from ..agent import concepts as C
 from ..agent import grounding as G
-from ..agent import loop
-from ..agent.events import KEEPALIVE
+from ..agent import loop, turns
+from ..agent.events import KEEPALIVE, Turn, sse
 from ..agent.policy import DataPolicy
 from ..config import get_config
 from ..db import get_session, session_scope
 from ..internal_auth import Caller, caller
 from ..llm.types import LlmError
-from ..models import AiConceptMappingORM, AiConversationORM, AiLlmConnectionORM, AiMessageORM
+from ..models import AiConceptMappingORM, AiConversationORM, AiLlmConnectionORM, AiMessageORM, AiTurnORM
 from ..platform_client import PlatformClient, PlatformError
 from .. import query_drafting
 
@@ -52,31 +60,112 @@ async def chat_stream(request: Request, who: Caller = Depends(caller)):
     config = get_config()
     turn = loop.new_turn(chat.conversation_id, chat.persona)
     knowledge = getattr(request.app.state, "knowledge", None)
-    task = asyncio.create_task(loop.run_turn(
+    turns.start(turn, who.user_id, loop.run_turn(
         request=chat, caller=who, config=config, turn=turn, knowledge=knowledge,
         platform_transport=getattr(request.app.state, "platform_transport", None),
         correlation_id=request.headers.get("x-request-id"),
     ))
+    return _event_stream(_follow(request, turn, 0))
 
-    async def events():
-        try:
-            while True:
-                try:
-                    item = await asyncio.wait_for(turn.queue.get(), timeout=15)
-                except asyncio.TimeoutError:
-                    if await request.is_disconnected():
-                        break
-                    yield KEEPALIVE
-                    continue
-                if item is None:
-                    break
-                yield item
-        finally:
-            if not task.done():
-                task.cancel()
 
-    return StreamingResponse(events(), media_type="text/event-stream",
+_POLL_SECONDS = 0.5
+_KEEPALIVE_SECONDS = 15.0
+
+
+def _event_stream(events: AsyncIterator[bytes]) -> StreamingResponse:
+    return StreamingResponse(events, media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+async def _follow(request: Request, turn: Turn, after: int) -> AsyncIterator[bytes]:
+    """A turn running here: what the reader missed, then each event as it
+    comes. Leaving does not stop the turn."""
+    queue = turn.listen(after)
+    try:
+        while True:
+            try:
+                item = await asyncio.wait_for(queue.get(), timeout=_KEEPALIVE_SECONDS)
+            except asyncio.TimeoutError:
+                if await request.is_disconnected():
+                    return
+                yield KEEPALIVE
+                continue
+            if item is None:
+                return
+            yield item
+    finally:
+        turn.unlisten(queue)
+
+
+_INTERRUPTED = {"code": "interrupted",
+                "message": "The answer stopped before it finished: the service making it went away. Ask again."}
+
+
+async def _poll(request: Request, turn_id: str, after: int) -> AsyncIterator[bytes]:
+    """A turn running on another replica (or finished): its saved snapshot
+    each time it changes, the last one whole, then the end."""
+    sent, quiet = after, 0.0
+    while True:
+        async with session_scope() as session:
+            row = await session.get(AiTurnORM, turn_id)
+            if row is None:
+                return
+            await turns.settle_if_stale(session, row)
+            status, snapshot = row.status, json.loads(row.snapshot or "{}")
+        seq = int(snapshot.get("seq") or 0)
+        if status != "running" or seq > sent:
+            yield sse("snapshot", snapshot, seq)
+            sent, quiet = seq, 0.0
+        if status != "running":
+            if status == "interrupted":
+                yield sse("error", _INTERRUPTED)
+            yield sse("done", {"status": "error" if status == "interrupted" else status})
+            return
+        await asyncio.sleep(_POLL_SECONDS)
+        quiet += _POLL_SECONDS
+        if quiet >= _KEEPALIVE_SECONDS:
+            if await request.is_disconnected():
+                return
+            yield KEEPALIVE
+            quiet = 0.0
+
+
+def _no_turn() -> HTTPException:
+    return HTTPException(status_code=404, detail={"code": "not_found", "message": "No such answer."})
+
+
+@router.get("/chat/turns/{turn_id}/events")
+async def turn_events(turn_id: str, request: Request, after: int = 0, who: Caller = Depends(caller)):
+    """Follow an answer again after a dropped connection, from the event
+    after ``Last-Event-ID`` (or ``?after=``)."""
+    try:
+        after = max(after, int(request.headers.get("last-event-id") or 0))
+    except ValueError:
+        raise _bad("Last-Event-ID is an event number.")
+    live = turns.get(turn_id)
+    if live is not None and live.user_id == who.user_id:
+        return _event_stream(_follow(request, live.turn, after))
+    async with session_scope() as session:
+        row = await session.get(AiTurnORM, turn_id)
+        if row is None or row.user_id != who.user_id:
+            raise _no_turn()
+    return _event_stream(_poll(request, turn_id, after))
+
+
+@router.post("/chat/turns/{turn_id}/cancel", status_code=202)
+async def cancel_turn(turn_id: str, who: Caller = Depends(caller)):
+    """Stop an answer; what it said so far is kept. Asked of any replica."""
+    live = turns.get(turn_id)
+    if live is not None and live.user_id == who.user_id:
+        turns.stop(turn_id)
+        return Response(status_code=202)
+    async with session_scope() as session:
+        row = await session.get(AiTurnORM, turn_id)
+        if row is None or row.user_id != who.user_id:
+            raise _no_turn()
+        if row.status == "running":
+            row.cancel_requested = True
+    return Response(status_code=202)
 
 
 @router.post("/query/draft")
@@ -217,13 +306,21 @@ async def _own(session, conversation_id: str, who: Caller) -> AiConversationORM:
 @router.get("/conversations/{conversation_id}")
 async def get_conversation(conversation_id: str, who: Caller = Depends(caller), session=Depends(get_session)):
     row = await _own(session, conversation_id, who)
+    running = None
+    for turn_row in (await session.execute(
+        select(AiTurnORM).where(AiTurnORM.conversation_id == row.id, AiTurnORM.status == "running")
+    )).scalars().all():
+        if not await turns.settle_if_stale(session, turn_row):
+            running = turn_row.id
     messages = (await session.execute(
         select(AiMessageORM).where(AiMessageORM.conversation_id == row.id)
         .order_by(AiMessageORM.created_at)
     )).scalars().all()
     return {"id": row.id, "title": row.title, "persona": row.persona,
             "workspaceId": row.workspace_id, "viewId": row.view_id,
-            "messages": [_message_json(m) for m in messages]}
+            "messages": [_message_json(m) for m in messages],
+            # An answer still being made: follow it with /chat/turns/{id}/events.
+            "runningTurnId": running}
 
 
 @router.delete("/conversations/{conversation_id}", status_code=204)

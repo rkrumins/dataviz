@@ -393,7 +393,8 @@ export interface StoredMessage {
     steps?: Step[]
     followups?: string[]
     actions?: AssistantAction[]
-    status?: 'ok' | 'clarify' | 'error'
+    /** `stopped`: the person stopped it; `interrupted`: the service making it went away. */
+    status?: 'ok' | 'clarify' | 'error' | 'stopped' | 'interrupted'
     feedback?: -1 | 1 | null
     createdAt?: string
 }
@@ -403,6 +404,8 @@ export interface Conversation {
     title: string
     persona: AssistantPersona
     messages: StoredMessage[]
+    /** An answer still being made — follow it with `aiService.followTurn`. */
+    runningTurnId?: string | null
 }
 
 // ─── Query drafting (§7) ──────────────────────────────────────────────────────

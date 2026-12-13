@@ -123,8 +123,8 @@ class Upstream:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        if request.url.path == "/chat/stream":
-            return httpx.Response(200, content=b"event: done\ndata: {\"status\":\"ok\"}\n\n",
+        if request.url.path == "/chat/stream" or request.url.path.endswith("/events"):
+            return httpx.Response(200, content=b"event: done\ndata: {\"status\":\"ok\"}\nid: 9\n\n",
                                   headers={"content-type": "text/event-stream"})
         return httpx.Response(200, json={"ok": True, "name": "Gateway"})
 
@@ -168,6 +168,19 @@ async def test_the_edge_forwards_a_scoped_delegation(edge):
     assert (grant.scope.views, grant.scope.data) == ("read", "read")
     assert ADMIN_HEADER not in sent.headers
     assert json.loads(sent.content)["message"] == "what breaks?"
+
+
+async def test_an_answer_is_followed_again_and_stopped_through_the_edge(edge):
+    response = await edge.client.get("/api/v1/ai/chat/turns/msg_1/events",
+                                     headers={**CSRF, "Last-Event-ID": "4"})
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert "id: 9" in response.text
+    sent = edge.upstream.requests[-1]
+    assert (sent.url.path, sent.headers["last-event-id"]) == ("/chat/turns/msg_1/events", "4")
+    assert sent.headers[USER_ID_HEADER] == OWNER
+    response = await edge.client.post("/api/v1/ai/chat/turns/msg_1/cancel", headers=CSRF)
+    assert response.status_code == 200 and edge.upstream.requests[-1].method == "POST"
 
 
 async def test_the_edge_needs_the_permission_in_the_named_workspace(edge):

@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { createSseParser, isAbortError, postEventStream, readSseStream, type SseFrame } from '../lib/sseStream'
+import { createSseParser, getEventStream, isAbortError, postEventStream, readSseStream, type SseFrame } from '../lib/sseStream'
 
 const enc = new TextEncoder()
 
@@ -168,5 +168,24 @@ describe('postEventStream', () => {
         await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled())
         controller.abort()
         expect(isAbortError(await pending.catch((e) => e))).toBe(true)
+    })
+})
+
+describe('getEventStream', () => {
+    const realFetch = globalThis.fetch
+    afterEach(() => { globalThis.fetch = realFetch })
+
+    it('GETs the stream again from the last event, and reads the numbered frames', async () => {
+        const fetchMock = vi.fn(async () => new Response(bodyOf(['event: text\ndata: {"delta":"!"}\nid: 5\n\n']), {
+            status: 200, headers: { 'Content-Type': 'text/event-stream' },
+        }))
+        globalThis.fetch = fetchMock as unknown as typeof fetch
+        const frames: SseFrame[] = []
+        await getEventStream('/api/v1/ai/chat/turns/msg_1/events', { headers: { 'Last-Event-ID': '4' }, onFrame: (f) => frames.push(f) })
+        expect(frames).toEqual([{ event: 'text', data: '{"delta":"!"}', id: '5' }])
+        const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+        expect(init.method).toBe('GET')
+        expect(new Headers(init.headers).get('Last-Event-ID')).toBe('4')
+        expect(new Headers(init.headers).get('Accept')).toBe('text/event-stream')
     })
 })

@@ -64,6 +64,31 @@ describe('applyFrame', () => {
     })
 })
 
+describe('an answer followed again elsewhere', () => {
+    it('takes a snapshot as the whole answer so far, then ends on done', () => {
+        let turn = applyFrame(emptyAssistantTurn('a1'), f('text', { delta: 'Ther' }))
+        turn = applyFrame(turn, f('snapshot', {
+            seq: 9, messageId: 'msg_9', text: 'There are 312 PII columns.', status: 'ok',
+            blocks: [{ id: 'b1', type: 'notice', data: { tone: 'info', text: 'Sampled' } }],
+            steps: [{ id: 's1', label: 'Searching', status: 'running' }], actions: [], followups: ['And tables?'],
+        }))
+        expect(turn).toMatchObject({ messageId: 'msg_9', text: 'There are 312 PII columns.', status: 'streaming', followups: ['And tables?'] })
+        expect(turn.blocks.map((b) => b.id)).toEqual(['b1'])
+        turn = applyFrame(turn, f('done', { status: 'ok' }))
+        expect(turn).toMatchObject({ status: 'ok', finished: true })
+        expect(turn.steps[0].status).toBe('done')
+    })
+
+    it('carries a failure the snapshot names', () => {
+        const turn = applyFrame(emptyAssistantTurn(), f('snapshot', { text: '', status: 'error', error: { code: 'timeout', message: 'Too long' } }))
+        expect(turn).toMatchObject({ status: 'error', error: { code: 'timeout', message: 'Too long' } })
+    })
+
+    it('a turn the person stopped ends as stopped', () => {
+        expect(applyFrame(emptyAssistantTurn(), f('done', { status: 'stopped' }))).toMatchObject({ status: 'stopped', finished: true })
+    })
+})
+
 describe('endTurn', () => {
     it('a stop keeps what arrived', () => {
         const turn = applyFrame(emptyAssistantTurn(), f('text', { delta: 'Half' }))
@@ -88,6 +113,17 @@ describe('a stored conversation', () => {
         })
         expect(turns[0]).toEqual({ role: 'user', id: 'm1', text: 'Which tables hold PII?' })
         expect(turns[1]).toMatchObject({ role: 'assistant', messageId: 'm2', text: 'These.', feedback: 1, finished: true, status: 'ok' })
+    })
+
+    it('reads back a stopped answer as stopped, and an interrupted one as cut off', () => {
+        const turns = turnsFromConversation({
+            id: 'c1', title: 'PII', persona: 'data', messages: [
+                { id: 'm1', role: 'assistant', content: 'So far', status: 'stopped' },
+                { id: 'm2', role: 'assistant', content: 'Half', status: 'interrupted' },
+            ],
+        })
+        expect(turns[0]).toMatchObject({ status: 'stopped', error: null })
+        expect(turns[1]).toMatchObject({ status: 'error', error: { code: 'interrupted' } })
     })
 
     it('keeps a stored “what I know” card as it was', () => {

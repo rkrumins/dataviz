@@ -16,6 +16,7 @@ Tables:
     ai_messages           One turn: the question, or the answer with its blocks and steps.
     ai_concept_mappings   "PII means tag pii" — a business word read as a search, remembered.
     ai_usage_daily        Requests and tokens per person per day, for budgets.
+    ai_turns              An answer being made: which replica runs it, its heartbeat, what it has said.
     ai_knowledge_sources  An external MCP server the Help persona also asks.
 
 The vector store is a separate database (``AI_VECTOR_DB_URL``); its tables are
@@ -185,6 +186,37 @@ class AiUsageDailyORM(Base):
     output_tokens = Column(Integer, nullable=False, default=0, server_default="0")
 
 
+class AiTurnORM(Base):
+    """An answer being made, so it outlives the connection that asked for it.
+
+    The replica running it saves a heartbeat and a snapshot of what it has
+    said about once a second (``agent/turns.py``). A reader who reconnects to
+    another replica follows the snapshots; a turn whose heartbeat stopped is
+    settled as interrupted; a person's running turns are counted here, across
+    every replica, for the concurrent-answer limit. ``id`` is the answer's
+    message id.
+    """
+
+    __tablename__ = "ai_turns"
+
+    id = Column(Text, primary_key=True)
+    conversation_id = Column(Text, nullable=False)
+    user_id = Column(Text, nullable=False)
+    #: running | ok | clarify | error | stopped | interrupted
+    status = Column(Text, nullable=False, default="running", server_default="running")
+    replica = Column(Text, nullable=False, default="", server_default="")
+    heartbeat_at = Column(Text, nullable=False, default=_now)
+    cancel_requested = Column(Boolean, nullable=False, default=False, server_default="false")
+    snapshot = Column(Text, nullable=False, default="{}", server_default="{}")
+    started_at = Column(Text, nullable=False, default=_now)
+    finished_at = Column(Text, nullable=True)
+
+    __table_args__ = (
+        Index("idx_ai_turns_user_status", "user_id", "status"),
+        Index("idx_ai_turns_conversation", "conversation_id", "status"),
+    )
+
+
 class AiKnowledgeSourceORM(Base):
     """An MCP server the Help persona also asks, beside the product's own docs.
 
@@ -216,5 +248,5 @@ class AiKnowledgeSourceORM(Base):
 
 __all__ = [
     "AiConceptMappingORM", "AiConversationORM", "AiKnowledgeSourceORM",
-    "AiLlmConnectionORM", "AiMessageORM", "AiSettingsORM", "AiUsageDailyORM",
+    "AiLlmConnectionORM", "AiMessageORM", "AiSettingsORM", "AiTurnORM", "AiUsageDailyORM",
 ]

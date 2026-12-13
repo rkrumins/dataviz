@@ -2,6 +2,9 @@
  * A conversation as the panel shows it: the person's questions and the assistant's answers, each
  * answer built up event by event as it streams (`applyFrame`), or read back whole from a stored
  * conversation (`turnsFromConversation`). Pure: the same frames always build the same answer.
+ *
+ * A `snapshot` frame — sent to a reader who reconnected where the answer's events aren't kept —
+ * replaces the answer so far with the whole of it.
  */
 import type {
     AssistantAction, Block, Clarification, Conversation, Step, StoredMessage, TurnError,
@@ -32,6 +35,8 @@ export interface AssistantTurn {
     feedback: 1 | -1 | null
     /** Set from the `done` frame: the stream finished, rather than being cut off. */
     finished: boolean
+    /** The connection dropped mid-answer and is being made again. */
+    reconnecting?: boolean
 }
 
 export type Turn = UserTurn | AssistantTurn
@@ -99,14 +104,37 @@ export function applyFrame(turn: AssistantTurn, frame: SseFrame): AssistantTurn 
                 error: { code: typeof err.code === 'string' ? err.code : 'internal', message: typeof err.message === 'string' ? err.message : '' },
             }
         }
+        case 'snapshot':
+            return isObject(data) ? fromSnapshot(turn, data) : turn
         case 'done': {
             const said = isObject(data) ? data.status : undefined
             const status: TurnStatus = turn.status === 'error' || said === 'error' ? 'error'
-                : said === 'clarify' || turn.status === 'clarify' ? 'clarify' : 'ok'
+                : said === 'clarify' || turn.status === 'clarify' ? 'clarify'
+                    : said === 'stopped' ? 'stopped' : 'ok'
             return { ...turn, status, finished: true, steps: settleSteps(turn.steps, status) }
         }
         default:
             return turn
+    }
+}
+
+/** The whole answer so far, as a reader elsewhere is sent it; its end still comes as `done`. */
+function fromSnapshot(turn: AssistantTurn, snap: Record<string, unknown>): AssistantTurn {
+    const list = <T,>(v: unknown, fallback: T[]): T[] => (Array.isArray(v) ? (v as T[]) : fallback)
+    const err = isObject(snap.error) ? snap.error : null
+    const status: TurnStatus = snap.status === 'error' ? 'error' : snap.status === 'clarify' ? 'clarify' : turn.status
+    return {
+        ...turn,
+        messageId: typeof snap.messageId === 'string' ? snap.messageId : turn.messageId,
+        text: typeof snap.text === 'string' ? snap.text : turn.text,
+        blocks: list<Block>(snap.blocks, turn.blocks),
+        steps: list<Step>(snap.steps, turn.steps),
+        actions: list<AssistantAction>(snap.actions, turn.actions),
+        followups: list<unknown>(snap.followups, turn.followups).filter((q): q is string => typeof q === 'string'),
+        status,
+        error: status === 'error' && err
+            ? { code: typeof err.code === 'string' ? err.code : 'internal', message: typeof err.message === 'string' ? err.message : '' }
+            : turn.error,
     }
 }
 
@@ -128,11 +156,12 @@ export function markClarified(turn: AssistantTurn, clarificationId: string, opti
 
 function fromStored(m: StoredMessage): Turn {
     if (m.role === 'user') return { role: 'user', id: m.id, text: m.content }
-    const status: TurnStatus = m.status === 'error' ? 'error' : m.status === 'clarify' ? 'clarify' : 'ok'
+    const status: TurnStatus = m.status === 'error' || m.status === 'interrupted' ? 'error'
+        : m.status === 'clarify' ? 'clarify' : m.status === 'stopped' ? 'stopped' : 'ok'
     return {
         role: 'assistant', id: m.id, messageId: m.id, text: m.content ?? '',
         blocks: m.blocks ?? [], steps: m.steps ?? [], actions: m.actions ?? [], followups: m.followups ?? [],
-        status, error: status === 'error' ? { code: 'internal', message: '' } : null,
+        status, error: status === 'error' ? { code: m.status === 'interrupted' ? 'interrupted' : 'internal', message: '' } : null,
         feedback: m.feedback ?? null, finished: true,
     }
 }
