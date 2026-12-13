@@ -319,9 +319,12 @@ def test_a_drafts_batches_read_only_the_heads_they_name():
         assert await _generic_work(service_mod._CAS_HEADS, cas) <= WORK_MAX
         tgts = [f"N{i + 1}" for i in range(BATCH)]
         for end, keys in (("source", ids), ("target", tgts)):
+            # Planned for its keys whatever the connection's plan mode (test_a_pair_lookup_is_planned_
+            # for_its_keys_on_any_connection): the keys' heads or, Postgres sure the draft is small
+            # (as where its statistics don't know it), one walk of the draft. Never one a pair.
             by_end = {"g": gid, "b": draft, "keys": keys}
             assert await _rows_read(snapshot._PAIRS[end], by_end, "entity_heads") <= 2 * BATCH
-            assert await _generic_work(snapshot._PAIRS[end], by_end) <= WORK_MAX
+            assert await _steady(snapshot._PAIRS[end], by_end) <= 2 * BATCH + 2 * N
         # Still the right answers: every pair's edge, through the draft's heads.
         snap = await snapshot.open_snapshot(graph_id=gid, branch_id=draft)
         found = await snap.edges_by_pairs(zip(ids, tgts))
@@ -538,6 +541,29 @@ def test_an_edge_windows_pair_lookup_never_reads_a_branch_once_a_pair():
             if work > 6 * keys + 2 * rows:
                 over[statement] = (work, keys)
         assert not over, _report(over)
+    _run(case)
+
+
+def test_a_pair_lookup_is_planned_for_its_keys_on_any_connection():
+    """The pair lookup's keys are one array: a generic plan has them as a parameter, and a walk of
+    the branch under it tests each head against the keys one by one. So the lookup has each run
+    planned for its keys, even on a connection whose statements may come to generic plans
+    (``GRAPHVER_PLAN_CACHE_MODE=auto``); here, one that forces them."""
+    async def case(svc):
+        made = await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws1",
+                                      actor="alice")
+        await svc.apply_ops(graph_id=made["graph_id"], actor="alice", message="seed", ops=[
+            *(_n(f"N{i}") for i in range(3)), *(_e(f"E{i}", f"N{i}", f"N{i + 1}") for i in range(2))])
+        async with snapshot.pinned_reads():
+            s = snapshot._PINNED.get()
+            await s.execute(text("SET LOCAL plan_cache_mode = force_generic_plan"))
+            snap = await snapshot.open_snapshot(graph_id=made["graph_id"])
+            found = await snap.edges_by_pairs([("N0", "N1"), ("N1", "N2")])
+            plans = (await s.execute(text(
+                "SELECT generic_plans, custom_plans FROM pg_prepared_statements WHERE position("
+                "'SELECT entity_id, source_entity_id, target_entity_id FROM' IN statement) = 1"))).all()
+        assert found == {("N0", "N1", "FLOWS_TO"): "E0", ("N1", "N2", "FLOWS_TO"): "E1"}
+        assert plans and all(p.generic_plans == 0 and p.custom_plans > 0 for p in plans), plans
     _run(case)
 
 

@@ -40,7 +40,7 @@ from sqlalchemy.sql.expression import ClauseElement, Executable
 
 from .. import db
 from ..models import BranchORM, EdgeVersionORM, EntityHeadORM, GraphORM, NodeVersionORM
-from ..service import _latest_versions, fork_base_at
+from ..service import _PLAN_CACHE_MODE, _latest_versions, fork_base_at
 
 #: Rows per page. Big enough that per-page overhead is noise, small enough to hold comfortably.
 PAGE_SIZE = int(os.getenv("GRAPH_EXPORT_PAGE_SIZE", "2000"))
@@ -68,6 +68,8 @@ _HEADS = select(EntityHeadORM.entity_id, EntityHeadORM.head_version_id, EntityHe
 # believes, at most one walk of the branch, each head tested against the hashed keys. A probe per
 # pair (LATERAL) walked a draft the statistics didn't know once per pair, ``ix_heads_kind`` costing
 # what the pair's own index did: 12.8 s a window of 10,000 pairs once the draft held 10,000 heads.
+# Planned for its keys at each run, whatever its connection's plan mode (:meth:`Snapshot.
+# _live_by_pairs`): to a generic plan they are a parameter, searched key by key for each head walked.
 _PAIRS = {end: text(
     f"SELECT entity_id, source_entity_id, target_entity_id FROM {EntityHeadORM.__table__.fullname} "
     f"WHERE graph_id = :g AND branch_id = :b AND {end}_entity_id = ANY(:keys) "
@@ -717,6 +719,7 @@ class Snapshot:
         ordered = sorted(pairs)
         candidates: Set[str] = set()
         async with _session() as s:
+            await s.execute(_PLAN_CACHE_MODE, {"mode": "force_custom_plan"})    # see _PAIRS
             for layer in self.layers:
                 for chunk in _chunks(ordered, _LOOKUP_CHUNK):
                     srcs, tgts = {a for a, _b in chunk}, {b for _a, b in chunk}
