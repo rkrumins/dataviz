@@ -269,8 +269,9 @@ def build_server() -> McpServer:
                  _schema({k: v for k, v in _TARGET.items() if k != "depth"}),
                  _reported(business.explain_derivation, "derivation")),
             tool("find_assets", "Find where something is",
-                 "Where to find something by meaning: matches by name, description or a linked term or "
-                 "domain, the ends of the flow (what people use) first, each with why it matched.",
+                 "Where to find something by meaning: matches by name, description, a definition or "
+                 "formula it records, or a linked term or domain, the ends of the flow (what people "
+                 "use) first, each with why it matched.",
                  _schema({"what": {"type": "string"},
                           "synonyms": {"type": "array", "items": {"type": "string"}}}, ("what",)),
                  _reported(business.find_assets, "results")),

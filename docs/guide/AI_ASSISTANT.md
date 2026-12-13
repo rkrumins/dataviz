@@ -71,6 +71,24 @@ An answer keeps being made if your connection drops. The panel shows *Reconnecti
 
 Right-click an entity on the canvas and choose **What breaks if this changes?**, or choose **Ask about this** in its drawer, to ask about it directly.
 
+### Questions a business person can ask
+
+These work on any kind of graph: data lineage, revenue and business flows, process flows, or a generic graph where everything is a *Node*. The assistant reads what part each connection and property plays, and uses your graph's own words.
+
+| You ask | You get |
+|---|---|
+| *What am I looking at?* | An **overview** of the view: what it's for; how things flow, kind by kind, or how they nest when nothing flows; where it begins and what it produces; its busiest points; the terms, domains and checks that describe it; and how complete it is: how many have a description, an owner, a check, a schedule or recorded logic |
+| *Tell me about win_rate* · *Can I trust the revenue dashboard?* · *Who owns customers?* | A **profile**: what it means, what it belongs to, who owns it, where it comes from, what uses it, what checks it, when it runs, and the facts it records. **Can it be trusted** gives each signal (documented, defined, owned, checked, scheduled, flow known) with its evidence. There is no single score |
+| *How is net revenue calculated?* · *Where does this number come from?* | A **derivation**: the chain from the sources to it, with each step's formula, transformation or rule as recorded, and its business definition. If it sits on a dashboard and has no lineage of its own, the assistant follows the dashboard |
+| *Where do I find churn?* · *Which report shows order cycle time?* | Matches by name, description, definition, formula or linked term, each saying **why** it matched. **Ready to use** lists what people use, the dashboards, reports and other ends of flow, before **Also matches** |
+| *What were sales last month?* | The graph holds metadata, not the figures, and the assistant says so. It then shows where the figure lives and offers to explain how it's calculated or whether it can be trusted |
+
+With one entity selected, *What am I looking at?* profiles that entity. What the graph doesn't record is said plainly: *Nothing here records an owner* is an answer, not a gap in the assistant.
+
+**What the assistant reads.**
+- **Properties by their meaning.** Names like *owner*, *steward*, *domain*, *department*, *formula*, *definition*, *SLA* or *schedule* are recognised. So are the names your semantic layer gives its fields: a field called *Data steward*, or one typed as a user, is an owner. Cards show the semantic layer's field names.
+- **Links.** A link to a glossary term or policy says what something means. A link to a domain or department says what it belongs to. A link to a test or check says what checks it. So do domain-like properties, on the entity or its nearest container.
+
 ### Reading an impact report
 
 | Part | Tells you |
@@ -99,7 +117,7 @@ Some data sources keep everything under one type — every entity is a *Node* �
 > Everything here is a ‘Node’. Which property says what kind of thing each one is?
 > ○ The property “kind” — table 300 · column 150 · dashboard 30 · job 20
 
-Pick one and tick **Remember for this data source**. From then on *tables*, *dashboards* and *jobs* mean exactly that, results are grouped by them, and impact reports name them. Administrators can make the reading everyone's under **Business vocabulary**. **What I know** also says when nothing is recorded as hierarchy, nothing as lineage, or no semantic layer is assigned — so you know which questions can't be answered yet.
+Pick one and tick **Remember for this data source**. From then on *tables*, *dashboards* and *jobs* mean exactly that, results are grouped by them, and impact reports name them. *What am I looking at?* then shows how the kinds flow (*Tables → Jobs → Dashboards*), or how they nest under the root nodes when nothing flows, read from the data itself. Administrators can make the reading everyone's under **Business vocabulary**. **What I know** also says when nothing is recorded as hierarchy, nothing as lineage, or no semantic layer is assigned — so you know which questions can't be answered yet.
 
 ### Views shared with you
 
@@ -272,7 +290,7 @@ curl -s https://your-host/api/v1/ai/mcp/data \
        "params":{"name":"analyze_impact","arguments":{"viewId":"VIEW_ID","name":"customers/first_name"}}}'
 ```
 
-Tools: `find_views`, `describe_view`, `find_entities`, `get_entity`, `search_entities`, `count_entities`, `trace_lineage` and `analyze_impact`. Each data tool takes the `viewId` it works in.
+Tools: `find_views`, `describe_view`, `find_entities`, `get_entity`, `search_entities`, `count_entities`, `trace_lineage`, `analyze_impact`, `explain_view`, `profile_entity`, `explain_derivation` and `find_assets`. Each data tool takes the `viewId` it works in.
 
 - **When it needs a choice** (a name that matches several entities, or a business term such as PII), it answers `needs_choice` with the options and says how to answer: call again with the chosen `urn`, or with `choices`. Nothing is remembered between calls.
 - **What it reads** is what the key may read. A view shared with you can be used too, and nothing past its edge.

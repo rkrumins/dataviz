@@ -32,6 +32,10 @@ The assistant answers from the platform's own reads — Advanced Search, the lin
 | "How do I share a view?" · "Why can't I edit?" | Hybrid retrieval over the docs and user guide, answered with citations to the exact section; feature switches checked | High | When the docs do not answer, it says so and gives the support contact |
 | "What do you know about this view?" · "Explain its hierarchy" · "What kinds of connection are there?" | The context brief: the view's details and layers, the semantic layer's types with counts in the view and the source, how they nest, every kind of connection with its direction and count, what the entities carry, and what limits answers there — shown as a card | High | Says when the schema is still being computed or stands in from the semantic layer alone |
 | Any of the above on a data source with a generic schema (everything is a `Node`, a `kind` property says what it is) | The property is detected with its counts and confirmed once; searches, counts and impact reports then read kinds of thing through it | High once confirmed | Asks which property it is rather than guessing; says when nothing is hierarchy, nothing is lineage, or no semantic layer is assigned |
+| "What am I looking at?" on any graph: lineage, revenue, process flow, generic nested nodes | `explain_view`: flow stages from the semantic layer (by kind from the data on a generic graph), where flow begins and ends, coverage counted exactly | High for the structure; the flow's direction is only as right as the relationships' | Says when nothing is recorded as flow, and when a relationship points from reader to read |
+| "Tell me about X" · "Can I trust X?" · "Who owns X?" | `profile_entity`: links, owners and domains on it or its container, walks both ways, checks near it; each trust signal with its evidence | High: it reports what is recorded | Says what isn't recorded; never gives a score |
+| "How is X calculated?" | `explain_derivation`: upstream chains with each step's recorded logic and transformation | As good as the recorded logic | Says when no logic is recorded and still shows what X is built from |
+| "Where do I find X?" · "What were sales last month?" | `find_assets`: name, description, definitions, formulas and linked terms, ends of flow first, each with why | Medium-high: matching is by words, not meaning | Figures are not in the graph: it says so and shows where they live |
 | "Tables about supplier payments" across millions of entities | Synonym expansion into text conditions | Medium | Entity-level semantic search comes with the entity index |
 | Questions across every data source at once | — | Not yet | Search is bound to one data source; the assistant asks which |
 
@@ -135,6 +139,10 @@ A turn (`agent/loop.py`):
 | `find_entities`, `get_entity` | Names and paths to entities; one entity's details and place |
 | `resolve_concept` | A business term read against this data source (below) |
 | `analyze_impact`, `trace_lineage`, `explain_rollup` | The impact and provenance playbooks; the physical edges behind a rolled-up link |
+| `explain_view` | "What am I looking at?": the view's flow kind by kind (or how it nests), where it begins and what it produces, its busiest points, what describes it, how complete it is, and its gaps |
+| `profile_entity` | "Tell me about X / can I trust X?": meaning, belongs to, owners, where it comes from, what uses it, checks, timing, recorded facts, and trust signals with their evidence |
+| `explain_derivation` | "How is X calculated?": the chains from its sources, each step's recorded logic and transformation, and its definition |
+| `find_assets` | "Where do I find X?": matches by name, description, recorded definition or formula, or linked term, each with why; ends of flow first |
 | `chart_counts` | Counts grouped by type, container or a property's values, as a bar chart with its table — at most 12 bars, the rest folded into *Other* |
 | `find_views`, `set_context` | Views about a topic across workspaces; working inside one |
 | `describe_context` | The context brief as a card — "what do you know about this view?" |
@@ -149,6 +157,33 @@ The model writes predicates in the platform's `SearchQuery` grammar. Before anyt
 **Generic schemas.** A source that keeps (almost) everything under one type — a generic `Node`, `Entity`, `Asset` — usually says what each entity is in a property. The brief detects candidates from the catalogue: a string property on at least 90% of that type, with 2–60 distinct short, word-like values, ranked by a name like `type`, `kind` or `category`; for a dominant type with a real name only those names count. It never applies one on its own. When a question names a kind of thing that is not a type ("tables"), the assistant asks once — *Which property says what kind of thing each one is?* — with what each candidate holds; the answer is remembered like any reading (concept `entity type`) and can be made the workspace's. From then on `entityType in [table]` runs as `entityType in [Node] AND kind in [table]`, results are grouped by the property, impact reports name the kinds, and the Cypher drafter is told. A type the source does not have at all goes back to the model with the types it does have.
 
 **Impact** (`agent/impact.py`) resolves the target (asking when a name matches several), walks physical lineage to a node budget, falls back to rolled-up lineage and exact counts when the walk is cut short, and reports the affected assets by type and container, the consumers at the end, the owners, the paths with each edge's transformation, the job schedules on the way ("daily at 04:00 UTC") and a heuristic severity with its reasons. It relies on no type names: consumers are where lineage ends, ranked by the types the semantic layer says lineage ends at; a job is whatever records a schedule; owners come from the confirmed reading of "owner", then the catalogue's owner-like keys. The affected set is kept as a predicate, so "who owns those?" composes with it.
+
+**Business answers** (`agent/business.py`, `agent/roles.py`) answer what a business person asks on any graph (data lineage, revenue, process flows, generic nested nodes) without relying on type or property names.
+- **Roles, not names.** `roles.py` says what part each connection and property plays.
+  - A relationship's semantic-layer class gives *inside*, *flow* or *link*. A link's id, name and target type give its sub-role: *meaning* (glossary, term, policy), *belongs to* (domain, department, business unit), *owned by*, *classified as* or *checked by*.
+  - A property's key, then its semantic-layer field name, then its field type give its role. Roles are *meaning*, *owner*, *belongs to* (domain, subject area, department, business unit, line of business…), *schedule*, *time limit*, *check*, *logic* (formula, expression, transformation, rule), *status*, *updated* and *measure*. A field typed `user` is an owner, `status` a status and `progress` a measure.
+  - Cards show the field's display name, such as *Data steward*, rather than its key.
+  - An entity is a check when its type or kind, name or properties say so.
+- **The brief says what the graph records** (`records`): meaning links, checks, timing, owners and logic, or that none is recorded. The model then says "not recorded here" instead of searching.
+- **`explain_view`.**
+  - **Flow stages** come in topological order from the semantic layer's flow relationships among the types present. Where flow begins and ends comes from `isRoot`/`isLeaf` searches on flow. Busiest points come from `degree`.
+  - **Coverage** is one exact-count call.
+  - **Gaps** are flagged. These include a flow relationship that points from reader to read, such as `CONSUMES`.
+  - **On a generic graph with a confirmed type property,** the stages, sources, ends and nesting are read by kind from the data. Per kind (at most 8), one search aggregates the kinds it feeds and one the kinds it holds, grouped by the property.
+- **`profile_entity`** reads concurrently:
+  - links on the entity and its container;
+  - an upstream and a downstream walk (500 nodes, depth 6);
+  - checks near it.
+
+  Owners and *belongs to* values are taken from the entity or its nearest container. Each trust signal is *yes*, *partly*, *no* or *unknown*, with its evidence. There is never a score.
+- **`explain_derivation`** walks upstream at the finest grain (depth 10). Each step carries its *logic* properties and edge transformations. Something with no flow of its own, such as a metric on a dashboard, is explained through its nearest container that has flow.
+- **`find_assets`** searches each term, bounded by the types present:
+  - name and the combined search text;
+  - things linked to a matching term or domain;
+  - the description and up to 8 *meaning*, *logic* and *belongs to* properties, field by field, so a graph bulk-loaded without the combined search text still matches.
+
+  A free-text `any` counts as one level of nesting, since the platform expands it to an OR, so every search stays within the platform's nesting limit. Matches that are ends of flow, or inside one, come first as *Ready to use*, each with why it matched.
+- **Numbers questions** get one sentence saying the graph holds metadata, not figures, and then `find_assets` for where the figure lives.
 
 **Saved questions** (`api/saved.py`, table `ai_saved_questions`) belong to a view, not to an answer. Saving one, listing them and removing one all need the person to be able to read the view, checked through the platform with their delegation; a view they can't read is *not found*. Opening a saved question asks it afresh, as the reader, so nobody sees an answer made with someone else's access.
 
@@ -214,6 +249,10 @@ Authenticate with an API key (`Authorization: Bearer nxpat_…` or a service acc
 | `count_entities` | a place, `rules` (up to 32 `{label, predicate}`) | Exact counts |
 | `trace_lineage` | a place, `urn` or `name`, `direction`, `depth` | The lineage report: totals, the ends, owners, paths, schedules, the grain walked |
 | `analyze_impact` | a place, `urn` or `name`, `change`, `depth` | The impact report, with its severity and reasons |
+| `explain_view` | a place | The overview: flow stages or nesting, where it begins and ends, busiest points, what describes it, coverage, gaps |
+| `profile_entity` | a place, `urn` or `name` | The profile: meaning, belongs to, owners, upstream and downstream, checks, timing, facts, trust signals |
+| `explain_derivation` | a place, `urn` or `name` | The derivation: chains from the sources with each step's logic, and the definition |
+| `find_assets` | a place, `what`, `synonyms` | Matches with why each matched, ends of flow first |
 
 **A place** is a `viewId` (from `find_views`), or a `workspaceId` (and `dataSourceId`), whose data source's most used view is read. The edge gates each tool call as a question about that place: `workspace:ai:use` in the view's workspace (or in any workspace, for a view read through a share, whose delegation then reaches that view alone), and narrows the delegation to it. `search_entities` describes the predicate grammar in its own description.
 
@@ -272,6 +311,10 @@ Operator settings are environment variables (see [Configuration](/docs/configura
 - A type property is detected for entities only; a single generic edge type whose own property says what kind of connection it is is reported, not read through.
 - On a view shared with someone outside its workspace, searches cannot follow lineage past the view's edge (the platform refuses it); traces can.
 - Entity-level semantic matching is not built yet; view and docs matching are.
+- The platform's search returns only types in the view, so a definition (a glossary term) outside the view can't be named: the profile says one is linked rather than calling it undefined. Advanced Search has the same limit.
+- Graphs bulk-loaded without the combined search text are searched field by field for descriptions and up to 8 meaning, logic and domain properties; other property text is not matched.
+- Flow follows each relationship's stored direction. A relationship stored from reader to read (`CONSUMES`) puts readers where flow begins; the overview says so.
+- The question bank measures the pipeline in CI with a scripted model; answer quality from a real model is measured only with `python -m backend.ai_service.evals` against one.
 - The first provider kind is OpenAI-compatible; Anthropic, Bedrock, Vertex and a custom HTTP template are next.
 
 ## Where to next

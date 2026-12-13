@@ -56,6 +56,11 @@ Companions:
   for a minute after a refusal so a wrong password costs one failed login, not one per question;
   expiry read from seconds, epoch, ISO times or the token itself; tokens from JSON, text or a
   header; client certificates (mTLS) for every sign-in method.
+- **Answers for business people, on any graph** — *What am I looking at?*, *Tell me about / can I
+  trust X?*, *How is X calculated?* and *Where do I find X?*, each with its own card. They read what
+  part each connection and property plays (and the semantic layer's own field names), not type
+  names, so they work on data lineage, revenue and process graphs and on generic nested Nodes.
+  Questions about figures get a plain "the graph holds metadata" and where the figure lives.
 - **With the canvas, and kept** — impact reports highlight on the open view; **Ask AI** on a
   selection; charts; @-mentions; edit a question or answer it again; questions saved to a view for
   all its readers, each run with their own access; impact watches that say what changed.
@@ -117,6 +122,8 @@ Companions:
 - **Knowledge** shows `docs` ready (or lexical) and, with the service account, `views` ready.
 - Ask *How do I share a view?* in **Help** — a cited answer. Ask *What breaks if … is removed?* on a
   view — an impact report.
+- On a view, ask *What am I looking at?* (an overview), *Can I trust …?* on one of its assets (a
+  profile with trust signals), and *Where do I find …?* (matches with why each matched).
 - Backend tests: every `test_ai_*.py`, all required in CI — among them `test_ai_golden_offline.py`,
   which runs the golden questions through the real agent loop and the eval's judge with a scripted
   model, so a change that breaks what they expect fails the build.
@@ -130,3 +137,5 @@ Companions:
 - Reading a generic edge type's own "kind" property; lineage-following searches on views shared
   from outside your workspaces.
 - Questions across several data sources at once; Neo4j and Spanner closure walks.
+- Following a relationship stored from reader to read (`CONSUMES`) in the direction data flows: a
+  separate change to the platform's lineage.

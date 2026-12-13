@@ -818,8 +818,9 @@ def _tools() -> dict[str, Tool]:
              business.explain_derivation, "Following how it is built"),
         Tool(spec("find_assets",
                   "Where to find something in this data source, by meaning: matches by name, "
-                  "description or a linked term or domain, what people use (the ends of the flow) "
-                  "first, each with why it matched. Give what to find and 2–5 synonyms.",
+                  "description, a definition or formula it records, or a linked term or domain, what "
+                  "people use (the ends of the flow) first, each with why it matched. Give what to "
+                  "find and 2–5 synonyms.",
                   _schema({"what": {"type": "string"},
                            "synonyms": {"type": "array", "items": {"type": "string"}}}, ("what",))),
              business.find_assets, "Finding where it is"),

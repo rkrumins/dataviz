@@ -78,6 +78,14 @@ is meant rather than guessing. Off until an administrator turns it on and connec
   change would reach gains or loses something. Checked with the person's own access when they
   open the app; nothing runs in the background.
 - The panel keeps a person's tabs in step: answers, deleted conversations, saved questions, watches.
+- **Answers for business people, on any graph**:
+  - **What am I looking at?** gives a view's flow kind by kind, where it begins and what it produces, its busiest points, what describes it, and how complete it is.
+  - **Tell me about / can I trust X?** gives what it means, what it belongs to, who owns it, where it comes from, what uses it, its checks and timing, and trust signals with their evidence.
+  - **How is X calculated?** gives the steps from its sources with each one's recorded logic.
+  - **Where do I find X?** gives matches by name, description, definition, formula or linked term, what people use first, each with why it matched.
+  - Questions about figures are answered as metadata only, with where the figure lives.
+
+  They read what part each connection and property plays (and the names the semantic layer gives its fields), never type names, so they work on data lineage, revenue and process graphs, and on generic graphs of nested Nodes once their kind property is confirmed. All four are on the data MCP endpoint too.
 
 ### Changed
 
@@ -108,6 +116,10 @@ is meant rather than guessing. Off until an administrator turns it on and connec
 - The first provider kind is OpenAI-compatible; Anthropic, Bedrock and Vertex adapters follow.
 - Searches and closure walks need FalkorDB: Neo4j and Spanner sources get partial answers.
 - One data source per question; entity-level semantic matching is not built yet.
+- Definitions linked from outside a view can't be named (the platform's search returns only the
+  view's types); graphs bulk-loaded without the combined search text are searched in descriptions
+  and up to 8 definition, formula and domain properties only. Relationships stored from reader to
+  read (such as `CONSUMES`) put readers where flow begins; the overview says so.
 - A generic edge type whose property says what kind of connection it is is reported, not read
   through. On a view shared from outside your workspaces, searches can't follow lineage past the
   view's edge; traces can.
