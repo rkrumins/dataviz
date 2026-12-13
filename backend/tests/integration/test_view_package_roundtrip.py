@@ -633,3 +633,121 @@ async def _view_promotion_run(root: str, monkeypatch) -> None:
 def test_a_views_promotion_carries_devs_removals_and_its_containers(monkeypatch):
     with tempfile.TemporaryDirectory() as root:
         asyncio.run(_view_promotion_run(root, monkeypatch))
+
+
+# ── A View's promotion keeps what the target changed since the last one ─────
+
+def _node_with(name, etype, **fields):
+    return {"op": "create", "entity_kind": "node", "entity_id": _uid(name),
+            "payload": {"urn": _uid(name), "entityType": etype, "displayName": name, **fields}}
+
+
+def _update(kind, name, **payload):
+    return {"op": "update", "entity_kind": kind, "entity_id": _uid(name), "payload": payload}
+
+
+async def _hashes(gid, name):
+    """Every content hash ``gid`` holds for the entity ``name``, in any of its branches."""
+    from sqlalchemy import select
+    async with db.graphver_session() as s:
+        return set((await s.execute(select(models.NodeVersionORM.content_hash).where(
+            models.NodeVersionORM.graph_id == gid,
+            models.NodeVersionORM.entity_id == _uid(name)))).scalars().all())
+
+
+async def _lines(store, source):
+    """A package upload's data part, as records."""
+    async with contextlib.aclosing(uploads.open_source(store, source)) as chunks:
+        data = b"".join([c async for c in chunks])
+    return [json.loads(line) for line in data.splitlines() if line.strip()]
+
+
+async def _merge_promotion_run(root: str, monkeypatch) -> None:
+    """A View promoted dev → UAT, and dev → prod skipping a version. Each package's rows name the
+    versions their entities had at the View's earlier packages, so a target that changed an entity
+    since it last took one merges: dev's changes apply, the target's own are kept, and a field both
+    changed is refused, naming it — as the preview says beforehand."""
+    from backend.app.services.view_placement import ContainmentTypes
+
+    await models.create_schema_and_partitions()
+    svc = GraphVersioningService()
+    store = LocalFsObjectStore(root)
+    ie = ImportExportService(versioning=svc, store=store, ontology_resolver=_containment_ontology)
+    cont = ContainmentTypes(["CONTAINS"], {"CONTAINS": False})
+    scope = {"assigned_urns": [_uid("sch")], "inherit_urns": [_uid("sch")], "containment_types": cont}
+    scopes = {1: scope, 2: scope, 3: scope}
+
+    dev = await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws_dev", actor="alice")
+    dev_gid = dev["graph_id"]
+    await svc.apply_ops(graph_id=dev_gid, actor="alice", message="seed", containment_edge_types=["CONTAINS"], ops=[
+        _node_op("sch", "Schema"),
+        _node_with("t1", "Table", properties={"owner": "alice", "tier": "gold"}),
+        _node_with("t2", "Table", description="d0"),
+        _edge_op("c_s1", "sch", "t1"), _edge_op("c_s2", "sch", "t2"),
+        {"op": "create", "entity_kind": "edge", "entity_id": _uid("f1"),
+         "payload": {"edgeType": "FEEDS", "sourceEntityId": _uid("t1"), "targetEntityId": _uid("t2"),
+                     "properties": {"via": "etl"}}}])
+
+    # ── v1 to UAT and to prod, published ────────────────────────────────────────
+    _m, v1 = await _view_package(svc, ie, store, root, dev_gid, 1, scopes, monkeypatch)
+    assert not any("priorVersions" in r for r in await _lines(store, v1)), "no earlier package"
+    at_v1 = await _hashes(dev_gid, "t1")
+    targets = {}
+    for env in ("uat", "prod"):
+        g = await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id=f"ws_{env}", actor="bob")
+        _job, d = await _into(svc, ie, g["graph_id"], v1, description="Promoted from dev: Sales v1.")
+        await svc.publish(graph_id=g["graph_id"], branch_id=d, actor="bob", message=f"promote v1 to {env}")
+        targets[env] = g["graph_id"]
+        assert at_v1 <= await _hashes(g["graph_id"], "t1"), "the target holds dev's version as it took it"
+    uat_gid, prod_gid = targets["uat"], targets["prod"]
+
+    # UAT edits t1's owner, t2's description and the relationship; dev edits t1's tier, t2's
+    # description and the relationship's other property.
+    await svc.apply_ops(graph_id=uat_gid, actor="bob", message="uat", ops=[
+        _update("node", "t1", properties={"owner": "bob"}), _update("node", "t2", description="uat's"),
+        _update("edge", "f1", properties={"note": "uat"})])
+    await svc.apply_ops(graph_id=dev_gid, actor="alice", message="dev", ops=[
+        _update("node", "t1", properties={"tier": "silver"}), _update("node", "t2", description="dev's"),
+        _update("edge", "f1", properties={"via": "dbt"})])
+
+    # ── v2 to UAT: merged from v1 ───────────────────────────────────────────────
+    _m, v2 = await _view_package(svc, ie, store, root, dev_gid, 2, scopes, monkeypatch)
+    rows = {r["entity_id"]: r for r in await _lines(store, v2)}
+    assert rows[_uid("t1")]["priorVersions"] == sorted(at_v1), "t1's version at v1"
+    assert "priorVersions" not in rows[_uid("sch")], "unchanged since v1: its version is the same"
+    async with contextlib.aclosing(uploads.open_source(store, v2)) as chunks:
+        preview = await ie.validate_import(graph_id=uat_gid, workspace_id="ws_uat",
+                                           data_source_id=(await svc.get_graph(uat_gid))["data_source_id"],
+                                           branch_id=None, chunks=chunks, native=True, import_format="ndjson")
+    job, d2 = await _into(svc, ie, uat_gid, v2)
+    for key in ("new", "updated", "invalid"):
+        assert preview["summary"][key] == job["summary"][key], (key, preview["summary"], job["summary"])
+    assert (job["summary"]["updated"], job["summary"]["invalid"]) == (2, 1), "t1 and f1; t2 refused"
+    refused, = [r for r in preview["rows"] if r["op"] == "invalid"]
+    assert refused["code"] == "changed_since_export" and refused["reasons"][0].startswith(
+        "changed both here and where this file was made since it last arrived: description"), refused
+    nodes, edges = (lambda st: (st["nodes"], st["edges"]))(
+        await svc.materialize_state(graph_id=uat_gid, branch_id=d2))
+    assert nodes[_uid("t1")]["properties"] == {"owner": "bob", "tier": "silver"}, "UAT's and dev's"
+    assert nodes[_uid("t2")]["description"] == "uat's", "both changed it: UAT's kept, refused"
+    assert edges[_uid("f1")]["properties"] == {"via": "dbt", "note": "uat"}
+
+    # ── v3 to prod, which skipped v2: merged from v1, the newest it took ─────────
+    await svc.apply_ops(graph_id=prod_gid, actor="bob", message="prod", ops=[
+        _update("node", "t1", properties={"owner": "carol"})])
+    await svc.apply_ops(graph_id=dev_gid, actor="alice", message="dev again", ops=[
+        _update("node", "t1", properties={"tier": "platinum"})])
+    _m, v3 = await _view_package(svc, ie, store, root, dev_gid, 3, scopes, monkeypatch)
+    assert len({r["entity_id"]: r for r in await _lines(store, v3)}[_uid("t1")]["priorVersions"]) == 2
+    _job, d3 = await _into(svc, ie, prod_gid, v3)
+    t1 = (await svc.materialize_state(graph_id=prod_gid, branch_id=d3))["nodes"][_uid("t1")]
+    assert t1["properties"] == {"owner": "carol", "tier": "platinum"}
+    again, _d = await _into(svc, ie, prod_gid, v3, draft=d3)
+    assert (again["summary"]["new"], again["summary"]["updated"]) == (0, 0), "imported again: nothing"
+    await db.dispose_engine()
+
+
+@pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"), reason="set GRAPHVER_E2E=1 + a live Postgres to run")
+def test_a_views_promotion_keeps_what_the_target_changed_since_the_last(monkeypatch):
+    with tempfile.TemporaryDirectory() as root:
+        asyncio.run(_merge_promotion_run(root, monkeypatch))

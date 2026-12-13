@@ -92,6 +92,9 @@ class Selection:
     types: Set[str] = field(default_factory=set)
     #: What a view's package carries above its entities (:func:`context_above`), after them.
     context: Dict[str, Set[str]] = field(default_factory=dict)
+    #: A view's package: each entity's versions at the view's earlier packages, newest first
+    #: (``PackageExport.earlier``), written as its record's ``priorVersions``.
+    priors: Dict[str, List[str]] = field(default_factory=dict)
 
     @classmethod
     def of(cls, *, keep: Optional[Set[str]] = None, ids: Iterable[str] = (),
@@ -410,6 +413,17 @@ async def _context_pages(snap: Snapshot, sel: Selection, kind: str,
         yield records
 
 
+def _with_priors(records: List[Dict[str, Any]], priors: Dict[str, List[str]]) -> List[Dict[str, Any]]:
+    """Each record with ``priorVersions``: its entity's versions at the view's earlier packages
+    other than the one it is exported at, newest first; a record with none is left as it is."""
+    if priors:
+        for r in records:
+            earlier = [h for h in priors.get(r.get("entity_id") or "", ()) if h != r.get("baseVersion")]
+            if earlier:
+                r["priorVersions"] = earlier
+    return records
+
+
 async def record_pages(snap: Snapshot, sel: Selection, tally: Optional[Dict[str, int]] = None,
                        stats: Optional[TypeStats] = None,
                        place: Optional[Placer] = None) -> AsyncIterator[List[Dict[str, Any]]]:
@@ -424,7 +438,7 @@ async def record_pages(snap: Snapshot, sel: Selection, tally: Optional[Dict[str,
         tally["node"] += len(records)
         if stats is not None:
             stats.add("node", (r.get("entityType") for r in records))
-        yield records
+        yield _with_priors(records, sel.priors)
     async for records in _context_pages(snap, sel, "node", place):
         tally["node"] += len(records)
         if stats is not None:
@@ -436,7 +450,7 @@ async def record_pages(snap: Snapshot, sel: Selection, tally: Optional[Dict[str,
             tally["edge"] += len(records)
             if stats is not None:
                 stats.add("edge", (r.get("edgeType") for r in records))
-            yield records
+            yield _with_priors(records, sel.priors)
     async for records in _context_pages(snap, sel, "edge", None):
         tally["edge"] += len(records)
         if stats is not None:

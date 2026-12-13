@@ -710,6 +710,57 @@ def test_a_row_from_elsewhere_or_without_a_base_sets_what_it_carries():
     assert ops[0]["payload"] == {"description": "mine", "properties": {"owner": "alice"}}
 
 
+# ── A promotion keeps what the target changed since the last one ───────────────────────────────
+# A view package's row carries ``priorVersions``: its entity's versions at the view's earlier
+# packages. Its ``baseVersion`` (``h3``, dev's version now) is one the target never held; where the
+# target holds a prior (``h1``, what it imported last time) and has changed the entity since
+# (``h2``), the row merges from that prior: only what dev changed applies.
+
+def _promoted_run(row, now, *, head="h2", priors=("h1",), bases=None):
+    return _pointer_run([_node_row(0, entity_id=_X, urn=_X, baseVersion="h3",
+                                   priorVersions=list(priors), **row)],
+                        node_eids={_X}, urn_to_eid={_X: _X}, current={_X: now}, hash_of={_X: head},
+                        bases={(_X, "h1"): _AT_EXPORT} if bases is None else bases)
+
+
+def test_a_promotion_keeps_the_targets_own_edit_and_applies_the_sources():
+    now = {**_AT_EXPORT, "properties": {"owner": "bob", "tier": "gold"}}   # edited in UAT
+    ops, res = _promoted_run(_exported(description="dev's"), now)
+    assert res[0]["resolved_op"] == "update", res[0]
+    assert ops[0]["payload"] == {"description": "dev's"}, "UAT's owner is not overwritten"
+
+
+def test_a_field_both_sides_changed_since_the_last_promotion_is_refused_naming_it():
+    now = {**_AT_EXPORT, "description": "uat's"}
+    ops, res = _promoted_run(_exported(description="dev's"), now)
+    assert ops == [] and res[0]["resolved_op"] == "invalid"
+    assert res[0]["code"] == "changed_since_export"
+    assert res[0]["reasons"][0] == (
+        "changed both here and where this file was made since it last arrived: description — "
+        "change it here, or in the source and promote again")
+
+
+def test_a_promotion_onto_what_the_target_left_alone_applies_as_it_stands():
+    ops, res = _promoted_run(_exported(description="dev's"), _AT_EXPORT, head="h1", bases={})
+    assert res[0]["resolved_op"] == "update" and ops[0]["payload"] == {"description": "dev's"}
+
+
+def test_a_promotion_the_target_never_took_sets_what_it_carries():
+    now = {**_AT_EXPORT, "properties": {"owner": "bob", "tier": "gold"}}
+    ops, _res = _promoted_run(_exported(description="dev's"), now, bases={})
+    assert ops[0]["payload"] == {"description": "dev's", "properties": {"owner": "alice"}}
+
+
+def test_a_target_that_skipped_a_package_merges_from_the_newest_it_took():
+    now = {**_AT_EXPORT, "properties": {"owner": "bob", "tier": "gold"}}
+    ops, _res = _promoted_run(_exported(description="dev's"), now, priors=("h5", "h1"))
+    assert ops[0]["payload"] == {"description": "dev's"}, "h5 isn't held here: h1 is the base"
+    later = {**_AT_EXPORT, "description": "dev's", "properties": {"owner": "alice", "tier": "silver"}}
+    ops, _res = _promoted_run(_exported(description="dev's", properties={"tier": "silver"}), now,
+                              priors=("h5", "h1"), bases={(_X, "h1"): _AT_EXPORT, (_X, "h5"): later})
+    assert ops == [], "from h5, dev changed nothing; UAT's owner stays"
+
+
 def test_a_urn_edit_is_reported_and_a_urn_of_another_node_refuses_the_row():
     held = {"urn": _X, "entityType": "Table", "displayName": "x"}
     ops, res = _pointer_run([_node_row(0, entity_id=_X, urn="urn:li:renamed", displayName="x2"),
@@ -724,6 +775,22 @@ def test_a_urn_edit_is_reported_and_a_urn_of_another_node_refuses_the_row():
 
 def _edge_row(i, **kw):
     return {"_row_index": i, "kind": "edge", "op": "upsert", "edgeType": "FLOWS", **kw}
+
+
+def test_a_promoted_edge_keeps_the_targets_own_edit():
+    was = {"edgeType": "FLOWS", "sourceEntityId": "N1", "targetEntityId": "N2", "confidence": 0.5,
+           "properties": {"owner": "alice"}}
+    now = {**was, "properties": {"owner": "bob"}}                         # edited in UAT
+    row = _edge_row(0, entity_id="E1", source_entity_id="N1", target_entity_id="N2", confidence=0.7,
+                    properties={"owner": "alice"}, baseVersion="h3", priorVersions=["h1"])
+    ops, res = _pointer_run([row], node_eids={"N1", "N2"}, edge_eids={"E1"}, current={"E1": now},
+                            hash_of={"E1": "h2"}, bases={("E1", "h1"): was})
+    assert res[0]["resolved_op"] == "update", res[0]
+    assert ops[0]["payload"] == {"confidence": 0.7}, "UAT's owner is not overwritten"
+    clash = {**now, "confidence": 0.9}
+    ops, res = _pointer_run([row], node_eids={"N1", "N2"}, edge_eids={"E1"}, current={"E1": clash},
+                            hash_of={"E1": "h2"}, bases={("E1", "h1"): was})
+    assert ops == [] and "changed both here" in res[0]["reasons"][0]
 
 
 def test_an_exported_edge_with_a_new_end_is_refused_not_doubled():

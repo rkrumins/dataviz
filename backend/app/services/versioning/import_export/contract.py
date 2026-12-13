@@ -60,6 +60,11 @@ class _Record(BaseModel):
         None, description="The entity's content hash, as an export writes it. If the entity has "
         "changed since, only the cells you changed apply, and a row whose cell someone else also "
         "changed is refused, naming it. Leave it out to set what the row carries.")
+    priorVersions: Optional[List[str]] = Field(
+        None, description="A view package's: the entity's content hashes at the view's earlier "
+        "packages, newest first. Where the target holds one (it imported that package) and has "
+        "changed the entity since, the row merges from it as from a `baseVersion`: the target's own "
+        "changes are kept, and a field both changed differently is refused, naming it.")
     properties_json: Optional[Union[Dict[str, Any], str]] = Field(
         None, description="Properties too nested for a column, as a JSON object. A `null` value "
         "removes the property.")
