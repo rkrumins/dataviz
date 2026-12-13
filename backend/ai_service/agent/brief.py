@@ -383,6 +383,7 @@ def for_ui(g) -> dict:
         **_structure(g, g.schema),
         "contents": _contents(g),
         "typeProperty": _type_property(g),
+        "records": roles.records(g) or None,
         "caveats": caveats(g),
         "notes": list(g.notes),
         "seenThrough": page.get("seenThrough"),

@@ -14,7 +14,7 @@ import pytest
 
 from backend.ai_service.agent import roles
 from backend.tests.ai_graph_fake import DATA_LAKE, ORDER_TO_CASH, RETAIL, Graph, GraphPlatform, node, rel
-from backend.tests.test_ai_agent import CONTEXT, VIEW, chat, data_tool, of, world  # noqa: F401 — world is a fixture
+from backend.tests.test_ai_agent import CONTEXT, VIEW, chat, context_card, data_tool, of, world  # noqa: F401 — world is a fixture
 
 
 async def ask(world, graph: Graph, *calls, headers: dict | None = None) -> list:
@@ -242,6 +242,18 @@ async def test_a_view_only_reader_is_searched_and_profiled_inside_the_view(world
     scopes = {c[2]["scope"]["scopeMode"] for c in world.platform.calls
               if c[1].endswith(("/search/advanced", "/search/counts"))}
     assert scopes == {"view"}
+
+
+async def test_the_context_card_says_what_the_graph_records(world):
+    # The panel offers "Can I trust …?" only where something records owners or checks.
+    for graph, expected in ((DATA_LAKE, {"owners": True, "checks": True, "logic": True}),
+                            (ORDER_TO_CASH, {"owners": True, "logic": True})):
+        world.platform = GraphPlatform(graph)
+        world.app.state.platform_transport = httpx.MockTransport(world.platform)
+        response = await context_card(world.app, viewId=VIEW)
+        assert response.status_code == 200, response.text
+        records = response.json()["records"]
+        assert {k: records[k] for k in expected} == expected, (graph.key, records)
 
 
 # ── For other teams' agents ────────────────────────────────────────────

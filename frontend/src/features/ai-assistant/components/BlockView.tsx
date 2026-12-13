@@ -1,13 +1,16 @@
 /** One of an answer's cards, by its type. A type this panel doesn't know is left out. */
 import type { Block } from '../api/types'
+import { AssetProfileCard } from './blocks/AssetProfileCard'
 import { ChartBlock } from './blocks/ChartBlock'
 import { ClarificationCard, type ClarificationChoice } from './blocks/ClarificationCard'
+import { DerivationCard } from './blocks/DerivationCard'
 import { DocCitationList } from './blocks/DocCitationList'
 import { EntityCard } from './blocks/EntityCard'
 import { ImpactReportCard } from './blocks/ImpactReportCard'
 import { NoticeCallout } from './blocks/NoticeCallout'
 import { QueryBlock } from './blocks/QueryBlock'
 import { ResultSummaryCard } from './blocks/ResultSummaryCard'
+import { ViewOverviewCard } from './blocks/ViewOverviewCard'
 import { ViewSuggestionCard } from './blocks/ViewSuggestionCard'
 import { ContextCard } from './ContextCard'
 
@@ -28,6 +31,9 @@ export function BlockView({ block, anchorPrefix, onClarify, onOther, onAsk, busy
         case 'citations': return <DocCitationList data={block.data} anchorPrefix={anchorPrefix} />
         case 'entity': return <EntityCard data={block.data} />
         case 'notice': return <NoticeCallout data={block.data} />
+        case 'overview': return <ViewOverviewCard data={block.data} />
+        case 'profile': return <AssetProfileCard data={block.data} />
+        case 'derivation': return <DerivationCard data={block.data} />
         case 'context': return <ContextCard variant="block" brief={block.data} onAsk={onAsk} disabled={busy} />
         case 'clarify':
             return (

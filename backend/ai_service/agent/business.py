@@ -303,7 +303,7 @@ async def explain_view(ctx: ToolContext, args: dict) -> Any:
         ctx.turn.finish_step(step, detail=f"{cached[0]['entities'] or 0:,} entities read")
     data, summary = cached
     ctx.turn.block("overview", data)
-    ends = data.get("ends", {}).get("items") or []
+    ends = (data.get("ends") or {}).get("items") or []
     ctx.turn.add_followups([q for q in (
         f"Can I trust {ends[0]['name']}?" if ends else None,
         f"How is {ends[0]['name']} calculated?" if ends and roles.records(g).get("logic") else None,
@@ -445,7 +445,7 @@ async def _overview(ctx: ToolContext, target) -> tuple[dict, dict]:
         "layers": [{"name": l.get("name"), "types": l.get("types")} for l in (g.view or {}).get("layers") or []][:12],
         "stages": stages,
         "hierarchy": hierarchy_chains(g.schema, present=present or None) if not stages else [],
-        "starts": side(start_page), "ends": side(end_page) or {}, "busiest": busy_items,
+        "starts": side(start_page), "ends": side(end_page), "busiest": busy_items,
         "describes": describes, "coverage": coverage, "gaps": gaps, "records": rec,
         **_scope_fields(target),
     }
@@ -751,7 +751,7 @@ async def explain_derivation(ctx: ToolContext, args: dict) -> Any:
         "target": {**_ent(node, g=g), "path": node.get("_path")}, "shownOn": shown_on,
         "definition": definition, "formula": formula, "paths": paths, "hasLogic": has_logic,
         "sources": [s["steps"][0]["entity"] for s in paths if s["steps"] and "entity" in s["steps"][0]],
-        "notes": notes, "trace": {"urn": basis["urn"], "direction": "upstream"}, **_scope_fields(target),
+        "notes": notes, "trace": {"urn": basis["urn"], "direction": "upstream", "depth": _DERIVATION_DEPTH}, **_scope_fields(target),
     }
     ctx.turn.block("derivation", data)
     if target.view_id:

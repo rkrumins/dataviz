@@ -3,10 +3,10 @@
  * they sit, the first of them, and what it searched. Show on canvas (when this view's canvas is
  * open), Open in Advanced Search, Copy list.
  */
-import { Check, Copy, ListFilter, Search, Telescope } from 'lucide-react'
+import { BadgeCheck, Check, Copy, ListFilter, Search, Telescope } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { exact } from '@/lib/formatMetric'
-import type { ResultsData } from '../../api/types'
+import type { ResultItem, ResultsData } from '../../api/types'
 import { useAssistantActions, useMountedCanvasViewId } from '../../lib/useAssistantActions'
 import { useCopy } from '../../lib/useCopy'
 import { Caveats, CardShell, EntityChip, EntityList, SectionLabel, TypeBars, type Caveat } from './parts'
@@ -76,7 +76,17 @@ export function ResultSummaryCard({ data }: { data: ResultsData }) {
                     </ul>
                 </div>
             )}
-            {data.items.length > 0 && (
+            {data.groups ? data.groups.filter((g) => g.count > 0).map((g) => (
+                <div key={g.key}>
+                    <SectionLabel>{g.label}</SectionLabel>
+                    <Reasons items={data.items.filter((e) => e.group === g.key)} viewId={data.viewId} />
+                </div>
+            )) : data.items.some((e) => e.why) ? (
+                <div>
+                    <SectionLabel>{data.items.length < data.total ? `First ${exact(data.items.length)}` : 'All of them'}</SectionLabel>
+                    <Reasons items={data.items} viewId={data.viewId} />
+                </div>
+            ) : data.items.length > 0 && (
                 <div>
                     <SectionLabel>{data.items.length < data.total ? `First ${exact(data.items.length)}` : 'All of them'}</SectionLabel>
                     <EntityList items={data.items} viewId={data.viewId} limit={12} total={data.total} />
@@ -84,5 +94,24 @@ export function ResultSummaryCard({ data }: { data: ResultsData }) {
             )}
             <Caveats items={caveats} />
         </CardShell>
+    )
+}
+
+/** Matches, each with why it matched; certified ones say so. */
+function Reasons({ items, viewId }: { items: ResultItem[]; viewId?: string }) {
+    return (
+        <ul className="divide-y divide-glass-border/60 rounded-lg border border-glass-border">
+            {items.map((e) => (
+                <li key={e.urn} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-2 py-1.5">
+                    <EntityChip entity={e} viewId={viewId} className="border-transparent bg-transparent" />
+                    {e.certified && (
+                        <span className="inline-flex items-center gap-0.5 text-2xs font-semibold text-emerald-700 dark:text-emerald-300">
+                            <BadgeCheck className="h-3 w-3" aria-hidden />Certified
+                        </span>
+                    )}
+                    {e.why && <span className="min-w-0 basis-full pl-1.5 text-xs text-ink-muted">{e.why}</span>}
+                </li>
+            ))}
+        </ul>
     )
 }

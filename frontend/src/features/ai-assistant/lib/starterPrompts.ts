@@ -23,7 +23,7 @@ function midSentence(name: string): string {
     return name.split(' ').map((w) => (/^[A-Z][a-z]/.test(w) ? w.toLowerCase() : w)).join(' ')
 }
 
-/** Questions about the view the brief describes: what it knows, how data moves, who or what is in it. */
+/** Questions about the view the brief describes: what it is, how things move, who or what is in it, and whether to trust it. */
 function viewPrompts(b: ContextBrief): string[] {
     const types = new Map((b.types ?? []).map((t) => [t.id, t]))
     const name = (id: string) => midSentence(types.get(id)?.name ?? id)
@@ -31,7 +31,7 @@ function viewPrompts(b: ContextBrief): string[] {
         const t = types.get(id)
         return midSentence(t?.plural || `${t?.name ?? id}s`)
     }
-    const out = ['What do you know about this view?']
+    const out = ['What am I looking at?']
 
     const layers = b.layers ?? []
     const lineage = (b.connections ?? []).filter((c) => c.class === 'lineage')
@@ -57,7 +57,9 @@ function viewPrompts(b: ContextBrief): string[] {
     }
     // A generic schema's most useful question, whenever there is room for it.
     if (kinds && out.length < 3 && !out.includes(KINDS)) out.push(KINDS)
-    return out
+    // Trust, when the graph records something to judge it by: owners or checks.
+    if ((b.records?.owners || b.records?.checks) && (ends.length || layers.length >= 2)) out.push('Can I trust what this view produces?')
+    return out.slice(0, 4)
 }
 
 /** Questions to start from, for where the person is, who they are asking, and what is known here. */
@@ -71,7 +73,8 @@ export function starterPrompts(persona: AssistantPersona, at: StarterSituation, 
         return ['What breaks if this changes?', 'Where does this come from?', 'Which of these hold PII?']
     }
     if (at.onView && (at.selectedCount === 1 || at.focused)) {
-        return ['What breaks if this changes?', 'Where does this come from?', 'Does this hold PII?']
+        return ['Can I trust this?', 'What breaks if this changes?',
+            brief?.records?.logic ? 'How is this calculated?' : 'Where does this come from?', 'Does this hold PII?']
     }
     if (at.onView) {
         return brief ? viewPrompts(brief) : ['What does this view show?', 'Which tables here hold PII?', 'Do we have views about supply-chain failures?']

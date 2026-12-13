@@ -235,6 +235,7 @@ export const VIEW_BRIEF: ContextBrief = {
         tags: [{ tag: 'pii', count: 214 }, { tag: 'certified', count: 96 }, { tag: 'deprecated', count: 12 }],
     },
     typeProperty: null,
+    records: { owners: true, checks: true, logic: true, timing: true, meaning: true },
     caveats: [],
     notes: ['Counts in the view are exact; whole-source counts are from the last profile, 4 hours ago.'],
 }
@@ -569,6 +570,140 @@ Object.assign(AI_FIXTURES, {
         brief: VIEW_BRIEF, saved: SAVED, watches: WATCHES,
     },
     launcherWatch: { note: 'the launcher with watched impacts that changed', railClosed: true, watches: WATCHES },
+} satisfies Record<string, AiFixture>)
+
+const SCOPE = { workspaceId: 'ws', dataSourceId: 'ds', viewId: HARNESS_VIEW_ID }
+const SHIPMENTS = e('urn:tbl:fct_shipments', 'fct_shipments', 'dataset', ['snowflake', 'marts'])
+const OTD = e('urn:col:on_time_rate', 'on_time_rate', 'schemaField', ['snowflake', 'marts', 'fct_shipments'])
+const OPS_DASH = e('urn:dash:ops', 'Monday ops review', 'dashboard')
+
+/** The business answers: what a view is, whether to trust a thing, how it's calculated, where to find it. */
+Object.assign(AI_FIXTURES, {
+    overview: {
+        note: 'what am I looking at: the flow by type, what it begins with and produces, coverage and gaps',
+        question: 'What am I looking at?',
+        frames: [
+            meta(), step('s1', 'Reading the view', 'done', '1,773 entities, 5 stages'),
+            ...words('This view follows **shipments, suppliers and stock** from the ERP and carrier feeds to the **Monday ops review**. '
+                + 'Most of it is documented and owned; a third of the tables have no checks.'),
+            block({ id: 'b_ov', type: 'overview', data: {
+                ...SCOPE,
+                about: { name: HARNESS_VIEW_NAME, description: VIEW_BRIEF.about.description, workspace: 'Operations',
+                    dataSource: 'Snowflake prod', semanticLayer: 'Supply chain v3' },
+                entities: 1773, layers: [],
+                stages: [
+                    { types: [{ type: 'dataJob', label: 'Jobs', count: 41 }] },
+                    { types: [{ type: 'dataset', label: 'Tables', count: 184 }, { type: 'schemaField', label: 'Columns', count: 1420 }] },
+                    { types: [{ type: 'chart', label: 'Charts', count: 64 }, { type: 'dashboard', label: 'Dashboards', count: 18 }] },
+                ],
+                hierarchy: [],
+                starts: { total: 41, byType: [{ type: 'dataJob', label: 'Jobs', count: 41 }],
+                    items: [e('urn:job:erp', 'erp_ingest', 'dataJob'), e('urn:job:carrier', 'carrier_events_sync', 'dataJob')] },
+                ends: { total: 18, byType: [{ type: 'dashboard', label: 'Dashboards', count: 18 }],
+                    items: [OPS_DASH, e('urn:dash:supplier', 'Supplier scorecard', 'dashboard'), e('urn:dash:stock', 'Stock cover', 'dashboard')] },
+                busiest: [SHIPMENTS, e('urn:tbl:dim_supplier', 'dim_supplier', 'dataset')],
+                describes: [
+                    { role: 'classified_as', label: 'Classified as', relationship: 'Tagged with', from: ['dataset', 'schemaField'], to: ['tag'], count: 318 },
+                ],
+                coverage: [
+                    { key: 'described', label: 'Have a description', count: 1418, of: 1773 },
+                    { key: 'owned', label: 'Have an owner', count: 1631, of: 1773 },
+                    { key: 'checked', label: 'Are checked', count: 122, of: 184, note: '204 checks' },
+                    { key: 'timed', label: 'Record a schedule or time limit', count: 41, of: 41 },
+                ],
+                gaps: ['62 tables have no checks.'],
+                records: VIEW_BRIEF.records!,
+            } }),
+            { event: 'followups', data: ['Can I trust the Monday ops review?', 'How is on_time_rate calculated?'] },
+            done(),
+        ],
+    },
+    profile: {
+        note: 'can I trust it: each signal in words with its evidence, owners, flow, checks and timing',
+        question: 'Can I trust fct_shipments?',
+        frames: [
+            meta(), step('s1', 'Reading fct_shipments', 'done', '38 before it, 12 after'),
+            ...words('Mostly, yes: **fct_shipments** is documented, owned by **Ops analytics**, refreshed hourly and checked on two columns. '
+                + 'It has no certification.'),
+            block({ id: 'b_pr', type: 'profile', data: {
+                ...SCOPE, target: SHIPMENTS,
+                description: 'One row per shipment leg, with planned and actual delivery times.',
+                meaning: [{ entity: e('urn:term:otd', 'On-time delivery', 'glossaryTerm'), relationship: 'Defined by', via: 'inside',
+                    description: 'A leg delivered no later than its promised date.' }],
+                belongsTo: [{ entity: e('urn:dom:ops', 'Operations', 'domain'), relationship: 'Belongs to', via: 'on' }],
+                tags: ['supply-chain'], links: [], referencedBy: [],
+                owners: [{ owner: 'Ops analytics', property: 'owner', on: null }],
+                upstream: { total: 38, exact: true, items: [e('urn:job:carrier', 'carrier_events_sync', 'dataJob'), e('urn:tbl:stg_legs', 'stg_shipment_legs', 'dataset')] },
+                downstream: { total: 12, exact: true, items: [OPS_DASH, e('urn:dash:supplier', 'Supplier scorecard', 'dashboard')] },
+                checks: { onIt: [{ entity: e('urn:test:nn', 'not_null_shipment_id', 'dataJob'), detail: 'not_null · severity error' }],
+                    upstream: 3, upstreamItems: [{ entity: e('urn:test:fresh', 'carrier_events_freshness', 'dataJob'), detail: 'freshness · warn after 2h' }] },
+                timing: [{ entity: e('urn:job:build', 'build_fct_shipments', 'dataJob'), key: 'schedule', value: '0 * * * *', human: 'Every hour' }],
+                facts: [{ key: 'rowCount', value: '4,812,033', role: 'measure' }, { key: 'lastModified', value: '2026-12-12T08:00:00Z', role: 'updated' }],
+                properties: [{ key: 'materialization', value: 'incremental' }, { key: 'cluster_by', value: 'ship_date' }],
+                signals: [
+                    { key: 'documented', label: 'Documented', state: 'yes', evidence: 'Has a description.' },
+                    { key: 'defined', label: 'Business definition', state: 'partly', evidence: 'On-time delivery, on what it holds' },
+                    { key: 'owned', label: 'Owned', state: 'yes', evidence: 'Ops analytics' },
+                    { key: 'checked', label: 'Checked', state: 'yes', evidence: '1 check on it, 3 on what feeds it' },
+                    { key: 'timed', label: 'Runs on a schedule', state: 'yes', evidence: 'build_fct_shipments — Every hour' },
+                    { key: 'certified', label: 'Certified', state: 'no', evidence: 'Not tagged certified or critical.' },
+                ],
+                missing: ['Not certified.'],
+                trace: { urn: SHIPMENTS.urn },
+            } }),
+            { event: 'followups', data: ['How is on_time_rate calculated?', 'What breaks if fct_shipments changes?'] },
+            done(),
+        ],
+    },
+    derivation: {
+        note: 'how is it calculated: the recorded formula, the definition, and each step from its source',
+        question: 'How is on_time_rate calculated?',
+        frames: [
+            meta(), step('s1', 'Following what on_time_rate is built from', 'done', '9 entities before it'),
+            ...words('**on_time_rate** is the share of shipment legs delivered by their promised date, '
+                + 'computed in **fct_shipments** from the carrier events.'),
+            block({ id: 'b_dv', type: 'derivation', data: {
+                ...SCOPE, target: OTD, shownOn: null,
+                definition: [{ entity: e('urn:term:otd', 'On-time delivery', 'glossaryTerm'), relationship: 'Defined by',
+                    description: 'A leg delivered no later than its promised date.' }],
+                formula: [{ key: 'aggregationLogic', value: 'AVG(CASE WHEN delivered_at <= promised_at THEN 1 ELSE 0 END)' }],
+                paths: [{ steps: [
+                    { entity: e('urn:col:event_ts', 'event_ts', 'schemaField', ['raw', 'carrier_events']), logic: [], via: null },
+                    { entity: e('urn:col:delivered_at', 'delivered_at', 'schemaField', ['staging', 'stg_shipment_legs']),
+                        logic: [{ key: 'transformLogic', value: "MAX(event_ts) FILTER (WHERE status = 'DELIVERED')" }],
+                        via: { type: 'TRANSFORMS', detail: 'aggregate by leg_id' } },
+                    { entity: OTD, logic: [], via: { type: 'TRANSFORMS', detail: 'compare with promised_at' } },
+                ] }],
+                hasLogic: true, sources: [e('urn:col:event_ts', 'event_ts', 'schemaField')], notes: [],
+                trace: { urn: OTD.urn, direction: 'upstream', depth: 10 },
+            } }),
+            done(),
+        ],
+    },
+    find: {
+        note: 'where do I find it: what people use first, each match with why it matched',
+        question: 'Where can I find supplier delivery performance?',
+        frames: [
+            meta(), step('s1', 'Looking for supplier delivery performance', 'done', '7 found'),
+            ...words('Start with the **Supplier scorecard**; **fct_supplier_otd** holds the figures behind it. '
+                + 'The graph records where the numbers live, not the numbers themselves.'),
+            block({ id: 'b_find', type: 'results', data: {
+                ...SCOPE, title: 'Supplier delivery performance', total: 7, totalExact: true,
+                groups: [{ key: 'ready', label: 'Ready to use', count: 2 }, { key: 'also', label: 'Also matches', count: 3 }],
+                terms: ['supplier delivery performance', 'supplier otd', 'on-time delivery'],
+                items: [
+                    { ...e('urn:dash:supplier', 'Supplier scorecard', 'dashboard'), why: 'Name matches “supplier”', group: 'ready', certified: true },
+                    { ...e('urn:chart:otd', 'On-time by supplier', 'chart', ['Supplier scorecard']), why: 'Linked to “On-time delivery”', group: 'ready' },
+                    { ...e('urn:tbl:fct_supplier_otd', 'fct_supplier_otd', 'dataset', ['snowflake', 'marts']), why: 'Name matches “supplier otd”', group: 'also' },
+                    { ...e('urn:tbl:dim_supplier', 'dim_supplier', 'dataset', ['snowflake', 'marts']), why: 'Description mentions “supplier”', group: 'also' },
+                    { ...OTD, why: 'Linked to “On-time delivery”', group: 'also' },
+                ],
+                query: { predicate: { kind: 'text', target: 'any', op: 'contains', value: 'supplier' }, scopeMode: 'view' },
+            } } as Block),
+            { event: 'followups', data: ['Can I trust the Supplier scorecard?', 'How is the Supplier scorecard calculated?'] },
+            done(),
+        ],
+    },
 } satisfies Record<string, AiFixture>)
 
 export const DEFAULT_STATUS = CONFIGURED

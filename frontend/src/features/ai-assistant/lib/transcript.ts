@@ -204,12 +204,22 @@ export function answerAsText(turn: AssistantTurn): string {
     for (const b of turn.blocks) {
         if (b.type === 'results') {
             parts.push(`${b.data.title} — ${b.data.total.toLocaleString()}${b.data.totalExact ? '' : '+'}`,
-                ...b.data.items.map((e) => `- ${e.name} (${e.type})`))
+                ...b.data.items.map((e) => `- ${e.name} (${e.type})${e.why ? ` — ${e.why}` : ''}`))
         } else if (b.type === 'chart') {
             parts.push(`${b.data.title} — ${b.data.total.toLocaleString()}${b.data.totalExact ? '' : '+'}`,
                 ...b.data.series.map((r) => `- ${r.label}: ${r.count.toLocaleString()}`))
         } else if (b.type === 'impact') {
             parts.push(b.data.summary)
+        } else if (b.type === 'overview') {
+            const ends = b.data.ends?.items ?? []
+            parts.push([b.data.about.name, b.data.about.description].filter(Boolean).join(' — '),
+                ...b.data.stages.map((st, i) => `${i + 1}. ${st.types.map((t) => t.label).join(', ')}`),
+                ...(ends.length ? [`Produces: ${ends.map((e) => e.name).join(', ')}`] : []),
+                ...b.data.coverage.map((c) => `- ${c.label}: ${c.count ?? '?'} of ${c.of}`))
+        } else if (b.type === 'profile') {
+            parts.push(b.data.target.name, ...b.data.signals.map((sg) => `- ${sg.label}: ${sg.state} — ${sg.evidence}`))
+        } else if (b.type === 'derivation') {
+            parts.push(`How ${b.data.target.name} is calculated`, ...b.data.formula.map((f) => `- ${f.key}: ${f.value}`))
         } else if (b.type === 'citations') {
             parts.push(...b.data.items.map((c) => `[${c.n}] ${c.title}${c.section ? ` — ${c.section}` : ''}${c.href ? ` (${c.href})` : ''}`))
         }

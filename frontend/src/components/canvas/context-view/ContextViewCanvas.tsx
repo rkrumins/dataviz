@@ -4615,17 +4615,21 @@ export function ContextViewCanvas({
     const urns = selection.length > 1 && selection.includes(target.id) ? selection : [target.id]
     // Entities holding others: their lineage questions take in what is inside.
     const containers = new Set(urns.filter((urn) => Number(displayMap.get(urn)?.data?.childCount ?? 0) > 0))
-    // The AI assistant's impact question about it, while the assistant is on.
-    const askAssistant: ContextMenuAction[] = assistantEnabled ? [{
-      id: 'ai-what-breaks', label: 'What breaks if this changes?', icon: 'Bot',
+    // The AI assistant's questions about it, while the assistant is on: what it is and whether to
+    // trust it, and what breaks if it changes.
+    const askAssistant: ContextMenuAction[] = assistantEnabled ? [
+      { id: 'ai-trust', prompt: 'Tell me about this. Can I trust it?' },
+      { id: 'ai-what-breaks', prompt: 'What breaks if this changes?' },
+    ].map(({ id, prompt }) => ({
+      id, label: prompt, icon: 'Bot' as const,
       onClick: () => {
         interactions.closeContextMenu()
         useAssistantStore.getState().openAssistant({
           persona: 'data',
-          context: { focusUrn: urns[0], focusName: canvasDisplayName(urns[0]), prompt: 'What breaks if this changes?' },
+          context: { focusUrn: urns[0], focusName: canvasDisplayName(urns[0]), prompt },
         })
       },
-    }] : []
+    })) : []
     return [...askAssistant, ...questionsFromHere(urns, { readOnly, containers }).map((q) => ({
       id: `query-${q.id}`, label: q.label, icon: q.icon as ContextMenuAction['icon'],
       onClick: () => {

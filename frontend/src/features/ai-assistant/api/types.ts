@@ -136,16 +136,126 @@ export interface BlockQuery {
     scopeMode: 'view' | 'data_source'
 }
 
+/** A match, with why it matched and which group it is in, when a search for something by meaning found it. */
+export interface ResultItem extends Entity {
+    why?: string
+    /** `ready`: what people use (where flow ends, or inside it). */
+    group?: 'ready' | 'also'
+    certified?: boolean | null
+}
+
 export interface ResultsData extends BlockScope {
     title: string
     total: number
     totalExact: boolean
     byType?: TypeCount[]
     byContainer?: ContainerCount[]
-    items: Entity[]
+    items: ResultItem[]
     resultRef?: string
     query?: BlockQuery
     notes?: string[]
+    /** Searches for something by meaning: what is ready to use, then what else matched. */
+    groups?: Array<{ key: 'ready' | 'also'; label: string; count: number }> | null
+    /** The words it looked for. */
+    terms?: string[]
+}
+
+// ─── Business answers: any graph, by what its parts do ───────────────────────
+
+/** What a part of a graph does, whatever it is called. */
+export type LinkRole = 'meaning' | 'belongs_to' | 'owned_by' | 'classified_as' | 'checked_by' | 'uses' | 'linked'
+
+/** Which business parts a graph records: null when the catalogue is incomplete and absence proves nothing. */
+export type GraphRecords = Partial<Record<'owners' | 'checks' | 'logic' | 'timing' | 'meaning', boolean | null>>
+
+export interface OverviewSide {
+    total?: number | null
+    byType: TypeCount[]
+    items: Entity[]
+}
+
+export interface OverviewData extends BlockScope {
+    about: { name?: string; description?: string | null; workspace?: string; dataSource?: string; semanticLayer?: string }
+    entities: number
+    layers: Array<{ name: string; types?: string[] }>
+    /** The types in the order things flow through them; several in a stage run side by side. */
+    stages: Array<{ types: Array<{ type: string; label: string; count: number | null }> }>
+    /** With no flow: root-to-leaf chains of type ids. */
+    hierarchy: string[][]
+    /** Where flow begins and what it produces; null when nothing is recorded as flow. */
+    starts: OverviewSide | null
+    ends: OverviewSide | null
+    busiest: Entity[]
+    describes: Array<{ role: LinkRole; label: string; relationship: string; from: string[]; to: string[]; count?: number | null }>
+    coverage: Array<{ key: string; label: string; count: number | null; of: number; note?: string }>
+    gaps: string[]
+    records: GraphRecords
+}
+
+/** A link from (or, `via`, near) the entity: on it, on what holds it, or on what it holds. */
+export interface LinkedEntity {
+    entity: Entity
+    relationship: string
+    description?: string | null
+    via?: 'on' | 'parent' | 'inside'
+}
+
+export type SignalState = 'yes' | 'partly' | 'no' | 'unknown'
+
+export interface ProfileSignal {
+    key: 'documented' | 'defined' | 'owned' | 'checked' | 'timed' | 'certified' | 'flow' | string
+    label: string
+    state: SignalState
+    evidence: string
+}
+
+export interface ProfileCheck {
+    entity: Entity
+    detail?: string | null
+    description?: string | null
+}
+
+export interface ProfileData extends BlockScope {
+    target: Entity
+    description?: string | null
+    meaning: LinkedEntity[]
+    belongsTo: LinkedEntity[]
+    tags: string[]
+    links: LinkedEntity[]
+    /** What points here: what this defines, owns or describes. */
+    referencedBy: LinkedEntity[]
+    owners: Array<{ owner: string; property: string | null; on: string | null; relationship?: string }>
+    upstream: { total: number; exact: boolean; items: Array<Entity & { hops?: number }> } | null
+    downstream: { total: number; exact: boolean; items: Array<Entity & { hops?: number }> } | null
+    checks: { onIt: ProfileCheck[]; upstream: number; upstreamItems: ProfileCheck[] }
+    timing: Array<{ entity: (Entity & { hops?: number }) | null; key: string; value: string; human?: string | null }>
+    facts: Array<{ key: string; value: string; role: string }>
+    properties: Array<{ key: string; value: string }>
+    signals: ProfileSignal[]
+    missing: string[]
+    trace: { urn: string } | null
+}
+
+export interface DerivationStep {
+    entity: Entity
+    description?: string | null
+    logic: Array<{ key: string; value: string }>
+    /** The connection into this step, and what it records doing. */
+    via: { type: string; detail?: string | null } | null
+}
+
+export interface DerivationData extends BlockScope {
+    target: Entity
+    /** When it has no flow of its own: what shows it, whose making is traced instead. */
+    shownOn: Entity | null
+    definition: LinkedEntity[]
+    formula: Array<{ key: string; value: string }>
+    /** From a source to it, most informative first; `gap`: steps left out of a long chain. */
+    paths: Array<{ steps: Array<DerivationStep | { gap: number }> }>
+    hasLogic: boolean
+    sources: Entity[]
+    notes: string[]
+    trace: { urn: string; direction: 'upstream'; depth: number }
 }
 
 /** Matches counted by type, container or a property's value (`chart_counts`). */
@@ -380,6 +490,8 @@ export interface ContextBrief {
         values: Array<{ value: string; count: number }>
         alternatives?: Array<{ key: string; coverage: number; distinct: number }>
     } | null
+    /** Which business parts the graph records (owners, checks, logic, timing, meaning). */
+    records?: GraphRecords | null
     caveats: BriefCaveat[]
     notes: string[]
     /** Data source and Explorer pages: the view the answers read through. */
@@ -403,6 +515,9 @@ export type Block =
     | { id: string; type: 'notice'; data: NoticeData }
     | { id: string; type: 'clarify'; data: Clarification }
     | { id: string; type: 'context'; data: ContextBrief }
+    | { id: string; type: 'overview'; data: OverviewData }
+    | { id: string; type: 'profile'; data: ProfileData }
+    | { id: string; type: 'derivation'; data: DerivationData }
 
 // ─── Conversations (§3) ───────────────────────────────────────────────────────
 
