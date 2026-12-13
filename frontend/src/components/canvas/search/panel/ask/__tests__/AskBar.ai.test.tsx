@@ -126,6 +126,7 @@ describe('Ask AI in the Ask bar', () => {
         ask('datasets tagged PII')
         await screen.findByText('Reads as')
         expect(screen.queryByText('Not all of it was placed.')).not.toBeInTheDocument()
+        await screen.findByRole('button', { name: 'Ask AI' })    // the shortcut waits on the same status read
         fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
         expect(await screen.findByText('AI-drafted')).toBeInTheDocument()
         expect(draftCalls()).toHaveLength(1)
