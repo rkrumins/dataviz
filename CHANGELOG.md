@@ -266,6 +266,12 @@ five times the changes.
   edits, field by field. Before, such a file's values overwrote every field of an item both had
   changed. Only an item changed since it arrived carries any, so an export grows by nothing where
   nothing was imported, and an import reads at most 50 of a row's versions.
+- **Reviews and published revisions say which draft they came from.** A review's page names its
+  draft ("From draft “Promote: Finance lineage v7 from dev”") with what the draft says of itself,
+  where its title doesn't already say it; Review Center rows give that note on one line under the
+  draft's name, and the review drawer's overview gives it in full. Each published revision in a
+  View's History tab does the same. Every review read gives the note (`sourceBranchNote`), and the
+  lists give the draft's name (`sourceBranchName`) as the single read did, both in one read a page.
 
 ### Changed
 

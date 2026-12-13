@@ -240,6 +240,10 @@ export function PrDetailDrawer({ wsId, prId, onClose, focusThreadId }: {
                       <GitBranch className="w-3.5 h-3.5" /> {pr.targetBranch}
                     </span>
                   </div>
+                  {/* What the draft says of itself (a promotion's origin among them) */}
+                  {pr.sourceBranchNote?.trim() && (
+                    <p className="text-[12px] text-ink-secondary whitespace-pre-wrap break-words leading-snug">{pr.sourceBranchNote.trim()}</p>
+                  )}
                   <p className="text-[12px] text-ink-muted flex items-center gap-1.5">
                     <User className="w-3.5 h-3.5" /> {ownerName(pr.actor, pr.userNames)}
                     <span>·</span>

@@ -115,6 +115,29 @@ const openIs = async (name: string) => {
 }
 
 describe('ReviewPage', () => {
+  it('names the draft it came from and what that draft says of itself', async () => {
+    api.getMergeRequest.mockResolvedValue(draftPr({
+      sourceBranchName: 'Promote: Finance v7 from dev', sourceBranchNote: 'From dev, exported by Ana',
+    }))
+    renderPage()
+    const header = await screen.findByRole('banner', { name: 'This review' })
+    expect(await within(header).findByText('From draft “Promote: Finance v7 from dev”')).toBeInTheDocument()
+    expect(within(header).getByText('From dev, exported by Ana')).toBeInTheDocument()
+  })
+
+  it("doesn't repeat a draft's name that is the review's title, and says nothing of one it doesn't know", async () => {
+    api.getMergeRequest.mockResolvedValue(draftPr({ sourceBranchName: 'Tidy owners' }))
+    const { unmount } = renderPage()
+    const header = await screen.findByRole('banner', { name: 'This review' })
+    await screen.findByRole('heading', { name: 'Tidy owners' })
+    expect(within(header).queryByText(/From draft/)).not.toBeInTheDocument()
+    unmount()
+    api.getMergeRequest.mockResolvedValue(draftPr())
+    renderPage()
+    await screen.findByRole('heading', { name: 'Tidy owners' })
+    expect(within(screen.getByRole('banner', { name: 'This review' })).queryByText(/From draft/)).not.toBeInTheDocument()
+  })
+
   it('lays out the changes, the change open and where the review stands', async () => {
     renderPage()
     expect(await screen.findByRole('heading', { name: 'Tidy owners' })).toBeInTheDocument()

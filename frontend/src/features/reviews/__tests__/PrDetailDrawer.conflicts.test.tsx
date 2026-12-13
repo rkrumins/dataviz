@@ -35,6 +35,7 @@ vi.mock('../../versioning/hooks/useVersioning', () => ({
     data: {
       prId: 'pr_1', graphId: 'g1', targetGraphId: 'g1', sourceBranchId: 'br_1', targetBranch: 'main', status: 'mergeable',
       actor: 'u_author', title: 'Tidy', reviewers: [], approvedBy: [], behind: false,
+      sourceBranchName: 'Promote: Finance v7 from dev', sourceBranchNote: 'From dev, exported by Ana',
     },
     isLoading: false,
   }),
@@ -77,6 +78,14 @@ beforeEach(() => {
   mergeMutateAsync.mockReset()
   api.getChangeEntry.mockReset()
   api.getMergeRequestDiff.mockReset()
+})
+
+describe('PrDetailDrawer — overview', () => {
+  it('names the draft and gives what it says of itself', () => {
+    render(<MemoryRouter><PrDetailDrawer wsId="ws1" prId="pr_1" onClose={vi.fn()} /></MemoryRouter>)
+    expect(screen.getByText('Promote: Finance v7 from dev')).toBeInTheDocument()
+    expect(screen.getByText('From dev, exported by Ana')).toBeInTheDocument()
+  })
 })
 
 describe('PrDetailDrawer — merge conflicts', () => {

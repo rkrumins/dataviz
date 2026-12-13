@@ -6039,7 +6039,20 @@ class GraphVersioningService:
                 meta = await self._pr_meta(s, pr, rows=(requests[pr.id], events[pr.id]), threads=threads)
                 meta.update(flags[pr.id], target_data_source_id=ds_of.get(pr.id))
                 out["items"].append(meta)
+            await self._name_drafts(s, out["items"])
             return out
+
+    @staticmethod
+    async def _name_drafts(s, metas: List[dict]) -> List[dict]:
+        """Each review's draft name and note (what the draft says of itself, a promotion's origin
+        among them), in one read for the page."""
+        ids = {m["source_branch_id"] for m in metas if m.get("source_branch_id")}
+        named = {bid: (name, note) for bid, name, note in (await s.execute(
+            select(BranchORM.id, BranchORM.name, BranchORM.description)
+            .where(BranchORM.id.in_(ids)))).all()} if ids else {}
+        for m in metas:
+            m["source_branch_name"], m["source_branch_note"] = named.get(m.get("source_branch_id"), (None, None))
+        return metas
 
     async def mark_review_seen(self, *, pr_id: str, user_id: str) -> str:
         """``user_id`` looked at a review now: what others did on it until now is read."""
@@ -11135,12 +11148,13 @@ class GraphVersioningService:
             if pr is None:
                 return None
             meta = await self._pr_meta(s, pr)
-            # Enrich with the SOURCE branch's owner/name so the review drawer can show who owns the
-            # draft (one PK lookup; only on the single-PR read, not the list, to avoid an N+1).
+            # Enrich with the SOURCE branch's owner so the review drawer can show who owns the
+            # draft (one PK lookup; the lists name the draft, and give its note, in one read a page).
             src = await s.get(BranchORM, pr.source_branch_id) if pr.source_branch_id else None
             if src is not None:
                 meta["source_branch_owner"] = src.owner
                 meta["source_branch_name"] = src.name
+                meta["source_branch_note"] = src.description
                 meta["originating_view_id"] = src.originating_view_id   # for "back to the view" nav
             # A merged draft review's commit on main, by seq: what its change list pages through
             # (main between seq - 1 and seq) when it is too large for one diff, its draft's own
@@ -11209,8 +11223,9 @@ class GraphVersioningService:
             ids = [pr.id for pr in rows]
             requests, events = await self._review_rows(s, ids)
             threads = await self._open_threads(s, ids)
-            return [await self._pr_meta(s, pr, rows=(requests[pr.id], events[pr.id]), threads=threads)
-                    for pr in rows]
+            return await self._name_drafts(s, [
+                await self._pr_meta(s, pr, rows=(requests[pr.id], events[pr.id]), threads=threads)
+                for pr in rows])
 
     async def count_pulls(
         self, *, target_graph_id: Optional[str] = None, data_source_id: Optional[str] = None,

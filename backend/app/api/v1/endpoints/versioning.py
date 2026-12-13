@@ -1743,10 +1743,11 @@ class PrResponse(_ApiModel):
     pr_id: str = Field(alias="prId")
     graph_id: str = Field(alias="graphId")
     source_branch_id: str = Field(alias="sourceBranchId")
-    # The source draft's owner/name — surfaced on the single-PR read so the review drawer can show
-    # who owns the draft (only populated by GET /…/{pr_id}, not the list endpoints).
+    # The source draft's owner (only on GET /…/{pr_id}, for the review drawer), and its name and
+    # note (what it says of itself, a promotion's origin among them) on every read.
     source_branch_owner: Optional[str] = Field(default=None, alias="sourceBranchOwner")
     source_branch_name: Optional[str] = Field(default=None, alias="sourceBranchName")
+    source_branch_note: Optional[str] = Field(default=None, alias="sourceBranchNote")
     # The source's head now: approve sends it back as expectedHeadCommitId (409 head_moved if it moved).
     head_commit_id: Optional[str] = Field(default=None, alias="headCommitId")
     originating_view_id: Optional[str] = Field(default=None, alias="originatingViewId")
