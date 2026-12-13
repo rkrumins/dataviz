@@ -90,9 +90,6 @@ def test_what_arrived_is_the_versions_published_imports_made():
 
 # ── The workflows ───────────────────────────────────────────────────────────────
 
-_SCOPE = None
-
-
 def _scopes():
     from backend.app.services.view_placement import ContainmentTypes
     cont = ContainmentTypes(["CONTAINS"], {"CONTAINS": False})
