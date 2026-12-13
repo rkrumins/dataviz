@@ -48,7 +48,6 @@ from . import build_policy, candidates, config, db, draft_heads, keymigrate
 from .changeset import Delta, fold_batch_ops, materialize, net_delta, diff_states
 from backend.common.property_patch import apply_patch, compose_patches, strip_deletes
 from backend.common.service_accounts import is_service_account
-from .entity_audit import source_drafts
 from .entity_serde import edge_payload_from_parts
 from . import change_sets
 from .change_index import (ROOT, ChangeEntry, ChangeIndex, ChangeIndexBuilder, ChangeOrigin, ChangeTree, IndexCache,
@@ -8654,7 +8653,9 @@ class GraphVersioningService:
             if viewer is not None and originating_view_id is not None and not published_only:
                 ok = await self._readable_branch_ids(s, [r.branch_id for r in rows], viewer)
                 rows = [r for r in rows if r.branch_id in ok]
-            # A published revision names the draft it came from (entity_audit.source_drafts).
+            # A published revision names the draft it came from. Imported here: entity_audit reads
+            # this module's reader shapes, so a module-level import would make a cycle.
+            from .entity_audit import source_drafts
             drafts = await source_drafts(s, rows)
             out = []
             for r in rows:
