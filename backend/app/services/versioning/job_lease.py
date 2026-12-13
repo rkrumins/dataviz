@@ -464,7 +464,11 @@ def running_keeper() -> Optional["LeaseKeeper"]:
 
 def _keeper_engine():
     # NullPool: a connection per renewal, never one parked in a pool bound to some other loop.
-    return create_async_engine(config.graphver_db_url(), poolclass=NullPool, echo=False)
+    # Connected as the store's other engines are: behind a pooler, it keeps no statement that
+    # another process's renewal would then find on the server connection it is lent.
+    url = config.graphver_db_url()
+    return create_async_engine(url, poolclass=NullPool, echo=False,
+                               connect_args=db._planning_args(url))
 
 
 class LeaseKeeper:

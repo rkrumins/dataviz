@@ -15,7 +15,9 @@ What we lock in here:
 3. ``pool_status()`` only reports roles whose engine has been
    materialised — no ghost entries.
 4. :attr:`PoolRole.READONLY` opens its connections with
-   ``default_transaction_read_only=on`` via ``server_settings``.
+   ``default_transaction_read_only=on`` via ``server_settings`` — behind a
+   transaction pooler, which refuses that, it begins each transaction
+   READ ONLY instead.
 5. Session factories are also role-keyed so a JOBS session is never
    inadvertently bound to the WEB engine.
 """
@@ -187,11 +189,26 @@ def test_pooler_mode_toggles_asyncpg_statement_cache(monkeypatch):
     for mode in ("transaction", "statement", "TRANSACTION"):
         monkeypatch.setenv("DB_POOLER_MODE", mode)
         assert _asyncpg_connect_args(PoolRole.WEB)["statement_cache_size"] == 0
-        # The read-only guard is applied ALONGSIDE the cache knob, not instead.
+        # The pooler refuses the read-only setting at connect (PgBouncer:
+        # "unsupported startup parameter"), so none is sent...
         ro = _asyncpg_connect_args(PoolRole.READONLY)
         assert ro["statement_cache_size"] == 0
-        assert ro["server_settings"]["default_transaction_read_only"] == "on"
+        assert "server_settings" not in ro
 
     # Session mode does NOT need it (dedicated backend per client).
     monkeypatch.setenv("DB_POOLER_MODE", "session")
     assert "statement_cache_size" not in _asyncpg_connect_args(PoolRole.WEB)
+
+
+def test_read_only_pools_begin_read_only_behind_a_pooler(monkeypatch):
+    """...instead, behind a pooler, the read-only pools begin each transaction
+    READ ONLY, so a stray write still errors. Direct, the session setting
+    guards them and their transactions begin as any other pool's."""
+    monkeypatch.setenv("DB_POOLER_MODE", "transaction")
+    for role in (PoolRole.READONLY, PoolRole.PROVIDER_PROBE):
+        assert get_engine(role).get_execution_options().get("postgresql_readonly") is True
+    assert "postgresql_readonly" not in get_engine(PoolRole.WEB).get_execution_options()
+
+    monkeypatch.delenv("DB_POOLER_MODE")
+    engine_mod._engines.clear()
+    assert "postgresql_readonly" not in get_engine(PoolRole.READONLY).get_execution_options()
