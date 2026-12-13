@@ -3,7 +3,7 @@
  * persona also asks, the tool it calls there, and where the answer's parts
  * are in what comes back.
  */
-import { BookOpenText } from 'lucide-react'
+import { BookOpenText, ShieldAlert } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { useAppNotifications } from '@/components/ui/notifications'
 import { Field, FieldGrid, TextField } from '@/components/admin/sso/settings/ui'
@@ -85,6 +85,15 @@ export function KnowledgeSourceDrawer({ source, onClose }: { source: KnowledgeSo
                         On
                     </label>
                 </div>
+                {d.personas.includes('data') && (
+                    <p className="flex gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.05] px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300">
+                        <ShieldAlert className="w-3.5 h-3.5 mt-px shrink-0" aria-hidden />
+                        <span>
+                            Questions about data can send names and text from your graph to this source as search words.
+                            Tick <strong>Ask about data</strong> only for a source you would share that with.
+                        </span>
+                    </p>
+                )}
             </DrawerSection>
 
             <DrawerSection title="Sign-in" blurb="The same methods as a model connection. Secrets are stored encrypted and never shown again.">

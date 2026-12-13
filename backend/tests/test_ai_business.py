@@ -155,6 +155,20 @@ async def test_a_backwards_relationship_is_said_on_the_overview_and_the_context_
     brief = (await context_card(world.app, viewId=VIEW)).json()
     assert "flow_against" in {c["code"] for c in brief["caveats"]}
 
+    # What a change reaches, and what uses an asset, say the dashboard may be missing.
+    warned = "Dashboards read through Consumes, which points from the reader to what it reads, so they may be missing"
+    report = card(await ask(world, shop, ("analyze_impact", {"urn": "urn:raw"})), "impact")
+    assert any(n.startswith(warned) for n in report["notes"])
+    profile = card(await ask(world, shop, ("profile_entity", {"urn": "urn:fct"})), "profile")
+    assert any(m.startswith(warned) for m in profile["missing"])
+    upstream = card(await ask(world, shop, ("trace_lineage", {"urn": "urn:fct", "direction": "upstream"})), "impact")
+    assert any(n.endswith("so they may show here as sources.") for n in upstream["notes"])
+
+
+async def test_a_graph_that_flows_the_right_way_has_no_such_note(world):
+    report = card(await ask(world, RETAIL, ("analyze_impact", {"name": "stg_orders"})), "impact")
+    assert not any("points from the reader" in n for n in report["notes"])
+
 
 async def test_a_table_whose_columns_flow_on_is_not_where_flow_ends(world):
     """Flow often runs column to column: a table with no links of its own

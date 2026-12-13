@@ -99,7 +99,7 @@ With one entity selected, *What am I looking at?* profiles that entity. What the
 | **Owners to tell** | The owners recorded on the affected assets or their containers. *No owner is recorded* when there are none |
 | **Why** | The path from what changes to each consumer, with what each step records about the transformation |
 | **When** | The schedules of the jobs on the way — *the first job that reads it runs daily at 04:00 UTC* — when the metadata has them |
-| **Notes** | Whether the answer used physical lineage (exact) or rolled-up lineage (faster, approximate), and anything cut short |
+| **Notes** | Whether the answer used physical lineage (exact) or rolled-up lineage (faster, approximate), and anything cut short. When a relationship such as *Consumes* is recorded from the reader to what it reads, the report says that dashboards or jobs may be missing |
 
 ### When the assistant asks you
 
@@ -250,7 +250,7 @@ Under **Knowledge**:
 
 - **Collections** — the docs and the views catalogue, embedded for matching by meaning when an embedding connection is set and the vector store is configured. Each shows its model, size and last sync; **Re-index** rebuilds one. Without embeddings, matching is by keyword.
 - **The views catalogue** needs a read-only service account's API key (`AI_INDEXER_API_KEY`, set by an operator) to list views. Private views are never embedded.
-- **External sources** — MCP servers your teams host (a wiki, a runbook store). Give the URL, how to sign in, the tool to call, and how its arguments and results map. Their answers are labelled with the source's name and trust label wherever they appear.
+- **External sources** — MCP servers your teams host (a wiki, a runbook store). Give the URL, how to sign in, the tool to call, and how its arguments and results map. Their answers are labelled with the source's name and trust label wherever they appear. Tick **Ask about data** only for a source you'd trust with your graph's names and text: questions about data send it search words, which can include them.
 
 ### Business vocabulary
 

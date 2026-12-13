@@ -41,6 +41,13 @@ export function AnswerMarkdown({ text, cited, anchorPrefix, streaming = false }:
             }
             return <BaseLink href={href} {...props}>{children}</BaseLink>
         },
+        // An answer never loads an image by itself: a model can be led by what it read to write an
+        // image whose address carries data. It shows as a link, opened only when clicked.
+        img: ({ src, alt }) => {
+            const href = typeof src === 'string' ? src : undefined
+            const label = `Image${alt ? `: ${alt}` : ''}`
+            return href ? <BaseLink href={href}>{label}</BaseLink> : <span>{label}</span>
+        },
     }), [anchorPrefix])
     const source = useMemo(() => linkCitations(text, cited), [text, cited])
 

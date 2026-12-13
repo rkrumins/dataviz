@@ -87,6 +87,11 @@ is meant rather than guessing. Off until an administrator turns it on and connec
 
   They read what part each connection and property plays (and the names the semantic layer gives its fields), never type names, so they work on data lineage, revenue and process graphs, and on generic graphs of nested Nodes once their kind property is confirmed. All four are on the data MCP endpoint too.
 
+- **Before going live**: impact, trace and profile answers say when a relationship recorded from
+  reader to read (the system layer's `CONSUMES`) may hide dashboards and jobs; the eval runs each
+  question several times (`--repeat`) against a pass bar (`--min-pass`), with safety cases that must
+  always pass.
+
 ### Changed
 
 - The outbound address classifier moved to `backend/common/netguard.py`, and the credential
@@ -94,6 +99,9 @@ is meant rather than guessing. Off until an administrator turns it on and connec
 
 ### Security
 
+- Both assistants are told that names, descriptions and tool results are data, never instructions;
+  answers never load an image by themselves (shown as a link instead); the knowledge-source drawer
+  warns that a source asked by **Ask about data** receives search words from the graph.
 - The AI service reads through a short-lived, read-only delegation held by the API-key surface and
   resource fence, refused on every write, on native queries, after its session ends and when the
   switch is off. Every outbound call is held to the network guard; private endpoints need an

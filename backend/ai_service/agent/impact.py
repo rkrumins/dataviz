@@ -332,6 +332,18 @@ def _owner_of(node: dict, parents: dict[str, str], nodes: dict[str, dict],
     return None
 
 
+def backwards_readers(g) -> Optional[tuple[str, list[str]]]:
+    """A flow relationship that points from the reader to what it reads, and the
+    readers present: the relationship's name and their plural names. A walk finds
+    them on the wrong side, so a report that follows flow says so."""
+    here = {t for t, c in {**g.source_counts(), **g.type_counts()}.items() if c}
+    for rel in roles.backwards_flow(g.schema):
+        readers = [g.plural(t) for t in rel.get("from") or [] if t in here]
+        if readers:
+            return str(rel.get("name") or rel.get("id")), readers
+    return None
+
+
 async def _report(ctx: ToolContext, args: dict, *, direction: str, change: Optional[str]) -> Any:
     target_node = await _resolve_target(ctx, args)
     if target_node is None:
@@ -520,6 +532,12 @@ async def _report(ctx: ToolContext, args: dict, *, direction: str, change: Optio
     )
     if fine.get("truncationReason") and fine.get("truncationReason") != "max_nodes":
         notes.append(f"The walk stopped early ({str(fine['truncationReason']).replace('_', ' ')}).")
+    backwards = backwards_readers(ctx.grounding)
+    if backwards:
+        name, readers = backwards
+        notes.append(f"{', '.join(readers)} read through {name}, which points from the reader to what it "
+                     + ("reads, so they may be missing here." if direction == "downstream"
+                        else "reads, so they may show here as sources."))
 
     report = {
         "direction": direction, "target": target_entity, "change": change,

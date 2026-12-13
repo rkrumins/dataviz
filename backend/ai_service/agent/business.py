@@ -613,13 +613,10 @@ async def _overview(ctx: ToolContext, target) -> tuple[dict, dict]:
         gaps.append(f"Nothing here records {words}.")
     if not has_flow:
         gaps.append("No connection is recorded as flow, so what feeds what can't be followed here.")
-    here = {t for t, c in {**g.source_counts(), **g.type_counts()}.items() if c}
-    for rel in roles.backwards_flow(g.schema):
-        readers = [g.plural(t) for t in rel.get("from") or [] if t in here]
-        if readers:
-            gaps.append(f"{rel.get('name') or rel.get('id')} points from the reader to what it reads, so "
-                        f"{', '.join(readers)} show up where flow begins rather than where it ends.")
-            break
+    backwards = impact.backwards_readers(g)
+    if backwards:
+        gaps.append(f"{backwards[0]} points from the reader to what it reads, so "
+                    f"{', '.join(backwards[1])} show up where flow begins rather than where it ends.")
 
     about = {k: v for k, v in {
         "name": (g.view or {}).get("name") or target.view_name, "description": (g.view or {}).get("description"),
@@ -858,6 +855,10 @@ async def profile_entity(ctx: ToolContext, args: dict) -> Any:
     missing = [s["evidence"] for s in signals if s["state"] == "no"]
     if not _follows(ctx):
         missing.append(_NOT_FOLLOWED)
+    backwards = impact.backwards_readers(g) if has_flow else None
+    if backwards:
+        missing.append(f"{', '.join(backwards[1])} read through {backwards[0]}, which points from the reader "
+                       "to what it reads, so they may be missing from what uses it.")
 
     target_entity = {**_ent(node, g=g), "path": node.get("_path")}
     data = {
