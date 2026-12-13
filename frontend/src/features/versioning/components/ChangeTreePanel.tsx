@@ -25,6 +25,7 @@ import { treeLeafToChange } from '../model/changeTreeModel'
 import { useChangeTreeExpansion, type FetchChildren } from '../hooks/useChangeTreeExpansion'
 import { RelationshipEnds, RelationshipIcon, RelationshipSub } from '@/components/panels/shell/RelationshipEnds'
 import { useEndPathsShown } from '@/hooks/useEndPathsShown'
+import { formatUrnLabel } from '@/lib/urnLabels'
 
 const pluralize = (type: string, n: number) => (n === 1 || /s$/i.test(type) ? type : `${type}s`)
 
@@ -119,9 +120,6 @@ function LeafRow({ node, depth, origin }: { node: DiffTreeNode; depth: number; o
   const change = useMemo(() => treeLeafToChange(node, origin), [node, origin])
   const summary = useMemo(() => summarizeFields(fieldsOfChange(change)), [change])
   const edge = node.entityKind === 'edge'
-  // The server names a relationship "Source → Target": its ends, for the card it opens to.
-  const names = edge ? node.label.split(' → ') : []
-  const ends = names.length === 2 ? { from: names[0], to: names[1] } : null
   return (
     <div className={cn('rounded-lg border-l-2 bg-canvas-overlay/40', meta.accent)}>
       <button onClick={() => setLevel((l) => (l === 0 ? 1 : 0))} aria-expanded={open}
@@ -144,16 +142,16 @@ function LeafRow({ node, depth, origin }: { node: DiffTreeNode; depth: number; o
       </button>
       {open && (
         <div className="px-2.5 pb-2 space-y-2" style={{ paddingLeft: depth * 14 + 28 }}>
-          {ends && <LeafEnds node={node} ends={ends} />}
-          <EntityDiff change={change} depth={level === 1 ? 'key' : 'all'} onShowAll={() => setLevel(2)} endsShown={!!ends} />
+          {edge && <LeafEnds node={node} />}
+          <EntityDiff change={change} depth={level === 1 ? 'key' : 'all'} onShowAll={() => setLevel(2)} endsShown={edge} />
         </div>
       )}
     </div>
   )
 }
 
-/** An opened relationship: its two ends, named and placed as of the change. */
-function LeafEnds({ node, ends }: { node: DiffTreeNode; ends: { from: string; to: string } }) {
+/** An opened relationship: its two ends, named, typed and placed as of the change. */
+function LeafEnds({ node }: { node: DiffTreeNode }) {
   const shown = useEndPathsShown()
   // Its ends' ids, as the relationship's own value says them (either spelling the server keeps).
   const value = (node.after ?? node.before ?? {}) as Record<string, unknown>
@@ -161,12 +159,14 @@ function LeafEnds({ node, ends }: { node: DiffTreeNode; ends: { from: string; to
     const v = value[key] ?? value[snake]
     return typeof v === 'string' ? v : null
   }
+  const from = idOf('sourceEntityId', 'source_entity_id')
+  const to = idOf('targetEntityId', 'target_entity_id')
   return (
     <RelationshipEnds edgeType={node.entityType ?? ''}
-      from={{ name: ends.from, path: shown && node.sourcePath ? node.sourcePath : null,
-        id: idOf('sourceEntityId', 'source_entity_id') }}
-      to={{ name: ends.to, path: shown && node.targetPath ? node.targetPath : null,
-        id: idOf('targetEntityId', 'target_entity_id') }} />
+      from={{ name: node.sourceName || formatUrnLabel(from ?? '?'), type: node.sourceType ?? undefined,
+        path: shown && node.sourcePath ? node.sourcePath : null, id: from }}
+      to={{ name: node.targetName || formatUrnLabel(to ?? '?'), type: node.targetType ?? undefined,
+        path: shown && node.targetPath ? node.targetPath : null, id: to }} />
   )
 }
 

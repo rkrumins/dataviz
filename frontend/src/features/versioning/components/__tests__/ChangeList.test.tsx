@@ -108,7 +108,7 @@ describe('ChangeList', () => {
     const edgeRow = {
       entityId: 'f1', kind: 'edge', status: 'added', type: 'FEEDS', structural: false,
       sourceEntityId: 'orders', targetEntityId: 'revenue', sourceName: 'Orders', targetName: 'Revenue',
-      sourcePath: ['Platform', 'Sales DB'], targetPath: ['Finance'],
+      sourceType: 'Table', targetType: 'Dashboard', sourcePath: ['Platform', 'Sales DB'], targetPath: ['Finance'],
     }
     api.getChangeSummary.mockResolvedValue(summary({ entityCounts: NONE }))   // relationships alone
     api.getChangeEntries.mockResolvedValue(page([edgeRow as never], 0, 1))
@@ -122,6 +122,8 @@ describe('ChangeList', () => {
     await user.click(screen.getByRole('button', { name: /Orders/ }))
     const ends = await screen.findByTestId('relationship-ends')
     expect(ends).toHaveTextContent(/From.*Orders.*Platform › Sales DB.*To.*Revenue.*Finance/)
+    expect(within(ends).getByText('Table')).toBeInTheDocument()       // what each end is
+    expect(within(ends).getByText('Dashboard')).toBeInTheDocument()
     // Its ends are said once, on the card — not again as raw ids among its fields.
     await screen.findByText('daily')
     expect(screen.queryAllByText('orders').every((el) => ends.contains(el))).toBe(true)

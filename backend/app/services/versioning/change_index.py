@@ -250,16 +250,31 @@ class ChangeIndex:
         return self.entries[i].status if i is not None else None
 
 
+class EndNames(dict):
+    """The display names of a page's relationship ends (entity id → name), with ``types``: each
+    end's entity type, where known."""
+
+    def __init__(self, *args: Any) -> None:
+        super().__init__(*args)
+        self.types: Dict[str, Optional[str]] = {}
+
+
+def _end_types(names: Mapping[str, Optional[str]]) -> Mapping[str, Optional[str]]:
+    return getattr(names, "types", {})
+
+
 def entry_dict(e: ChangeEntry, names: Mapping[str, Optional[str]]) -> Dict[str, Any]:
-    """An entry as the list's rows read it. An edge's ends are named from ``names`` (entity id →
-    display name), looked up for the page it is on."""
+    """An entry as the list's rows read it. An edge's ends are named, and typed, from ``names``
+    (an :class:`EndNames`), looked up for the page it is on."""
     out: Dict[str, Any] = {"entityId": e.entity_id, "kind": e.kind, "status": e.status,
                            "type": e.type, "structural": e.structural}
     if e.kind == "node":
         out.update({"displayName": e.name, "qualifiedName": e.qname, "urn": e.urn})
     else:
+        types = _end_types(names)
         out.update({"sourceEntityId": e.src, "targetEntityId": e.tgt,
-                    "sourceName": names.get(e.src or ""), "targetName": names.get(e.tgt or "")})
+                    "sourceName": names.get(e.src or ""), "targetName": names.get(e.tgt or ""),
+                    "sourceType": types.get(e.src or ""), "targetType": types.get(e.tgt or "")})
     return out
 
 
@@ -634,10 +649,15 @@ class TreeHierarchy:
             single[e.status] += 1
         ends: Dict[str, Any] = {}
         if e is not None and e.kind == "edge":
-            label = f"{names.get(e.src or '') or e.src or '?'} → {names.get(e.tgt or '') or e.tgt or '?'}"
-            # Where each end sits: its containers' names, top down.
+            src = names.get(e.src or '') or e.src or '?'
+            tgt = names.get(e.tgt or '') or e.tgt or '?'
+            label = f"{src} → {tgt}"
+            # Each end named and typed, and where each sits: its containers' names, top down.
             named = lambda x: [self.tree.name_of(a) or a for a in self.tree.ancestors_of(x)] if x else []  # noqa: E731
-            ends = {"sourcePath": named(e.src), "targetPath": named(e.tgt)}
+            types = _end_types(names)
+            ends = {"sourceName": src, "targetName": tgt,
+                    "sourceType": types.get(e.src or ""), "targetType": types.get(e.tgt or ""),
+                    "sourcePath": named(e.src), "targetPath": named(e.tgt)}
         else:
             label = self.tree.name_of(eid) or eid
         return {**ends, "key": eid, "kind": "container" if kids else "leaf",

@@ -12,7 +12,7 @@ import pytest
 
 from backend.app.services.versioning.change_index import (
     ChangeIndex, ChangeIndexBuilder, ChangeOrigin, IndexCache, classify, compact_entries,
-    entry_dict, stat_changes,
+    EndNames, entry_dict, stat_changes,
 )
 
 
@@ -127,10 +127,14 @@ def test_a_counted_window_says_its_counts_are_approximate():
 def test_rows_name_an_edges_ends_and_compact_entries_are_short():
     index = _built(PAIRS)
     e2 = index.entries[index.by_id["e2"]]
-    row = entry_dict(e2, {"n1": "orders", "n2": "customers"})
+    names = EndNames({"n1": "orders", "n2": "customers"})
+    names.types.update({"n1": "Table", "n2": "View"})
+    row = entry_dict(e2, names)
     assert row == {"entityId": "e2", "kind": "edge", "status": "added", "type": "FLOWS_TO",
                    "structural": False, "sourceEntityId": "n1", "targetEntityId": "n2",
-                   "sourceName": "orders", "targetName": "customers"}
+                   "sourceName": "orders", "targetName": "customers", "sourceType": "Table", "targetType": "View"}
+    # Ends it doesn't know, named and typed as nothing.
+    assert {k: entry_dict(e2, {})[k] for k in ("sourceName", "sourceType")} == {"sourceName": None, "sourceType": None}
     n1 = entry_dict(index.entries[index.by_id["n1"]], {})
     assert n1["displayName"] == "orders" and n1["urn"] == "urn:orders" and "sourceName" not in n1
     compact = compact_entries(index)

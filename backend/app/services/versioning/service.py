@@ -50,7 +50,7 @@ from backend.common.property_patch import apply_patch, compose_patches, strip_de
 from backend.common.service_accounts import is_service_account
 from .entity_serde import edge_payload_from_parts
 from . import change_sets
-from .change_index import (ROOT, ChangeEntry, ChangeIndex, ChangeIndexBuilder, ChangeOrigin, ChangeTree, IndexCache,
+from .change_index import (ROOT, ChangeEntry, ChangeIndex, ChangeIndexBuilder, ChangeOrigin, ChangeTree, EndNames, IndexCache,
                            TreeHierarchy, classify, compact_entries, entry_dict, restore_closure, review_closure,
                            review_requirements, stat_changes)
 from .errors import (ChangesRequested, DraftMoved, AccessDenied, AmbiguousSpelling, AmbiguousUrn, BranchNotOpen, ChangeListBusy,
@@ -6039,7 +6039,20 @@ class GraphVersioningService:
                 meta = await self._pr_meta(s, pr, rows=(requests[pr.id], events[pr.id]), threads=threads)
                 meta.update(flags[pr.id], target_data_source_id=ds_of.get(pr.id))
                 out["items"].append(meta)
+            await self._name_drafts(s, out["items"])
             return out
+
+    @staticmethod
+    async def _name_drafts(s, metas: List[dict]) -> List[dict]:
+        """Each review's draft name and note (what the draft says of itself, a promotion's origin
+        among them), in one read for the page."""
+        ids = {m["source_branch_id"] for m in metas if m.get("source_branch_id")}
+        named = {bid: (name, note) for bid, name, note in (await s.execute(
+            select(BranchORM.id, BranchORM.name, BranchORM.description)
+            .where(BranchORM.id.in_(ids)))).all()} if ids else {}
+        for m in metas:
+            m["source_branch_name"], m["source_branch_note"] = named.get(m.get("source_branch_id"), (None, None))
+        return metas
 
     async def mark_review_seen(self, *, pr_id: str, user_id: str) -> str:
         """``user_id`` looked at a review now: what others did on it until now is read."""
@@ -10431,17 +10444,18 @@ class GraphVersioningService:
         return window, (create, update, delete)
 
     async def _end_names(self, graph_id: str, origin: ChangeOrigin, index: ChangeIndex,
-                         page: Sequence) -> Dict[str, Optional[str]]:
-        """Display names of the ends of a page's edges: from the index where the origin changed
-        the node (as it is now, or as it was if removed), else from ``main`` where the origin
-        left it (a draft's branch point, a window's end) — one lookup for the page."""
+                         page: Sequence) -> EndNames:
+        """Display names, and types, of the ends of a page's edges: from the index where the
+        origin changed the node (as it is now, or as it was if removed), else from ``main`` where
+        the origin left it (a draft's branch point, a window's end) — one lookup for the page."""
         ends = {x for e in page if e.kind == "edge" for x in (e.src, e.tgt) if x}
-        names: Dict[str, Optional[str]] = {}
+        names = EndNames()
         rest: List[str] = []
         for eid in ends:
             i = index.by_id.get(eid)
             if i is not None and index.entries[i].kind == "node":
                 names[eid] = index.entries[i].name or index.entries[i].urn
+                names.types[eid] = index.entries[i].type
             else:
                 rest.append(eid)
         if rest and origin.branch_id is not None and index.too_large is not None:
@@ -10450,6 +10464,7 @@ class GraphVersioningService:
             async with self._session() as s:
                 stored = await self._hashes_at(s, graph_id, origin.branch_id, rest, 1 << 62)
             names.update({eid: v.name or v.urn for eid, v in stored.items() if v.kind == "node"})
+            names.types.update({eid: v.type for eid, v in stored.items() if v.kind == "node"})
             rest = [eid for eid in rest if eid not in names]
         if rest:
             async with self._session() as s:
@@ -10460,6 +10475,7 @@ class GraphVersioningService:
                     seq = origin.to_seq
                 stored = await self._hashes_at(s, graph_id, main_id, rest, seq)
             names.update({eid: v.name or v.urn for eid, v in stored.items() if v.kind == "node"})
+            names.types.update({eid: v.type for eid, v in stored.items() if v.kind == "node"})
         return names
 
     async def history_months(
@@ -11135,12 +11151,13 @@ class GraphVersioningService:
             if pr is None:
                 return None
             meta = await self._pr_meta(s, pr)
-            # Enrich with the SOURCE branch's owner/name so the review drawer can show who owns the
-            # draft (one PK lookup; only on the single-PR read, not the list, to avoid an N+1).
+            # Enrich with the SOURCE branch's owner so the review drawer can show who owns the
+            # draft (one PK lookup; the lists name the draft, and give its note, in one read a page).
             src = await s.get(BranchORM, pr.source_branch_id) if pr.source_branch_id else None
             if src is not None:
                 meta["source_branch_owner"] = src.owner
                 meta["source_branch_name"] = src.name
+                meta["source_branch_note"] = src.description
                 meta["originating_view_id"] = src.originating_view_id   # for "back to the view" nav
             # A merged draft review's commit on main, by seq: what its change list pages through
             # (main between seq - 1 and seq) when it is too large for one diff, its draft's own
@@ -11209,8 +11226,9 @@ class GraphVersioningService:
             ids = [pr.id for pr in rows]
             requests, events = await self._review_rows(s, ids)
             threads = await self._open_threads(s, ids)
-            return [await self._pr_meta(s, pr, rows=(requests[pr.id], events[pr.id]), threads=threads)
-                    for pr in rows]
+            return await self._name_drafts(s, [
+                await self._pr_meta(s, pr, rows=(requests[pr.id], events[pr.id]), threads=threads)
+                for pr in rows])
 
     async def count_pulls(
         self, *, target_graph_id: Optional[str] = None, data_source_id: Optional[str] = None,
@@ -16147,12 +16165,16 @@ def _build_diff_hierarchy(
         if is_edge(eid):                                  # edge change → "source → target" + edgeType
             src = p.get("sourceEntityId") or p.get("source_entity_id") or "?"
             tgt = p.get("targetEntityId") or p.get("target_entity_id") or "?"
-            label = f"{payload_of(src).get('displayName') or src} → {payload_of(tgt).get('displayName') or tgt}"
+            src_name = payload_of(src).get('displayName') or src
+            tgt_name = payload_of(tgt).get('displayName') or tgt
+            label = f"{src_name} → {tgt_name}"
             entity_type = p.get("edgeType")
-            # Where each end sits: its containers' names, top down.
+            # Each end named and typed, and where each sits: its containers' names, top down.
             named = lambda ids: [payload_of(a).get("displayName") or payload_of(a).get("urn") or a  # noqa: E731
                                  for a in reversed(ids)]
-            ends = {"sourcePath": named(ancestors(src)), "targetPath": named(ancestors(tgt))}
+            ends = {"sourceName": src_name, "targetName": tgt_name,
+                    "sourceType": payload_of(src).get("entityType"), "targetType": payload_of(tgt).get("entityType"),
+                    "sourcePath": named(ancestors(src)), "targetPath": named(ancestors(tgt))}
         else:
             label = p.get("displayName") or p.get("urn") or eid
             entity_type = p.get("entityType")

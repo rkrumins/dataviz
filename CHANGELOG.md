@@ -258,9 +258,35 @@ five times the changes.
   history shows, on the step that brought it, the draft ("Promote: Finance lineage v7 from dev")
   and what it says of where the data came from. The history API gives both on each published
   version (`source_draft_name`, `source_draft_note`).
+- **A fix brought back to where its data came from keeps the edits made there.** NDJSON, JSON and
+  Excel exports, as View packages already did, list the versions of each item that arrived with an
+  import (`priorVersions`, from the 20 newest published imports). Excel keeps them in a hidden
+  column; CSV and TSV leave them out. An import merges from the newest it holds, so bringing UAT's
+  or prod's fixes back to dev, as a package or as a data file edited offline or not, keeps dev's own
+  edits, field by field. Before, such a file's values overwrote every field of an item both had
+  changed. Only an item changed since it arrived carries any, so an export grows by nothing where
+  nothing was imported, and an import reads at most 50 of a row's versions.
+- **Reviews and published revisions say which draft they came from.** A review's page names its
+  draft ("From draft “Promote: Finance lineage v7 from dev”") with what the draft says of itself,
+  where its title doesn't already say it; Review Center rows give that note on one line under the
+  draft's name, and the review drawer's overview gives it in full. Each published revision in a
+  View's History tab does the same. Every review read gives the note (`sourceBranchNote`), and the
+  lists give the draft's name (`sourceBranchName`) as the single read did, both in one read a page.
 
 ### Changed
 
+- **A relationship opened in a review says what each end is and where it sits.** The change open
+  on a review page showed a relationship's ends without where they sit; it now asks for them, and
+  that change list's ends card and a revision's tree give each end's entity type too. A revision's
+  tree takes its ends' names from the server rather than from its label, so a relationship whose
+  ends' names hold "→" keeps its From / To card. Change-list rows and tree leaves give each end's
+  type (`sourceType`, `targetType`), and leaves each end's name (`sourceName`, `targetName`).
+- **The import preview says when it can't merge.** It counts the items that share no earlier
+  version with the file ("3 entities share no earlier version with this file"), whose values the
+  file then replaces, so they can be checked in the draft first. A dry run gives the count beside
+  its summary (`unshared`). A clash between two environments reads the same for any file: "changed
+  both here and where this file was made, since the last version they shared: description —
+  change it here, or there and export again".
 - **Where an entity sits is looked up once.** Every drawer, tip, list and canvas asks for the
   containers above an entity through one shared lookup per data source, batched, instead of each
   asking again: hovering a line or reopening a drawer no longer sends a request each time. Saving

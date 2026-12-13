@@ -52,7 +52,7 @@ describe('ChangeTreePanel', () => {
       key: 'f1', kind: 'leaf', entityKind: 'edge', label: 'Orders → Revenue', entityType: 'FEEDS', status: 'added',
       counts: { added: 1, modified: 0, removed: 0 }, childTotal: 0, deleted: false, before: null,
       after: { edgeType: 'FEEDS', sourceEntityId: 'orders', targetEntityId: 'revenue' },
-      sourcePath: ['Platform', 'Sales DB'], targetPath: ['Finance'],
+      sourceName: 'Orders', targetName: 'Revenue', sourcePath: ['Platform', 'Sales DB'], targetPath: ['Finance'],
     }] }
     render(<ChangeTreePanel summary={edge} fetchChildren={vi.fn()} origin={origin} />)
     const sub = screen.getByTestId('edge-sub')
@@ -66,6 +66,21 @@ describe('ChangeTreePanel', () => {
     expect(within(ends).getByText('revenue')).toBeInTheDocument()
   })
 
+
+  it('a relationship whose ends hold an arrow keeps its From / To card, with what each end is', () => {
+    const edge: DiffSummaryResponse = { ...summary, groups: [{
+      key: 'f2', kind: 'leaf', entityKind: 'edge', label: 'In → Out → Report', entityType: 'FEEDS', status: 'added',
+      counts: { added: 1, modified: 0, removed: 0 }, childTotal: 0, deleted: false, before: null,
+      after: { edgeType: 'FEEDS', sourceEntityId: 'io', targetEntityId: 'rep' },
+      sourceName: 'In → Out', targetName: 'Report', sourceType: 'Table', targetType: 'Dashboard',
+    }] }
+    render(<ChangeTreePanel summary={edge} fetchChildren={vi.fn()} origin={origin} />)
+    fireEvent.click(screen.getByText('In → Out → Report'))
+    const ends = screen.getByTestId('relationship-ends')
+    expect(ends).toHaveTextContent(/From.*In → Out.*To.*Report/)
+    expect(within(ends).getByText('Table')).toBeInTheDocument()
+    expect(within(ends).getByText('Dashboard')).toBeInTheDocument()
+  })
 
   it('renders the impact header and a top-level group', () => {
     render(<ChangeTreePanel summary={summary} fetchChildren={vi.fn()} origin={origin} />)

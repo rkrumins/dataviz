@@ -24,7 +24,9 @@ from backend.common.moments import from_cell, is_temporal
 from .rowmodel import cell_text, parse_list_cells
 
 # Identity / system columns — greyed in the header so users know not to touch them.
-_LOCKED = {"entity_id", "urn", "baseVersion", "source_entity_id", "target_entity_id"}
+_LOCKED = {"entity_id", "urn", "baseVersion", "priorVersions", "source_entity_id", "target_entity_id"}
+#: Columns a workbook keeps out of sight: identity no one edits, which only an import reads.
+_HIDDEN = {"priorVersions"}
 _NODE_SHEET = "Nodes"
 _EDGE_SHEET = "Edges"
 _INSTRUCTIONS = "Instructions"
@@ -250,7 +252,9 @@ class _SheetWriter:
 
     def open(self) -> None:
         self._part = self._book.open(self._name, "w")
-        widths = "".join(f'<col min="{i}" max="{i}" width="{max(12, min(40, len(c) + 4))}" customWidth="1"/>'
+        hidden = ' hidden="1"'
+        widths = "".join(f'<col min="{i}" max="{i}" width="{max(12, min(40, len(c) + 4))}" customWidth="1"'
+                         f'{hidden if c in _HIDDEN else ""}/>'
                          for i, c in enumerate(self._cols, start=1))
         header = "".join(_cell_xml(f"{self._letters[i]}1", c, _LOCKED_HEADER if c in _LOCKED else _HEADER)
                          for i, c in enumerate(self._cols))
@@ -292,6 +296,8 @@ _INSTRUCTION_LINES = [
     ("• baseVersion records the version you exported: if someone changes an item before you import,"
      " only the cells you changed are applied, and a row whose cell they changed too is refused,"
      " naming it.", _PLAIN),
+    ("• A hidden column, priorVersions, lists the versions of each item that arrived here with an"
+     " import, so this file merges the same way back where they came from. Leave it as it is.", _PLAIN),
     ("• You only need the ROWS and COLUMNS you're changing. Deleting rows or columns from this"
      " file changes nothing — untouched entities and fields are left exactly as they are.", _PLAIN),
     ("• Add a NEW property = add a column named 'prop.<name>' (e.g. prop.owner) and fill only the"

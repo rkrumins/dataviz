@@ -441,7 +441,11 @@ export interface DiffTreeNode {
   deleted: boolean
   before?: Record<string, unknown> | null
   after?: Record<string, unknown> | null
-  /** A relationship's: where each of its ends sits, top down. */
+  /** A relationship's: each end's name and entity type, and where each sits, top down. */
+  sourceName?: string | null
+  targetName?: string | null
+  sourceType?: string | null
+  targetType?: string | null
   sourcePath?: string[] | null
   targetPath?: string[] | null
 }
@@ -629,6 +633,8 @@ export interface PullRequest {
   sourceBranchId: string
   sourceBranchOwner?: string | null   // owner of the source draft (only on the single-PR read)
   sourceBranchName?: string | null
+  /** What the source draft says of itself (a promotion's origin among them). */
+  sourceBranchNote?: string | null
   /** The source draft's head now: Approve sends it back, so the approval is of what was reviewed. */
   headCommitId?: string | null
   originatingViewId?: string | null   // the view the source draft belongs to — for "back to view" nav
@@ -2863,6 +2869,8 @@ export interface ChangeListRow {
   targetEntityId?: string | null
   sourceName?: string | null
   targetName?: string | null
+  sourceType?: string | null
+  targetType?: string | null
   /** Asked for with `summary`: what it changed — counts, and its first few fields with their values. */
   fields?: ChangeFieldSummary | null
   /** Asked for with `paths`: its containers' names, top down. */
