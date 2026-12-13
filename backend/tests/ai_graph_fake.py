@@ -44,9 +44,10 @@ def node(urn: str, type_: str, name: str, description: Optional[str] = None, *,
             "properties": props, "tags": list(tags)}
 
 
-def rel(kind: str, name: str, description: str = "") -> dict:
-    """A relationship type: ``kind`` is containment, lineage or other."""
-    return {"kind": kind, "name": name, "description": description}
+def rel(kind: str, name: str, description: str = "", *, any_source: bool = False) -> dict:
+    """A relationship type: ``kind`` is containment, lineage or other.
+    ``any_source`` lists no source types, as a layer does for a link any type may make."""
+    return {"kind": kind, "name": name, "description": description, "any_source": any_source}
 
 
 @dataclass
@@ -76,12 +77,29 @@ class Graph:
         return {r for r, d in self.relationships.items() if d["kind"] == kind}
 
 
-class GraphPlatform(FakePlatform):
-    """:class:`FakePlatform`, with the graph reads answered from *graph*."""
+#: The platform's answer when a shared view's reader searches along relationships.
+SHARED_LINK_RELATIONSHIPS = "This link can't follow lineage or relationships: they lead outside its view."
 
-    def __init__(self, graph: Graph) -> None:
+
+def follows_relationships(predicate: dict) -> bool:
+    """Whether a condition walks the graph's edges, as the platform reads it."""
+    if predicate.get("kind") in ("path", "withinHops", "related", "edges"):
+        return True
+    return predicate.get("kind") == "group" and any(follows_relationships(c) for c in predicate.get("children") or [])
+
+
+class GraphPlatform(FakePlatform):
+    """:class:`FakePlatform`, with the graph reads answered from *graph*.
+    *shared*: the reader was granted the view alone, so searches may not
+    follow relationships (the platform refuses them, as it does a share link).
+    *unlisted*: types a search never returns, though conditions still see them,
+    as the platform does for types outside the view's hierarchy."""
+
+    def __init__(self, graph: Graph, *, shared: bool = False, unlisted: tuple = ()) -> None:
         super().__init__()
         self.graph = graph
+        self.shared = shared
+        self.unlisted = set(unlisted)
         contains, lineage = graph.of_kind("containment"), graph.of_kind("lineage")
         self.edges = [{"source": s, "type": t, "target": d, **(p or {})} for s, t, d, p in graph.edges]
         self.stub = StubDeepSearchProvider(
@@ -146,9 +164,13 @@ class GraphPlatform(FakePlatform):
             return httpx.Response(200, json=self._catalog())
         if graph_path == "/search/counts":
             return httpx.Response(200, json={"counts": {
-                item["id"]: {"count": self._count(item["predicate"], body["scope"]), "status": "complete"}
+                item["id"]: {"count": None, "status": "complete", "error": SHARED_LINK_RELATIONSHIPS}
+                if self.shared and follows_relationships(item["predicate"]) else
+                {"count": self._count(item["predicate"], body["scope"]), "status": "complete"}
                 for item in body["items"]}})
         if graph_path == "/search/advanced":
+            if self.shared and follows_relationships(body["predicate"]):
+                return httpx.Response(403, json={"detail": SHARED_LINK_RELATIONSHIPS})
             return httpx.Response(200, json=self._search(body))
         if graph_path == "/search/resolve":
             return httpx.Response(200, json=self._resolve(body))
@@ -178,7 +200,8 @@ class GraphPlatform(FakePlatform):
             "relationshipTypes": [{
                 "id": r, "name": d["name"], "description": d["description"],
                 "isContainment": d["kind"] == "containment", "isLineage": d["kind"] == "lineage",
-                "sourceTypes": sorted(ends[r][0]), "targetTypes": sorted(ends[r][1]),
+                "sourceTypes": [] if d.get("any_source") else sorted(ends[r][0]),
+                "targetTypes": sorted(ends[r][1]),
             } for r, d in g.relationships.items()],
             "containmentEdgeTypes": sorted(g.of_kind("containment")),
             "lineageEdgeTypes": sorted(g.of_kind("lineage")),
@@ -223,15 +246,22 @@ class GraphPlatform(FakePlatform):
     def _search(self, body: dict) -> dict:
         g = self.graph
         options = body.get("options") or {}
-        urns = self._matches(body["predicate"], body["scope"])
+        urns = [u for u in self._matches(body["predicate"], body["scope"])
+                if g.by_urn[u]["entityType"] not in self.unlisted]
         hits = [{"node": g.by_urn[u], "score": 1.0,
                  "ancestorPath": [self._ref(a) for a in reversed(self._chain(u))]}
                 for u in urns[: options.get("pageSize", 50)]]
         aggregates = []
-        if any(a.get("by") == "entityType" for a in options.get("aggregations") or []):
-            by_type = Counter(g.by_urn[u]["entityType"] for u in urns)
-            aggregates = [[{"ancestorUrn": t, "ancestorDisplayName": t, "ancestorEntityType": "",
-                            "ancestorDepthFromScopeRoot": 0, "matchCount": c} for t, c in by_type.most_common()]]
+        for spec in options.get("aggregations") or []:
+            if spec.get("by") == "entityType":
+                counted = Counter(g.by_urn[u]["entityType"] for u in urns)
+            elif spec.get("by") == "parent":
+                counted = Counter(self.parent[u] for u in urns if u in self.parent)
+            else:
+                continue
+            aggregates.append([{"ancestorUrn": k, "ancestorDisplayName": k, "ancestorEntityType": "",
+                                "ancestorDepthFromScopeRoot": 0, "matchCount": c}
+                               for k, c in counted.most_common(spec.get("maxBuckets"))])
         return {"totalCount": len(urns), "countStatus": "exact", "status": "complete", "hits": hits,
                 "aggregates": aggregates, "elapsedMs": 1}
 

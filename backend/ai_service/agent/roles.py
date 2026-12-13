@@ -143,6 +143,27 @@ def relationship_class(rel: dict) -> str:
     return "inside" if cls == "containment" else "flow" if cls == "lineage" else "link"
 
 
+_AGAINST_FLOW = re.compile(r"\b(consum\w*|reads?|uses|depends? on|subscribes?( to)?)\b", re.I)
+
+
+def backwards_flow(schema: Optional[dict]) -> list[dict]:
+    """Flow relationships that point from the reader to what it reads: named
+    so ("a dashboard consumes a table"), and with readers that take part in no
+    other flow. What they carry moves the other way, so their readers sit
+    where flow begins, not where it ends. Named so but pointing the way
+    things move (a column "consumes" into a job that feeds a table) is not."""
+    flows = [r for r in (schema or {}).get("relationshipTypes") or [] if relationship_class(r) == "flow"]
+    out = []
+    for rel in flows:
+        if not _AGAINST_FLOW.search(f"{rel.get('id') or ''} {rel.get('name') or ''}".replace("_", " ")):
+            continue
+        elsewhere = {t for other in flows if other is not rel
+                     for t in [*(other.get("from") or []), *(other.get("to") or [])]}
+        if any(t not in elsewhere for t in rel.get("from") or []):
+            out.append(rel)
+    return out
+
+
 # ── Entities ────────────────────────────────────────────────────────────
 
 _CHECK_WORDS = re.compile(r"(^|_)(tests?|checks?|assert\w*|expectations?|quality|validation|monitors?|dq)(_|$)")

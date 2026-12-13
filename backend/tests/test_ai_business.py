@@ -7,18 +7,21 @@ type is called, and says what is not recorded.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 
 import httpx
 import pytest
 
 from backend.ai_service.agent import roles
-from backend.tests.ai_graph_fake import DATA_LAKE, ORDER_TO_CASH, RETAIL, Graph, GraphPlatform, node, rel
+from backend.tests.ai_graph_fake import (DATA_LAKE, ORDER_TO_CASH, RETAIL, Graph, GraphPlatform,
+                                        follows_relationships, node, rel)
 from backend.tests.test_ai_agent import CONTEXT, VIEW, chat, context_card, data_tool, of, world  # noqa: F401 — world is a fixture
 
 
-async def ask(world, graph: Graph, *calls, headers: dict | None = None) -> list:
-    world.platform = GraphPlatform(graph)
+async def ask(world, graph: Graph, *calls, headers: dict | None = None, shared: bool = False,
+              unlisted: tuple = ()) -> list:
+    world.platform = GraphPlatform(graph, shared=shared, unlisted=unlisted)
     world.app.state.platform_transport = httpx.MockTransport(world.platform)
     world.model = world.script([[call] for call in calls] + ["Done."])
     return await chat(world.app, {"message": "a question", "persona": "data", "context": CONTEXT},
@@ -95,10 +98,59 @@ async def test_a_check_pointing_at_a_table_does_not_make_it_an_end(world):
     ends = names(overview["ends"]["items"])
     assert {"Revenue & Orders Dashboard", "Weekly finance report"} <= set(ends) and "fct_orders" not in ends
     assert "not_null_fct_orders_net_revenue" not in names(overview["starts"]["items"])
-    # Columns and jobs feed each other; the flow is read from where it begins.
-    assert [t["label"] for t in overview["stages"][0]["types"]] == ["Columns"]
+    # Columns sit with their tables, and the flow is read from where it begins.
+    assert [t["label"] for t in overview["stages"][0]["types"]] == ["Columns", "Datasets"]
     checked = next(c for c in overview["coverage"] if c["key"] == "checked")
     assert checked["count"] == 1 and checked["note"] == "1 checks"
+
+
+def test_a_reading_relationship_is_backwards_only_when_its_readers_flow_nowhere_else():
+    def flow(id_, from_, to):
+        return {"id": id_, "name": id_.title(), "class": "lineage", "from": from_, "to": to}
+    # As the seeded data lake has it: a dashboard "consumes" the table it reads.
+    lake = {"relationshipTypes": [flow("CONSUMES", ["dataJob", "dashboard"], ["dataset"]),
+                                  flow("PRODUCES", ["dataJob"], ["dataset"]),
+                                  flow("TRANSFORMS", ["dataset"], ["dataset"])]}
+    assert [r["id"] for r in roles.backwards_flow(lake)] == ["CONSUMES"]
+    # "Consumes" pointing the way things move: a column into the job that feeds a table.
+    forward = {"relationshipTypes": [flow("CONSUMES", ["schemaField"], ["dataJob", "dashboard"]),
+                                     flow("TRANSFORMS", ["dataJob"], ["schemaField"])]}
+    assert roles.backwards_flow(forward) == []
+
+
+async def test_a_backwards_relationship_is_said_on_the_overview_and_the_context_card(world):
+    shop = Graph(
+        key="shop", semantic_layer="Shop", view={"name": "Shop"},
+        types={"dataset": ("Table", "Tables", ""), "dashboard": ("Dashboard", "Dashboards", "")},
+        relationships={"TRANSFORMS": rel("lineage", "Transforms"), "CONSUMES": rel("lineage", "Consumes")},
+        nodes=[node("urn:raw", "dataset", "raw_orders"), node("urn:fct", "dataset", "fct_orders"),
+               node("urn:dash", "dashboard", "Sales dashboard")],
+        edges=[("urn:raw", "TRANSFORMS", "urn:fct", None), ("urn:dash", "CONSUMES", "urn:fct", None)])
+    overview = card(await ask(world, shop, ("explain_view", {})), "overview")
+    assert any(g.startswith("Consumes points from the reader to what it reads, so Dashboards") for g in overview["gaps"])
+    brief = (await context_card(world.app, viewId=VIEW)).json()
+    assert "flow_against" in {c["code"] for c in brief["caveats"]}
+
+
+async def test_a_table_whose_columns_flow_on_is_not_where_flow_ends(world):
+    """Flow often runs column to column: a table with no links of its own
+    still feeds the next one through its columns."""
+    lake = Graph(
+        key="columns", semantic_layer="Lake", view={"name": "Lake"},
+        types={"dataJob": ("Job", "Jobs", ""), "dataset": ("Table", "Tables", ""),
+               "schemaField": ("Column", "Columns", ""), "dashboard": ("Dashboard", "Dashboards", "")},
+        relationships={"CONTAINS": rel("containment", "Contains"), "PRODUCES": rel("lineage", "Produces"),
+                       "TRANSFORMS": rel("lineage", "Transforms"), "FEEDS": rel("lineage", "Feeds")},
+        nodes=[node("urn:job", "dataJob", "load_raw"), node("urn:raw", "dataset", "raw_orders"),
+               node("urn:raw.a", "schemaField", "amount"), node("urn:mart", "dataset", "fct_orders"),
+               node("urn:mart.a", "schemaField", "net_amount"), node("urn:dash", "dashboard", "Sales")],
+        edges=[("urn:raw", "CONTAINS", "urn:raw.a", None), ("urn:mart", "CONTAINS", "urn:mart.a", None),
+               ("urn:job", "PRODUCES", "urn:raw", None), ("urn:raw.a", "TRANSFORMS", "urn:mart.a", None),
+               ("urn:mart", "FEEDS", "urn:dash", None)])
+    overview = card(await ask(world, lake, ("explain_view", {})), "overview")
+    assert names(overview["ends"]["items"]) == ["Sales"]
+    assert overview["ends"]["total"] == 1
+    assert names(overview["starts"]["items"]) == ["load_raw"]
 
 
 async def test_an_overview_is_read_once_for_a_while(world):
@@ -145,6 +197,33 @@ async def test_a_term_is_profiled_as_a_definition_without_walking_lineage(world)
     assert names(term["belongsTo"]) == ["Finance"]
     assert set(signals(term)) == {"documented", "owned"}       # no "undefined", no flow, no schedule
     assert not [c for c in world.platform.calls if c[1].endswith("/trace/closure")]
+
+
+async def test_a_link_any_type_may_make_reads_the_right_way_round(world):
+    # The lake's layer lists no source types for its glossary and domain links: any type may make them.
+    links = {r: rel("other", d["name"], d["description"], any_source=True) if d["kind"] == "other" else d
+             for r, d in DATA_LAKE.relationships.items()}
+    lake = dataclasses.replace(DATA_LAKE, relationships=links)
+    column = card(await ask(world, lake, ("profile_entity", {"name": "fct_orders/net_revenue"})), "profile")
+    assert [(m["entity"]["name"], m["relationship"]) for m in column["meaning"]] == [("Net Revenue", "Defined by")]
+    assert signals(column)["defined"] == "yes"
+    term = card(await ask(world, lake, ("profile_entity", {"name": "Net Revenue"})), "profile")
+    assert names(term["referencedBy"]) == ["net_revenue"] and term["meaning"] == []
+    assert names(term["belongsTo"]) == ["Finance"]
+
+
+async def test_a_definition_search_cannot_list_is_still_seen(world):
+    # As on the live lake: terms sit outside the view's kinds, so search never returns one.
+    column = card(await ask(world, DATA_LAKE, ("profile_entity", {"name": "fct_orders/net_revenue"}),
+                            unlisted=("glossaryTerm", "domain")), "profile")
+    assert column["meaning"] == []
+    defined = next(s for s in column["signals"] if s["key"] == "defined")
+    assert defined["state"] == "yes" and "can't list Glossary terms" in defined["evidence"]
+    assert defined["evidence"] not in column["missing"]
+    # One with no definition link is still "no".
+    other = card(await ask(world, DATA_LAKE, ("profile_entity", {"name": "fct_orders/order_count"}),
+                           unlisted=("glossaryTerm", "domain")), "profile")
+    assert signals(other)["defined"] == "no"
 
 
 async def test_checks_are_found_on_it_and_on_what_feeds_it(world):
@@ -231,6 +310,26 @@ async def test_find_puts_what_people_use_first_and_says_why(world):
     assert results["terms"] == ["revenue", "sales"]
 
 
+async def test_find_looks_for_each_word_on_its_own_bounded_by_type(world):
+    """An OR of free-text searches can outgrow what the graph database will
+    read, and a view with no boundaries refuses a word on its own."""
+    events = await ask(world, DATA_LAKE, ("find_assets", {"what": "revenue", "synonyms": ["sales", "income"]}))
+    texts = [c[2]["predicate"] for c in world.platform.calls if c[1].endswith("/search/advanced")
+             and "text" in json.dumps(c[2]["predicate"])]
+
+    def ors_of_text(p: dict) -> bool:
+        if p.get("kind") != "group":
+            return False
+        return (p["op"] == "or" and sum(c.get("kind") == "text" for c in p["children"]) > 1) or any(
+            ors_of_text(c) for c in p["children"])
+    assert texts and not any(ors_of_text(p) for p in texts)
+    bounded = [p for p in texts if p.get("kind") == "group" and p["op"] == "and"]
+    assert len(bounded) == 3 and all(any(c.get("kind") == "entityType" for c in p["children"]) for p in bounded)
+    found = card(events, "results")
+    assert found["items"][0]["name"] == "Revenue & Orders Dashboard"
+    assert found["notes"] and "one at a time" in found["notes"][0]
+
+
 async def test_a_measure_inside_a_dashboard_is_ready_to_use(world):
     results = card(await ask(world, RETAIL, ("find_assets", {"what": "gross margin"})), "results")
     assert results["items"][0]["name"] == "Gross margin %" and results["items"][0]["group"] == "ready"
@@ -242,6 +341,25 @@ async def test_a_view_only_reader_is_searched_and_profiled_inside_the_view(world
     scopes = {c[2]["scope"]["scopeMode"] for c in world.platform.calls
               if c[1].endswith(("/search/advanced", "/search/counts"))}
     assert scopes == {"view"}
+
+
+async def test_a_reader_granted_the_view_alone_gets_answers_without_following_links(world):
+    """The platform refuses such a reader any search along relationships: the
+    answers use none, and say what they could not read (unknown, not "no")."""
+    events = await ask(world, DATA_LAKE, ("explain_view", {}), ("find_assets", {"what": "revenue"}),
+                       ("profile_entity", {"name": "Revenue & Orders Dashboard"}),
+                       headers={"X-AI-Reach": "view"}, shared=True)
+    assert not [b for b in of(events, "block") if b["type"] == "notice" and b["data"].get("tone") == "error"]
+    overview = card(events, "overview")
+    assert "Revenue & Orders Dashboard" in names(overview["ends"]["items"])
+    found = card(events, "results")
+    assert found["items"] and found["items"][0]["name"] == "Revenue & Orders Dashboard"
+    profile = card(events, "profile")
+    assert signals(profile)["checked"] == "unknown"
+    assert any("shared with you" in m for m in profile["missing"])
+    refused = [c for c in world.platform.calls if c[1].endswith("/search/advanced")
+               and follows_relationships(c[2]["predicate"])]
+    assert refused == []
 
 
 async def test_the_context_card_says_what_the_graph_records(world):

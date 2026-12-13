@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any, Optional
 
 from ..platform_client import PlatformError
@@ -33,7 +33,7 @@ from . import impact
 from . import predicates as P
 from . import roles
 from .events import new_id
-from .tools import ToolContext, ToolFailed, ensure_searchable, entity, search_block
+from .tools import ToolContext, ToolFailed, ensure_searchable, entity
 
 logger = logging.getLogger(__name__)
 
@@ -102,14 +102,17 @@ def _ent(node: dict, hops: Optional[int] = None, g=None) -> dict:
 
 
 async def _search(ctx: ToolContext, predicate: dict, *, scope_mode: str, size: int,
-                  by_type: bool = False) -> dict:
+                  by_type: bool = False, by_parent: int = 0) -> dict:
+    """A search; *by_type* counts its matches by type, *by_parent* (that many
+    buckets) by what holds each."""
     target = ctx.target
+    aggregations = [{"by": "entityType", "maxBuckets": 8, "sampleHitsPerBucket": 0}] if by_type else []
+    if by_parent:
+        aggregations.append({"by": "parent", "maxBuckets": by_parent, "sampleHitsPerBucket": 0})
     query: dict[str, Any] = {
         "predicate": P.validate(predicate), "scope": target.scope(scope_mode),
         "options": {"results": "both", "pageSize": size, "includeAncestorPath": True,
-                    "softDeadlineMs": 20000,
-                    "aggregations": [{"by": "entityType", "maxBuckets": 8, "sampleHitsPerBucket": 0}]
-                    if by_type else []},
+                    "softDeadlineMs": 20000, "aggregations": aggregations},
     }
     return await ctx.client.search(target.workspace_id, target.data_source_id, query)
 
@@ -117,12 +120,16 @@ async def _search(ctx: ToolContext, predicate: dict, *, scope_mode: str, size: i
 def _link_for(links: list[dict], hit_type: Any, anchor_type: Any = None) -> tuple[dict, bool]:
     """The link that joins an entity of *hit_type* to the anchor, and whether
     it points from the hit to the anchor (the hit is not the anchor's term,
-    owner or domain — the anchor is the hit's)."""
-    for reverse in (False, True):
-        for link in links:
-            a, b = (link["to"], link["from"]) if reverse else (link["from"], link["to"])
-            if hit_type in b and (anchor_type is None or anchor_type in a):
-                return link, reverse
+    owner or domain — the anchor is the hit's). A side the semantic layer
+    lists no types for takes any type, but only once no link names both."""
+    for loose in (False, True):
+        def takes(types: list, t: Any) -> bool:
+            return t in types or (loose and not types)
+        for reverse in (False, True):
+            for link in links:
+                a, b = (link["to"], link["from"]) if reverse else (link["from"], link["to"])
+                if takes(b, hit_type) and (anchor_type is None or takes(a, anchor_type)):
+                    return link, reverse
     return links[0], False
 
 
@@ -135,7 +142,7 @@ async def _linked(ctx: ToolContext, urn: str, *, anchor_type: Any = None, parent
     ``reverse``. One search per place, over every link relationship."""
     g = ctx.grounding
     links = _link_types(g)
-    if not links:
+    if not links or not _follows(ctx):
         return []
     ids = [link["id"] for link in links]
     places = [("on", P.is_urns([urn]), anchor_type)]
@@ -172,6 +179,17 @@ async def _linked(ctx: ToolContext, urn: str, *, anchor_type: Any = None, parent
     return out
 
 
+def _follows(ctx: ToolContext) -> bool:
+    """Whether searches may follow relationships: a view shared with this
+    reader can't, since they lead outside it."""
+    return not ctx.target.view_only
+
+
+#: What a reader of a shared view is told when links and checks can't be read.
+_NOT_FOLLOWED = ("Its links (terms, owners, domains) and checks aren't read here: this view is shared "
+                 "with you, and they lead outside it.")
+
+
 def _check_predicate(g) -> Optional[dict]:
     """What makes an entity a check in this graph: a check's properties, or a
     type whose name says so. None when nothing does."""
@@ -206,7 +224,7 @@ def _ends(check: Optional[dict]) -> dict:
 
 async def _checks_near(ctx: ToolContext, check: Optional[dict], where: Optional[dict]) -> list[dict]:
     """The checks connected (by any edge but the hierarchy's) to what *where* matches."""
-    if not check or not where:
+    if not check or not where or not _follows(ctx):
         return []
     predicate = P.all_of(check, {"kind": "related", "axis": "neighbor", "edgeClass": "links", "where": where})
     try:
@@ -245,24 +263,52 @@ def _flow_types(g) -> set:
             if roles.relationship_class(rel) == "flow" for t in [*(rel.get("from") or []), *(rel.get("to") or [])]}
 
 
+def _fine_types(g) -> dict[str, str]:
+    """Flow types kept directly inside another flow type — a table's columns —
+    each with what holds it: the same flow at a finer grain."""
+    from .brief import hierarchy_chains  # noqa: PLC0415 — brief imports nothing of this
+
+    flow = _flow_types(g)
+    present = {t: n for t, n in {**g.source_counts(), **g.type_counts()}.items() if n}
+    out: dict[str, str] = {}
+    for chain in hierarchy_chains(g.schema, limit=12, present=present or None):
+        for parent, child in zip(chain, chain[1:]):
+            if parent in flow and child in flow and parent != child:
+                out.setdefault(child, parent)
+    return out
+
+
 def _flow_stages(g, starts: tuple = ()) -> list[dict]:
     """The view's types in the order things flow through them, from the
     semantic layer's flow relationships, with how many of each are here. A
-    cycle (columns → jobs → columns) is broken at the types flow begins
-    with (*starts*)."""
+    type kept inside another (columns in tables) sits in its stage. A cycle
+    (columns → jobs → columns) is broken at the types flow begins with
+    (*starts*)."""
     present = {t: n for t, n in {**g.source_counts(), **g.type_counts()}.items() if n}
     in_view = g.type_counts()
-    edges = set()
+    fine = _fine_types(g)
+
+    def grain(t: str) -> str:
+        while t in fine:
+            t = fine[t]
+        return t
+
+    edges, shown = set(), set()
     for rel in (g.schema or {}).get("relationshipTypes") or []:
         if roles.relationship_class(rel) != "flow":
             continue
         for a in rel.get("from") or []:
             for b in rel.get("to") or []:
                 if a != b and a in present and b in present:
-                    edges.add((a, b))
-    types = sorted({t for e in edges for t in e})
+                    shown.update((a, b))
+                    if grain(a) != grain(b):
+                        edges.add((grain(a), grain(b)))
+    if len(shown) < 2:
+        return []
+    types = sorted({t for e in edges for t in e} | {grain(t) for t in shown})
     if len(types) < 2:
         return []
+    starts = tuple(grain(t) for t in starts)
     incoming = {t: {a for a, b in edges if b == t} for t in types}
     outgoing = {t: sum(1 for a, _ in edges if a == t) for t in types}
     level: dict[str, int] = {}
@@ -277,10 +323,44 @@ def _flow_stages(g, starts: tuple = ()) -> list[dict]:
         for t in ready:
             level[t] = 1 + max((level[p] for p in incoming[t] if p in level), default=-1)
             remaining.discard(t)
+    for t in shown:
+        level[t] = level[grain(t)]
     stages: dict[int, list[dict]] = defaultdict(list)
-    for t in types:
+    for t in sorted(shown | set(types)):
         stages[level[t]].append({"type": t, "label": g.plural(t), "count": in_view.get(t) or present.get(t)})
     return [{"types": sorted(stages[i], key=lambda r: -(r["count"] or 0))} for i in sorted(stages)]
+
+
+_WHOLE_CANDIDATES = 128
+
+
+async def _whole_things(ctx: ToolContext, predicate: dict, parts_moving: dict) -> Optional[dict]:
+    """What *predicate* matches in the view, less what has parts matching
+    *parts_moving*: a page as a search answers, its total None when there were
+    more candidates than were read."""
+    try:
+        page = await _search(ctx, predicate, scope_mode="view", size=_WHOLE_CANDIDATES)
+    except (PlatformError, ToolFailed) as exc:
+        logger.info("overview: whole things failed: %s", exc)
+        return None
+    candidates = page.get("hits") or []
+    urns = [(h.get("node") or {}).get("urn") for h in candidates if (h.get("node") or {}).get("urn")]
+    moving: set = set()
+    for i in range(0, len(urns), 64):
+        batch = urns[i:i + 64]
+        try:
+            inner = await _search(ctx, P.all_of({"kind": "descendantOf", "urns": batch, "maxDepth": 1}, parts_moving),
+                                  scope_mode="data_source", size=1, by_parent=len(batch))
+        except (PlatformError, ToolFailed) as exc:
+            logger.info("overview: parts read failed: %s", exc)
+            return None
+        moving |= {b.get("ancestorUrn") for b in (inner.get("aggregates") or [[]])[0] if (b.get("matchCount") or 0)}
+    kept = [h for h in candidates if (h.get("node") or {}).get("urn") not in moving]
+    complete = (page.get("totalCount") or 0) <= len(candidates)
+    by_type = Counter((h.get("node") or {}).get("entityType") for h in kept)
+    return {"totalCount": len(kept) if complete else None, "hits": kept[:8],
+            "aggregates": [[{"ancestorUrn": t, "ancestorDisplayName": t, "matchCount": c}
+                            for t, c in by_type.most_common()]]}
 
 
 def _bucket_types(page: dict, g) -> list[dict]:
@@ -327,18 +407,20 @@ async def _overview(ctx: ToolContext, target) -> tuple[dict, dict]:
     def has_any(keys: list[str]) -> Optional[dict]:
         return _or(*[{"kind": "hasProperty", "key": k} for k in keys[:8]])
 
+    follows = _follows(ctx)
     is_check = _check_predicate(g)
     has_flow = bool(g.lineage_edge_types)
-    starts, ends = _starts(is_check), _ends(is_check)
+    starts, ends = _starts(is_check if follows else None), _ends(is_check if follows else None)
     items = [{"id": "all", "predicate": {"kind": "all"}},
              {"id": "described", "predicate": {"kind": "hasProperty", "key": "description"}}]
     owned = _or(has_any(owner_keys),
-                {"kind": "related", "axis": "neighbor", "edgeTypes": owned_links} if owned_links else None)
+                {"kind": "related", "axis": "neighbor", "edgeTypes": owned_links} if owned_links and follows else None)
     if owned:
         items.append({"id": "owned", "predicate": owned})
     checked = _or(
         {"kind": "related", "axis": "neighbor", "where": is_check} if has_flow and is_check else None,
-        {"kind": "related", "axis": "neighbor", "edgeTypes": check_links} if check_links else None)
+        {"kind": "related", "axis": "neighbor", "edgeTypes": check_links} if check_links else None) \
+        if follows else None
     if checked:
         items.append({"id": "checked", "predicate": P.all_of(checked, _not(is_check) if is_check else None)})
     if is_check:
@@ -368,8 +450,23 @@ async def _overview(ctx: ToolContext, target) -> tuple[dict, dict]:
             logger.info("overview search failed: %s", exc)
             return None
 
+    fine = sorted(_fine_types(g)) if has_flow else []
+
+    async def whole(predicate: dict, parts_moving: dict) -> Optional[dict]:
+        """Whole things first — a table, not its columns — each only when none
+        of its parts flow on (or in) either: a table whose own links end while
+        its columns feed the next table is not where flow ends. The parts
+        themselves when that leaves nothing."""
+        if fine:
+            kept = await _whole_things(ctx, P.all_of(predicate, _not({"kind": "entityType", "op": "in",
+                                                                       "values": fine})), parts_moving)
+            if kept and kept.get("hits"):
+                return kept
+        return await page(predicate)
+
     if has_flow:
-        counted, start_page, end_page = await asyncio.gather(counts(), page(starts), page(ends))
+        counted, start_page, end_page = await asyncio.gather(
+            counts(), whole(starts, {"kind": "hasIncoming"}), whole(ends, {"kind": "hasOutgoing"}))
     else:
         counted, start_page, end_page = await counts(), None, None
 
@@ -429,6 +526,13 @@ async def _overview(ctx: ToolContext, target) -> tuple[dict, dict]:
         gaps.append(f"Nothing here records {words}.")
     if not has_flow:
         gaps.append("No connection is recorded as flow, so what feeds what can't be followed here.")
+    here = {t for t, c in {**g.source_counts(), **g.type_counts()}.items() if c}
+    for rel in roles.backwards_flow(g.schema):
+        readers = [g.plural(t) for t in rel.get("from") or [] if t in here]
+        if readers:
+            gaps.append(f"{rel.get('name') or rel.get('id')} points from the reader to what it reads, so "
+                        f"{', '.join(readers)} show up where flow begins rather than where it ends.")
+            break
 
     about = {k: v for k, v in {
         "name": (g.view or {}).get("name") or target.view_name, "description": (g.view or {}).get("description"),
@@ -587,10 +691,26 @@ async def profile_entity(ctx: ToolContext, args: dict) -> Any:
                 "evidence": "Has a description." if description else "No description is recorded."}]
     # A glossary term or a policy is itself what defines; it is not undefined.
     is_definition = any(l["role"] == "meaning" and raw_type in l["to"] for l in _link_types(g))
-    if meaning or (rec.get("meaning") and not is_definition):
+    # The platform's search returns only the view's kinds of entity, so a term
+    # outside them can't be listed: ask whether a definition link is there at all.
+    unlisted = None
+    meaning_links = [l for l in _link_types(g) if l["role"] == "meaning"]
+    if not meaning and meaning_links and not is_definition and _follows(ctx):
+        probe = P.all_of(P.is_urns([urn]), {"kind": "related", "axis": "neighbor",
+                                            "edgeTypes": [l["id"] for l in meaning_links]})
+        try:
+            if (await _search(ctx, probe, scope_mode="data_source", size=1)).get("hits"):
+                unlisted = meaning_links[0]
+        except (PlatformError, ToolFailed) as exc:
+            logger.info("definition probe failed: %s", exc)
+    if meaning or unlisted or (rec.get("meaning") and not is_definition):
         own = [m for m in meaning if m["via"] == "on"]
-        signals.append({"key": "defined", "label": "Defined", "state": "yes" if own else "partly" if meaning else "no",
+        signals.append({"key": "defined", "label": "Defined",
+                        "state": "yes" if own or unlisted else "partly" if meaning else "no",
                         "evidence": f"{own[0]['relationship']} {own[0]['entity']['name']}." if own
+                        else f"It has a {unlisted['name']} link, but search here can't list "
+                             f"{', '.join(g.plural(t) for t in unlisted['to']) or 'what it links to'}, "
+                             "so its name isn't shown." if unlisted
                         else f"Not itself; {'what it holds' if meaning[0]['via'] == 'inside' else 'what holds it'} "
                              f"is linked to {meaning[0]['entity']['name']}." if meaning
                         else "No business definition is linked to it."})
@@ -620,7 +740,14 @@ async def profile_entity(ctx: ToolContext, args: dict) -> Any:
                         "evidence": f"{(upstream or {}).get('total', 0):,} before it, "
                                     f"{(downstream or {}).get('total', 0):,} after it" if known
                         else "Nothing is recorded as feeding it or using it."})
+    if not _follows(ctx):
+        # Definitions and checks are reached by links, which aren't read here: unknown, not "no".
+        for sg in signals:
+            if sg["key"] in ("defined", "checked") and sg["state"] in ("no", "partly"):
+                sg.update(state="unknown", evidence="Not read here: its links lead outside this shared view.")
     missing = [s["evidence"] for s in signals if s["state"] == "no"]
+    if not _follows(ctx):
+        missing.append(_NOT_FOLLOWED)
 
     target_entity = {**_ent(node, g=g), "path": node.get("_path")}
     data = {
@@ -736,7 +863,8 @@ async def explain_derivation(ctx: ToolContext, args: dict) -> Any:
                   for r in linked if r["role"] == "meaning" and not r["reverse"]][:4]
     has_logic = bool(formula) or any(s.get("logic") or (s.get("via") or {}).get("detail")
                                      for p in paths for s in p["steps"])
-    notes = []
+    notes = [] if _follows(ctx) else ["Its definition isn't read here: this view is shared with you, and "
+                                      "links lead outside it."]
     if shown_on:
         notes.append(f"{name} has no flow of its own; it is shown on {shown_on['name']}, so this is how "
                      f"{shown_on['name']} is built.")
@@ -819,33 +947,90 @@ async def find_assets(ctx: ToolContext, args: dict) -> Any:
     terms = _terms(args)
     if not terms:
         raise ToolFailed("Say what to find (what), with a few synonyms.")
-    link_ids = [l["id"] for l in _link_types(g) if l["role"] in ("meaning", "belongs_to", "classified_as")]
-    children = [{"kind": "text", "value": t, "target": "any", "match": "substring"} for t in terms]
-    if link_ids:
-        children += [{"kind": "related", "axis": "neighbor", "edgeTypes": link_ids,
-                      "where": {"kind": "text", "value": t, "target": "name", "match": "substring"}}
-                     for t in terms]
-    match = P.validate(P.any_of(*children[:24]))
+    follows = _follows(ctx)
+    link_ids = [l["id"] for l in _link_types(g) if l["role"] in ("meaning", "belongs_to", "classified_as")] \
+        if follows else []
+    # One search per word, each bounded by the types here: an OR of free-text
+    # searches can outgrow what the graph database will read, and a view with
+    # no boundaries refuses a word on its own.
+    present = sorted(t for t, n in {**g.source_counts(), **g.type_counts()}.items() if n)
+    bound = {"kind": "entityType", "op": "in", "values": present} if present else None
+    searches = [P.validate(P.all_of({"kind": "text", "value": t, "target": "any", "match": "substring"}, bound))
+                for t in terms]
+    searches += [P.validate({"kind": "related", "axis": "neighbor", "edgeTypes": link_ids,
+                             "where": {"kind": "text", "value": t, "target": "name", "match": "substring"}})
+                 for t in terms[:3]] if link_ids else []
     title = f"Where to find {terms[0]}"
     step = ctx.turn.step(f"Looking for {terms[0]}")
-    ready_hits: list[dict] = []
-    if g.lineage_edge_types:
-        ends = _ends(_check_predicate(g))
-        product = P.any_of(ends, {"kind": "related", "axis": "ancestor", "where": ends})
+
+    async def one(predicate: dict) -> Any:
         try:
-            ready_page = await _search(ctx, P.all_of(match, product), scope_mode="data_source", size=12)
-            ready_hits = ready_page.get("hits") or []
+            return await _search(ctx, predicate, scope_mode="data_source", size=25)
         except (PlatformError, ToolFailed) as exc:
-            logger.info("find_assets: ready search failed: %s", exc)
-    data, summary, hits = await search_block(ctx, match, title=title, scope_mode="data_source", limit=25)
-    ctx.turn.finish_step(step, detail=f"{data['total']:,} found")
+            logger.info("find_assets: a search failed: %s", exc)
+            return exc
+
+    pages = await asyncio.gather(*(one(p) for p in searches))
+    answered = [p for p in pages if isinstance(p, dict)]
+    if not answered:
+        failed = pages[0]
+        ctx.turn.finish_step(step, status="error", detail="The search was refused")
+        raise ToolFailed(failed.for_model() if isinstance(failed, PlatformError) else str(failed))
+    hits: list[dict] = []
+    seen: set = set()
+    for page in answered:
+        for h in page.get("hits") or []:
+            urn = (h.get("node") or {}).get("urn")
+            if urn and urn not in seen:
+                seen.add(urn)
+                hits.append(h)
+    exact = len(answered) == len(pages) and all(
+        (p.get("totalCount") or 0) <= len(p.get("hits") or []) and p.get("countStatus") != "lowerBound"
+        and not p.get("deadlineExceeded") for p in answered)
+    total = len(hits) if exact else max([len(hits), *(p.get("totalCount") or 0 for p in answered)])
+
+    # What people use: where flow ends, or inside it — read for these matches in one search.
+    ready_urns: set = set()
+    if g.lineage_edge_types and hits:
+        ends = _ends(_check_predicate(g) if follows else None)
+        urns = [(h.get("node") or {}).get("urn") for h in hits][:64]
+        for product in ([P.any_of(ends, {"kind": "related", "axis": "ancestor", "where": ends}), ends]
+                        if follows else [ends]):
+            try:
+                page = await _search(ctx, P.all_of(P.is_urns(urns), product), scope_mode="data_source", size=64)
+                ready_urns = {(h.get("node") or {}).get("urn") for h in page.get("hits") or []}
+                break
+            except (PlatformError, ToolFailed) as exc:
+                logger.info("find_assets: ready search failed: %s", exc)
+    ready_hits = [h for h in hits if (h.get("node") or {}).get("urn") in ready_urns]
+    ctx.turn.finish_step(step, detail=f"{total:,}{'' if exact else '+'} found")
+
+    scope_mode = target.scope("data_source")["scopeMode"]
+    match = searches[0] if len(terms) == 1 else P.validate(P.any_of(*searches[:len(terms)]))
+    ref = ctx.state.add_result(label=title, predicate=match, workspace_id=target.workspace_id,
+                               data_source_id=target.data_source_id, view_id=target.view_id,
+                               scope_mode=scope_mode, total=total)
+    by_type = Counter(entity(h.get("node") or {}, g=g)["type"] for h in hits)
+    notes = [f"Looked for {', '.join(f'“{t}”' for t in terms)} one at a time; Advanced Search opens "
+             f"on “{terms[0]}”."] if len(terms) > 1 else []
+    data = {
+        "title": title, "total": total, "totalExact": exact,
+        "byType": [{"type": t, "label": g.type_label(t), "count": c} for t, c in by_type.most_common()]
+        if exact else [],
+        "byContainer": [], "resultRef": ref.id,
+        "query": {"predicate": searches[0], "scopeMode": scope_mode}, "notes": notes,
+        **_scope_fields(target),
+    }
+    summary = {"resultRef": ref.id, "total": total, "exact": exact,
+               "byType": [{"type": t, "count": c} for t, c in by_type.most_common()] if exact else None}
 
     why_order = ("Name", "Description", "Tagged", "Linked", "Its")
+    parts = _fine_types(g)
 
     def rank(h: dict) -> tuple:
         node = h.get("node") or {}
         why = _why(node, terms)
-        return (roles.is_check(node), not roles.is_critical(node),
+        return (roles.is_check(node), not roles.is_critical(node), node.get("entityType") in parts,
                 next((i for i, w in enumerate(why_order) if why.startswith(w)), 9),
                 str(node.get("displayName") or ""))
 
@@ -865,11 +1050,11 @@ async def find_assets(ctx: ToolContext, args: dict) -> Any:
     data["terms"] = terms
     ctx.turn.block("results", data)
     ctx.turn.add_actions([{"id": new_id("act"), "kind": "open_search", "label": "Open in Advanced Search",
-                           "payload": {"viewId": target.view_id, "predicate": match}}])
+                           "payload": {"viewId": target.view_id, "predicate": searches[0]}}])
     if items:
         ctx.turn.add_followups([f"Can I trust {items[0]['name']}?", f"How is {items[0]['name']} calculated?"])
     return {
-        **{k: v for k, v in summary.items() if k != "sample"},
+        **summary,
         "readyToUse": [{"name": i["name"], "type": i["type"], "why": i["why"]} for i in items
                        if i["group"] == "ready"] or None,
         "alsoMatches": [{"name": i["name"], "type": i["type"], "why": i["why"]} for i in items

@@ -138,6 +138,7 @@ def caveats(g) -> list[dict]:
                             "classified as hierarchy or lineage, and traces and impact questions can't "
                             "follow them. An administrator can assign one under Semantic layers."})
     elif g.schema is not None and (g.schema.get("entityTypes") or g.schema.get("relationshipTypes")):
+        present = {t for t, n in {**g.source_counts(), **g.type_counts()}.items() if n}
         if not g.containment_edge_types:
             out.append({"code": "no_containment",
                         "text": "Nothing here is recorded as containing anything else, so there is no "
@@ -146,6 +147,14 @@ def caveats(g) -> list[dict]:
             out.append({"code": "no_lineage",
                         "text": "No connection is recorded as lineage, so questions about what feeds "
                                 "what can't be answered."})
+        backwards = [r for r in roles.backwards_flow(g.schema) if set(r.get("from") or []) & present]
+        if backwards:
+            r = backwards[0]
+            readers = ", ".join(g.plural(t) for t in (r.get("from") or []) if t in present)
+            out.append({"code": "flow_against",
+                        "text": f"{r.get('name') or r.get('id')} points from the reader to what it reads, so "
+                                f"{readers} show up where flow begins rather than where it ends, and "
+                                "traces follow them the wrong way."})
         other = [r for r in g.schema.get("relationshipTypes") or [] if r.get("class") == "other"]
         if other:
             names = ", ".join(str(r.get("name") or r.get("id")) for r in other[:4])
