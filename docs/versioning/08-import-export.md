@@ -92,7 +92,11 @@ neither a web restart nor gunicorn's 120 s worker timeout touches it.
 slot kept for `package_inspect` jobs so an inspection never waits behind a long import. A slot
 claims through `job_lease.claim`: one transaction, `FOR UPDATE … SKIP LOCKED`, so a job goes to one
 worker however many pods poll. Inspections go first and publishes (a draft's, or its review's
-merge) next, since someone is waiting on each. Then comes the oldest job of a workspace running
+merge) next, since someone is waiting on each. A graph's publishes run one at a time: while a
+publish, a fork's review merge or a fork's update runs on a graph, that graph's other publishes
+stay queued, holding no slot, because each would only wait for the running job's lock. The
+general slots' claims are serialized by an advisory lock, so two pods can't both start one. Then
+comes the oldest job of a workspace running
 fewer than `GRAPHVER_JOBS_PER_WORKSPACE` (2), so one tenant queueing fifty imports does not hold
 every slot, and within it of a person running fewer than `GRAPHVER_JOBS_PER_USER` (1), so one
 person's ten large imports do not hold the workspace's share while a colleague's export waits. A

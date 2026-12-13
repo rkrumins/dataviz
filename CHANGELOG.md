@@ -9,6 +9,32 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — One graph's publishes no longer take every job slot
+
+### Fixed
+
+- **A graph's queued publishes wait without holding a job slot.**
+  - **Before:** publishes are claimed before other jobs, and a publish that finds its graph
+    busy keeps its slot while it waits, for up to `GRAPHVER_BOOTSTRAP_RETRY_BUDGET_SECS`
+    (600 s). With two slots per worker, two queued publishes of one busy graph held both, and
+    imports and exports of every other graph waited behind them.
+  - **Now:** while a publish, a fork's review merge or a fork's update runs on a graph, its
+    other publishes stay queued, holding no slot. Other graphs' jobs go ahead of them, and the
+    next publish starts when the running one ends. The lane's backlog metrics
+    (`versioning_jobs_claimable`, `versioning_jobs_oldest_claimable_seconds`) don't count a
+    publish waiting this way, so a long publish doesn't look like a lane falling behind.
+- **Two workers can't both start publishes of one graph.** The transfer lane's claims are now
+  taken one at a time, under an advisory lock, as the bootstrap lane's already were. Without
+  it, two workers claiming at once each took a publish of the same graph.
+
+### Known limitations
+
+- **A waiting publish's queue position doesn't count what it waits for.** It shows as queued,
+  with the jobs queued before it as ahead of it, not the running publish of its graph.
+- **Only jobs keep a publish waiting.** A publish small enough to run inside its request, or
+  a revert or restore, holds the graph's lock without a job. A publish claimed meanwhile still
+  waits for that lock in its slot, as before.
+
 ## [Unreleased] — A draft of a million changes opens on the canvas
 
 A draft that an import of half a million rows left unpublished never opened. Every web process
