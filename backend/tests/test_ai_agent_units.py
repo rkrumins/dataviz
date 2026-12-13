@@ -324,3 +324,23 @@ def test_one_edge_type_spelled_two_ways_is_one_connection():
                   introspection={"edgeTypeStats": [{"id": "RELATED", "count": 887}]})
     assert [(c["id"], c["count"]) for c in B._connections(g, g.schema)] == [("RELATED", 887)]
 
+
+
+@pytest.mark.parametrize("bad", [".", ".."])
+async def test_an_id_cannot_climb_the_platform_path(bad):
+    import httpx
+
+    from backend.ai_service.platform_client import PlatformClient, PlatformError
+
+    seen = []
+    transport = httpx.MockTransport(lambda request: seen.append(request.url.raw_path.decode()) or httpx.Response(200, json={}))
+    client = PlatformClient("http://viz:8000", "delegation", transport=transport)
+    try:
+        for call in (lambda: client.get_view(bad), lambda: client.get_node("ws", None, bad)):
+            with pytest.raises(PlatformError) as refused:
+                await call()
+            assert refused.value.status == 400
+        await client.get_view("a/../b")
+        assert seen == ["/api/v1/views/a%2F..%2Fb"]
+    finally:
+        await client.aclose()

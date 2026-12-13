@@ -72,6 +72,14 @@ def _with_meta(body: Any) -> dict:
     return out
 
 
+def _segment(value: str) -> str:
+    """One path segment, encoded; never ``.`` or ``..``, which would climb the path."""
+    text = str(value)
+    if text in (".", ".."):
+        raise PlatformError(400, "bad_request", f"{text!r} is not an id.")
+    return quote(text, safe="")
+
+
 class PlatformClient:
     """One person's view of the platform, for one turn."""
 
@@ -129,17 +137,17 @@ class PlatformClient:
         })
 
     async def get_view(self, view_id: str) -> dict:
-        return await self._call("GET", f"/api/v1/views/{quote(view_id, safe='')}")
+        return await self._call("GET", f"/api/v1/views/{_segment(view_id)}")
 
     async def view_library(self, view_id: str) -> dict:
         """The view's library — read here for ``canEdit``: may the caller change the view."""
-        return await self._call("GET", f"/api/v1/views/{quote(view_id, safe='')}/library")
+        return await self._call("GET", f"/api/v1/views/{_segment(view_id)}/library")
 
     async def list_workspaces(self) -> Any:
         return await self._call("GET", "/api/v1/admin/workspaces")
 
     async def list_data_sources(self, workspace_id: str) -> Any:
-        return await self._call("GET", f"/api/v1/admin/workspaces/{quote(workspace_id, safe='')}/data-sources")
+        return await self._call("GET", f"/api/v1/admin/workspaces/{_segment(workspace_id)}/data-sources")
 
     async def feature_values(self) -> dict:
         return await self._call("GET", "/api/v1/features/values", anonymous=True)
@@ -151,7 +159,7 @@ class PlatformClient:
 
     @staticmethod
     def _graph(ws: str, rest: str) -> str:
-        return f"/api/v1/{quote(ws, safe='')}/graph{rest}"
+        return f"/api/v1/{_segment(ws)}/graph{rest}"
 
     async def schema(self, ws: str, ds: Optional[str], *, view_id: Optional[str] = None) -> dict:
         """The data source's resolved schema, with the cache's ``meta`` kept
@@ -168,19 +176,19 @@ class PlatformClient:
         return _with_meta(body)
 
     async def get_ontology(self, ontology_id: str) -> dict:
-        return await self._call("GET", f"/api/v1/admin/ontologies/{quote(ontology_id, safe='')}")
+        return await self._call("GET", f"/api/v1/admin/ontologies/{_segment(ontology_id)}")
 
     async def get_catalog_item(self, item_id: str) -> dict:
-        return await self._call("GET", f"/api/v1/admin/catalog/{quote(item_id, safe='')}")
+        return await self._call("GET", f"/api/v1/admin/catalog/{_segment(item_id)}")
 
     async def get_node(self, ws: str, ds: Optional[str], urn: str, *, view_id: Optional[str] = None) -> dict:
-        return await self._call("GET", self._graph(ws, f"/nodes/{quote(urn, safe='')}"),
+        return await self._call("GET", self._graph(ws, f"/nodes/{_segment(urn)}"),
                                 params={"dataSourceId": ds, "viewId": view_id})
 
     async def ancestors(self, ws: str, ds: Optional[str], urn: str, *,
                         view_id: Optional[str] = None, limit: int = 12) -> list[dict]:
         """The containers *urn* sits in, parent first."""
-        body = await self._call("GET", self._graph(ws, f"/nodes/{quote(urn, safe='')}/ancestors"),
+        body = await self._call("GET", self._graph(ws, f"/nodes/{_segment(urn)}/ancestors"),
                                 params={"dataSourceId": ds, "viewId": view_id, "limit": limit})
         if isinstance(body, dict):
             body = body.get("items") or body.get("nodes") or body.get("ancestors") or []
