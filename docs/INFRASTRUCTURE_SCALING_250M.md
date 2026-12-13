@@ -113,7 +113,7 @@ Provision **4 TB SSD** (≈33% utilized at target; Cloud SQL storage autogrows b
 | Per shard (÷3, balanced placement) | **~70 GB** |
 | Largest single graph (50M elements, must fit one shard) | ~45 GB ✓ |
 
-Per-pod `maxmemory 90gb` on 128 GB machines gives ~28% headroom per shard. Not every graph must be resident — FalkorDB is an evictable cache with per-provider RAM budgets (`GRAPHVER_FALKOR_MAX_RESIDENT` / `GRAPHVER_FALKOR_BUDGETS`, dormant by default); enable it at this scale (§4.5) so cold graphs are dropped and rebuilt on demand instead of forcing full residency.
+Per-pod `maxmemory 90gb` on 128 GB machines gives ~28% headroom per shard. Not every graph must be resident: FalkorDB is a cache of Postgres. Turn on Graph residency at this scale (Admin → Features), so idle graphs are unloaded and loaded again when next needed instead of forcing full residency ([SCALING_CONCURRENT_USERS.md](SCALING_CONCURRENT_USERS.md) §5.7).
 
 ---
 
@@ -302,7 +302,7 @@ Sizing rationale: `maxmemory 90gb` ≈ 70% of the 128 GB node — the remainder 
 | `AGGREGATION_MAX_PAIRS_PER_PAGE` | `200000` (default) | Bounds high-fan-in hub pages |
 | `GRAPHVER_FALKOR_MAX_RESIDENT` / `GRAPHVER_FALKOR_BUDGETS` | — | No longer acted on. Turn on **Graph residency** (Admin → Features) and give every shard a `maxmemory`, so FalkorDB keeps the working set, not the full 250M corpus ([17 §16](versioning/17-forks-and-residency.md#16-turning-residency-on)) |
 | `GRAPHVER_PROJECTION_CONCURRENCY` | `8` (default; raise with worker CPU) | Keeps hundreds of graphs' projections caught up |
-| `GRAPHVER_READ_MAX_LAG` | `-1` (default: the key serves the version it last published while it catches up or rebuilds) — `0` for strict head-only reads | Governs FalkorDB-vs-Postgres read freshness fallback |
+| `GRAPHVER_READ_MAX_LAG` | `-1` (default: for a graph that reads in place or switch when ready, the key serves the version it last published while it catches up or rebuilds) — `0` for strict head-only reads | Governs FalkorDB-vs-Postgres read freshness fallback. In the default read mode, Always the latest, a graph behind its head reads from Postgres whatever this says: set the platform's read mode to Keep serving, update in place ([SCALING_CONCURRENT_USERS.md](SCALING_CONCURRENT_USERS.md) §7.5) |
 
 ### 4.6 Failure behavior (delta vs FALKORDB_DEPLOYMENT §5)
 
@@ -412,8 +412,7 @@ Phased, each gate verifiable before the next:
 | `GRAPHVER_POOL_SIZE` / `GRAPHVER_POOL_MAX_OVERFLOW` | per tier | 10 / 5 (defaults) |
 | `GRAPHVER_INGEST_BATCH_SIZE` / `GRAPHVER_PROJECTION_BATCH_SIZE` | ingest/projection tiers | 10000 |
 | `GRAPHVER_PROJECTION_CONCURRENCY` | projection worker | 8 |
-| `GRAPHVER_READ_MAX_LAG` | web tiers | -1 (serve the last published version while updating) |
-| `GRAPHVER_FALKOR_MAX_RESIDENT` / `GRAPHVER_FALKOR_BUDGETS` | projection worker | ≈ shard `maxmemory` × 0.8 per provider |
+| `GRAPHVER_READ_MAX_LAG` | web tiers | -1 (with the platform's read mode set to Keep serving, update in place: serve the last published version while updating) |
 | `FALKORDB_MODE` | every tier that reads or writes FalkorDB (web, workers, projection) | `cluster` |
 | `FALKORDB_CLUSTER_NODES` | same | three shard-0 pod DNS names |
 | `FALKORDB_TLS_*` | same | per security posture |

@@ -381,7 +381,7 @@ controlled**. Two independent reasons:
    source's reads to FalkorDB only while `projection_watermark(...)["fresh"]`
    holds; otherwise they come from Postgres, which has no `:AGGREGATED` rows by
    construction. So `observed_aggregated == 0` for a perfectly healthy source.
-   That is not rare — LRU eviction under a per-provider RAM budget, a repoint,
+   That is not rare — Graph residency unloading an idle graph, a repoint,
    and an unfaithful-seed hold all clear the watermark, the last of them
    indefinitely. `stats_stale` does not help: an evicted source is polled on
    schedule, so its counts are fresh, just measured elsewhere. Raw drift is no

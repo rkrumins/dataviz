@@ -40,7 +40,7 @@ This spec is a ground-up re-derivation for the *operating* scale, not the theore
 | Versioned views | ~3,000 (~500 actively-edited draft branches) |
 | Versioned rows in Cloud SQL | ~135M node/edge version rows + ~45M heads + ~150K commits (3× history amplification) |
 | Interactive read P99 | canvas bootstrap / neighbors < 400 ms; trace depth ≤ 5 < 1 s |
-| View freshness (projection lag) | how far the version reads are served at (`served`) is behind committed `main`, and for how long — the user-facing SLO. Reads stay on FalkorDB at the last published version meanwhile (`GRAPHVER_READ_MAX_LAG=-1`) |
+| View freshness (projection lag) | how far the version reads are served at (`served`) is behind committed `main`, and for how long — the user-facing SLO. Meanwhile, in the default read mode, that graph's reads go to Cloud SQL; Keep serving, update in place keeps them on FalkorDB at the last published version ([SCALING_CONCURRENT_USERS.md](SCALING_CONCURRENT_USERS.md) §7.5) |
 | Availability | Zone loss: no read outage; Cloud SQL regional sync-HA; control plane + workers ≥ 2 across zones |
 | Utilization ceiling | ≤ 65% of provisioned CPU/RAM/connections at target — headroom is part of the spec |
 
@@ -115,7 +115,7 @@ A stateless async worker sustains ~50–120 medium-req/s before CPU (Pydantic se
 | Per shard (÷3, keyslot placement) | **~22 GB** |
 | Largest single graph (~8M elements, must fit one shard) | ~8 GB ✓ |
 
-With per-shard `maxmemory 40 GB` on 64 GB nodes, a shard runs ~55% full at target — headroom for skew, the largest single graph, and growth. Cold graphs are evicted (`GRAPHVER_FALKOR_BUDGETS`) and rebuilt from Cloud SQL on demand.
+With per-shard `maxmemory 40 GB` on 64 GB nodes, a shard runs ~55% full at target — headroom for skew, the largest single graph, and growth. With Graph residency on (Admin → Features), idle graphs are unloaded and loaded again from Cloud SQL when next needed ([SCALING_CONCURRENT_USERS.md](SCALING_CONCURRENT_USERS.md) §5.7).
 
 ### 2.3 Versioning → Cloud SQL (the dominant store)
 
@@ -360,7 +360,7 @@ PVC **250 Gi** per pod (`hyperdisk-balanced`) ≈ 8× `maxmemory` for AOF/RDB gr
 | `REDIS_CACHE_*` (legacy `CACHE_REDIS_URL`) | `synodic-redis-cache` (§6) | **Required** — the provider's ancestor/idempotency cache needs cross-slot SCAN/pipelines a cluster can't serve; without it the provider runs cache-disabled and (per ADR-020/ADR-022) refuses to co-locate on FalkorDB |
 | `GRAPHVER_FALKOR_BUDGETS` / `GRAPHVER_FALKOR_MAX_RESIDENT` | — | No longer acted on. Turn on **Graph residency** (Admin → Features) and give every shard a `maxmemory`, so FalkorDB keeps the ~40M working set, not the full 45M+growth corpus ([17 §16](versioning/17-forks-and-residency.md#16-turning-residency-on)) |
 | `AGGREGATION_SHARD_RESERVE_PCT` | `20` (default) | Share of a shard's `maxmemory` a rebuild must leave free: the write budget reads the owning shard's `used_memory` before storing rollups and refuses, naming the shortfall, rather than filling it |
-| `GRAPHVER_READ_MAX_LAG` | `-1` (the default) | How many versions behind its head a graph's FalkorDB key may still serve reads of `main`. `-1` keeps reads on the key at its last published version, complete, while a large import or rebuild lands, and the view says a newer version is coming. `0` sends every read the key is behind for to Cloud SQL, which composes the whole graph per read: during a large import, reads of that graph slow down, shed (`429`/`503 graph_read_busy`), and lose their lineage summaries |
+| `GRAPHVER_READ_MAX_LAG` | `-1` (the default) | For a graph that reads in place or switch when ready: how many versions behind its head its FalkorDB key may still serve reads of `main`. `-1` keeps reads on the key at its last published version, complete, while a large import or rebuild lands, and the view says a newer version is coming. `0` sends every read the key is behind for to Cloud SQL, which composes the whole graph per read: during a large import, reads of that graph slow down, shed (`429`/`503 graph_read_busy`), and lose their lineage summaries. In the default read mode, Always the latest, every graph behind its head reads that way whatever this says: at this scale, set the platform's read mode to Keep serving, update in place ([SCALING_CONCURRENT_USERS.md](SCALING_CONCURRENT_USERS.md) §7.5) |
 
 ### 7.4 Placement & rebuild
 
@@ -459,7 +459,6 @@ Phased; each gate verifiable before the next.
 | `REDIS_STREAMS_HOST`/`_PORT`/`_DB`/`_PASSWORD`/`_TLS_*` | all backend tiers | `synodic-redis-coord` (managed); legacy `REDIS_URL` still works, role-scoped to `STREAMS` |
 | `REDIS_CACHE_HOST`/`_PORT`/`_DB`/`_PASSWORD`/`_TLS_*` | all graph-touching tiers | `synodic-redis-cache` (managed); legacy `CACHE_REDIS_URL` still works, role-scoped to `CACHE` |
 | `FALKORDB_MODE` / `FALKORDB_CLUSTER_NODES` | web + projection | `cluster` / 3 shard-0 DNS names |
-| `GRAPHVER_FALKOR_BUDGETS` / `_MAX_RESIDENT` | projection worker | ≈ shard `maxmemory` × 0.8 per provider |
 | `GRAPHVER_PROJECTION_CONCURRENCY` | projection worker | `8` |
-| `GRAPHVER_READ_MAX_LAG` | web tiers | `-1` (the default: serve the last published version while the next lands) |
+| `GRAPHVER_READ_MAX_LAG` | web tiers | `-1` (the default: with the platform's read mode set to Keep serving, update in place, serve the last published version while the next lands) |
 | `IMPORT_COMMIT_WINDOW` | import worker | `10000` (default) |

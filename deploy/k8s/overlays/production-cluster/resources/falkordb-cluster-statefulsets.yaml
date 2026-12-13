@@ -110,7 +110,8 @@ spec:
             # larger machine type — do not raise maxmemory past the formula.
             #
             # noeviction: Redis must never silently evict a graph key —
-            # eviction is the app's job (GRAPHVER_FALKOR_BUDGETS, doc §7.3).
+            # unloading graphs is the app's job (Graph residency,
+            # docs/SCALING_CONCURRENT_USERS.md §5.7).
             #
             # OMP_THREAD_COUNT 1 keeps one query from spawning a thread per
             # core inside the engine; EFFECTS_THRESHOLD 0 makes every write
