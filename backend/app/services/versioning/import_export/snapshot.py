@@ -32,7 +32,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
-from sqlalchemy import Text, any_, bindparam, cast, func, select, text
+from sqlalchemy import Text, any_, bindparam, cast, func, select, text, true
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.compiler import compiles
@@ -507,28 +507,38 @@ class Snapshot:
                                points: Mapping[str, Sequence[int]]) -> Dict[str, List[str]]:
         """``{entity id: [content hash, …]}``, newest first: the versions of ``entity_ids`` that
         published imports made (:meth:`import_points`), top layer first. A deletion is no version to
-        hold. One read per layer, on the per-entity index, over the seqs its imports span."""
+        hold. One read per layer: a backward probe of ``ix_*_entity_hist`` per id over the seqs its
+        imports span (as :func:`~..service._latest_versions`), so it costs what those ids hold
+        there, never what the rest of the graph, or another graph, made then."""
         ids = [e for e in dict.fromkeys(entity_ids) if e]
         out: Dict[str, List[str]] = {}
         if not ids:
             return out
         model = _model(kind)
+        each = func.unnest(bindparam("ids", type_=ARRAY(Text))).table_valued("e").render_derived(name="i")
         async with _session() as s:
             for layer in reversed(self.layers):
                 seqs = points.get(layer.branch_id) if isinstance(layer, VersionLayer) else None
                 if not seqs:
                     continue
                 wanted = set(seqs)
-                stmt = (select(model.entity_id, model.content_hash, model.commit_seq)
+                came = (select(model.content_hash.label("h"), model.commit_seq.label("seq"))
                         .where(model.graph_id == layer.graph_id, model.branch_id == layer.branch_id,
-                               model.entity_id == _ANY, model.op != "delete",
+                               model.entity_id == each.c.e, model.op != "delete",
                                model.commit_seq.between(min(seqs), max(seqs)))
-                        .order_by(model.entity_id, model.commit_seq.desc()))
+                        .order_by(model.commit_seq.desc())
+                        .lateral("v"))
+                stmt = select(each.c.e, came.c.h, came.c.seq).select_from(each.join(came, true()))
                 for chunk in _chunks(ids, _LOOKUP_CHUNK):
+                    found: Dict[str, List[Tuple[int, str]]] = {}
                     for eid, h, seq in (await s.execute(stmt, {"ids": list(chunk)})).all():
-                        seen = out.setdefault(eid, []) if seq in wanted else None
-                        if seen is not None and h not in seen:
-                            seen.append(h)
+                        if seq in wanted:
+                            found.setdefault(eid, []).append((seq, h))
+                    for eid, made in found.items():
+                        seen = out.setdefault(eid, [])
+                        for _seq, h in sorted(made, reverse=True):
+                            if h not in seen:
+                                seen.append(h)
         return out
 
     def _branches(self) -> Dict[str, List[str]]:
