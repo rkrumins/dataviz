@@ -685,8 +685,12 @@ export function useGraphHydration(options?: UseGraphHydrationOptions): UseGraphH
     // canvas, wiping that not-yet-saved node (it doesn't exist server-side
     // yet, so the refetch wouldn't bring it back).
     const activeChangeSet = useBranchStore((s) => s.activeChangeSet)
+    // Not for a change set made of what a draft too large to list did to the nodes already loaded:
+    // each answer about newly loaded nodes finds creates that are drawn already, and reloading for
+    // them loaded new ones to ask about — a canvas cleared and loaded again for as long as the draft
+    // had new entities to find.
     const committedDeltaKey = useMemo(
-        () => (isDraft ? committedCreatesOf(activeChangeSet).key : ''),
+        () => (isDraft && !activeChangeSet?.visibleOnly ? committedCreatesOf(activeChangeSet).key : ''),
         [isDraft, activeChangeSet],
     )
     // Content-stable keys for the hydration effect deps: the schema store

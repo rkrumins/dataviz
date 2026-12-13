@@ -424,6 +424,9 @@ export interface DiffVsMainResponse {
   added: DiffEntry[]
   removed: DiffEntry[]
   modified: DiffEntry[]
+  /** The slim diff (`payloads=changes`) of a draft past the tree's cap: how many entities and
+   *  relationships it changes, the lists empty — its change list lists them. */
+  tooLarge?: { changed: number; limit: number } | null
 }
 
 /** One row of the hierarchical diff. `kind`: a `container` (expandable, nests changed
@@ -1320,8 +1323,10 @@ function versioningError(status: number, detail: RefusalDetail, fallback: string
       : d
       ? JSON.stringify(d)
       : fallback
-  // The status rides along: a 4xx is an answer (the request was not applied), a 5xx may not be.
-  return Object.assign(new Error(msg), { status })
+  // The status rides along: a 4xx is an answer (the request was not applied), a 5xx may not be;
+  // and the refusal's type, which says which (a change list still being prepared, or one that
+  // couldn't be).
+  return Object.assign(new Error(msg), { status, type: d?.type })
 }
 
 const base = (wsId: string) => `/api/v1/${wsId}/versioning`

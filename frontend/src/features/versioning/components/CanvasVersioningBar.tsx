@@ -54,6 +54,8 @@ import { BRANCH_VOCAB, ownerName } from '../model/branchVocab'
 import { AggregationSyncChip } from './AggregationSyncChip'
 import { BootstrapProgress } from './BootstrapProgress'
 import { EnableVersioningFlow } from './EnableVersioningFlow'
+import { DraftOverview } from './DraftOverview'
+import type { ChangeListInitialFilter } from './ChangeList'
 import { BranchSwitcher } from './BranchSwitcher'
 import { PullBeforeMergeBanner } from './PullBeforeMergeBanner'
 import { ReadRouteChip } from './ReadRouteChip'
@@ -117,6 +119,11 @@ export function CanvasVersioningBar({
 
   const [showPublish, setShowPublish] = useState(false)
   const [panelTab, setPanelTab] = useState<ViewPanelTab | null>(null)
+  // What the draft's changes open narrowed to: an overview line asked for them.
+  const [changesFilter, setChangesFilter] = useState<ChangeListInitialFilter | null>(null)
+  const openChanges = (filter?: ChangeListInitialFilter) => { setChangesFilter(filter ?? null); setPanelTab('changes') }
+  // The overview of a large draft, hidden by its reader until the draft is opened again.
+  const [overviewHidden, setOverviewHidden] = useState<string | null>(null)
   // A comparison of two revisions to open History on, and a revision to export as it was.
   const [compare, setCompare] = useState<CompareRequest | null>(null)
   const [exportAt, setExportAt] = useState<number | null>(null)
@@ -163,10 +170,14 @@ export function CanvasVersioningBar({
   // Slim: modified entities by id alone — the bar counts changes and rings nodes, and never reads
   // a modified entity's payloads, which a large draft would ship by the hundred megabytes.
   const diffQ = useDiffVsMain(workspaceId, graphId, isDraft ? branchId : null, { slim: true })
-  // Past the tree's cap the slim diff is refused (409): the draft's compact change index — about
-  // 70 bytes a change, no payloads — rings its nodes and finds what it created instead. Its
-  // removed nodes, which only a payload can draw, go undrawn (no ghosts).
-  const large = diffQ.error instanceof DiffTooLargeError
+  // Past the tree's cap the slim diff lists nothing and says how many the draft changes (`tooLarge`;
+  // an older server refuses it, 409): the draft's compact change index — about 70 bytes a change, no
+  // payloads — rings its nodes and finds what it created instead. Its removed nodes, which only a
+  // payload can draw, go undrawn (no ghosts).
+  const large = diffQ.error instanceof DiffTooLargeError || !!diffQ.data?.tooLarge
+  // How many it changes, at once: shown, and offered for publishing, while its counts are made.
+  const draftTotal = diffQ.data?.tooLarge?.changed
+    ?? (diffQ.error instanceof DiffTooLargeError ? diffQ.error.changed : undefined)
   const draftOrigin = useMemo(() => (isDraft && branchId ? { branchId } : null), [isDraft, branchId])
   // Its counts come from the change list's summary, small at any size, so the index — up to
   // megabytes — never holds them up, and failing costs the rings alone.
@@ -185,7 +196,10 @@ export function CanvasVersioningBar({
       const counts = countsQ.data?.counts
       const index = indexQ.data?.truncated ? visibleIndex : indexQ.data
       // A listed index counts its own entries; one too large to list, by the summary's counts.
-      if (index && (!index.truncated || counts)) return fromChangeIndex(index, { source: 'branch', branchId }, counts)
+      if (index && (!index.truncated || counts)) {
+        const set = fromChangeIndex(index, { source: 'branch', branchId }, counts)
+        return index === visibleIndex ? { ...set, visibleOnly: true } : set
+      }
       return counts ? fromChangeCounts(counts) : EMPTY_CHANGE_SET
     }
     return diffQ.data ? fromDiffVsMain(diffQ.data, branchId) : EMPTY_CHANGE_SET
@@ -195,7 +209,10 @@ export function CanvasVersioningBar({
   const canStep = useChangeNavigatorStore((s) => s.canReveal)
   // New entities a curated view could not draw: it draws a page of what the draft created.
   const createdNotLoaded = useCanvasStore((s) => s.createdRootsNotLoaded)
-  const loadingChanges = diffQ.isLoading || (large && countsQ.isLoading)
+  const loadingChanges = diffQ.isLoading || (large && countsQ.isLoading && draftTotal == null)
+  const counted = changeCount > 0 ? <ChangeCountChips changeSet={changeSet} /> : (
+    <span className="text-xs font-semibold text-ink tabular-nums">{(draftTotal ?? 0).toLocaleString()} changes</span>
+  )
   // A busy or timed-out count is not "no changes": it says so, with a retry.
   const changesFailed = large ? countsQ.isError : diffQ.isError
   const retryChanges = () => {
@@ -464,7 +481,7 @@ export function CanvasVersioningBar({
                 {/* The distinction the whole draft model hinges on — saved to
                     the draft vs. not saved at all — was spelled out in OS
                     chrome after a one-second wait. */}
-                {changeCount > 0 ? (
+                {changeCount > 0 || (draftTotal ?? 0) > 0 ? (
                   <HoverTip
                     className="inline-flex"
                     label={`Saved to this ${BRANCH_VOCAB.draft.toLowerCase()}, not published yet`}
@@ -477,12 +494,12 @@ export function CanvasVersioningBar({
                         changeListSource(workspaceId, graphId, { branchId }), { scope: 'saved' })}
                         aria-label="Step through the saved changes on the canvas"
                         className="flex items-center gap-1.5 rounded-lg px-1 -mx-1 hover:bg-black/[0.04] dark:hover:bg-white/[0.06]">
-                        <ChangeCountChips changeSet={changeSet} />
+                        {counted}
                         <span className="text-[11px] text-ink-muted/80">in branch</span>
                       </button>
                     ) : (
                       <span className="flex items-center gap-1.5">
-                        <ChangeCountChips changeSet={changeSet} />
+                        {counted}
                         <span className="text-[11px] text-ink-muted/80">in branch</span>
                       </span>
                     )}
@@ -495,7 +512,8 @@ export function CanvasVersioningBar({
                 ) : uncommitted === 0 && viewChangeCount === 0 ? (
                   <span className="text-xs">No changes yet</span>
                 ) : null}
-                {createdNotLoaded > 0 && (
+                {/* Counted among what is loaded alone, for a draft too large to list: no measure of what isn't. */}
+                {createdNotLoaded > 0 && !changeSet.visibleOnly && (
                   <HoverTip
                     className="inline-flex"
                     label={`${createdNotLoaded.toLocaleString()} more new ${createdNotLoaded === 1 ? 'entity isn’t' : 'entities aren’t'} drawn here`}
@@ -503,7 +521,7 @@ export function CanvasVersioningBar({
                   >
                     <button
                       type="button"
-                      onClick={() => setPanelTab('changes')}
+                      onClick={() => openChanges()}
                       className="inline-flex items-center rounded-md border border-emerald-500/25 bg-emerald-500/[0.06] px-1.5 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/[0.12] transition-colors"
                     >
                       +{createdNotLoaded.toLocaleString()} new
@@ -577,7 +595,7 @@ export function CanvasVersioningBar({
                 its cluster that said nothing on hover. */}
             {/* Offered once there is something to publish: changes saved on the draft, views it
                 changes, or edits still staged (the dialog then offers to save them first). */}
-            {!readOnlyDraft && (loadingChanges || changeCount > 0 || viewChangeCount > 0 || uncommitted > 0) && (
+            {!readOnlyDraft && (loadingChanges || changeCount > 0 || (draftTotal ?? 0) > 0 || viewChangeCount > 0 || uncommitted > 0) && (
             <HoverTip
               className="inline-flex"
               label={`Send this draft to the ${BRANCH_VOCAB.published.toLowerCase()} version everyone sees`}
@@ -615,6 +633,18 @@ export function CanvasVersioningBar({
         )}
       </div>
 
+      {/* Too many changes to draw at once: what they are, a click from the list. */}
+      {isDraft && branchId && large && overviewHidden !== branchId && ((draftTotal ?? 0) > 0 || countsQ.isSuccess) && (
+        <DraftOverview
+          total={draftTotal ?? countsQ.data?.total}
+          summary={countsQ.data}
+          failed={countsQ.isError}
+          onRetry={retryChanges}
+          onOpen={openChanges}
+          onHide={() => setOverviewHidden(branchId)}
+        />
+      )}
+
       {isDraft && branchId && graphId && behindMain && (
         <PullBeforeMergeBanner
           wsId={workspaceId}
@@ -634,6 +664,7 @@ export function CanvasVersioningBar({
           graphId={graphId}
           branchId={branchId}
           changeSet={changeSet}
+          changedTotal={draftTotal}
           onClose={() => setShowPublish(false)}
           canPublishDraft={manageable}
           canPublish={draftAccess.canPublish}
@@ -663,8 +694,9 @@ export function CanvasVersioningBar({
           initialTab={panelTab}
           canManage={canManage}
           compare={compare}
-          onExport={(seq) => { setPanelTab(null); setCompare(null); setExportAt(seq) }}
-          onClose={() => { setPanelTab(null); setCompare(null) }}
+          changesFilter={changesFilter}
+          onExport={(seq) => { setPanelTab(null); setCompare(null); setChangesFilter(null); setExportAt(seq) }}
+          onClose={() => { setPanelTab(null); setCompare(null); setChangesFilter(null) }}
         />
       )}
       {exportAt != null && graphId && dataSourceId && (
