@@ -317,17 +317,12 @@ def test_a_drafts_batches_read_only_the_heads_they_name():
                "empty": service_mod._HASH_EMPTY}
         assert await _rows_read(service_mod._CAS_HEADS, cas, "entity_heads") <= 2 * BATCH
         assert await _generic_work(service_mod._CAS_HEADS, cas) <= WORK_MAX
-        tgts = [f"N{i + 1}" for i in range(BATCH)]
-        for end, keys in (("source", ids), ("target", tgts)):
-            # Planned for its keys whatever the connection's plan mode (test_a_pair_lookup_is_planned_
-            # for_its_keys_on_any_connection): the keys' heads or, Postgres sure the draft is small
-            # (as where its statistics don't know it), one walk of the draft. Never one a pair.
-            by_end = {"g": gid, "b": draft, "keys": keys}
-            assert await _rows_read(snapshot._PAIRS[end], by_end, "entity_heads") <= 2 * BATCH
-            assert await _steady(snapshot._PAIRS[end], by_end) <= 2 * BATCH + 2 * N
+        pairs = {"g": gid, "b": draft, "srcs": ids, "tgts": [f"N{i + 1}" for i in range(BATCH)]}
+        assert await _rows_read(snapshot._PAIRS, pairs, "entity_heads") <= 2 * BATCH
+        assert await _generic_work(snapshot._PAIRS, pairs) <= WORK_MAX
         # Still the right answers: every pair's edge, through the draft's heads.
         snap = await snapshot.open_snapshot(graph_id=gid, branch_id=draft)
-        found = await snap.edges_by_pairs(zip(ids, tgts))
+        found = await snap.edges_by_pairs(zip(pairs["srcs"], pairs["tgts"]))
         assert found == {(f"N{i}", f"N{i + 1}", "FLOWS_TO"): f"E{i}" for i in range(BATCH)}
     _run(case)
 
@@ -440,6 +435,43 @@ def test_a_big_graph_in_a_crowded_partition_is_never_read_once_a_key():
     _run(case)
 
 
+def _node(i, name):
+    return {"kind": "node", "urn": f"urn:{i}", "entityType": "Table", "displayName": name}
+
+
+def _edge(src, tgt):
+    return {"kind": "edge", "edgeType": "FLOWS_TO", "sourceUrn": f"urn:{src}", "targetUrn": f"urn:{tgt}"}
+
+
+@contextlib.asynccontextmanager
+async def _importer(svc, graph_id: str, branch_id: str):
+    """``run(mode, lines)``: import ``lines`` (NDJSON records, :func:`_node`, :func:`_edge`) into
+    the branch, reconciled by ``mode``: its summary's counts, and the reads it made on the versioned
+    store by a list of keys (:func:`_key_reads`)."""
+    root = tempfile.mkdtemp(prefix="bounded-")
+    store = LocalFsObjectStore(root)
+    ie = ImportExportService(versioning=svc, store=store)
+
+    async def run(mode, lines):
+        key = storage_key("ws1", graph_id, os.urandom(4).hex(), "source.ndjson")
+
+        async def body():
+            yield ("\n".join(json.dumps(x) for x in lines) + "\n").encode()
+
+        await store.put_stream(key, body())
+        job = await ie.create_import_job(workspace_id="ws1", data_source_id=graph_id, graph_id=graph_id,
+                                         actor="alice", import_format="ndjson", source_uri=key,
+                                         reconcile_mode=mode, branch_id=branch_id)
+        with _key_reads() as reads:
+            summary = await ImportWorker(svc, store).run(job["job_id"])
+        return {k: summary[k] for k in ("new", "updated", "unchanged", "deleted", "invalid")}, reads
+
+    try:
+        yield run
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def test_an_imports_key_reads_never_read_the_graph_once_a_key(monkeypatch):
     monkeypatch.setattr(config, "IMPORT_COMMIT_WINDOW", BATCH)
 
@@ -448,42 +480,19 @@ def test_an_imports_key_reads_never_read_the_graph_once_a_key(monkeypatch):
 
     monkeypatch.setattr(import_worker, "_analyze_graph", stale)
 
-    def node(i, name):
-        return {"kind": "node", "urn": f"urn:{i}", "entityType": "Table", "displayName": name}
-
-    def edge(src, tgt):
-        return {"kind": "edge", "edgeType": "FLOWS_TO", "sourceUrn": f"urn:{src}", "targetUrn": f"urn:{tgt}"}
-
     async def case(svc):
         gid, _main, draft, crowd = await _crowded_graph(svc)
-        root = tempfile.mkdtemp(prefix="bounded-")
-        store = LocalFsObjectStore(root)
-        ie = ImportExportService(versioning=svc, store=store)
-
-        async def run(mode, lines):
-            key = storage_key("ws1", gid, os.urandom(4).hex(), "source.ndjson")
-
-            async def body():
-                yield ("\n".join(json.dumps(x) for x in lines) + "\n").encode()
-
-            await store.put_stream(key, body())
-            job = await ie.create_import_job(workspace_id="ws1", data_source_id=gid, graph_id=gid,
-                                             actor="alice", import_format="ndjson", source_uri=key,
-                                             reconcile_mode=mode, branch_id=draft)
-            with _key_reads() as reads:
-                summary = await ImportWorker(svc, store).run(job["job_id"])
-            return {k: summary[k] for k in ("new", "updated", "unchanged", "deleted", "invalid")}, reads
-
         try:
-            # Every node renamed, every edge as it was, and new nodes, each with an edge to it.
-            summary, reads = await run("upsert", [
-                *(node(f"N{i}", f"N{i}!") for i in range(N)), *(edge(f"N{i}", f"N{i + 1}") for i in range(N - 1)),
-                *(node(f"M{i}", "M") for i in range(BATCH)), *(edge(f"N{i}", f"M{i}") for i in range(BATCH))])
-            assert summary == {"new": 2 * BATCH, "updated": N, "unchanged": N - 1, "deleted": 0, "invalid": 0}, summary
-            # Half the graph: the rest, the new nodes and every edge at them deleted.
-            half = N // 2
-            summary, replaced = await run("replace", [
-                *(node(f"N{i}", f"N{i}!") for i in range(half)), *(edge(f"N{i}", f"N{i + 1}") for i in range(half - 1))])
+            async with _importer(svc, gid, draft) as run:
+                # Every node renamed, every edge as it was, and new nodes, each with an edge to it.
+                summary, reads = await run("upsert", [
+                    *(_node(f"N{i}", f"N{i}!") for i in range(N)), *(_edge(f"N{i}", f"N{i + 1}") for i in range(N - 1)),
+                    *(_node(f"M{i}", "M") for i in range(BATCH)), *(_edge(f"N{i}", f"M{i}") for i in range(BATCH))])
+                assert summary == {"new": 2 * BATCH, "updated": N, "unchanged": N - 1, "deleted": 0, "invalid": 0}, summary
+                # Half the graph: the rest, the new nodes and every edge at them deleted.
+                half = N // 2
+                summary, replaced = await run("replace", [
+                    *(_node(f"N{i}", f"N{i}!") for i in range(half)), *(_edge(f"N{i}", f"N{i + 1}") for i in range(half - 1))])
             assert summary == {"new": 0, "updated": 0, "unchanged": 2 * half - 1,
                                "deleted": 2 * (N - half + BATCH), "invalid": 0}, summary
             assert len(reads) >= 3 and len(replaced) >= 3, (list(reads), list(replaced))
@@ -492,78 +501,43 @@ def test_an_imports_key_reads_never_read_the_graph_once_a_key(monkeypatch):
             over.update(await _over(replaced, most))
             assert not over, _report(over)
         finally:
-            shutil.rmtree(root, ignore_errors=True)
             await _uncrowd(crowd)
     _run(case)
 
 
-#: Postgres reading every table without an index (``SET LOCAL``): what it does with the one it takes
-#: when the statistics cost them all alike.
-_NO_INDEXES = ("enable_indexscan = off", "enable_indexonlyscan = off", "enable_bitmapscan = off")
+def test_an_imports_windows_refresh_the_statistics_as_they_grow_its_draft(monkeypatch):
+    """An import refreshes the planner's statistics of its graph's partitions as its windows grow
+    the draft (``ImportWorker._refresh_statistics``): after the first that wrote rows, then each
+    time they have written as many again and a window's worth. Where the statistics don't know a
+    draft, Postgres may take it for a row at most, and read it whole for each key a window looks up:
+    a draft opened after its partition was analyzed, grown to 10,000 edges by an edges-only import,
+    was walked once per pair of the next window's 10,000, 12.8 s. Here edges alone, eight windows
+    and part of a ninth, into a new draft: refreshed when the (empty) node windows end, then after
+    edge windows 1, 2, 4 and 8."""
+    monkeypatch.setattr(config, "IMPORT_COMMIT_WINDOW", BATCH)
+    edges = 8 * BATCH + BATCH // 4
+    seen = []
+    analyze = import_worker._analyze_graph
 
+    async def counted(graph_id):
+        async with db.graphver_session() as s:
+            seen.append(await s.scalar(text(
+                f"SELECT count(*) FROM {EntityHeadORM.__table__.fullname} "
+                "WHERE graph_id = :g AND entity_kind = 'edge'"), {"g": graph_id}))
+        await analyze(graph_id)
 
-async def _partitions_rows(graph_id: str) -> int:
-    """The rows of the largest of the partitions ``graph_id``'s heads and versions live in."""
-    async with db.graphver_session() as s:
-        most = 0
-        for model in (EntityHeadORM, NodeVersionORM, EdgeVersionORM):
-            part = await s.scalar(text(f"SELECT tableoid::regclass::text FROM {model.__table__.fullname} "
-                                       "WHERE graph_id = :g LIMIT 1"), {"g": graph_id})
-            most = max(most, await s.scalar(text(f"SELECT count(*) FROM {part}")))
-    return most
+    monkeypatch.setattr(import_worker, "_analyze_graph", counted)
 
-
-def test_an_edge_windows_pair_lookup_never_reads_a_branch_once_a_pair():
-    """An edge window's lookup of its rows' pairs (``Snapshot.edges_by_pairs``), each of its reads
-    run with Postgres reading the tables without an index. Where the statistics don't know a draft,
-    every index of the heads costs the same for one pair, and Postgres takes the shortest,
-    ``ix_heads_kind``: in a fresh database, a draft opened after its graph was analyzed (an
-    edges-only import's, its node phase over with the draft empty) and grown to 10,000 heads was
-    walked once per pair, 12.8 s for a window's 10,000 pairs, until autovacuum analyzed it. Each read
-    may read the partitions a few times at most, never once a pair."""
     async def case(svc):
         gid = (await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws1",
                                       actor="alice"))["graph_id"]
-        await svc.apply_ops(graph_id=gid, actor="alice", message="seed", ops=[
-            *(_n(f"N{i}") for i in range(N)), *(_e(f"E{i}", f"N{i}", f"N{i + 1}") for i in range(N - 1))])
+        await svc.apply_ops(graph_id=gid, actor="alice", message="seed",
+                            ops=[_n(f"N{i}") for i in range(edges + 1)])
         draft = await svc.open_draft(graph_id=gid, owner="alice", name="d")
-        await svc.apply_ops(graph_id=gid, actor="alice", message="edges", branch_id=draft,
-                            ops=[_u(f"E{i}", "edge") for i in range(N - 1)])
-        snap = await snapshot.open_snapshot(graph_id=gid, branch_id=draft)
-        with _key_reads() as reads:
-            found = await snap.edges_by_pairs((f"N{i}", f"N{i + 1}") for i in range(BATCH))
-        assert found == {(f"N{i}", f"N{i + 1}", "FLOWS_TO"): f"E{i}" for i in range(BATCH)}
-        assert reads, "the lookup read nothing by a list of keys"
-        rows = await _partitions_rows(gid)
-        over = {}
-        for statement, (params, keys) in reads.items():
-            work = await _steady_work(statement, params, _NO_INDEXES)
-            if work > 6 * keys + 2 * rows:
-                over[statement] = (work, keys)
-        assert not over, _report(over)
-    _run(case)
-
-
-def test_a_pair_lookup_is_planned_for_its_keys_on_any_connection():
-    """The pair lookup's keys are one array: a generic plan has them as a parameter, and a walk of
-    the branch under it tests each head against the keys one by one. So the lookup has each run
-    planned for its keys, even on a connection whose statements may come to generic plans
-    (``GRAPHVER_PLAN_CACHE_MODE=auto``); here, one that forces them."""
-    async def case(svc):
-        made = await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws1",
-                                      actor="alice")
-        await svc.apply_ops(graph_id=made["graph_id"], actor="alice", message="seed", ops=[
-            *(_n(f"N{i}") for i in range(3)), *(_e(f"E{i}", f"N{i}", f"N{i + 1}") for i in range(2))])
-        async with snapshot.pinned_reads():
-            s = snapshot._PINNED.get()
-            await s.execute(text("SET LOCAL plan_cache_mode = force_generic_plan"))
-            snap = await snapshot.open_snapshot(graph_id=made["graph_id"])
-            found = await snap.edges_by_pairs([("N0", "N1"), ("N1", "N2")])
-            plans = (await s.execute(text(
-                "SELECT generic_plans, custom_plans FROM pg_prepared_statements WHERE position("
-                "'SELECT entity_id, source_entity_id, target_entity_id FROM' IN statement) = 1"))).all()
-        assert found == {("N0", "N1", "FLOWS_TO"): "E0", ("N1", "N2", "FLOWS_TO"): "E1"}
-        assert plans and all(p.generic_plans == 0 and p.custom_plans > 0 for p in plans), plans
+        async with _importer(svc, gid, draft) as run:
+            summary, _reads = await run("upsert", [_edge(f"N{i}", f"N{i + 1}") for i in range(edges)])
+        assert summary == {"new": edges, "updated": 0, "unchanged": 0, "deleted": 0, "invalid": 0}, summary
+        assert seen == [0, BATCH, 2 * BATCH, 4 * BATCH, 8 * BATCH], seen
     _run(case)
 
 

@@ -812,6 +812,10 @@ class ImportWorker:
         self._seen: Dict[str, _Seen] = {}
         self._deciding: Dict[str, bool] = {}
         self._decided: Dict[str, List[int]] = {}
+        # Per kind ("node", "edge"): the rows this run's windows wrote, and how many they had
+        # written at its last refresh of the graph's statistics (_refresh_statistics).
+        self._written: Dict[str, int] = {}
+        self._refreshed: Dict[str, int] = {}
 
     async def run(self, job_id: str, *, lease: Optional[Lease] = None) -> Dict[str, int]:
         """Run the import job to the end on ``lease`` — the transfer lane's; called without one,
@@ -1351,7 +1355,28 @@ class ImportWorker:
             # small file makes against all of it.
             if pos.cursor in ("node:-1", "mnode:-1"):
                 await self._fail_fast(job_id, snap)
+        if not held and len(rows) == config.IMPORT_COMMIT_WINDOW:      # more of its kind may follow
+            await self._refresh_statistics(graph_id, kind, len(ops))
         return True
+
+    async def _refresh_statistics(self, graph_id: str, kind: str, wrote: int) -> None:
+        """Refresh the planner's statistics of the graph's partitions (:func:`_analyze_graph`) as
+        this run's windows of ``kind`` grow its branch, ``wrote`` rows the last: after the first
+        that wrote any, then each time they have written, since the last refresh, at least as many
+        rows as before it and a window's worth. Six refreshes for 500,000 rows of a kind; between
+        two, the windows write at most twice what the statistics saw of them, or a window more.
+
+        Postgres plans a read of the branch for the rows its statistics give it. Where they don't
+        know a draft, they may give it a row at most, and reading it whole then costs as little as
+        finding one key in it: a draft opened after its partition was analyzed, grown to 10,000
+        edges by an import, was walked once per pair of the next window's 10,000 (12.8 s).
+        Statistics taken when the branch was a tenth its size have it read whole for a window's
+        keys where finding them costs less, so the read grows with the branch."""
+        written = self._written[kind] = self._written.get(kind, 0) + wrote
+        last = self._refreshed.get(kind)
+        if wrote and (last is None or written - last >= max(last, config.IMPORT_COMMIT_WINDOW)):
+            self._refreshed[kind] = written
+            await _analyze_graph(graph_id)
 
     async def _resolve_window(self, job_id, snap, graph_id, branch_id, kind: str, rows,
                               before: int) -> Tuple[Any, Dict[str, Any], List[dict], List[dict]]:
@@ -2275,14 +2300,18 @@ class ImportWorker:
 
 
 async def _analyze_graph(graph_id: str) -> None:
-    """Refresh the planner's statistics of the graph's partitions once the node windows are in.
+    """Refresh the planner's statistics of the graph's partitions once the node windows are in, and
+    as an import's windows grow its branch (:meth:`ImportWorker._refresh_statistics`).
 
     Until autovacuum gets to them, they describe the partitions without what those windows wrote
     (100k draft heads and versions into a new graph): the first edge window's lookups of its ends'
     draft heads, planned for a handful of rows, took 88 s of a 100k import where later windows
-    take 5 s. Best effort (it needs the tables' owner): without it the plans only come later."""
+    take 5 s. Best effort (it needs the tables' owner): without it the plans only come later.
+    Another ANALYZE of a partition (another import's, autovacuum's) holds its lock for as long as
+    that takes, so this waits for it five seconds at most, as :func:`_analyze_staged` does."""
     try:
         async with db.graphver_session() as s:
+            await s.execute(text("SET LOCAL lock_timeout = '5s'"))
             for table in ("entity_heads", "node_versions", "edge_versions"):
                 part = await s.scalar(text(
                     f'SELECT tableoid::regclass::text FROM "{config.graphver_schema()}"."{table}" '
