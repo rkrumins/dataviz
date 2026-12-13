@@ -51,6 +51,11 @@ SLOT_WAIT_S = float(os.getenv("GRAPH_EXPORT_SLOT_WAIT_SECS", "900"))
 PLAN_BUDGET_S = float(os.getenv("GRAPH_EXPORT_PLAN_BUDGET_SECS", "5"))
 
 SPREADSHEET_FORMATS = ("csv", "tsv", "xlsx")
+#: The formats whose records carry ``priorVersions`` (:attr:`Selection.history`): every one but the
+#: plain-text tables, where a column of version hashes would sit in the way of the edits.
+PRIOR_FORMATS = ("ndjson", "json", "xlsx")
+#: How many of an entity's newest versions an export carries as ``priorVersions``, besides its first.
+PRIOR_VERSIONS = 20
 
 MEDIA_TYPES = {
     "ndjson": "application/x-ndjson",
@@ -95,6 +100,9 @@ class Selection:
     #: A view's package: each entity's versions at the view's earlier packages, newest first
     #: (``PackageExport.earlier``), written as its record's ``priorVersions``.
     priors: Dict[str, List[str]] = field(default_factory=dict)
+    #: Each record carries its entity's own recent versions and its first as ``priorVersions``
+    #: (:data:`PRIOR_FORMATS`), so an import in another environment merges from one it holds.
+    history: bool = False
 
     @classmethod
     def of(cls, *, keep: Optional[Set[str]] = None, ids: Iterable[str] = (),
@@ -413,14 +421,26 @@ async def _context_pages(snap: Snapshot, sel: Selection, kind: str,
         yield records
 
 
-def _with_priors(records: List[Dict[str, Any]], priors: Dict[str, List[str]]) -> List[Dict[str, Any]]:
-    """Each record with ``priorVersions``: its entity's versions at the view's earlier packages
-    other than the one it is exported at, newest first; a record with none is left as it is."""
-    if priors:
-        for r in records:
-            earlier = [h for h in priors.get(r.get("entity_id") or "", ()) if h != r.get("baseVersion")]
-            if earlier:
-                r["priorVersions"] = earlier
+async def _with_priors(snap: Snapshot, sel: Selection, kind: str,
+                       records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Each record with ``priorVersions``, newest first, never the version it is exported at: under
+    :attr:`Selection.history`, its entity's newest versions here (:meth:`Snapshot.recent_versions`),
+    then its versions at the view's earlier packages not among them (``sel.priors``: one that isn't
+    is older than all of them), then its first. An import where the file is taken merges from the
+    newest it holds. A record with none is left as it is."""
+    if not sel.history and not sel.priors:
+        return records
+    recent = (await snap.recent_versions(kind, [r.get("entity_id") for r in records], PRIOR_VERSIONS)
+              if sel.history else {})
+    for r in records:
+        eid = r.get("entity_id") or ""
+        newest, first = recent.get(eid, ((), None))
+        earlier: List[str] = []
+        for h in (*newest, *sel.priors.get(eid, ()), *([first] if first else [])):
+            if h and h != r.get("baseVersion") and h not in earlier:
+                earlier.append(h)
+        if earlier:
+            r["priorVersions"] = earlier
     return records
 
 
@@ -438,7 +458,7 @@ async def record_pages(snap: Snapshot, sel: Selection, tally: Optional[Dict[str,
         tally["node"] += len(records)
         if stats is not None:
             stats.add("node", (r.get("entityType") for r in records))
-        yield _with_priors(records, sel.priors)
+        yield await _with_priors(snap, sel, "node", records)
     async for records in _context_pages(snap, sel, "node", place):
         tally["node"] += len(records)
         if stats is not None:
@@ -450,7 +470,7 @@ async def record_pages(snap: Snapshot, sel: Selection, tally: Optional[Dict[str,
             tally["edge"] += len(records)
             if stats is not None:
                 stats.add("edge", (r.get("edgeType") for r in records))
-            yield _with_priors(records, sel.priors)
+            yield await _with_priors(snap, sel, "edge", records)
     async for records in _context_pages(snap, sel, "edge", None):
         tally["edge"] += len(records)
         if stats is not None:

@@ -478,6 +478,43 @@ class Snapshot:
             remaining -= found.keys()
         return out
 
+    async def recent_versions(self, kind: str, entity_ids: Iterable[str],
+                              limit: int) -> Dict[str, Tuple[List[str], Optional[str]]]:
+        """``{entity id: (newest, first)}``, by content hash, from the versions on the layers'
+        branches: up to ``limit + 1`` of its newest, newest first and without repeats (the one it
+        has now among them), and its first (its creation, or its arrival here). What another
+        environment may hold of it, for an import there to merge from (``priorVersions``). A
+        deletion is no version to hold. One windowed read per layer, top layer first, on the
+        per-entity index (``ix_nv_entity_hist`` / ``ix_ev_entity_hist``)."""
+        ids = [e for e in dict.fromkeys(entity_ids) if e]
+        newest: Dict[str, List[str]] = {}
+        first: Dict[str, str] = {}
+        if not ids:
+            return {}
+        model = _model(kind)
+        late = func.row_number().over(partition_by=model.entity_id,
+                                      order_by=(model.commit_seq.desc(), model.created_at.desc()))
+        early = func.row_number().over(partition_by=model.entity_id,
+                                       order_by=(model.commit_seq.asc(), model.created_at.asc()))
+        async with _session() as s:
+            for layer in reversed(self.layers):
+                bound = [model.commit_seq <= layer.seq] if isinstance(layer, VersionLayer) else []
+                ranked = (select(model.entity_id, model.content_hash, late.label("late"), early.label("early"))
+                          .where(model.graph_id == layer.graph_id, model.branch_id == layer.branch_id,
+                                 model.op != "delete", model.entity_id == _ANY, *bound)
+                          .subquery())
+                stmt = (select(ranked.c.entity_id, ranked.c.content_hash, ranked.c.late, ranked.c.early)
+                        .where((ranked.c.late <= limit + 1) | (ranked.c.early == 1))
+                        .order_by(ranked.c.entity_id, ranked.c.late))
+                for chunk in _chunks(ids, _LOOKUP_CHUNK):
+                    for eid, h, rank, start in (await s.execute(stmt, {"ids": list(chunk)})).all():
+                        seen = newest.setdefault(eid, [])
+                        if rank <= limit + 1 and h not in seen and len(seen) <= limit:
+                            seen.append(h)
+                        if start == 1:                    # a lower layer's is older
+                            first[eid] = h
+        return {eid: (newest.get(eid, []), first.get(eid)) for eid in set(newest) | set(first)}
+
     def _branches(self) -> Dict[str, List[str]]:
         """The branches the layers read, by graph: the only rows a candidate can come from (other
         drafts' rows would only be read to be thrown away)."""

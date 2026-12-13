@@ -61,10 +61,13 @@ class _Record(BaseModel):
         "changed since, only the cells you changed apply, and a row whose cell someone else also "
         "changed is refused, naming it. Leave it out to set what the row carries.")
     priorVersions: Optional[List[str]] = Field(
-        None, description="A view package's: the entity's content hashes at the view's earlier "
-        "packages, newest first. Where the target holds one (it imported that package) and has "
-        "changed the entity since, the row merges from it as from a `baseVersion`: the target's own "
-        "changes are kept, and a field both changed differently is refused, naming it.")
+        None, description="The entity's earlier content hashes where the file was exported, newest "
+        "first: its newest versions there, its versions at the view's earlier packages (a view "
+        "package's), and its first. Where the target doesn't hold the row's `baseVersion` but holds "
+        "one of these (the newest it holds is the version both last shared) and has changed the "
+        "entity since, the row merges from it as from a `baseVersion`: the target's own changes "
+        "are kept, and a field both changed differently is refused, naming it. An Excel export "
+        "keeps it in a hidden column; a CSV export leaves it out.")
     properties_json: Optional[Union[Dict[str, Any], str]] = Field(
         None, description="Properties too nested for a column, as a JSON object. A `null` value "
         "removes the property.")

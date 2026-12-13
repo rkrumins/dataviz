@@ -157,11 +157,11 @@ def _stale(row: Mapping[str, Any], eid: str, hash_of: Mapping[str, str],
 
 def _arrived(row: Mapping[str, Any], eid: str, hash_of: Mapping[str, str],
              bases: Mapping[tuple, dict]) -> Optional[dict]:
-    """A view package's row whose ``baseVersion`` this graph doesn't hold (its source changed
-    the entity since an earlier package): the version it arrived at with that package — the newest
-    of its ``priorVersions`` this graph holds — when the entity has changed here since, to merge
-    from, so the changes made here are kept. None when it hasn't changed here since it arrived (the
-    row applies as it stands), or never arrived (as for any row from elsewhere)."""
+    """A row from another environment whose ``baseVersion`` this graph doesn't hold (its source
+    changed the entity since the two last shared a version): that version — the newest of its
+    ``priorVersions`` this graph holds — when the entity has changed here since, to merge from, so
+    the changes made here are kept. None when it hasn't changed here since (the row applies as it
+    stands), or the two share no version (:func:`_unshared`)."""
     head = hash_of.get(eid)
     if head is None:
         return None
@@ -172,6 +172,18 @@ def _arrived(row: Mapping[str, Any], eid: str, hash_of: Mapping[str, str],
         if base is not None:
             return base
     return None
+
+
+def _unshared(row: Mapping[str, Any], eid: str, hash_of: Mapping[str, str],
+              bases: Mapping[tuple, dict]) -> bool:
+    """A row exported in another environment that shares no version of its entity with this graph:
+    neither its ``baseVersion`` nor any of its ``priorVersions`` is held here, nor is the version
+    the entity has here now among them. Nothing to merge from, so it applies as it stands, its
+    values replacing what's here; the preview counts such rows (``unshared``)."""
+    at, head = row.get("baseVersion"), hash_of.get(eid)
+    if not at or head is None or head == at or (eid, at) in bases:
+        return False
+    return not any(p == head or (eid, p) in bases for p in row.get("priorVersions") or ())
 
 
 _BLANK = (None, "", [], {})
@@ -244,9 +256,10 @@ def _changed_since(fields: List[str]) -> str:
 
 
 def _changed_both(fields: List[str]) -> str:
-    """A promotion's row merged from the version it last arrived at (:func:`_arrived`), clashing."""
-    return (f"changed both here and where this file was made since it last arrived: "
-            f"{', '.join(fields)} — change it here, or in the source and promote again")
+    """A row from another environment merged from the last version both shared (:func:`_arrived`),
+    clashing."""
+    return (f"changed both here and where this file was made, since the last version they shared: "
+            f"{', '.join(fields)} — change it here, or there and export again")
 
 
 _STALE_DELETE = ("changed since you exported it — export again, or clear baseVersion to delete it "
@@ -1004,6 +1017,8 @@ def resolve_rows(
             ops.append({"op": "update", "entity_kind": "node", "entity_id": matched_eid, "payload": changed})
             resolutions.append(_resolution(row, "update", matched_eid,
                                            reasons=[*notes, *([f"matched by {by}"] if by == "key" else [])]))
+            if base is None and _unshared(row, matched_eid, hash_of, bases):
+                resolutions[-1]["unshared"] = True
             continue
         # A urn:uuid entity_id is an entity's own id (an export's, from another environment): one no
         # entity of this graph holds becomes the new node's id. Any other is a link between rows.
@@ -1286,6 +1301,8 @@ def resolve_rows(
                 ops.append(_move_op(child, parent, ep["edgeType"], matched_eid))
             resolutions.append(_resolution(row, "move" if moving else "update", matched_eid,
                                            mentions=ends, unlinked=len(moving), copies=spare))
+            if changed and base is None and _unshared(row, matched_eid, hash_of, bases):
+                resolutions[-1]["unshared"] = True
         else:
             # A urn:uuid entity_id no entity of the graph holds is the edge's own id (an export's,
             # from another environment): kept, as a node keeps its own, so an edge has one id from

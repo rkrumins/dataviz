@@ -732,7 +732,7 @@ async def _merge_promotion_run(root: str, monkeypatch) -> None:
     assert (job["summary"]["updated"], job["summary"]["invalid"]) == (2, 1), "t1 and f1; t2 refused"
     refused, = [r for r in preview["rows"] if r["op"] == "invalid"]
     assert refused["code"] == "changed_since_export" and refused["reasons"][0].startswith(
-        "changed both here and where this file was made since it last arrived: description"), refused
+        "changed both here and where this file was made, since the last version they shared: description"), refused
     nodes, edges = (lambda st: (st["nodes"], st["edges"]))(
         await svc.materialize_state(graph_id=uat_gid, branch_id=d2))
     assert nodes[_uid("t1")]["properties"] == {"owner": "bob", "tier": "silver"}, "UAT's and dev's"

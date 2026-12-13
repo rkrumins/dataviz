@@ -120,6 +120,8 @@ def normalize(raw: Dict[str, Any], kind: str, *, native: bool = False) -> Dict[s
     if not _blank(raw.get("baseVersion")):
         out["baseVersion"] = _clean(raw["baseVersion"])
     priors = raw.get("priorVersions")
+    if isinstance(priors, str):                         # a spreadsheet's cell: the list as JSON
+        priors = _list_in(priors)
     if isinstance(priors, list):
         priors = [str(h).strip() for h in priors if isinstance(h, str) and h.strip()]
         if priors:
@@ -332,6 +334,8 @@ def column_order(records: List[Dict[str, Any]], schema_props: Optional[Dict[str,
     has_edge = any(r.get("kind") == "edge" for r in records)
     schema_props = schema_props or {}
     cols: List[str] = ["kind"] + list(_NODE_COL_ORDER)
+    if any("priorVersions" in r for r in records):      # after baseVersion: hidden in a workbook
+        cols.append("priorVersions")
     cols += [c for c in INFORMATIONAL_COLUMNS if any(c in r for r in records)]
     if has_edge:
         cols += [c for c in _EDGE_COL_ORDER if c not in cols]
