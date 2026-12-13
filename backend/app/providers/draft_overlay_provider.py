@@ -19,7 +19,7 @@ import asyncio
 import copy
 import logging
 import time
-from collections import ChainMap, OrderedDict
+from collections import ChainMap, OrderedDict, deque
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Tuple, TypeVar
 
 from backend.app.services.versioning import config as vconfig
@@ -384,15 +384,21 @@ class _DeltaCache:
     or what it overlays moves, instead of each read rebuilding it — at 100k changed entities a
     rebuild costs a read seconds. Built once per key, however many reads ask at the same time.
 
-    Bounded by the entries its deltas hold together (``GRAPHVER_OVERLAY_CACHE_ENTRIES``), not by
-    their number: many drafts and forks read at once each keep theirs, and the newest is kept
-    whatever its size. A delta supersedes the older ones of its draft or fork."""
+    Bounded by the entries its deltas hold and are being built with together
+    (``GRAPHVER_OVERLAY_CACHE_ENTRIES``), not by their number: many drafts and forks read at once
+    each keep theirs. A build reserves its size first (the count its read was routed by), the least
+    recently read going to make room, and waits its turn while the builds before it leave none;
+    one build always proceeds, and the newest delta is kept, whatever their size. A delta
+    supersedes the older ones of its draft or fork."""
 
     def __init__(self, max_entries: Optional[int] = None):
         self._max = max_entries
         self._held = 0
         self._items: "OrderedDict[tuple, _OverlayDelta]" = OrderedDict()
         self._building: Dict[tuple, asyncio.Task] = {}
+        self._reserved = 0                       # entries the builds under way reserved
+        self._waiting: "deque[Tuple[int, asyncio.Future]]" = deque()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
 
     def latest(self, line: tuple) -> Optional[Dict[str, Any]]:
         """The patch set of the newest delta held of ``line`` (:func:`_line`) that the next build
@@ -402,30 +408,85 @@ class _DeltaCache:
                 return self._items[key].raw
         return None
 
-    async def get(self, key: tuple, build: Callable[[], Awaitable[_OverlayDelta]]) -> _OverlayDelta:
+    async def get(self, key: tuple, build: Callable[[], Awaitable[_OverlayDelta]],
+                  size: Optional[int] = None) -> _OverlayDelta:
         hit = self._items.get(key)
         if hit is not None:
             self._items.move_to_end(key)
             return hit
+        loop = asyncio.get_running_loop()
+        if self._loop is not loop:               # nothing of another loop's is building here
+            self._loop, self._reserved, self._waiting = loop, 0, deque()
         task = self._building.get(key)
-        if task is None or task.get_loop() is not asyncio.get_running_loop():
-            task = asyncio.ensure_future(build())
+        if task is None or task.get_loop() is not loop:
+            task = asyncio.ensure_future(self._build(key, build, size))
             self._building[key] = task
             task.add_done_callback(lambda t, k=key: self._settle(k, t))
         return await asyncio.shield(task)          # one reader giving up doesn't cancel the build
 
+    async def _build(self, key: tuple, build: Callable[[], Awaitable[_OverlayDelta]],
+                     size: Optional[int]) -> _OverlayDelta:
+        n = 0 if size is None else min(max(size, 0), self._limit())
+        await self._admit(n)
+        try:
+            delta = await build()
+        except BaseException:
+            self._reserved -= n
+            self._admit_next()
+            raise
+        self._reserved -= n
+        for old in [k for k in self._items if _line(k) == _line(key)]:
+            self._held -= self._items.pop(old).size
+        self._items[key] = delta
+        self._held += delta.size
+        self._admit_next()
+        return delta
+
+    async def _admit(self, n: int) -> None:
+        """Reserve ``n`` entries once the builds before this one leave room for them."""
+        if not self._waiting and self._fits(n):
+            self._reserved += n
+            self._evict()
+            return
+        turn = asyncio.get_running_loop().create_future()
+        self._waiting.append((n, turn))
+        try:
+            await turn
+        except asyncio.CancelledError:
+            if turn.cancelled():
+                self._waiting = deque(w for w in self._waiting if w[1] is not turn)
+            else:                                # its turn came as it was cancelled
+                self._reserved -= n
+            self._admit_next()
+            raise
+
+    def _fits(self, n: int) -> bool:
+        return self._reserved == 0 or self._reserved + n <= self._limit()
+
+    def _admit_next(self) -> None:
+        while self._waiting and (self._waiting[0][1].done() or self._fits(self._waiting[0][0])):
+            n, turn = self._waiting.popleft()
+            if not turn.done():
+                self._reserved += n
+                turn.set_result(None)
+        self._evict()
+
+    def _evict(self) -> None:
+        """The least recently read go while what is held and being built passes the bound; the
+        newest is kept while nothing is being built."""
+        limit = self._limit()
+        while self._items and self._held + self._reserved > limit and (
+                self._reserved or len(self._items) > 1):
+            self._held -= self._items.popitem(last=False)[1].size
+
+    def _limit(self) -> int:
+        return vconfig.OVERLAY_CACHE_ENTRIES if self._max is None else self._max
+
     def _settle(self, key: tuple, task: asyncio.Task) -> None:
         if self._building.get(key) is task:
             del self._building[key]
-        if task.cancelled() or task.exception() is not None:
-            return
-        for old in [k for k in self._items if _line(k) == _line(key)]:
-            self._held -= self._items.pop(old).size
-        delta = self._items[key] = task.result()
-        self._held += delta.size
-        limit = vconfig.OVERLAY_CACHE_ENTRIES if self._max is None else self._max
-        while self._held > limit and len(self._items) > 1:
-            self._held -= self._items.popitem(last=False)[1].size
+        if not task.cancelled():
+            task.exception()                     # a failed build's readers were told; no warning
 
 
 _DELTAS = _DeltaCache()
@@ -442,6 +503,9 @@ class DraftOverlayProvider:
     head — the version the root's key serves while its projection catches up or rebuilds: the
     fork's patch set is against the root there. ``version``: its ``overlay_version`` when the
     caller has read it already (``fork_read_plan``), so the first read does not read it again.
+    ``size``: the entities its patch set holds, as the count its read was routed by says — what its
+    build reserves in this process's cache (:class:`_DeltaCache`); None (a bench's): counted once
+    built.
 
     ``as_of_seq``: this is ``main`` as it was at that revision, over ``main``'s store at its head
     (``base``) with the patch set of everything main changed since
@@ -451,7 +515,8 @@ class DraftOverlayProvider:
 
     def __init__(self, base, *, svc, graph_id: str, branch_id: str, actor: Optional[str] = None,
                  fork: bool = False, read_ns: Optional[str] = None, version: Optional[tuple] = None,
-                 as_of_seq: Optional[int] = None, root_at: Optional[int] = None):
+                 as_of_seq: Optional[int] = None, root_at: Optional[int] = None,
+                 size: Optional[int] = None):
         if as_of_seq is not None and (not version or version[0] != "rev"):
             raise ValueError("a revision's overlay is keyed by its version: ('rev', seq, head)")
         self._base = base
@@ -464,6 +529,7 @@ class DraftOverlayProvider:
         self._version = version
         self._as_of = as_of_seq
         self._root_at = {"root_at": root_at} if root_at is not None else {}
+        self._size = size
         self._containment_types: List[str] = []
         self._delta: Optional[_OverlayDelta] = None
         # Writes (and as-of-free branch ops) reuse the ordinary branch provider — no duplication.
@@ -561,7 +627,7 @@ class DraftOverlayProvider:
                 # Indexing a large draft's patch set is pure CPU: off the event loop.
                 return await asyncio.to_thread(_OverlayDelta, raw, cset)
 
-            shared = await _DELTAS.get(key, build)
+            shared = await _DELTAS.get(key, build, size=self._size)
             self._delta = shared.for_request(self._load_modified, self._load_edges)
             self._version = version                  # what the delta is of (``draft_search``)
         return self._delta

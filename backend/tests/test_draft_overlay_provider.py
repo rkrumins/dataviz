@@ -561,6 +561,97 @@ def test_the_cache_holds_as_many_deltas_as_their_entries_allow():
     asyncio.run(run())
 
 
+def _gated(n: int, gate: asyncio.Event, probe: dict):
+    """A build of ``n`` entries that lasts until ``gate`` opens. ``probe`` follows the entries
+    being built, and the most the cache held and built at once."""
+    async def build():
+        probe["building"] += n
+        probe["peak"] = max(probe["peak"], probe["cache"]._held + probe["building"])
+        try:
+            await gate.wait()
+            return await _sized(n)()
+        finally:
+            probe["building"] -= n
+    return build
+
+
+def test_builds_count_against_the_cache_with_what_it_holds():
+    """A process held up to GRAPHVER_OVERLAY_CACHE_ENTRIES of deltas and, besides, built as many
+    more as reads of other drafts asked for at once, each costing its size while it built: three
+    drafts read at once took three times one. A build reserves its draft's size first, and waits
+    while what is held and what is being built would pass the bound, the least recently read
+    held going to make room. Builds that fit together run together, and one build always
+    proceeds, whatever its size. (A build no count sized — a bench's — reserves nothing, and is
+    counted once built, as before.)"""
+    async def run():
+        cache = _DeltaCache(max_entries=10)
+        await cache.get(("held", "d", 1, ()), _sized(5))
+        gate = asyncio.Event()
+        probe = {"building": 0, "peak": 0, "cache": cache}
+        reads = [asyncio.ensure_future(cache.get((g, "d", 1, ()), _gated(6, gate, probe), size=6))
+                 for g in ("a", "b", "c")]
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert probe["building"] == 6                          # 6 + 6 > 10: one at a time
+        assert ("held", "d", 1, ()) not in cache._items        # 5 + 6 > 10: it made room
+        gate.set()
+        assert [d.size for d in await asyncio.gather(*reads)] == [6, 6, 6]
+        assert probe["peak"] <= 10 and cache._held <= 10
+
+        gate, probe["peak"] = asyncio.Event(), 0               # two of 3 fit: built together
+        reads = [asyncio.ensure_future(cache.get((g, "d", 1, ()), _gated(3, gate, probe), size=3))
+                 for g in ("e", "f")]
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert probe["building"] == 6 and probe["peak"] <= 10
+        gate.set()
+        await asyncio.gather(*reads)
+
+        big = await cache.get(("big", "d", 1, ()), _sized(15), size=15)   # past the bound: alone
+        assert big.size == 15 and list(cache._items) == [("big", "d", 1, ())]
+    asyncio.run(run())
+
+
+def test_a_failed_or_abandoned_build_gives_its_room_back():
+    """A build that fails, or that its readers give up on while it waits, leaves the bound as it
+    found it: the next build proceeds."""
+    async def run():
+        cache = _DeltaCache(max_entries=10)
+        gate = asyncio.Event()
+
+        async def fails():
+            await gate.wait()
+            raise RuntimeError("the database went away")
+        first = asyncio.ensure_future(cache.get(("a", "d", 1, ()), fails, size=8))
+        waiting = asyncio.ensure_future(cache.get(("b", "d", 1, ()), _sized(8), size=8))
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert not waiting.done()
+        gate.set()
+        with pytest.raises(RuntimeError):
+            await first
+        assert (await waiting).size == 8
+        assert cache._reserved == 0
+
+        gate = asyncio.Event()
+        holder = asyncio.ensure_future(cache.get(("c", "d", 1, ()), _gated(8, gate, {
+            "building": 0, "peak": 0, "cache": cache}), size=8))
+        for _ in range(10):
+            await asyncio.sleep(0)
+        queued = asyncio.ensure_future(cache.get(("e", "d", 1, ()), _sized(8), size=8))
+        after = asyncio.ensure_future(cache.get(("f", "d", 1, ()), _sized(2), size=2))
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert not after.done()                                # behind e, first come first served
+        queued.cancel()                                        # its reader gave up: it goes on
+        cache._building[("e", "d", 1, ())].cancel()            # the build itself abandoned
+        assert (await after).size == 2                         # 8 + 2 fit: f no longer waits
+        gate.set()
+        await holder
+        assert cache._reserved == 0 and ("e", "d", 1, ()) not in cache._items
+    asyncio.run(run())
+
+
 def test_a_newer_delta_of_a_draft_takes_its_older_ones_place():
     async def run():
         cache = _DeltaCache(max_entries=100)
@@ -631,18 +722,20 @@ def test_a_forks_delta_keeps_its_patch_set_compact_for_the_next_extension():
     assert _OverlayDelta(_copy.deepcopy({**raw, "since": None}), ["CONTAINS"]).raw is None  # a draft's
 
 
-def test_the_overlay_caches_default_holds_under_half_a_gigabyte():
-    """GRAPHVER_OVERLAY_CACHE_ENTRIES bounds the entries a process's cached deltas hold together.
-    At about 1.2 KB an entry (measured: 0.74 KB a draft's, 0.87 KB a fork's, before allocator
-    slack and the chains a rollup read keeps), its old default of 1,000,000 let one web process
-    hold 1.2 GB. Its default keeps them under 512 MB."""
-    import re
+def test_the_overlay_caches_of_a_pods_processes_fit_its_memory():
+    """GRAPHVER_OVERLAY_CACHE_ENTRIES bounds the entries each process's overlay deltas hold and
+    build together. Its default was 400,000 in every process, sized at 1.2 KB an entry: an entry
+    costs a process about 2 KB (measured: 41 MB at 20,000 entries, 381 MB at 200,000), so the
+    default let each of a production pod's four web processes take 800 MB, against the pod's
+    2 GiB. Unset, it is a share of the container's memory limit split across its web processes,
+    and with no limit known it holds about 500 MB. The setting still decides when set."""
     from backend.app.services.versioning import config
-    with open(config.__file__) as f:
-        source = f.read()
-    default = int(re.search(r'"GRAPHVER_OVERLAY_CACHE_ENTRIES", "(\d+)"', source).group(1))
-    assert default * 1_200 <= 512 * 2 ** 20, default
-
+    for limit_mb, processes in ((2048, 4), (1024, 4), (4096, 2), (512, 1)):
+        entries = config.overlay_cache_entries(limit_mb, processes)
+        assert processes * entries * 2048 <= 0.3 * limit_mb * 2 ** 20, (limit_mb, processes)
+        assert entries >= 20_000, (limit_mb, processes)
+    assert config.overlay_cache_entries(None, 4) * 2048 <= 512 * 2 ** 20
+    assert config.overlay_cache_entries(None, 4) >= config.DRAFT_OVERLAY_MAX
 
 if __name__ == "__main__":
     asyncio.run(_run())

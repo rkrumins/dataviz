@@ -346,6 +346,7 @@ class ContextEngine:
                     read_provider = DraftOverlayProvider(
                         base, svc=svc, graph_id=gid, branch_id=main_id, actor=actor,
                         as_of_seq=revision, version=("rev", revision, plan["head"]),
+                        size=plan["changed"],
                         read_ns=(f"rev{revision}@{wm['committed']}:{wm['projected']}:{wm['status']}"
                                  f":{served}"))
                     # Its own answer cache, and never the published top level's.
@@ -373,8 +374,9 @@ class ContextEngine:
                     # So does the version of main its base serves: nothing read over a key catching
                     # up outlives its catching up.
                     version = await svc.overlay_version(graph_id=gid, branch_id=norm)
-                    if await svc.draft_reads_from(graph_id=gid, branch_id=norm,
-                                                  version=version) == "postgres":
+                    reads_from, changes = await svc.draft_read_plan(
+                        graph_id=gid, branch_id=norm, version=version)
+                    if reads_from == "postgres":
                         # Too large to build whole in each process: read from Postgres a page at
                         # a time, keyed by the draft's version as the overlay is. Its search runs
                         # on the published graph, as an overlaid draft's does.
@@ -384,7 +386,7 @@ class ContextEngine:
                     else:
                         read_provider = DraftOverlayProvider(
                             base, svc=svc, graph_id=gid, branch_id=norm, actor=actor,
-                            version=version,
+                            version=version, size=changes,
                             read_ns="draft@" + ":".join(str(v) for v in version) + f"@{served}")
                     read_branch = norm
                 elif not main_served:
@@ -537,7 +539,7 @@ class ContextEngine:
         # store's status, so nothing read while the root was out or loading outlives that.
         return DraftOverlayProvider(
             base, svc=svc, graph_id=gid, branch_id=main_id, actor=actor, fork=True,
-            version=(*plan["version"][:2], root_at, plan["version"][3]),
+            version=(*plan["version"][:2], root_at, plan["version"][3]), size=plan["candidates"],
             root_at=root_at if root_at != plan["committed"] else None,
             read_ns=f"{root_id}@{plan['committed']}:{plan['projected']}:{plan['status']}:{root_at}")
 
