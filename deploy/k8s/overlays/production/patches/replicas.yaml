@@ -38,3 +38,17 @@ spec:
   # activity log (advisory xact lock per batch), analytics
   # warmer (advisory xact lock per pass).
   replicas: 2
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: versioning-worker
+  namespace: synodic
+spec:
+  # The projection lane. 2 replicas keep published changes reaching FalkorDB while one pod is
+  # rescheduled, and share the graphs that lag at once. Safe because a graph's projection holds
+  # a Postgres advisory lock the other pod skips, publish notifications go through one Redis
+  # consumer group, and the lane's other loops are leader-elected (capacity), take a lock of
+  # their own (heads-identity upkeep, a moved graph's old key), claim their rows (digests,
+  # idle-draft sweeps), or land only on the state they read (liveness resets).
+  replicas: 2

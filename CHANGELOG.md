@@ -9,6 +9,57 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — Published changes reach FalkorDB without queueing behind each other
+
+### Fixed
+
+- **One graph's long update no longer holds up other graphs'.** The projection worker, which
+  brings each published change into FalkorDB, had two ways in, each blocked by a long pass:
+  - Publish notifications, handled one at a time.
+  - A poll every 5 seconds, which projected up to 8 graphs it found behind, then waited for the
+    slowest before looking again.
+
+  While a long pass held one of them, graphs published meanwhile waited for the other: a
+  notified graph for the next poll, up to 5 seconds plus its own pass. Once both held long
+  passes, for example two large publishes close together, every other graph waited until one of
+  them ended. Now both feed one pool of `GRAPHVER_PROJECTION_CONCURRENCY` slots (8). Each slot
+  takes the next waiting graph the moment it frees, notified graphs first, so a long pass holds
+  only its own slot. Measured with 12 small graphs published while large ones projected:
+  - beside one large publish: landed 0.3 s after publishing at the median, against 3.6 s, and
+    0.8 s at worst, against 6.3 s;
+  - beside two at once: 0.7 s at the median, against 23.7 s, and 1.7 s at worst, against 27.7 s.
+
+  While a graph waits, the default read mode ("Always the latest") reads it from Postgres, which
+  admits only a few such reads at once (`GRAPHVER_PG_READS_PER_GRAPH` 4, `_PER_PROCESS` 8); past
+  that, readers are asked to retry ("too many requests").
+
+### Changed
+
+- **Production runs two projection pods** (`versioning-worker`, `deploy/k8s/overlays/production`),
+  so FalkorDB keeps updating while one restarts, and the two share the graphs behind at once. A
+  graph one pod is projecting is skipped by the other, as before. The base manifests and the Helm
+  chart keep one; `services.versioning.projection.replicas` raises the chart's.
+- `GRAPHVER_PROJECTION_CONCURRENCY` now bounds every pass a worker runs, the notified graphs' too.
+  Before, the notification loop ran one more beside them.
+- A notification is acknowledged as soon as the worker has queued it. If the worker stops before
+  projecting that graph, the next poll, on either pod, finds it behind and queues it again.
+
+### Upgrading
+
+- Nothing to run. The production overlay's second projection pod opens as many Postgres
+  connections as the first (docs/SCALING_CONCURRENT_USERS.md §4.1 counts a lane's pools): leave
+  room for them in `max_connections`, or in your pooler's pool.
+
+### Known limitations
+
+- A graph notified while a slot of this worker is projecting it is left to that pass, and what that
+  pass doesn't reach waits for the next poll, up to 5 seconds, as before.
+- While a large graph projects, the default read mode still reads that graph from Postgres. "Keep
+  serving, update in place" (Admin → Versioned graphs → Settings → Reads & consistency) keeps its
+  readers on FalkorDB, at the version it last published; measured with a 100k + 100k graph.
+
+---
+
 ## [Unreleased] — A draft of a million changes opens on the canvas
 
 A draft that an import of half a million rows left unpublished never opened. Every web process

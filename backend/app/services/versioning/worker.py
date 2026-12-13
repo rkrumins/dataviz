@@ -1,16 +1,21 @@
 """Versioning worker — the projection, transfer and bootstrap LANES (``GRAPHVER_WORKER_LANES``).
 
 The **projection** lane advances each graph's FalkorDB projection with two cooperating
-mechanisms (matching the locked "inline nudge + reconciling worker" decision):
+mechanisms (matching the locked "inline nudge + reconciling worker" decision), which feed one
+pool of ``PROJECTION_CONCURRENCY`` slots (:meth:`ProjectionWorker._slot`). A slot takes the next
+waiting graph the moment it frees, nudged graphs first, so a long pass (a big publish, a seed)
+holds only its own slot, never the graphs behind it:
 
 * **Reconciling poll loop** (durable backstop, sufficient for correctness): every
-  ``PROJECTION_POLL_SECS`` project every graph whose ``projected < target``.
-* **Redis-stream consumer** (latency): consume ``{graph_id}`` wake-ups, project,
-  ``XACK``; PEL recovery on boot via ``XAUTOCLAIM``.
+  ``PROJECTION_POLL_SECS`` queue every graph whose ``projected < target``, most behind first.
+* **Redis-stream consumer** (latency): consume ``{graph_id}`` wake-ups, queue them ahead of the
+  poll's, ``XACK``; PEL recovery on boot via ``XAUTOCLAIM``.
 
 ``ProjectionStateORM`` is the durable queue, so a lost wake-up is still caught by
 the poll loop. Per-``graph_id`` serialization keeps the two mechanisms from
-projecting the same graph concurrently. Mirrors the aggregation worker runtime. A **liveness
+projecting the same graph concurrently, and a worker on another pod skips a graph this one is
+projecting (``FalkorProjector.project_graph``'s advisory lock), so pods share the graphs that lag
+at once. Mirrors the aggregation worker runtime. A **liveness
 loop** (every ``LIVENESS_SECS``) lowers the watermark of an idle graph whose FalkorDB key is gone
 or restored behind it, so the poll reseeds it. A **retire loop** drops the old key a moved graph
 left, once its new key has caught up (``keymigrate.retire_moved_keys``). A **capacity loop**
@@ -81,6 +86,11 @@ class ProjectionWorker:
         self._inflight: Set[str] = set()
         self._lock = asyncio.Lock()
         self._stop = asyncio.Event()
+        # The graphs waiting for a slot of the pool (:meth:`_slot`), each once, nudged ones first;
+        # ``_queued`` wakes the idle slots.
+        self._nudged: Dict[str, None] = {}
+        self._due: Dict[str, None] = {}
+        self._queued = asyncio.Event()
         self._versioning = versioning            # enables the idle-draft sweep loop
         self._sweep_secs = sweep_secs or config.DRAFT_SWEEP_SECS
         self._evict_budget = evict_budget        # provider_id -> max resident graphs; enables eviction
@@ -95,18 +105,52 @@ class ProjectionWorker:
 
     def stop(self) -> None:
         self._stop.set()
+        self._queued.set()                       # the pool's idle slots end
 
-    async def _project_one(self, graph_id: str):
+    async def _project_one(self, graph_id: str, *, respect_backoff: bool = True):
         async with self._lock:
             if graph_id in self._inflight:
                 return None                      # already being projected — skip
             self._inflight.add(graph_id)
         try:
             # A nudge (a publish, a merge) waits out a failed pass's backoff like the poll does.
-            return await self._proj.project_graph(graph_id, respect_backoff=True)
+            return await self._proj.project_graph(graph_id, respect_backoff=respect_backoff)
         finally:
             async with self._lock:
                 self._inflight.discard(graph_id)
+
+    def _want(self, graph_id: str) -> None:
+        """Queue a nudged graph for the next free slot, ahead of the poll's, once. One this worker
+        is projecting is left to that pass, and what it doesn't reach to the next poll."""
+        if graph_id in self._inflight or graph_id in self._nudged:
+            return
+        self._due.pop(graph_id, None)
+        self._nudged[graph_id] = None
+        self._queued.set()
+
+    def _queue_due(self, graph_ids: Iterable[str]) -> None:
+        """The poll's graphs, in its order, in place of the last poll's: one that has caught up
+        since, here or on another worker, no longer waits."""
+        self._due = dict.fromkeys(g for g in graph_ids
+                                  if g not in self._inflight and g not in self._nudged)
+        if self._due:
+            self._queued.set()
+
+    async def _slot(self) -> None:
+        """One slot of the projection pool: project the next waiting graph, nudged ones first, one
+        at a time, until stopped. A pass that fails is logged; the poll tries the graph again."""
+        while not self._stop.is_set():
+            waiting = self._nudged or self._due
+            if not waiting:
+                self._queued.clear()
+                await self._queued.wait()
+                continue
+            graph_id = next(iter(waiting))
+            del waiting[graph_id]
+            try:
+                await self._project_one(graph_id, respect_backoff=waiting is self._nudged)
+            except Exception:
+                logger.exception("projection for %s failed", graph_id)
 
     async def reconcile_once(self):
         """One pass of the durable backstop: project every lagging graph."""
@@ -217,7 +261,8 @@ class ProjectionWorker:
         if "projection" in self._lanes:
             await ensure_consumer_group()
             await self._reclaim_pending()
-            loops += [self._poll_loop(), self._stream_loop()]
+            loops += [self._poll_loop(), self._stream_loop(),
+                      *(self._slot() for _ in range(max(1, config.PROJECTION_CONCURRENCY)))]
             if self._versioning is not None:
                 loops.append(self._sweep_loop())
             # Each pass reads the switch and decides; the count budget is not run: off, what it
@@ -384,7 +429,7 @@ class ProjectionWorker:
             # raising.
             await effective.refresh()
             try:
-                await self.reconcile_once()
+                self._queue_due(await self._proj.pending_graphs())
             except Exception:
                 logger.exception("projection poll loop error")
             try:
@@ -523,19 +568,17 @@ class ProjectionWorker:
                     exc, logger, what="projection stream XREADGROUP",
                 ))
                 continue
+            # Queued for the pool, then acknowledged: a wake-up lost with this process is a graph
+            # that still lags, which the next poll, here or on another pod, queues again.
             for _stream, msgs in resp or []:
                 for msg_id, fields in msgs:
                     gid = (fields or {}).get("graph_id")
-                    try:
-                        if gid:
-                            await self._project_one(gid)
-                    except Exception:
-                        logger.exception("projection for %s failed", gid)
-                    finally:
-                        await client.xack(PROJECTION_STREAM, CONSUMER_GROUP, msg_id)
+                    if gid:
+                        self._want(gid)
+                    await client.xack(PROJECTION_STREAM, CONSUMER_GROUP, msg_id)
 
     async def _reclaim_pending(self) -> None:
-        """Re-claim messages a crashed consumer left un-ACKed (PEL recovery)."""
+        """Re-claim messages a crashed consumer left un-ACKed (PEL recovery), queued for the pool."""
         try:
             client = get_broker_redis()
             _cursor, msgs, _ = await client.xautoclaim(
@@ -545,7 +588,7 @@ class ProjectionWorker:
             for msg_id, fields in msgs or []:
                 gid = (fields or {}).get("graph_id")
                 if gid:
-                    await self._project_one(gid)
+                    self._want(gid)
                 await client.xack(PROJECTION_STREAM, CONSUMER_GROUP, msg_id)
         except Exception:   # pragma: no cover - infra / older redis without XAUTOCLAIM
             logger.debug("projection PEL recovery skipped", exc_info=True)

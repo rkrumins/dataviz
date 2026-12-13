@@ -412,7 +412,8 @@ Key guards:
 | Function | Where | Purpose |
 |---|---|---|
 | `project_graph` | `projection.py:209` | Catch one graph up to target. |
-| `project_pending(limit, concurrency)` | `projection.py:395` | Catch up all lagging graphs, **stalest first**, `Semaphore(PROJECTION_CONCURRENCY=8)`, keyed by PK (no same-graph race), per-graph failures logged not fatal. |
+| `pending_graphs(limit)` | `projection.py:3500` | The graphs due a pass, **stalest first** (builds first, for at most half of `limit`), keyed by PK so each appears once. The worker's poll queues them for its pool. |
+| `project_pending(limit, concurrency)` | `projection.py:3478` | Catch up every graph `pending_graphs` finds, `Semaphore(PROJECTION_CONCURRENCY=8)`, and return when all have ended; per-graph failures logged, not fatal. Tests and one-off catch-ups call it; the worker's pool doesn't wait on a whole batch. |
 | `project_now(graph_id)` | `endpoints/versioning.py` | Interactive post-write catch-up. It projects a window of at most `GRAPHVER_PROJECTION_INLINE_MAX_ROWS` (20,000) version rows itself, inside `asyncio.wait_for(_SYNC_PROJECTION_TIMEOUT_SECS=10.0)`; a larger one, or a first seed, it leaves to the worker with a nudge, rather than start a pass its budget would cancel mid-write. Like a nudge, it waits out a failed pass's backoff. |
 | `rebuild_now(graph_id)` | `endpoints/versioning.py:193` | Operator "Rebuild"; `_rebuild_inflight` guard (`:190`), a generous `REBUILD_SYNC_TIMEOUT_SECS=900` budget (`config.py:130`) because a full reseed is O(whole graph). |
 
@@ -1159,12 +1160,16 @@ The projector runs in one of two runtimes (never blocking boot):
 - **Standalone** (`python -m backend.app.services.versioning`, `__main__.py`) — the same worker and
   hook set, `on_rollups_stale` included; Compose and the Kubernetes manifests run this one.
 
-`ProjectionWorker.run` (`worker.py:112`) gathers several loops: `_poll_loop` (the durable backstop —
-`project_pending` every `PROJECTION_POLL_SECS=5`, `config.py:115`), `_stream_loop` (a Redis-stream
-consumer that reacts to `nudge_projection` events, `worker.py:159`), and optional `_sweep_loop`
-(idle-draft janitor) and `_evict_loop`. `_reclaim_pending` (`worker.py:182`) does PEL recovery on
-boot via `XAUTOCLAIM`. `_project_one` (`worker.py:65`) serializes per-graph via an in-memory
-`_inflight` set so the poll loop and stream consumer never project the same graph concurrently.
+`ProjectionWorker.run` (`worker.py:256`) gathers several loops: `_poll_loop` (the durable backstop —
+every `PROJECTION_POLL_SECS=5`, `config.py:168`, it queues the graphs `pending_graphs` finds),
+`_stream_loop` (a Redis-stream consumer that queues the graphs `nudge_projection` events name, ahead
+of the poll's, `worker.py:552`), the pool's `PROJECTION_CONCURRENCY` slots (`_slot`, `worker.py:139`),
+each projecting the next queued graph the moment it frees, so a long pass holds only its own slot,
+and optional `_sweep_loop` (idle-draft janitor) and `_evict_loop`. `_reclaim_pending`
+(`worker.py:580`) does PEL recovery on boot via `XAUTOCLAIM`, queueing what it reclaims.
+`_project_one` (`worker.py:110`) serializes per-graph via an in-memory `_inflight` set so two slots
+never project the same graph concurrently; a worker on another pod skips a graph this one holds
+(`project_graph`'s advisory lock), so pods share the graphs that lag at once.
 
 > **Invariant.** `ProjectionStateORM` is the durable queue — a lost stream nudge is always caught by
 > the poll loop, so no committed change is permanently unprojected.
@@ -1193,8 +1198,8 @@ boot via `XAUTOCLAIM`. `_project_one` (`worker.py:65`) serializes per-graph via 
 | `GRAPHVER_ROLLUP_NET_MAX_CELLS` | 200000 | Rollup cells a window nets in memory; past it, in `graphver.rollup_deltas` (§8). |
 | `GRAPHVER_PROJECTION_ROLLUP_INLINE_CAP` | 50000 | The largest moved subtree whose rollups the projector moves itself; a larger move goes to the aggregation job (§8). |
 | `GRAPHVER_ROLLUP_REASK_SECS` | 300 | How often, per graph, liveness asks again for a summaries build a running job turned away (§8); `0`: never. |
-| `GRAPHVER_PROJECTION_POLL_SECS` | 5 | Reconciling poll cadence (`config.py:115`). |
-| `GRAPHVER_PROJECTION_CONCURRENCY` | 8 | Max graphs projected per pass (`config.py:118`). |
+| `GRAPHVER_PROJECTION_POLL_SECS` | 5 | Reconciling poll cadence (`config.py:168`). |
+| `GRAPHVER_PROJECTION_CONCURRENCY` | 8 | Graphs a worker projects at once: the slots of its pool, which the poll and the nudges both feed (`config.py:172`). |
 | `GRAPHVER_PROJECTION_VERIFY` | on | Post-apply count reconcile + heal (`config.py:124`). |
 | `GRAPHVER_PROJECTION_VERIFY_INTERVAL_SECS` | 300 | Per graph, how often an incremental pass runs that verify (§7); `0` = every pass. |
 | `GRAPHVER_PROJECTION_INPROCESS` | off | Run the worker lanes in the web process, only with `SYNODIC_ROLE=dev` (`config.py:158`). |
