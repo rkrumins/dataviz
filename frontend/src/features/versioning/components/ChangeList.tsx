@@ -56,6 +56,9 @@ import { ShortcutsHint } from '@/components/ui/ShortcutsHint'
 import type { GraphChange } from '../model/changeModel'
 import { changeListSource, useChangeNavigatorStore } from '@/store/changeNavigatorStore'
 import { EntityDiff } from './EntityDiff'
+import { RelationshipEnds, RelationshipIcon, RelationshipSub } from '@/components/panels/shell/RelationshipEnds'
+import { useEndPathsShown } from '@/hooks/useEndPathsShown'
+import { formatUrnLabel } from '@/lib/urnLabels'
 import { ExpandableChangeRow } from './ExpandableChangeRow'
 import { ChangeSummary } from './ChangeSummary'
 import { useExpandableRows, type RowLevel } from '@/hooks/useExpandableRows'
@@ -114,7 +117,8 @@ function itemsOf(rows: ChangeListRow[], counts: Map<string, number>): Item[] {
 
 export function rowLabel(row: ChangeListRow): string {
   if (row.kind === 'node') return row.displayName || row.urn || row.entityId
-  return `${row.sourceName || row.sourceEntityId || '…'} → ${row.targetName || row.targetEntityId || '…'}`
+  const end = (name?: string | null, id?: string | null) => name || (id ? formatUrnLabel(id) : '…')
+  return `${end(row.sourceName, row.sourceEntityId)} → ${end(row.targetName, row.targetEntityId)}`
 }
 
 export interface ChangeListProps {
@@ -148,11 +152,15 @@ export interface ReviewDecisions {
 }
 
 export function ChangeList({
-  wsId, graphId, origin, summary, emptyHint = 'No changes.', maxHeight = '60vh', review, restore, pick, className,
+  wsId, graphId, origin, summary, emptyHint = 'No changes.', maxHeight = '60vh', review, restore: restoreProp, pick, className,
 }: ChangeListProps) {
   const commentCounts = useReviewCommentCounts(wsId, review?.prId).data?.entities
   const summaryQ = useChangeSummary(wsId, graphId, summary ? null : origin)
   const s = summary ?? summaryQ.data ?? null
+  // A draft too large to list is listed all the same, a page at a time in the order it was saved.
+  // Its tree and discarding need the whole list, so it has neither; a review lists its own way.
+  const flat = !!s && s.listed === 0 && !!s.tooLarge && 'branchId' in origin && !review
+  const restore = flat ? undefined : restoreProp
 
   const kinds = useMemo(
     () => (s ? (['node', 'edge', 'structure'] as const).filter((k) => total(kindCounts(s, k)) > 0) : []),
@@ -167,13 +175,13 @@ export function ChangeList({
   // Narrowing to another kind starts its type afresh.
   const chooseKind = (k: ChangeListKind) => { setKind(k); setType('') }
 
-  const listable = !!s && s.listed > 0 && !!activeKind
+  const listable = !!s && (s.listed > 0 || flat) && !!activeKind
   const decisions = review?.decisions
   const [decision, setDecision] = useState<DecisionState | null>(null)
   // Top-down, the tree holds every kind: no kind or type to pick. Narrowed, it lists what matches
   // across the whole list, each row with where it sits.
   const [layout, setLayout] = useChangeListLayout()
-  const tree = layout === 'tree'
+  const tree = layout === 'tree' && !flat
   const chooseLayout = (l: ChangeListLayout) => { setLayout(l); if (l === 'tree') setType('') }
   const narrowed = statuses.length > 0 || (!tree && !!type) || !!q.trim()
   const showTree = tree && !narrowed && !decision
@@ -208,15 +216,20 @@ export function ChangeList({
     }
   }
   // Each row says what it changed before it is opened (`summary`): counts, and its first few fields.
+  // Paths: where each sits, filtered top-down — and where each end of a relationship sits.
+  const endPaths = useEndPathsShown()
+  const paths = tree || (endPaths && activeKind === 'edge')
   const plainQ = useChangeEntries(wsId, graphId, origin, filter,
-    { enabled: listable && !decisions && !showTree, summary: true, paths: tree })
+    { enabled: listable && !decisions && !showTree, summary: true, paths })
   // A draft's review lists its changes with their decisions — the same list, the same order.
   const reviewQ = useReviewChanges(wsId, review?.prId, { ...filter, decision: decision ?? undefined },
-    listable && !!decisions && !showTree, true, tree)
+    listable && !!decisions && !showTree, true, paths)
   const entriesQ = (decisions ? reviewQ : plainQ) as unknown as typeof plainQ
   const flow = useDecisionFlow(wsId, review?.prId ?? '', decisions?.headCommitId)
   const rows = useMemo(() => entriesQ.data?.pages.flatMap((p) => p.entries) ?? [], [entriesQ.data])
   const matching = entriesQ.data?.pages[0]?.total ?? 0
+  // A draft too large to list, searched by text, is counted only by going through it.
+  const counted = entriesQ.data?.pages[0]?.total !== null
 
   const typeCounts = useMemo(() => {
     const m = new Map<string, number>()
@@ -365,7 +378,7 @@ export function ChangeList({
   if (s.total === 0) {
     return <p className={cn('text-sm text-ink-muted py-8 text-center', className)}>{emptyHint}</p>
   }
-  if (s.listed === 0 && s.tooLarge) {
+  if (s.listed === 0 && s.tooLarge && !flat) {
     return <TooLargeToList summary={s} className={className} />
   }
 
@@ -377,7 +390,7 @@ export function ChangeList({
   return (
     <div className={cn('flex flex-col gap-2.5 min-h-0', className)}>
       <div className="flex flex-wrap items-center gap-2">
-        <Segmented label="Lay the changes out" options={LAYOUTS} value={layout} onChange={chooseLayout} />
+        {!flat && <Segmented label="Lay the changes out" options={LAYOUTS} value={layout} onChange={chooseLayout} />}
         {!tree && kindOptions.length > 1 && activeKind && (
           <Segmented label="What changed" options={kindOptions} value={activeKind} onChange={chooseKind} />
         )}
@@ -439,9 +452,11 @@ export function ChangeList({
         <p className="flex-1 text-[11px] text-ink-muted tabular-nums" aria-live="polite">
           {showTree ? `${s.total.toLocaleString()} changes · top-down, under their containers`
             : entriesQ.isLoading ? 'Loading…'
+              : !counted ? `${rows.length.toLocaleString()} matching so far${hasMore ? ' · searching…' : ''}`
               : narrowed || decision ? `${matching.toLocaleString()} matching${tree ? ' anywhere' : ''}`
                 : `${matching.toLocaleString()} ${activeKind ? KIND_LABEL[activeKind].toLowerCase() : 'changes'}`}
-          {!showTree && rows.length < matching && !entriesQ.isLoading && ` · ${rows.length.toLocaleString()} loaded`}
+          {!showTree && counted && rows.length < matching && !entriesQ.isLoading && ` · ${rows.length.toLocaleString()} loaded`}
+          {flat && !entriesQ.isLoading && ' · in the order they were saved'}
           {viewed.enabled && !showTree && rows.length > 0 && ` · ${rows.filter(viewed.isViewed).length.toLocaleString()} viewed`}
         </p>
         {!showTree && !pick && rows.length > 1 && (
@@ -490,6 +505,10 @@ export function ChangeList({
         <div className="space-y-1.5" aria-busy>
           {Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-8 w-full" />)}
         </div>
+      ) : rows.length === 0 && hasMore ? (
+        <div className="flex items-center gap-2 h-9 px-2 text-[11px] text-ink-muted">
+          <Loader2 className="w-3.5 h-3.5 animate-spin" /> Searching…
+        </div>
       ) : rows.length === 0 ? (
         <EmptyState compact icon={SearchX} title="Nothing matches"
           description="Try another type or status, or clear the search." />
@@ -526,7 +545,7 @@ export function ChangeList({
                       onToggle={pick ? () => pick.onPick(item.row) : () => expand.toggle(item.row.entityId)}
                       onLevel={(l) => expand.setLevel(item.row.entityId, l)}
                       onFocus={() => expand.setCurrent(item.row.entityId)}
-                      setsize={matching} posinset={(rowIndex.get(item.row.entityId) ?? 0) + 1}
+                      setsize={counted ? matching : rows.length} posinset={(rowIndex.get(item.row.entityId) ?? 0) + 1}
                       asking={asking === item.row.entityId}
                       onAsk={(on) => setAsking(on ? item.row.entityId : null)}
                       onShow={() => showOnCanvas(item.row)}
@@ -608,15 +627,19 @@ function Row({
       className={picked ? 'bg-accent-lineage/[0.06] border-accent-lineage/25' : undefined}
       title={edge ? (
         <span className="inline-flex items-center gap-1 min-w-0 max-w-full">
-          <span className="truncate">{row.sourceName || row.sourceEntityId}</span>
+          <RelationshipIcon type={row.type} />
+          <span className="truncate">{row.sourceName || formatUrnLabel(row.sourceEntityId ?? '')}</span>
           <ArrowRight className="w-3 h-3 text-ink-muted/70 shrink-0" aria-label="to" />
-          <span className="truncate">{row.targetName || row.targetEntityId}</span>
+          <span className="truncate">{row.targetName || formatUrnLabel(row.targetEntityId ?? '')}</span>
         </span>
       ) : label}
-      sub={row.path?.length
+      sub={edge
+        // A relationship: its type, and where each of its ends sits.
+        ? <RelationshipSub type={row.type} from={row.sourcePath ?? undefined} to={row.targetPath ?? undefined} />
+        : row.path?.length
         // A search result says where it sits, top down.
         ? <span aria-label={`in ${row.path.join(', ')}`}>{row.path.join(' › ')}</span>
-        : edge ? row.type : (row.qualifiedName && row.qualifiedName !== label ? row.qualifiedName : undefined)}
+        : (row.qualifiedName && row.qualifiedName !== label ? row.qualifiedName : undefined)}
       summary={row.fields ? <ChangeSummary summary={row.fields} status={row.status} kind={row.kind} /> : undefined}
       badges={(comments && comments.total > 0) || decide || inside || viewed ? (
         <>
@@ -693,12 +716,13 @@ function Row({
     >
       {(lvl) => (
         <div className="space-y-2">
+          {edge && <RowEnds row={row} />}
           {lvl === 1 && row.fields && (row.fields.top.length > 0 || row.fields.total === 0)
             // Its key differences, from the row's own summary: nothing to fetch, so browsing is instant.
             ? <EntityDiff change={stubChange(row, origin)} fields={fromSummaryTop(row.fields.top)} depth="key"
-                totalFields={row.fields.total} onShowAll={() => onLevel(2)} />
+                totalFields={row.fields.total} onShowAll={() => onLevel(2)} endsShown={edge} />
             : <RowDetail wsId={wsId} graphId={graphId} origin={origin} row={row} review={review}
-                depth={lvl === 1 ? 'key' : 'all'} onShowAll={() => onLevel(2)} />}
+                depth={lvl === 1 ? 'key' : 'all'} onShowAll={() => onLevel(2)} endsShown={edge} />}
           {lvl === 1 && review && (
             // Its discussion is one step further: every field, its threads, and where to comment.
             <button type="button" onClick={() => onLevel(2)}
@@ -715,6 +739,23 @@ function Row({
   )
 }
 
+/** An opened relationship: its two ends, named and placed as of the state compared (the server's
+ *  paths, where the list asked for them). */
+export function RowEnds({ row }: { row: ChangeListRow }) {
+  const shown = useEndPathsShown()
+  const end = (id: string | null | undefined, name: string | null | undefined, path: string[] | null | undefined) => ({
+    name: name || formatUrnLabel(id ?? ''),
+    id,
+    // Not asked for, or turned off: say nothing of where it sits, rather than "…".
+    path: shown && path ? path : null,
+  })
+  return (
+    <RelationshipEnds edgeType={row.type ?? ''}
+      from={end(row.sourceEntityId, row.sourceName, row.sourcePath)}
+      to={end(row.targetEntityId, row.targetName, row.targetPath)} />
+  )
+}
+
 /** A row as a change, before its values are read: enough for its key differences to render. */
 function stubChange(row: ChangeListRow, origin: ChangeListOrigin): GraphChange {
   return {
@@ -726,7 +767,7 @@ function stubChange(row: ChangeListRow, origin: ChangeListOrigin): GraphChange {
 }
 
 /** One entity before and after, fetched when its row is opened — in a review, with its threads. */
-export function RowDetail({ wsId, graphId, origin, row, review, depth = 'all', onShowAll, focusThreadId }: {
+export function RowDetail({ wsId, graphId, origin, row, review, depth = 'all', onShowAll, focusThreadId, endsShown }: {
   wsId: string
   graphId: string
   origin: ChangeListOrigin
@@ -736,6 +777,8 @@ export function RowDetail({ wsId, graphId, origin, row, review, depth = 'all', o
   onShowAll?: () => void
   /** One of its threads a link opened: drawn out and scrolled to. */
   focusThreadId?: string | null
+  /** A relationship whose ends are shown above it: its type and ends not listed again. */
+  endsShown?: boolean
 }) {
   const q = useChangeEntry(wsId, graphId, origin, row.entityId)
   const [path, setPath] = useState<string | null>(null)
@@ -769,10 +812,10 @@ export function RowDetail({ wsId, graphId, origin, row, review, depth = 'all', o
       ? { source: 'branch', branchId: origin.branchId }
       : { source: 'compare', fromSeq: origin.fromSeq, toSeq: origin.toSeq },
   }
-  if (!review || depth === 'key') return <EntityDiff change={change} depth={depth} onShowAll={onShowAll} />
+  if (!review || depth === 'key') return <EntityDiff change={change} depth={depth} onShowAll={onShowAll} endsShown={endsShown} />
   return (
     <div className="space-y-2.5">
-      <EntityDiff change={change} fieldAction={(f) => {
+      <EntityDiff change={change} endsShown={endsShown} fieldAction={(f) => {
         const p = fieldPath(f)
         const n = onField.get(p) ?? 0
         if (!n && !review.canComment) return null

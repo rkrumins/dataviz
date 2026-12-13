@@ -72,6 +72,7 @@ const SORT_OPTIONS: Array<{
     { label: 'Longest since refresh', by: 'refreshed', dir: 'asc' },
 ]
 import { useAssetStats, ASSET_STATS_QUERY_KEY_PREFIX } from '@/hooks/useAssetStats'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 // Post-refresh poll loop bounds. Concurrency is capped well under the
 // 30-slot WEB DB pool so a Refresh-all can't storm it into
@@ -1497,9 +1498,11 @@ export function RegistryAssets() {
                                             <ChevronDown className={cn('w-3 h-3 transition-transform duration-150', sortMenuOpen && 'rotate-180')} />
                                         </button>
                                         {sortMenuOpen && (
-                                            <div
+                                            <AnchoredPanel
                                                 role="menu"
-                                                className="absolute right-0 top-full mt-1.5 z-20 w-52 p-1 rounded-xl border border-glass-border bg-canvas-elevated shadow-xl animate-in fade-in slide-in-from-top-1 duration-100"
+                                                align="end"
+                                                offset={6}
+                                                className="w-52 p-1 rounded-xl border border-glass-border bg-canvas-elevated shadow-xl animate-in fade-in slide-in-from-top-1 duration-100"
                                             >
                                                 {SORT_OPTIONS.map(opt => {
                                                     const active = sortBy === opt.by && sortDir === opt.dir
@@ -1525,7 +1528,7 @@ export function RegistryAssets() {
                                                         </button>
                                                     )
                                                 })}
-                                            </div>
+                                            </AnchoredPanel>
                                         )}
                                     </div>
                                     <button

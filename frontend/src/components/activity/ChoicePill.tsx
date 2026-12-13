@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, type LucideIcon } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 export interface Choice<T extends string> {
     value: T
@@ -67,7 +68,7 @@ export function ChoicePill<T extends string>({ icon: Icon, label, anyLabel, valu
                 <ChevronDown aria-hidden className={cn('h-3 w-3 transition-transform', open && 'rotate-180')} />
             </button>
             {open && (
-                <div
+                <AnchoredPanel
                     role="listbox"
                     aria-label={label}
                     onKeyDown={(e) => {
@@ -81,7 +82,8 @@ export function ChoicePill<T extends string>({ icon: Icon, label, anyLabel, valu
                             options.current[(at + step + all.length) % all.length]?.focus()
                         }
                     }}
-                    className="absolute left-0 top-full z-40 mt-1.5 min-w-[11rem] overflow-hidden rounded-xl border border-glass-border bg-canvas-elevated p-1 shadow-xl"
+                    offset={6}
+                    className="min-w-[11rem] overflow-hidden rounded-xl border border-glass-border bg-canvas-elevated p-1 shadow-xl"
                 >
                     {all.map((c, i) => {
                         const on = c.value === value
@@ -108,7 +110,7 @@ export function ChoicePill<T extends string>({ icon: Icon, label, anyLabel, valu
                             </button>
                         )
                     })}
-                </div>
+                </AnchoredPanel>
             )}
         </div>
     )

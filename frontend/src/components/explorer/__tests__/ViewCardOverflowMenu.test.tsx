@@ -12,6 +12,10 @@
  * menu routes to the dialog that explains it instead of firing a 403.
  *
  * Also: Versions, Export and Update from file are a preview behind one admin switch.
+ *
+ * And the menu opens over the card, not in it: it sat inside an `overflow-hidden`
+ * card, so a menu taller than the card was cut off there, and its last options
+ * could not be scrolled to.
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -37,6 +41,7 @@ import { updateViewVisibility } from '@/services/viewApiService'
 import { DEFAULT_FEATURES, useFeaturesStore } from '@/store/features'
 import { ViewEditorContext } from '@/components/layout/viewEditorContext'
 import { ViewCardOverflowMenu } from '../ViewCardOverflowMenu'
+import { useDiscussionsDrawer } from '@/features/discussions/drawerStore'
 
 const mockSetVisibility = vi.mocked(updateViewVisibility)
 
@@ -199,5 +204,53 @@ describe('versions, export and import: a preview behind one admin switch', () =>
         expect(screen.getByText('Versions')).toBeTruthy()
         expect(screen.queryByText('Export…')).toBeNull()
         expect(screen.getByText('Update from file…')).toBeTruthy()
+    })
+})
+
+describe('asking a question follows the conversations switch', () => {
+    const openMenu = () => {
+        render(<ViewCardOverflowMenu viewId="view_1" viewName="Quarterly lineage" visibility="workspace" onDelete={vi.fn()} onShare={vi.fn()} />)
+        fireEvent.click(screen.getByRole('button'))
+    }
+    const set = (values: Record<string, unknown>) =>
+        useFeaturesStore.setState({ values: { ...DEFAULT_FEATURES, ...values } })
+    afterEach(() => { set({}); useDiscussionsDrawer.setState({ target: null }) })
+
+    it('offers nothing while conversations are off', () => {
+        openMenu()
+        expect(screen.queryByText('Ask a question')).toBeNull()
+    })
+
+    it('opens the questions drawer on the view, with the ask box open', () => {
+        set({ conversationsEnabled: true })
+        openMenu()
+        fireEvent.click(screen.getByText('Ask a question'))
+        expect(useDiscussionsDrawer.getState().target).toMatchObject({
+            subject: { type: 'view', id: 'view_1', name: 'Quarterly lineage' }, compose: true,
+        })
+    })
+})
+
+describe('a menu taller than its card', () => {
+    const openInCard = () => {
+        render(
+            <div data-testid="card" style={{ overflow: 'hidden', height: 120 }}>
+                <ViewCardOverflowMenu viewId="view_1" viewName="Quarterly lineage" visibility="private" onDelete={vi.fn()} onShare={vi.fn()} />
+            </div>,
+        )
+        fireEvent.click(screen.getByRole('button'))
+    }
+
+    it('opens as an anchored panel, which the card cannot cut off', () => {
+        openInCard()
+        expect(screen.getByText('Delete').closest('.anchored-panel')).not.toBeNull()
+    })
+
+    it('stays open when pressed inside, and closes when pressed elsewhere', () => {
+        openInCard()
+        fireEvent.mouseDown(screen.getByText('Share'))
+        expect(screen.getByText('Delete')).toBeTruthy()
+        fireEvent.mouseDown(document.body)
+        expect(screen.queryByText('Delete')).toBeNull()
     })
 })

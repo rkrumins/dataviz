@@ -1,9 +1,10 @@
 /**
  * DataSourceDetailPanel — slide-in drawer for data source details.
  * Renders as a right-side panel via portal (same pattern as ExplorerPreviewDrawer).
- * Tabs: Insights · Aggregation · Views
+ * Tabs: Insights · Aggregation · Views (· Questions · Activity · Versioning, by switch)
  */
 import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { createPortal } from 'react-dom'
 import { Link, useSearchParams } from 'react-router-dom'
 import { motion } from 'framer-motion'
@@ -11,25 +12,31 @@ import { MOTION } from '@/lib/motion'
 import {
     Database, Edit2, Trash2, X, ExternalLink, Settings2, Plus, Eye,
     BarChart3, AlertTriangle, Loader2,
-    GitBranch, Star, Clock, Compass, Save, RotateCcw, LineChart,
+    GitBranch, Star, Clock, Compass, Save, RotateCcw, LineChart, MessageCircleQuestion, History,
 } from 'lucide-react'
 import { NodeIdentityField, NodeIdentityBadge } from '@/components/dataSource/NodeIdentity'
 import { cn } from '@/lib/utils'
+import { viewTypeLabel } from '@/lib/viewUtils'
 import { Backdrop } from '@/components/ui/Backdrop'
+import { Skeleton } from '@/components/ui/Skeleton'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs'
 import { SourceProfiling } from '@/components/ingestion/profiling/SourceProfiling'
 import type { DataSourceResponse } from '@/services/workspaceService'
 import type { DataSourceStats } from '@/hooks/useDashboardData'
-import type { View } from '@/services/viewApiService'
+import { listViews } from '@/services/viewApiService'
 
 /** Tab ids, in the order they appear. Hoisted so the URL parser and the
  *  buttons cannot drift apart. */
-const DATA_SOURCE_TABS = ['insights', 'profiling', 'aggregation', 'views', 'versioning'] as const
+const DATA_SOURCE_TABS = ['insights', 'profiling', 'aggregation', 'views', 'questions', 'activity', 'versioning'] as const
+/** The newest views the Views tab lists; the rest open in the Explorer. */
+const SOURCE_VIEWS_SHOWN = 20
 type DataSourceTab = (typeof DATA_SOURCE_TABS)[number]
 import type { OntologyDefinitionResponse } from '@/services/ontologyDefinitionService'
 import type { DataSourceReadinessResponse } from '@/services/aggregationService'
 import { AggregationHistory } from '../AggregationHistory'
 import { getProviderLogo } from '../ProviderLogos'
 import { usePermission } from '@/store/auth'
+import { usePersonaMode } from '@/store/persona'
 import { useFeature } from '@/store/features'
 import { DataSourceVersioningTab } from '@/features/versioning/components/DataSourceVersioningTab'
 import { VocabAlignmentWarning } from './VocabAlignmentWarning'
@@ -38,6 +45,15 @@ import { DataSourceActionMenu } from './DataSourceActionMenu'
 import { DataSourceLifecycle, MovedFromChip } from '@/features/data-source-transfer/DataSourceLifecycle'
 import type { DataSourceProviderInfo } from './useWorkspaceDetailData'
 import { DataSourceProfile, type DataSourceProfileContext } from '@/components/insights/DataSourceProfile'
+import { DataContactsCard } from './DataContactsCard'
+import { AboutDataSourceCard } from './AboutDataSourceCard'
+import { DataSourceActivity } from './DataSourceActivity'
+import { TrustBadges } from '@/components/dataSource/TrustBadges'
+import { DATA_SOURCE_METADATA_FEATURE } from '@/services/dataSourceMetadataService'
+import { DiscussionPanel } from '@/features/discussions/DiscussionPanel'
+import { ThreadView } from '@/features/discussions/ThreadView'
+import { WatchButton } from '@/features/discussions/DiscussionsDrawer'
+import { useSubjectSummary } from '@/features/discussions/useDiscussions'
 
 // ─────────────────────────────────────────────────────────────────────
 // Props
@@ -60,7 +76,9 @@ interface DataSourceDetailPanelProps {
     providerInfo?: DataSourceProviderInfo
     ontologyName?: string
     ontologyId?: string
-    views: View[]
+    /** How many views are built on it, exactly; undefined while still counted,
+     *  null when the count could not be read. */
+    viewCount?: number | null
     /** Live aggregation readiness — drives the header pill so it agrees with
      *  the Overview's Aggregation card (the persisted ds.aggregationStatus can
      *  lag behind the live state). */
@@ -91,6 +109,10 @@ interface DataSourceDetailPanelProps {
         original: AggregationConfigSnapshot,
     ) => Promise<void>
     onClose: () => void
+    /** Tags already used in this workspace, most used first — offered when tagging this one. */
+    tagSuggestions?: string[]
+    /** Shows the workspace's data requests (where the one this source came from is listed). */
+    onShowDataRequests?: () => void
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -101,34 +123,22 @@ interface DataSourceDetailPanelProps {
 // Sub-components
 // ─────────────────────────────────────────────────────────────────────
 
-function TabBtn({ active, icon: Icon, label, count, onClick }: {
-    active: boolean
+/** One of the drawer's tabs: its icon, label and, when there is one, a count. */
+function DrawerTab({ value, icon, label, count }: {
+    value: DataSourceTab
     icon: React.ComponentType<{ className?: string }>
     label: string
     count?: number
-    onClick: () => void
 }) {
     return (
-        <button
-            onClick={onClick}
-            className={cn(
-                "flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors duration-150",
-                active
-                    ? "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20"
-                    : "text-ink-muted hover:text-ink hover:bg-black/5 dark:hover:bg-white/5 border border-transparent"
-            )}
-        >
-            <Icon className="w-3 h-3" />
-            {label}
-            {count !== undefined && count > 0 && (
-                <span className={cn(
-                    "ml-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold",
-                    active ? "bg-indigo-500/20 text-indigo-600 dark:text-indigo-400" : "bg-black/5 dark:bg-white/5 text-ink-muted"
-                )}>
+        <TabsTrigger value={value} icon={icon} className="h-11 px-2.5 text-xs sm:text-[13px]"
+            badge={count !== undefined && count > 0 ? (
+                <span className="rounded-full bg-black/[0.05] px-1.5 text-[10px] font-bold leading-4 text-ink-muted tabular-nums dark:bg-white/[0.07]">
                     {count}
                 </span>
-            )}
-        </button>
+            ) : undefined}>
+            {label}
+        </TabsTrigger>
     )
 }
 
@@ -144,7 +154,7 @@ export function DataSourceDetailPanel({
     providerInfo,
     ontologyName,
     ontologyId,
-    views,
+    viewCount,
     readiness,
     ontologies,
     onSaveEdit,
@@ -156,6 +166,8 @@ export function DataSourceDetailPanel({
     onPurge,
     onSaveAggregationConfig,
     onClose,
+    tagSuggestions,
+    onShowDataRequests,
 }: DataSourceDetailPanelProps) {
     /**
      * Tab state lives in the URL, not in `useState`.
@@ -167,8 +179,11 @@ export function DataSourceDetailPanel({
      * a page whose back button could then only ever guess where you came from.
      */
     const [searchParams, setSearchParams] = useSearchParams()
+    const conversations = useFeature('conversationsEnabled')
+    const details = useFeature(DATA_SOURCE_METADATA_FEATURE)
     const rawTab = searchParams.get('dstab')
     const activeTab: DataSourceTab = DATA_SOURCE_TABS.includes(rawTab as DataSourceTab)
+        && (rawTab !== 'questions' || conversations) && (rawTab !== 'activity' || details)
         ? (rawTab as DataSourceTab)
         : 'insights'
     const setActiveTab = (next: DataSourceTab) => {
@@ -177,6 +192,29 @@ export function DataSourceDetailPanel({
         // stays clean and a stale param cannot outlive the drawer.
         if (next === 'insights') merged.delete('dstab')
         else merged.set('dstab', next)
+        // The open question belongs to the Questions tab (a notification links to it there).
+        if (next !== 'questions') { merged.delete('discussion'); merged.delete('message') }
+        setSearchParams(merged, { replace: true })
+    }
+    // Questions about this data: a thread opens in the tab itself, kept in the URL.
+    const dsSubject = ds ? { type: 'data_source' as const, id: ds.id, name: ds.label || ds.graphName || ds.catalogItemId } : null
+    const questions = useSubjectSummary(conversations ? dsSubject : null).data
+    const openThreadId = activeTab === 'questions' ? searchParams.get('discussion') : null
+    // The Views tab lists this source's own latest views: the page's list is the
+    // workspace's newest, which holds only those of this source that happen to be
+    // among them. Under the page's key prefix, so its reload refreshes this too.
+    const sourceViews = useQuery({
+        queryKey: ['workspace-detail', wsId, 'source-views', ds?.id],
+        queryFn: () => listViews({ workspaceId: wsId, dataSourceId: ds!.id, limit: SOURCE_VIEWS_SHOWN }),
+        enabled: isOpen && !!ds && activeTab === 'views',
+        staleTime: 60_000,
+    })
+    const [askOpen, setAskOpen] = useState(false)
+    const showThread = (id: string | null) => {
+        const merged = new URLSearchParams(searchParams)
+        merged.set('dstab', 'questions')
+        if (id) merged.set('discussion', id); else merged.delete('discussion')
+        merged.delete('message')
         setSearchParams(merged, { replace: true })
     }
     const versioningEnabled = useFeature('versioningEnabled')
@@ -208,6 +246,8 @@ export function DataSourceDetailPanel({
     const canManageDs = usePermission(
         'workspace:datasource:manage', wsId,
     )
+    const canEditModel = usePermission('workspace:ontology:manage', wsId)
+    const technical = usePersonaMode() === 'technical'
 
     // ── Aggregation tab: pending edits live entirely in local state until the
     //    user clicks Save. This avoids per-keystroke API calls and full-page
@@ -297,7 +337,7 @@ export function DataSourceDetailPanel({
                     <motion.aside
                         key="data-source-detail-drawer"
                         className={cn(
-                            'fixed right-0 top-0 h-full w-full max-w-2xl z-[61]',
+                            'fixed inset-y-0 right-0 w-full max-w-2xl z-[61]',
                             'bg-canvas border-l border-glass-border',
                             'flex flex-col shadow-lg',
                         )}
@@ -306,7 +346,7 @@ export function DataSourceDetailPanel({
                         transition={MOTION.drawerSlide}
                     >
                         {/* ── Header ─────────────────────────────────────── */}
-                        <div className="px-6 pt-6 pb-4 border-b border-glass-border/50 shrink-0">
+                        <div className="px-4 sm:px-6 pt-5 sm:pt-6 pb-4 border-b border-glass-border/50 shrink-0">
                             <div className="flex items-start justify-between gap-3 mb-4">
                                 <div className="flex items-center gap-3 min-w-0">
                                     <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-500/20 flex items-center justify-center shrink-0">
@@ -350,72 +390,91 @@ export function DataSourceDetailPanel({
                                     <span className={cn("w-2 h-2 rounded-full", ds.isActive ? 'bg-emerald-500' : 'bg-gray-400')} />
                                     {ds.isActive ? 'Active' : 'Inactive'}
                                 </span>
+                                {details && <TrustBadges trustStatus={ds.trustStatus} classification={ds.classification} size="md" />}
                                 {ontologyName && (
                                     <Link
                                         to={ontologyId ? `/schema/${ontologyId}` : '/schema'}
-                                        className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-full bg-violet-500/10 text-violet-600 dark:text-violet-400 border border-violet-500/20 hover:bg-violet-500/20 transition-colors"
+                                        title={ontologyName}
+                                        className="inline-flex min-w-0 max-w-full items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-full bg-violet-500/10 text-violet-600 dark:text-violet-400 border border-violet-500/20 hover:bg-violet-500/20 transition-colors"
                                     >
-                                        <GitBranch className="w-3 h-3" /> {ontologyName}
+                                        <GitBranch className="w-3 h-3 shrink-0" aria-hidden /> <span className="truncate">{ontologyName}</span>
                                     </Link>
                                 )}
                                 {liveLastAggregatedAt && (
-                                    <span className="flex items-center gap-1 text-[10px] text-ink-muted">
-                                        <Clock className="w-3 h-3" /> Aggregated {new Date(liveLastAggregatedAt).toLocaleDateString()}
+                                    <span className="flex items-center gap-1 whitespace-nowrap text-[10px] text-ink-muted">
+                                        <Clock className="w-3 h-3 shrink-0" aria-hidden /> Connections refreshed {new Date(liveLastAggregatedAt).toLocaleDateString()}
                                     </span>
                                 )}
-                                <NodeIdentityBadge value={ds.identityProperty} />
+                                {technical && <NodeIdentityBadge value={ds.identityProperty} />}
                                 <MovedFromChip wsId={wsId} dataSourceId={ds.id} />
                             </div>
 
                             {/* Quick action buttons */}
-                            <div className="flex items-center gap-2">
-                                <Link
-                                    to={`/schema?workspaceId=${wsId}&dataSourceId=${ds.id}`}
-                                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-500 text-white text-[11px] font-semibold hover:bg-indigo-600 transition-colors"
-                                >
-                                    <ExternalLink className="w-3 h-3" /> Schema Editor
-                                </Link>
+                            <div className="flex flex-wrap items-center gap-2">
+                                {/* What a source is for is its views — that is the way in. Editing its
+                                    data model is for the people who manage the model. */}
                                 <Link
                                     to={`/explorer?workspace=${wsId}&dataSource=${ds.id}`}
-                                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-black/5 dark:bg-white/5 border border-glass-border text-[11px] font-semibold text-ink hover:bg-black/10 dark:hover:bg-white/10 transition-colors"
+                                    className="flex items-center gap-1.5 whitespace-nowrap px-3 py-2 rounded-lg bg-indigo-500 text-white text-[11px] font-semibold hover:bg-indigo-600 transition-colors"
                                 >
-                                    <Compass className="w-3 h-3" /> Explorer
+                                    <Compass className="w-3 h-3 shrink-0" aria-hidden /> Explore views
                                 </Link>
-                                <DataSourceActions
-                                    wsId={wsId}
-                                    onEdit={startEditing}
-                                    onDelete={onDelete}
-                                    onDeletePermanent={onDeletePermanent}
-                                    onMove={onMove}
-                                />
+                                {canEditModel && (
+                                    <Link
+                                        to={`/schema?workspaceId=${wsId}&dataSourceId=${ds.id}`}
+                                        className="flex items-center gap-1.5 whitespace-nowrap px-3 py-2 rounded-lg bg-black/5 dark:bg-white/5 border border-glass-border text-[11px] font-semibold text-ink hover:bg-black/10 dark:hover:bg-white/10 transition-colors"
+                                    >
+                                        <ExternalLink className="w-3 h-3 shrink-0" aria-hidden /> Edit data model
+                                    </Link>
+                                )}
+                                <div className="ml-auto flex shrink-0 items-center gap-1" data-testid="ds-actions-end">
+                                    {conversations && dsSubject && <WatchButton subject={dsSubject} />}
+                                    <DataSourceActions
+                                        wsId={wsId}
+                                        onEdit={startEditing}
+                                        onDelete={onDelete}
+                                        onDeletePermanent={onDeletePermanent}
+                                        onMove={onMove}
+                                    />
+                                </div>
                                 {/* DataSourceActions handles permission gating per
                                     workspace; falls back to hidden buttons if the
                                     viewer can't manage data sources here. */}
                             </div>
                         </div>
 
-                        {/* Per-source vocabulary-alignment drift (Task E) — own component,
-                            no overlap with the header chips. */}
-                        {!editing && <VocabAlignmentWarning wsId={wsId} dataSourceId={ds.id} />}
-                        {!editing && <FinishImportingViewsBanner wsId={wsId} dataSourceId={ds.id} viewCount={views.length} />}
-                        {/* Where it has lived: a request waiting, a move that can still be undone. */}
-                        {!editing && <DataSourceLifecycle wsId={wsId} dataSourceId={ds.id} onChanged={onMovedAway} />}
-
-                        {/* ── Tab Bar ────────────────────────────────────── */}
+                        <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as DataSourceTab)}
+                            className="flex min-h-0 flex-1 flex-col">
+                        {/* ── Tab Bar: every tab keeps its size; on a narrow drawer the strip scrolls ── */}
                         {!editing && (
-                        <div className="px-6 pt-3 pb-2 flex items-center gap-1.5 shrink-0 border-b border-glass-border/30">
-                            <TabBtn active={activeTab === 'insights'} icon={BarChart3} label="Overview" onClick={() => setActiveTab('insights')} />
-                            <TabBtn active={activeTab === 'aggregation'} icon={Settings2} label="Aggregation" onClick={() => setActiveTab('aggregation')} />
-                            <TabBtn active={activeTab === 'profiling'} icon={LineChart} label="Profiling" onClick={() => setActiveTab('profiling')} />
-                            <TabBtn active={activeTab === 'views'} icon={Eye} label="Views" count={views.length} onClick={() => setActiveTab('views')} />
-                            {versioningEnabled && (
-                                <TabBtn active={activeTab === 'versioning'} icon={GitBranch} label="Versioning" onClick={() => setActiveTab('versioning')} />
+                        <TabsList look="underline" scrollable aria-label="About this data source"
+                            className="shrink-0 gap-1 border-glass-border/40 px-4 sm:px-6">
+                            <DrawerTab value="insights" icon={BarChart3} label="Overview" />
+                            <DrawerTab value="aggregation" icon={Settings2} label="Processing" />
+                            <DrawerTab value="profiling" icon={LineChart} label="Trends" />
+                            <DrawerTab value="views" icon={Eye} label="Views" count={viewCount ?? undefined} />
+                            {conversations && (
+                                <DrawerTab value="questions" icon={MessageCircleQuestion} label="Questions" count={questions?.open} />
                             )}
-                        </div>
+                            {details && <DrawerTab value="activity" icon={History} label="Activity" />}
+                            {versioningEnabled && <DrawerTab value="versioning" icon={GitBranch} label="Versioning" />}
+                        </TabsList>
                         )}
 
                         {/* ── Content (scrollable): inline edit OR the active tab ── */}
-                        <div className="flex-1 overflow-y-auto custom-scrollbar px-6 py-5">
+                        <div className="flex-1 overflow-y-auto custom-scrollbar px-4 sm:px-6 py-5">
+                            {/* What needs attention first, above the tab and scrolling with it, so it
+                                never squeezes the tab away: vocabulary drift, views still to import,
+                                and where the source has lived (a request waiting, a move to undo). */}
+                            {!editing && (
+                                <div className="mb-5 space-y-3 empty:hidden">
+                                    <VocabAlignmentWarning wsId={wsId} dataSourceId={ds.id} className="" />
+                                    {viewCount != null && (
+                                        <FinishImportingViewsBanner wsId={wsId} dataSourceId={ds.id} viewCount={viewCount} />
+                                    )}
+                                    <DataSourceLifecycle wsId={wsId} dataSourceId={ds.id} onChanged={onMovedAway} />
+                                </div>
+                            )}
                             {editing ? (
                             <div className="max-w-lg mx-auto space-y-5 animate-in fade-in duration-200">
                                 <div>
@@ -448,10 +507,12 @@ export function DataSourceDetailPanel({
                                     </button>
                                 </div>
                             </div>
-                            ) : (<>
+                            ) : (<TabsContent value={activeTab}>
                             {/* ─── Insights Tab ─────────────────────────── */}
-                            {activeTab === 'insights' && (
-                                ds.catalogItemId ? (
+                            {activeTab === 'insights' && (<div className="space-y-5">
+                                <AboutDataSourceCard key={ds.id} wsId={wsId} dsId={ds.id} tagSuggestions={tagSuggestions} onShowRequests={onShowDataRequests} />
+                                <DataContactsCard wsId={wsId} dsId={ds.id} onAsk={() => { setAskOpen(true); showThread(null) }} />
+                                {ds.catalogItemId ? (
                                     <DataSourceProfile
                                         catalogId={ds.catalogItemId}
                                         context={{ wsId, dataSourceId: ds.id, ontologyId, ontologyName, identityProperty: ds.identityProperty, nameProperty: ds.nameProperty } satisfies DataSourceProfileContext}
@@ -460,8 +521,22 @@ export function DataSourceDetailPanel({
                                     />
                                 ) : (
                                     <p className="text-sm text-ink-muted">This data source isn't linked to a catalog item.</p>
+                                )}
+                            </div>)}
+
+                            {/* ─── Questions Tab ────────────────────────── */}
+                            {activeTab === 'questions' && dsSubject && (
+                                openThreadId ? (
+                                    <ThreadView key={openThreadId} threadId={openThreadId} focusMessageId={searchParams.get('message')}
+                                        onBack={() => showThread(null)} onDeleted={() => showThread(null)} className="-mx-4 sm:-mx-6 -my-5" />
+                                ) : (
+                                    <DiscussionPanel subject={dsSubject} onOpenThread={showThread}
+                                        compose={askOpen} onComposeChange={setAskOpen} />
                                 )
                             )}
+
+                            {/* ─── Activity Tab ─────────────────────────── */}
+                            {activeTab === 'activity' && <DataSourceActivity wsId={wsId} dsId={ds.id} />}
 
                             {/* ─── Profiling Tab ────────────────────────── */}
                             {activeTab === 'profiling' && (
@@ -476,7 +551,7 @@ export function DataSourceDetailPanel({
                                 <div className="space-y-3">
                                     <div className="flex items-center justify-between">
                                         <h6 className="text-[10px] font-semibold text-ink-muted uppercase tracking-wider">
-                                            Projection Mode
+                                            Where connections are kept
                                         </h6>
                                         {isDirty && (
                                             <span className="flex items-center gap-1 text-[10px] font-semibold text-amber-600 dark:text-amber-400">
@@ -491,11 +566,11 @@ export function DataSourceDetailPanel({
                                         pendingMode === '' ? "border-indigo-500/40 bg-indigo-500/[0.04]" : "border-glass-border hover:bg-black/[0.02] dark:hover:bg-white/[0.02]"
                                     )}>
                                         <input type="radio" name={`proj-${ds.id}`} checked={pendingMode === ''}
-                                            onChange={handleSelectInherit} className="mt-1 accent-indigo-500" />
+                                            onChange={handleSelectInherit} disabled={!canManageDs} className="mt-1 shrink-0 accent-indigo-500" />
                                         <div>
-                                            <span className="text-sm font-medium text-ink">Inherit from Provider</span>
+                                            <span className="text-sm font-medium text-ink">The usual place</span>
                                             <span className="inline-flex items-center gap-1 ml-2 px-1.5 py-0.5 text-[9px] font-bold rounded bg-emerald-500/10 text-emerald-500">DEFAULT</span>
-                                            <p className="text-xs text-ink-muted mt-0.5">Uses the provider's default projection mode</p>
+                                            <p className="text-xs text-ink-muted mt-0.5">Whatever this source’s provider does by default · inherit</p>
                                         </div>
                                     </label>
 
@@ -504,10 +579,10 @@ export function DataSourceDetailPanel({
                                         pendingMode === 'in_source' ? "border-indigo-500/40 bg-indigo-500/[0.04]" : "border-glass-border hover:bg-black/[0.02] dark:hover:bg-white/[0.02]"
                                     )}>
                                         <input type="radio" name={`proj-${ds.id}`} checked={pendingMode === 'in_source'}
-                                            onChange={handleSelectInSource} className="mt-1 accent-indigo-500" />
+                                            onChange={handleSelectInSource} disabled={!canManageDs} className="mt-1 shrink-0 accent-indigo-500" />
                                         <div>
-                                            <span className="text-sm font-medium text-ink">In Source</span>
-                                            <p className="text-xs text-ink-muted mt-0.5">Store aggregated edges in the same graph</p>
+                                            <span className="text-sm font-medium text-ink">With the data</span>
+                                            <p className="text-xs text-ink-muted mt-0.5">Kept in the same graph as the data · in source</p>
                                         </div>
                                     </label>
 
@@ -516,13 +591,13 @@ export function DataSourceDetailPanel({
                                         pendingMode === 'dedicated' ? "border-indigo-500/40 bg-indigo-500/[0.04]" : "border-glass-border hover:bg-black/[0.02] dark:hover:bg-white/[0.02]"
                                     )}>
                                         <input type="radio" name={`proj-${ds.id}`} checked={pendingMode === 'dedicated'}
-                                            onChange={handleSelectDedicated} className="mt-1 accent-indigo-500" />
+                                            onChange={handleSelectDedicated} disabled={!canManageDs} className="mt-1 shrink-0 accent-indigo-500" />
                                         <div className="flex-1">
-                                            <span className="text-sm font-medium text-ink">Dedicated Graph</span>
-                                            <p className="text-xs text-ink-muted mt-0.5">Store in a separate projection graph for isolation</p>
+                                            <span className="text-sm font-medium text-ink">In a graph of their own</span>
+                                            <p className="text-xs text-ink-muted mt-0.5">A separate graph, kept apart from the data · dedicated</p>
                                             {pendingMode === 'dedicated' && (
                                                 <div className="mt-3 animate-in slide-in-from-top-2 fade-in duration-200">
-                                                    <label className="block text-[11px] font-medium text-ink-secondary mb-1">Dedicated Graph Name</label>
+                                                    <label className="block text-[11px] font-medium text-ink-secondary mb-1">Name of that graph</label>
                                                     <input type="text" value={pendingDedicatedName}
                                                         onChange={e => setPendingDedicatedName(e.target.value)}
                                                         placeholder={`e.g. ${ds.label || ds.catalogItemId}_aggregated`}
@@ -534,7 +609,7 @@ export function DataSourceDetailPanel({
                                     </label>
 
                                     {isOverridden && !isDirty && (
-                                        <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs text-amber-600 dark:text-amber-400">
+                                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs text-amber-600 dark:text-amber-400">
                                             <span className="font-semibold">&#x26A0; Override active</span>
                                             <span>— This data source is not using the provider default.</span>
                                         </div>
@@ -638,11 +713,24 @@ export function DataSourceDetailPanel({
                                         </Link>
                                     </div>
 
-                                    {views.length > 0 ? (
+                                    {sourceViews.isPending ? (
+                                        <div className="space-y-2" role="status" aria-label="Loading its views">
+                                            {Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="h-[54px] rounded-lg" />)}
+                                        </div>
+                                    ) : sourceViews.isError ? (
+                                        <div role="alert" className="flex items-center gap-2 p-3 rounded-lg border border-amber-500/30 bg-amber-500/[0.06] text-xs text-ink-secondary">
+                                            <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                                            <span className="flex-1">Couldn’t load its views.</span>
+                                            <button type="button" onClick={() => void sourceViews.refetch()}
+                                                className="inline-flex items-center gap-1 font-semibold text-indigo-600 dark:text-indigo-400 hover:underline">
+                                                <RotateCcw className="w-3 h-3" /> Retry
+                                            </button>
+                                        </div>
+                                    ) : sourceViews.data.items.length > 0 ? (
                                         <div className="space-y-2">
-                                            {views.map(view => (
+                                            {sourceViews.data.items.map(view => (
                                                 <Link key={view.id} to={`/views/${view.id}`}
-                                                    className="flex items-center justify-between p-3 rounded-lg border border-glass-border hover:border-indigo-500/20 hover:bg-indigo-500/[0.02] transition-colors duration-150 group/view">
+                                                    className="flex items-center justify-between gap-3 p-3 rounded-lg border border-glass-border hover:border-indigo-500/20 hover:bg-indigo-500/[0.02] transition-colors duration-150 group/view">
                                                     <div className="flex items-center gap-3 min-w-0">
                                                         <div className="w-7 h-7 rounded-lg bg-cyan-500/10 text-cyan-500 flex items-center justify-center shrink-0">
                                                             <Eye className="w-3.5 h-3.5" />
@@ -653,11 +741,19 @@ export function DataSourceDetailPanel({
                                                         </div>
                                                     </div>
                                                     <div className="flex items-center gap-2 shrink-0">
-                                                        {view.layoutType && <span className="px-1.5 py-0.5 text-[9px] font-medium rounded bg-black/5 dark:bg-white/5 text-ink-muted">{view.layoutType}</span>}
+                                                        {view.layoutType && <span className="px-1.5 py-0.5 text-[9px] font-medium rounded bg-black/5 dark:bg-white/5 text-ink-muted">{viewTypeLabel(view.layoutType)}</span>}
                                                         <ExternalLink className="w-3 h-3 text-ink-muted opacity-0 group-hover/view:opacity-100 transition-opacity" />
                                                     </div>
                                                 </Link>
                                             ))}
+                                            {/* Its newest few; the rest are a click away, never silently cut off. */}
+                                            {sourceViews.data.total > sourceViews.data.items.length && (
+                                                <Link to={`/explorer?workspace=${wsId}&dataSource=${ds.id}`}
+                                                    className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg text-xs text-ink-muted hover:text-indigo-600 hover:bg-indigo-500/[0.04] transition-colors">
+                                                    <span>Showing the latest {sourceViews.data.items.length} of {sourceViews.data.total.toLocaleString()}</span>
+                                                    <span className="inline-flex items-center gap-1 font-semibold">See all <ExternalLink className="w-3 h-3" /></span>
+                                                </Link>
+                                            )}
                                         </div>
                                     ) : (
                                         <div className="py-8 text-center bg-black/[0.02] dark:bg-white/[0.02] rounded-xl border border-glass-border border-dashed">
@@ -678,15 +774,17 @@ export function DataSourceDetailPanel({
                                 <DataSourceVersioningTab
                                     wsId={wsId}
                                     dataSourceId={ds.id}
+                                    label={ds.label}
                                     // A cold stats cache reads 0 / stale: no size beats a wrong one.
                                     itemCount={stats && !stats.computing ? stats.nodeCount + stats.edgeCount : null}
                                 />
                             )}
-                            </>)}
+                            </TabsContent>)}
                         </div>
+                        </Tabs>
 
                         {/* ── Footer action ──────────────────────────────── */}
-                        <div className="px-6 py-4 border-t border-glass-border/50 shrink-0">
+                        <div className="px-4 sm:px-6 py-3 sm:py-4 border-t border-glass-border/50 shrink-0">
                             {/* Views are the payoff of a data source; the primary
                                 footer CTA opens the Explorer pre-filtered to this
                                 source so the user browses exactly its views. */}

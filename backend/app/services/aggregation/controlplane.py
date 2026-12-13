@@ -236,6 +236,7 @@ async def lifespan(app: FastAPI):
         run_idp_reachability_loop,
     )
     from backend.app.services.outbox_relay import run_relay
+    from backend.app.services.people_activity_indexer import run_indexer
     from backend.app.services.product_event_gc import (
         run_sweeper as run_product_event_gc,
     )
@@ -247,6 +248,9 @@ async def lifespan(app: FastAPI):
     )
     from backend.app.services.access_housekeeping import (
         run_sweeper as run_access_housekeeping,
+    )
+    from backend.app.services.discussions.housekeeping import (
+        run_sweeper as run_discussions_housekeeping,
     )
     housekeeping_shutdown = asyncio.Event()
     housekeeping_tasks = [
@@ -271,6 +275,11 @@ async def lifespan(app: FastAPI):
             run_warmer(get_readonly_session, housekeeping_shutdown),
             name="analytics-warmer",
         ),
+        # People analytics' index: backfill, then keep up.
+        asyncio.create_task(
+            run_indexer(get_jobs_session, housekeeping_shutdown),
+            name="people-indexer",
+        ),
         asyncio.create_task(
             run_api_key_housekeeping(get_jobs_session, housekeeping_shutdown),
             name="api-key-housekeeping",
@@ -278,6 +287,11 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(
             run_access_housekeeping(get_jobs_session, housekeeping_shutdown),
             name="access-housekeeping",
+        ),
+        # Conversations: watcher notices, reminders, retention, archiving.
+        asyncio.create_task(
+            run_discussions_housekeeping(get_jobs_session, housekeeping_shutdown),
+            name="discussions-housekeeping",
         ),
         # The evidence the automatic SSO-outage password fallback acts on.
         asyncio.create_task(
@@ -290,11 +304,16 @@ async def lifespan(app: FastAPI):
         "housekeeping and IdP reachability prober started"
     )
 
+    # Whatever this process counts (services/settings/signals.py), added to Redis every ten seconds.
+    from backend.app.services.settings import signals
+    signals.start_flusher()
+
     # Store in app state
     app.state.aggregation_service = svc
     app.state.session_factory = get_jobs_session
 
-    port = os.getenv("AGGREGATION_API_PORT", "8091")
+    from backend.common.env_port import env_port
+    port = env_port("AGGREGATION_API_PORT", 8091)
     logger.info("=== Aggregation Control Plane ready (port %s) ===", port)
 
     yield
@@ -339,6 +358,7 @@ async def lifespan(app: FastAPI):
         await asyncio.wait_for(registry.evict_all(), timeout=5)
     except asyncio.TimeoutError:
         logger.warning("Provider shutdown timed out")
+    await signals.stop_flusher()                # its last flush, before the bus Redis closes
     await close_redis()
     await close_db()
     logger.info("=== Aggregation Control Plane stopped ===")
@@ -1452,7 +1472,8 @@ def _main() -> None:
     """Run the Control Plane as a standalone process."""
     import uvicorn
 
-    port = int(os.getenv("AGGREGATION_API_PORT", "8091"))
+    from backend.common.env_port import env_port
+    port = env_port("AGGREGATION_API_PORT", 8091)
     log_level = os.getenv("LOG_LEVEL", "info").lower()
 
     uvicorn.run(

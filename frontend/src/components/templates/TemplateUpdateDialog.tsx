@@ -12,7 +12,7 @@
  * Portaled, and above the template drawer (z-61) it can be opened from: a
  * transformed ancestor would otherwise trap its fixed layout.
  */
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -31,6 +31,7 @@ import { layoutTemplateService, type LayoutTemplate } from '@/services/layoutTem
 import { setViewTemplateVersion, updateViewLayout, type View } from '@/services/viewApiService'
 import type { LayerAssignmentEntry, ViewLayerConfig } from '@/types/schema'
 import { normalizeReferenceLayout } from '@/utils/referenceLayout'
+import { useSchemaStore } from '@/store/schema'
 import {
     applyTemplateUpdate, defaultChoices, ORDER_KEY, planTemplateUpdate,
     type FieldChange, type TemplateField, type TemplateUpdateInput, type UpdateRow,
@@ -136,6 +137,8 @@ export function TemplateUpdateDialog({ view, template, onClose }: {
     const latest = template.version
     const [overrides, setOverrides] = useState<Record<string, boolean>>({})
     const [busy, setBusy] = useState<'apply' | 'keep' | null>(null)
+    // The layout the last apply wrote: what an Undo of it puts back over.
+    const appliedRef = useRef<Record<string, unknown> | null>(null)
 
     const base = useQuery({
         queryKey: [...LAYOUT_TEMPLATES_KEY, 'one', template.id, 'version', baseVersion],
@@ -176,6 +179,19 @@ export function TemplateUpdateDialog({ view, template, onClose }: {
         : r.kind === 'removed' ? (r.conflict ? 1 : 0) : r.kind === 'restorable' ? 1 : 0), plan.order?.conflict ? 1 : 0) : 0
     const nothing = plan !== null && plan.rows.length === 0 && !plan.order
 
+    // The canvas holds its own copy of an open view's layout and saves it whole on its next gesture —
+    // which would put the layout back as it was before this write. Hand it the written layout, but
+    // only where it shows the one this dialog read (not a draft's own, which this write doesn't touch).
+    const handToCanvas = (from: Record<string, unknown>, to: Record<string, unknown>) => {
+        const open = useSchemaStore.getState().getActiveView()
+        if (open?.id !== view.id || !open.layout) return
+        const shown = normalizeReferenceLayout(open.layout.referenceLayout)
+        if (JSON.stringify(shown) !== JSON.stringify(normalizeReferenceLayout(from))) return
+        useSchemaStore.getState().updateView(view.id, {
+            layout: { ...open.layout, referenceLayout: to as typeof open.layout.referenceLayout },
+        })
+    }
+
     const refresh = () => {
         void queryClient.invalidateQueries({ queryKey: [...VIEW_QUERY_KEY, view.id] })
         void queryClient.invalidateQueries({ queryKey: ['views'] })
@@ -184,7 +200,9 @@ export function TemplateUpdateDialog({ view, template, onClose }: {
 
     const putBack = async (before: { layers: ViewLayerConfig[]; assignments: Record<string, LayerAssignmentEntry> }) => {
         try {
-            await updateViewLayout(view.id, { referenceLayout: { ...rawLayout, ...before } })
+            const written = { ...rawLayout, ...before }
+            await updateViewLayout(view.id, { referenceLayout: written })
+            handToCanvas(appliedRef.current ?? rawLayout, written)
             await setViewTemplateVersion(view.id, baseVersion)
             refresh()
             notify('success', `"${view.name}" is back as it was`)
@@ -199,10 +217,13 @@ export function TemplateUpdateDialog({ view, template, onClose }: {
         const before = normalizeReferenceLayout(rawLayout)
         try {
             const result = applyTemplateUpdate(input, plan, take)
+            const written = { ...rawLayout, layers: result.layers, assignments: result.assignments }
             await updateViewLayout(view.id, {
-                referenceLayout: { ...rawLayout, layers: result.layers, assignments: result.assignments },
+                referenceLayout: written,
                 checkpoint: { source: 'template', message: `Applied version ${latest} of "${template.name}"` },
             })
+            handToCanvas(rawLayout, written)
+            appliedRef.current = written
             await setViewTemplateVersion(view.id, latest)
             refresh()
             notify('success', `Applied version ${latest} of "${template.name}"`, {

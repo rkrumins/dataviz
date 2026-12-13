@@ -81,6 +81,14 @@ describe('CanvasContextMenu — layer target', () => {
     expect(m.onRecolor).toHaveBeenCalledWith(LAYER_COLORS[4])
   })
 
+  it('in a draft this person cannot change the layout in: says why, and offers no edit', () => {
+    open(model({ canEdit: false, onStartEditing: undefined, lockedReason: 'Only editors of this view can change its columns.' }))
+    expect(screen.getByText('Only editors of this view can change its columns.')).toBeInTheDocument()
+    expect(screen.queryByText(/Layers change in a draft/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /Start editing to change layers/ })).toBeNull()
+    expect(screen.queryByRole('radio')).toBeNull()
+  })
+
   it('outside a draft: explains, offers fold and Start editing, and nothing that edits', () => {
     const m = model({ canEdit: false })
     open(m)
@@ -103,6 +111,17 @@ describe('CanvasContextMenu — layer target', () => {
     expect(screen.getByRole('button', { name: /Layer details…/ })).toBeInTheDocument()
   })
 
+  it('changes a property on every entity in the layer — where the canvas can write', () => {
+    const onEditProperties = vi.fn()
+    const onClose = open(model({ onEditProperties }))
+    fireEvent.click(screen.getByRole('button', { name: /Change properties in this layer…/ }))
+    expect(onEditProperties).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalled()
+    cleanup()
+    open(model())
+    expect(screen.queryByRole('button', { name: /Change properties in this layer…/ })).not.toBeInTheDocument()
+  })
+
   it('carries the header\'s own actions where the header keeps to the essentials', () => {
     const m = model({ onAddEntity: vi.fn(), onNewGroup: vi.fn(), onBuild: vi.fn() })
     open(m)
@@ -116,6 +135,25 @@ describe('CanvasContextMenu — layer target', () => {
     open(m)
     fireEvent.click(screen.getByRole('button', { name: /Build a lot at once/ }))
     expect(m.onBuild).toHaveBeenCalled()
+  })
+
+  it('in a column mapped to an entity, says Add entity adds inside it', () => {
+    const m = model({ onAddEntity: vi.fn(), addInside: 'Finance' })
+    open(m)
+    fireEvent.click(screen.getByRole('button', { name: /Add inside Finance/ }))
+    expect(m.onAddEntity).toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: /^Add entity/ })).toBeNull()
+  })
+
+  it('right-clicked in such a column\'s empty space, Create Entity Here says where it adds', () => {
+    const onCreateNode = vi.fn()
+    const props = { position: { x: 10, y: 10 }, target: { type: 'canvas', position: { x: 4, y: 5 }, layerId: 'fin' } as const, onClose: vi.fn(), onCreateNode }
+    render(<CanvasContextMenu isOpen {...props} createNodeInside="Finance" />)
+    fireEvent.click(screen.getByRole('button', { name: /Add inside Finance/ }))
+    expect(onCreateNode).toHaveBeenCalledWith({ x: 4, y: 5 }, 'fin')
+    cleanup()
+    render(<CanvasContextMenu isOpen {...props} />)
+    expect(screen.getByRole('button', { name: /Create Entity Here/ })).toBeInTheDocument()
   })
 
   it('opened from the header\'s ⋯ button, takes the keyboard in, and gives it back', () => {

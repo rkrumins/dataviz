@@ -78,7 +78,7 @@ The id is `uuid5(ENTITY_NAMESPACE, "<kind>/<seed>")`.
 | A view package seed's line with no id | `<upload>:<offset>`, its place in the upload, so a resumed seed derives the same id |
 | An imported node, named from its row's pointer | `<data source>/pointer:<pointer>`: the data source at the root of the graph's fork lineage, and the row's urn, else its identifier value (a `urn:uuid:` in canonical form). The same file imported again names the same nodes, in a fork or after the graph is made again. |
 | An imported node, by a matching property (`identifier=prop.<name>`) | `<data source>/prop.<name>:<value>`: the same value sent again names the same node. A v7 instead when a live node already holds that id (its value has changed since). |
-| An imported edge | `<data source>/edge:<source id>|<target id>|<TYPE>`: its ends' ids and its type, upper-cased. The same edge sent again, from any file or draft, or after a delete, is the same edge. |
+| An imported edge | `<data source>/edge:<source id>|<target id>|<TYPE>`: its ends' ids and its type, upper-cased. The same edge sent again, from any file or draft, or after a delete, is the same edge. (A row naming it by a free `urn:uuid:` entity_id keeps that id instead: §3.) |
 
 ## 3. Where each id comes from
 
@@ -88,7 +88,7 @@ The id is `uuid5(ENTITY_NAMESPACE, "<kind>/<seed>")`.
 | `POST /graph/nodes/create`, a `create_node` command | v7, or v5 with `idempotencyKey`. Its containment edge is v7. | — |
 | `POST /graph/edges`, a `create_edge` command | — | v7, or v5 with `idempotencyKey` |
 | A draft's `POST …/branches/{bid}/changes` | the create's `entityId`, else its payload's `urn`, else v7, which becomes its urn too | its `entityId`, else v7 |
-| Import, `POST …/imports` ([08 §3b](08-import-export.md#3b-resolve-a-window-at-a-time)) | The entity a row names by the import's `identifier`. Otherwise: the deleted node its urn names, brought back; else a free `urn:uuid:` the row brings as its urn or (by `entity_id`) its entity_id, kept; else v5 derived from the row's urn or identifier value; else, for a row a qualifiedName or team key finds again, v7. A row that names nothing a later import could find it by is refused. The node keeps the urn its row gives (its id when it gives none); an identifier value finds a node and is not stored. | v5 of its ends and type |
+| Import, `POST …/imports` ([08 §3b](08-import-export.md#3b-resolve-a-window-at-a-time)) | The entity a row names by the import's `identifier`. Otherwise: the deleted node its urn names, brought back; else a free `urn:uuid:` the row brings as its urn or (by `entity_id`) its entity_id, kept; else v5 derived from the row's urn or identifier value; else, for a row a qualifiedName or team key finds again, v7. A row that names nothing a later import could find it by is refused. The node keeps the urn its row gives (its id when it gives none); an identifier value finds a node and is not stored. | The edge of its ends and type, or the one its entity_id names. Otherwise (by `entity_id`) a `urn:uuid:` entity_id no entity of the branch holds, live or deleted, kept; else v5 of its ends and type |
 | `…/bulk-ingest` | As an import mints it: a `urn:uuid:` the row brings (its `entity_id`, `id` or `urn`), kept; else v5 of its urn, as an import by urn derives it (`pointer_id`); else v5 of its own id; else v7. A node with no urn is given its id as its urn. A second row naming the same node is refused. | a `urn:uuid:` the row brings; else v5 of its own id; else v5 of its ends and type. A second row naming the same edge is refused |
 | `…/sync` | The node already holding the row's urn — for a row with none, the id it derives, which a node made from it carries as its urn — else the one holding the row's own id (an id from before, whatever its format, a `urn:uuid:` in any case), else, for a row with no urn, the node holding the id it derives (the one it made, whatever urn it carries now; a deleted one is brought back), else the deleted node whose last urn it was, brought back, else as `…/bulk-ingest` mints it — and v7 when another node holds the id a row's urn derives. A row with no urn gives the node it makes, or finds by the id it derives, that id as its urn; one it finds by an id from before is taken as the row comes, as it always was | the edge already joining the two ends with that type, else the one holding the row's own id, else the deleted edge that last joined them with that type, brought back, else as `…/bulk-ingest` mints it (v7 when another holds it) |
 | Enabling version control (`/graph/bootstrap`) | the node's urn, as the graph holds it | the edge's own id, else `<source>|<TYPE>|<target>` |
@@ -148,8 +148,10 @@ graph, on any draft. The same key from someone else is always a new request.
 
 **Running an import again** starts a new job. What happens to each row depends on how it names its
 entity, which the import's `identifier` says ([08 §3b](08-import-export.md#3b-resolve-a-window-at-a-time)):
-`entity_id` (the default), `urn`, or `prop.<name>`: by a property, through its index, which finds a
-node made or edited in the app since the last import too.
+`entity_id` (the default), `urn`, `prop.<name>`, or `prop.<name>,urn`. By a property, rows are
+found through its index, which finds a node made or edited in the app since the last import too.
+With `,urn`, a row without the property, or whose value no node holds yet, is found by its urn, and
+that node takes the value.
 
 - A row that names an entity by its `entity_id` updates it. Every row of an export does.
 - A row's `urn`, or (by `entity_id`) its value of the identifier property, is a **pointer**. It finds
@@ -162,7 +164,9 @@ node made or edited in the app since the last import too.
   under `reconcileMode=replace` each run would delete the node the previous run made.
 - A row whose urn and identifier value point at two different entities is refused. So is a row,
   by `prop.<name>`, that would make a new node with a urn another node holds (`two_entities`):
-  to change that node's value, send its `entity_id` with the new one.
+  to change that node's value, send its `entity_id` with the new one. When that node holds no
+  value of the property yet (a graph first loaded by urn), send `prop.<name>,urn` instead: the row
+  finds the node by its urn, and the node takes the value.
 - A matched row's urn or identifier value that names nothing is reported on the row, not applied.
   An import never changes a node's urn.
 - A row an export wrote, imported after its entity changed, applies only the cells it changed; see
@@ -183,7 +187,11 @@ Each identifier, walked through over the API with its requests and answers: [Exp
   a spreadsheet re-imports as updates of exactly what changed. A row that changes nothing is counted
   `unchanged`, and nothing is written for it.
 - **`reconcileMode=upsert`** (the default) touches only what the file names. `replace` also deletes
-  what the file leaves out of its scope.
+  what the file leaves out of its scope, but never what a row of the file names, refused or not (a
+  refused delete row keeps only what it matched), nor a node an edge row names as an end. With a property identifier,
+  `replaceScope=keyed` deletes only what holds the property: nodes made in the app or by another
+  source stay, with their edges, except an edge to a node the replace deletes, which goes with that
+  node.
 
 **By the API:**
 

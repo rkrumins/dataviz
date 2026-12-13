@@ -29,6 +29,8 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from backend.common.property_patch import apply_patch
 from backend.common.moments import as_like, locale_readings, parse as parse_moment, same_moment
 
+from backend.app.services.view_placement import containment_directions
+
 from ..ids import derived_entity_id, uuid_urn
 from .identifier import falls_back, property_of
 from .rowmodel import PROP_DELETE
@@ -38,8 +40,9 @@ _NODE_FIELDS = (
     "description", "sourceSystem", "layerAssignment",
 )
 
+# A move (a containment row placing its child where it isn't) is an update of where the child is.
 _STATUS = {"create": "new", "update": "updated", "unchanged": "unchanged",
-           "delete": "deleted", "invalid": "invalid"}
+           "delete": "deleted", "invalid": "invalid", "move": "updated"}
 
 
 def _scalar_eq(a: Any, b: Any) -> bool:
@@ -205,6 +208,11 @@ def _named_already(first: int, noun: str) -> str:
     return f"row {first + 1} of this file already names this {noun} — give each {noun} one row"
 
 
+def _placed_already(first: int, child: str, parent: str, etype: str) -> str:
+    return (f"row {first + 1} of this file already places {child}, in {parent} by {etype} — a node "
+            "sits in one place: give it one containment row")
+
+
 def _identity_edit(given: Optional[str], eid: str, cur: Mapping[str, Any],
                    urn_to_eid: Mapping[str, str]) -> Optional[str]:
     """What a matched row's pointer given says of its node eid: None when it names it
@@ -257,11 +265,30 @@ def _end_named(row: Mapping[str, Any], end: str) -> str:
     return ""
 
 
+def where_in_file(at: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """Where a record is in its file, as the file shows it (``formats.AT``): ``line 12``,
+    ``Edges row 7``, ``item 3``; None when its reader didn't say."""
+    at = at or {}
+    if at.get("sheet") and at.get("row"):
+        return f"{at['sheet']} row {at['row']}"
+    if at.get("line"):
+        return f"line {at['line']}"
+    if at.get("item") is not None:
+        return f"item {at['item']}"
+    return None
+
+
+def refused_place(row: Mapping[str, Any], index: int) -> str:
+    """Where a refused node row is, for the edges that name it (``end_refused``): as its file shows
+    it (:func:`where_in_file`), else ``row <n>``, counted from 1."""
+    return where_in_file(row.get("_at")) or f"row {index + 1}"
+
+
 def _end_refused(row: Mapping[str, Any], seid: Optional[str], teid: Optional[str],
-                 refused: Mapping[str, Tuple[int, str]], prop: Optional[str]) -> Optional[str]:
+                 refused: Mapping[str, Tuple[str, str]], prop: Optional[str]) -> Optional[str]:
     """Why an edge's end names no node when the file's own row for that node was refused: which end,
-    by what key, and that row's index and reason — so fixing that one row fixes the edge too. None
-    when no refused row is the end."""
+    by what key, and where that row is in the file and why it was refused — so fixing that one row
+    fixes the edge too. None when no refused row is the end."""
     for end, eid in (("source", seid), ("target", teid)):
         if eid:
             continue
@@ -269,9 +296,9 @@ def _end_refused(row: Mapping[str, Any], seid: Optional[str], teid: Optional[str
                     (row.get(f"{end}Keys") or {}).get(prop) if prop else None):
             hit = refused.get(key_value(key)) if key_value(key) else None
             if hit:
-                index, code = hit
-                return (f"its {end} {_end_named(row, end)} is the node of the file's rowIndex "
-                        f"{index}, which was refused ({code}): fix that row, and this edge finds it")
+                place, code = hit
+                return (f"its {end} {_end_named(row, end)} is the node of the file's {place}, "
+                        f"which was refused ({code}): fix that row, and this edge finds it")
     return None
 
 
@@ -302,11 +329,13 @@ def _ends_not_found(row: Mapping[str, Any], seid: Optional[str], teid: Optional[
 
 
 def _resolution(row: Mapping[str, Any], resolved_op: str, eid: str | None, *, reasons=None,
-                code: Optional[str] = None, mentions=()) -> Dict[str, Any]:
+                code: Optional[str] = None, mentions=(), **counts: int) -> Dict[str, Any]:
     """A row's resolution. ``code`` (:data:`CODES`) is a refused row's reason, for a client to act
     on; ``reasons`` say it, and anything else of note, in words. ``mentions``: the live entities the
     row names besides ``eid`` — by any key it carries, or as an edge's ends — which a replace keeps
-    whatever became of the row."""
+    whatever became of the row. ``counts``, kept when not 0, are what the job's summary counts of
+    it (``import_worker.tally_structure``): ``unlinked``, the other links its move removes, and
+    ``copies``, the parallel copies of the edge it matched that it leaves to the reconcile."""
     out = {
         "_row_index": row.get("_row_index"),
         "kind": row.get("kind"),
@@ -319,6 +348,7 @@ def _resolution(row: Mapping[str, Any], resolved_op: str, eid: str | None, *, re
     named = sorted({m for m in mentions if m and m != eid})
     if named:
         out["mentions"] = named
+    out.update((k, n) for k, n in counts.items() if n)
     return out
 
 
@@ -328,10 +358,12 @@ CODES = {
     "invalid_row": "the record can't be read as a node or an edge",
     "invalid_type": "its type isn't one the ontology defines",
     "missing_type": "a new node or edge needs its type",
-    "no_key": "it names nothing a later import could find it by again",
+    "no_key": ("it names nothing its identifier reads: a new node couldn't be found again, and a "
+               "delete can't tell what to delete"),
     "two_entities": "the keys it gives name two different entities",
     "duplicate_value": "a value it is matched by, or must keep unique, is held by another entity",
     "named_already": "an earlier row of the file names the same entity",
+    "placed_already": "an earlier row of the file puts the same child in another place",
     "changed_since_export": "its entity changed since the file was exported, in the same field",
     "end_not_found": "an end of the edge names no node",
     "end_refused": "an end of the edge is a node whose own row was refused",
@@ -354,14 +386,20 @@ FIXES = {
               "have a urn but not the property (a top-level container) are found by their urn with "
               "identifier=prop.<name>,urn.",
     "two_entities": "Keep one key, the one that names the item (its entity_id or its urn), or correct "
-                    "the key that names another item.",
-    "duplicate_value": "Make the value unique to one item, or name the row by its entity_id.",
+                    "the key that names another item. A row whose urn is an item's that has no <name> "
+                    "yet is found by that urn with identifier=prop.<name>,urn, and the item takes its "
+                    "value (or send the item's entity_id with the value).",
+    "duplicate_value": "Make the value unique to one item, or name the row by its entity_id — or, by "
+                       "identifier=prop.<name>,urn, by the urn of the item it means.",
     "named_already": "Keep one row per item: merge the rows that name it.",
+    "placed_already": "Keep one containment row per child — the one for where it belongs: a node "
+                      "sits in one place.",
     "changed_since_export": "Someone changed the same field since your export: export again and redo "
                             "the change, or edit the item in the app.",
     "end_not_found": "Name each end by a node the graph holds or the file makes: add a node row for a "
-                     "missing end (or fix its row, if that was refused too), or name the end by its "
-                     "urn (sourceUrn, targetUrn) or entity_id (source_entity_id, target_entity_id).",
+                     "missing end, or name the end by its entity_id, or what the identifier reads: "
+                     "its urn; by identifier=prop.<name>, its source.<name>/target.<name> (with "
+                     "prop.<name>,urn, an end without it by its urn).",
     "end_refused": "Fix the end's own node row, refused for the reason it gives: once that row "
                    "applies, this edge finds its end.",
     "edge_moved": "Keep the ends and type its entity_id has, or leave its entity_id out to make a new "
@@ -386,18 +424,33 @@ _NO_KEY = {
                  "its {name}, else its urn (or the entity_id of a node in this graph): give it one"),
 }
 
+#: A delete row that names nothing its identifier reads: what it would delete can't be told.
+_NO_KEY_DELETE = ("it names nothing identifier={identifier} finds a node by, so what it would delete "
+                  "can't be told: give it the {key} (or entity_id) of the node to delete")
+
 #: Said of a row refused for having no {name} under identifier=prop.{name}, when it has a urn.
 _HAS_URN = (". It has a urn: to find a row without its {name} by its urn, send "
             "identifier=prop.{name},urn")
 
 
-def _no_key(identifier: str, prop: Optional[str], fallback: bool, urn: Optional[str]) -> str:
-    """Why a node row that names nothing its identifier reads is refused, and — by a property alone,
-    for a row that has a urn — how to find such rows by their urn."""
-    if not prop:
+def needs_identifier(identity_prop: Optional[str]) -> str:
+    """Why an import that requires an identifier (``resolve_rows(require_identifier=True)``)
+    refuses a node row that gives none: the keys that would be one."""
+    return f"Needs an identifier (urn or {identity_prop})" if identity_prop else "Needs an identifier (urn)"
+
+
+def _no_key(identifier: str, prop: Optional[str], fallback: bool, urn: Optional[str],
+            delete: bool = False) -> str:
+    """Why a node row (``delete``: a delete row) that names nothing its identifier reads is refused,
+    and — by a property alone, for a row that has a urn — how to find such rows by their urn."""
+    if delete:
+        why = _NO_KEY_DELETE.format(identifier=identifier,
+                                    key=f"{prop} or urn" if fallback else prop or "urn")
+    elif not prop:
         return _NO_KEY.get(identifier, _NO_KEY["entity_id"])
-    why = _NO_KEY["prop_urn" if fallback else "prop"].format(name=prop)
-    return why + _HAS_URN.format(name=prop) if urn and not fallback else why
+    else:
+        why = _NO_KEY["prop_urn" if fallback else "prop"].format(name=prop)
+    return why + _HAS_URN.format(name=prop) if prop and urn and not fallback else why
 
 
 def _lc(values) -> Optional[set]:
@@ -588,8 +641,14 @@ def resolve_rows(
     derive_edge: Optional[Callable[[str, str, str], str]] = None,
     identifier: str = "entity_id",
     derive_key: Optional[Callable[[str], str]] = None,
+    require_identifier: bool = False,
 ) -> Tuple[List[dict], List[dict]]:
     """Return ``(ops, resolutions)`` for the given normalized ``rows``.
+
+    ``require_identifier`` (an import into the Playground, ``playground_policy``): a node row it
+    creates or updates must give its thing's urn or its value of the identifier property
+    (``identity_prop``) — one that gives neither is refused (``no_key``, :func:`needs_identifier`)
+    whatever else it is matched by, unless it names its entity by an entity_id.
 
     ``ontology`` (optional ``{"node_types": [...], "edge_types": [...]}``) enables the **per-row
     ontology gate**: a node whose ``entityType`` / an edge whose ``edgeType`` isn't a type the
@@ -613,10 +672,17 @@ def resolve_rows(
     of the above, and a ``urn:uuid`` entity_id no entity holds — an export's, from another
     environment — is the new node's id. ``urn``: an entity id of the graph, else its urn; nothing
     else. Either way a node row that names nothing a later import could find it by is refused
-    (``no_key``), rather than created again by every import. A new node keeps the urn its row
-    gives, under an id derived from it; one with no urn, or a ``urn:uuid`` (an id) another entity
-    holds, takes its id as its urn. ``derive_edge(source, target, type)``: a new edge's id, else
-    ``mint_id``. Each resolution's ``code`` says why a row was refused (:data:`CODES`).
+    (``no_key``), rather than created again by every import; so is a delete row that names nothing
+    its identifier reads, since what it would delete can't be told (by ``entity_id``, one named by a
+    qualifiedName or a field its type matches by, which finds nothing, is ``already_gone``). A new
+    node keeps the urn its row gives, under an id derived from it; one with no urn, or a
+    ``urn:uuid`` (an id) another entity holds, takes its id as its urn. A new edge keeps a
+    ``urn:uuid`` entity_id no entity holds (``indexes["edge_taken"]``: of the ids edge rows give,
+    those an entity holds, live or deleted; absent, none is kept); else ``derive_edge(source,
+    target, type)`` is its id, else ``mint_id``. Each resolution's ``code`` says why a row
+    was refused (:data:`CODES`). An edge whose end is a node row of the file that was refused
+    (``indexes["refused_names"]``: that row's keys -> where it is in the file, and its code) is
+    refused as ``end_refused``, naming that row.
 
     ``prop.<name>``: an entity id of the graph, else the row's value of the property ``<name>``
     (``indexes["urn_to_eid"]`` then maps the values to the nodes holding them, ``indexes["dupes"]``
@@ -625,11 +691,26 @@ def resolve_rows(
     ``derive_key(value)``, else (one that is live: its value has changed since) a minted one; it
     keeps the value, and the urn its row gives — unless a live node (``indexes["urn_held"]``: urn
     -> that node) or a node an earlier row of the batch makes holds that urn, which refuses the
-    row (``two_entities``)."""
+    row (``two_entities``). ``prop.<name>,urn``: the property, then the urn — a row without the
+    property, or whose value no node holds yet, is found by its urn as ``urn`` finds it
+    (``indexes["urn_hits"]``), and a node found so takes the row's value; an edge end without
+    ``source.<name>`` is found by its ``sourceUrn``.
+
+    An edge row matches the live edge of its (source, target, TYPE) — of the copies the graph holds
+    (``indexes["edge_to_eid"]`` may give every copy's id), the lowest id, the same every run — and
+    never makes a second. A row of a containment type (``ontology["containment"]``, each type by
+    its direction) places its child: in its parent, by its type, and nowhere else. A child that
+    also sits elsewhere (``indexes["links"]``: child -> {edge id: (parent, TYPE)}, its live links)
+    is moved — a ``move`` op, which removes its other links and keeps or makes this one — and a
+    child an earlier row of the file put in another place refuses the row (``placed_already``)."""
     urn_to_eid: Dict[str, str] = dict(indexes.get("urn_to_eid") or {})
     qname_to_eid: Dict[str, Optional[str]] = dict(indexes.get("qname_to_eid") or {})   # None: several
-    edge_to_eid: Dict[tuple, str] = {(s, t, _etype_key(et)): eid
-                                     for (s, t, et), eid in (indexes.get("edge_to_eid") or {}).items()}
+    # The live edges of each (source, target, TYPE): an id, or every copy's (the enable keeps the
+    # parallel relationships a source graph holds). A row matches the lowest, the same every run.
+    copies: Dict[tuple, set] = {}
+    for (s, t, et), ids in (indexes.get("edge_to_eid") or {}).items():
+        copies.setdefault((s, t, _etype_key(et)), set()).update([ids] if isinstance(ids, str) else ids)
+    edge_to_eid: Dict[tuple, str] = {key: min(ids) for key, ids in copies.items() if ids}
     edge_type_of: Dict[str, str] = {}             # an edge created by this batch -> its spelling
     # A node this job created, by the file entity_id of the row that created it (earlier windows'
     # and this one's); and a qualifiedName such a node registered -> that file entity_id (None: its
@@ -647,6 +728,9 @@ def resolve_rows(
     hash_of: Mapping[str, str] = indexes.get("hash_of") or {}      # eid -> its head's content hash
     bases: Mapping[tuple, dict] = indexes.get("bases") or {}        # (eid, hash) -> that version
     edge_eids: set = set(indexes.get("edge_eids") or ())           # live edges rows name by id
+    # Of the urn:uuid entity_ids edge rows give, those an entity of the graph holds, live or deleted.
+    # None (not read): no edge row keeps its own id.
+    edge_taken: Optional[set] = indexes.get("edge_taken")
     earlier: Mapping[str, int] = indexes.get("earlier") or {}       # eid -> an earlier window's row
     seen: Dict[str, int] = {}                                       # eid -> this window's row for it
     after: Dict[str, dict] = {}                                     # eid -> as that row left it
@@ -666,9 +750,17 @@ def resolve_rows(
     urn_hits: Dict[str, str] = dict(indexes.get("urn_hits") or {})
     urn_taken: set = set(indexes.get("urn_taken") or ())
     urn_restore: Dict[str, str] = dict(indexes.get("urn_restore") or {})
-    # The keys of the file's node rows that were refused -> (that row's index, its code): an edge
-    # end they name says so (end_refused).
-    refused_names: Mapping[str, Tuple[int, str]] = indexes.get("refused_names") or {}
+    # The keys of the file's node rows that were refused -> (where that row is in the file, its
+    # code): an edge end they name says so (end_refused).
+    refused_names: Mapping[str, Tuple[str, str]] = indexes.get("refused_names") or {}
+    # Containment — the ontology's containment types, each by its direction: a row places its
+    # child. The live links each child holds (``indexes["links"]``: child -> {edge id: (parent,
+    # TYPE)}), where this window's rows put a child (child -> (row, parent, TYPE)), and the edges
+    # they delete.
+    dirs = containment_directions(ontology.get("containment")) if ontology else {}
+    links: Mapping[str, Mapping[str, Tuple[str, str]]] = indexes.get("links") or {}
+    placed: Dict[str, Tuple[int, str, str]] = {}
+    gone: set = set()
 
     ops: List[dict] = []
     resolutions: List[dict] = []
@@ -734,6 +826,13 @@ def resolve_rows(
                                            code=ambiguous[0],
                                            mentions=[] if row.get("op") == "delete" else named_too))
             continue
+        if (require_identifier and row.get("op") == "upsert" and by != "entity_id" and not row_urn
+                and not (identity_prop and key_value(props.get(identity_prop)))):
+            # Found by its qualifiedName or a team key, or new: the thing would be left (or made)
+            # with no identifier of its own for the next file to find it by.
+            resolutions.append(_resolution(row, "invalid", None, code="no_key",
+                                           reasons=[needs_identifier(identity_prop)], mentions=named_too))
+            continue
         first = earlier.get(matched_eid, seen.get(matched_eid)) if matched_eid else None
         if row.get("op") == "delete":
             if matched_eid and first is not None:
@@ -747,10 +846,13 @@ def resolve_rows(
                 resolutions.append(_resolution(row, "delete", matched_eid))
                 seen[matched_eid] = row.get("_row_index")
             elif (not names and not key_value(row.get("entity_id"))
-                  and (row_strict or row_prop or not row.get("qualifiedName"))):
+                  and (row_strict or row_prop or not (
+                      row.get("qualifiedName") or (keys and keys.matchable(etype, props))))):
                 # It names nothing its identifier reads, so what it would delete can't be told.
-                resolutions.append(_resolution(row, "invalid", None, code="no_key",
-                                               reasons=[_no_key(identifier, prop, fallback, row_urn)]))
+                resolutions.append(_resolution(row, "invalid", None, code="no_key", reasons=[
+                    _no_key(identifier, prop, fallback, row_urn, delete=True)]))
+                if prop and not fallback and row_urn:     # ,urn would find it: say so, once
+                    resolutions[-1]["hint"] = "by_urn"
             else:
                 resolutions.append(_resolution(row, "unchanged", None, reasons=[_ALREADY_GONE],
                                                code="already_gone"))
@@ -949,10 +1051,11 @@ def resolve_rows(
             if res["status"] != "invalid" or res.get("kind") != "node":
                 continue
             row = by_index.get(res["_row_index"]) or {}
+            place = refused_place(row, res["_row_index"])
             for key in (row.get("urn"), row.get("entity_id"),
                         (row.get("properties") or {}).get(prop) if prop else None):
                 if key_value(key):
-                    refused_names.setdefault(key_value(key), (res["_row_index"], res.get("code") or "invalid_row"))
+                    refused_names.setdefault(key_value(key), (place, res.get("code") or "invalid_row"))
 
     # ---- pass 2: edges ----
     for row in edge_rows:
@@ -975,10 +1078,10 @@ def resolve_rows(
             continue
         seid, s_ambiguous = _resolve_endpoint(row, "source", node_eids, qname_to_eid, urn_to_eid,
                                               created_from, qname_from, keys, identity_prop, strict,
-                                              prop, dupes, urn_hits, fallback)
+                                              prop, dupes, urn_hits, fallback, refused_names)
         teid, t_ambiguous = _resolve_endpoint(row, "target", node_eids, qname_to_eid, urn_to_eid,
                                               created_from, qname_from, keys, identity_prop, strict,
-                                              prop, dupes, urn_hits, fallback)
+                                              prop, dupes, urn_hits, fallback, refused_names)
         # The nodes it names as its ends: kept by a replace, a node row for them or not.
         ends = [seid, teid, *own_ends] if keeps else []
         if not (row.get("edgeType") and seid and teid):
@@ -1014,7 +1117,7 @@ def resolve_rows(
                     _etype_key(held.get("edgeType"))) != key:
                 resolutions.append(_resolution(row, "invalid", named, code="edge_moved", reasons=[(
                     f"its ends or type differ from edge {named}'s — to re-point an edge, mark its "
-                    "row _op=delete and add a new row without an entity_id")]))
+                    "row _op=delete and add a new row without an entity_id")], mentions=ends))
                 continue
             matched_eid = named                           # that edge, beside any parallel one
         first = earlier.get(matched_eid, seen.get(matched_eid)) if matched_eid else None
@@ -1029,10 +1132,29 @@ def resolve_rows(
                 ops.append({"op": "delete", "entity_kind": "edge", "entity_id": matched_eid, "payload": None})
                 resolutions.append(_resolution(row, "delete", matched_eid))
                 seen[matched_eid] = row.get("_row_index")
+                gone.add(matched_eid)
             else:
                 resolutions.append(_resolution(row, "unchanged", None, reasons=[_ALREADY_GONE],
                                                code="already_gone"))
             continue
+        # Containment: the row places its child — in its parent, by its type, and nowhere else. A
+        # child an earlier row of the file put in another place refuses it; a child sitting in other
+        # places too is moved there, its other links removed (a move, as "Move to" makes one).
+        moving: List[str] = []
+        up = dirs.get(key[2])
+        if up is not None:
+            parent, child = (teid, seid) if up else (seid, teid)
+            here = placed.get(child)
+            first_place = here or min(((earlier[link], p, t) for link, (p, t) in
+                                       (links.get(child) or {}).items() if link in earlier), default=None)
+            if first_place is not None and first_place[1:] != (parent, key[2]):
+                resolutions.append(_resolution(row, "invalid", None, code="placed_already", reasons=[
+                    _placed_already(first_place[0], _end_named(row, "source" if up else "target"),
+                                    first_place[1], first_place[2])], mentions=ends))
+                continue
+            if here is None:
+                moving = sorted(link for link in (links.get(child) or {})
+                                if link != matched_eid and link not in gone)
         if matched_eid:
             ep = _edge_payload(row, seid, teid)
             # The matched edge keeps its spelling: a case variant is the same edge, not a retype.
@@ -1060,22 +1182,46 @@ def resolve_rows(
                 resolutions.append(_resolution(row, "invalid", matched_eid, code="named_already",
                                                reasons=[_named_already(first, "edge")], mentions=ends))
                 continue
+            # The copies of its edge besides the one it matched, when it is the first row to name
+            # that edge and names it by its ends: an add/update leaves them, a replace deletes them.
+            spare = (len(copies.get(key, set()) - {matched_eid} - gone)
+                     if up is None and own is None and first is None else 0)
             seen.setdefault(matched_eid, row.get("_row_index"))
-            if not changed:
-                resolutions.append(_resolution(row, "unchanged", matched_eid, mentions=ends))
+            if up is not None:
+                placed.setdefault(child, (row.get("_row_index"), parent, key[2]))
+            if not changed and not moving:
+                resolutions.append(_resolution(row, "unchanged", matched_eid, mentions=ends,
+                                               copies=spare))
                 continue
-            after[matched_eid] = apply_patch(cur, changed)
-            ops.append({"op": "update", "entity_kind": "edge", "entity_id": matched_eid, "payload": changed})
-            resolutions.append(_resolution(row, "update", matched_eid, mentions=ends))
+            if changed:
+                after[matched_eid] = apply_patch(cur, changed)
+                ops.append({"op": "update", "entity_kind": "edge", "entity_id": matched_eid,
+                            "payload": changed})
+            if moving:                                    # its link stays; its other links go
+                ops.append(_move_op(child, parent, ep["edgeType"], matched_eid))
+            resolutions.append(_resolution(row, "move" if moving else "update", matched_eid,
+                                           mentions=ends, unlinked=len(moving), copies=spare))
         else:
-            eid = derive_edge(seid, teid, etype) if derive_edge is not None else mint_id()
+            # A urn:uuid entity_id no entity of the graph holds is the edge's own id (an export's,
+            # from another environment): kept, as a node keeps its own, so an edge has one id from
+            # one environment to the next. Any other new edge's id is derived from its ends.
+            given = uuid_urn(key_value(named)) if named and not (strict or prop) else None
+            kept = (given if given and edge_taken is not None and given not in edge_taken
+                    and given not in node_eids and given not in after else None)
+            eid = kept or (derive_edge(seid, teid, etype) if derive_edge is not None else mint_id())
             edge_to_eid[key] = eid
             edge_type_of[eid] = etype
             ep = _no_deletes(_edge_payload(row, seid, teid))
             ep["edgeType"] = etype
             seen[eid], after[eid] = row.get("_row_index"), ep
-            ops.append({"op": "create", "entity_kind": "edge", "entity_id": eid, "payload": ep})
-            resolutions.append(_resolution(row, "create", eid, mentions=ends))
+            if up is not None:
+                placed.setdefault(child, (row.get("_row_index"), parent, key[2]))
+            if moving:
+                ops.append(_move_op(child, parent, etype, eid, ep))
+                resolutions.append(_resolution(row, "move", eid, mentions=ends, unlinked=len(moving)))
+            else:
+                ops.append({"op": "create", "entity_kind": "edge", "entity_id": eid, "payload": ep})
+                resolutions.append(_resolution(row, "create", eid, mentions=ends))
 
     return ops, resolutions
 
@@ -1083,6 +1229,16 @@ def resolve_rows(
 def _etype_key(edge_type) -> str:
     """An edge type as edge identity compares it: case-insensitively (as the integrity gate does)."""
     return str(edge_type or "").upper()
+
+
+def _move_op(child: str, parent: str, etype: str, edge_id: str,
+             ep: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """The ``move`` op that puts ``child`` in ``parent`` by ``etype`` and nowhere else, as "Move to"
+    makes one (:meth:`GraphVersioningService._expand_moves`): the child's other containment links
+    go; its link ``edge_id`` is kept — or made, with what ``ep`` (its row's payload) gives."""
+    payload: Dict[str, Any] = {"parentEntityId": parent, "edgeType": etype, "edgeId": edge_id}
+    payload.update({k: ep[k] for k in ("properties", "confidence") if ep and k in ep})
+    return {"op": "move", "entity_kind": "node", "entity_id": child, "payload": payload}
 
 
 def _named(eid, names, qname, node_eids, urn_to_eid, qname_to_eid, created_from,
@@ -1124,16 +1280,22 @@ def _named(eid, names, qname, node_eids, urn_to_eid, qname_to_eid, created_from,
 def _resolve_endpoint(row, which, node_eids, qname_to_eid, urn_to_eid, created_from,
                       qname_from, keys=None, identity_prop=None, strict: bool = False,
                       prop: Optional[str] = None, dupes=None, urn_hits=None,
-                      fallback: bool = False) -> Tuple[str | None, Optional[Tuple[str, str]]]:
+                      fallback: bool = False, refused=None) -> Tuple[str | None, Optional[Tuple[str, str]]]:
     """An edge end: by its entity_id, urn or qualifiedName, or by a property of its node
     (``source.<field>``): the identifier property, read as the urn, or a field its type matches by.
     ``strict`` (``identifier=urn``): by its entity_id or its urn only. ``prop``
-    (``identifier=prop.<name>``): by its entity_id or ``source.<name>`` only; with ``fallback``
-    (``prop.<name>,urn``), an end that doesn't carry ``source.<name>`` by its ``sourceUrn``
-    (``urn_hits``), and one whose value names no node yet by its urn too — which must agree with
-    its value when both name a node."""
+    (``identifier=prop.<name>``): by its entity_id or ``source.<name>`` only — or by the value
+    in ``source_entity_id``, when that names no node of the graph or of this job, nor a node row of
+    the file that was refused (``refused``: its end is that row's, ``end_refused``); with
+    ``fallback`` (``prop.<name>,urn``), an end that doesn't carry ``source.<name>`` by its
+    ``sourceUrn`` (``urn_hits``), and one whose value names no node yet by its urn too — which must
+    agree with its value when both name a node."""
     if prop:
         value = key_value((row.get(f"{which}Keys") or {}).get(prop))
+        fid = key_value(row.get(f"{which}_entity_id"))
+        if (not value and fid and fid not in node_eids and fid not in created_from
+                and fid not in (refused or {})):
+            value = fid                              # the end named by its value, as its entity_id
         by_urn = _urn_hit(urn_hits or {}, row.get(f"{which}Urn")) if fallback else None
         if value and value in (dupes or {}):
             if by_urn in dupes[value]:                    # its urn says which of them

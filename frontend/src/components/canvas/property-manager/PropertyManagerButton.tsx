@@ -21,7 +21,13 @@ import { useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 
 import { cn } from '@/lib/utils'
+import { Z_INDEX } from '@/lib/zIndex'
 import { HoverTip } from '@/components/ui/HoverTip'
+import { usePersonaIntroSeen } from '@/components/persona/personaIntro'
+import { useTourStore } from '@/features/tour/tourStore'
+import { usePersonaMode } from '@/store/persona'
+import { useCurrentBranchId, useGraphId } from '@/store/branchStore'
+import { jobEnded, useDraftPropertyJobs } from '@/store/propertyJobsStore'
 
 
 export const PROPERTY_MANAGER_SEEN_KEY = 'synodic.propertyManager.seen.v1'
@@ -68,7 +74,15 @@ export function PropertyManagerButton({ open, onToggle, className, folded = fals
     // The hint is armed once per browser; it shows whenever the manager is
     // closed until the user opens the manager or dismisses it.
     const [hintArmed, setHintArmed] = useState(() => !readSeen())
-    const hintVisible = hintArmed && !open
+    // One first-run card at a time. The Business view's own intro opens beside
+    // this button on a first visit; shown together, the two cards overlapped
+    // each other and the toolbar's buttons. This one waits its turn, and for
+    // any guided tour (as `SetupCoachMark` does).
+    const personaIntroSeen = usePersonaIntroSeen()
+    const persona = usePersonaMode()
+    const personaIntroShowing = !personaIntroSeen && persona === 'business'
+    const touring = useTourStore((s) => s.activeTourId !== null)
+    const hintVisible = hintArmed && !open && !personaIntroShowing && !touring
 
     // Callback ref: the trigger element lands in state on mount, and the
     // coachmark's position is derived from its rect at render time —
@@ -83,6 +97,8 @@ export function PropertyManagerButton({ open, onToggle, className, folded = fals
     const anchor = rect ? { top: rect.bottom + 8, left: rect.left } : null
 
     const dismissHint = () => { setHintArmed(false); markSeen() }
+    // A bulk change being applied to the draft: the button says so while the manager is closed.
+    const running = useDraftPropertyJobs(useGraphId(), useCurrentBranchId()).filter((j) => !jobEnded(j)).length
 
     const handleClick = () => {
         if (hintVisible) dismissHint()
@@ -93,8 +109,9 @@ export function PropertyManagerButton({ open, onToggle, className, folded = fals
         <div className="relative">
             <HoverTip
                 className="inline-flex"
-                label="Browse the properties in use and tag the entities that match"
-                detail="Colours the canvas by a rule you write — the data is untouched"
+                label={running ? `${running === 1 ? 'A property change is' : `${running} property changes are`} being applied to your draft`
+                    : 'Browse the properties in use, change them in bulk, and tag the entities that match'}
+                detail={running ? 'Open to follow it — or stop it' : 'Display rules colour the canvas — the data is untouched'}
             >
             <button
                 ref={setTriggerEl}
@@ -120,6 +137,12 @@ export function PropertyManagerButton({ open, onToggle, className, folded = fals
                 )}
                 <SlidersHorizontal className="w-4 h-4" strokeWidth={2.2} />
                 <span data-toolbar-label className={folded ? 'sr-only' : undefined}>Properties</span>
+                {running > 0 && (
+                    <span aria-hidden className="absolute -top-1 -right-1 flex h-3 w-3">
+                        <span className="absolute inset-0 rounded-full bg-accent-lineage/60 animate-ping" />
+                        <span className="relative h-3 w-3 rounded-full bg-accent-lineage ring-2 ring-canvas-elevated" />
+                    </span>
+                )}
             </button>
             </HoverTip>
 
@@ -129,7 +152,7 @@ export function PropertyManagerButton({ open, onToggle, className, folded = fals
             {anchor && typeof document !== 'undefined' && createPortal(
                 <div
                     role="status"
-                    style={{ position: 'fixed', top: anchor.top, left: anchor.left, zIndex: 1000 }}
+                    style={{ position: 'fixed', top: anchor.top, left: anchor.left, zIndex: Z_INDEX.coach }}
                     className={cn(
                         'w-64 pl-3 pr-8 py-2 rounded-xl',
                         'bg-canvas-elevated border border-accent-lineage/40 shadow-xl shadow-black/30',
@@ -137,7 +160,7 @@ export function PropertyManagerButton({ open, onToggle, className, folded = fals
                     )}
                 >
                     <span className="font-semibold text-accent-lineage">New — Property Manager.</span>{' '}
-                    Browse properties in use and tag matched entities with colored display rules.
+                    Browse the properties of entities and relationships, change them in bulk, and tag or style what matches with display rules.
                     <button
                         type="button"
                         onClick={dismissHint}

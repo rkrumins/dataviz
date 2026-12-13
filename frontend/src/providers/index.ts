@@ -30,6 +30,5 @@ export {
     useGraphProviderContext,
     useNode,
     useChildren,
-    useLineage,
     useNodeSearch,
 } from './GraphProviderContext'

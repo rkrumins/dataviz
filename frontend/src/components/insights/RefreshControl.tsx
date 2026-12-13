@@ -26,6 +26,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { RefreshCw, MoreHorizontal, Zap, Clock, Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import { useAppNotifications } from '@/components/ui/notifications'
 import { useDiscoveryStatus } from '@/hooks/useDiscoveryStatus'
 import { useInsightsConfig } from '@/hooks/useInsightsConfig'
@@ -190,9 +191,11 @@ export function RefreshControl({
                 </button>
 
                 {menuOpen && (
-                    <div
+                    <AnchoredPanel
+                        align="end"
+                        offset={6}
                         className={cn(
-                            'absolute right-0 top-full mt-1.5 z-30 w-72 rounded-xl',
+                            'w-72 rounded-xl',
                             'border border-glass-border bg-canvas-elevated shadow-xl',
                             'animate-in fade-in slide-in-from-top-1 duration-100',
                         )}
@@ -234,7 +237,7 @@ export function RefreshControl({
                                 </div>
                             </div>
                         </button>
-                    </div>
+                    </AnchoredPanel>
                 )}
             </div>
         </div>

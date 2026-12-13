@@ -15,6 +15,9 @@ import { GlobalAnnouncementBanner } from './GlobalAnnouncementBanner'
 import { SidebarNav } from './SidebarNav'
 import { CommandPalette } from './CommandPalette'
 import { HelpPanel } from '@/components/help/HelpPanel'
+import { RequestWorkspaceWizardHost } from '@/components/workspace-requests/RequestWorkspaceWizard'
+import { AskForDataWizardHost } from '@/components/data-requests/AskForDataWizard'
+import { DiscussionsDrawerHost } from '@/features/discussions/DiscussionsDrawer'
 import { useHelpPanelStore } from '@/store/helpPanel'
 import { usePersonaStore } from '@/store/persona'
 import { hasPrimaryModifier } from '@/lib/platform'
@@ -28,9 +31,11 @@ import { useWorkspacesStore } from '@/store/workspaces'
 import { useBackendRecovery } from '@/hooks/useBackendRecovery'
 import { useAppliedTheme } from '@/hooks/useAppliedTheme'
 import { useApplyLineageDirectionColors } from '@/hooks/useLineageDirectionColors'
+import { useSectionTelemetry } from '@/hooks/useSectionTelemetry'
 import { ViewEditorContext, useViewEditorModal, type ViewEditorOpenOptions } from './viewEditorContext'
 import { NotificationStack } from '@/components/ui/notifications'
 import { ExportTray } from '@/features/import-export/ExportTray'
+import { ImportTray } from '@/features/import-export/ImportTray'
 import { AccessDeniedModal } from '@/components/auth/AccessDeniedModal'
 import { useFeature } from '@/store/features'
 import { TourOverlay } from '@/features/tour/TourOverlay'
@@ -82,9 +87,10 @@ export function AppLayout() {
   // Auto-recover data when backend comes back from an outage
   useBackendRecovery()
 
-  // Load views from the API into the schema store cache.
-  // Fetches ALL accessible views (no workspace filter) so that cross-workspace
-  // links in the sidebar and deep-linked URLs resolve without a page refresh.
+  // Load views from the API into the schema store cache: the newest page of the
+  // views the reader can open (no workspace filter), so cross-workspace links
+  // resolve without a request. Not every view: a deep link to an older one
+  // fetches it (useViewNavigation), and no count may come from it.
   const activeWorkspaceId = useWorkspacesStore(s => s.activeWorkspaceId)
   useEffect(() => {
     // Not while a password change is pending: the API refuses the read,
@@ -121,6 +127,10 @@ export function AppLayout() {
   // The reader's lineage direction colours onto <html> — every surface that
   // colours incoming / outgoing lineage reads them from there.
   useApplyLineageDirectionColors()
+
+  // Where in the app people go, for People analytics: one signal per section
+  // change. Signed-in only — the endpoint records who did it.
+  useSectionTelemetry(isAuthenticated && !passwordChangeRequired)
 
   // Global "?" shortcut toggles the Help drawer — ignored while typing in a
   // field so it never steals a literal question mark.
@@ -232,6 +242,7 @@ export function AppLayout() {
           initialWorkspaceId={initialScope.workspaceId}
           initialDataSourceId={initialScope.dataSourceId}
           journey={initialScope.journey}
+          initialProviderId={initialScope.providerId}
           importFile={initialScope.importFile}
           importIntoViewId={initialScope.importIntoViewId}
           importUploadId={initialScope.importUploadId}
@@ -239,10 +250,18 @@ export function AppLayout() {
         />
 
         <HelpPanel />
+        {/* Asking for a workspace of your own: opened from the Playground, the Dashboard, Workspaces. */}
+        <RequestWorkspaceWizardHost />
+        {/* Asking for data to be connected to a workspace: from its Data → Sources and Overview. */}
+        <AskForDataWizardHost />
+        {/* Questions about a view or a data source: its Questions button, the canvas, the Inbox. */}
+        <DiscussionsDrawerHost />
         {/* The assistant's bubble, bottom right — under the export tray, which starts above it. */}
         {aiAssistantEnabled && <AssistantLauncher />}
         {/* The exports the server prepares, followed and downloaded wherever the person goes. */}
         <ExportTray />
+        {/* The imports running on the server, wherever the person goes; above the exports. */}
+        <ImportTray />
         <NotificationStack />
         <AccessDeniedModal />
 

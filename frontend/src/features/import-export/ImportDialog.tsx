@@ -5,97 +5,114 @@
  * the action) that mirrors the ViewWizard's scale. Drop a file → choose how it reconciles → the
  * server imports it onto your working **draft** → review the added/updated/deleted changes in the
  * normal Changes UI and Publish/PR. It's the manual create/edit flow, at scale.
+ *
+ * Two front doors, one import: the standard file goes up as it is, and the simple files — a things
+ * CSV and a connections CSV (both at once), or one JSON file — are read here and go up as the
+ * standard's rows (`fileRows`), their types matched to the graph's by id, then by name. What was
+ * recognised is said before anything is sent, with the types the graph's data model lacks.
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle, ArrowRight, CheckCircle2, Download, FileUp, Info, Loader2, Lock, Plus, Pencil,
-  RefreshCw, ShieldAlert, Sparkles, Trash2, UploadCloud, X,
+  RefreshCw, Sparkles, Trash2, UploadCloud, X,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Backdrop } from '@/components/ui/Backdrop'
 import {
-  detectFormat, getImport, getImportPreview, getImportSettings, importInParts, importLimit, jobProgressText,
-  MAX_IMPORT_BYTES, pollJob, queuePosition, resumeNote, templateDownloadUrl, triggerBrowserDownload,
-  type ImportFormat, type ImportPreviewRow, type ImportSettings, type ImportSummary, type Job, type ReconcileMode,
-  type RefusedRows,
+  getImportSettings, jobProgressText, listRunningImports, queuePosition, resumeNote, templateDownloadUrl,
+  triggerBrowserDownload, type ImportFormat, type ImportPreviewRow, type ImportSettings, type ImportSummary, type Job,
+  type ReconcileMode, type RunningImport,
 } from '@/services/importExportApiService'
 import { prettyBytes } from './format'
 import { RefusedRowsPanel } from './RefusedRowsPanel'
-import { formatIdentifier, identifierLabel, MATCH_KINDS, parseIdentifier, type Match } from './identifier'
+import { PreviewRowLabel } from './PreviewRowLabel'
+import { formatIdentifier, identifierLabel, parseIdentifier, type Match } from './identifier'
+import { matchTypes, whereOf, type FileRead, type TypeMap, type TypeRef } from './fileRows'
+import { downloadSimpleTemplate, useFileIntake, type FileIntake } from './useFileIntake'
+import { blocked, byUrnFix, heldForRows, matchedNothing, refusedOf, useImportRun } from './useImportRun'
+import { importProgress, importTold, refreshImports, startedByMe, useShownImport } from './backgroundImports'
+import { ImportOptions, matchNote } from './ImportOptions'
+import { InformationalColumnsNote } from './InformationalColumnsNote'
+import { IdentifierStep } from './IdentifierStep'
+import { useIdentifierChoice } from './useIdentifierChoice'
+import { useWorkspacesStore } from '@/store/workspaces'
+
+/** The graph's types, which the simple files' types are matched to. */
+export interface GraphTypes {
+  entity: TypeRef[]
+  relationship: TypeRef[]
+}
 
 export interface ImportDialogProps {
   wsId: string
   graphId: string
   branchId?: string
   viewId?: string
+  /** The graph's data model: the simple files' types are matched to it, and the ones it lacks named. */
+  types?: GraphTypes
+  /** An import to show instead of starting one (the imports tray opens it on one): how it is
+   *  getting on, or how it ended. */
+  jobId?: string
   onClose: () => void
   onReviewChanges?: (branchId: string) => void
   /** The import committed to the draft — with what it did. */
   onImported?: (summary: ImportSummary | null) => void
 }
 
-type Phase = 'choose' | 'running' | 'done' | 'failed'
-
 const FORMATS: { id: ImportFormat; label: string }[] = [
   { id: 'xlsx', label: 'Excel' }, { id: 'csv', label: 'CSV' }, { id: 'tsv', label: 'TSV' },
   { id: 'ndjson', label: 'NDJSON' }, { id: 'json', label: 'JSON' },
 ]
 
-const UNSUPPORTED: Record<string, string> = {
-  xls: 'legacy Excel file', numbers: 'Numbers file', parquet: 'Parquet file', zip: 'Zip archive',
-}
-
-function unsupportedReason(name: string): string | null {
-  const ext = name.toLowerCase().split('.').pop() || ''
-  return UNSUPPORTED[ext]
-    ? `${UNSUPPORTED[ext]}s aren't supported yet. Please open it and 'Save As' CSV, then import that file.`
-    : null
-}
-
-/** Why a property can't be matched by (Import is then off), what matching by it first costs, or why
- *  a fork's default isn't its parent's. */
-function matchNote(match: Match | null, settings: ImportSettings | null): { block: boolean; text: string } | null {
-  if (!match && settings?.effective.sources.identifier === 'fork') {
-    return { block: false, text: 'This fork matches by Entity ID: its parent’s default is a property, and a '
-      + 'fork can’t match by one yet.' }
+/** The simple files' types as the graph's: the ones it has by id or name; any other as written
+ *  (the server refuses its rows, saying why). */
+function typeMapOf(read: FileRead | null, types?: GraphTypes): TypeMap {
+  if (!read || !types) return { entity: {}, relationship: {} }
+  return {
+    entity: matchTypes(read.summary.thingTypes.map(([t]) => t), types.entity),
+    relationship: matchTypes(read.summary.connectionTypes.map(([t]) => t), types.relationship),
   }
-  if (match?.kind !== 'prop') return null
-  const name = match.name.trim()
-  if (!name) return { block: true, text: 'Name the property its rows are matched by.' }
-  if (!settings) return null
-  const known = settings.matchingProperties.find((p) => p.name === name)
-  if (known?.status === 'ready') return null
-  if (!known && settings.matchingProperties.length >= settings.maxMatchingProperties) {
-    return { block: true, text: `This graph's imports already match by ${settings.maxMatchingProperties} `
-      + 'properties, its most: match by one of them, by Entity ID or by URN.' }
-  }
-  return { block: false, text: `No import has matched by ${name} yet: this one indexes it first, reading `
-    + 'every item once (minutes on a large graph). Later ones only catch up.' }
 }
 
-/** Refused before any of it uploads: the server holds the same limits. */
-function tooLargeReason(size: number, format: ImportFormat): string | null {
-  const cap = importLimit(format)
-  if (size <= cap) return null
-  return format === 'json' || format === 'xlsx'
-    ? `This file is ${prettyBytes(size)}. A${format === 'json' ? ' JSON' : 'n Excel'} file is read whole, so one import `
-      + `of it can be at most ${prettyBytes(cap)}. Export NDJSON or CSV instead: they can be up to ${prettyBytes(MAX_IMPORT_BYTES)}.`
-    : `This file is ${prettyBytes(size)}, and one import can be at most ${prettyBytes(cap)}. `
-      + 'Split it into smaller files and import them one after another: each adds to the same draft.'
-}
-
-export function ImportDialog({ wsId, graphId, branchId, viewId, onClose, onReviewChanges, onImported }: ImportDialogProps) {
-  const [file, setFile] = useState<File | null>(null)
-  const [format, setFormat] = useState<ImportFormat>('csv')
-  const [autoDetected, setAutoDetected] = useState(false)
+export function ImportDialog({ wsId, graphId, branchId, viewId, types, jobId, onClose, onReviewChanges, onImported }: ImportDialogProps) {
+  const intake = useFileIntake()
+  const run = useImportRun()
+  // An import already running into this draft is shown, not started again beside it (a draft takes
+  // one at a time). Into Published, where each import makes a draft of its own, the imports running
+  // into the graph are listed above the form.
+  const [elsewhere, setElsewhere] = useState<RunningImport[]>([])
+  const { follow } = run
+  useEffect(() => {
+    if (jobId) {
+      void follow({ wsId, graphId }, jobId, branchId ?? null)
+      return
+    }
+    let live = true
+    listRunningImports(wsId, { graphId, branchId })
+      .then((rows) => {
+        if (!live) return
+        const into = branchId ? rows.find((r) => r.branchId === branchId) : undefined
+        if (into) void follow({ wsId, graphId }, into.jobId, into.branchId ?? null)
+        else setElsewhere(rows)
+      })
+      .catch(() => { /* the form, as before */ })
+    return () => { live = false }
+  }, [follow, wsId, graphId, branchId, jobId])
+  // While this shows an import the imports tray leaves it out; how it ended is told here alone.
+  useShownImport(run.jobId)
+  // Read the running imports now, not at the tray's next read: the tray and the canvas chip hold
+  // this one as soon as the dialog closes.
+  useEffect(() => { if (run.jobId) refreshImports() }, [run.jobId])
+  const ended = run.phase === 'done' || run.phase === 'failed'
+  useEffect(() => { if (ended && run.jobId) importTold(run.jobId) }, [ended, run.jobId])
+  // Each import that ended well is reported once, whether started here or followed.
+  const reported = useRef<string | null>(null)
+  useEffect(() => {
+    if (run.phase !== 'done' || !run.job || reported.current === run.job.jobId) return
+    reported.current = run.job.jobId
+    onImported?.((run.job.summary as ImportSummary | undefined) ?? null)
+  }, [run.phase, run.job, onImported])
   const [reconcileMode, setReconcileMode] = useState<ReconcileMode>('upsert')
-  const [phase, setPhase] = useState<Phase>('choose')
-  const [job, setJob] = useState<Job | null>(null)
-  const [resultBranch, setResultBranch] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [dragging, setDragging] = useState(false)
-  const [previewRows, setPreviewRows] = useState<ImportPreviewRow[]>([])
-  const [upload, setUpload] = useState<{ sent: number; total: number } | null>(null)
   // What its rows find their items by: null takes the graph's default, which the server applies.
   const [match, setMatch] = useState<Match | null>(null)
   // A replace by a property: delete only the items that hold it (replaceScope=keyed).
@@ -107,77 +124,39 @@ export function ImportDialog({ wsId, graphId, branchId, viewId, onClose, onRevie
     getImportSettings(wsId, graphId).then((got) => { if (live) setSettings(got) }).catch(() => {})
     return () => { live = false }
   }, [wsId, graphId])
-  // Leaving stops an upload in flight (choosing the same file again resumes it), and stops
-  // following the import (it carries on on the server).
-  const uploadRun = useRef<AbortController | null>(null)
-  useEffect(() => () => uploadRun.current?.abort(), [])
 
-  const handleFile = useCallback((f: File | null) => {
-    setFile(f)
-    setAutoDetected(false)
-    if (f) detectFormat(f).then((fmt) => { setFormat(fmt); setAutoDetected(true) }).catch(() => {})
-  }, [])
-
-  const onDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    setDragging(false)
-    const f = e.dataTransfer.files?.[0]
-    if (f) handleFile(f)
-  }, [handleFile])
-
-  const warning = file ? unsupportedReason(file.name) ?? tooLargeReason(file.size, format) : null
+  // Into the Playground, every thing needs an identifier: settled here first (`IdentifierStep`).
+  const inPlayground = useWorkspacesStore((s) => s.workspaces.find((w) => w.id === wsId)?.kind === 'playground')
+  const identifier = useIdentifierChoice(intake.read)
+  const phase = run.phase === 'idle' ? 'choose' : run.phase
+  const typeMap = useMemo(() => typeMapOf(identifier.read, types), [identifier.read, types])
   const note = matchNote(match, settings)
+  const job = run.job
 
   /** ``past``: a replace that was held, sent again into its draft — past the replace guard, or
    *  (``refused``) without the rows it refused, or (``identifier``) matching by another key. */
   async function start(past?: { branchId: string; refused?: boolean; identifier?: string }) {
-    if (!file) return
-    setPhase('running')
-    setError(null)
-    setPreviewRows([])
-    setJob(null)
-    setUpload(null)
-    const run = new AbortController()
-    uploadRun.current = run
-    try {
-      const created = await importInParts(wsId, graphId, file, {
-        format, reconcileMode, branchId: past?.branchId ?? branchId, viewId, signal: run.signal,
-        identifier: past?.identifier ?? (match ? formatIdentifier(match) : undefined),
-        allowMassDelete: !!past && !past.refused && !past.identifier,
-        maxRefusedRows: past?.refused ? '-1' : undefined,
-        replaceScope: reconcileMode === 'replace' && keyedOnly ? 'keyed' : undefined,
-        onProgress: (sent, total) => setUpload({ sent, total }),
-      })
-      setResultBranch(created.branchId)
-      const done = await pollJob(() => getImport(wsId, graphId, created.jobId), { onTick: setJob, signal: run.signal })
-      if (done.status === 'failed' || done.status === 'cancelled') {
-        setJob(done)
-        setError(done.errorMessage
-          || (done.status === 'cancelled' ? 'The import was cancelled.' : 'The import could not be completed.'))
-        setPhase('failed')
-      } else {
-        setJob(done)
-        setPhase('done')
-        onImported?.((done.summary as ImportSummary | undefined) ?? null)
-        // Pull a sample of the resolved CHANGES so the dialog can preview exactly what was staged
-        // (added / updated / deleted) and surface anything that couldn't be applied, with reasons.
-        const sum = done.summary as ImportSummary
-        if (sum && sum.new + sum.updated + sum.deleted + sum.invalid > 0) {
-          getImportPreview(wsId, graphId, created.jobId)
-            .then((p) => setPreviewRows(p.sample))
-            .catch(() => {})
-        }
-      }
-    } catch (e) {
-      if (run.signal.aborted) return            // the dialog closed
-      setError(e instanceof Error ? e.message : 'The import could not be completed.')
-      setPhase('failed')
-    }
+    const up = intake.upload(typeMap, identifier.read)
+    if (!up) return
+    await run.start({ wsId, graphId }, up.file, {
+      format: up.format, reconcileMode, branchId: past?.branchId ?? branchId, viewId,
+      identifier: past?.identifier ?? (match ? formatIdentifier(match) : undefined),
+      allowMassDelete: !!past && !past.refused && !past.identifier,
+      maxRefusedRows: past?.refused ? '-1' : undefined,
+      replaceScope: reconcileMode === 'replace' && keyedOnly ? 'keyed' : undefined,
+    })
   }
+
+  const ready = !!intake.read && !intake.reading && !intake.warning && !note?.block
+    && (!inPlayground || !!identifier.check?.ok)
+  // Once its file is up the import runs on the server without this dialog: it may close.
+  const closable = phase !== 'running' || !!run.jobId
+  // Sending the file again (past a guard, without refused rows, by another key) needs it here.
+  const resendable = intake.files.length > 0
 
   return (
     <>
-    <Backdrop open={true} onClick={phase === 'running' ? undefined : onClose} zClassName="z-50" className="bg-black/50 backdrop-blur-sm" />
+    <Backdrop open={true} onClick={closable ? onClose : undefined} zClassName="z-50" className="bg-black/50 backdrop-blur-sm" />
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-none">
       <div className="relative bg-canvas-elevated border border-glass-border rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col animate-in zoom-in-95 fade-in duration-200 overflow-hidden pointer-events-auto">
         {/* Header */}
@@ -193,8 +172,8 @@ export function ImportDialog({ wsId, graphId, branchId, viewId, onClose, onRevie
               </p>
             </div>
           </div>
-          {phase !== 'running' && (
-            <button onClick={onClose} className="p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-ink-muted transition-colors">
+          {closable && (
+            <button onClick={onClose} aria-label="Close" className="p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-ink-muted transition-colors">
               <X className="w-5 h-5" />
             </button>
           )}
@@ -202,53 +181,62 @@ export function ImportDialog({ wsId, graphId, branchId, viewId, onClose, onRevie
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto">
+          {phase === 'choose' && elsewhere.length > 0 && (
+            <RunningElsewhere rows={elsewhere} onShow={(r) => {
+              setElsewhere([])                             // as listed then: read again on the next open
+              void follow({ wsId, graphId }, r.jobId, r.branchId ?? null)
+            }} />
+          )}
           {phase === 'choose' && (
             <ChooseStep
-              file={file} setFile={handleFile} dragging={dragging} setDragging={setDragging} onDrop={onDrop}
-              inputRef={inputRef} reconcileMode={reconcileMode} setReconcileMode={setReconcileMode}
-              format={format} setFormat={(f) => { setFormat(f); setAutoDetected(false) }} autoDetected={autoDetected}
-              warning={warning} viewScoped={!!viewId}
-              match={match} setMatch={setMatch} graphDefault={settings?.effective.identifier ?? null} note={note}
-              keyedOnly={keyedOnly} setKeyedOnly={setKeyedOnly}
+              intake={intake} inputRef={inputRef} types={types} read={identifier.read}
+              identifier={inPlayground && identifier.read ? <IdentifierStep choice={identifier} /> : null}
+              options={
+                <ImportOptions
+                  reconcile={{ mode: reconcileMode, onChange: setReconcileMode, viewScoped: !!viewId }}
+                  match={match} onMatch={setMatch} graphDefault={settings?.effective.identifier ?? null} note={note}
+                  keyedOnly={{ value: keyedOnly, onChange: setKeyedOnly }}
+                />
+              }
               onDownloadTemplate={(fmt) => triggerBrowserDownload(templateDownloadUrl(wsId, graphId, fmt), `import-template.${fmt}`)}
             />
           )}
-          {phase === 'running' && <RunningStep job={job} upload={upload} fileName={file?.name} />}
-          {phase === 'done' && <DoneStep summary={(job?.summary as ImportSummary) ?? null} previewRows={previewRows}
-            identifier={job?.identifier ?? null} wsId={wsId} graphId={graphId} jobId={job?.jobId ?? null} />}
-          {phase === 'failed' && <FailedStep error={error} job={job} wsId={wsId} graphId={graphId} />}
+          {phase === 'running' && <RunningStep job={job} uploaded={!!run.jobId} upload={run.upload} fileName={intake.files.map((f) => f.name).join(', ')} />}
+          {phase === 'done' && <DoneStep summary={(job?.summary as ImportSummary) ?? null} previewRows={run.previewRows}
+            identifier={job?.identifier ?? null} wsId={wsId} graphId={graphId} jobId={job?.jobId ?? null} job={job} />}
+          {phase === 'failed' && <FailedStep error={run.error} job={job} wsId={wsId} graphId={graphId} />}
         </div>
 
         {/* Footer */}
         <div className="flex items-center justify-between gap-3 px-8 py-4 border-t border-glass-border/50 bg-black/[0.01] dark:bg-white/[0.01] flex-shrink-0">
-          {phase === 'done' ? (
-            <button onClick={() => { setFile(null); setJob(null); setPhase('choose') }} className="px-3 py-2 rounded-xl text-sm font-medium text-ink-muted hover:bg-black/5 dark:hover:bg-white/5 transition-colors">
+          {phase === 'done' && !jobId ? (
+            <button onClick={() => { intake.clear(); run.reset() }} className="px-3 py-2 rounded-xl text-sm font-medium text-ink-muted hover:bg-black/5 dark:hover:bg-white/5 transition-colors">
               Import another
             </button>
           ) : <span />}
           <div className="flex gap-2">
-            <button onClick={onClose} disabled={phase === 'running'} className="px-4 py-2 rounded-xl text-sm font-medium text-ink-muted hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-40">
-              {phase === 'done' ? 'Close' : 'Cancel'}
+            <button onClick={onClose} disabled={!closable} className="px-4 py-2 rounded-xl text-sm font-medium text-ink-muted hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-40">
+              {phase === 'choose' ? 'Cancel' : 'Close'}
             </button>
             {phase === 'choose' && (
-              <button onClick={() => void start()} disabled={!file || !!warning || !!note?.block}
+              <button onClick={() => void start()} disabled={!ready}
                 className="flex items-center gap-2 px-5 py-2 rounded-xl bg-indigo-500 text-white text-sm font-semibold hover:bg-indigo-600 transition-colors disabled:opacity-40 disabled:cursor-not-allowed shadow-sm shadow-indigo-500/20">
                 <UploadCloud className="w-4 h-4" /> Import
               </button>
             )}
             {phase === 'done' && (
-              <button onClick={() => resultBranch && onReviewChanges?.(resultBranch)}
+              <button onClick={() => run.resultBranch && onReviewChanges?.(run.resultBranch)}
                 className="flex items-center gap-2 px-5 py-2 rounded-xl bg-indigo-500 text-white text-sm font-semibold hover:bg-indigo-600 transition-colors shadow-sm shadow-indigo-500/20">
                 Review changes <ArrowRight className="w-4 h-4" />
               </button>
             )}
-            {phase === 'failed' && blocked(job) && job?.branchId && (
+            {phase === 'failed' && resendable && (blocked(job) || matchedNothing(job)) && job?.branchId && (
               <button onClick={() => void start({ branchId: job.branchId! })}
                 className="flex items-center gap-2 px-4 py-2 rounded-xl border border-rose-300 dark:border-rose-800/60 text-rose-600 dark:text-rose-400 text-sm font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors">
                 <Trash2 className="w-4 h-4" /> Replace anyway
               </button>
             )}
-            {phase === 'failed' && byUrnFix(job) && job?.branchId && (
+            {(phase === 'failed' || phase === 'done') && resendable && byUrnFix(job) && job?.branchId && (
               <button onClick={() => {
                 const fix = byUrnFix(job)!
                 setMatch(parseIdentifier(fix))
@@ -258,14 +246,14 @@ export function ImportDialog({ wsId, graphId, branchId, viewId, onClose, onRevie
                 <Sparkles className="w-4 h-4" /> Find them by their urn
               </button>
             )}
-            {phase === 'failed' && heldForRows(job) && job?.branchId && (
+            {phase === 'failed' && resendable && heldForRows(job) && job?.branchId && (
               <button onClick={() => void start({ branchId: job.branchId!, refused: true })}
                 className="flex items-center gap-2 px-4 py-2 rounded-xl border border-rose-300 dark:border-rose-800/60 text-rose-600 dark:text-rose-400 text-sm font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors">
                 <Trash2 className="w-4 h-4" /> Import the rest anyway
               </button>
             )}
-            {phase === 'failed' && (
-              <button onClick={() => setPhase('choose')}
+            {phase === 'failed' && !jobId && (
+              <button onClick={run.reset}
                 className="flex items-center gap-2 px-5 py-2 rounded-xl bg-indigo-500 text-white text-sm font-semibold hover:bg-indigo-600 transition-colors shadow-sm">
                 <RefreshCw className="w-4 h-4" /> Try again
               </button>
@@ -278,37 +266,69 @@ export function ImportDialog({ wsId, graphId, branchId, viewId, onClose, onRevie
   )
 }
 
+/** The simple files' types the graph's data model has none of: their rows would be refused. */
+function missingTypes(read: FileRead, types: GraphTypes | undefined) {
+  if (!types) return { entity: [] as string[], relationship: [] as string[] }
+  const known = typeMapOf(read, types)
+  return {
+    entity: read.summary.thingTypes.map(([t]) => t).filter((t) => !known.entity[t]),
+    relationship: read.summary.connectionTypes.map(([t]) => t).filter((t) => !known.relationship[t]),
+  }
+}
+
+const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`
+
+/** What was recognised in the files, before anything is sent: their rows, the types the graph
+ *  lacks, and rows that would be refused. */
+function FileNote({ read, files, types }: { read: FileRead; files: File[]; types?: GraphTypes }) {
+  if (read.format === 'server') return null
+  const holds = [read.things.length > 0 && 'things', read.connections.length > 0 && 'connections'].filter(Boolean).join(' and ')
+  const what = read.format === 'standard' ? 'Standard import file'
+    : `${holds ? holds[0].toUpperCase() + holds.slice(1) : 'Simple'} file${files.length > 1 ? 's' : ''}`
+  const missing = missingTypes(read, types)
+  const lacks = [
+    ...missing.entity.map((t) => `${t} (things)`),
+    ...missing.relationship.map((t) => `${t} (connections)`),
+  ]
+  return (
+    <div role="note" aria-label="What the import reads" className="space-y-1.5 rounded-lg border border-indigo-200/70 dark:border-indigo-800/40 bg-indigo-50/60 dark:bg-indigo-950/20 px-3 py-2">
+      <p className="text-[11px] text-ink">
+        <span className="font-semibold">{what}:</span> {count(read.things.length, 'thing')}, {count(read.connections.length, 'connection')}
+      </p>
+      {lacks.length > 0 && (
+        <p className="text-[11px] text-amber-700 dark:text-amber-400">
+          This graph’s data model has no {lacks.join(', ')} type: those rows will be refused. Add the
+          type{lacks.length === 1 ? '' : 's'} to its semantic layer first, or change the file.
+        </p>
+      )}
+      {read.errors.length > 0 && (
+        <div className="text-[11px] text-amber-700 dark:text-amber-400">
+          <p>{count(read.errors.length, 'row')} may be refused:</p>
+          <ul className="mt-0.5 space-y-0.5">
+            {read.errors.slice(0, 3).map((e) => (
+              <li key={`${e.section}:${e.index}:${e.field}`}>{whereOf(e)} · {e.field}: {e.message}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  )
+}
+
 // ── choose (two columns: guide | action) ─────────────────────────────────────
-function ChooseStep(props: {
-  file: File | null
-  setFile: (f: File | null) => void
-  dragging: boolean
-  setDragging: (d: boolean) => void
-  onDrop: (e: React.DragEvent) => void
+function ChooseStep({ intake, inputRef, types, read, identifier, options, onDownloadTemplate }: {
+  intake: FileIntake
   inputRef: React.RefObject<HTMLInputElement | null>
-  reconcileMode: ReconcileMode
-  setReconcileMode: (m: ReconcileMode) => void
-  format: ImportFormat
-  setFormat: (f: ImportFormat) => void
-  autoDetected: boolean
-  warning: string | null
-  viewScoped: boolean
+  types?: GraphTypes
+  /** The files as the person settled them (their things' identifiers, say). */
+  read: FileRead | null
+  /** What each thing is identified by, where an import must give every thing one. */
+  identifier: React.ReactNode
+  /** How it reconciles and what it matches by. */
+  options: React.ReactNode
   onDownloadTemplate: (format: ImportFormat) => void
-  match: Match | null
-  setMatch: (m: Match) => void
-  /** The graph's default identifier; null while it isn't known (the server applies it). */
-  graphDefault: string | null
-  note: { block: boolean; text: string } | null
-  keyedOnly: boolean
-  setKeyedOnly: (v: boolean) => void
 }) {
-  const {
-    file, setFile, dragging, setDragging, onDrop, inputRef, reconcileMode, setReconcileMode,
-    format, setFormat, autoDetected, warning, viewScoped, match, setMatch, graphDefault, note,
-    keyedOnly, setKeyedOnly,
-  } = props
-  const fallback = graphDefault ? parseIdentifier(graphDefault) : null
-  const shown = match ?? fallback
+  const { files, reading, errors, warning, dragging, setDragging, format, setFormat, autoDetected } = intake
   return (
     <div className="grid md:grid-cols-2">
       {/* Left — the guide (persistent context) */}
@@ -320,13 +340,13 @@ function ChooseStep(props: {
         <ol className="space-y-3">
           <Step n={1} title="Download a starter template" body="Every column your data can carry, with an example row of each type. To change what's there, export it instead." />
           <Step n={2} title="Edit it anywhere" body="Excel, Sheets, or any editor. Each property is its own column — edit a cell to change it, add a prop.<name> column for a new one." />
-          <Step n={3} title="Upload it here" body="Excel, CSV, TSV, NDJSON or JSON — the format is detected automatically." />
+          <Step n={3} title="Upload it here" body="Excel, CSV, TSV, NDJSON or JSON — the format is detected automatically. Or a things CSV and a connections CSV, together." />
           <Step n={4} title="Review every change" body="See exactly what's new, updated or deleted on a draft before it's live." />
           <Step n={5} title="Publish or open a PR" body="Nothing touches the published model until you approve it." />
         </ol>
         <div className="space-y-1.5">
           <button
-            onClick={() => props.onDownloadTemplate('xlsx')}
+            onClick={() => onDownloadTemplate('xlsx')}
             className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border border-indigo-200/80 dark:border-indigo-800/50 bg-white/70 dark:bg-white/[0.04] text-indigo-600 dark:text-indigo-400 text-xs font-semibold hover:bg-indigo-50 dark:hover:bg-indigo-950/30 transition-colors"
           >
             <Download className="w-4 h-4" /> Download a starter template
@@ -336,9 +356,21 @@ function ChooseStep(props: {
             {(['csv', 'ndjson'] as const).map((fmt, i) => (
               <span key={fmt}>
                 {i > 0 && ' · '}
-                <button onClick={() => props.onDownloadTemplate(fmt)}
+                <button onClick={() => onDownloadTemplate(fmt)}
                   className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline">
                   {fmt === 'csv' ? 'CSV' : 'NDJSON'}
+                </button>
+              </span>
+            ))}
+          </p>
+          <p className="text-center text-[11px] text-ink-muted">
+            Or the simple files, a key, type and name a row:{' '}
+            {(['things.csv', 'connections.csv'] as const).map((name, i) => (
+              <span key={name}>
+                {i > 0 && ' · '}
+                <button onClick={() => downloadSimpleTemplate(name)}
+                  className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline">
+                  {name}
                 </button>
               </span>
             ))}
@@ -354,15 +386,14 @@ function ChooseStep(props: {
 
       {/* Right — the action */}
       <div className="px-8 py-6 space-y-5">
-        <input ref={inputRef} type="file" className="hidden"
-          onChange={(e) => e.target.files?.[0] && setFile(e.target.files[0])} />
+        <input ref={inputRef} type="file" multiple className="hidden" onChange={intake.onPick} />
 
-        {!file ? (
+        {!files.length ? (
           <button
             onClick={() => inputRef.current?.click()}
             onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
             onDragLeave={() => setDragging(false)}
-            onDrop={onDrop}
+            onDrop={intake.onDrop}
             className={cn(
               'w-full rounded-2xl border-2 border-dashed px-6 py-12 flex flex-col items-center gap-3 transition-all duration-200',
               dragging
@@ -381,25 +412,36 @@ function ChooseStep(props: {
           </button>
         ) : (
           <div className="space-y-3 animate-in fade-in slide-in-from-bottom-1 duration-200">
-            <div className="rounded-xl border border-glass-border bg-black/[0.02] dark:bg-white/[0.02] p-4 flex items-center gap-3">
-              <div className="w-10 h-10 rounded-lg bg-indigo-50 dark:bg-indigo-950/30 flex items-center justify-center flex-shrink-0">
-                <FileUp className="w-5 h-5 text-indigo-500" />
+            {files.map((file) => (
+              <div key={`${file.name}:${file.lastModified}`} className="rounded-xl border border-glass-border bg-black/[0.02] dark:bg-white/[0.02] p-4 flex items-center gap-3">
+                <div className="w-10 h-10 rounded-lg bg-indigo-50 dark:bg-indigo-950/30 flex items-center justify-center flex-shrink-0">
+                  <FileUp className="w-5 h-5 text-indigo-500" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-semibold text-ink truncate">{file.name}</p>
+                  <p className="text-[11px] text-ink-muted mt-0.5">{prettyBytes(file.size)}</p>
+                </div>
+                <button onClick={() => intake.remove(file)} aria-label={`Remove ${file.name}`} className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-ink-muted transition-colors">
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-semibold text-ink truncate">{file.name}</p>
-                <p className="text-[11px] text-ink-muted mt-0.5">{prettyBytes(file.size)}</p>
-              </div>
-              <button onClick={() => setFile(null)} className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-ink-muted transition-colors">
-                <X className="w-4 h-4" />
+            ))}
+            {read?.format === 'simple' && files.length < 2 && !(read.things.length && read.connections.length) && (
+              <button onClick={() => inputRef.current?.click()}
+                className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline">
+                Add a {read.connections.length ? 'things' : 'connections'} file too
               </button>
-            </div>
+            )}
 
+            {reading && <p className="text-[11px] text-ink-muted flex items-center gap-1.5"><Loader2 className="w-3 h-3 animate-spin" /> Reading…</p>}
+            {read && <FileNote read={read} files={files} types={types} />}
+            {read && <InformationalColumnsNote files={files} />}
             {warning ? (
               <div className="flex items-start gap-2 rounded-lg border border-amber-200 dark:border-amber-800/50 bg-amber-50/60 dark:bg-amber-950/20 px-3 py-2">
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-500 mt-0.5 flex-shrink-0" />
                 <p className="text-[11px] text-amber-700 dark:text-amber-400">{warning}</p>
               </div>
-            ) : (
+            ) : read?.passthrough && (
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label className="text-xs font-medium text-ink-secondary">File format</label>
@@ -418,81 +460,14 @@ function ChooseStep(props: {
             )}
           </div>
         )}
-
-        <div>
-          <label className="block text-xs font-medium text-ink-secondary mb-2">How should it reconcile?</label>
-          <div className="space-y-2">
-            <ModeCard active={reconcileMode === 'upsert'} onClick={() => setReconcileMode('upsert')}
-              icon={<Sparkles className="w-4 h-4" />} title="Add & update" tone="indigo"
-              desc="Creates new items and updates matching ones. Never deletes — safe default." />
-            <ModeCard active={reconcileMode === 'replace'} onClick={() => setReconcileMode('replace')}
-              icon={<ShieldAlert className="w-4 h-4" />} title="Replace (authoritative)" tone="amber"
-              desc={viewScoped
-                ? "The file is the source of truth for this view — its items missing from the file are deleted."
-                : "The file becomes the source of truth — items missing from it are deleted."} />
+        {errors.length > 0 && (
+          <div role="alert" className="space-y-1 rounded-lg border border-rose-200 dark:border-rose-800/50 bg-rose-50/60 dark:bg-rose-950/20 px-3 py-2">
+            {errors.map((e) => <p key={e} className="text-[11px] text-rose-700 dark:text-rose-400">{e}</p>)}
           </div>
-          {reconcileMode === 'replace' && (
-            <div className="mt-2 flex items-start gap-2 rounded-lg border border-amber-200 dark:border-amber-800/50 bg-amber-50/60 dark:bg-amber-950/20 px-3 py-2 animate-in fade-in duration-150">
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-500 mt-0.5 flex-shrink-0" />
-              <p className="text-[11px] text-amber-700 dark:text-amber-400">
-                {viewScoped
-                  ? "Only entities in this view can be deleted — the rest of the data source is untouched. You'll review the exact count before publishing."
-                  : "You'll see exactly what would be deleted in the review before anything is published."}
-              </p>
-            </div>
-          )}
-        </div>
+        )}
 
-        <div>
-          <label className="block text-xs font-medium text-ink-secondary mb-2">Match existing items by</label>
-          <div role="radiogroup" aria-label="Match existing items by"
-            className="flex items-center gap-1 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] p-1">
-            {MATCH_KINDS.map((m) => (
-              <button key={m.kind} role="radio" aria-checked={shown?.kind === m.kind}
-                onClick={() => setMatch({ kind: m.kind, name: m.kind === 'prop' ? (shown?.name ?? '') : '' })}
-                className={cn('flex-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-colors',
-                  shown?.kind === m.kind ? 'bg-white dark:bg-white/10 text-ink shadow-sm' : 'text-ink-muted hover:text-ink')}>
-                {m.label}{fallback?.kind === m.kind && <>{' '}<span className="font-normal text-ink-muted">· default</span></>}
-              </button>
-            ))}
-          </div>
-          {shown?.kind === 'prop' && (
-            <>
-              <input aria-label="Property name" placeholder="external_id" value={shown.name}
-                onChange={(e) => setMatch({ ...shown, kind: 'prop', name: e.target.value })}
-                className="mt-2 w-full px-2.5 py-1.5 rounded-lg bg-canvas-elevated border border-glass-border text-[12px] font-mono text-ink focus:outline-none focus:border-indigo-500/50" />
-              <label className="mt-2 flex items-start gap-2 text-[11px] text-ink-muted leading-relaxed cursor-pointer">
-                <input type="checkbox" checked={!!shown.orUrn}
-                  onChange={(e) => setMatch({ ...shown, kind: 'prop', orUrn: e.target.checked })}
-                  className="mt-0.5 accent-indigo-500" />
-                <span>
-                  <span className="font-medium text-ink-secondary">Rows without it: find them by their urn.</span>{' '}
-                  For an item your source has no id for, such as a top-level container. An item found
-                  by its urn takes the property, so the next import finds it by the property.
-                </span>
-              </label>
-              {reconcileMode === 'replace' && (
-                <label className="mt-1.5 flex items-start gap-2 text-[11px] text-ink-muted leading-relaxed cursor-pointer">
-                  <input type="checkbox" checked={keyedOnly} onChange={(e) => setKeyedOnly(e.target.checked)}
-                    className="mt-0.5 accent-amber-500" />
-                  <span>
-                    <span className="font-medium text-ink-secondary">Delete only items that have this property.</span>{' '}
-                    Items made in the app or by another source, which never had it, are left alone.
-                  </span>
-                </label>
-              )}
-            </>
-          )}
-          <p className="text-[11px] text-ink-muted mt-1.5 leading-relaxed">
-            {shown ? MATCH_KINDS.find((m) => m.kind === shown.kind)!.help
-              : 'This graph’s default applies, unless you choose another.'}
-          </p>
-          {note && (
-            <p className={cn('text-[11px] mt-1 leading-relaxed', note.block ? 'text-amber-700 dark:text-amber-400' : 'text-ink-muted')}>
-              {note.text}
-            </p>
-          )}
-        </div>
+        {identifier}
+        {options}
       </div>
     </div>
   )
@@ -510,42 +485,17 @@ function Step({ n, title, body }: { n: number; title: string; body: string }) {
   )
 }
 
-function ModeCard(props: {
-  active: boolean; onClick: () => void; icon: React.ReactNode; title: string; desc: string; tone: 'indigo' | 'amber'
-}) {
-  const activeRing = props.tone === 'indigo'
-    ? 'border-indigo-500 bg-indigo-50/50 dark:bg-indigo-950/20 shadow-sm shadow-indigo-500/10'
-    : 'border-amber-500 bg-amber-50/50 dark:bg-amber-950/20 shadow-sm shadow-amber-500/10'
-  const activeChip = props.tone === 'indigo'
-    ? 'bg-indigo-100 dark:bg-indigo-900/50 text-indigo-500'
-    : 'bg-amber-100 dark:bg-amber-900/50 text-amber-500'
-  return (
-    <button onClick={props.onClick}
-      className={cn('w-full text-left px-3.5 py-3 rounded-xl border-2 transition-colors duration-150',
-        props.active ? activeRing : 'border-glass-border hover:border-glass-border-hover')}>
-      <div className="flex items-center gap-3">
-        <div className={cn('w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0',
-          props.active ? activeChip : 'bg-black/5 dark:bg-white/5 text-ink-muted')}>
-          {props.icon}
-        </div>
-        <div className="flex-1">
-          <span className="text-sm font-semibold text-ink">{props.title}</span>
-          <p className="text-[11px] text-ink-muted mt-0.5">{props.desc}</p>
-        </div>
-      </div>
-    </button>
-  )
-}
-
 // ── running ──────────────────────────────────────────────────────────────────
-function RunningStep({ job, upload, fileName }: {
+function RunningStep({ job, uploaded, upload, fileName }: {
   job: Job | null
+  /** Its file is up (or it was started elsewhere): the import runs on the server from here. */
+  uploaded: boolean
   upload: { sent: number; total: number } | null
   fileName?: string
 }) {
   const queued = queuePosition(job)
   const phaseLabel = !job
-    ? (upload ? `Uploading… ${prettyBytes(upload.sent)} of ${prettyBytes(upload.total)}` : 'Uploading…')
+    ? (uploaded ? 'Starting…' : upload ? `Uploading… ${prettyBytes(upload.sent)} of ${prettyBytes(upload.total)}` : 'Uploading…')
     : queued ? 'Waiting to start…' : job.status === 'pending' ? 'Starting…' : jobProgressText(job) ?? 'Reconciling changes…'
   const note = resumeNote(job)
   const pct = !job && upload && upload.total > 0 ? Math.round((100 * upload.sent) / upload.total) : null
@@ -570,18 +520,45 @@ function RunningStep({ job, upload, fileName }: {
               style={{ width: `${pct}%` }} />
           : <div className="h-full w-2/3 rounded-full bg-gradient-to-r from-indigo-400 to-indigo-600 animate-pulse" />}
       </div>
-      <p className="text-[11px] text-ink-muted">
-        {/* No close and no Cancel while a job runs: the dialog stays until it ends, and says so. */}
-        {job
-          ? 'Keep this open until it finishes — the import runs on the server.'
-          : 'Keep this open while the file uploads. If it stops, choose the same file again to pick up where it left off.'}
+      <p className="text-[11px] text-ink-muted text-center max-w-sm">
+        {/* The upload runs in this browser, so the dialog stays while it does; the import, on the server. */}
+        {uploaded
+          ? 'You can close this. The import carries on on the server, and the imports tray in the corner shows how it is getting on.'
+          : 'Keep this open while the file uploads: closing it stops the upload. Choose the same file again to pick up where it left off.'}
       </p>
     </div>
   )
 }
 
+/** Imports running into this graph's drafts, above the form on Published: each can be followed
+ *  here instead of starting another. */
+function RunningElsewhere({ rows, onShow }: { rows: RunningImport[]; onShow: (row: RunningImport) => void }) {
+  return (
+    <section aria-label="Imports running into this graph" className="mx-8 mt-6 rounded-xl border border-indigo-200/70 dark:border-indigo-800/40 bg-indigo-50/50 dark:bg-indigo-950/20 divide-y divide-indigo-200/60 dark:divide-indigo-800/30">
+      <p className="px-4 py-2.5 text-xs font-semibold text-ink">
+        {rows.length === 1 ? 'An import is' : `${rows.length} imports are`} running into this graph. Follow one, or start another below.
+      </p>
+      {rows.map((r) => (
+        <div key={r.jobId} className="flex items-center gap-3 px-4 py-2.5">
+          <Loader2 className="w-4 h-4 text-indigo-500 animate-spin flex-shrink-0" aria-hidden />
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-medium text-ink truncate">
+              {r.branchName || 'A draft'} · {startedByMe(r) ? 'started by you' : r.startedByName ? `started by ${r.startedByName}` : 'started by someone else'}
+            </p>
+            <p className="text-[11px] text-ink-muted truncate">{importProgress(r).label}</p>
+          </div>
+          <button onClick={() => onShow(r)}
+            className="flex-shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100/70 dark:hover:bg-indigo-900/30 transition-colors">
+            View progress
+          </button>
+        </div>
+      ))}
+    </section>
+  )
+}
+
 // ── done ─────────────────────────────────────────────────────────────────────
-function DoneStep({ summary, previewRows, identifier, wsId, graphId, jobId }: {
+function DoneStep({ summary, previewRows, identifier, wsId, graphId, jobId, job }: {
   summary: ImportSummary | null
   previewRows: ImportPreviewRow[]
   /** What its rows found their items by. */
@@ -589,10 +566,13 @@ function DoneStep({ summary, previewRows, identifier, wsId, graphId, jobId }: {
   wsId: string
   graphId: string
   jobId: string | null
+  job: Job | null
 }) {
   const s = summary
   const changes = s ? s.new + s.updated + s.deleted : 0
   const nothing = s != null && changes === 0
+  // A replace that deleted only what holds its property (replaceScope=keyed): the property's name.
+  const keyed = s?.replaceGuard?.scope === 'keyed' && identifier ? parseIdentifier(identifier).name : null
   return (
     <div className="px-8 py-8 max-w-2xl mx-auto">
       <div className="flex items-start gap-4">
@@ -620,12 +600,14 @@ function DoneStep({ summary, previewRows, identifier, wsId, graphId, jobId }: {
           <Stat n={s.invalid} label="Needs fixing" icon={<AlertTriangle className="w-4 h-4" />} tone="amber" />
         </div>
       )}
+      <ByUrnNote job={job} />
       {s?.refused && <RefusedRowsPanel report={s.refused} wsId={wsId} graphId={graphId} jobId={jobId} />}
       {s && (s.unchanged ?? 0) > 0 && (
         <p className="mt-3 text-[11px] text-ink-muted">
           {s.unchanged} row{s.unchanged === 1 ? ' was' : 's were'} already up to date — only real changes are staged.
         </p>
       )}
+      {s && <StructureNotes s={s} replace={job?.reconcileMode === 'replace'} />}
       {identifier && (
         <p className="mt-1 text-[11px] text-ink-muted">
           Matched existing items by {identifierLabel(identifier)}. Every matched item kept its id and history.
@@ -642,7 +624,9 @@ function DoneStep({ summary, previewRows, identifier, wsId, graphId, jobId }: {
               {s.deleted} {s.deleted === 1 ? 'entity' : 'entities'} will be deleted when you publish
             </p>
             <p className="text-[11px] text-ink-muted mt-0.5">
-              Replace removes items not in your file. They're only staged for now — review every deletion
+              {keyed
+                ? `Replace removes the items that have ${keyed} and aren't in your file; items without it are left alone.`
+                : 'Replace removes items not in your file.'} They're only staged for now — review every deletion
               in the Changes tab before you publish; nothing is removed until then.
               {!!s.edgesCascaded && <>
                 {' '}{s.edgesCascaded.toLocaleString()} {s.edgesCascaded === 1 ? 'edge goes' : 'edges go'} with
@@ -666,7 +650,7 @@ function DoneStep({ summary, previewRows, identifier, wsId, graphId, jobId }: {
                 <PreviewIcon status={r.status} />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline gap-2">
-                    <span className="text-xs font-medium text-ink truncate">{r.label || `Row ${r.rowIndex + 1}`}</span>
+                    <PreviewRowLabel row={r} />
                     <span className="text-[10px] uppercase tracking-wide text-ink-muted flex-shrink-0">{r.kind}</span>
                   </div>
                   {/* Why a row was refused — or a note on one that applied (e.g. a urn it doesn't store). */}
@@ -689,6 +673,39 @@ function DoneStep({ summary, previewRows, identifier, wsId, graphId, jobId }: {
         </div>
       )}
     </div>
+  )
+}
+
+/** What the file's relationship rows did to the graph's structure, beyond the tallies: items moved
+ *  under another parent, duplicate relationships no row named, and rows that waited for the rest
+ *  of the file. Each only when it happened. */
+function StructureNotes({ s, replace }: { s: ImportSummary; replace: boolean }) {
+  const { moved = 0, linksRemoved = 0, parallelCopies: copies = 0, heldBack = 0, landedOnRetry = 0 } = s
+  return (
+    <>
+      {moved > 0 && (
+        <p className="mt-1 text-[11px] text-ink-muted">
+          {moved.toLocaleString()} {moved === 1 ? 'item was' : 'items were'} moved under the parent your file
+          gives {moved === 1 ? 'it' : 'them'}
+          {linksRemoved > 0 && `, and ${linksRemoved.toLocaleString()} ${linksRemoved === 1 ? 'link' : 'links'} to another parent removed`}.
+        </p>
+      )}
+      {copies > 0 && (
+        <p className="mt-1 text-[11px] text-ink-muted">
+          {copies.toLocaleString()} duplicate {copies === 1 ? 'relationship' : 'relationships'}, with the same ends
+          and type as one your file matched, {replace
+            ? `${copies === 1 ? 'is' : 'are'} among those deleted`
+            : `${copies === 1 ? 'was left as it was' : 'were left as they were'}`}.
+        </p>
+      )}
+      {heldBack > 0 && (
+        <p className="mt-1 text-[11px] text-ink-muted">
+          {heldBack.toLocaleString()} containment {heldBack === 1 ? 'row' : 'rows'} waited for the rest of the
+          file: on {heldBack === 1 ? 'its own it' : 'their own they'} would have closed a loop or given an item a
+          second parent. {landedOnRetry.toLocaleString()} of them applied then.
+        </p>
+      )}
+    </>
   )
 }
 
@@ -725,32 +742,22 @@ function Stat({ n, label, icon, tone }: { n: number; label: string; icon: React.
   )
 }
 
+/** For a job `byUrnFix` finds a fix for: how many of its refused rows their urn would find, and what
+ *  "Find them by their urn" does. Nothing for any other job. */
+function ByUrnNote({ job }: { job: Job | null }) {
+  if (!byUrnFix(job)) return null
+  return (
+    <p className="text-[11px] text-ink mt-3 leading-relaxed rounded-lg bg-indigo-50/70 dark:bg-indigo-950/25 border border-indigo-200/70 dark:border-indigo-800/40 px-3 py-2">
+      <span className="font-semibold">{(refusedOf(job)?.hints?.by_urn ?? 0).toLocaleString()} of these rows
+      would be found by their urn</span>: rows without {parseIdentifier(job!.identifier!).name}, such as a
+      top-level container, or items first loaded by urn. <span className="font-semibold">Find them by their
+      urn</span> to import them too: they keep their ids, and take the property, so the next import finds
+      them by it.
+    </p>
+  )
+}
+
 // ── failed ───────────────────────────────────────────────────────────────────
-/** A replace the replace guard refused: nothing deleted, its rows on the draft. */
-function blocked(job: Job | null): boolean {
-  return (job?.summary as ImportSummary | null | undefined)?.failure?.code === 'mass_delete_blocked'
-}
-
-/** The rows a job refused, as its summary reports them, if any were. */
-function refusedOf(job: Job | null): RefusedRows | null {
-  return (job?.summary as ImportSummary | null | undefined)?.refused ?? null
-}
-
-/** A replace held because rows of its file were refused: nothing deleted, its other rows on the draft. */
-function heldForRows(job: Job | null): boolean {
-  return (job?.summary as ImportSummary | null | undefined)?.failure?.code === 'rows_refused'
-}
-
-/** For a job matched by a property alone whose refused rows have a urn but not the property: the
- *  identifier that finds them by their urn (`prop.<name>,urn`); else null. */
-function byUrnFix(job: Job | null): string | null {
-  const ident = job?.identifier
-  const hasUrn = refusedOf(job)?.hints?.by_urn ?? 0
-  if (!ident || !hasUrn) return null
-  const m = parseIdentifier(ident)
-  return m.kind === 'prop' && !m.orUrn ? formatIdentifier({ ...m, orUrn: true }) : null
-}
-
 function FailedStep({ error, job, wsId, graphId }: {
   error: string | null
   job: Job | null
@@ -771,15 +778,14 @@ function FailedStep({ error, job, wsId, graphId }: {
             file leaves out: the deletions are staged on your draft, to review before you publish.
           </p>
         )}
-        {byUrnFix(job) && (
-          <p className="text-[11px] text-ink mt-3 leading-relaxed rounded-lg bg-indigo-50/70 dark:bg-indigo-950/25 border border-indigo-200/70 dark:border-indigo-800/40 px-3 py-2">
-            <span className="font-semibold">{(refusedOf(job)?.hints?.by_urn ?? 0).toLocaleString()} of these rows
-            would be found by their urn</span>: rows without {parseIdentifier(job!.identifier!).name}, such as a
-            top-level container, or items first loaded by urn. <span className="font-semibold">Find them by their
-            urn</span> to import them too: they keep their ids, and take the property, so the next import finds
-            them by it.
+        {matchedNothing(job) && (
+          <p className="text-[11px] text-ink-muted mt-3 leading-relaxed">
+            Its first rows found almost nothing{job?.identifier ? ` by ${identifierLabel(job.identifier)}` : ''}.
+            Try again with another “Match existing items by”, or replace anyway if the file really replaces
+            the graph: the deletions are staged on your draft, to review before you publish.
           </p>
         )}
+        <ByUrnNote job={job} />
         {refusedOf(job) && <RefusedRowsPanel report={refusedOf(job)!} wsId={wsId} graphId={graphId} jobId={job?.jobId} />}
         {heldForRows(job) && (
           <p className="text-[11px] text-ink-muted mt-3 leading-relaxed">

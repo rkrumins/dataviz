@@ -1480,3 +1480,137 @@ async def test_coarse_on_a_provider_without_the_lane_is_served_fine_and_says_so(
     assert r.grain == "fine"
     assert not any(e.edge_type.upper() == "AGGREGATED" for e in r.edges)
 
+
+
+# ── Estate: a source keyed by `id`, partly stamped ─────────────────────
+#
+# The reported 500. The source's node identity is MAPPED to `id`; the
+# aggregation's identity stamp has reached some nodes (t1: urn == id) and not
+# others (d1, c1, c2, t2, up: `id` only). c3 carries a native `urn` and no
+# `id`; ghost carries neither — no identity at all.
+#
+#     d1 ⊃ t1 ⊃ c1          t2 ⊃ c2, c3
+#     up -> c1 -> c2 -> c3
+#                 c2 -> ghost
+#
+# Read on `urn` alone, c1 (the focus) is invisible and the edge c2 -> ghost
+# came back with a null end: GraphEdge raised and the page was a 500.
+
+MAPPED_SEED = """
+CREATE
+ (d1:Domain {id:'d1', name:'CRM'}),
+ (t1:Table  {urn:'t1', id:'t1', urnSource:'id', name:'customers'}),
+ (t2:Table  {id:'t2', name:'dim_customer'}),
+ (c1:Column {id:'c1', name:'first_name'}),
+ (c2:Column {id:'c2', name:'full_name'}),
+ (c3:Column {urn:'c3', name:'display_name'}),
+ (up:Column {id:'up', name:'raw_first_name'}),
+ (ghost:Column {name:'ghost'}),
+ (d1)-[:CONTAINS]->(t1), (t1)-[:CONTAINS]->(c1),
+ (t2)-[:CONTAINS]->(c2), (t2)-[:CONTAINS]->(c3),
+ (up)-[:FLOWS_TO]->(c1), (c1)-[:FLOWS_TO]->(c2), (c2)-[:FLOWS_TO]->(c3),
+ (c2)-[:FLOWS_TO]->(ghost)
+"""
+
+
+@pytest.fixture()
+async def mapped(estate):
+    p = await estate("mapped", MAPPED_SEED)
+    p.set_node_identity("id", None)
+    await p.ensure_indices(["Domain", "Table", "Column"])
+    return p
+
+
+async def test_a_mapped_source_walks_through_unstamped_entities(mapped, caplog):
+    import logging
+
+    with caplog.at_level(logging.WARNING):
+        r = await mapped.trace_closure(
+            "c1", upstream_depth=25, downstream_depth=25,
+            lineage_edge_types=LTYPES, containment_edge_types=CTYPES,
+            max_nodes=600, timeout_ms=10000,
+        )
+    assert _hops(r) == [
+        ("c1", "c2", "FLOWS_TO"), ("c2", "c3", "FLOWS_TO"), ("up", "c1", "FLOWS_TO"),
+    ]
+    assert r.truncation_reason is None
+    # Hydrated under the mapping, with their containment chains.
+    assert _urns(r) == ["c1", "c2", "c3", "d1", "t1", "t2", "up"]
+    assert {n.urn: n.display_name for n in r.nodes}["c1"] == "first_name"
+    assert {("d1", "t1"), ("t1", "c1"), ("t2", "c2"), ("t2", "c3")} <= set(_containment(r))
+    # The identity-less node is skipped and said once, not a 500.
+    assert sum("no identity" in m for m in caplog.messages) == 1
+
+
+async def test_a_mapped_container_focus_seeds_its_unstamped_columns(mapped):
+    r = await mapped.trace_closure(
+        "t2", upstream_depth=1, downstream_depth=1,
+        lineage_edge_types=LTYPES, containment_edge_types=CTYPES,
+        max_nodes=600, timeout_ms=10000,
+    )
+    assert {(s, t) for s, t, _ in _hops(r)} == {("c1", "c2"), ("c2", "c3")}
+
+
+async def test_without_the_mapping_the_page_is_never_a_500(mapped):
+    """The same estate read on `urn` alone: c3's upstream c2 has no urn. The
+    page used to raise; it now answers, without the edge it cannot place."""
+    mapped.set_node_identity(None, None)
+    r = await mapped.trace_closure(
+        "c3", upstream_depth=25, downstream_depth=25,
+        lineage_edge_types=LTYPES, containment_edge_types=CTYPES,
+        max_nodes=600, timeout_ms=10000,
+    )
+    assert _hops(r) == []
+    assert _urns(r)[0] == "c3"
+
+
+async def test_every_mapped_anchor_is_an_index_scan(mapped):
+    """The OR of the two indexed identity properties must plan as an index
+    scan — a function over the property (``coalesce(...) IN``) would scan the
+    whole label on every hop of every trace."""
+    from backend.app.providers.falkordb_provider import _ident_match, _ident_of
+
+    i = "id"
+    shapes = [
+        f"MATCH (f:Column)-[r:FLOWS_TO]->(o) WHERE {_ident_match(i, 'f', 'frontier')} "
+        f"RETURN {_ident_of(i, 'o')}",
+        f"MATCH (f:Table)-[c:CONTAINS*1..8]->(d) WHERE {_ident_match(i, 'f', 'urn', '=')} "
+        f"AND (d)-[:FLOWS_TO]-() RETURN DISTINCT {_ident_of(i, 'd')} AS urn ORDER BY urn LIMIT 5",
+        f"MATCH (n:Column) WHERE {_ident_match(i, 'n', 'urns')} "
+        "OPTIONAL MATCH (n)-[:CONTAINS]->(child) RETURN n, count(child)",
+        f"MATCH (f:Column)-[r:FLOWS_TO]->(o) WHERE {_ident_match(i, 'f', 'urn', '=')} "
+        f"AND id(r) >= $after RETURN id(r) ORDER BY id(r) LIMIT 5",
+    ]
+    params = {"frontier": ["c1"], "urn": "c1", "urns": ["c1"], "after": 0}
+    for cypher in shapes:
+        plan = str(await mapped._graph.explain(cypher, params))
+        assert "Index Scan" in plan, f"{cypher}\n{plan}"
+        assert "Label Scan" not in plan and "All Node Scan" not in plan, f"{cypher}\n{plan}"
+
+
+async def test_the_lens_requests_through_the_engine_on_a_mapped_source(mapped):
+    """The two requests the Lens sends, verbatim, through the real engine —
+    the coarse leg (depth 1) and the fine leg (depth 25, maxNodes 600) that
+    failed with the 500 — while another source's request has re-pointed the
+    shared provider to `urn` in the meantime."""
+    from backend.app.services.node_identity import ResolvedNodeIdentity
+    from backend.common.models.graph import TraceClosureRequest
+
+    eng = _engine_over(mapped, LTYPES)
+    eng._node_identity = ResolvedNodeIdentity(identity_property="id")
+    mapped.set_node_identity(None, None)
+
+    coarse = await eng.trace_closure(TraceClosureRequest.model_validate({
+        "urn": "c1", "direction": "both", "upstreamDepth": 1, "downstreamDepth": 1, "grain": "coarse",
+    }))
+    assert coarse.grain == "coarse"
+    assert "c1" in _urns(coarse)
+
+    mapped.set_node_identity(None, None)
+    fine = await eng.trace_closure(TraceClosureRequest.model_validate({
+        "urn": "c1", "direction": "both", "upstreamDepth": 25, "downstreamDepth": 25, "maxNodes": 600,
+    }))
+    assert _hops(fine) == [
+        ("c1", "c2", "FLOWS_TO"), ("c2", "c3", "FLOWS_TO"), ("up", "c1", "FLOWS_TO"),
+    ]
+    assert fine.truncation_reason is None

@@ -144,6 +144,33 @@ def _summary_access_request(verb: str):
     return _build
 
 
+def _summary_workspace_request(verb: str):
+    def _build(p: dict) -> str:
+        return f"Workspace request '{p.get('name') or p.get('request_id') or '?'}' {verb}"
+    return _build
+
+
+def _summary_idp_link_request(verb: str):
+    def _build(p: dict) -> str:
+        return (f"Link of group '{p.get('group_id') or '?'}' to IdP group "
+                f"'{p.get('idp_group') or '?'}' {verb}")
+    return _build
+
+
+def _summary_data_request(verb: str):
+    def _build(p: dict) -> str:
+        return f"Data request '{p.get('title') or p.get('request_id') or '?'}' {verb}"
+    return _build
+
+
+def _summary_discussion(verb: str):
+    def _build(p: dict) -> str:
+        where = "a data source" if p.get("subject_type") == "data_source" else "a view"
+        private = "private " if p.get("visibility") == "private" else ""
+        return f"{verb} a {private}question about {where} ({p.get('subject_id') or '?'})"
+    return _build
+
+
 def _summary_idp_provider(verb: str):
     def _build(p: dict) -> str:
         slug = p.get("slug") or p.get("provider_id") or "?"
@@ -442,6 +469,11 @@ def _summary_session_ended_upstream(p: dict) -> str:
     )
 
 
+#: The read modes as an administrator chose them (``platform.versioning.read_mode_changed``).
+_READ_MODE_LABEL = {"latest": "always the latest", "in_place": "keep serving, update in place",
+                    "beside": "keep serving, switch when ready"}
+
+
 _EVENT_META: dict[str, tuple[str, callable]] = {
     # ── critical: role / identity changes / forced revocation
     "user.role_changed": ("critical", _summary_role_changed),
@@ -560,6 +592,29 @@ _EVENT_META: dict[str, tuple[str, callable]] = {
     "user.logged_in": ("info", _summary_login),
     "rbac.workspace.created": ("info", _summary_workspace_lifecycle("created")),
     "rbac.workspace.updated": ("info", _summary_workspace_lifecycle("updated")),
+    "workspace.request.submitted": ("info", _summary_workspace_request("submitted")),
+    "workspace.request.resubmitted": ("info", _summary_workspace_request("resubmitted")),
+    "workspace.request.approved": ("info", _summary_workspace_request("approved")),
+    "workspace.request.sent_back": ("info", _summary_workspace_request("sent back with a question")),
+    "workspace.request.declined": ("warning", _summary_workspace_request("declined")),
+    "workspace.request.withdrawn": ("info", _summary_workspace_request("withdrawn")),
+    "rbac.idp_link_request.created": ("info", _summary_idp_link_request("requested")),
+    "rbac.idp_link_request.linked": ("info", _summary_idp_link_request("made")),
+    "rbac.idp_link_request.declined": ("warning", _summary_idp_link_request("declined")),
+    "rbac.idp_link_request.cancelled": ("info", _summary_idp_link_request("cancelled")),
+    "workspace.data_request.submitted": ("info", _summary_data_request("submitted")),
+    "workspace.data_request.started": ("info", _summary_data_request("started")),
+    "workspace.data_request.connected": ("info", _summary_data_request("connected")),
+    "workspace.data_request.declined": ("warning", _summary_data_request("declined")),
+    "workspace.data_request.withdrawn": ("info", _summary_data_request("withdrawn")),
+    "collaboration.discussion.asked": ("info", _summary_discussion("Asked")),
+    "collaboration.discussion.answered": ("info", _summary_discussion("Accepted an answer to")),
+    "collaboration.discussion.closed": ("info", _summary_discussion("Closed")),
+    "collaboration.discussion.reopened": ("info", _summary_discussion("Reopened")),
+    "collaboration.discussion.deleted": ("warning", _summary_discussion("Deleted")),
+    "collaboration.discussion_message.deleted": (
+        "warning", lambda p: f"Deleted a message in conversation {p.get('discussion_id') or '?'}",
+    ),
     "identity.api_key.created": (
         "info", lambda p: f"API key {_api_key_label(p)} created",
     ),
@@ -681,6 +736,44 @@ def _commit_summary(template: str) -> Callable[[dict], str]:
     return _build
 
 
+def _layer_summary(template: str) -> Callable[[dict], str]:
+    """A change to a semantic layer (``api/v1/endpoints/ontologies._record_change``): ``template``
+    holds one ``{}`` for the layer, named with the version it was at ("Finance v3"); a clone also
+    says which layer it copies."""
+    def _build(p: dict) -> str:
+        version = _detail(p, "version")
+        said = template.format(_subject(p) + (f" v{version}" if version is not None else ""))
+        source = _detail(p, "fromName")
+        return f"{said}, from {source} v{_detail(p, 'fromVersion') or '?'}" if source else said
+    return _build
+
+
+def _settings_summary(template: str) -> Callable[[dict], str]:
+    """A save of settings (``services.settings.service``): ``template`` holds ``{keys}``, the
+    settings it changed, and for a workspace's or a graph's one ``{}``, whose they are."""
+    def _build(p: dict) -> str:
+        changed = _detail(p, "to")
+        keys = ", ".join(sorted(changed)) if isinstance(changed, dict) and changed else "nothing"
+        return template.replace("{keys}", keys).format(_subject(p))
+    return _build
+
+
+def _published_summary(p: dict) -> str:
+    """A publish, naming the first bulk property job it took to main and counting the rest
+    (``details.propertyJobs``, ``property_job.audit_entry``): "Published 27,110 changes to Sales,
+    including Rename owner → steward"."""
+    said = _commit_summary("Published {changes} to {}")(p)
+    jobs = _detail(p, "propertyJobs")
+    listed = jobs.get("jobs") if isinstance(jobs, dict) else None
+    first = listed[0] if isinstance(listed, list) and listed and isinstance(listed[0], dict) else None
+    if first is None or not first.get("label"):
+        return said
+    total = jobs.get("total")
+    more = max(0, (total if isinstance(total, int) else len(listed)) - 1)
+    said += f", including {'part of ' if first.get('partial') else ''}{first['label']}"
+    return said + (f" and {more:,} more bulk edit{'' if more == 1 else 's'}" if more else "")
+
+
 def _summary_job_triggered(p: dict) -> str:
     source = _detail(p, "triggerSource")
     mode = {"onboarding": " (onboarding)", "api": " (via the API)"}.get(source or "", "")
@@ -795,6 +888,39 @@ def _summary_graph_loaded(p: dict) -> str:
             f"{_detail(p, 'master') or '?'}{took} ({_bytes(_detail(p, 'bytes'))})")
 
 
+def _and(parts: list[str]) -> str:
+    return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
+
+
+def _summary_ds_details(p: dict) -> str:
+    """Which of a source's details changed — never what they say."""
+    fields = [f for f in ("description", "links", "tags") if f in (_detail(p, "fields") or ())]
+    return f"Changed the {_and(fields) if fields else 'details'} of {_subject(p)}"
+
+
+_STATUS_WORDS = {"certified": "Certified {s}", "in_review": "Marked {s} in review",
+                 "deprecated": "Marked {s} deprecated", None: "Cleared the status of {s}"}
+
+
+def _summary_ds_trust(p: dict) -> str:
+    """A source's status and classification, as what happened: "Certified Ledger", "Marked
+    Ledger deprecated and classified it as Confidential"."""
+    s = _subject(p)
+    status, classed = _detail(p, "trustStatus"), _detail(p, "classification")
+    parts = []
+    if isinstance(status, dict):
+        parts.append(_STATUS_WORDS.get(status.get("to"), "Changed the status of {s}").format(s=s))
+    if isinstance(classed, dict):
+        to = classed.get("to")
+        if parts:
+            parts.append(f"classified it as {str(to).capitalize()}" if to else "cleared its classification")
+        else:
+            parts.append(f"Classified {s} as {str(to).capitalize()}" if to else f"Cleared the classification of {s}")
+    if not parts:
+        return f"Changed the status note of {s}" if _detail(p, "noteChanged") else f"Changed the status of {s}"
+    return " and ".join(parts)
+
+
 def _transfer_summary(leaving: str, arriving: str) -> Callable[[dict], str]:
     """A data-source transfer is recorded once in each workspace; the summary reads from the
     side it is filed under. ``leaving`` / ``arriving`` hold ``{s}`` (the source) and ``{ws}``
@@ -845,6 +971,11 @@ _EVENT_META.update({
     "workspace.data_source.projection_changed": ("info", _envelope_summary("Changed where {} keeps its rollups")),
     "workspace.data_source.native_query_run": ("info", _summary_native_query),
     "workspace.ai.question_asked": ("info", _summary_ai_question),
+    "workspace.data_source.contacts_changed": (
+        "info", lambda p: f"Changed the data contacts of data source {p.get('data_source_id') or '?'}",
+    ),
+    "workspace.data_source.metadata_changed": ("info", _summary_ds_details),
+    "workspace.data_source.trust_changed": ("info", _summary_ds_trust),
     "workspace.data_source.moved": ("info", _transfer_summary(
         "Moved data source {s} to {ws}", "Moved data source {s} in from {ws}")),
     "workspace.data_source.move_undone": ("info", _transfer_summary(
@@ -863,7 +994,7 @@ _EVENT_META.update({
     "workspace.versioning.retried": ("info", _envelope_summary("Retried turning on version control for {}")),
     "workspace.versioning.abandoned": ("warning", _envelope_summary("Abandoned turning on version control for {}")),
     "workspace.versioning.resynced": ("info", _envelope_summary("Re-synced the versioned graph of {}")),
-    "workspace.versioning.published": ("info", _commit_summary("Published {changes} to {}")),
+    "workspace.versioning.published": ("info", _published_summary),
     "workspace.versioning.main_edited": ("info", _commit_summary("Changed the published data of {} ({changes})")),
     "workspace.versioning.ingested": ("info", _commit_summary("Imported {changes} into {}")),
     "workspace.versioning.synced": ("info", _commit_summary("Synced {changes} into {}")),
@@ -871,6 +1002,7 @@ _EVENT_META.update({
     "workspace.versioning.restored": ("warning", _commit_summary("Restored {} to an earlier version ({changes})")),
     "workspace.versioning.blank_created": ("info", _envelope_summary("Created a new versioned model, {}")),
     "workspace.versioning.duplicates_collapsed": ("warning", _envelope_summary("Collapsed duplicate copies in {}")),
+    "workspace.versioning.review_decided": ("warning", _envelope_summary("Decided how to copy what {} held more than once")),
     "workspace.versioning.fork_created": ("info", _envelope_summary("Created fork {}")),
     "workspace.versioning.fork_deleted": ("warning", _envelope_summary("Deleted fork {}")),
     "workspace.versioning.fork_restored": ("info", _envelope_summary("Restored fork {}")),
@@ -879,11 +1011,23 @@ _EVENT_META.update({
     "workspace.versioning.unfrozen": ("info", _envelope_summary("Resumed editing of the versioned graph of {}")),
     "workspace.versioning.drafts_policy_updated": ("info", _envelope_summary("Changed the drafts and reviews policy of {}")),
     "workspace.versioning.import_settings_updated": ("info", _envelope_summary("Changed the import settings of {}")),
+    "workspace.versioning.settings_updated": ("info", _settings_summary("Changed the versioned-graph settings of {}: {keys}")),
+    "workspace.versioning.graph_settings_updated": ("info", _settings_summary("Changed the settings of versioned graph {}: {keys}")),
     "workspace.versioning.draft_visibility_changed": ("info", _envelope_summary("Changed who can see a draft of {}")),
     "workspace.versioning.draft_transferred": ("info", _envelope_summary("Handed on a draft of {}")),
     "provider.connection.created": ("info", _envelope_summary("Registered provider {}")),
     "provider.connection.updated": ("info", _envelope_summary("Updated provider {}")),
     "provider.connection.deleted": ("warning", _envelope_summary("Deleted provider {}")),
+    # ── content: semantic layers, which every view resolves through
+    "ontology.layer.created": ("info", _layer_summary("Created semantic layer {}")),
+    "ontology.layer.cloned": ("info", _layer_summary("Cloned semantic layer {}")),
+    "ontology.layer.imported": ("info", _layer_summary("Imported semantic layer {}")),
+    "ontology.layer.updated": ("info", _layer_summary("Changed semantic layer {}")),
+    "ontology.layer.versioned": ("info", _layer_summary("Started a new version of semantic layer {}")),
+    "ontology.layer.published": ("info", _layer_summary("Published semantic layer {}")),
+    "ontology.layer.approved": ("info", _layer_summary("Approved semantic layer {} for everyone")),
+    "ontology.layer.deleted": ("warning", _layer_summary("Deleted semantic layer {}")),
+    "ontology.layer.restored": ("info", _layer_summary("Restored semantic layer {}")),
     # ── platform
     "platform.feature_flag.changed": ("info", _summary_flag),
     "platform.ai.connection_changed": ("warning", _summary_ai_admin("connection")),
@@ -900,15 +1044,28 @@ _EVENT_META.update({
         f"Moved versioned graph {_detail(p, 'graphId') or '?'} to FalkorDB key "
         f"{(_detail(p, 'to') or {}).get('key', '?')}"
     )),
+    "platform.versioning.projection_move_cancelled": ("info", lambda p: (
+        f"Cancelled the move of versioned graph {_detail(p, 'graphId') or '?'} to FalkorDB key "
+        f"{(_detail(p, 'to') or {}).get('key', '?')}"
+    )),
     "platform.residency_policy.updated": ("info", lambda p: (
         "Changed the residency policy of versioned graphs"
     )),
     "platform.draft_retention.updated": ("warning", lambda p: (
         "Changed how long merged and abandoned drafts keep their changes"
     )),
+    "platform.build_policy.updated": ("info", lambda p: (
+        "Changed how new versions of versioned graphs are built"
+    )),
+    "platform.versioning.settings_updated": ("info", _settings_summary(
+        "Changed the platform's versioned-graph settings: {keys}")),
     "platform.versioning.residency_changed": ("info", lambda p: (
         f"Set versioned graph {_detail(p, 'graphId') or '?'} to "
         f"{(_detail(p, 'to') or '?').capitalize()} residency"
+    )),
+    "platform.versioning.read_mode_changed": ("info", lambda p: (
+        f"Set what readers of versioned graph {_detail(p, 'graphId') or '?'} get while a new "
+        f"version lands: {_READ_MODE_LABEL.get(_detail(p, 'to'), 'the platform default')}"
     )),
     "platform.versioning.load_requested": ("info", lambda p: (
         f"Asked for versioned graph {_detail(p, 'graphId') or '?'} to be loaded into FalkorDB"
@@ -932,6 +1089,9 @@ _EVENT_META.update({
         f"Exported the activity of {_subject(p)} as CSV" if p.get("workspace_id")
         else "Exported platform activity as CSV"
     )),
+    # Someone opened another person's activity in People analytics. Looking at a colleague's
+    # day is activity too, and the person looked at may one day ask who did.
+    "platform.people_activity.viewed": ("info", _envelope_summary("Looked at the activity of {}")),
 })
 
 #: The verb phrase each known event type is filed under in pickers and
@@ -971,6 +1131,9 @@ LABELS: dict[str, str] = {
     "platform.ai.connection_changed": "Changed an AI connection",
     "platform.ai.settings_changed": "Changed AI settings",
     "platform.ai.knowledge_source_changed": "Changed an AI knowledge source",
+    "workspace.data_source.contacts_changed": "Changed a data source's data contacts",
+    "workspace.data_source.metadata_changed": "Changed a data source's details",
+    "workspace.data_source.trust_changed": "Changed a data source's status",
     "workspace.data_source.moved": "Moved a data source",
     "workspace.data_source.move_undone": "Undid a data source move",
     "workspace.data_source.transfer_requested": "Requested a data source transfer",
@@ -990,6 +1153,7 @@ LABELS: dict[str, str] = {
     "workspace.versioning.restored": "Restored an earlier version",
     "workspace.versioning.blank_created": "Created a versioned model",
     "workspace.versioning.duplicates_collapsed": "Collapsed duplicates",
+    "workspace.versioning.review_decided": "Decided an enablement review",
     "workspace.versioning.fork_created": "Created a fork",
     "workspace.versioning.fork_deleted": "Deleted a fork",
     "workspace.versioning.fork_restored": "Restored a fork",
@@ -998,20 +1162,35 @@ LABELS: dict[str, str] = {
     "workspace.versioning.unfrozen": "Resumed version control editing",
     "workspace.versioning.drafts_policy_updated": "Changed the drafts and reviews policy",
     "workspace.versioning.import_settings_updated": "Changed the import settings",
+    "workspace.versioning.settings_updated": "Changed a workspace's versioned-graph settings",
+    "workspace.versioning.graph_settings_updated": "Changed a versioned graph's settings",
     "workspace.versioning.draft_visibility_changed": "Changed who can see a draft",
     "workspace.versioning.draft_transferred": "Handed on a draft",
     "provider.connection.created": "Registered a provider",
     "provider.connection.updated": "Updated a provider",
     "provider.connection.deleted": "Deleted a provider",
+    "ontology.layer.created": "Created a semantic layer",
+    "ontology.layer.cloned": "Cloned a semantic layer",
+    "ontology.layer.imported": "Imported a semantic layer",
+    "ontology.layer.updated": "Changed a semantic layer",
+    "ontology.layer.versioned": "Started a new version of a semantic layer",
+    "ontology.layer.published": "Published a semantic layer",
+    "ontology.layer.approved": "Approved a semantic layer for everyone",
+    "ontology.layer.deleted": "Deleted a semantic layer",
+    "ontology.layer.restored": "Restored a semantic layer",
     "platform.feature_flag.changed": "Changed a feature flag",
     "platform.profiling_policy.updated": "Changed profiling policy",
     "platform.service_account_policy.updated": "Changed who may create service accounts",
     "platform.node_identity.updated": "Changed node identity",
     "platform.versioning.watermarks_reset": "Reseeded versioned graphs",
     "platform.versioning.projection_moved": "Moved a versioned graph projection",
+    "platform.versioning.projection_move_cancelled": "Cancelled a versioned graph projection's move",
     "platform.residency_policy.updated": "Changed residency policy",
     "platform.draft_retention.updated": "Changed draft retention",
+    "platform.build_policy.updated": "Changed new-version build settings",
+    "platform.versioning.settings_updated": "Changed the platform's versioned-graph settings",
     "platform.versioning.residency_changed": "Changed a versioned graph's residency",
+    "platform.versioning.read_mode_changed": "Changed what a versioned graph's readers get while it updates",
     "platform.versioning.load_requested": "Asked for a versioned graph's load",
     "platform.versioning.projection_adopted": "Adopted a versioned graph's projection",
     "platform.residency.grace_started": "Graph residency turned on",
@@ -1021,6 +1200,7 @@ LABELS: dict[str, str] = {
     "platform.versioning.graph_evicted": "Evicted a versioned graph from memory",
     "platform.versioning.graph_loaded": "Loaded a versioned graph into memory",
     "platform.activity.exported": "Exported activity",
+    "platform.people_activity.viewed": "Looked at a person's activity",
     "rbac.group.member_added": "Added to a group",
     "rbac.group.member_removed": "Removed from a group",
     "rbac.group.created": "Created a group",
@@ -1048,6 +1228,27 @@ LABELS: dict[str, str] = {
     "rbac.access_request.routed": "Pointed a request to the identity provider",
     "rbac.access_request.fulfilled": "Access arrived through the identity provider",
     "rbac.access_request.escalated": "Sent a waiting request to the Org Admins",
+    "workspace.request.submitted": "Requested a workspace",
+    "workspace.request.resubmitted": "Resubmitted a workspace request",
+    "workspace.request.approved": "Approved a workspace request",
+    "workspace.request.sent_back": "Sent a workspace request back",
+    "workspace.request.declined": "Declined a workspace request",
+    "workspace.request.withdrawn": "Withdrew a workspace request",
+    "rbac.idp_link_request.created": "Asked to link a group to the identity provider",
+    "rbac.idp_link_request.linked": "Linked a group to the identity provider",
+    "rbac.idp_link_request.declined": "Declined linking a group to the identity provider",
+    "rbac.idp_link_request.cancelled": "Cancelled a group's identity-provider link request",
+    "workspace.data_request.submitted": "Asked for data",
+    "workspace.data_request.started": "Started connecting requested data",
+    "workspace.data_request.connected": "Connected requested data",
+    "workspace.data_request.declined": "Declined a data request",
+    "workspace.data_request.withdrawn": "Withdrew a data request",
+    "collaboration.discussion.asked": "Asked a question",
+    "collaboration.discussion.answered": "Accepted an answer",
+    "collaboration.discussion.closed": "Closed a question",
+    "collaboration.discussion.reopened": "Reopened a question",
+    "collaboration.discussion.deleted": "Deleted a question",
+    "collaboration.discussion_message.deleted": "Deleted a message in a conversation",
     "rbac.role.created": "Created a role",
     "rbac.role.updated": "Changed a role",
     "rbac.role.deleted": "Deleted a role",
@@ -1145,6 +1346,8 @@ _CATEGORY_RULES: tuple[tuple[str, str], ...] = tuple(sorted((
     ("workspace.", "data"),
     ("provider.", "data"),
     ("ontology.", "content"),
+    # Questions and conversations about views and data sources: auditor-only.
+    ("collaboration.", "content"),
     ("visualization.", "content"),
     ("view.", "content"),
     ("branding.", "platform"),
@@ -1177,6 +1380,29 @@ _WORKSPACE_PREFIXES: tuple[str, ...] = (
     "workspace.ai.",
     "workspace.datasource.moved",
     "workspace.versioning.",
+    # Every reader of the workspace already sees its data requests.
+    "workspace.data_request.",
+)
+
+#: What a data source's history shows everyone who can read the source
+#: (``GET …/data-sources/{ds}/activity/events``): changes to the source itself. An
+#: allow-list on purpose, like the one above — and narrower: no operations, no queries
+#: anyone ran, nothing about access.
+SOURCE_HISTORY_TYPES: tuple[str, ...] = (
+    "workspace.data_source.added",
+    "workspace.data_source.updated",
+    "workspace.data_source.removed",
+    "workspace.data_source.restored",
+    "workspace.data_source.primary_set",
+    "workspace.data_source.projection_changed",
+    "workspace.data_source.contacts_changed",
+    "workspace.data_source.moved",
+    "workspace.data_source.move_undone",
+    "workspace.data_source.metadata_changed",
+    "workspace.data_source.trust_changed",
+    "workspace.datasource.moved",
+    "workspace.data_request.connected",
+    "workspace.versioning.enabled",
 )
 
 #: Payload keys that name who acted, in the order they are trusted. Payloads
@@ -1313,7 +1539,7 @@ def _subject_user(event_type: str, p: dict) -> Optional[str]:
     """The person an event is ABOUT, when it is about one."""
     if p.get("subject_type") == "user":
         return _str(p.get("subject_id"), 128)
-    if event_type.startswith("rbac.access_request."):
+    if event_type.startswith(("rbac.access_request.", "workspace.request.", "workspace.data_request.")):
         return _str(p.get("requester_id"), 128)
     return _str(p.get("user_id") or p.get("target_user_id"), 128)
 

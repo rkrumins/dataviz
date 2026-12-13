@@ -44,9 +44,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.db.advisory import claim_this_pass
 from backend.app.db.repositories import (
+    analytics_collaboration_repo,
     analytics_data_repo,
     analytics_repo,
     analytics_usage_repo,
+    people_activity_repo,
 )
 from backend.app.services import analytics_cache
 from backend.app.services.activity import summaries
@@ -68,10 +70,16 @@ _SURFACES = {
     "workspaces": (analytics_repo, "workspace_rows"),
     "data": (analytics_data_repo, "platform_data"),
     "usage": (analytics_usage_repo, "platform_usage"),
+    "collaboration": (analytics_collaboration_repo, "collaboration_doc"),
+    # The People tab's platform-wide roster, for analytics administrators — the one
+    # people document every one of them opens. Per-workspace rosters and per-person
+    # documents are read through: unbounded keys, one reader at a time. The key must be
+    # the endpoint's ``roster_key`` (``people:{scope}:{lens}``).
+    "people:all:full": (people_activity_repo, "people_doc"),
 }
 
 #: How often to recompute. Long enough that the aggregation cost is negligible
-#: (24 documents and the activity explorer's 24 lens views per pass, on one
+#: (30 documents and the activity explorer's 24 lens views per pass, on one
 #: replica), short enough that "as of 4 minutes ago" is not a number anyone
 #: argues with.
 #:

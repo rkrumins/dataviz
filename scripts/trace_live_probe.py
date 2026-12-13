@@ -12,6 +12,10 @@ in a report is a measurement rather than a belief. Read-only.
     scripts/trace_live_probe.py drain WS DS URN --depth 1 --max-nodes 2000 \
         --graph solidatus-test-large --falkordb localhost:6379
 
+    # a source whose node identity is mapped (e.g. to `id`): the truth reads
+    # identity the way the server does — `urn`, else the mapped property
+    scripts/trace_live_probe.py drain WS DS URN --graph G --identity id
+
 Credentials: ADMIN_EMAIL / ADMIN_PASSWORD from ``.env.dev`` (never printed).
 The session cookies are Secure, so they are re-sent by hand over http.
 """
@@ -90,10 +94,13 @@ def summarise(res: dict, ms: float, nbytes: int, cache: str | None) -> str:
     )
 
 
-def cypher_truth(graph: str, falkordb: str, urn: str):
+def cypher_truth(graph: str, falkordb: str, urn: str, identity: str = ""):
     """Hop-1 truth straight from the graph: every lineage edge incident to the
     focus or any containment descendant (two queries — FalkorDB rejects the
-    alias+aggregation form)."""
+    alias+aggregation form). ``identity`` is the source's mapped node-identity
+    property; a node's identity is then its ``urn``, else that property. An
+    edge with an end that has neither is returned apart: the server skips it
+    by design (there is nothing to draw it to)."""
     from falkordb import FalkorDB  # local dependency, only for --graph
 
     host, _, port = falkordb.partition(":")
@@ -102,16 +109,26 @@ def cypher_truth(graph: str, falkordb: str, urn: str):
     lt = [r for r in rels if r.upper() not in ("AGGREGATED", "HAS", "CONTAINS", "BELONGS_TO", "TAGGED_WITH", "DEFINED_BY")]
     ct = [r for r in rels if r.upper() in ("HAS", "CONTAINS")]
     lt_alt, ct_alt = "|".join(lt), "|".join(ct)
+    ident = (identity or "urn").replace("`", "")
+    if ident == "urn":
+        focus, where = "(f {urn:$u})", ""
+        def of(v): return f"{v}.urn"
+    else:
+        focus, where = "(f)", f"WHERE (f.urn = $u OR f.`{ident}` = $u) "
+        def of(v): return f"coalesce({v}.urn, {v}.`{ident}`)"
+    ends = f"RETURN DISTINCT {of('startNode(r)')}, {of('endNode(r)')}"
     own = gr.ro_query(
-        f"MATCH (f {{urn:$u}})-[r:{lt_alt}]-() RETURN DISTINCT startNode(r).urn, endNode(r).urn",
+        f"MATCH {focus}-[r:{lt_alt}]-() {where}{ends}",
         {"u": urn}, timeout=60000,
     ).result_set
     below = gr.ro_query(
-        f"MATCH (f {{urn:$u}})-[:{ct_alt}*1..16]->(d)-[r:{lt_alt}]-() RETURN DISTINCT startNode(r).urn, endNode(r).urn",
+        f"MATCH {focus}-[:{ct_alt}*1..16]->(d)-[r:{lt_alt}]-() {where}{ends}",
         {"u": urn}, timeout=60000,
     ).result_set
-    edges = {(a, b) for a, b in [*own, *below]}
-    return edges, lt, ct
+    rows = [(a, b) for a, b in [*own, *below]]
+    edges = {(str(a), str(b)) for a, b in rows if a and b}
+    identityless = {(a, b) for a, b in rows if not (a and b)}
+    return edges, lt, ct, identityless
 
 
 def coarse_truth(graph: str, falkordb: str, urn: str):
@@ -182,13 +199,16 @@ def cmd_drain(args: argparse.Namespace) -> None:
           f"{len(edges)} hop-1 edges, {len(known)} nodes known, reasons={sorted(reasons)}, "
           f"cursor {'drained' if not cursor else 'STILL OPEN'}")
     if args.graph:
-        truth, lt, ct = cypher_truth(args.graph, args.falkordb, args.urn)
+        truth, lt, ct, identityless = cypher_truth(args.graph, args.falkordb, args.urn, args.identity)
         missing = truth - edges
         extra = edges - truth
         print(f"== Cypher truth ({'|'.join(lt)} under {'|'.join(ct)}): {len(truth)} edges; "
               f"missing from pages: {len(missing)}; not in truth: {len(extra)}")
         if missing:
             print("   e.g. missing:", sorted(missing)[:3])
+        if identityless:
+            print(f"== {len(identityless)} edge(s) touch an entity with no identity "
+                  "(skipped by the server by design; re-run aggregation to stamp identities)")
         print("== VERDICT:", "COMPLETE" if not missing else "INCOMPLETE")
 
 
@@ -210,6 +230,9 @@ def main() -> None:
     sub.choices["drain"].add_argument("--graph", default="")
     sub.choices["drain"].add_argument("--falkordb", default="localhost:6379")
     sub.choices["drain"].add_argument("--dump", default="", help="directory to save each page's JSON into")
+    sub.choices["drain"].add_argument(
+        "--identity", default="",
+        help="the source's mapped node-identity property (e.g. 'id'); default: urn")
     args = ap.parse_args()
     args.fn(args)
 

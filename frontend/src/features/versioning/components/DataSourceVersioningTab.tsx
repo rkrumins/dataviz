@@ -1,14 +1,16 @@
 /**
  * DataSourceVersioningTab — the data-source-level versioning hub (a tab in
  * DataSourceDetailPanel). Shows whether version control is on, lets a manager enable
- * it, and surfaces the branch list, the graph's forks + recent commit history, and the data source's
- * drafts and reviews settings over its workspace's. Read-only overview apart from forking the graph,
- * a fork's own actions (Update from parent, Propose to parent, the trash and back), pausing editing
- * and (workspace admins) those settings; the editing loop lives on the canvas.
+ * it, and surfaces the branch list, the graph's forks + recent commit history, and a summary of the
+ * graph's settings (read mode, residency class, imports, drafts) that opens all of them in the
+ * graph's settings drawer, and what changed since you last looked (`DigestSheet`), which a watcher's
+ * notification opens here (`?whatsnew=1`). Read-only overview apart from forking the graph, a fork's own actions
+ * (Update from parent, Propose to parent, the trash and back), pausing editing and the settings
+ * drawer; the editing loop lives on the canvas.
  */
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { GitBranch, GitCommitHorizontal, History, Loader2, Sparkles, GitMerge, User, GitPullRequestArrow, ChevronRight, RefreshCw, GitFork, Trash2, RotateCcw, Pause, Play, ShieldCheck, ArrowUpRight, UploadCloud } from 'lucide-react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { GitBranch, GitCommitHorizontal, History, Loader2, Sparkles, GitMerge, User, GitPullRequestArrow, ChevronRight, RefreshCw, GitFork, Trash2, RotateCcw, Pause, Play, ArrowUpRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/Button'
 import { DateTime } from '@/components/ui/DateTime'
@@ -16,21 +18,21 @@ import { usePermission } from '@/store/auth'
 import { useFeature } from '@/store/features'
 import { useDataSourceProviderMap } from '@/hooks/useDataSourceProviderMap'
 import {
-  useBranches, useCommitLog, useDataSourceDraftsPolicy, useDataSourcePullRequests, useForks, useResolveGraph,
-  useSetDataSourceDraftsPolicy, useSetGraphFrozen,
+  useBranches, useCommitLog, useDataSourcePullRequests, useForks, useResolveGraph, useSetGraphFrozen,
 } from '../hooks/useVersioning'
+import { useMayPublish } from '../hooks/useMayPublish'
 import { useBootstrapWatch } from '../model/useBootstrapWatch'
 import { deleteFork, restoreFork, PullRequestExistsError, type Branch, type BranchStatusFilter, type ForkSummary } from '@/services/versioningApiService'
 import { PrListRow } from '@/features/reviews/components/PrListRow'
 import { PrDetailDrawer } from '@/features/reviews/components/PrDetailDrawer'
-import { ImportSettingsFields } from '@/features/import-export/ImportSettingsFields'
-import { useImportSettings, useSetImportSettings } from '@/features/import-export/useImportSettings'
 import { BootstrapProgress } from './BootstrapProgress'
-import { DraftsPolicyFields } from './DraftsPolicyFields'
+import { DigestChip } from './DigestChip'
+import { DigestSheet } from './DigestSheet'
 import { EnableVersioningFlow } from './EnableVersioningFlow'
 import { ForkDialog } from './ForkDialog'
 import { ForkDistance, ForksOffNote, UpdateRecommendedHint } from './ForkStatusBits'
 import { ForkStrip } from './ForkStrip'
+import { GraphSettingsSummary } from './GraphSettingsSummary'
 import { ProjectionHealthCard } from './ProjectionHealthCard'
 import { ProposeToParentButton } from './ProposeToParentButton'
 import { UpdateFromParentButton } from './UpdateFromParentButton'
@@ -59,20 +61,23 @@ const NOT_VERSIONED = /404|not found|no versioned graph/i
 
 const ARCHIVED: BranchStatusFilter[] = ['merged', 'abandoned']
 
-export function DataSourceVersioningTab({ wsId, dataSourceId, itemCount }: {
+export function DataSourceVersioningTab({ wsId, dataSourceId, itemCount, label }: {
   wsId: string
   dataSourceId: string
   /** Best-known size of the source graph (nodes + edges): how long enabling may take. */
   itemCount?: number | null
+  /** The data source's name, for its graph's settings drawer. */
+  label?: string
 }) {
   const canManage = usePermission('workspace:datasource:manage', wsId)
   const canPublish = usePermission('workspace:datasource:publish', wsId)
-  const isAdmin = usePermission('workspace:admin', wsId)
   // Off, a fork is read-only: it lists, reads, and goes to the trash and back; nothing is forked.
   const forksOn = useFeature('forksEnabled')
   const [forking, setForking] = useState(false)
   const resolve = useResolveGraph(wsId, dataSourceId)
   const graphId = resolve.data?.graphId ?? null
+  // Pausing editing advances main's lifecycle: publish, or in the Playground having made the graph.
+  const mayPublish = useMayPublish(wsId, graphId)
   const frozen = resolve.data?.lifecycleState === 'frozen'
   const freeze = useSetGraphFrozen(wsId)
   // The drafts in play; merged and abandoned ones are read only once the Archived tab opens.
@@ -84,12 +89,23 @@ export function DataSourceVersioningTab({ wsId, dataSourceId, itemCount }: {
   // older one awaiting review off the page.
   const mrsQ = useDataSourcePullRequests(wsId, dataSourceId, 'open', !!graphId)
   const forksQ = useForks(wsId, graphId)
-  const policyQ = useDataSourceDraftsPolicy(wsId, graphId ? dataSourceId : null)
-  const setPolicy = useSetDataSourceDraftsPolicy(wsId, dataSourceId)
-  const importsQ = useImportSettings(wsId, graphId)
-  const setImports = useSetImportSettings(wsId, graphId ?? '')
   const [openPrId, setOpenPrId] = useState<string | null>(null)
   const [showEnable, setShowEnable] = useState(false)
+  // What changed since you last looked. A watcher's notification opens it (`whatsnew=1`); closing it
+  // takes that off the address, so a reload or Back doesn't open it again.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const whatsNew = searchParams.get('whatsnew') === '1'
+  const [digestOpen, setDigestOpen] = useState(false)
+  const openDigest = (open: boolean) => {
+    setDigestOpen(open)
+    if (!open && whatsNew) {
+      setSearchParams((prev) => {
+        const next = new URLSearchParams(prev)
+        next.delete('whatsnew')
+        return next
+      }, { replace: true })
+    }
+  }
   // Only a FalkorDB graph can be copied into version history (the server refuses the rest). A
   // provider this viewer cannot see reads 'unknown' and is left to the server to judge.
   const providerType = useDataSourceProviderMap().resolve(dataSourceId)?.providerType
@@ -202,13 +218,13 @@ export function DataSourceVersioningTab({ wsId, dataSourceId, itemCount }: {
       <ForkStrip wsId={wsId} dataSourceId={dataSourceId} variant="tab" />
 
       {/* Status header */}
-      <div className={cn('flex items-center gap-3 rounded-xl border px-4 py-3',
+      <div className={cn('flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3',
         frozen ? 'border-amber-500/30 bg-amber-500/[0.06]' : 'border-emerald-500/20 bg-emerald-500/5')}>
-        <span className={cn('flex items-center justify-center w-8 h-8 rounded-lg border',
+        <span className={cn('flex shrink-0 items-center justify-center w-8 h-8 rounded-lg border',
           frozen ? 'bg-amber-500/10 border-amber-500/20' : 'bg-emerald-500/10 border-emerald-500/20')}>
           {frozen ? <Pause className="w-4 h-4 text-amber-500" /> : <GitBranch className="w-4 h-4 text-emerald-500" />}
         </span>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-[12rem] flex-1">
           <p className="text-sm font-medium text-ink">{frozen ? 'Editing is paused' : 'Version control is on'}</p>
           <p className="text-[11px] text-ink-muted">
             {frozen
@@ -217,7 +233,8 @@ export function DataSourceVersioningTab({ wsId, dataSourceId, itemCount }: {
           </p>
           {freeze.error && <p className="mt-1 text-[11px] text-red-600 dark:text-red-400" role="alert">{freeze.error.message}</p>}
         </div>
-        {canManage && canPublish && graphId && (
+        {graphId && <DigestChip workspaceId={wsId} graphId={graphId} onOpen={() => openDigest(true)} />}
+        {canManage && mayPublish && graphId && (
           <Button size="sm" variant="secondary" leftIcon={frozen ? Play : Pause} loading={freeze.isPending}
             onClick={() => freeze.mutate({ graphId, frozen: !frozen, expectedRev: resolve.data?.lifecycleRev ?? 0 })}>
             {frozen ? 'Resume editing' : 'Pause editing'}
@@ -289,6 +306,10 @@ export function DataSourceVersioningTab({ wsId, dataSourceId, itemCount }: {
         </section>
       )}
       {graphId && <ForkDialog wsId={wsId} graphId={graphId} open={forking} onClose={() => setForking(false)} />}
+      {graphId && (
+        <DigestSheet wsId={wsId} graphId={graphId} mainBranchId={resolve.data?.mainBranchId ?? null}
+          open={digestOpen || whatsNew} onOpenChange={openDigest} />
+      )}
 
       {/* Merge requests */}
       <section>
@@ -314,32 +335,9 @@ export function DataSourceVersioningTab({ wsId, dataSourceId, itemCount }: {
         })()}
       </section>
 
-      {/* Drafts and reviews — this data source's own settings over its workspace's; a failed read hides it */}
-      {policyQ.data && (
-        <section>
-          <h4 className="flex items-center gap-1.5 text-[11px] font-semibold text-ink-muted uppercase tracking-wider mb-2">
-            <ShieldCheck className="w-3.5 h-3.5" /> Drafts and reviews
-          </h4>
-          <DraftsPolicyFields
-            own={policyQ.data.overrides}
-            workspace={policyQ.data.workspace}
-            canEdit={isAdmin}
-            onSave={(change) => setPolicy.mutateAsync(change)}
-          />
-        </section>
-      )}
-
-      {/* Imports — what this graph's imports match rows by, and the replace guard's limits, over the
-          platform's; a failed read hides it */}
-      {importsQ.data && (
-        <section>
-          <h4 className="flex items-center gap-1.5 text-[11px] font-semibold text-ink-muted uppercase tracking-wider mb-2">
-            <UploadCloud className="w-3.5 h-3.5" /> Imports
-          </h4>
-          <ImportSettingsFields settings={importsQ.data} canEdit={isAdmin}
-            onSave={(change) => setImports.mutateAsync(change)} />
-        </section>
-      )}
+      {/* Settings — the few an owner looks at first, each with where it came from; all of them, and
+          changing them (workspace admins), in the graph's settings drawer */}
+      {graphId && <GraphSettingsSummary wsId={wsId} graphId={graphId} label={label} />}
 
       {/* History */}
       <section>
@@ -365,9 +363,9 @@ export function DataSourceVersioningTab({ wsId, dataSourceId, itemCount }: {
                       {kind.label}
                     </span>
                   </p>
-                  <p className="text-[11px] text-ink-muted flex items-center gap-2 mt-0.5">
+                  <p className="text-[11px] text-ink-muted flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
                     <span className="inline-flex items-center gap-1">
-                      <User className="w-3 h-3" />
+                      <User className="w-3 h-3 shrink-0" />
                       {actorLabel(c.actor, commitsQ.data?.userNames)}
                     </span>
                     <CommitProvenance commit={c} apiKeyNames={commitsQ.data?.apiKeyNames} />
@@ -498,7 +496,7 @@ function ForkRow({ wsId, fork, parentDataSourceId, canManage, canPublish, forksO
               Open
             </Button>
           )}
-          {forksOn && canPublish && <UpdateFromParentButton wsId={wsId} forkGraphId={fork.graphId} />}
+          {forksOn && (fork.canPublish ?? canPublish) && <UpdateFromParentButton wsId={wsId} forkGraphId={fork.graphId} />}
           {forksOn && (
             <ProposeToParentButton wsId={wsId} forkGraphId={fork.graphId} parentDataSourceId={parentDataSourceId}
               behind={fork.behind ?? 0} />

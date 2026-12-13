@@ -89,13 +89,16 @@ def load_index(body: bytes) -> ChangeIndex:
 
 
 def dump_tree(tree: ChangeTree) -> bytes:
-    return _pack({"v": FORMAT, "parent_of": tree.parent_of,
+    return _pack({"v": FORMAT, "parent_of": tree.parent_of, "path_parent_of": tree.path_parent_of,
                   "names": {k: list(v) for k, v in tree.names.items()}})
 
 
 def load_tree(index: ChangeIndex, body: bytes) -> ChangeTree:
     doc = _unpack(body)
-    return ChangeTree(index, doc["parent_of"], {k: tuple(v) for k, v in doc["names"].items()})
+    # A tree kept before relationships' targets were climbed has no ``path_parent_of``: the
+    # KeyError has it built again.
+    return ChangeTree(index, doc["parent_of"], {k: tuple(v) for k, v in doc["names"].items()},
+                      doc["path_parent_of"])
 
 
 def dump_revision(rows: Sequence[RevisionRow]) -> bytes:

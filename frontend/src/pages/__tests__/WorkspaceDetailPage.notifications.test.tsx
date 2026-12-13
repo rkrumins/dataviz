@@ -47,7 +47,8 @@ const WORKSPACE = {
 vi.mock('@/components/admin/workspace/useWorkspaceDetailData', () => ({
     useWorkspaceDetailData: () => ({
         workspace: WORKSPACE, catalogItems: [], providers: [], ontologies: [], ontologyMap: {},
-        dsStatsMap: {}, dsProviderMap: {}, viewsByDs: {}, allWorkspaceViews: [], readinessMap: {},
+        dsStatsMap: {}, dsProviderMap: {}, allWorkspaceViews: [], viewTotal: 0, viewCountByDs: {}, readinessMap: {},
+        pending: { stats: false, readiness: false, views: false, viewCounts: false },
         healthStatus: 'healthy', aggregateStats: { totalNodes: 0, totalEdges: 0, totalTypes: 0, totalViews: 0 },
         isLoading: false, isRefreshing: false, error: null, reload,
     }),
@@ -66,7 +67,6 @@ vi.mock('@/components/admin/workspace/DeletedDataSources', () => ({ DeletedDataS
 vi.mock('@/components/admin/workspace/AddDataSourceWizard', () => ({ AddDataSourceWizard: () => null }))
 vi.mock('@/components/admin/workspace/DataSourceGridCard', () => ({ DataSourceGridCard: () => null }))
 vi.mock('@/components/admin/workspace/WorkspaceNodeIdentityDefaults', () => ({ WorkspaceNodeIdentityDefaults: () => null }))
-vi.mock('@/components/admin/workspace/WorkspaceDraftsPolicy', () => ({ WorkspaceDraftsPolicy: () => null }))
 vi.mock('@/components/admin/workspace/DraftsWhoseOwnerLeft', () => ({ DraftsWhoseOwnerLeft: () => null }))
 vi.mock('@/components/admin/workspace/WorkspaceViewsSection', () => ({ default: () => null }))
 vi.mock('@/components/admin/workspace/WorkspaceAggregationDashboard', () => ({ WorkspaceAggregationDashboard: () => null }))

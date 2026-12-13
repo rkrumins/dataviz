@@ -6,8 +6,8 @@
  * view — stores the weight lines are drawn at.
  */
 import { render, screen, fireEvent, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
-import { DisplayMenu } from '../header/DisplayMenu'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CanvasDisplayMenu, DisplayMenu } from '../header/DisplayMenu'
 import { usePreferencesStore } from '@/store/preferences'
 import { usePersonaStore } from '@/store/persona'
 
@@ -48,7 +48,7 @@ describe('DisplayMenu', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Display' }))
 
     // Canvas section — set density to compact.
-    fireEvent.click(screen.getByRole('radio', { name: /compact/i }))
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Canvas density' })).getByRole('radio', { name: /compact/i }))
     expect(props.onSetCanvasDensity).toHaveBeenCalledWith('compact')
 
     // Lineage appearance section — toggle direction arrows.
@@ -90,10 +90,32 @@ describe('DisplayMenu', () => {
 
     const reset = screen.getByRole('button', { name: 'Reset' })
     fireEvent.focus(reset)
-    expect(await screen.findByText(
-      'Put zoom, density, icons, badges, tree lines and the memory gauge back to their defaults',
+    expect(await screen.findByText('Put the canvas settings back to their defaults')).toBeInTheDocument()
+    expect(screen.getByText(
+      'Zoom, density, header size, icons, IDs, badges, off-screen markers, what’s new, tree lines, the memory gauge and empty layers',
     )).toBeInTheDocument()
     usePreferencesStore.setState({ showMemoryUsage: false })
+  })
+
+  it('Show entity IDs is on by default, says where the ID sits, and hides them', () => {
+    usePreferencesStore.setState({ showCanvasEntityIds: true })
+    render(<DisplayMenu {...baseProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Display' }))
+
+    const ids = screen.getByRole('switch', { name: /Show entity IDs/ })
+    expect(ids).toHaveAttribute('aria-checked', 'true')
+    expect(ids).toHaveTextContent('Each entity’s ID under its name — beside it at the minimal density.')
+    // On by default, so it is counted among the options that are on, and offers no Reset.
+    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('5 on')
+    expect(screen.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+
+    fireEvent.click(ids)
+    expect(usePreferencesStore.getState().showCanvasEntityIds).toBe(false)
+    expect(ids).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('4 on')
+    // Hidden IDs are a change from the defaults: Reset offers itself.
+    expect(screen.getByRole('button', { name: 'Reset' })).toBeInTheDocument()
+    usePreferencesStore.setState({ showCanvasEntityIds: true })
   })
 
   it('On Hover shows the per-entity cap, and the slider sets it', () => {
@@ -190,6 +212,17 @@ describe('DisplayMenu — Business view', () => {
     expect(screen.queryByRole('radiogroup', { name: 'Marker sides' })).not.toBeInTheDocument()
     expect(screen.queryByText('Advanced')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Orphaned entities/ })).not.toBeInTheDocument()
+  })
+
+  it('has no entity IDs switch — the Business view shows no IDs — and offers no Reset for IDs hidden in Technical', () => {
+    usePersonaStore.setState({ mode: 'business' })
+    usePreferencesStore.setState({ showCanvasEntityIds: false })
+    render(<DisplayMenu {...baseProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Display' }))
+
+    expect(screen.queryByRole('switch', { name: /Show entity IDs/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+    usePreferencesStore.setState({ showCanvasEntityIds: true })
   })
 
   it('offers lines that point back in either view, off until turned on, with an alert colour', () => {
@@ -311,5 +344,138 @@ describe('DisplayMenu — Line weight', () => {
     expect(usePreferencesStore.getState().lineWeight).toBe('thick')
     usePreferencesStore.setState({ lineWeight: 'regular' })
     usePersonaStore.setState({ mode: 'technical' })
+  })
+})
+
+describe('DisplayMenu — layer headers, off-screen markers and empty layers', () => {
+  afterEach(() => {
+    usePreferencesStore.getState().resetCanvasDisplaySettings()
+    usePersonaStore.setState({ mode: 'technical' })
+  })
+
+  it.each(['technical', 'business'] as const)('offers all three in the %s view, at today’s defaults, with no Reset', (mode) => {
+    usePersonaStore.setState({ mode })
+    render(<DisplayMenu {...baseProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Display' }))
+
+    const sizes = screen.getByRole('radiogroup', { name: 'Header size' })
+    expect(within(sizes).getAllByRole('radio').map((o) => o.textContent)).toEqual(['Compact', 'Comfortable', 'Spacious'])
+    expect(within(sizes).getByRole('radio', { name: 'Comfortable' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('switch', { name: /Show off-screen markers/ })).toHaveAttribute('aria-checked', 'true')
+    const empty = screen.getByRole('radiogroup', { name: 'Empty layers' })
+    expect(within(empty).getAllByRole('radio').map((o) => o.querySelector('.leading-tight')?.textContent))
+      .toEqual(['Always', 'Not while tracing', 'Never'])
+    expect(within(empty).getByRole('radio', { name: /^Always/ })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByText('A column built around an entity that is gone always says why.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+  })
+
+  it('stores a header size, and says it in the section’s summary', () => {
+    render(<DisplayMenu {...baseProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Display' }))
+
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Header size' })).getByRole('radio', { name: 'Compact' }))
+    expect(usePreferencesStore.getState().canvasHeaderSize).toBe('compact')
+    expect(screen.getByRole('button', { name: /Header size/ })).toHaveTextContent('Compact')
+    expect(screen.getByRole('button', { name: 'Reset' })).toBeInTheDocument()
+  })
+
+  it('hides what’s new on every graph, counts it among the options that are on, and Reset brings it back', () => {
+    render(<DisplayMenu {...baseProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Display' }))
+
+    const news = screen.getByRole('switch', { name: /Show what’s new on this graph/ })
+    expect(news).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('5 on')
+    fireEvent.click(news)
+    expect(usePreferencesStore.getState().showGraphDigest).toBe(false)
+    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('4 on')
+    // A change from the defaults: Reset offers itself, and puts it back.
+    expect(screen.getByRole('button', { name: 'Reset' })).toBeInTheDocument()
+    usePreferencesStore.getState().resetCanvasDisplaySettings()
+    expect(usePreferencesStore.getState().showGraphDigest).toBe(true)
+  })
+
+  it('turns the off-screen markers off, and counts them among the options that are on', () => {
+    render(<DisplayMenu {...baseProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Display' }))
+
+    const markers = screen.getByRole('switch', { name: /Show off-screen markers/ })
+    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('5 on')
+    fireEvent.click(markers)
+    expect(usePreferencesStore.getState().showOffscreenLineMarkers).toBe(false)
+    expect(markers).toHaveAttribute('aria-checked', 'false')
+    expect(markers).toHaveTextContent('No count at a column’s top or bottom')
+    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('4 on')
+    expect(screen.getByRole('button', { name: 'Reset' })).toBeInTheDocument()
+  })
+
+  it('stores when an empty layer says so', () => {
+    render(<DisplayMenu {...baseProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Display' }))
+
+    const empty = screen.getByRole('radiogroup', { name: 'Empty layers' })
+    fireEvent.click(within(empty).getByRole('radio', { name: /^Not while tracing/ }))
+    expect(usePreferencesStore.getState().emptyLayerMessage).toBe('tracing-hidden')
+    expect(screen.getByRole('button', { name: /Empty layers/ })).toHaveTextContent('Not while tracing')
+    fireEvent.click(within(empty).getByRole('radio', { name: /^Never/ }))
+    expect(usePreferencesStore.getState().emptyLayerMessage).toBe('never')
+    expect(screen.getByRole('button', { name: 'Reset' })).toBeInTheDocument()
+  })
+})
+
+describe('DisplayMenu — where relationship ends sit', () => {
+  afterEach(() => {
+    usePreferencesStore.setState({ showEndPaths: true, showEndPathsOnHover: true })
+    usePersonaStore.setState({ mode: 'technical' })
+  })
+
+  it.each(['technical', 'business'] as const)('offers both switches in the %s view, on by default, even with Lineage off', (mode) => {
+    usePersonaStore.setState({ mode })
+    render(<DisplayMenu {...baseProps()} lineageEnabled={false} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Display' }))
+
+    expect(screen.getByText('Relationships')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Where ends sit/ })).toHaveTextContent('2 on')
+    const shown = screen.getByRole('switch', { name: /Show where each end sits/ })
+    const onHover = screen.getByRole('switch', { name: /In the tip on a hovered line/ })
+    expect(shown).toHaveAttribute('aria-checked', 'true')
+    expect(shown).toBeEnabled()
+    expect(onHover).toHaveAttribute('aria-checked', 'true')
+    expect(onHover).toBeEnabled()
+  })
+
+  it('turning the first off stores it, and leaves the hover switch off and out of reach', () => {
+    render(<DisplayMenu {...baseProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Display' }))
+
+    fireEvent.click(screen.getByRole('switch', { name: /Show where each end sits/ }))
+    expect(usePreferencesStore.getState().showEndPaths).toBe(false)
+    const onHover = screen.getByRole('switch', { name: /In the tip on a hovered line/ })
+    expect(onHover).toHaveAttribute('aria-checked', 'false')
+    expect(onHover).toBeDisabled()
+    expect(onHover).toHaveTextContent('Turn on the switch above first')
+    expect(screen.getByRole('button', { name: /Where ends sit/ })).toHaveTextContent('0 on')
+    // A personal reading aid, not a canvas setting: nothing to Reset.
+    expect(screen.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+  })
+
+  it('the hover switch alone is stored', () => {
+    render(<DisplayMenu {...baseProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Display' }))
+
+    fireEvent.click(screen.getByRole('switch', { name: /In the tip on a hovered line/ }))
+    expect(usePreferencesStore.getState().showEndPathsOnHover).toBe(false)
+    expect(usePreferencesStore.getState().showEndPaths).toBe(true)
+    expect(screen.getByRole('button', { name: /Where ends sit/ })).toHaveTextContent('1 on')
+  })
+
+  it('the Graph and Hierarchy menus offer the first switch, with no hover tip to switch', () => {
+    render(<CanvasDisplayMenu />)
+    fireEvent.click(screen.getByRole('button', { name: 'Display' }))
+
+    fireEvent.click(screen.getByRole('switch', { name: /Show where each end sits/ }))
+    expect(usePreferencesStore.getState().showEndPaths).toBe(false)
+    expect(screen.queryByRole('switch', { name: /In the tip on a hovered line/ })).not.toBeInTheDocument()
   })
 })

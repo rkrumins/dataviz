@@ -35,12 +35,15 @@ from typing import Annotated, Any, Dict, Iterable, List, Literal, Optional, Unio
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Path, Query, Request, Response, status
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.api.raw_path_route import RawPathSegmentRoute
+from backend.common import ancestry_columns
+from backend.common.models.property_job import PropertyJobOp
+from backend.common.models.search import Predicate
 from backend.common.property_patch import InvalidPatch, normalize_update
 from backend.common.service_accounts import is_service_account
 from backend.app.services.versioning.entity_audit import (
@@ -70,7 +73,7 @@ from backend.app.services.managed_sources import (
     register_aggregation,
     same_server_providers,
 )
-from backend.app.services import permission_service
+from backend.app.services import permission_service, playground_policy
 from backend.app.services.feature_flags import FeatureDisabledError
 from backend.app.services.permission_service import PermissionClaims, has_permission
 from backend.app.services.projection_target import repair_projection_target
@@ -81,6 +84,7 @@ from backend.app.services.versioning.errors import (HTTP_MAPPED, DraftNotReadabl
                                                    IneligibleOwner, PublishRequired, ReviewRequired,
                                                    SelfMerge, ServiceAccountMember)
 from backend.app.services.versioning.messaging import nudge_projection
+from backend.app.services.versioning import update_progress
 from backend.app.services.versioning.service import (
     AccessDenied,
     ApprovalRequired,
@@ -170,7 +174,9 @@ def get_import_export_service():
             layout_writer=_write_view_import_assignments,
             publish_hook=_publish_from_job, replace_scope_resolver=_view_export_scope,
             identity_resolver=_resolve_node_identity_for_import, fork_hook=_fork_from_job,
-            save_hook=_save_from_job)
+            save_hook=_save_from_job, property_targets=_property_targets_from_job,
+            property_write_context=_property_write_context,
+            property_draft_matches=_property_draft_matches_from_job)
     return _ie_service
 
 
@@ -362,51 +368,26 @@ async def _bump_main_cache(graph_id: str) -> None:
 
 
 async def _touch_views_data_updated(graph_id: str, actor: str) -> None:
-    """Stamp ``data_updated_at``/``data_updated_by`` on every live view of the graph's data
-    source after a main-advancing write (publish / MR merge / fork-PR merge / revert), so
-    Explorer's "last updated" reflects DATA changes, not just settings edits. One bulk indexed
-    UPDATE (idx_view_data_source); awaited inline like ``_bump_main_cache``. Best-effort by
-    contract — the graphver commit already landed and the management DB may be a separate
-    instance (no 2PC), so a failure here logs and never fails the user's write; the staleness
-    self-corrects on the next publish. Interactive main write-throughs (``/graph/changes`` on
-    main) are deliberately excluded — the canvas requires a draft, so every user-visible data
-    change reaches one of the four call sites."""
+    """Stamp ``data_updated_at``/``data_updated_by`` on every live view that reads the graph's
+    data source after a main-advancing write (publish / MR merge / fork-PR merge / revert), so
+    Explorer's "last updated" reflects DATA changes, not just settings edits
+    (``view_repo.touch_views_data_updated``, which an external graph's reconcile sweep calls
+    too); awaited inline like ``_bump_main_cache``. Best-effort by contract — the graphver
+    commit already landed and the management DB may be a separate instance (no 2PC), so a
+    failure here logs and never fails the user's write; the staleness self-corrects on the next
+    publish. Interactive main write-throughs (``/graph/changes`` on main) are deliberately
+    excluded — the canvas requires a draft, so every user-visible data change reaches one of the
+    four call sites."""
     try:
         svc = get_versioning_service()
         meta = await svc.get_graph(graph_id)
         ds = str(meta.get("data_source_id") or "") if meta else ""
         if not ds:
             return
-        from sqlalchemy import select as sa_select, update as sa_update
         from backend.app.db.engine import get_async_session
-        from backend.app.db.models import ViewORM, _now
-        from backend.app.db.repositories import view_activity_repo
+        from backend.app.db.repositories import view_repo
         async with get_async_session() as session:
-            # Snapshot the affected views BEFORE the bulk update so we can fan
-            # out a per-view "data_changed" activity event (the timeline's Data
-            # channel — a graph publish/merge changed what this view shows).
-            affected = (await session.execute(
-                sa_select(ViewORM.id, ViewORM.workspace_id).where(
-                    ViewORM.data_source_id == ds, ViewORM.deleted_at.is_(None),
-                )
-            )).all()
-            await session.execute(
-                sa_update(ViewORM)
-                .where(ViewORM.data_source_id == ds, ViewORM.deleted_at.is_(None))
-                # Self-assign updated_at so SQLAlchemy's column onupdate=_now does NOT
-                # fire on this Core UPDATE — data freshness must not masquerade as a
-                # settings edit (the whole reason these fields are separate).
-                .values(data_updated_at=_now(), data_updated_by=actor,
-                        updated_at=ViewORM.updated_at)
-                .execution_options(synchronize_session=False)
-            )
-            for view_id, workspace_id in affected:
-                await view_activity_repo.record_view_activity(
-                    session, view_id=view_id, workspace_id=workspace_id,
-                    action="data_changed", actor=actor,
-                    summary="Underlying data updated",
-                    changes={"graphId": graph_id},
-                )
+            await view_repo.touch_views_data_updated(session, ds, actor, changes={"graphId": graph_id})
             await session.commit()
     except Exception as exc:
         logger.warning("view data-freshness stamp for %s skipped: %s", graph_id, exc)
@@ -618,13 +599,17 @@ async def _live_containment_types(
     hardcoded), driving the delete cascade on the provider-independent versioning write
     paths (checkpoint/sync). Resolved straight from the ontology service (management DB) —
     no provider needed, so it keeps the versioning store provider-independent. Best-effort:
-    [] on failure, so the cascade still cleans the node + its own edges."""
+    [] on failure, so the cascade still cleans the node + its own edges. A list of their names
+    that also says which point child -> parent, as the ontology declares (``ContainmentTypes``):
+    the write path judges each link's parent and child by it."""
     try:
         from backend.app.ontology.adapters.sqlalchemy_repo import SQLAlchemyOntologyRepository
         from backend.app.ontology.service import LocalOntologyService
+        from backend.app.services.view_placement import ContainmentTypes, containment_from_ontology
         ont = LocalOntologyService(SQLAlchemyOntologyRepository(session))
         resolved = await ont.resolve(workspace_id=workspace_id, data_source_id=data_source_id)
-        return list(getattr(resolved, "containment_edge_types", None) or [])
+        return ContainmentTypes(getattr(resolved, "containment_edge_types", None) or [],
+                                containment_from_ontology(resolved))
     except Exception:
         logger.exception("containment-type resolution failed (ws=%s ds=%s)", workspace_id, data_source_id)
         return []
@@ -961,7 +946,8 @@ class BranchResponse(_ApiModel):
     # public | private: who reads and writes it (``main`` is public).
     visibility: str = "private"
     # What the caller may do with it (the list and the branch read set it): {canRead, canWrite,
-    # canManage}. A client renders this rather than working it out.
+    # canManage, canPublish}. A client renders this rather than working it out. ``canPublish``:
+    # whether they may advance main here — publish, or as the graph's Playground maker.
     access: Optional[Dict[str, bool]] = None
     # The branch read only: who committed to it, most commits first, then the latest (50 at most).
     contributors: Optional[List[str]] = None
@@ -1118,6 +1104,77 @@ class WatermarkModel(_ApiModel):
     last_read_at: Optional[datetime] = Field(default=None, alias="lastReadAt")
     size_bytes: Optional[int] = Field(default=None, alias="sizeBytes")
     rehydrating_since: Optional[datetime] = Field(default=None, alias="rehydratingSince")
+    # What readers of main get while a newer version lands, the mode in force: latest (always the
+    # newest published version, from Postgres until FalkorDB holds it), in_place (the version
+    # FalkorDB last finished, while the next is written into it) or beside (exactly that version,
+    # while the next is built in a second key, then one switch). Then the mode chosen
+    # (readModeDeclared) and where (readModeSource: graph, workspace, platform, env or default),
+    # and why the mode in force differs (readModeWhy, each {code, text, fix}): beside updates in
+    # place while New-version builds are off (builds_off) or on a connected graph
+    # (connected_graph). A fork's are its root's.
+    read_mode: str = Field(default="latest", alias="readMode")
+    read_mode_declared: Optional[str] = Field(default=None, alias="readModeDeclared")
+    read_mode_source: str = Field(default="platform", alias="readModeSource")
+    read_mode_why: List[Dict[str, Any]] = Field(default_factory=list, alias="readModeWhy")
+    # The version rows of a window written a page at a time, in flight: null when none is.
+    window_rows: Optional[int] = Field(default=None, alias="windowRows")
+    # A new version built beside the serving key (read mode beside), while one is: null when none
+    # is. The serving key keeps serving ``served`` whole meanwhile.
+    candidate: Optional["BuildModel"] = None
+    # How far the update in flight is and the time it has left (GET …/watermark), null while none
+    # is (``update_progress``). A fork's is its root's.
+    progress: Optional["UpdateProgressModel"] = None
+
+
+class BuildModel(_ApiModel):
+    """A new version of a graph built beside the key that serves it (read mode beside)."""
+    id: Optional[str] = None
+    # queued (waiting for room), copying, seeding (written from Postgres instead of copied),
+    # catching_up or switching.
+    step: Optional[str] = None
+    # Why it was asked for: window, a publish larger than New-version builds' buildAboveRows;
+    # rebuild, a rebuild of the key; move, a move to another key or provider (target).
+    reason: Optional[str] = None
+    # copy: the serving key copied, then the commits since written into the copy. reseed: its key
+    # written from Postgres on the node with most room, the serving key's summaries carried over.
+    mode: Optional[str] = None
+    # A move's: the key and provider it goes to ({providerId, key}); null for any other build.
+    target: Optional[Dict[str, Optional[str]]] = None
+    # Who asked for the rebuild it makes (operator, or drift or failures: the projector on its
+    # own); null when it makes none. A move asked during a rebuild, or rebuilt during, makes one.
+    rebuild: Optional[str] = None
+    # The version the build's key holds whole: null until it is written.
+    seq: Optional[int] = None
+    attempts: int = 0
+    error: Optional[str] = None
+    # Why a queued build waits (room: no room for a copy yet), else null.
+    waiting: Optional[str] = None
+    since: Optional[str] = None
+    # The version rows of the change it builds.
+    rows: Optional[int] = None
+    # How far a seed or a catch-up has written ({done, total}), while it does.
+    progress: Optional[Dict[str, int]] = None
+
+
+class UpdateProgressModel(_ApiModel):
+    """How far the update in flight is, as the projector last published it (``update_progress``):
+    its phase; the rows done of its total, where the phase counts them (a copy counts none: both
+    null); their rate, smoothed, and the time left, derived when it is read, both null while the
+    rate is too young to trust or rows have stopped landing; when it started and when this was
+    published; and the version it writes (``targetVersion``: the number readers know it by)."""
+    phase: Literal["updating", "building", "switching", "loading", "seeding"]
+    done: Optional[int] = None
+    total: Optional[int] = None
+    unit: str = "rows"
+    rate_per_sec: Optional[float] = Field(default=None, alias="ratePerSec")
+    eta_secs: Optional[int] = Field(default=None, alias="etaSecs")
+    started_at: Optional[str] = Field(default=None, alias="startedAt")
+    updated_at: Optional[str] = Field(default=None, alias="updatedAt")
+    target_seq: Optional[int] = Field(default=None, alias="targetSeq")
+    target_version: Optional[int] = Field(default=None, alias="targetVersion")
+
+
+WatermarkModel.model_rebuild()
 
 
 class SavedSinceModel(_ApiModel):
@@ -1149,11 +1206,17 @@ class BranchFreshnessModel(_ApiModel):
     access: Optional[Dict[str, bool]] = None
     saved_since: Optional[SavedSinceModel] = Field(default=None, alias="savedSince")
     user_names: Dict[str, str] = Field(default_factory=dict, alias="userNames")
+    # Where the canvas reads the draft from: laid over published (``overlay``), or past
+    # GRAPHVER_DRAFT_OVERLAY_MAX, from Postgres a page at a time (``postgres``). None for main.
+    reads_from: Optional[Literal["overlay", "postgres"]] = Field(default=None, alias="readsFrom")
 
 
 class RebuildResponse(_ApiModel):
     started: bool                                        # a fresh full replay was requested
     already_running: bool = Field(alias="alreadyRunning")  # a projection/rebuild was in flight (no-op)
+    # Built beside the serving key (read mode beside): readers keep the version they have until
+    # the new key is checked and switched to; watermark.candidate follows it.
+    beside: bool = False
     watermark: WatermarkModel
 
 
@@ -1476,11 +1539,16 @@ class ChangeRow(_ApiModel):
 
 class ChangeEntriesResponse(_ApiModel):
     entries: List[ChangeRow]
-    total: int
+    # None: a draft too large to hold, narrowed by text — only reading its changes counts them.
+    total: Optional[int] = None
     offset: int
     limit: int
     has_more: bool = Field(alias="hasMore")
     too_large: Optional[Dict[str, int]] = Field(default=None, alias="tooLarge")
+    # A draft too large to hold is listed in the order its changes are kept ("saved"): the next
+    # page is asked for by ``cursor``, not by offset.
+    cursor: Optional[str] = None
+    order: Optional[Literal["saved"]] = None
 
 
 class ChangeEntryResponse(_ApiModel):
@@ -1564,7 +1632,9 @@ class ForkSummaryResponse(GraphResponse):
     last merged review (or its fork point); ``behind``, those this graph changed that it has not
     taken in; ``updateRecommended``, past ``GRAPHVER_FORK_REWIND_WARN`` of those, or past the
     ceiling its reads go to Postgres (``readsFrom``: ``overlay`` | ``postgres``). The counts stop at
-    ``GRAPHVER_FORK_REWIND_MAX`` (``countsCapped``: one is at least that). Null on a trashed one."""
+    ``GRAPHVER_FORK_REWIND_MAX`` (``countsCapped``: one is at least that). Null on a trashed one.
+    ``canPublish``: whether the reader may advance the live one's main — update it from this graph
+    (:func:`_may_publish`: with publish, or as its Playground maker)."""
     data_source_id: Optional[str] = Field(default=None, alias="dataSourceId")
     label: Optional[str] = None
     deleted_at: Optional[str] = Field(default=None, alias="deletedAt")
@@ -1576,6 +1646,7 @@ class ForkSummaryResponse(GraphResponse):
     update_recommended: Optional[bool] = Field(default=None, alias="updateRecommended")
     reads_from: Optional[Literal["overlay", "postgres"]] = Field(default=None, alias="readsFrom")
     counts_capped: Optional[bool] = Field(default=None, alias="countsCapped")
+    can_publish: Optional[bool] = Field(default=None, alias="canPublish")
 
 
 class UpdateFromParentRequest(_ApiModel):
@@ -1689,7 +1760,9 @@ class PrResponse(_ApiModel):
     title: Optional[str] = None
     description: Optional[str] = None
     conflicts: Optional[List[dict]] = None
-    resulting_commit_id: Optional[str] = Field(default=None, alias="resultingCommitId")
+    resulting_commit_id: Optional[str] = Field(default=None, alias="resultingCommitId", description=(
+        "The commit a merged review landed as on main; null for one merged with no change (its "
+        "merge answered outcome unchanged)"))
     # The single-PR read only: a merged draft review's commit on main, by seq. Its change list is
     # main between ``resultingCommitSeq - 1`` and it.
     resulting_commit_seq: Optional[int] = Field(default=None, alias="resultingCommitSeq")
@@ -1942,6 +2015,7 @@ async def create_blank_graph(
     user: User = Depends(requires(_MANAGE, workspace="ws_id")),
     svc: GraphVersioningService = Depends(get_versioning_service),
     session: AsyncSession = Depends(get_db_session),
+    claims: Optional[PermissionClaims] = Depends(get_permission_claims),
 ):
     """Provision a blank, self-service lineage model in one call:
 
@@ -1957,6 +2031,16 @@ async def create_blank_graph(
     Management and graphver may be separate DBs (no 2PC): the data source commits first
     and is compensated away if graph creation fails."""
     from backend.app.db.repositories import ontology_definition_repo
+
+    # 0) In the Playground: on its own sandbox provider, within the person's quota.
+    from backend.app.services import playground_policy
+    await playground_policy.assert_blank_graph(session, ws_id, body.provider_id, user.id)
+    # ... and only on a semantic layer on offer to the caller there: approved for everyone, a
+    # starter, a sample's, their own or one shared with them. The Playground's own starts check
+    # it before they call in, and pass no claims.
+    if isinstance(claims, PermissionClaims) and await playground_policy.playground_of(session, ws_id):
+        from backend.app.services import playground_layers
+        await playground_layers.assert_offered(session, claims, user.id, body.ontology_id)
 
     # 1) Provider must exist, be active, FalkorDB (Neo4j later), workspace-permitted and
     #    REACHABLE — a model is worthless if its backing store is down.
@@ -1979,9 +2063,13 @@ async def create_blank_graph(
     user_graph_name: Optional[str] = None
     if body.graph_name:
         user_graph_name = await claim_graph_name(session, body.provider_id, body.graph_name)
+    # In the Playground every thing is identified by ``id``, kept equal to its urn on each write: a
+    # field of every type of its data models (``playground_policy.IDENTITY_PROPERTY``).
+    in_playground = await playground_policy.playground_of(session, ws_id) is not None
     ds_id, graph_name = await create_managed_data_source(
         session, ws_id, provider_id=body.provider_id, ontology_id=body.ontology_id,
-        label=body.name, actor=user.id, graph_name=user_graph_name)
+        label=body.name, actor=user.id, graph_name=user_graph_name, description=body.description,
+        identity_property=playground_policy.IDENTITY_PROPERTY if in_playground else None)
 
     # 4) Genesis-only versioned graph pinned to the minted name + provider.
     try:
@@ -2048,6 +2136,7 @@ async def list_branches(
     scope: Literal["all", "mine", "shared", "public"] = Query("all"),
     visibility: Optional[Literal["public", "private"]] = Query(None),
     _user: User = Depends(requires(_READ, workspace="ws_id")),
+    claims: PermissionClaims = Depends(get_permission_claims),
     _meta: dict = Depends(graph_in_workspace),
     viewer: Viewer = Depends(viewer_ctx),
     svc: GraphVersioningService = Depends(get_versioning_service),
@@ -2068,6 +2157,7 @@ async def list_branches(
     if next_cursor is not None:
         response.headers["X-Next-Cursor"] = next_cursor
     await _attach_user_names(session, branches)
+    await _with_can_publish(session, ws_id, _meta, viewer.actor, claims, branches)
     return branches
 
 
@@ -2129,7 +2219,8 @@ async def resolve_graph_open(
     session: AsyncSession = Depends(get_db_session),
 ):
     """Resolve and ensure the caller has an open draft to edit on (opens one if none, at the level
-    its data source's policy starts a draft at). None opens on a fork while forks are off.
+    its data source's policy starts a draft at). None opens on a fork while forks are off, nor, in
+    the Playground, on a graph the caller didn't make (403 ``playground_not_yours``).
 
     An API key must cover the data source (an id in the body is invisible to ``requires()``'s key
     scope), and a draft it opens for a view is for a view of this workspace it may edit."""
@@ -2138,6 +2229,7 @@ async def resolve_graph_open(
         await _check_import_view(session, ws_id, body.originating_view_id, user, claims)
     if body.data_source_id.startswith("dsfork_"):
         await require_forks_enabled()
+    await playground_policy.assert_graph_maker(session, ws_id, body.data_source_id, user.id, claims)
     res = await svc.resolve_graph(
         data_source_id=body.data_source_id, actor=user.id, workspace_id=ws_id,
         open_draft_if_absent=True, originating_view_id=body.originating_view_id,
@@ -2263,20 +2355,90 @@ async def _group_people(session: AsyncSession, groups: Iterable[str], cap: int =
 
 async def _drafts_policy_of(session: AsyncSession, data_source_id: Optional[str]):
     """The drafts and reviews policy ``data_source_id`` works under (``drafts_policy``). A graph
-    whose data source row is gone follows the built-in policy."""
+    whose data source row is gone follows the platform's policy."""
     from backend.app.services import drafts_policy
     if data_source_id:
         try:
             return await drafts_policy.load(session, data_source_id)
         except LookupError:
             pass
-    return drafts_policy.resolve()
+    return await drafts_policy.effective()
 
 
 async def _pr_policy(svc: GraphVersioningService, session: AsyncSession, pr: dict):
     """The policy of the data source a review merges into."""
     target = await svc.get_graph(str(pr["target_graph_id"]))
     return await _drafts_policy_of(session, (target or {}).get("data_source_id"))
+
+
+async def _playground_maker(session: AsyncSession, ws_id: str, data_source_id: Optional[str],
+                            user_id: str, claims: PermissionClaims) -> bool:
+    """Whether the caller made ``data_source_id`` in the Playground (or is an admin there), and so
+    finishes their own work on it without publish (``playground_policy.is_playground_maker``).
+    Nothing is read outside the Playground."""
+    from backend.app.db.models import WorkspaceDataSourceORM
+    if claims.key_scope is not None or not data_source_id \
+            or await playground_policy.playground_of(session, ws_id) is None:
+        return False
+    return await playground_policy.is_playground_maker(
+        session, await session.get(WorkspaceDataSourceORM, data_source_id), user_id, claims)
+
+
+async def _playground_maker_of_graph(svc: GraphVersioningService, session: AsyncSession, ws_id: str,
+                                     graph_id: Optional[str], user_id: str,
+                                     claims: PermissionClaims) -> bool:
+    """:func:`_playground_maker` of a graph of ``ws_id``: of its data source."""
+    if claims.key_scope is not None or not graph_id \
+            or await playground_policy.playground_of(session, ws_id) is None:
+        return False
+    meta = await svc.get_graph(str(graph_id))
+    return bool(meta) and meta.get("workspace_id") == ws_id and await _playground_maker(
+        session, ws_id, meta.get("data_source_id"), user_id, claims)
+
+
+async def _may_publish(session: AsyncSession, ws_id: str, data_source_id: Optional[str], user_id: str,
+                       claims: PermissionClaims) -> bool:
+    """Whether the caller may advance main here — publish a draft, merge its review: with publish
+    (an API key: its owner's), or as the data source's Playground maker."""
+    key = claims.key_scope
+    if key.owner_publishes(ws_id) if key is not None else has_permission(claims, _PUBLISH, workspace_id=ws_id):
+        return True
+    return await _playground_maker(session, ws_id, data_source_id, user_id, claims)
+
+
+async def _with_can_publish(session: AsyncSession, ws_id: str, meta: Optional[dict], user_id: str,
+                            claims: PermissionClaims, branches: Iterable[dict]) -> None:
+    """``access.canPublish`` on each branch that says what its reader may do with it: whether they
+    may advance main (:func:`_may_publish`), one answer for the graph."""
+    accesses = [b["access"] for b in branches if b.get("access") is not None]
+    if accesses:
+        can = await _may_publish(session, ws_id, (meta or {}).get("data_source_id"), user_id, claims)
+        for access in accesses:
+            access["canPublish"] = can
+
+
+async def require_publish_or_maker(
+    request: Request,
+    user: User = Depends(get_current_user),
+    claims: PermissionClaims = Depends(get_permission_claims),
+    svc: GraphVersioningService = Depends(get_versioning_service),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """``require_publish`` — or, in the Playground, the maker of the graph it publishes into (the
+    route's own graph; a review's target, a draft's or a fork's), who finishes their own work
+    without publish. Anyone else is refused as ``require_publish`` refuses them."""
+    ws_id = request.path_params["ws_id"]
+    if claims.key_scope is None and not has_permission(claims, _PUBLISH, workspace_id=ws_id):
+        graph_id = request.path_params.get("graph_id")
+        if graph_id is None and await playground_policy.playground_of(session, ws_id) is not None:
+            pr = await svc.get_pr(request.path_params["pr_id"]) or {}
+            graph_id = pr.get("target_graph_id")                             # the main it advances
+        if await _playground_maker_of_graph(svc, session, ws_id, graph_id, user.id, claims):
+            return user
+    return await require_publish(request, user, claims, session)
+
+
+require_publish_or_maker.gate_label = require_publish.gate_label + "; in the Playground, the graph's maker"
 
 
 async def draft_level(session: AsyncSession, data_source_id: Optional[str],
@@ -2298,12 +2460,15 @@ async def draft_level(session: AsyncSession, data_source_id: Optional[str],
 async def open_draft(
     ws_id: str, graph_id: str, body: OpenDraftRequest,
     user: User = Depends(requires(_MANAGE, workspace="ws_id")),
+    claims: PermissionClaims = Depends(get_permission_claims),
     _meta: dict = Depends(graph_in_workspace),
     svc: GraphVersioningService = Depends(get_versioning_service),
     session: AsyncSession = Depends(get_db_session),
 ):
     """Open a draft at ``visibility``, else at the level its data source's policy starts one. The
-    deprecated ``shared`` asks for a private draft, as it always opened one only its people see."""
+    deprecated ``shared`` asks for a private draft, as it always opened one only its people see.
+    In the Playground, only on a graph the caller made (403 ``playground_not_yours``)."""
+    await playground_policy.assert_graph_maker(session, ws_id, _meta.get("data_source_id"), user.id, claims)
     asked = body.visibility or ("private" if body.shared else None)
     level = await draft_level(session, _meta.get("data_source_id"), asked)
     with _domain_errors():
@@ -2319,6 +2484,7 @@ async def open_draft(
 async def get_branch(
     ws_id: str, graph_id: str, branch_id: str,
     _user: User = Depends(requires(_READ, workspace="ws_id")),
+    claims: PermissionClaims = Depends(get_permission_claims),
     _meta: dict = Depends(graph_in_workspace),
     viewer: Viewer = Depends(viewer_ctx),
     svc: GraphVersioningService = Depends(get_versioning_service),
@@ -2329,6 +2495,7 @@ async def get_branch(
     with _domain_errors():
         branch = await svc.get_branch(graph_id=graph_id, branch_id=branch_id, viewer=viewer)
     await _attach_user_names(session, [branch])
+    await _with_can_publish(session, ws_id, _meta, viewer.actor, claims, [branch])
     return branch
 
 
@@ -2555,10 +2722,14 @@ async def draft_visibility_impact(
 async def stage_changes(
     ws_id: str, graph_id: str, branch_id: str, body: StageRequest,
     user: User = Depends(requires(_MANAGE, workspace="ws_id")),
+    claims: PermissionClaims = Depends(get_permission_claims),
     _meta: dict = Depends(graph_in_workspace),
     svc: GraphVersioningService = Depends(get_versioning_service),
     session: AsyncSession = Depends(get_db_session),
 ):
+    """Stage changes on a draft. In the Playground, only on a graph the caller made (403
+    ``playground_not_yours``)."""
+    await playground_policy.assert_graph_maker(session, ws_id, _meta.get("data_source_id"), user.id, claims)
     rules = await _rules_for_meta(session, ws_id, _meta)
     ops = _stage_ops(body.ops)
     with _domain_errors():
@@ -2645,7 +2816,7 @@ async def publish(
     ws_id: str, graph_id: str, branch_id: str, body: PublishRequest,
     background: BackgroundTasks,
     user: User = Depends(requires(_MANAGE, workspace="ws_id")),
-    _publisher: User = Depends(require_publish),
+    _publisher: User = Depends(require_publish_or_maker),
     _meta: dict = Depends(graph_in_workspace),
     svc: GraphVersioningService = Depends(get_versioning_service),
     session: AsyncSession = Depends(get_db_session),
@@ -2654,7 +2825,8 @@ async def publish(
     """Publish a draft. One that changes more than ``SYNC_PUBLISH_MAX_CHANGES`` entities is
     published by a job instead: 202 with the job to poll (``GET …/publish-jobs/{jobId}``). Where
     the data source's policy says nobody merges their own changes, 409 ``review_required``. An API
-    key publishes where the person or service account it belongs to may (``require_publish``)."""
+    key publishes where the person or service account it belongs to may (``require_publish``); in
+    the Playground, the graph's maker publishes without publish (``require_publish_or_maker``)."""
     policy = await _drafts_policy_of(session, _meta.get("data_source_id"))
     if await svc.branch_change_count(graph_id=graph_id, branch_id=branch_id) > vconfig.SYNC_PUBLISH_MAX_CHANGES:
         with _domain_errors():                   # queuing takes the draft: closed → 409, unknown → 404
@@ -2773,10 +2945,11 @@ async def _publish_from_job(job: dict) -> dict:
                     # As it is now: a rule tightened since the job was queued holds.
                     policy = await _drafts_policy_of(session, (meta or {}).get("data_source_id"))
                     # An import publishing itself was allowed to when it was asked for, perhaps
-                    # hours ago: its owner must still hold publish (an API key's too).
-                    if job.get("autoPublish") and not has_permission(
-                            await permission_service.resolve(session, actor), _PUBLISH,
-                            workspace_id=job["workspaceId"]):
+                    # hours ago: its owner must still hold publish (an API key's too), or still be
+                    # the graph's Playground maker.
+                    if job.get("autoPublish") and not await _may_publish(
+                            session, job["workspaceId"], (meta or {}).get("data_source_id"), actor,
+                            await permission_service.resolve(session, actor)):
                         raise PublishRequired(_AUTO_PUBLISH_NEEDS)
                 if job.get("mergeRequestId"):
                     commit_id = await svc.merge_mr(
@@ -2944,11 +3117,13 @@ async def get_watermark(
     session: AsyncSession = Depends(get_db_session),
 ):
     """Projection freshness for ``main`` — drives the "refreshing…" badge cheaply (no state materialised).
-    404 for a fork whose parent's graph is gone."""
+    404 for a fork whose parent's graph is gone. With the update in flight's progress: one Redis
+    read, only while one may be (``update_progress.for_watermark``)."""
     try:
         wm = await svc.projection_watermark(graph_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    wm["progress"] = await update_progress.for_watermark(graph_id, wm)
     return await _watermark_model(session, wm)
 
 
@@ -2958,6 +3133,7 @@ async def get_branch_freshness(
     since_seq: Optional[int] = Query(None, alias="sinceSeq", ge=0,
                                      description="the headCommitSeq of the last poll"),
     _user: User = Depends(requires(_READ, workspace="ws_id")),
+    claims: PermissionClaims = Depends(get_permission_claims),
     _meta: dict = Depends(graph_in_workspace),
     viewer: Viewer = Depends(viewer_ctx),
     svc: GraphVersioningService = Depends(get_versioning_service),
@@ -2972,6 +3148,7 @@ async def get_branch_freshness(
     with _domain_errors():
         f = await svc.branch_freshness(graph_id=graph_id, branch_id=branch_id, since_seq=since_seq,
                                        viewer=viewer)
+    await _with_can_publish(session, ws_id, _meta, viewer.actor, claims, [f])
     names = {}
     if f["saved_since"] and f["saved_since"]["by"]:
         resolved = await resolve_user_ids(session, set(f["saved_since"]["by"]))
@@ -2982,7 +3159,8 @@ async def get_branch_freshness(
                                 main_head_commit_seq=f["main_head_commit_seq"],
                                 base_commit_seq=f["base_commit_seq"], status=f["status"],
                                 head_commit_seq=f["head_commit_seq"], visibility=f["visibility"],
-                                access=f["access"], saved_since=f["saved_since"], user_names=names)
+                                access=f["access"], saved_since=f["saved_since"], user_names=names,
+                                reads_from=f["reads_from"])
 
 
 async def _watermark_model(session: AsyncSession, wm: dict) -> WatermarkModel:
@@ -3018,7 +3196,16 @@ async def _watermark_model(session: AsyncSession, wm: dict) -> WatermarkModel:
                           evicted_reason=wm.get("evicted_reason"),
                           last_read_at=wm.get("last_read_at"),
                           size_bytes=wm.get("size_bytes"),
-                          rehydrating_since=wm.get("rehydrating_since"))
+                          rehydrating_since=wm.get("rehydrating_since"),
+                          read_mode=wm.get("read_mode", "latest"),
+                          read_mode_declared=wm.get("read_mode_declared"),
+                          read_mode_source=wm.get("read_mode_source", "platform"),
+                          read_mode_why=wm.get("read_mode_why") or [],
+                          window_rows=wm.get("window_rows"),
+                          candidate=(BuildModel(**wm["candidate"]) if wm.get("candidate")
+                                     else None),
+                          progress=(UpdateProgressModel(**wm["progress"]) if wm.get("progress")
+                                    else None))
 
 
 def _revision_model(rev: Optional[dict]) -> Optional[RevisionModel]:
@@ -3046,7 +3233,12 @@ async def rebuild_projection(
     FalkorDB). The catch-up runs in-process as a background task (same path publish/merge use)
     and is scheduled ALWAYS — even when ``started=false`` — so a stranded 'projecting'/'rebuilding'
     status on a worker-less deployment self-heals (``project_now`` is an idempotent catch-up, a
-    no-op when the cache is already fresh)."""
+    no-op when the cache is already fresh).
+
+    A graph that reads ``beside`` may have its rebuild built beside its key (``beside``: true): a
+    new key seeded from Postgres while its readers keep the version they have, then switched to.
+    The serving key, its cursor included, is left as it is, and the projection worker builds it
+    (nudged), within its own limit on builds at once."""
     await _repair_projection_target(graph_id)            # self-heal: pin an unpinned graph when possible
     try:
         wm = await svc.projection_watermark(graph_id)
@@ -3061,19 +3253,28 @@ async def rebuild_projection(
         started = await svc.request_projection_rebuild(graph_id)
     except ConcurrencyError as exc:            # enabling version control hasn't finished
         raise HTTPException(status_code=409, detail={"type": "bootstrapping", "message": str(exc)})
-    proj = _get_projector() if started else None
+    wm = await svc.projection_watermark(graph_id)
+    building = wm.get("candidate") or {}
+    # Built beside the serving key, or by a move that rebuilds too: nothing here touches the key
+    # that serves, and the worker takes the build on.
+    beside = building.get("reason") == "rebuild" or bool(building.get("rebuild"))
+    proj = _get_projector() if started and not beside else None
     if proj is not None:
         # The rebuild replays main from the start: a pass that stopped part-way and then failed
         # left its cursor in the key, which the rebuild's first pass would otherwise resume.
         await proj.forget_cursor(graph_id)
-    # Schedule the catch-up unconditionally: even on the already-in-flight (started=False) path,
-    # rebuild_now is an idempotent catch-up (and self-deduplicates per graph), so a status
-    # stranded by a lost worker self-heals. Unlike project_now's 10s interactive ceiling, the
-    # rebuild budget (REBUILD_SYNC_TIMEOUT_SECS) lets a real full reseed actually finish.
-    background.add_task(rebuild_now, graph_id)
-    return RebuildResponse(started=started, already_running=not started,
-                           watermark=await _watermark_model(
-                               session, await svc.projection_watermark(graph_id)))
+    if beside:
+        # A build's steps are the projection worker's (within buildConcurrency), never this
+        # process's: a nudge, and the poll takes it up whatever the nudge's fate.
+        background.add_task(nudge_projection, graph_id)
+    else:
+        # Schedule the catch-up unconditionally: even on the already-in-flight (started=False)
+        # path, rebuild_now is an idempotent catch-up (and self-deduplicates per graph), so a
+        # status stranded by a lost worker self-heals. Unlike project_now's 10s interactive
+        # ceiling, the rebuild budget (REBUILD_SYNC_TIMEOUT_SECS) lets a real full reseed finish.
+        background.add_task(rebuild_now, graph_id)
+    return RebuildResponse(started=started, already_running=not started, beside=beside,
+                           watermark=await _watermark_model(session, wm))
 
 
 # Per-graph in-process guard: a reconcile is a request-scoped full scan; a second concurrent one
@@ -3130,7 +3331,7 @@ async def _set_frozen(svc, session: AsyncSession, meta: dict, graph_id: str, exp
 async def freeze_graph(
     ws_id: str, graph_id: str, body: LifecycleRequest,
     _user: User = Depends(requires(_MANAGE, workspace="ws_id")),
-    _publisher: User = Depends(requires(_PUBLISH, workspace="ws_id")),
+    _publisher: User = Depends(require_publish_or_maker),
     meta: dict = Depends(graph_in_workspace),
     svc: GraphVersioningService = Depends(get_versioning_service),
     session: AsyncSession = Depends(get_db_session),
@@ -3146,7 +3347,7 @@ async def freeze_graph(
 async def unfreeze_graph(
     ws_id: str, graph_id: str, body: LifecycleRequest,
     _user: User = Depends(requires(_MANAGE, workspace="ws_id")),
-    _publisher: User = Depends(requires(_PUBLISH, workspace="ws_id")),
+    _publisher: User = Depends(require_publish_or_maker),
     meta: dict = Depends(graph_in_workspace),
     svc: GraphVersioningService = Depends(get_versioning_service),
     session: AsyncSession = Depends(get_db_session),
@@ -3160,7 +3361,7 @@ async def revert_commit(
     ws_id: str, graph_id: str, commit_id: str, body: RevertRequest,
     background: BackgroundTasks,
     user: User = Depends(requires(_MANAGE, workspace="ws_id")),   # writing main is privileged
-    _publisher: User = Depends(requires(_PUBLISH, workspace="ws_id")),
+    _publisher: User = Depends(require_publish_or_maker),
     _meta: dict = Depends(graph_in_workspace),
     svc: GraphVersioningService = Depends(get_versioning_service),
 ):
@@ -3179,7 +3380,7 @@ async def restore_to_commit(
     ws_id: str, graph_id: str, commit_id: str, body: RevertRequest,
     background: BackgroundTasks,
     user: User = Depends(requires(_MANAGE, workspace="ws_id")),   # writing main is privileged
-    _publisher: User = Depends(requires(_PUBLISH, workspace="ws_id")),
+    _publisher: User = Depends(require_publish_or_maker),
     _meta: dict = Depends(graph_in_workspace),
     svc: GraphVersioningService = Depends(get_versioning_service),
 ):
@@ -3630,6 +3831,8 @@ async def get_change_entries(
                              "urn, type or id; any case"),
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
+    cursor: Optional[str] = Query(None, max_length=200, description="A draft too large to hold: "
+                                  "where the page before stopped (its ``cursor``)"),
     summary: bool = Query(False, description="Each row also says what it changed (at most 200 rows a page)"),
     paths: bool = Query(False, description="Each row also says where it sits: its containers, top down"),
     _user: User = Depends(requires(_READ, workspace="ws_id")),
@@ -3642,7 +3845,12 @@ async def get_change_entries(
     structure; by type, then name. ``offset`` counts into the filtered list, which holds still
     for its key (a draft's head, or two revisions), so paging neither skips nor repeats. No
     payloads: open one row with ``/diff/entries/{entityId}``. ``summary=true``: each row also
-    says what it changed — counts and its first few fields, before and after (``fields``)."""
+    says what it changed — counts and its first few fields, before and after (``fields``).
+
+    A draft past ``GRAPHVER_CHANGE_LIST_MAX`` changes is listed in the order its changes are kept
+    (``order: "saved"``): each page says where the next begins (``cursor``), and may hold fewer
+    rows than asked for, or none, while ``hasMore``. ``total`` is the number its filter keeps, or
+    null when it narrows by text."""
     origin = _change_origin(branch_id, from_seq, to_seq)
     statuses = _change_statuses(status)
     cset = await _live_containment_types(session, ws_id, _meta.get("data_source_id"))
@@ -3650,7 +3858,8 @@ async def get_change_entries(
         return await svc.change_entries(
             graph_id=graph_id, origin=origin, containment_edge_types=cset, viewer=viewer,
             kind=kind, statuses=statuses, type_=entity_type, q=q, offset=offset,
-            limit=min(limit, _SUMMARY_PAGE_MAX) if summary or paths else limit, summary=summary, paths=paths)
+            limit=min(limit, _SUMMARY_PAGE_MAX) if summary or paths else limit, summary=summary, paths=paths,
+            cursor=cursor)
 
 
 # A page of change rows that each say what they changed reads both sides of every row: at most this many.
@@ -3682,8 +3891,9 @@ async def export_change_list(
     """A change list as CSV — the same origin, filters and order as ``/diff/entries`` — streamed
     a page of 1,000 changes at a time, so 100,000 changes export as they are read. ``detail=
     properties`` writes one row per changed field and property, named as the app names them.
-    Cells are defused against spreadsheet formulas. Past ``GRAPHVER_CHANGE_LIST_MAX`` changes the
-    list is counted, not listed: 409 ``too_large_to_list``."""
+    Cells are defused against spreadsheet formulas. Past ``GRAPHVER_CHANGE_LIST_MAX`` changes a
+    draft's list comes in the order its changes are kept; main's between two revisions is counted,
+    not listed: 409 ``too_large_to_list``."""
     from backend.app.services.versioning import change_csv
 
     origin = _change_origin(branch_id, from_seq, to_seq)
@@ -3761,6 +3971,32 @@ async def get_change_index(
     with _domain_errors():
         return await svc.change_index_compact(graph_id=graph_id, origin=origin,
                                               containment_edge_types=cset, viewer=viewer)
+
+
+class ChangeStatusesRequest(_ApiModel):
+    branch_id: str = Field(alias="branchId", max_length=200)
+    urns: List[str] = Field(max_length=2000, description=(
+        "Up to 2,000 nodes, as the canvas names them: a urn, or gv:<entity id> for one with none"))
+
+
+@router.post("/graphs/{graph_id}/diff/statuses", response_model=ChangeIndexResponse)
+async def get_change_statuses(
+    ws_id: str, graph_id: str, body: ChangeStatusesRequest,
+    _user: User = Depends(requires(_READ, workspace="ws_id")),
+    _meta: dict = Depends(graph_in_workspace),
+    viewer: Viewer = Depends(viewer_ctx),
+    svc: GraphVersioningService = Depends(get_versioning_service),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """What a draft did to the nodes named, in ``/diff/index``'s entries — for a draft whose
+    index is ``truncated`` (past ``GRAPHVER_CHANGE_LIST_MAX``), so the canvas can still mark the
+    nodes it has loaded. Costs what the nodes named do, whatever the draft's size; a node the
+    draft left as it was has no entry. Always ``truncated``: it lists the nodes named, not the
+    draft's changes."""
+    cset = await _live_containment_types(session, ws_id, _meta.get("data_source_id"))
+    with _domain_errors():
+        return await svc.change_statuses(graph_id=graph_id, branch_id=body.branch_id,
+                                         urns=body.urns, containment_edge_types=cset, viewer=viewer)
 
 
 @router.get("/graphs/{graph_id}/history/months", response_model=HistoryMonthsResponse)
@@ -3954,13 +4190,19 @@ async def bulk_ingest(
     claims: PermissionClaims = Depends(get_permission_claims),
     _meta: dict = Depends(graph_in_workspace),
     svc: GraphVersioningService = Depends(get_versioning_service),
+    session: AsyncSession = Depends(get_db_session),
 ):
     """Day-0 / large-delta import: POST an ndjson body (one node/edge per line) →
     one ``import`` commit. Invalid lines are reported, not fatal. Idempotent on
     ``idempotencyKey``. New entities take ids as an import mints them: a ``urn:uuid`` the row
     brings, else one derived from its urn or its own id. (Raw body streams; the object-store upload-URL flow for
-    very large loads plugs in here.) It writes main, so it needs publish: a key, its owner's."""
-    require_publish_for_main(claims, ws_id)
+    very large loads plugs in here.) It writes main, so it needs publish: a key, its owner's; in the
+    Playground, the graph's maker loads it without."""
+    try:
+        require_publish_for_main(claims, ws_id)
+    except PublishRequired:
+        if not await _playground_maker(session, ws_id, _meta.get("data_source_id"), user.id, claims):
+            raise
     rows: List[dict] = []
     content = await request.body()
     for line in content.splitlines():
@@ -3990,7 +4232,7 @@ async def sync_ingest(
     strategy: str = Query("merge", pattern="^(merge|external_wins)$"),
     source: str = Query("external"),
     user: User = Depends(requires(_MANAGE, workspace="ws_id")),
-    _publisher: User = Depends(require_publish),
+    _publisher: User = Depends(require_publish_or_maker),
     overrides: SyncOverrides = Depends(sync_override_gate),
     _meta: dict = Depends(graph_in_workspace),
     svc: GraphVersioningService = Depends(get_versioning_service),
@@ -4003,7 +4245,8 @@ async def sync_ingest(
     to its containment subtree (ontology-driven). Idempotent on ``idempotencyKey``. 409
     ``curation_at_risk`` / ``mass_delete_blocked`` unless a workspace admin passes ``force`` /
     ``allowMassDelete``. It advances main, so it needs publish: an API key, its owner's
-    (``require_publish``); no key passes the overrides, which need a workspace admin."""
+    (``require_publish``), or in the Playground the graph's maker (``require_publish_or_maker``);
+    no key passes the overrides, which need a workspace admin."""
     rows: List[dict] = []
     content = await request.body()
     for line in content.splitlines():
@@ -4090,48 +4333,67 @@ def export_scope_of(config, containment_types: List[str]) -> Optional[Dict[str, 
 
 
 async def _resolve_ontology_types(workspace_id, data_source_id):
-    """The CURRENT ontology's valid node + edge types for the **per-row import gate** — resolved
-    live from the ontology service (management DB), never a stored snapshot. Returns
-    ``{node_types, edge_types}`` or ``None`` (fail-open → gate skipped) when the ontology defines
-    no types. Runs in the worker's background context, so it opens its own session."""
-    try:
-        from backend.app.db.engine import get_async_session
-        from backend.app.ontology.adapters.sqlalchemy_repo import SQLAlchemyOntologyRepository
-        from backend.app.ontology.service import LocalOntologyService
+    """The CURRENT ontology's valid node + edge types for the **per-row import gate** — read live
+    from the management DB, never a stored snapshot. Returns ``{node_types, edge_types}``, or
+    ``None`` when the ontology defines no types (no gate). A read that fails raises, so the import
+    waits it out and a template goes without it (``ImportExportService.run_import``,
+    ``contract_context``): it reads the assigned ontology itself and merges it as
+    ``LocalOntologyService.resolve`` does, which takes a failed read for "none assigned". Runs in
+    the worker's background context, so it opens its own session."""
+    from backend.app.db.engine import get_async_session
+    from backend.app.ontology.adapters.sqlalchemy_repo import SQLAlchemyOntologyRepository
+    from backend.app.ontology.resolver import resolve_ontology
+    assigned = None
+    if workspace_id:
         async with get_async_session() as session:
-            resolved = await LocalOntologyService(SQLAlchemyOntologyRepository(session)).resolve(
-                workspace_id=workspace_id, data_source_id=data_source_id)
-        node_types = list(getattr(resolved, "entity_type_definitions", {}) or {})
-        edge_types = list(getattr(resolved, "relationship_type_definitions", {}) or {})
-        edge_types += list(getattr(resolved, "containment_edge_types", []) or [])
-        edge_types += list(getattr(resolved, "lineage_edge_types", []) or [])
-        if not node_types and not edge_types:
-            return None
-        # The fields each type matches imports by, and those it keeps unique (a team's own keys).
-        defs = getattr(resolved, "entity_type_definitions", {}) or {}
-        flagged = lambda flag: {t: [f.id for f in getattr(d, "fields", []) or [] if getattr(f, flag, False)]
-                                for t, d in defs.items()}
-        # And, for the import template and the record schema (import_export/contract.py), every
-        # field of each type and the types each relationship may join (none: any).
-        fields = {t: [{"id": f.id, "name": getattr(f, "name", None) or f.id,
-                       "type": getattr(f, "type", None), "required": bool(getattr(f, "required", False)),
-                       "key": bool(getattr(f, "reconciliation_key", False)),
-                       "unique": bool(getattr(f, "unique", False))}
-                      for f in getattr(d, "fields", []) or []]
-                  for t, d in defs.items()}
-        rels = getattr(resolved, "relationship_type_definitions", {}) or {}
-        edge_ends = {t: {"source": list(getattr(d, "source_types", None) or []),
-                         "target": list(getattr(d, "target_types", None) or [])}
-                     for t, d in rels.items()}
-        return {"node_types": node_types, "edge_types": edge_types,
-                # What a row's _op=delete takes with it: the node's containment subtree.
-                "containment": list(getattr(resolved, "containment_edge_types", []) or []),
-                "keys": {t: fs for t, fs in flagged("reconciliation_key").items() if fs},
-                "unique": {t: fs for t, fs in flagged("unique").items() if fs},
-                "fields": {t: fs for t, fs in fields.items() if fs}, "edge_ends": edge_ends}
-    except Exception:
-        logger.exception("ontology type resolution failed for import (ds=%s)", data_source_id)
+            assigned = await SQLAlchemyOntologyRepository(session).get_for_data_source(
+                workspace_id, data_source_id)
+    return import_contract_of(resolve_ontology(system_default=None, assigned=assigned))
+
+
+def import_contract_of(resolved) -> Optional[dict]:
+    """A resolved ontology as the import reads it: ``{node_types, edge_types, ...}``, or ``None``
+    when it defines no types. The graph's import gate and template, and a Playground model's
+    template, all read it this way."""
+    from backend.app.services.view_placement import ContainmentTypes, containment_from_ontology
+    node_types = list(getattr(resolved, "entity_type_definitions", {}) or {})
+    edge_types = list(getattr(resolved, "relationship_type_definitions", {}) or {})
+    edge_types += list(getattr(resolved, "containment_edge_types", []) or [])
+    edge_types += list(getattr(resolved, "lineage_edge_types", []) or [])
+    if not node_types and not edge_types:
         return None
+    # The fields each type matches imports by, and those it keeps unique (a team's own keys).
+    defs = getattr(resolved, "entity_type_definitions", {}) or {}
+    flagged = lambda flag: {t: [f.id for f in getattr(d, "fields", []) or [] if getattr(f, flag, False)]
+                            for t, d in defs.items()}
+    # And, for the import template and the record schema (import_export/contract.py), every
+    # field of each type and the types each relationship may join (none: any).
+    fields = {t: [{"id": f.id, "name": getattr(f, "name", None) or f.id,
+                   "type": getattr(f, "type", None), "required": bool(getattr(f, "required", False)),
+                   "key": bool(getattr(f, "reconciliation_key", False)),
+                   "unique": bool(getattr(f, "unique", False))}
+                  for f in getattr(d, "fields", []) or []]
+              for t, d in defs.items()}
+    rels = getattr(resolved, "relationship_type_definitions", {}) or {}
+    edge_ends = {t: {"source": list(getattr(d, "source_types", None) or []),
+                     "target": list(getattr(d, "target_types", None) or [])}
+                 for t, d in rels.items()}
+    # Every field of each relationship type, typing its edge rows' properties as an entity type's
+    # type a node row's. Never a key or unique: an edge is found by its ends and its type, and no
+    # publish holds a relationship's value unique.
+    edge_fields = {t: [{"id": f.id, "name": getattr(f, "name", None) or f.id,
+                        "type": getattr(f, "type", None), "required": bool(getattr(f, "required", False))}
+                       for f in getattr(d, "fields", []) or []]
+                   for t, d in rels.items()}
+    return {"node_types": node_types, "edge_types": edge_types,
+            # What a row's _op=delete takes with it: the node's containment subtree; and where a
+            # containment row places its child, by each type's direction.
+            "containment": ContainmentTypes(getattr(resolved, "containment_edge_types", []) or [],
+                                            containment_from_ontology(resolved)),
+            "keys": {t: fs for t, fs in flagged("reconciliation_key").items() if fs},
+            "unique": {t: fs for t, fs in flagged("unique").items() if fs},
+            "fields": {t: fs for t, fs in fields.items() if fs}, "edge_ends": edge_ends,
+            "edge_fields": {t: fs for t, fs in edge_fields.items() if fs}}
 
 
 async def _resolve_node_identity_for_import(workspace_id, data_source_id):
@@ -4149,7 +4411,8 @@ async def _resolve_node_identity_for_import(workspace_id, data_source_id):
         raise
 
 
-async def _write_view_import_assignments(ws, ds, view_id, branch_id, created_nodes, batch_edges):
+async def _write_view_import_assignments(ws, ds, view_id, branch_id, created_nodes, batch_edges,
+                                         replace: bool = False):
     """Layout-writer hook (injected into ImportExportService): after a view-scoped import creates new
     top-level entities, add canonical ``assignments`` entries (``assignedBy: 'import'``) to the
     **draft's** copy of the view's reference-layout (its overlay, made from Published when it has
@@ -4157,8 +4420,10 @@ async def _write_view_import_assignments(ws, ds, view_id, branch_id, created_nod
     the draft's other layout edits — never to Published before review. Reads the view as the draft
     has it, merges ONLY the new roots (never overwriting an existing urn's entry, preserving every
     other layout key), and writes via ``view_repo.update_overlay_layout`` in one update. Does NOT touch
-    ``entityScope`` (sticky-scope) — harmless placement overrides on an 'all' view, the payoff on a
-    'curated' one. Runs in the worker's background context, so it opens its own management-DB session.
+    ``entityScope`` (sticky-scope). In an 'all' (open) view, an Add-more import pins only a root the
+    view doesn't already show by its stamp or a layer's rule; a ``replace`` import pins every root,
+    since a view's pins are the scope its next Replace deletes in (and its export takes). Runs in the
+    worker's background context, so it opens its own management-DB session.
     Returns ``{added: N}``; the service isolates any error onto the job summary."""
     from backend.app.db.engine import get_async_session
     from backend.app.db.models import ViewORM
@@ -4186,7 +4451,8 @@ async def _write_view_import_assignments(ws, ds, view_id, branch_id, created_nod
         else:
             cont = await _live_containment_types(session, ws, ds)
             new_entries = compute_import_root_assignments(
-                created_nodes, batch_edges, cont, raw.get("layers"), existing)
+                created_nodes, batch_edges, cont, raw.get("layers"), existing,
+                spec=None if replace else PlacementSpec.from_config(config))
         if not new_entries:
             return {"added": 0}
         merged = {**existing, **new_entries}
@@ -4249,12 +4515,13 @@ async def _check_import_view(session, ws_id: str, view_id: Optional[str], user, 
 
 
 async def _may_auto_publish(session, claims: PermissionClaims, ws_id: str, meta: dict,
-                            branch_id: Optional[str]) -> None:
+                            branch_id: Optional[str], user_id: str) -> None:
     """An import that publishes itself (``autoPublish``) is held to what its publish will be held
     to, before anything is created or stored: the caller holds publish (an API key: its owner,
-    403 ``publish_required``), and the data source's policy lets them merge their own changes
-    (409 ``review_required``). It opens a draft of its own, so it publishes nobody else's: 422 with
-    ``branchId``. The publish job checks again when it runs."""
+    403 ``publish_required``; in the Playground, the graph's maker needs none), and the data
+    source's policy lets them merge their own changes (409 ``review_required``). It opens a draft of
+    its own, so it publishes nobody else's: 422 with ``branchId``. The publish job checks again when
+    it runs."""
     if branch_id:
         raise HTTPException(status_code=422, detail={
             "type": "auto_publish_needs_own_draft",
@@ -4263,7 +4530,8 @@ async def _may_auto_publish(session, claims: PermissionClaims, ws_id: str, meta:
     try:
         require_publish_for_main(claims, ws_id)
     except PublishRequired:
-        raise PublishRequired(_AUTO_PUBLISH_NEEDS) from None
+        if not await _playground_maker(session, ws_id, meta.get("data_source_id"), user_id, claims):
+            raise PublishRequired(_AUTO_PUBLISH_NEEDS) from None
     if not (await _drafts_policy_of(session, meta.get("data_source_id"))).self_merge:
         raise ReviewRequired(None)
 
@@ -4273,10 +4541,12 @@ _AUTO_PUBLISH_NEEDS = ("an import that publishes itself needs publish permission
 
 
 _AUTO_PUBLISH = Query(False, alias="autoPublish", description=(
-    "Publish the import's draft once it has finished with every row applied (see the job's "
-    "``summary.publish``). Needs publish (for an API key, its owner's) and a data source whose "
-    "policy lets you merge your own changes. The import opens a draft of its own, so not with "
-    "``branchId``."))
+    "Publish the import's draft once it has finished, with every row applied or no more refused "
+    "than maxRefusedRows allows. The job's ``summary.publish`` says how: queued (``jobId``); then "
+    "published (``commitId``, ``revisionId``), unchanged (nothing to commit; ``commitId`` and "
+    "``revisionId`` are main's head), or skipped (``reason``; the draft waits for review). Needs "
+    "publish (for an API key, its owner's) and a data source whose policy lets you merge your own "
+    "changes. The import opens a draft of its own, so not with ``branchId``."))
 
 
 class CreateImportResponse(_ApiModel):
@@ -4287,35 +4557,46 @@ class CreateImportResponse(_ApiModel):
 
 
 _IDENTIFIER = Query(None, description=(
-    "What the file's rows find their entities by: entity_id (the default: an entity id of the "
-    "graph, else the urn, the identifier property, a field its type matches imports by, then a "
-    "unique qualifiedName), urn (an entity id, else the urn only) or prop.<name> (an entity id, "
-    "else the value of the property <name>, such as prop.external_id). An entity's id never "
-    "changes, whichever it is"))
+    "What the file's rows find their entities by: entity_id (an entity id of the graph, else the "
+    "urn, the identifier property, a field its type matches imports by, then a unique "
+    "qualifiedName), urn (an entity id, else the urn only), prop.<name> (an entity id, else the "
+    "value of the property <name>, such as prop.external_id; an edge's ends by source.<name> and "
+    "target.<name>) or prop.<name>,urn (the property, then the urn: a row or an edge end without "
+    "it, or whose value no node holds yet, by its urn, and a node found so takes the value). Left "
+    "out, the graph's default applies (GET …/import-settings). An entity's id never changes, "
+    "whichever it is"))
 
 
 _ALLOW_MASS_DELETE = Query(False, alias="allowMassDelete", description=(
     "A replace: delete what the file leaves out even past the replace guard, which refuses a "
     "replace that would delete most of a scope and create most of it again (a file whose rows name "
-    "their entities by another key), and read the whole file even when its first rows find almost "
-    "nothing"))
+    "their entities by another key; what it creates counts the rows it refused that matched "
+    "nothing, summary.replaceGuard.refusedUnmatched), and read the whole file even when its first "
+    "node rows find almost nothing, past the early stop (identifier_matched_nothing)"))
 
 
 _MAX_REFUSED_ROWS = Query(None, alias="maxRefusedRows", max_length=16, description=(
     "How many of the file's rows may be refused before the import holds: 0 (none: the default, "
-    "unless the platform's IMPORT_MAX_REFUSED_ROWS says otherwise), a count such as 100, a share "
+    "unless the graph's import settings say otherwise), a count such as 100, a share "
     "of the file's rows such as 0.5%, or -1 (any). Past it, a replace deletes nothing and fails "
     "(rows_refused), and autoPublish leaves the draft for review. Within it, the import goes on "
-    "without them, and a replace keeps what a refused row still names. Every import reports its "
-    "refused rows, with why, in summary.refused"))
+    "without them, and a replace keeps what a refused row still names (a refused delete row, only "
+    "what it matched). Every import reports its refused rows, with why, in summary.refused"))
 
 
 _REPLACE_SCOPE = Query(None, alias="replaceScope", pattern="^(all|keyed)$", description=(
     "A replace: what it may delete. all (the default): anything in its scope the file leaves out. "
     "keyed: by identifier=prop.<name> (or prop.<name>,urn), only the nodes that hold that property, "
     "and the edges between two of them, that the file leaves out — a node made in the app or by "
-    "another source, which never had the property, is left alone, with its edges. By the urn or an "
-    "entity id every node holds its key, so keyed is all"))
+    "another source, which never had the property, is left alone, with its edges, but for an edge "
+    "to a node the replace deletes, which goes with that node (summary.edgesCascaded). By the urn "
+    "or an entity id every node holds its key, so keyed is all"))
+
+
+_RECONCILE_MODE = Query("upsert", alias="reconcileMode", pattern="^(upsert|replace)$", description=(
+    "upsert (the default) writes what the file names. replace also deletes what it leaves out of "
+    "its scope (the graph, or viewId's view; with replaceScope=keyed, only what holds the "
+    "property), held by the replace guard"))
 
 
 def _with_replace_scope(settings: dict, requested: Optional[str]) -> dict:
@@ -4325,10 +4606,13 @@ def _with_replace_scope(settings: dict, requested: Optional[str]) -> dict:
 
 def _with_refused_budget(settings: dict, requested: Optional[str]) -> dict:
     """The job's settings, with how many refused rows it allows (``maxRefusedRows``): the request's,
-    checked (422, saying what it may be), else the platform's. A job keeps it, resumed or not."""
+    checked (422, saying what it may be), else its graph's (:func:`_import_settings_for`). A job
+    keeps it, resumed or not."""
     from backend.app.services.versioning.import_export.import_worker import refused_budget
-    try:      # called directly, an unsent parameter is its Query: the platform's, as unsent
-        return {**settings, "maxRefusedRows": refused_budget(requested if isinstance(requested, str) else None)}
+    if not isinstance(requested, str):    # called directly, an unsent parameter is its Query
+        return settings
+    try:
+        return {**settings, "maxRefusedRows": refused_budget(requested)}
     except ValueError as exc:
         raise HTTPException(status_code=422, detail={"type": "invalid_max_refused_rows",
                                                      "message": str(exc)})
@@ -4347,21 +4631,32 @@ async def _identity_property_of(session: AsyncSession, row) -> Optional[str]:
 async def _import_settings_for(session: AsyncSession, data_source_id: Optional[str],
                                requested: Optional[str], *, fork: bool = False) -> tuple:
     """``(identifier, settings)``: what an import into the data source's graph (``fork``: a fork's)
-    runs under (``services.import_settings``) — the request's identifier, checked (422 with the
-    grammar), else the data source's, else the platform's, a property default ``entity_id`` on a
-    fork but for its identifier property; and what its job keeps: where the identifier came from,
-    and the replace guard's limits with where each came from."""
+    runs under, from the settings store (``services.import_settings``). The identifier is the
+    request's, checked (422 with the grammar), else the graph's, else its workspace's, else the
+    platform's; on a fork, a property default is ``entity_id`` but for its identifier property.
+    The settings are what its job keeps: where the identifier came from, the replace guard's switch
+    and limits with where each came from, the refused rows it allows, and how many properties its
+    graph may match by, and the most rows its file may hold (``maxRows``: the Playground's
+    ``maxImportRows`` in the Playground, else ``IMPORT_MAX_ROWS``; 0, no limit). In the Playground,
+    every node row must give its identifier (``identityRequired``, ``resolve.resolve_rows``)."""
     from backend.app.db.models import WorkspaceDataSourceORM
-    from backend.app.services import import_settings
+    from backend.app.services import fork_sources, import_settings
     from backend.app.services.versioning.import_export import identifier as identifiers
     row = (await session.get(WorkspaceDataSourceORM, data_source_id)
            if data_source_id and session is not None else None)     # a direct caller may hold none
     identity = await _identity_property_of(session, row) if fork else None
+    root = await fork_sources.governing_row(session, row) if row is not None else None
     try:
-        return import_settings.for_import(row, requested, fork=fork, identity_property=identity)
+        identifier, settings = await import_settings.for_import(
+            row.workspace_id if row is not None else None, data_source_id, requested,
+            root_id=root.id if root is not row else None, fork=fork, identity_property=identity)
     except identifiers.IdentifierError as exc:
         raise HTTPException(status_code=422, detail={"type": "invalid_identifier",
                                                      "message": str(exc)})
+    limit = await playground_policy.import_row_limit(session, row.workspace_id) if row is not None else None
+    required = row is not None and await playground_policy.playground_of(session, row.workspace_id) is not None
+    return identifier, {**settings, "maxRows": vconfig.IMPORT_MAX_ROWS if limit is None else limit,
+                        **({"identityRequired": True} if required else {})}
 
 
 @router.post("/graphs/{graph_id}/imports", response_model=CreateImportResponse, status_code=202)
@@ -4369,7 +4664,7 @@ async def create_import(
     ws_id: str, graph_id: str,
     request: Request,
     format: str = Query("ndjson"),
-    reconcile_mode: str = Query("upsert", alias="reconcileMode", pattern="^(upsert|replace)$"),
+    reconcile_mode: str = _RECONCILE_MODE,
     branch_id: Optional[str] = Query(None, alias="branchId"),
     view_id: Optional[str] = Query(None, alias="viewId"),
     idempotency_key: Optional[str] = Query(None, alias="idempotencyKey", description=(
@@ -4402,9 +4697,11 @@ async def create_import(
     identifier, settings = await _import_settings_for(session, meta.get("data_source_id"), identifier,
                                                       fork=bool(meta.get("fork_parent_graph_id")))
     settings = _with_replace_scope(_with_refused_budget(settings, max_refused_rows), replace_scope)
+    if session is not None:                                         # a direct caller may hold none
+        await playground_policy.assert_graph_maker(session, ws_id, meta.get("data_source_id"), user.id, claims)
     await _check_import_view(session, ws_id, view_id, user, claims)
     if auto_publish:
-        await _may_auto_publish(session, claims, ws_id, meta, branch_id)
+        await _may_auto_publish(session, claims, ws_id, meta, branch_id, user.id)
     key = _callers_key(user, idempotency_key)
     job = await _job_for_key(ie, graph_id, key, "ingest")
     if job is None:
@@ -4650,7 +4947,7 @@ async def put_import_upload_part(
              status_code=202)
 async def complete_import_upload(
     ws_id: str, graph_id: str, upload_id: str,
-    reconcile_mode: str = Query("upsert", alias="reconcileMode", pattern="^(upsert|replace)$"),
+    reconcile_mode: str = _RECONCILE_MODE,
     branch_id: Optional[str] = Query(None, alias="branchId"),
     view_id: Optional[str] = Query(None, alias="viewId"),
     auto_publish: bool = _AUTO_PUBLISH,
@@ -4673,9 +4970,10 @@ async def complete_import_upload(
                                                       fork=bool(meta.get("fork_parent_graph_id")))
     settings = _with_replace_scope(_with_refused_budget(settings, max_refused_rows), replace_scope)
     record = await _load_upload(ie, ws_id, graph_id, meta, upload_id, user)
+    await playground_policy.assert_graph_maker(session, ws_id, meta.get("data_source_id"), user.id, claims)
     await _check_import_view(session, ws_id, view_id, user, claims)
     if auto_publish:
-        await _may_auto_publish(session, claims, ws_id, meta, branch_id)
+        await _may_auto_publish(session, claims, ws_id, meta, branch_id, user.id)
     key = f"upload:{upload_id}"
     job = await ie.get_job(record["jobId"]) if record.get("jobId") else None
     if job is None:
@@ -4730,21 +5028,65 @@ async def _start_upload_import(ie, record: dict, job_id: str, branch_id: str) ->
 @router.get("/graphs/{graph_id}/imports")
 async def list_imports(
     ws_id: str, graph_id: str,
+    branch_id: Optional[str] = Query(None, alias="branchId", description="only the imports into this draft"),
     _user: User = Depends(requires(_READ, workspace="ws_id")),
     _meta: dict = Depends(graph_in_workspace),
     viewer: Viewer = Depends(viewer_ctx),
     svc: GraphVersioningService = Depends(get_versioning_service),
     ie=Depends(get_import_export_service),
 ):
-    """Import job history for this graph/data source (the per-view/data-source surface), without
-    the imports into drafts the caller can't read."""
+    """Import job history for this graph/data source (the per-view/data-source surface), or for one
+    of its drafts, without the imports into drafts the caller can't read. Each says how far it got
+    (``phase``, ``progress``, ``processed``/``total``, ``stale``, ``queuedAhead``)."""
     readable: Dict[Optional[str], bool] = {}            # one check per draft, not per job
     jobs = []
-    for job in await ie.list_jobs(graph_id=graph_id, job_type="ingest"):
+    for job in await ie.list_jobs(graph_id=graph_id, job_type="ingest", branch_id=branch_id):
         if job.get("branchId") not in readable:
             readable[job.get("branchId")] = await _import_visible(svc, graph_id, job, viewer)
         if readable[job.get("branchId")]:
             jobs.append(job)
+    return jobs
+
+
+@router.get("/imports")
+async def list_running_imports(
+    ws_id: str, request: Request,
+    graph_id: Optional[str] = Query(None, alias="graphId", description="only the imports into this graph"),
+    branch_id: Optional[str] = Query(None, alias="branchId", description="only the imports into this draft"),
+    _user: User = Depends(requires(_READ, workspace="ws_id")),
+    viewer: Viewer = Depends(viewer_ctx),
+    svc: GraphVersioningService = Depends(get_versioning_service),
+    ie=Depends(get_import_export_service),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """The imports queued or running in this workspace — into ``graphId``, or into draft
+    ``branchId``, when given — oldest first, so an import can be followed from anywhere in the app
+    once its dialog has closed. Each says its graph, data source and draft (``branchName``), the
+    view to open it in (``viewId``), how far it has got (``phase``, ``progress``,
+    ``processed``/``total``, ``stale``, ``queuedAhead``) and who started it (``startedBy``,
+    ``startedByName``).
+
+    Left out, as the graph's own routes would refuse them: imports into a graph in the trash or
+    outside the API key's data sources, and into a draft the caller can't read."""
+    key = await api_key_auth.acting(request)
+    graphs: Dict[str, bool] = {}
+    readable: Dict[tuple, bool] = {}                    # one check per draft, not per job
+    jobs = []
+    for job in await ie.running_imports(workspace_id=ws_id, graph_id=graph_id, branch_id=branch_id):
+        gid = job["graphId"]
+        if gid not in graphs:
+            meta = await svc.get_graph(gid)
+            graphs[gid] = bool(meta and not meta.get("deleted_at") and meta["workspace_id"] == ws_id and (
+                key is None or key.claims.key_scope.selects_data_source(meta.get("data_source_id"), ws_id)))
+        draft = (gid, job.get("branchId"))
+        if graphs[gid] and draft not in readable:
+            readable[draft] = await _import_visible(svc, gid, job, viewer)
+        if graphs[gid] and readable[draft]:
+            jobs.append(job)
+    starters = {j["startedBy"] for j in jobs if j.get("startedBy")}
+    names = await resolve_user_ids(session, starters) if starters else {}
+    for j in jobs:
+        j["startedByName"] = names[j["startedBy"]][0] if j.get("startedBy") in names else None
     return jobs
 
 
@@ -4865,7 +5207,7 @@ async def validate_import(
         checked = await ie.validate_import(
             graph_id=graph_id, workspace_id=ws_id, data_source_id=meta.get("data_source_id"),
             branch_id=branch_id, data=bytes(body), import_format=format.lower(),
-            identifier=identifier)
+            identifier=identifier, identity_required=bool(settings.get("identityRequired")))
         return {**checked, "identifierSource": settings["identifierSource"]}
     except DryRunTooLarge as exc:
         raise HTTPException(status_code=413, detail={"type": "too_large", "message": str(exc)})
@@ -4892,7 +5234,7 @@ class ImportSettingsChange(_ApiModel):
     stays as it is, and ``"inherit"`` clears it, so the platform's holds."""
     identifier: Optional[str] = Field(default=None, description=(
         "What its imports' rows find their entities by when an import names no identifier: "
-        "entity_id, urn or prop.<name>"))
+        "entity_id, urn, prop.<name> or prop.<name>,urn (the property, then the urn)"))
     replace_min_live: Optional[Union[Annotated[int, Field(ge=0)], Literal["inherit"]]] = Field(
         default=None, alias="replaceMinLive")
     replace_delete_fraction: Optional[_Fraction] = Field(default=None, alias="replaceDeleteFraction")
@@ -4919,20 +5261,50 @@ async def _settings_row(session: AsyncSession, meta: dict):
 
 async def _import_settings_view(session: AsyncSession, row, graph_id: str, *,
                                 fork: bool = False) -> dict:
-    from backend.app.services import import_settings
-    from backend.app.services.versioning import config as gv_config
+    """The graph's import settings from the settings store: its own (a fork's: its root's, which
+    it follows), the platform's, and what holds for it."""
+    from backend.app.services import fork_sources, import_settings
+    from backend.app.services.settings import effective as settings
     from backend.app.services.versioning.import_export import keys as matching
     identity = await _identity_property_of(session, row) if fork else None
+    root = await fork_sources.governing_row(session, row) if row is not None else None
+    ws_id = row.workspace_id if row is not None else None
+    root_id = root.id if root is not row else None
+    effective = await import_settings.effective(ws_id, row.id if row is not None else None,
+                                                root_id=root_id, fork=fork,
+                                                identity_property=identity)
     return {"dataSourceId": row.id if row is not None else None,
-            "overrides": import_settings.settings_of(row), "platform": import_settings.platform(),
-            "effective": import_settings.resolve(row, fork=fork, identity_property=identity),
-            "replaceGuard": gv_config.IMPORT_REPLACE_GUARD,
+            "overrides": (await import_settings.own(session, root.id) if root is not None
+                          else import_settings.settings_of(None)),
+            "platform": import_settings.platform(), "effective": effective,
+            "replaceGuard": settings.value(
+                "imports.replaceGuard", workspace_id=ws_id, graph_id=row.id if row is not None else None,
+                graph_facts={"fork_of": root_id} if root_id else None),
             "followsParent": bool(row is not None and row.fork_of_data_source_id),
             "matchingProperties": await matching.listed(graph_id),
-            "maxMatchingProperties": gv_config.MAX_MATCHING_PROPERTIES}
+            "maxMatchingProperties": settings.value("imports.maxMatchingProperties")}
 
 
-@router.get("/graphs/{graph_id}/import-settings", response_model=ImportSettingsResponse)
+def _superseded_by(successor: str):
+    """A dependency for an old settings route: its answer says it is deprecated
+    (``Deprecation: true``) and names the settings API route that replaces it (a ``Link`` with
+    ``rel="successor-version"``), with this request's own ids put into it where the paths share
+    them. The old routes keep working for one more release
+    (``docs/guide/VERSIONED_GRAPH_SETTINGS.md``, "If you used the old endpoints")."""
+    class _Kept(dict):
+        def __missing__(self, key: str) -> str:
+            return "{" + key + "}"
+
+    def mark(request: Request, response: Response) -> None:
+        response.headers["Deprecation"] = "true"
+        response.headers["Link"] = (f'<{successor.format_map(_Kept(request.path_params))}>; '
+                                    'rel="successor-version"')
+
+    return mark
+
+
+@router.get("/graphs/{graph_id}/import-settings", response_model=ImportSettingsResponse,
+             deprecated=True, dependencies=[Depends(_superseded_by("/api/v1/{ws_id}/versioning/graphs/{graph_id}/settings"))])
 async def get_import_settings(
     ws_id: str, graph_id: str,
     _user: User = Depends(requires(_READ, workspace="ws_id")),
@@ -4948,19 +5320,23 @@ async def get_import_settings(
                                        fork=bool(meta.get("fork_parent_graph_id")))
 
 
-@router.put("/graphs/{graph_id}/import-settings", response_model=ImportSettingsResponse)
+@router.put("/graphs/{graph_id}/import-settings", response_model=ImportSettingsResponse,
+             deprecated=True, dependencies=[Depends(_superseded_by("/api/v1/{ws_id}/versioning/graphs/{graph_id}/settings"))])
 async def put_import_settings(
     ws_id: str, graph_id: str, body: ImportSettingsChange,
     _user: User = Depends(requires("workspace:admin", workspace="ws_id")),
+    claims: PermissionClaims = Depends(get_permission_claims),
     meta: dict = Depends(graph_in_workspace),
     session: AsyncSession = Depends(get_db_session),
 ):
     """Set this graph's import settings (workspace admins), field by field; ``"inherit"`` goes back
-    to the platform's. An import that names its own identifier still uses it, and one already made
-    keeps the settings it was made with. A fork's are its parent's (409
-    ``fork_settings_follow_parent``). A change is recorded in the activity log."""
+    to the workspace's or the platform's. An import that names its own identifier still uses it,
+    and one already made keeps the settings it was made with. A fork's are its parent's (409
+    ``fork_settings_follow_parent``). A change is saved through the settings store and recorded in
+    the activity log."""
     from backend.app.services import fork_sources, import_settings
     from backend.app.services.activity import recorder
+    from backend.app.services.settings import legacy
     from backend.app.services.versioning.import_export import identifier as identifiers
     row = await _settings_row(session, meta)
     if row is None:
@@ -4976,21 +5352,34 @@ async def put_import_settings(
                                                          "message": str(exc)})
         if changes["identifier"] is None:
             raise HTTPException(status_code=422, detail={
-                "type": "invalid_identifier",
-                "message": "identifier is entity_id, urn or prop.<name>, or inherit"})
-    governing = fork_sources.governing(row)
-    before, after = import_settings.apply(row, changes)
-    await fork_sources.follow_parent(session, row, governing)
-    if after:
-        await recorder.record_for_request(
-            session, "workspace.versioning.import_settings_updated", **recorder.data_source_target(row),
-            details={"from": before, "to": after})
+                "type": "invalid_identifier", "message": f"{identifiers._GRAMMAR}, or inherit"})
+    if row.fork_of_data_source_id:
+        governing = fork_sources.governing(row)
+        import_settings.apply(row, changes)
+        await fork_sources.follow_parent(session, row, governing)
+    else:
+        field_of = {key: api for _column, api, key in import_settings.FIELDS}
+
+        async def record(s: AsyncSession, change_set) -> None:
+            await recorder.record_for_request(
+                s, "workspace.versioning.import_settings_updated", **recorder.data_source_target(row),
+                details={"from": {field_of[a.key]: a.before_value for a in change_set.applied},
+                         "to": {field_of[a.key]: a.after_value for a in change_set.applied}})
+
+        # Written through to the old columns of the data source and of its forks.
+        with _settings_refusals():
+            await legacy.save(session, "graph", row.id, {
+                key: None if changes[api] == "inherit" else changes[api]
+                for _column, api, key in import_settings.FIELDS if api in changes},
+                actor=_user.id, record=record, check=_settings_check(claims, ws_id))
     return await _import_settings_view(session, row, graph_id,
                                        fork=bool(meta.get("fork_parent_graph_id")))
 
 
 class ResolveIdentitiesRequest(_ApiModel):
-    identifier: str = Field(description="entity_id, urn or prop.<name>, as on an import")
+    identifier: str = Field(description=(
+        "entity_id, urn, prop.<name> or prop.<name>,urn (the property, then the urn), as on an "
+        "import"))
     values: List[str] = Field(max_length=10000, description="Up to 10,000 values to look up")
 
 
@@ -5006,9 +5395,11 @@ async def resolve_identities(
     row's entity — without importing anything: ``{identifier, results: [{value, status,
     entityId, entityIds?}]}``, ``status`` ``found``, ``none`` or ``duplicate`` (two live nodes hold
     it: ``entityIds``). For clients of the writes that name entities by id (``POST
-    /graph/changes``, a draft's changes) that know them by an id of their own system. **422** for
-    an identifier it may not name; **409 ``identifier_not_indexed``** for ``prop.<name>`` before an
-    import has built that property's index."""
+    /graph/changes``, a draft's changes) that know them by an id of their own system. With
+    ``prop.<name>,urn``, a value no node holds as ``<name>`` is looked up as a urn. The data
+    source's identifier property (with ``,urn`` or not) holds the urn, and is looked up as ``urn``.
+    **422** for an identifier it may not name; **409 ``identifier_not_indexed``** for
+    ``prop.<name>`` or ``prop.<name>,urn`` before an import has built that property's index."""
     from backend.app.services.versioning.import_export import identifier as identifiers
     from backend.app.services.versioning.import_export import keys as matching
     try:
@@ -5017,9 +5408,9 @@ async def resolve_identities(
         raise HTTPException(status_code=422, detail={"type": "invalid_identifier", "message": str(exc)})
     if identifier is None:
         raise HTTPException(status_code=422, detail={
-            "type": "invalid_identifier", "message": "identifier is entity_id, urn or prop.<name>"})
+            "type": "invalid_identifier", "message": identifiers._GRAMMAR})
     identity = await _node_identity_for_meta(session, meta)
-    if identity is not None and identifier == f"prop.{identity.identity_property}":
+    if identity is not None and identifiers.property_of(identifier) == identity.identity_property:
         identifier = "urn"                       # that property holds the urn, as on an import
     try:
         results = await svc.resolve_identities(graph_id=graph_id, identifier=identifier,
@@ -5040,6 +5431,26 @@ async def get_import(
     svc: GraphVersioningService = Depends(get_versioning_service),
     ie=Depends(get_import_export_service),
 ):
+    """An import job: its ``status``, where it has got (``phase``, ``progress``,
+    ``processed``/``total``) and its ``summary``:
+
+    * the tallies: how many rows were ``new``, ``updated``, ``unchanged``, ``deleted`` (with what a
+      replace deleted because no row named it) or ``invalid`` (refused), and ``skipped``: records
+      that are neither a node nor an edge;
+    * ``refused``: ``{total, byCode, byKind, rows, fixes, hints}`` — the refused rows by reason and
+      by kind of row, the first 20 (``rows``: ``rowIndex``, ``at``, ``kind``, ``label``, ``code``,
+      ``reason``), what to do about each reason, and ``hints.by_urn``: how many of them
+      ``identifier=prop.<name>,urn`` would find by their urn;
+    * ``edgesCascaded``: the edges a replace's deleted nodes took with them;
+    * ``replaceGuard``: a replace's verdict — ``{state, live, deletes, creates, limits, sources}``,
+      with ``refusedUnmatched`` (refused rows that matched nothing, counted with what it creates)
+      and ``scope`` (``keyed``);
+    * ``publish``: how an ``autoPublish`` went — ``{state, jobId, commitId, revisionId, reason,
+      refusedRows, pulls}``: ``queued``, then ``published``, ``unchanged`` (``commitId`` and
+      ``revisionId`` are main's head) or ``skipped``;
+    * ``failure``: a failed job's ``{code, action, phase, reason}``.
+
+    404 for a job of another graph, or one the caller may not read."""
     job = await ie.get_job(job_id)
     if job is None or job.get("graphId") != graph_id or not await _import_visible(svc, graph_id, job, viewer):
         raise HTTPException(status_code=404, detail="import job not found")
@@ -5098,6 +5509,7 @@ async def create_export(
         "Makes the request safe to send again: the same key, from the same caller, answers "
         "with the job it started")),
     filename: Optional[str] = Query(None, description="The download's name, without its extension"),
+    with_path: bool = Query(False, alias="withPath", description=ancestry_columns.WITH_PATH),
     selection: Optional[ExportSelectionBody] = None,
     user: User = Depends(requires(_READ, workspace="ws_id")),
     claims: PermissionClaims = Depends(get_permission_claims),
@@ -5121,9 +5533,11 @@ async def create_export(
     await _check_export_access(ws_id, graph_id, meta, branch_id=branch_id, view_id=view_id, viewer=viewer,
                                user=user, claims=claims, session=session, svc=svc)
     select_ids = _split(ids) + (selection.ids if selection else [])
-    # The containment the export follows from the selection, resolved now: the job walks it.
-    containment = (await _live_containment_map(session, ws_id, meta.get("data_source_id"))
-                   if with_children and select_ids else None)
+    # The containment the export follows from the selection, and that says where each entity
+    # sits, resolved now: the job walks it.
+    live_containment = (await _live_containment_map(session, ws_id, meta.get("data_source_id"))
+                        if (with_children and select_ids) or with_path else None)
+    containment = live_containment if with_children and select_ids else None
     key = _callers_key(user, idempotency_key)
     job = await _job_for_key(ie, graph_id, key, "export")
     if job is None:
@@ -5134,7 +5548,8 @@ async def create_export(
                     actor=user.id, export_format=format, as_of_seq=as_of_seq, scope_view_id=view_id,
                     branch_id=branch_id, provider_id=meta.get("provider_id"), extra_props=_split(props),
                     select_ids=select_ids, select_types=_split(types), select_children=containment,
-                    idempotency_key=key, file_name=download_name(filename, format) if filename else None)
+                    idempotency_key=key, file_name=download_name(filename, format) if filename else None,
+                    with_path=live_containment if with_path else None)
         except IntegrityError:
             # A request with the same key got there first: answer with its job.
             job = await _job_for_key(ie, graph_id, key, "export")
@@ -5318,6 +5733,7 @@ async def stream_export(
     types: Optional[str] = Query(None),
     with_children: bool = Query(False, alias="withChildren"),
     filename: Optional[str] = Query(None, description="The download's name, without its extension"),
+    with_path: bool = Query(False, alias="withPath", description=ancestry_columns.WITH_PATH),
     user: User = Depends(requires(_READ, workspace="ws_id")),
     claims: PermissionClaims = Depends(get_permission_claims),
     viewer: Viewer = Depends(viewer_ctx),
@@ -5339,15 +5755,19 @@ async def stream_export(
         ws_id, graph_id, meta, branch_id=branch_id, as_of_seq=as_of_seq, view_id=view_id,
         ids=_split_list(ids), types=types, viewer=viewer, user=user, claims=claims, session=session,
         svc=svc, with_children=with_children)
+    place = (stream.Placer(snap, await _live_containment_map(session, ws_id, meta.get("data_source_id")))
+             if with_path else None)
     turn = await take_turn()
     try:
-        columns = await xlsx_columns(stream.record_pages(snap, selection), fmt, _split_list(props))
+        columns = await xlsx_columns(stream.record_pages(snap, selection), fmt, _split_list(props),
+                                     placed=with_path)
     except BaseException:
         stream.slots.release(turn)
         raise
     return ExportStreamResponse(
-        stream.write_export(lambda: stream.record_pages(snap, selection), fmt=fmt, columns=columns,
-                            props=_split_list(props)), turn=turn, fmt=fmt,
+        stream.write_export(lambda placed=True: stream.record_pages(snap, selection, place=place if placed else None),
+                            fmt=fmt, columns=columns, props=_split_list(props), placed=with_path),
+        turn=turn, fmt=fmt,
         filename=filename or f"{meta.get('data_source_id') or graph_id}-export",
         headers={"X-Export-As-Of": "" if snap.as_of_seq is None else str(snap.as_of_seq)})
 
@@ -5529,12 +5949,13 @@ async def list_forks(
     ws_id: str, graph_id: str,
     limit: int = Query(100, ge=1, le=500),
     _user: User = Depends(requires(_READ, workspace="ws_id")),
+    claims: PermissionClaims = Depends(get_permission_claims),
     _meta: dict = Depends(graph_in_workspace),
     svc: GraphVersioningService = Depends(get_versioning_service),
     session: AsyncSession = Depends(get_db_session),
 ):
     """The graph's direct forks, newest first, those in the trash included, each with the label
-    of its data source."""
+    of its data source and, a live one, whether the reader may advance it (``canPublish``)."""
     from sqlalchemy import select
 
     from backend.app.db.models import WorkspaceDataSourceORM
@@ -5546,6 +5967,8 @@ async def list_forks(
         .where(WorkspaceDataSourceORM.id.in_(ids)))).all()) if ids else {}
     for f in forks:
         f["label"] = labels.get(f["data_source_id"])
+        if not f.get("deleted_at"):
+            f["can_publish"] = await _may_publish(session, ws_id, f["data_source_id"], _user.id, claims)
     await _attach_user_names(session, forks)
     return forks
 
@@ -5606,7 +6029,7 @@ async def restore_fork(
 async def update_from_parent(
     ws_id: str, graph_id: str, body: Optional[UpdateFromParentRequest] = None,
     # It writes the fork's main, as a publish does.
-    user: User = Depends(requires(_PUBLISH, workspace="ws_id")),
+    user: User = Depends(require_publish_or_maker),
     _meta: dict = Depends(graph_in_workspace),
     svc: GraphVersioningService = Depends(get_versioning_service),
     session: AsyncSession = Depends(get_db_session),
@@ -5904,8 +6327,9 @@ async def _viewer_can(svc: GraphVersioningService, session: AsyncSession, pr: di
                       claims: PermissionClaims, ws_id: str) -> dict:
     """Whether ``viewer`` may approve a review and merge it, with the code a refusal would carry
     (``None`` where they may), decided as the approve and merge routes decide: a settled review
-    takes neither; approving needs a person with manage; merging needs manage and publish; and
-    the data source's policy may leave both to someone other than whoever opened it."""
+    takes neither; approving needs a person with manage; merging needs manage and publish (or, in
+    the Playground, making the graph); and the data source's policy may leave both to someone
+    other than whoever opened it."""
     settled = pr.get("status") if pr.get("status") in ("merged", "closed") else None
     policy = await _pr_policy(svc, session, pr)
     opened = pr.get("actor") == viewer
@@ -5925,6 +6349,10 @@ async def _viewer_can(svc: GraphVersioningService, session: AsyncSession, pr: di
     publishes = (key.owner_publishes(ws_id) if key is not None
                  and pr.get("source_graph_id") == pr.get("target_graph_id")
                  else has_permission(claims, _PUBLISH, workspace_id=ws_id))
+    # In the Playground, the maker of the graph a review merges into merges it without publish
+    # (``require_publish_or_maker``), a draft's review or a fork's.
+    publishes = publishes or await _playground_maker_of_graph(svc, session, ws_id, pr.get("target_graph_id"),
+                                                              viewer, claims)
     merge = _first_refusal(
         (settled is not None, settled),
         (not manages, "manage_required"),
@@ -5991,7 +6419,7 @@ async def merge_pull_request(
     ws_id: str, pr_id: str, body: MergePrRequest,
     background: BackgroundTasks,
     user: User = Depends(requires(_MANAGE, workspace="ws_id")),     # only manage may merge into base
-    _publisher: User = Depends(requires(_PUBLISH, workspace="ws_id")),
+    _publisher: User = Depends(require_publish_or_maker),
     _pr: dict = Depends(pr_in_workspace),
     svc: GraphVersioningService = Depends(get_versioning_service),
     session: AsyncSession = Depends(get_db_session),
@@ -6047,7 +6475,9 @@ async def list_reviewer_candidates(
             ids.add(b.subject_id)
         elif b.subject_type == "group":
             ids.update(m.user_id for m in await group_repo.list_group_members(session, b.subject_id))
-    if not drafts_policy.resolve(ws, ds).self_approval:
+    policy = (await drafts_policy.load(session, ds.id) if ds is not None
+              else await drafts_policy.effective(ws_id, kind=ws.kind))
+    if not policy.self_approval:
         ids.discard(user.id)
     idents = await user_repo.get_identities_by_ids(session, sorted(ids))
     people = [{"user_id": uid, "display_name": i["name"] or None, "email": i["email"]}
@@ -6249,6 +6679,31 @@ async def _policy_source(session: AsyncSession, ws_id: str, data_source_id: str)
     return ds
 
 
+@contextmanager
+def _settings_refusals():
+    """A save an old settings endpoint makes through the settings store, refused as the settings
+    API refuses it: 403 for a value the caller may not set, 422 for one outside the platform's
+    limits or otherwise invalid. Nothing is saved."""
+    from backend.app.services.settings import service as settings_service, validate
+
+    try:
+        yield
+    except validate.SettingNotPermitted as exc:
+        raise HTTPException(status_code=403, detail={
+            "type": exc.code, "message": str(exc), "denied": exc.denied}) from exc
+    except settings_service.InvalidSettings as exc:
+        raise HTTPException(status_code=422, detail={
+            "type": exc.code, "message": str(exc), "errors": exc.errors}) from exc
+
+
+def _settings_check(claims: PermissionClaims, ws_id: str):
+    """The check an old settings endpoint's save runs: the caller's, as the settings API checks a
+    PATCH (``settings.service.checker``)."""
+    from backend.app.services.settings import service as settings_service
+
+    return settings_service.checker(settings_service.editor_of(claims, ws_id), ws_id)
+
+
 async def _record_policy_change(session: AsyncSession, scope: str, before: dict, after: dict,
                                 **target) -> None:
     """A real change, once, with what it was and what it became: in the same transaction as the
@@ -6288,7 +6743,8 @@ async def list_drafts_whose_owner_left(
     return drafts
 
 
-@router.get("/drafts-policy", response_model=WorkspaceDraftsPolicyResponse)
+@router.get("/drafts-policy", response_model=WorkspaceDraftsPolicyResponse,
+             deprecated=True, dependencies=[Depends(_superseded_by("/api/v1/{ws_id}/versioning/settings"))])
 async def get_workspace_drafts_policy(
     ws_id: str,
     _user: User = Depends(requires(_READ, workspace="ws_id")),
@@ -6297,35 +6753,55 @@ async def get_workspace_drafts_policy(
     """The workspace's own drafts and reviews settings, and the policy its data sources start
     from: the level a new draft starts at, the levels it may have, and whether a review's opener
     may approve and merge it."""
+    await _policy_workspace(session, ws_id)
+    return await _workspace_policy(session, ws_id)
+
+
+async def _workspace_policy(session: AsyncSession, ws_id: str) -> dict:
+    from backend.app.db.models import WorkspaceORM
     from backend.app.services import drafts_policy
-    ws = await _policy_workspace(session, ws_id)
-    return {"settings": drafts_policy.settings_of(ws), "effective": drafts_policy.resolve(ws).as_dict()}
+    ws = await session.get(WorkspaceORM, ws_id)
+    return {"settings": await drafts_policy.own(session, "workspace", ws_id),
+            "effective": (await drafts_policy.effective(ws_id, kind=getattr(ws, "kind", None))).as_dict()}
 
 
-@router.put("/drafts-policy", response_model=WorkspaceDraftsPolicyResponse)
+@router.put("/drafts-policy", response_model=WorkspaceDraftsPolicyResponse,
+             deprecated=True, dependencies=[Depends(_superseded_by("/api/v1/{ws_id}/versioning/settings"))])
 async def put_workspace_drafts_policy(
     ws_id: str, body: DraftsPolicySettings,
     _user: User = Depends(requires("workspace:admin", workspace="ws_id")),
+    claims: PermissionClaims = Depends(get_permission_claims),
     session: AsyncSession = Depends(get_db_session),
 ):
     """Set the workspace's drafts and reviews policy (workspace admins). A data source's own
-    override still wins. A change is recorded in the activity log; drafts already open keep their
-    level."""
+    override still wins. A change is saved through the settings store and recorded in the
+    activity log; drafts already open keep their level."""
     from backend.app.services import drafts_policy
     ws = await _policy_workspace(session, ws_id)
-    before, after = drafts_policy.apply(ws, drafts_policy.changes_from(body))
-    if after:
-        await _record_policy_change(session, "workspace", before, after, workspace_id=ws_id,
+
+    async def record(s: AsyncSession, before: dict, after: dict) -> None:
+        await _record_policy_change(s, "workspace", before, after, workspace_id=ws_id,
                                     target_type="workspace", target_id=ws_id, target_label=ws.name)
-    return {"settings": drafts_policy.settings_of(ws), "effective": drafts_policy.resolve(ws).as_dict()}
+
+    with _settings_refusals():
+        await drafts_policy.save(session, "workspace", ws_id, drafts_policy.changes_from(body),
+                                 actor=_user.id, record=record,
+                                 check=_settings_check(claims, ws_id))
+    return await _workspace_policy(session, ws_id)
 
 
-def _source_policy(drafts_policy, ws, ds) -> dict:
-    return {"overrides": drafts_policy.settings_of(ds), "workspace": drafts_policy.settings_of(ws),
-            "effective": drafts_policy.resolve(ws, ds).as_dict()}
+async def _source_policy(session: AsyncSession, ws_id: str, ds) -> dict:
+    """A data source's own settings (a fork's: its root's, which it follows), its workspace's, and
+    what holds for it."""
+    from backend.app.services import drafts_policy, fork_sources
+    root = await fork_sources.governing_row(session, ds)
+    return {"overrides": await drafts_policy.own(session, "graph", root.id),
+            "workspace": await drafts_policy.own(session, "workspace", ws_id),
+            "effective": (await drafts_policy.load(session, ds.id)).as_dict()}
 
 
-@router.get("/data-sources/{data_source_id}/drafts-policy", response_model=DataSourceDraftsPolicyResponse)
+@router.get("/data-sources/{data_source_id}/drafts-policy", response_model=DataSourceDraftsPolicyResponse,
+             deprecated=True, dependencies=[Depends(_superseded_by("/api/v1/{ws_id}/versioning/graphs/{graph_id}/settings"))])
 async def get_data_source_drafts_policy(
     ws_id: str, data_source_id: str,
     _user: User = Depends(requires(_READ, workspace="ws_id")),
@@ -6333,30 +6809,42 @@ async def get_data_source_drafts_policy(
 ):
     """A data source's drafts and reviews policy: its own overrides, its workspace's settings, and
     what holds for it, with the level each field came from."""
-    from backend.app.services import drafts_policy
     ds = await _policy_source(session, ws_id, data_source_id)
-    return _source_policy(drafts_policy, await _policy_workspace(session, ws_id), ds)
+    await _policy_workspace(session, ws_id)
+    return await _source_policy(session, ws_id, ds)
 
 
-@router.put("/data-sources/{data_source_id}/drafts-policy", response_model=DataSourceDraftsPolicyResponse)
+@router.put("/data-sources/{data_source_id}/drafts-policy", response_model=DataSourceDraftsPolicyResponse,
+             deprecated=True, dependencies=[Depends(_superseded_by("/api/v1/{ws_id}/versioning/graphs/{graph_id}/settings"))])
 async def put_data_source_drafts_policy(
     ws_id: str, data_source_id: str, body: DraftsPolicySettings,
     _user: User = Depends(requires("workspace:admin", workspace="ws_id")),
+    claims: PermissionClaims = Depends(get_permission_claims),
     session: AsyncSession = Depends(get_db_session),
 ):
     """Override the workspace's drafts and reviews policy for one data source (workspace admins),
-    field by field; ``"inherit"`` goes back to the workspace's. A change is recorded once."""
+    field by field; ``"inherit"`` goes back to the workspace's. A change is saved through the
+    settings store and recorded once."""
     from backend.app.services import drafts_policy, fork_sources
     from backend.app.services.activity import recorder
     ds = await _policy_source(session, ws_id, data_source_id)
-    governing = fork_sources.governing(ds)
-    before, after = drafts_policy.apply(ds, drafts_policy.changes_from(body))
-    # A fork's policy is its parent's (409 here); a parent's forks take its new one.
-    await fork_sources.follow_parent(session, ds, governing)
-    if after:
-        await _record_policy_change(session, "data_source", before, after,
-                                    **recorder.data_source_target(ds))
-    return _source_policy(drafts_policy, await _policy_workspace(session, ws_id), ds)
+    await _policy_workspace(session, ws_id)
+    changes = drafts_policy.changes_from(body)
+    if ds.fork_of_data_source_id:
+        # A fork's policy is its parent's: 409 for a change of it.
+        governing = fork_sources.governing(ds)
+        drafts_policy.apply(ds, changes)
+        await fork_sources.follow_parent(session, ds, governing)
+    else:
+        async def record(s: AsyncSession, before: dict, after: dict) -> None:
+            await _record_policy_change(s, "data_source", before, after,
+                                        **recorder.data_source_target(ds))
+
+        # Written through to the old columns of the data source and of its forks.
+        with _settings_refusals():
+            await drafts_policy.save(session, "graph", ds.id, changes, actor=_user.id,
+                                     record=record, check=_settings_check(claims, ws_id))
+    return await _source_policy(session, ws_id, ds)
 
 
 @router.get("/data-sources/{data_source_id}/pull-requests", response_model=List[PrResponse])
@@ -6839,7 +7327,7 @@ async def merge_merge_request(
     ws_id: str, pr_id: str, body: MergePrRequest,
     background: BackgroundTasks,
     user: User = Depends(requires(_MANAGE, workspace="ws_id")),
-    _publisher: User = Depends(require_publish),
+    _publisher: User = Depends(require_publish_or_maker),
     claims: PermissionClaims = Depends(get_permission_claims),
     _pr: dict = Depends(pr_in_workspace),
     svc: GraphVersioningService = Depends(get_versioning_service),
@@ -6849,7 +7337,8 @@ async def merge_merge_request(
     """Merge a merge request. A draft that changes more than ``SYNC_PUBLISH_MAX_CHANGES``
     entities is merged by a job instead: 202 with the job to poll, as for publish; so is a fork's
     review that does (``…/pulls/{id}/merge``), which merges only up to date with its parent. An API
-    key merges a draft's review where its owner may publish (``require_publish``), never a fork's."""
+    key merges a draft's review where its owner may publish (``require_publish``), never a fork's;
+    in the Playground, the graph's maker merges without publish (``require_publish_or_maker``)."""
     target, source = str(_pr["target_graph_id"]), _pr.get("source_branch_id")
     if claims.key_scope is not None and _pr.get("source_graph_id") != target:     # a fork's review
         raise api_key_errors.key_forbidden(
@@ -7310,6 +7799,701 @@ async def get_save_job(
         raise HTTPException(status_code=404, detail="save not found")
     result = await ie.save_result(job_id) if row["status"] == "completed" else None
     return _save_job_view(row, result)
+
+
+# --------------------------------------------------------------------------- #
+# A bulk property edit of a draft: one operation over many entities, as a job #
+# on the transfer lane (import_export.property_job)                            #
+# --------------------------------------------------------------------------- #
+#: A property name within this many of FalkorDB's ceiling is refused: a graph that reaches it
+#: takes no new name ever again, and can only be recreated.
+_PROPERTY_NAME_MARGIN = 256
+
+
+async def _property_targets_from_job(job: dict):
+    """The urns a bulk property job's search target matches — for an edge job (a Connections
+    search) each edge's ``edgeId`` — an export of the search, run here as
+    ``POST /search/exports`` runs it (and not behind that route's ``graphExportEnabled``), read
+    back from its file. The view is held to the job's own — still in its workspace and data source
+    (a view gone or moved is not found, and the job fails) — and its scope is the search's own
+    resolver's, which never widens a view to the data source. The export's download token is
+    signed with a key of this run's own (a worker holds no API key), and read back here. Followed
+    a few seconds a request, so a search matching more than ``PROPERTY_JOB_MAX_TARGETS`` stops
+    the job (``too_many_targets``) once its export has written that many, not once it is whole."""
+    import secrets
+    from backend.app.api.v1.endpoints import graph as graph_ep
+    from backend.app.db.engine import get_async_session
+    from backend.app.services.advanced_search_service import AdvancedSearchService, ValidationError
+    from backend.app.services.deep_search import SearchRunContext
+    from backend.app.services.search_downloads import read_download_token
+    from backend.app.services.versioning.import_export.property_job import (
+        PropertyJobStopped, too_many_targets,
+    )
+    from backend.app.services.view_transfer.sources import engine_for
+    from backend.common.models.search import SearchExportRequest
+
+    target, ws, ds, bid = job["target"], job["workspaceId"], job["dataSourceId"], job["branchId"]
+    actor, view_id, signing_key = job["actor"], target["viewId"], secrets.token_urlsafe(32)
+    field = "edgeId" if job.get("entityKind") == "edge" else "urn"
+    async with get_async_session() as session:
+        engine = await engine_for(session, ws, ds, branch_id=bid, actor=actor)
+
+        async def can_read(view) -> bool:
+            return (view.id == view_id and view.workspace_id == ws
+                    and view.data_source_id in (None, ds))
+
+        search = AdvancedSearchService(engine, session=session, workspace_id=ws, data_source_id=ds,
+                                       branch_id=bid, can_read_view=can_read)
+        request = SearchExportRequest.model_validate({
+            "scope": {"viewId": view_id, "scopeMode": target["scopeMode"]},
+            "predicate": target["predicate"], "format": "ndjson", "waitMs": 5000})
+        cap = vconfig.PROPERTY_JOB_MAX_TARGETS
+        try:
+            while True:
+                result = await search.export(request, principal=actor, signing_key=signing_key,
+                                             run_context=SearchRunContext(
+                                                 data_version=await graph_ep._search_data_version(engine),
+                                                 admit=graph_ep._statement_admission(engine)))
+                await session.commit()                  # no transaction held between requests
+                if result.rows > cap:
+                    raise too_many_targets(cap)
+                if result.status == "complete":
+                    break
+                request = request.model_copy(update={"session_id": result.session_id})
+        except (ValidationError, graph_ep.CompileError) as exc:
+            raise PropertyJobStopped(f"The search this job edits couldn't run: {exc}", "search_refused") from exc
+        if not result.session_id:                       # nothing in the view to search
+            return
+        vouched = read_download_token(result.download_token or "", actor, [signing_key])
+        opened = await search.open_export(result.session_id, vouched[1]) if vouched else None
+        if opened is None:
+            raise RuntimeError("the search's matches were gone before they could be read")
+        _answer, body = opened
+        buf = b""
+        async for chunk in body:
+            buf += chunk
+            *lines, buf = buf.split(b"\n")
+            for line in lines:
+                urn = json.loads(line).get(field) if line.strip() else None
+                if urn:
+                    yield urn
+        if buf.strip() and (urn := json.loads(buf).get(field)):
+            yield urn
+
+
+async def _property_draft_matches_from_job(job: dict) -> dict:
+    """The entities a bulk property job's draft created or changed that its search target matches
+    there (``draft_search.draft_matches``; for an edge job, the relationships a Connections search
+    matches, ``edge_draft_matches``) — judged as the search's rule membership on the draft, the
+    view held to the job's own and its scope resolved as the job's export resolves it."""
+    from backend.app.api.v1.endpoints import graph as graph_ep
+    from backend.app.db.engine import get_async_session
+    from backend.app.providers.draft_search import draft_matches, edge_draft_matches
+    from backend.app.services.advanced_search_service import AdvancedSearchService
+    from backend.app.services.deep_search import SearchRunContext
+    from backend.app.services.view_transfer.sources import engine_for
+
+    target, ws, ds, bid = job["target"], job["workspaceId"], job["dataSourceId"], job["branchId"]
+    async with get_async_session() as session:
+        engine = await engine_for(session, ws, ds, branch_id=bid, actor=job["actor"])
+
+        async def can_read(view) -> bool:
+            return (view.id == target["viewId"] and view.workspace_id == ws
+                    and view.data_source_id in (None, ds))
+
+        search = AdvancedSearchService(engine, session=session, workspace_id=ws, data_source_id=ds,
+                                       branch_id=bid, can_read_view=can_read)
+        context = SearchRunContext(data_version=await graph_ep._search_data_version(engine),
+                                   admit=graph_ep._statement_admission(engine))
+
+        async def judge(request):
+            try:
+                return await search.membership(request, run_context=context)
+            finally:
+                await session.commit()                  # no transaction held between requests
+
+        matches = edge_draft_matches if job.get("entityKind") == "edge" else draft_matches
+        return await matches(engine.provider, {"viewId": target["viewId"], "scopeMode": target["scopeMode"]},
+                             target["predicate"], judge)
+
+
+async def _property_write_context(job: dict) -> dict:
+    """What a bulk property job's windows are written with, as ``POST /graph/changes`` writes a
+    save (``_save_from_job``): the data source's live rules and containment types, and its node
+    identity."""
+    from backend.app.db.engine import get_async_session
+    meta = await get_versioning_service().get_graph(job["graphId"])
+    async with get_async_session() as session:
+        return {"ontology_rules": await _rules_for_meta(session, job["workspaceId"], meta),
+                "containment": await _live_containment_types(session, job["workspaceId"],
+                                                             (meta or {}).get("data_source_id")),
+                "node_identity": await _node_identity_for_meta(session, meta)}
+
+
+class PropertyJobTarget(_ApiModel):
+    """Entities named by id (urns, or ``gv:<entity id>``), relationships named by id (``edgeIds``:
+    an edge's own, or ``source|TYPE|target`` as a Connections search names one without), or every
+    entity a search predicate matches in a view (``scopeMode`` ``view``, or ``data_source`` for
+    the whole data source) — every relationship, for a Connections search."""
+    ids: Optional[List[Annotated[str, StringConstraints(min_length=1, max_length=2048)]]] = Field(
+        default=None, min_length=1)
+    edge_ids: Optional[List[Annotated[str, StringConstraints(min_length=1, max_length=4352)]]] = Field(
+        default=None, alias="edgeIds", min_length=1)
+    view_id: Optional[str] = Field(default=None, alias="viewId", min_length=1, max_length=128)
+    predicate: Optional[Predicate] = None
+    scope_mode: Literal["view", "data_source", "visible"] = Field(default="view", alias="scopeMode")
+
+    @model_validator(mode="after")
+    def _one(self):
+        if sum(x is not None for x in (self.ids, self.edge_ids, self.predicate)) != 1:
+            raise ValueError("a target is `ids`, `edgeIds`, or a `viewId` with a `predicate`")
+        if self.predicate is not None and not self.view_id:
+            raise ValueError("a predicate target needs `viewId`")
+        return self
+
+    @property
+    def named(self) -> Optional[List[str]]:
+        """The ids it names — entities' or relationships' — or None for a search."""
+        return self.ids if self.ids is not None else self.edge_ids
+
+    @property
+    def entity_kind(self) -> str:
+        """``edge`` for relationships — named by id, or a Connections search's — else ``node``."""
+        from backend.common.models.search import EdgesPredicate, unwrap_edges
+        if self.edge_ids is not None or isinstance(unwrap_edges(self.predicate), EdgesPredicate):
+            return "edge"
+        return "node"
+
+    def wire(self) -> Dict[str, Any]:
+        if self.named is not None:
+            return {"ids": self.named}
+        return {"viewId": self.view_id, "scopeMode": self.scope_mode,
+                "predicate": self.predicate.model_dump(mode="json", by_alias=True)}
+
+
+class PropertyJobRequest(_ApiModel):
+    op: PropertyJobOp
+    target: PropertyJobTarget
+    message: Optional[str] = Field(default=None, max_length=2000)
+
+
+def _check_property_job(op: PropertyJobOp, target: PropertyJobTarget, rules) -> Optional[tuple]:
+    """Why a bulk property job can't be made as asked — ``(status, code, message)`` — or None.
+    ``rules``: the data source's ``OntologyRules``, when it has them."""
+    from backend.app.providers.falkordb_provider import _RESERVED_NODE_KEYS
+    from backend.common.edge_properties import EDGE_NATIVE_KEYS
+    edges = target.entity_kind == "edge"
+    for name in (op.key, op.to if op.kind in ("rename", "copy") else None):
+        if name in (EDGE_NATIVE_KEYS if edges else _RESERVED_NODE_KEYS):
+            return 422, "reserved_key", (f"{name} is kept by the platform, not a property: it can't be "
+                                         "edited in bulk.")
+    if op.kind in ("rename", "copy") and op.to == op.key:
+        return 422, "same_key", f"A {op.kind} writes to another key than {op.key}."
+    if target.named is not None and len(target.named) > vconfig.PROPERTY_JOB_MAX_IDS:
+        return 422, "too_many_ids", (f"A job names up to {vconfig.PROPERTY_JOB_MAX_IDS:,} "
+                                     f"{'relationships' if edges else 'entities'} by id; "
+                                     "target the rest by a search instead.")
+    if target.predicate is not None:
+        if target.scope_mode == "visible":
+            return 422, "visible_scope", ("A job edits what a search matches in the view or the data "
+                                          "source, not only what is on the canvas: use scopeMode view.")
+    field = {"set": op.key, "fillEmpty": op.key, "copy": op.to}.get(op.kind)
+    many = target.predicate is not None or len(set(target.named or ())) > 1
+    # A unique field is an entity type's: a relationship's properties have none.
+    if field and many and not edges and rules is not None and any(
+            field in rule.unique_fields for rule in rules.entity_types.values()):
+        return 422, "unique_field", (f"{field} must be unique for its entity type, so it can't be given "
+                                     "one value on several entities at once.")
+    # A merge of two or more values into one on a unique field gives entities one value. (A normalize
+    # or a replace may too — what it collapses is only known from the data, and publishing the
+    # draft refuses the values that collide.)
+    if op.kind == "mapValues" and many and not edges and rules is not None and any(
+            op.key in rule.unique_fields for rule in rules.entity_types.values()):
+        into = [json.dumps([m["toKind"], m["to"]]) for m in (e.wire() for e in op.map or ())]
+        if len(set(into)) < len(into):
+            return 422, "unique_field", (f"{op.key} must be unique for its entity type, so different "
+                                         "values can't be merged into one.")
+    return None
+
+
+def _property_job_warnings(op: PropertyJobOp, rules, *, edges: bool = False) -> List[Dict[str, str]]:
+    """What a bulk property job would leave that publishing its draft refuses — a value its field
+    doesn't allow or isn't of its type, a required field removed — per entity type that defines
+    the key, or for a job over relationships (``edges``) per relationship type, named as the
+    ontology spells it: ``[{code, entityType, field, message}]``. Said before it runs, never
+    refused: the job writes the draft all the same, and the publish is the gate
+    (``FieldViolation``)."""
+    if rules is None:
+        return []
+    from backend.app.services.versioning.ontology import JUDGED_TYPES, allowed_phrase, field_value_problem
+    out: List[Dict[str, str]] = []
+
+    def warn(code: str, etype: str, key: str, message: str) -> None:
+        out.append({"code": code, "entityType": etype, "field": key, "message": message})
+
+    types = ([(rules.edge_type_canonical.get(t, t), r) for t, r in rules.edge_types.items()] if edges
+             else list(rules.entity_types.items()))
+    for etype, rule in sorted(types, key=lambda t: t[0]):
+        one = f"{etype} relationship" if edges else etype
+        f = rule.fields.get(op.key)
+        if f is not None and op.kind in ("set", "fillEmpty"):
+            problem = field_value_problem(f, op.value)
+            if problem:
+                warn(problem[0], etype, op.key, f"On {etype}: {problem[1]} A {one} given it can't be "
+                                                "published until it holds a value the field allows.")
+            elif f.required and op.value in (None, "", []):
+                warn("field_required", etype, op.key, f"{f.name} is required on {etype}: a {one} it is "
+                                                      "emptied on can't be published until it has one again.")
+        if f is not None and f.required and op.kind in ("remove", "rename"):
+            warn("field_required", etype, op.key, f"{f.name} is required on {etype}: a {one} it is "
+                                                  f"{'removed' if op.kind == 'remove' else 'renamed away'} from "
+                                                  "can't be published until it has one again.")
+        to = rule.fields.get(op.to) if op.kind in ("rename", "copy") and op.to else None
+        if to is not None and (to.allowed or to.type in JUDGED_TYPES):
+            held = f"one of {allowed_phrase(to.allowed)}" if to.allowed else f"of type {to.type}"
+            warn("field_checked", etype, op.to, f"{op.to} is a field of {etype} that must be {held}: a value "
+                                                f"{'renamed' if op.kind == 'rename' else 'copied'} into it that "
+                                                f"isn't stops that {'relationship' if edges else 'entity'} being "
+                                                "published until it is changed.")
+    return out
+
+
+async def _property_job_view_readable(session: AsyncSession, ws_id: str, meta: dict, view_id: str,
+                                      user: User, claims: PermissionClaims) -> bool:
+    """The view a search target names: in this workspace, on this graph's data source, not
+    deleted, and readable by the caller."""
+    from backend.app.db.models import ViewORM
+    from backend.app.services import view_access
+    view = await session.get(ViewORM, view_id)
+    if (view is None or view.workspace_id != ws_id or view.deleted_at is not None
+            or view.data_source_id not in (None, meta.get("data_source_id"))):
+        return False
+    viewer = await view_access.ViewerContext.build(session, user=user, claims=claims)
+    return await view_access.can_read_view(session, viewer, view)
+
+
+async def _property_refusal(session: AsyncSession, ws_id: str, meta: dict, body: PropertyJobRequest,
+                            user: User, claims: PermissionClaims) -> Optional[tuple]:
+    """:func:`_check_property_job`, then a search target's view (404 ``view_not_found``)."""
+    refusal = _check_property_job(body.op, body.target, await _rules_for_meta(session, ws_id, meta))
+    if refusal is None and body.target.view_id is not None and not await _property_job_view_readable(
+            session, ws_id, meta, body.target.view_id, user, claims):
+        refusal = 404, "view_not_found", "The view this search runs in isn't there, or you can't read it."
+    return refusal
+
+
+async def _property_name_budget(session: AsyncSession, ws_id: str, meta: dict,
+                                op: PropertyJobOp) -> dict:
+    """Whether the key the op writes fits the graph's property names. FalkorDB numbers each name a
+    graph ever held and never frees one: a new name past the native budget is stored raw (it
+    works, searched more slowly), and within ``_PROPERTY_NAME_MARGIN`` of the ceiling it is refused
+    — at the ceiling a graph takes no new name ever again. Unknown (``null``) on a store that won't
+    say, which never refuses. A draft's names register when it is published: this protects that.
+    Items and relationships draw on the one map, so a relationship key is judged as an item's is."""
+    from backend.app.providers.falkordb_materialize import _ATTRIBUTE_NAME_LIMIT
+    name = {"set": op.key, "fillEmpty": op.key, "rename": op.to, "copy": op.to}.get(op.kind)
+    out = {"registered": None, "nativeBudget": None, "ceiling": _ATTRIBUTE_NAME_LIMIT,
+           "isNew": None if name else False, "verdict": "ok"}
+    try:
+        from backend.app.providers.falkordb_provider import _native_property_budget
+        from backend.app.services.view_transfer.sources import engine_for
+        provider = (await engine_for(session, ws_id, meta.get("data_source_id"))).provider
+        while getattr(provider, "_inner", None) is not None:          # a write-through wrapper
+            provider = provider._inner
+        if not hasattr(provider, "_registered_property_names"):
+            return out
+        out["nativeBudget"] = _native_property_budget()
+        out["registered"] = registered = await provider.property_key_count()
+        if name and registered is not None:
+            out["isNew"] = is_new = name not in await provider._registered_property_names(fresh=False)
+            if is_new and registered >= _ATTRIBUTE_NAME_LIMIT - _PROPERTY_NAME_MARGIN:
+                out["verdict"] = "refused"
+            elif is_new and registered >= out["nativeBudget"]:
+                out["verdict"] = "raw"
+    except Exception as exc:  # noqa: BLE001 — unknown, which never refuses
+        logger.warning("property name budget unavailable for a bulk property job: %s", type(exc).__name__)
+    return out
+
+
+def _property_ceiling(budget: dict) -> tuple:
+    return 409, "property_name_ceiling", (
+        f"This graph has {budget['registered']:,} of the {budget['ceiling']:,} property names it can "
+        "ever hold, too near the limit for a new one. Use a key it already has.")
+
+
+def _refusal_detail(refusal: tuple) -> Dict[str, str]:
+    _status, code, message = refusal
+    return {"type": code, "code": code, "message": message}
+
+
+@contextmanager
+def _property_job_errors():
+    """:func:`_domain_errors`, each refusal also naming its ``code`` (its ``type``, unless it has one)."""
+    try:
+        with _domain_errors():
+            yield
+    except HTTPException as exc:
+        if isinstance(exc.detail, dict) and "type" in exc.detail and "code" not in exc.detail:
+            exc.detail = {**exc.detail, "code": exc.detail["type"]}
+        raise
+
+
+async def _readable_property_job(svc: GraphVersioningService, ie, graph_id: str, job_id: str,
+                                 viewer: Viewer) -> dict:
+    """A bulk property job of this graph: its creator's, or anyone's who reads its draft."""
+    job = await ie.get_property_job(job_id)
+    if job is None or job["graphId"] != graph_id:
+        raise HTTPException(status_code=404, detail="property job not found")
+    if job["createdBy"] != viewer.actor:
+        try:
+            await svc.assert_branch_readable(graph_id=graph_id, branch_id=job["branchId"], viewer=viewer)
+        except (AccessDenied, ValueError):
+            raise HTTPException(status_code=404, detail="property job not found") from None
+    return job
+
+
+@router.post("/graphs/{graph_id}/branches/{branch_id}/property-jobs/preview")
+async def preview_property_job(
+    ws_id: str, graph_id: str, branch_id: str, body: PropertyJobRequest,
+    user: User = Depends(requires(_MANAGE, workspace="ws_id")),
+    claims: PermissionClaims = Depends(get_permission_claims),
+    viewer: Viewer = Depends(viewer_ctx),
+    meta: dict = Depends(graph_in_workspace),
+    session: AsyncSession = Depends(get_db_session),
+    svc: GraphVersioningService = Depends(get_versioning_service),
+    ie=Depends(get_import_export_service),
+):
+    """What a bulk property job would meet, nothing written: why it would be refused
+    (``refusal``: ``{code, message}``, or null), whether its key fits the graph's property names
+    (``nameBudget``), the import or bulk property job already running on the draft
+    (``activeJobId``), for an id target what its ids find in the draft as it stands
+    (``counts``: ``matched``, ``haveKey``, ``haveTo``, ``missing``, exactly how many it would change,
+    ``wouldChange``, and for a ``convert`` how many hold a value that doesn't, ``unconvertible``;
+    for relationships also ``derived``, the roll-ups among them, which are never edited), and what
+    it would leave that publishing the draft refuses (``warnings``: ``[{code, entityType, field,
+    message}]`` — the fields' rules; never a refusal)."""
+    main = branch_id == "main"
+    if not main:
+        with _property_job_errors():
+            await svc.assert_branch_readable(graph_id=graph_id, branch_id=branch_id, viewer=viewer)
+            main = branch_id == await svc.main_branch_id(graph_id)
+    refusal = ((409, "main_write_forbidden", "Bulk edits go to a draft; main changes only by publishing it.")
+               if main else await _property_refusal(session, ws_id, meta, body, user, claims))
+    edges = body.target.entity_kind == "edge"
+    budget = await _property_name_budget(session, ws_id, meta, body.op)
+    if refusal is None and budget["verdict"] == "refused":
+        refusal = _property_ceiling(budget)
+    counts = None
+    named = body.target.named
+    if named is not None and not main and len(named) <= vconfig.PROPERTY_JOB_MAX_IDS:
+        counts = await ie.preview_property_counts(graph_id=graph_id, branch_id=branch_id,
+                                                  op=body.op.wire(), ids=named,
+                                                  entity_kind=body.target.entity_kind)
+    # The fields' rules: the entity types', or for relationships the relationship types'.
+    warnings = ([] if main
+                else _property_job_warnings(body.op, await _rules_for_meta(session, ws_id, meta), edges=edges))
+    return {"refusal": {"code": refusal[1], "message": refusal[2]} if refusal else None,
+            "nameBudget": budget, "activeJobId": None if main else await ie.active_draft_job(branch_id),
+            "counts": counts, "warnings": warnings}
+
+
+async def _property_sample_matches(session: AsyncSession, ws_id: str, data_source_id: Optional[str],
+                                   branch_id: str, actor: str, target: PropertyJobTarget, limit: int) -> List[str]:
+    """The first ``limit`` matches of a search target — urns, or for a Connections search each
+    edge's ``id`` — one page of the search as ``POST /search/advanced`` runs it, on the draft's
+    engine, in the target's view (held to it, as a job's search is). 422 ``search_refused`` when
+    the search can't run as asked."""
+    from backend.app.api.v1.endpoints import graph as graph_ep
+    from backend.app.services.advanced_search_service import AdvancedSearchService, ValidationError
+    from backend.app.services.deep_search import SearchRunContext, get_deep_search_settings
+    from backend.app.services.view_transfer.sources import engine_for
+    from backend.common.models.search import SearchQuery
+
+    edges = target.entity_kind == "edge"
+    engine = await engine_for(session, ws_id, data_source_id, branch_id=branch_id, actor=actor)
+
+    async def can_read(view) -> bool:
+        return (view.id == target.view_id and view.workspace_id == ws_id
+                and view.data_source_id in (None, data_source_id))
+
+    search = AdvancedSearchService(engine, session=session, workspace_id=ws_id, data_source_id=data_source_id,
+                                   branch_id=branch_id, can_read_view=can_read)
+    # A Connections search answers a page of edges; any other, a page of hits.
+    options = {"pageSize": limit} if edges else {
+        "results": "hits", "pageSize": limit, "includeAncestorPath": False, "highlights": False}
+    query = SearchQuery.model_validate({
+        "predicate": target.predicate.model_dump(mode="json", by_alias=True),
+        "scope": {"viewId": target.view_id, "scopeMode": target.scope_mode}, "options": options})
+    try:
+        if get_deep_search_settings().engine == "v2":
+            page, _scope = await search.search(query, run_context=SearchRunContext(
+                data_version=await graph_ep._search_data_version(engine),
+                admit=graph_ep._statement_admission(engine)))
+        else:
+            page, _scope = await graph_ep._bounded_compute(engine, lambda: search.search(query))()
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=_refusal_detail(
+            (422, "search_refused", f"The search couldn't run: {exc}"))) from exc
+    except NotImplementedError as exc:
+        raise graph_ep._map_not_implemented(engine, exc) from exc
+    if edges:
+        return [e.id for e in page.edges or []][:limit]
+    return [h.node.urn for h in page.hits or [] if h.node.urn][:limit]
+
+
+@router.post("/graphs/{graph_id}/branches/{branch_id}/property-jobs/preview/sample")
+async def preview_property_job_sample(
+    ws_id: str, graph_id: str, branch_id: str, body: PropertyJobRequest,
+    user: User = Depends(requires(_MANAGE, workspace="ws_id")),
+    claims: PermissionClaims = Depends(get_permission_claims),
+    viewer: Viewer = Depends(viewer_ctx),
+    meta: dict = Depends(graph_in_workspace),
+    session: AsyncSession = Depends(get_db_session),
+    svc: GraphVersioningService = Depends(get_versioning_service),
+):
+    """A few of the entities a bulk property job would reach, each before and after it, nothing
+    written — apart from the preview, so a check never waits on it. ``rows``: at most
+    ``SAMPLE_ROWS`` (8), each ``{id, urn?, name, type, before?, to?, after?, outcome, reason?}``
+    (``property_job.sample_row``: a value left out where none is held; ``outcome`` ``change``,
+    ``unchanged`` or ``skip``, with its ``reason``); ``truncated``: it reaches more. For an id
+    target, its first ids, read on the draft; for a search, its first page of matches on the
+    draft's engine, each checked again on the draft's values as a window checks it. 409
+    ``main_write_forbidden`` on main; 404 ``view_not_found`` for a search's view the caller can't
+    read; 422 ``search_refused`` when the search can't run as asked (501 where the store has no
+    search)."""
+    from backend.app.services.versioning.import_export import property_job as pj
+
+    main = branch_id == "main"
+    if not main:
+        with _property_job_errors():
+            await svc.assert_branch_readable(graph_id=graph_id, branch_id=branch_id, viewer=viewer)
+            main = branch_id == await svc.main_branch_id(graph_id)
+    if main:
+        raise HTTPException(status_code=409, detail=_refusal_detail(
+            (409, "main_write_forbidden", "Bulk edits go to a draft; main changes only by publishing it.")))
+    target, recheck = body.target, None
+    if target.named is not None:
+        keys = list(dict.fromkeys(target.named))
+    else:
+        if not await _property_job_view_readable(session, ws_id, meta, target.view_id, user, claims):
+            raise HTTPException(status_code=404, detail=_refusal_detail(
+                (404, "view_not_found", "The view this search runs in isn't there, or you can't read it.")))
+        keys = await _property_sample_matches(session, ws_id, meta.get("data_source_id"), branch_id, user.id,
+                                              target, pj.SAMPLE_ROWS + 1)
+        recheck = (pj.edge_recheck if target.entity_kind == "edge" else pj.predicate_recheck)(
+            target.predicate.model_dump(mode="json", by_alias=True))
+    rows = await pj.read_sample(graph_id, branch_id, body.op.wire(), keys[:pj.SAMPLE_ROWS],
+                                entity_kind=target.entity_kind, recheck=recheck)
+    return {"rows": rows, "truncated": len(keys) > pj.SAMPLE_ROWS}
+
+
+class PropertyValuesRequest(_ApiModel):
+    key: str = Field(min_length=1, max_length=128)
+    target: PropertyJobTarget
+
+
+@router.post("/graphs/{graph_id}/branches/{branch_id}/property-jobs/preview/values")
+async def preview_property_job_values(
+    ws_id: str, graph_id: str, branch_id: str, body: PropertyValuesRequest,
+    user: User = Depends(requires(_MANAGE, workspace="ws_id")),
+    claims: PermissionClaims = Depends(get_permission_claims),
+    viewer: Viewer = Depends(viewer_ctx),
+    meta: dict = Depends(graph_in_workspace),
+    session: AsyncSession = Depends(get_db_session),
+    svc: GraphVersioningService = Depends(get_versioning_service),
+):
+    """The values ``key`` holds on the relationships a bulk job's target reaches, nothing written —
+    what a clean-up previews for relationships, as a view's catalog lists an entity's values (no
+    catalog counts a relationship's): its first ``VALUES_READ`` (400) named relationships, or a
+    Connections search's first page of them, read on the draft as a window reads them. ``property``:
+    as a catalog lists one (``key``, ``count``, ``kinds``, ``byEntityType`` — by relationship type —
+    and every value with how many hold it, ``values``), or null when none holds it; ``read``: how
+    many relationships were read (never a roll-up); ``truncated``: it reaches more. 422
+    ``entity_target`` for entities, whose values the view's catalog lists; otherwise refused as
+    ``…/preview/sample`` is."""
+    from backend.app.services.versioning.import_export import property_job as pj
+
+    target = body.target
+    if target.entity_kind != "edge":
+        raise HTTPException(status_code=422, detail=_refusal_detail(
+            (422, "entity_target", "An entity's values are the view's property catalog's.")))
+    main = branch_id == "main"
+    if not main:
+        with _property_job_errors():
+            await svc.assert_branch_readable(graph_id=graph_id, branch_id=branch_id, viewer=viewer)
+            main = branch_id == await svc.main_branch_id(graph_id)
+    if main:
+        raise HTTPException(status_code=409, detail=_refusal_detail(
+            (409, "main_write_forbidden", "Bulk edits go to a draft; main changes only by publishing it.")))
+    if target.named is not None:
+        keys = list(dict.fromkeys(target.named))
+    else:
+        if not await _property_job_view_readable(session, ws_id, meta, target.view_id, user, claims):
+            raise HTTPException(status_code=404, detail=_refusal_detail(
+                (404, "view_not_found", "The view this search runs in isn't there, or you can't read it.")))
+        keys = await _property_sample_matches(session, ws_id, meta.get("data_source_id"), branch_id, user.id,
+                                              target, pj.VALUES_READ + 1)
+    truncated = len(keys) > pj.VALUES_READ
+    values = await pj.read_edge_values(graph_id, branch_id, body.key, keys[:pj.VALUES_READ],
+                                       complete=not truncated)
+    return {**values, "truncated": truncated}
+
+
+@router.post("/graphs/{graph_id}/branches/{branch_id}/property-jobs", status_code=202,
+             dependencies=[Depends(require_feature("editModeEnabled"))])
+async def create_property_job(
+    ws_id: str, graph_id: str, branch_id: str, body: PropertyJobRequest,
+    idempotency_key: str = Header(alias="Idempotency-Key", min_length=8, max_length=128),
+    user: User = Depends(requires(_MANAGE, workspace="ws_id")),
+    claims: PermissionClaims = Depends(get_permission_claims),
+    meta: dict = Depends(graph_in_workspace),
+    session: AsyncSession = Depends(get_db_session),
+    ie=Depends(get_import_export_service),
+):
+    """Edit one property of many entities of a draft, as a job (202, with the job to follow at
+    ``…/property-jobs/{jobId}``): ``set``, ``fillEmpty``, ``remove``, ``rename`` or ``copy`` a key,
+    or clean up the values it holds (``replace``, ``normalize``, ``mapValues``, ``convert``),
+    over up to 20,000 entities named by id, or over everything a search matches in a view (or its
+    whole data source) — or the same over relationships (``edgeIds``, or a Connections search).
+    Written a window of 10,000 entities at a time, each window one commit on the draft, never on
+    main. The same Idempotency-Key answers with the same job. 409 ``job_active``
+    while an import or another bulk property job runs on the draft, ``property_name_ceiling``
+    when the graph can't take the key's name, ``main_write_forbidden`` for main; 422 for a job
+    that can't be made as asked (its ``code`` says why), 404 ``view_not_found``."""
+    if branch_id == "main":
+        raise HTTPException(status_code=409, detail=_refusal_detail(
+            (409, "main_write_forbidden", "Bulk edits go to a draft; main changes only by publishing it.")))
+    existing = await ie.find_property_job(graph_id=graph_id, branch_id=branch_id, actor=user.id,
+                                          key=idempotency_key)
+    if existing is None:
+        refusal = await _property_refusal(session, ws_id, meta, body, user, claims)
+        if refusal is None:
+            budget = await _property_name_budget(session, ws_id, meta, body.op)
+            refusal = _property_ceiling(budget) if budget["verdict"] == "refused" else None
+        if refusal is not None:
+            raise HTTPException(status_code=refusal[0], detail=_refusal_detail(refusal))
+        with _property_job_errors():
+            existing = (await ie.create_property_job(
+                workspace_id=ws_id, data_source_id=meta.get("data_source_id"), graph_id=graph_id,
+                branch_id=branch_id, actor=user.id, op=body.op.wire(), target=body.target.wire(),
+                message=body.message, key=idempotency_key, entity_kind=body.target.entity_kind))["job_id"]
+    return await ie.get_property_job(existing)
+
+
+@router.get("/graphs/{graph_id}/property-jobs/{job_id}")
+async def get_property_job(
+    ws_id: str, graph_id: str, job_id: str,
+    _user: User = Depends(requires(_MANAGE, workspace="ws_id")),
+    viewer: Viewer = Depends(viewer_ctx),
+    _meta: dict = Depends(graph_in_workspace),
+    svc: GraphVersioningService = Depends(get_versioning_service),
+    ie=Depends(get_import_export_service),
+):
+    """A bulk property job: where it has got (``phase``, ``progress`` 0..1, ``processed`` of
+    ``total``), and what it did (``summary``) — or why it stopped (``error``)."""
+    return await _readable_property_job(svc, ie, graph_id, job_id, viewer)
+
+
+@router.post("/graphs/{graph_id}/property-jobs/{job_id}/cancel")
+async def cancel_property_job(
+    ws_id: str, graph_id: str, job_id: str,
+    _user: User = Depends(requires(_MANAGE, workspace="ws_id")),
+    viewer: Viewer = Depends(viewer_ctx),
+    _meta: dict = Depends(graph_in_workspace),
+    svc: GraphVersioningService = Depends(get_versioning_service),
+    ie=Depends(get_import_export_service),
+):
+    """Stop a bulk property job that hasn't ended. A queued one never starts; a running one stops
+    after the window it is writing, and the windows it wrote stay on the draft (its summary says
+    so). One that already ended is left as it is. Answers with the job."""
+    await _readable_property_job(svc, ie, graph_id, job_id, viewer)
+    with _property_job_errors():
+        await ie.cancel_property_job(job_id, actor=viewer.actor)
+    return await ie.get_property_job(job_id)
+
+
+@router.post("/graphs/{graph_id}/property-jobs/{job_id}/undo", status_code=202,
+             dependencies=[Depends(require_feature("editModeEnabled"))])
+async def undo_property_job(
+    ws_id: str, graph_id: str, job_id: str,
+    idempotency_key: str = Header(alias="Idempotency-Key", min_length=8, max_length=128),
+    user: User = Depends(requires(_MANAGE, workspace="ws_id")),
+    viewer: Viewer = Depends(viewer_ctx),
+    meta: dict = Depends(graph_in_workspace),
+    svc: GraphVersioningService = Depends(get_versioning_service),
+    ie=Depends(get_import_export_service),
+):
+    """Undo a bulk property job that has ended (202, with the undo — itself a job to follow at
+    ``…/property-jobs/{jobId}``): on its draft, each entity its windows wrote is put back as it was
+    before them, from the draft's history, where it still holds what the job wrote; one changed
+    since is left as it is and listed (``changed_since``). A cancelled or failed job's windows are
+    undone too. The same Idempotency-Key answers with the same undo. 409 ``job_active`` while an
+    import or a bulk property job (this one included) runs on the draft, ``branch_closed``,
+    ``job_published`` once a publish took any of it to main, ``already_undone`` (its ``jobId``:
+    the undo); 422 ``nothing_to_undo`` for a job that wrote nothing, ``undo_of_undo``."""
+    source = await _readable_property_job(svc, ie, graph_id, job_id, viewer)
+    with _property_job_errors():
+        created = await ie.create_undo_job(
+            workspace_id=ws_id, data_source_id=meta.get("data_source_id"), graph_id=graph_id,
+            job_id=source["jobId"], actor=user.id, key=idempotency_key)
+    return await ie.get_property_job(created["job_id"])
+
+
+@router.get("/graphs/{graph_id}/property-jobs/{job_id}/refused")
+async def property_job_refused(
+    ws_id: str, graph_id: str, job_id: str,
+    format: Literal["csv"] = Query("csv"),
+    _user: User = Depends(requires(_MANAGE, workspace="ws_id")),
+    viewer: Viewer = Depends(viewer_ctx),
+    _meta: dict = Depends(graph_in_workspace),
+    svc: GraphVersioningService = Depends(get_versioning_service),
+    ie=Depends(get_import_export_service),
+):
+    """Every entity a bulk property job did not write as asked, and why — ``missing``,
+    ``deleted_in_draft``, ``conflict``, ``unconvertible``, ``write_refused`` — as CSV: urn, entityId,
+    reason, detail."""
+    await _readable_property_job(svc, ie, graph_id, job_id, viewer)
+    return StreamingResponse(await ie.property_refused_rows(job_id), media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition": f'attachment; filename="refused-{job_id}.csv"',
+                                      "Cache-Control": "no-store"})
+
+
+#: Relationships one read names: what the relationship drawer compares and edits at once.
+_EDGE_READ_MAX = 1000
+
+
+class EdgeReadRef(_ApiModel):
+    """A relationship by its id — and, for one the canvas names by another id (a trace's), its
+    ends (urns) and type."""
+    id: str = Field(min_length=1, max_length=4352)
+    source: Optional[str] = Field(default=None, max_length=2048)
+    target: Optional[str] = Field(default=None, max_length=2048)
+    edge_type: Optional[str] = Field(default=None, alias="edgeType", max_length=256)
+
+
+class EdgeReadRequest(_ApiModel):
+    refs: List[EdgeReadRef] = Field(min_length=1, max_length=_EDGE_READ_MAX)
+
+
+@router.post("/graphs/{graph_id}/edges/read")
+async def read_edges(
+    ws_id: str, graph_id: str, body: EdgeReadRequest,
+    branch_id: Optional[str] = Query(None, alias="branchId"),
+    _user: User = Depends(requires(_READ, workspace="ws_id")),
+    _meta: dict = Depends(graph_in_workspace),
+    viewer: Viewer = Depends(viewer_ctx),
+    svc: GraphVersioningService = Depends(get_versioning_service),
+    ie=Depends(get_import_export_service),
+):
+    """Up to 1,000 relationships as the line being read has them (a draft: main where it began,
+    then its own changes) — each one's entity id, type, ends, properties and token (``version``,
+    the ``baseVersion`` an edit of it is sent with) — and the refs that name none: ``deleted`` in
+    the draft, or ``missing``. What the relationship drawer compares several relationships by."""
+    branch_id = None if branch_id == "main" else branch_id
+    await _assert_line_readable(svc, graph_id, branch_id, viewer)
+    with _domain_errors():
+        return await ie.read_edges(graph_id=graph_id, branch_id=branch_id,
+                                   refs=[r.model_dump(by_alias=True) for r in body.refs])
 
 
 # --------------------------------------------------------------------------- #

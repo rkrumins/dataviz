@@ -6,7 +6,7 @@
 import { useCallback } from 'react'
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as api from '@/services/versioningApiService'
-import type { BranchStatusFilter, ChangeListFilter, ChangeListOrigin, DraftLevel, DraftRole, DraftsPolicyChange, PullRequest, ResolutionMap, ReviewInboxParams, StageOp, Watermark } from '@/services/versioningApiService'
+import type { BranchStatusFilter, ChangeListFilter, ChangeListOrigin, DraftLevel, DraftRole, PullRequest, ResolutionMap, ReviewInboxCounts, ReviewInboxPage, ReviewInboxParams, StageOp, Watermark } from '@/services/versioningApiService'
 import { INBOX_QUERY_KEY } from '@/hooks/useInbox'
 import { workspaceService } from '@/services/workspaceService'
 import { SYNC_STATUS_KEY } from '@/features/sync-status/useSyncStatus'
@@ -191,17 +191,6 @@ export function useDataSourceDraftsPolicy(wsId?: string, dataSourceId?: string |
   })
 }
 
-/** The workspace's own drafts and reviews settings, which its data sources follow unless they set
- *  their own. Its key prefixes theirs, so invalidating it refreshes them too. */
-export function useWorkspaceDraftsPolicy(wsId?: string) {
-  return useQuery({
-    queryKey: [...VERSIONING_KEYS.all, 'draftsPolicy', wsId] as const,
-    queryFn: () => api.getWorkspaceDraftsPolicy(wsId!),
-    enabled: !!wsId,
-    staleTime: 60_000,
-  })
-}
-
 /** The workspace's open drafts whose owner left, for a workspace admin to hand on. No `wsId` for
  *  anyone else: the server would refuse them. */
 export function useDraftsWhoseOwnerLeft(wsId?: string | null) {
@@ -243,12 +232,21 @@ function expectCatchUp(wsId?: string, graphId?: string | null) {
  *  waits for room there); and, for a short window after main advanced, while merely behind — until the
  *  projection has had its chance to start. A recorded failure ends that window early, but keeps a
  *  slow poll while behind: the projector retries after its backoff, and only a fresh read shows
- *  the route back on FalkorDB. */
+ *  the route back on FalkorDB. While a new version is built beside the key that serves (a rebuild
+ *  or a move, which leave the graph in sync until they switch), at least every 15 s. */
 export function watermarkPollInterval(
-  d: Pick<Watermark, 'fresh' | 'status' | 'lastError'> | undefined, force: boolean, advancedAt: number | undefined, now: number,
-  outSince?: number,
+  d: Pick<Watermark, 'fresh' | 'status' | 'lastError' | 'candidate'> | undefined, force: boolean,
+  advancedAt: number | undefined, now: number, outSince?: number,
 ): number | false {
   if (force) return 3_000
+  const every = behindPollInterval(d, advancedAt, now, outSince)
+  return d?.candidate && (every === false || every > 15_000) ? 15_000 : every
+}
+
+function behindPollInterval(
+  d: Pick<Watermark, 'fresh' | 'status' | 'lastError'> | undefined, advancedAt: number | undefined, now: number,
+  outSince?: number,
+): number | false {
   if (!d || d.fresh !== false) return false
   // A load or a wait for room can go on for long: after a few minutes, once a minute.
   if ((d.status === 'rehydrating' || d.status === 'waiting_capacity') && outSince !== undefined
@@ -579,14 +577,36 @@ export const changeListStale = (origin?: ChangeListOrigin | null) =>
 /** Rows a change list page holds. */
 export const CHANGE_LIST_PAGE = 100
 
+/** How long a change list the server is still preparing is asked for again, from a fetch's first
+ *  try, before it shows as failed — with a Try again, which is a new fetch with a budget of its own. */
+export const CHANGE_LIST_RETRY_BUDGET_MS = 180_000
+
+// When each fetch of a change list began, by the abort signal React Query hands all of its tries.
+const fetchBegan = new WeakMap<AbortSignal, number>()
+
+/** One try of a change-list fetch: what it throws says when the fetch began, so
+ *  {@link changeListRetry} keeps to its budget however long each try took. */
+export async function changeListTry<T>(signal: AbortSignal, call: () => Promise<T>): Promise<T> {
+  if (!fetchBegan.has(signal)) fetchBegan.set(signal, Date.now())
+  try {
+    return await call()
+  } catch (err) {
+    if (err && typeof err === 'object') (err as { fetchBegan?: number }).fetchBegan = fetchBegan.get(signal)
+    throw err
+  }
+}
+
 /** A change list the server is still preparing answers busy (503) or outlasts the request (504),
  *  or the connection drops ("Failed to fetch") — and the server goes on building it, then keeps
- *  it for every reader. So it is asked again, for up to about three minutes, rather than shown as
- *  failed; anything else is asked once more, as every query is. */
+ *  it for every reader. So it is asked again rather than shown as failed: for
+ *  {@link CHANGE_LIST_RETRY_BUDGET_MS} from the fetch's first try where the try said when that was
+ *  ({@link changeListTry}), else up to 24 times. Anything else is asked once more, as every query is. */
 export function changeListRetry(failureCount: number, error: unknown): boolean {
   const status = (error as { status?: number } | null)?.status
   const preparing = status === 503 || status === 504 || error instanceof TypeError
-  return failureCount < (preparing ? 24 : 1)
+  if (!preparing) return failureCount < 1
+  const began = (error as { fetchBegan?: number }).fetchBegan
+  return began != null ? Date.now() - began < CHANGE_LIST_RETRY_BUDGET_MS : failureCount < 24
 }
 
 export const changeListRetryDelay = (attempt: number) => Math.min(8_000, 1_000 * 2 ** attempt)
@@ -598,14 +618,15 @@ export const CHANGE_LIST_RETRY = { retry: changeListRetry, retryDelay: changeLis
 export function useChangeSummary(wsId?: string, graphId?: string | null, origin?: ChangeListOrigin | null) {
   return useQuery({
     queryKey: [...VERSIONING_KEYS.changeList(wsId, graphId, origin), 'summary'],
-    queryFn: () => api.getChangeSummary(wsId!, graphId!, origin!),
+    queryFn: ({ signal }) => changeListTry(signal, () => api.getChangeSummary(wsId!, graphId!, origin!)),
     enabled: !!wsId && !!graphId && !!origin,
     staleTime: changeListStale(origin),
     ...CHANGE_LIST_RETRY,
   })
 }
 
-/** A change list a page at a time, narrowed by `filter`; `fetchNextPage` follows the server's offset.
+/** A change list a page at a time, narrowed by `filter`; `fetchNextPage` follows the server's offset,
+ *  or — a draft too large to list, in the order it was saved — its cursor.
  *  `summary`: each row says what it changed; `paths`: where it sits. */
 export function useChangeEntries(
   wsId: string | undefined, graphId: string | null | undefined, origin: ChangeListOrigin | null | undefined,
@@ -616,9 +637,11 @@ export function useChangeEntries(
     queryKey: [...VERSIONING_KEYS.changeList(wsId, graphId, origin), 'entries', filter.kind ?? 'all',
       (filter.statuses ?? []).join(','), filter.type ?? '', (filter.q ?? '').trim(), summary ? 'summary' : 'plain',
       paths ? 'paths' : 'flat'],
-    queryFn: ({ pageParam }) => api.getChangeEntries(wsId!, graphId!, origin!, filter, pageParam, CHANGE_LIST_PAGE, summary, paths),
-    initialPageParam: 0,
-    getNextPageParam: (last) => (last.hasMore ? last.offset + last.entries.length : undefined),
+    queryFn: ({ pageParam, signal }) => changeListTry(signal,
+      () => api.getChangeEntries(wsId!, graphId!, origin!, filter, pageParam, CHANGE_LIST_PAGE, summary, paths)),
+    initialPageParam: { offset: 0 } as api.ChangeListPageParam,
+    getNextPageParam: (last): api.ChangeListPageParam | undefined => (!last.hasMore ? undefined
+      : last.order === 'saved' && last.cursor ? { cursor: last.cursor } : { offset: last.offset + last.entries.length }),
     enabled: enabled && !!wsId && !!graphId && !!origin,
     staleTime: changeListStale(origin),
     ...CHANGE_LIST_RETRY,
@@ -641,7 +664,7 @@ export function useChangeEntry(
 export function useChangeIndex(wsId?: string, graphId?: string | null, origin?: ChangeListOrigin | null) {
   return useQuery({
     queryKey: [...VERSIONING_KEYS.changeList(wsId, graphId, origin), 'index'],
-    queryFn: () => api.getChangeIndex(wsId!, graphId!, origin!),
+    queryFn: ({ signal }) => changeListTry(signal, () => api.getChangeIndex(wsId!, graphId!, origin!)),
     enabled: !!wsId && !!graphId && !!origin,
     staleTime: changeListStale(origin),
     ...CHANGE_LIST_RETRY,
@@ -694,26 +717,47 @@ export const REVIEW_INBOX_PAGE = 25
 
 /** One queue of the review inbox, page by page ("Load more"), searched and filtered on the server.
  *  While another queue or filter loads, the last one stays on screen. */
-export function useReviewInbox(wsId: string | undefined, params: Omit<ReviewInboxParams, 'limit' | 'offset'>) {
-  return useInfiniteQuery({
-    queryKey: VERSIONING_KEYS.reviewInbox(wsId, params),
-    queryFn: ({ pageParam }) => api.getReviewInbox(wsId!, { ...params, limit: REVIEW_INBOX_PAGE, offset: pageParam }),
+/** The Review Center's scope when it spans every workspace the reader can read. */
+const ALL_WORKSPACES = '*'
+
+/** One workspace's inbox — or, with `wsId` null, the reader's reviews across every workspace
+ *  they can read (the Review Center). `undefined` waits for the workspace to be known. */
+export function useReviewInbox(wsId: string | null | undefined, params: Omit<ReviewInboxParams, 'limit' | 'offset'>) {
+  return useInfiniteQuery<ReviewInboxPage>({
+    queryKey: VERSIONING_KEYS.reviewInbox(wsId ?? ALL_WORKSPACES, params),
+    queryFn: ({ pageParam }) => {
+      const page = { ...params, limit: REVIEW_INBOX_PAGE, offset: pageParam as number }
+      return wsId === null ? api.getReviewCenter(page) : api.getReviewInbox(wsId!, page)
+    },
     initialPageParam: 0,
     getNextPageParam: (last, pages) => {
       const loaded = pages.reduce((n, p) => n + p.items.length, 0)
       return last.items.length > 0 && loaded < last.total ? loaded : undefined
     },
-    enabled: !!wsId && !!params.queue,
+    enabled: wsId !== undefined && wsId !== '' && !!params.queue,
     placeholderData: keepPreviousData,
     staleTime: 15_000,
     refetchOnWindowFocus: true,
   })
 }
 
+/** Counts across every workspace the reader can read, with each workspace's own — the sidebar's
+ *  Reviews badge and the Review Center's workspace picker. Read again every minute. */
+export function useReviewCenterCounts(enabled = true) {
+  return useQuery({
+    queryKey: VERSIONING_KEYS.reviewInboxCounts(ALL_WORKSPACES),
+    queryFn: () => api.getReviewCenterCounts(),
+    enabled,
+    staleTime: 15_000,
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: true,
+  })
+}
+
 /** Each review-inbox queue's count and unread count — the Reviews badge — read again every minute. */
 export function useReviewInboxCounts(wsId?: string | null, enabled = true) {
-  return useQuery({
-    queryKey: VERSIONING_KEYS.reviewInboxCounts(wsId),
+  return useQuery<ReviewInboxCounts>({
+    queryKey: VERSIONING_KEYS.reviewInboxCounts(wsId ?? undefined),
     queryFn: () => api.getReviewInboxCounts(wsId!),
     enabled: !!wsId && enabled,
     staleTime: 15_000,
@@ -914,6 +958,46 @@ export function useDecideBootstrapDuplicates(wsId: string, dataSourceId: string)
   })
 }
 
+/** A page at a time of what a paused copy held for review — `copies` (connections the source holds
+ *  more than once) or `values` — narrowed by `q`. */
+export function useBootstrapReview<K extends 'copies' | 'values'>(
+  wsId: string, dataSourceId: string, kind: K, q = '', opts: { enabled?: boolean } = {},
+) {
+  return useInfiniteQuery({
+    queryKey: [...VERSIONING_KEYS.bootstrap(wsId, dataSourceId), 'review', kind, q.trim()],
+    queryFn: ({ pageParam }) => api.getBootstrapReview(wsId, dataSourceId, {
+      kind, after: pageParam, limit: 50, q }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.next,
+    enabled: opts.enabled ?? true,
+  })
+}
+
+/** Save how one held connection is copied (null: back to the review's rule). */
+export function useSaveBootstrapReviewChoice(wsId: string, dataSourceId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ entityId, choice }: { entityId: string; choice: api.BootstrapReviewChoice | null }) =>
+      api.saveBootstrapReviewChoice(wsId, dataSourceId, entityId, choice),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: [...VERSIONING_KEYS.bootstrap(wsId, dataSourceId), 'review'] })
+    },
+  })
+}
+
+/** Decide a paused copy's review (pass the review's `fingerprint`), so it carries on. Refetched on a
+ *  refusal too, as a duplicates decision is: the user must see what the copy holds now. */
+export function useDecideBootstrapReview(wsId: string, dataSourceId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ reason, ...body }: Parameters<typeof api.decideBootstrapReview>[2] & { reason?: string }) =>
+      api.decideBootstrapReview(wsId, dataSourceId, body, { reason }),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: VERSIONING_KEYS.bootstrap(wsId, dataSourceId) })
+    },
+  })
+}
+
 export function useAbandonBootstrap(wsId: string, dataSourceId: string) {
   const qc = useQueryClient()
   return useMutation({
@@ -1017,25 +1101,6 @@ function invalidateBranchMembers(qc: ReturnType<typeof useQueryClient>, wsId: st
   qc.invalidateQueries({ queryKey: VERSIONING_KEYS.resolve(wsId) })
 }
 
-/** Change the workspace's drafts and reviews settings (workspace admins). Refreshes its policy and
- *  every data source's, which follow it. */
-export function useSetWorkspaceDraftsPolicy(wsId: string) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (change: DraftsPolicyChange) => api.putWorkspaceDraftsPolicy(wsId, change),
-    onSuccess: () => qc.invalidateQueries({ queryKey: [...VERSIONING_KEYS.all, 'draftsPolicy', wsId] }),
-  })
-}
-
-/** Change one data source's own drafts and reviews settings (workspace admins). */
-export function useSetDataSourceDraftsPolicy(wsId: string, dataSourceId: string) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (change: DraftsPolicyChange) => api.putDataSourceDraftsPolicy(wsId, dataSourceId, change),
-    onSuccess: () => qc.invalidateQueries({ queryKey: [...VERSIONING_KEYS.all, 'draftsPolicy', wsId, dataSourceId] }),
-  })
-}
-
 /** Pull the latest main into a draft ("update branch"). Returns the RebaseResponse so the caller can
  *  open the conflict resolver when `clean === false`; on a clean pull it refreshes the draft views. */
 export function usePullLatestDraft(wsId: string, graphId: string) {
@@ -1099,10 +1164,11 @@ export function usePublishBranch(wsId: string, graphId: string) {
   return useMutation({
     mutationFn: (v: { branchId: string; message: string; resolutions?: ResolutionMap }) =>
       api.publishBranch(wsId, graphId, v.branchId, { message: v.message, resolutions: v.resolutions }),
-    onSuccess: () => {
+    onSuccess: (res) => {
       // Version control is a headline feature with no usage signal until now:
-      // Analytics could see branches exist, never that anyone shipped one.
-      recordEvent('version.published')
+      // Analytics could see branches exist, never that anyone shipped one. A publish that changed
+      // nothing (`unchanged`: main held its changes already) shipped nothing.
+      if (res.outcome === 'published') recordEvent('version.published')
       qc.invalidateQueries({ queryKey: VERSIONING_KEYS.branches(wsId, graphId) })
       // Refresh ALL commit-log scopes by prefix — the new squash commit must show in History's
       // "This view" / "Whole graph" (viewCommits) and per-branch (commits) lists without a reload.

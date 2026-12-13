@@ -6,8 +6,10 @@ runner (``TransferRunner`` / ``BootstrapRunner``) — against Postgres (graphver
 DB that holds the default ``database`` object store) and a live FalkorDB, and measures what the
 plan's targets (§9) are written in:
 
-  statements    every SQL statement the process sent (``before_cursor_execute``), by verb
+  statements    every SQL statement the process sent (``before_cursor_execute``), by verb, and
+                their seconds summed over the connections
   FalkorDB      queries and seconds, per statement template
+  pauses        the seconds the projector paused between its writes, giving reads their turn
   peak RSS      sampled while the job runs, and the process high-water mark (getrusage)
   loop lag      a task ticking every 20 ms: p50/p99/max, and the worst per phase. The job runs on
                 the same loop, so this is how long its work holds a worker's loop — or, in the dev
@@ -15,7 +17,9 @@ plan's targets (§9) are written in:
   object store  bytes written and read, and ``open_stream`` calls
   publish lock  how long ``_lock_graph``'s advisory lock is waited for and held
   windows       each unit of work's duration, per kind; flagged when the last decile is more than
-                20% slower than the first (work that grows with what is already there)
+                20% slower than the first (work that grows with what is already there) — and, for
+                a bulk property job's windows, the SQL statements each one sent
+  field checks  how long a publish spent judging its values by their fields' rules, page by page
 
 Usage, from the repository root, with the backend's environment (MANAGEMENT_DB_URL, FALKORDB_HOST,
 FALKORDB_PORT; OBJECT_STORE_BACKEND picks the store, ``database`` by default)::
@@ -26,6 +30,15 @@ FALKORDB_PORT; OBJECT_STORE_BACKEND picks the store, ``database`` by default)::
   python -m backend.scripts.bench_versioning run publish --check
   python -m backend.scripts.bench_versioning run project --check
   python -m backend.scripts.bench_versioning run export --check
+  python -m backend.scripts.bench_versioning run project --full --keep --label rebuild
+  python -m backend.scripts.bench_versioning run property --check
+  python -m backend.scripts.bench_versioning run draft-search --check
+  python -m backend.scripts.bench_versioning run draft-read --route postgres --check
+  python -m backend.scripts.bench_versioning run undo --check
+  python -m backend.scripts.bench_versioning run property --check
+  python -m backend.scripts.bench_versioning run publish --field-rules fail --check
+  python -m backend.scripts.bench_versioning run publish --field-rules hold --check
+  python -m backend.scripts.bench_versioning run roundtrip --cycles 3 --check
   python -m backend.scripts.bench_versioning gen-package --nodes 100000 --edges 100000 \\
       --offset 100000 --out /tmp/p100k_b.zip
   python -m backend.scripts.bench_versioning run import --package /tmp/p100k_b.zip --target published --check
@@ -42,6 +55,25 @@ state file (``--state``) for the next run to pick up, and appends its result the
 writes every result as one Markdown table. Run each job in its own process: peak RSS is per process.
 ``--check`` exits non-zero when a target is missed (the targets are the plan's, for 100k+100k).
 
+``run roundtrip`` is the full-update round trip a person or a script makes on a published graph:
+each cycle exports main as NDJSON, changes one property of every node and edge in the file
+(``bench_rev``), imports it back into a new draft by ``entity_id``, publishes it and projects the
+published window into FalkorDB on top of the graph as the cycle before left it. Every stage is
+measured on its own, and the last cycle is held to within 20% of the first: a stage that costs what
+the graph's history holds, rather than what the rows it changes cost, grows from cycle to cycle.
+
+After the published graph: ``run property`` opens a new draft of it and gives every node a
+property there by a bulk property job (``--op set`` writes ``bench_owner``; ``--op rename`` moves
+``owner`` to it), and that draft is the state's draft from then on. ``run draft-search`` reads the
+draft's rule counts and property catalog as the draft-aware search answers them, over the FalkorDB
+key ``run project --keep`` left of the published graph. ``run undo`` undoes that job, a window
+per commit it wrote, and checks a sample of the draft's nodes holds what it held before; an undone
+draft reads as the published graph, so a draft to search or publish is another ``run property``'s.
+``run publish --field-rules hold`` publishes the draft with a required ``bench_owner`` field on
+every type, so every page's field check runs and passes; ``--field-rules fail`` makes the
+attributes' ``bench_owner`` a number field, which the job's text breaks, so the publish is refused
+(409) and must count every attribute.
+
 What is NOT the production path, and why:
 * ``run export`` builds the views' file from a bench view (there are no views in the management DB
   to seal); the bundle is a few KB of the job's work, the data is everything else.
@@ -50,6 +82,21 @@ What is NOT the production path, and why:
   touches that follow a publish there are left out (they are per-publish, not per-entity).
 * ``run seed``/``run bootstrap`` use the env FalkorDB instance (no provider registry) and no
   rollup rebuild (a bench graph has no rollups).
+* ``run property``'s targets hook streams every live node's urn of ``main`` from the versioned
+  store (``Snapshot.iter_live``), where the API's exports the job's search (``POST
+  /search/exports``) and reads its file back; and its windows, and ``run undo``'s, are written
+  with the ``--containment-types`` given here and no ontology rules, where the API reads the data
+  source's.
+* ``run draft-search`` calls the draft provider's search methods as ``AdvancedSearchService``'s
+  ``counts`` and ``catalog`` call them, over a ``FalkorDBProvider`` of the key (env instance, no
+  provider registry), in the whole data source's scope (no view to resolve). ``main``'s counts and
+  catalog are read to the end first, as ``main``'s own readers leave them (their requests are
+  reported apart), so the draft's requests are the draft's correction.
+* ``run draft-read`` calls the draft's provider as ``ContextEngine`` builds it for a draft, without
+  the engine: no ontology to resolve (the bench's containment and lineage types are given), and
+  no answer cache, so every read is a first read, as after the draft changed.
+* ``run publish --field-rules`` gives the publish its field rules here, where the API's hook reads
+  them from the data source's ontology; a refusal is the job's answer, as the API's hook gives it.
 * ``e2e`` does not kill or terminate lane workers (``--kill``/``--term`` in the plan): that needs
   the workers' processes, which a client of the HTTP API does not have.
 """
@@ -104,6 +151,46 @@ TARGETS: Dict[str, List[Tuple[str, str, Any, str]]] = {
              ("rss_peak_mb", "<", 300, "RSS <300 MB"),
              ("falkor_eq_pg", "==", True, "FalkorDB == Postgres"),
              ("loop_max_ms", "<=", 500, "job-loop max lag ≤500 ms")],
+    "readmodes": [("read_errors", "==", 0, "no read failed, in any mode"),
+                  ("falkor_eq_pg", "==", True, "FalkorDB == Postgres after every mode"),
+                  ("beside_exact", "==", True, "switch when ready: one whole version at a time")],
+    # Held at any size: a window is PROPERTY_JOB_WINDOW entities, a request a page of the draft's.
+    # A window sent 45 statements at 10k and at 100k: 100 leaves room for the lease's heartbeats.
+    "property": [("rss_peak_mb", "<=", 512, "RSS ≤512 MB"),
+                 ("window_max_s", "<=", 15, "no window >15 s"),
+                 ("window_statements_max", "<=", 100, "≤100 SQL statements a window"),
+                 ("changed_all", "==", True, "every node changed")],
+    # A window per commit the job wrote: as the commit wrote it, as it was before, as it is now.
+    "undo": [("rss_peak_mb", "<=", 512, "RSS ≤512 MB"),
+             ("window_max_s", "<=", 15, "no window >15 s"),
+             ("window_statements_max", "<=", 100, "≤100 SQL statements a window"),
+             ("changed_all", "==", True, "every node the job changed put back"),
+             ("restored_ok", "==", True, "a sample holds what it held before the job")],
+    # The full-update round trip at 100k + 100k: export main, change one property of every node and
+    # edge in the file, import it back by entity_id, publish, project. Its stages must cost what the
+    # rows they change cost, not what the graph's history holds: the last cycle within 20% of the
+    # first. The cycles run in one process, as a worker's jobs do, and its peak is a publish's: 200k
+    # changes squash in one batch (SQUASH_PAGED_ABOVE). Three cycles peaked at 744 MB, and at 879 MB
+    # while the process kept each import's change list.
+    "roundtrip": [("import_s", "<=", 90, "import of 200k updates ≤90 s"),
+                  ("publish_s", "<=", 30, "publish of 200k updates ≤30 s"),
+                  ("lock_hold_s", "<=", 30, "publish lock held ≤30 s"),
+                  ("project_s", "<=", 45, "projection of 200k updates ≤45 s"),
+                  ("cycle_growth", "<", 0.2, "last cycle within 20% of the first"),
+                  ("rss_peak_mb", "<=", 800, "RSS ≤800 MB"),
+                  ("falkor_eq_pg", "==", True, "FalkorDB == Postgres every cycle"),
+                  ("values_ok", "==", True, "every entity holds the cycle's value in FalkorDB")],
+    # A draft opened on the canvas, at any size: its first paint and each expand as Published's
+    # would be, in a web process's memory, and no read failing.
+    "draft-read": [("read_errors", "==", 0, "no read failed"),
+                   ("first_paint_s", "<=", 5, "first paint ≤5 s"),
+                   ("expand_max_s", "<=", 3, "expand ≤3 s"),
+                   ("rss_peak_mb", "<=", 512, "RSS ≤512 MB")],
+    "draft-search": [("requests", "<=", 60, "answered within 60 requests"),
+                     ("answered_ok", "==", True, "exact, or main's with the cutoff note past it"),
+                     ("rss_peak_mb", "<=", 512, "RSS ≤512 MB")],
+    "publish-fields": [("rss_peak_mb", "<=", 1024, "RSS ≤1 GB"),
+                       ("refusal_ok", "==", True, "refused only as the rules ask, counting all")],
     "bootstrap": [("pause_s", "<=", 10, "pauses ≤10 s"),
                   ("version_rows_at_pause", "==", 0, "0 version rows at the pause"),
                   ("after_decision_s", "<=", 120, "≤2 min after the decision"),
@@ -187,6 +274,37 @@ class CountingStore:
         return counted()
 
 
+def _family(statement: str) -> str:
+    """A statement's family: its opening words, the table and columns named, without its bind
+    values — what sums the cost of one kind of statement over every batch that sent it."""
+    return " ".join(statement.split())[:90]
+
+
+async def _server_counters() -> Optional[Dict[str, float]]:
+    """Postgres' cumulative counters this run's delta is taken from: WAL written (MB) and its full
+    page images, and the database's blocks read from outside shared buffers and found in them. Best
+    effort: None when they can't be read."""
+    import asyncpg
+
+    from backend.app.services.versioning import config
+    url = config.graphver_db_url().replace("+asyncpg", "")
+    try:
+        conn = await asyncpg.connect(url)
+    except Exception:
+        return None
+    try:
+        wal = await conn.fetchrow("SELECT wal_bytes, wal_fpi, wal_records FROM pg_stat_wal")
+        blk = await conn.fetchrow("SELECT blks_read, blks_hit FROM pg_stat_database "
+                                  "WHERE datname = current_database()")
+        return {"wal_mb": float(wal["wal_bytes"]) / 2 ** 20, "wal_fpi": float(wal["wal_fpi"]),
+                "wal_records": float(wal["wal_records"]), "blks_read": float(blk["blks_read"]),
+                "blks_hit": float(blk["blks_hit"])}
+    except Exception:
+        return None
+    finally:
+        await conn.close()
+
+
 class Probes:
     """What one run measures. Installed by :func:`probing` for the run's measured part and
     removed after, so runs (and tests) never see each other's patches or counts."""
@@ -197,6 +315,8 @@ class Probes:
         self.phase = "start"
         self.marks: List[Tuple[str, float]] = [("start", self.started)]
         self.windows: Dict[str, List[float]] = {}
+        self.window_statements: Dict[str, List[int]] = {}
+        self.field_checks: List[float] = []
         self.statements: Dict[str, int] = {}
         self.falkor: Dict[str, List[float]] = {}
         self.lags: List[float] = []
@@ -207,6 +327,15 @@ class Probes:
         self._store_at = self._store_end = store.counters() if store is not None else None
         self._patches: List[Tuple[Any, str, Any]] = []
         self.slowest: List[Tuple[float, str, str]] = []
+        self.sql_secs = 0.0                 # every statement's time, summed over the connections
+        self.paused = 0.0                   # the projector's pauses between writes (``_pace``)
+        self.cpu_started = time.process_time()      # this process's CPU, every thread's
+        self.cpu_ended: Optional[float] = None
+        self.families: Dict[str, List[float]] = {}  # statement family -> [count, secs]
+        self.falkor_header = 0.0            # building a query's CYPHER parameter header, in Python
+        self.falkor_server = 0.0            # what FalkorDB reports it spent running the queries
+        self.server_at: Optional[Dict[str, float]] = None   # Postgres' counters (``_server_counters``)
+        self.server_end: Optional[Dict[str, float]] = None
         # One bound method each: what ``event.remove`` matches.
         self._sql, self._sql_done = self._on_sql, self._after_sql
 
@@ -230,6 +359,10 @@ class Probes:
     def _after_sql(self, conn, _cursor, statement, *_args) -> None:
         """Keep the slowest statements (their opening words, the phase they ran in)."""
         secs = time.monotonic() - conn.info.pop("bench_sql_at", time.monotonic())
+        self.sql_secs += secs
+        family = self.families.setdefault(_family(statement), [0, 0.0])
+        family[0] += 1
+        family[1] += secs
         if len(self.slowest) < 5 or secs > self.slowest[-1][0]:
             self.slowest.append((secs, self.phase, " ".join(statement.split())[:160]))
             self.slowest.sort(key=lambda row: -row[0])
@@ -242,11 +375,14 @@ class Probes:
 
     def install(self) -> None:
         from falkordb.asyncio.graph import AsyncGraph
+        from falkordb.graph import Graph
         from sqlalchemy import event
         from sqlalchemy.engine import Engine
 
+        from backend.app.services.versioning import projection
         from backend.app.services.versioning.bootstrap_worker import BootstrapRunner
         from backend.app.services.versioning.import_export.import_worker import ImportWorker
+        from backend.app.services.versioning.import_export.property_job import PropertyJobWorker
         from backend.app.services.versioning.job_lease import Lease
         from backend.app.services.versioning.service import GraphVersioningService
 
@@ -258,12 +394,35 @@ class Probes:
             async def _query(graph, q, *args, **kwargs):
                 t = time.monotonic()
                 try:
-                    return await original(graph, q, *args, **kwargs)
+                    res = await original(graph, q, *args, **kwargs)
+                    # Its "internal execution time" statistic, read from the raw lines: the
+                    # projector's connections answer bytes, which ``run_time_ms`` can't parse.
+                    for stat in getattr(res, "_raw_stats", None) or ():
+                        line = stat.decode() if isinstance(stat, bytes) else str(stat)
+                        if "internal execution time" in line:
+                            with contextlib.suppress(ValueError, IndexError):
+                                probes.falkor_server += float(line.split(": ")[1].split(" ")[0]) / 1000
+                    return res
                 finally:
                     entry = probes.falkor.setdefault(" ".join(q.split())[:72], [0, 0.0])
                     entry[0] += 1
                     entry[1] += time.monotonic() - t
             return _query
+
+        def header(original):
+            def _build_params_header(graph, params):
+                t = time.monotonic()
+                try:
+                    return original(graph, params)
+                finally:
+                    probes.falkor_header += time.monotonic() - t
+            return _build_params_header
+
+        def paced(original):
+            async def _sleep(secs, *args, **kwargs):
+                probes.paused += secs
+                return await original(secs, *args, **kwargs)
+            return _sleep
 
         def checkpoint(original):
             # Every job names its phase in its fenced checkpoints (import: parse/nodes/edges,
@@ -283,10 +442,10 @@ class Probes:
             return _next_window
 
         def import_kind(original):
-            async def _window(worker, job_id, kind, after):
+            async def _window(worker, job_id, kind, after, **kwargs):
                 worker._bench_kind = f"{kind}s"
                 probes.mark(worker._bench_kind)
-                return await original(worker, job_id, kind, after)
+                return await original(worker, job_id, kind, after, **kwargs)
             return _window
 
         def import_stage(original):
@@ -315,6 +474,29 @@ class Probes:
                     probes.record_window(phase, time.monotonic() - t)
             return _run_phase
 
+        def property_window(original):
+            # One window: a chunk of the job's targets read from the draft — or, an undo's, one
+            # commit of the job it undoes — planned and written as one commit with the checkpoint.
+            async def _next_window(worker, job_id, job, context):
+                t, sent = time.monotonic(), sum(probes.statements.values())
+                more = await original(worker, job_id, job, context)
+                if more:
+                    label = "undo" if job["op"]["kind"] == "undo" else "property"
+                    probes.record_window(label, time.monotonic() - t)
+                    probes.window_statements.setdefault(label, []).append(sum(probes.statements.values()) - sent)
+                return more
+            return _next_window
+
+        def field_check(original):
+            # A publish's field check: once for a batch publish, once a page for a paged one.
+            async def _field_violations(svc, *args, **kwargs):
+                t = time.monotonic()
+                try:
+                    return await original(svc, *args, **kwargs)
+                finally:
+                    probes.field_checks.append(time.monotonic() - t)
+            return _field_violations
+
         def graph_lock(original):
             # Transaction-scoped: held from here until the transaction that took it ends.
             take = original.__func__
@@ -334,12 +516,16 @@ class Probes:
             return staticmethod(_lock_graph)
 
         self._patch(AsyncGraph, "_query", falkor)
+        self._patch(Graph, "_build_params_header", header)
+        self._patch(projection, "_sleep", paced)
         self._patch(Lease, "checkpoint", checkpoint)
         self._patch(ImportWorker, "_next_window", import_window)
         self._patch(ImportWorker, "_window", import_kind)
         self._patch(ImportWorker, "_flush", parse_batch)
         self._patch(ImportWorker, "_stage", import_stage)
         self._patch(BootstrapRunner, "_run_phase", bootstrap_unit)
+        self._patch(PropertyJobWorker, "_next_window", property_window)
+        self._patch(GraphVersioningService, "_field_violations", field_check)
         self._patch(GraphVersioningService, "_lock_graph", graph_lock)
         if self.store is not None:
             self.store.probes = self
@@ -396,6 +582,8 @@ class Probes:
             "statements": {"total": sum(self.statements.values()), **self.statements},
             "slowestStatements": [{"secs": round(t, 2), "phase": phase, "sql": sql}
                                   for t, phase, sql in self.slowest],
+            "sqlSecs": round(self.sql_secs, 2),
+            "pausedSecs": round(self.paused, 2),
             "falkor": {"queries": int(sum(v[0] for v in self.falkor.values())),
                        "secs": round(sum(v[1] for v in self.falkor.values()), 2),
                        "top": [{"template": q, "n": int(n), "secs": round(s, 2)} for q, (n, s) in top]},
@@ -410,6 +598,17 @@ class Probes:
                      "waitMaxSecs": round(max((w for w, _ in self.locks), default=0.0), 2),
                      "holdMaxSecs": round(max((h for _, h in self.locks), default=0.0), 2)}
             if self.locks else None,
+            "windowStatements": {label: {"n": len(ns), "p50": _pct(ns, 0.5), "max": max(ns)}
+                                 for label, ns in self.window_statements.items()},
+            "fieldChecks": {"n": len(self.field_checks), "secs": round(sum(self.field_checks), 2),
+                            "maxSecs": round(max(self.field_checks), 2)} if self.field_checks else None,
+            "cpuSecs": round((self.cpu_ended or time.process_time()) - self.cpu_started, 2),
+            "families": [{"sql": sql, "n": int(n), "secs": round(t, 2)} for sql, (n, t) in
+                         sorted(self.families.items(), key=lambda kv: -kv[1][1])[:12]],
+            "falkorSplit": {"headerSecs": round(self.falkor_header, 2),
+                            "serverSecs": round(self.falkor_server, 2)},
+            "server": ({k: round(self.server_end[k] - self.server_at[k], 1) for k in self.server_at}
+                       if self.server_at and self.server_end else None),
         }
 
 
@@ -417,12 +616,14 @@ class Probes:
 async def probing(store: Optional[CountingStore] = None) -> AsyncIterator[Probes]:
     """Measure the block: the probes installed, the loop ticking, and everything restored after."""
     probes = Probes(store)
+    probes.server_at = await _server_counters()
     probes.install()
     ticker = asyncio.create_task(probes.tick())
     try:
         yield probes
     finally:
         probes.ended = time.monotonic()
+        probes.cpu_ended = time.process_time()
         probes.rss_peak = max(probes.rss_peak, _rss_mb())
         if store is not None:
             probes._store_end = store.counters()
@@ -430,6 +631,7 @@ async def probing(store: Optional[CountingStore] = None) -> AsyncIterator[Probes
         with contextlib.suppress(asyncio.CancelledError):
             await ticker
         probes.uninstall()
+        probes.server_end = await _server_counters()
 
 
 def _metrics(summary: Dict[str, Any]) -> Dict[str, Any]:
@@ -445,6 +647,9 @@ def _metrics(summary: Dict[str, Any]) -> Dict[str, Any]:
         "loop_max_ms": summary["loopLagMs"]["max"],
         "statements": summary["statements"]["total"],
         "falkor_queries": summary["falkor"]["queries"],
+        "sql_s": summary["sqlSecs"],
+        "falkor_s": summary["falkor"]["secs"],
+        "paused_s": summary["pausedSecs"],
         "store_put_mb": round(store.get("putBytes", 0) / 2 ** 20, 1),
         "store_read_mb": round(store.get("readBytes", 0) / 2 ** 20, 1),
         "store_open_streams": store.get("openStreams", 0),
@@ -452,6 +657,14 @@ def _metrics(summary: Dict[str, Any]) -> Dict[str, Any]:
         "decile_growth": max(growth) if growth else None,
         **({"lock_hold_s": summary["lock"]["holdMaxSecs"], "lock_wait_s": summary["lock"]["waitMaxSecs"]}
            if summary["lock"] else {}),
+        **({"window_statements_max": max(w["max"] for w in summary["windowStatements"].values())}
+           if summary["windowStatements"] else {}),
+        **({"field_check_s": summary["fieldChecks"]["secs"]} if summary["fieldChecks"] else {}),
+        "cpu_s": summary.get("cpuSecs"),
+        "falkor_header_s": (summary.get("falkorSplit") or {}).get("headerSecs"),
+        "falkor_server_s": (summary.get("falkorSplit") or {}).get("serverSecs"),
+        **({f"pg_{k}": v for k, v in summary["server"].items()} if summary.get("server") else {}),
+        "families": summary.get("families"),
     }
 
 
@@ -776,12 +989,12 @@ async def run_claimed(runner, job_id: str, types: Sequence[str], ready: str):
             keeper.stop()
 
 
-def _service(store, svc=None, publish_hook=None):
+def _service(store, svc=None, publish_hook=None, **hooks):
     from backend.app.services.versioning.import_export.service import ImportExportService
     from backend.app.services.versioning.service import GraphVersioningService
 
     return ImportExportService(versioning=svc or GraphVersioningService(), store=store,
-                               publish_hook=publish_hook)
+                               publish_hook=publish_hook, **hooks)
 
 
 def _result(run: str, probed: Dict[str, Any], extra: Dict[str, Any], **info) -> Dict[str, Any]:
@@ -843,7 +1056,7 @@ async def run_inspect(*, package: str, store: CountingStore) -> Dict[str, Any]:
                    summary=job.get("summary"))
 
 
-async def _live_count(graph_id: str, branch_id: str) -> int:
+async def _live_count(graph_id: str, branch_id: str, kind: Optional[str] = None) -> int:
     from sqlalchemy import func, select
 
     from backend.app.services.versioning import db
@@ -852,7 +1065,8 @@ async def _live_count(graph_id: str, branch_id: str) -> int:
     async with db.graphver_session() as s:
         return int((await s.execute(select(func.count()).select_from(EntityHeadORM).where(
             EntityHeadORM.graph_id == graph_id, EntityHeadORM.branch_id == branch_id,
-            EntityHeadORM.is_tombstone.is_(False)))).scalar_one())
+            EntityHeadORM.is_tombstone.is_(False),
+            *([EntityHeadORM.entity_kind == kind] if kind else [])))).scalar_one())
 
 
 async def run_import(*, upload_key: str, store: CountingStore, graph_id: Optional[str] = None) -> Dict[str, Any]:
@@ -895,28 +1109,65 @@ async def run_import(*, upload_key: str, store: CountingStore, graph_id: Optiona
                    draft={"graphId": graph_id, "branchId": draft, "dataSourceId": ds})
 
 
+def bench_field_rules(mode: str):
+    """The field rules a ``--field-rules`` publish holds the draft to: ``hold`` — ``bench_owner``
+    required on every type (every node a field check judges, and passes); ``fail`` — the
+    attributes' ``bench_owner`` a number, which the job's text is not (every attribute refused)."""
+    from backend.app.services.versioning.ontology import EntityRule, FieldRule, OntologyRules
+
+    if mode == "hold":
+        owner = FieldRule(type="text", required=True, name="Bench owner")
+        return OntologyRules(entity_types={t: EntityRule(fields={"bench_owner": owner})
+                                           for t in ("layer", "object", "group", "attribute")})
+    number = FieldRule(type="number", name="Bench owner")
+    return OntologyRules(entity_types={"attribute": EntityRule(fields={"bench_owner": number})})
+
+
+async def _type_count(graph_id: str, branch_id: str, entity_type: str) -> int:
+    """The live nodes of ``entity_type`` the branch reads (a draft: main where it began, then its
+    own changes)."""
+    from backend.app.services.versioning.import_export.snapshot import open_snapshot
+
+    snap = await open_snapshot(graph_id=graph_id, branch_id=branch_id)
+    n = 0
+    async for page in snap.iter_live("node"):
+        n += sum(w.entity_type == entity_type for w in page)
+    return n
+
+
 async def run_publish(*, graph_id: str, branch_id: str, store: CountingStore,
-                      containment: Sequence[str] = (CONTAINS,)) -> Dict[str, Any]:
+                      containment: Sequence[str] = (CONTAINS,),
+                      field_rules: Optional[str] = None) -> Dict[str, Any]:
     """Publish the draft by a publish job, as ``POST …/publish`` queues a large one. The hook is the
-    API's ``_publish_from_job`` publish, with the containment types given here."""
+    API's ``_publish_from_job`` publish, with the containment types given here — and, with
+    ``field_rules`` (``hold``/``fail``), the rules of :func:`bench_field_rules`, whose refusal is the
+    job's answer as the API's hook gives it (409 ``field_violation``: ``fail`` must be refused,
+    naming 100 and counting every attribute the draft holds)."""
     from backend.app.services.versioning import job_lease, models
+    from backend.app.services.versioning.errors import FieldViolation
     from backend.app.services.versioning.import_export.runner import TransferRunner
     from backend.app.services.versioning.service import GraphVersioningService
 
     await models.create_schema_and_partitions()
     svc = GraphVersioningService()
+    rules = bench_field_rules(field_rules) if field_rules else None
 
     async def publish(job: Dict[str, Any]) -> Dict[str, Any]:
         if job.get("mergedCommitId"):
             return {"commitId": job["mergedCommitId"]}
-        return {"commitId": await svc.publish(
-            graph_id=job["graphId"], branch_id=job["branchId"], actor=job["actor"],
-            message=job["message"], containment_edge_types=list(containment), queued=True)}
+        try:
+            return {"commitId": await svc.publish(
+                graph_id=job["graphId"], branch_id=job["branchId"], actor=job["actor"],
+                message=job["message"], containment_edge_types=list(containment), queued=True,
+                ontology_rules=rules)}
+        except FieldViolation as exc:              # as the API's _domain_errors answers it
+            return {"error": {"status": exc.status_code, "detail": exc.detail}}
 
     ie = _service(store, svc, publish_hook=publish)
     meta = await svc.get_graph(graph_id)
     main = await svc.main_branch_id(graph_id)
     before = await _live_count(graph_id, main)
+    expected = await _type_count(graph_id, branch_id, "attribute") if field_rules == "fail" else None
     created = await ie.create_publish_job(workspace_id=meta["workspace_id"], data_source_id=meta["data_source_id"],
                                           graph_id=graph_id, branch_id=branch_id, actor=ACTOR,
                                           message="bench publish")
@@ -926,10 +1177,145 @@ async def run_publish(*, graph_id: str, branch_id: str, store: CountingStore,
         await run_claimed(TransferRunner(lambda: ie), job_id, job_lease.TRANSFER_TYPES, job_lease.TRANSFER_READY)
     job = await ie.get_job(job_id)
     after = await _live_count(graph_id, main)
-    return _result("publish", probes.summary(), {"changes": after - before},
-                   status=job["status"], error=job.get("errorMessage"), jobId=job_id,
-                   published={"graphId": graph_id, "commitId": (job.get("summary") or {}).get("commitId"),
-                              "entities": after})
+    published = {"graphId": graph_id, "commitId": (job.get("summary") or {}).get("commitId"),
+                 "entities": after}
+    if not field_rules:
+        return _result("publish", probes.summary(), {"changes": after - before},
+                       status=job["status"], error=job.get("errorMessage"), jobId=job_id, published=published)
+    error = (job.get("summary") or {}).get("error") or {}
+    detail = error.get("detail") if isinstance(error.get("detail"), dict) else {}
+    refused = error.get("status") == 409 and detail.get("type") == "field_violation"
+    named = len(detail.get("violations") or [])
+    extra = {"changes": after - before, "refusal_total": detail.get("total"), "refusal_named": named,
+             "refusal_expected": expected,
+             # hold: published. fail: refused, naming the first 100 and counting every attribute.
+             "refusal_ok": (job["status"] == "completed") if field_rules == "hold" else (
+                 refused and detail.get("total") == expected and named == min(100, expected))}
+    return _result("publish-fields", probes.summary(), extra,
+                   status="refused" if refused else job["status"],
+                   expected="refused" if field_rules == "fail" else "completed",
+                   error=None if refused else job.get("errorMessage"), jobId=job_id, fieldRules=field_rules,
+                   byField=detail.get("byField"),
+                   **({"published": published} if job["status"] == "completed" else {}))
+
+
+#: The ops ``run property --op`` runs over every node: ``bench_owner`` written, or ``owner`` moved there.
+PROPERTY_OPS = {"set": {"kind": "set", "key": "bench_owner", "value": "bench"},
+                "rename": {"kind": "rename", "key": "owner", "to": "bench_owner"}}
+
+
+def _main_urns(containment: Sequence[str]):
+    """The bench's bulk property jobs' hooks: their targets — every live node of ``main``, by urn,
+    a page at a time from the versioned store (where the API's exports the job's search) — and
+    what their windows are written with (the containment types given here, no ontology rules)."""
+    from backend.app.services.versioning.import_export.snapshot import open_snapshot
+
+    async def targets(job: Dict[str, Any]) -> AsyncIterator[str]:
+        snap = await open_snapshot(graph_id=job["graphId"])
+        async for page in snap.iter_live("node"):
+            for w in page:
+                yield w.urn or f"gv:{w.entity_id}"
+
+    async def write_context(_job: Dict[str, Any]) -> Dict[str, Any]:
+        return {"ontology_rules": None, "containment": list(containment), "node_identity": None}
+
+    return {"property_targets": targets, "property_write_context": write_context}
+
+
+async def run_bulk_job(run: str, ie, job_id: str, store: CountingStore, *, expect_changed: int,
+                       **info) -> Dict[str, Any]:
+    """A queued bulk property job claimed and run on its lease by the transfer lane's runner,
+    measured, with what it did — ``changed`` (all of ``expect_changed``?), refused, commits — and
+    each window's time and statements in its probes. Any job the property worker runs, whatever
+    made it."""
+    from backend.app.services.versioning import job_lease
+    from backend.app.services.versioning.import_export.runner import TransferRunner
+
+    async with probing(store) as probes:
+        await run_claimed(TransferRunner(lambda: ie), job_id, job_lease.TRANSFER_TYPES, job_lease.TRANSFER_READY)
+    job = await ie.get_property_job(job_id)
+    summary = job.get("summary") or {}
+    probed = probes.summary()
+    # Held to its own windows' growth: its target files' writes are a few milliseconds each.
+    windows = probed["windows"].get("undo" if (job.get("op") or {}).get("kind") == "undo" else "property") or {}
+    extra = {"decile_growth": windows.get("decileGrowth"),
+             "changed": summary.get("changed"), "expected_changed": expect_changed,
+             "changed_all": summary.get("changed") == expect_changed,
+             "refused": (summary.get("refused") or {}).get("count"), "commits": summary.get("commits")}
+    return _result(run, probed, extra, status=job["status"],
+                   error=(job.get("error") or {}).get("message"), jobId=job_id, summary=summary, **info)
+
+
+async def run_property(*, graph_id: str, store: CountingStore, op: str = "set",
+                       containment: Sequence[str] = (CONTAINS,)) -> Dict[str, Any]:
+    """A new draft of the published graph, and a bulk property job on it as ``POST
+    …/property-jobs`` makes one: ``PROPERTY_OPS[op]`` over every entity a search of the whole data
+    source matches — every node of ``main`` (the targets hook: :func:`_main_urns`) — written a
+    window of ``PROPERTY_JOB_WINDOW`` at a time, each window one commit on the draft."""
+    from pydantic import TypeAdapter
+
+    from backend.app.services.versioning import models
+    from backend.app.services.versioning.service import GraphVersioningService
+    from backend.common.models.property_job import PropertyJobOp
+    from backend.common.models.search import Predicate
+
+    await models.create_schema_and_partitions()
+    svc = GraphVersioningService()
+    ie = _service(store, svc, **_main_urns(containment))
+    meta = await svc.get_graph(graph_id)
+    nodes = await _live_count(graph_id, await svc.main_branch_id(graph_id), kind="node")
+    draft = await svc.open_draft(graph_id=graph_id, owner=ACTOR, name="Bulk property: bench")
+    predicate = TypeAdapter(Predicate).validate_python({"kind": "hasProperty", "key": "owner"})
+    created = await ie.create_property_job(
+        workspace_id=meta["workspace_id"], data_source_id=meta["data_source_id"], graph_id=graph_id,
+        branch_id=draft, actor=ACTOR, op=PropertyJobOp.model_validate(PROPERTY_OPS[op]).wire(),
+        target={"viewId": "view_bench", "scopeMode": "data_source",
+                "predicate": predicate.model_dump(mode="json", by_alias=True)},
+        message=None, key=f"bench-property:{draft}")
+    return await run_bulk_job("property", ie, created["job_id"], store, expect_changed=nodes, op=op,
+                              draft={"graphId": graph_id, "branchId": draft,
+                                     "dataSourceId": meta["data_source_id"]})
+
+
+#: Entities ``run undo`` reads back after it, to check they hold what they held before the job.
+UNDO_SAMPLE = 500
+
+
+async def run_undo(*, graph_id: str, branch_id: str, job_id: str, changed: int, store: CountingStore,
+                   containment: Sequence[str] = (CONTAINS,)) -> Dict[str, Any]:
+    """An undo of bulk property job ``job_id`` (``run property``'s), as ``POST
+    …/property-jobs/{jobId}/undo`` makes one (``ImportExportService.create_undo_job``): a window
+    per commit the job wrote, newest first, each read as the commit wrote it, as it was just before
+    it and as the draft holds it now. After it, a sample of the draft's nodes (``UNDO_SAMPLE``) must
+    hold the properties ``main`` does, as they did before the job: its draft began at main's head."""
+    from sqlalchemy import func, select
+
+    from backend.app.services.versioning import db, models
+    from backend.app.services.versioning.models import EntityHeadORM
+    from backend.app.services.versioning.service import GraphVersioningService
+
+    await models.create_schema_and_partitions()
+    svc = GraphVersioningService()
+    ie = _service(store, svc, **_main_urns(containment))      # its windows written as the job's
+    meta = await svc.get_graph(graph_id)
+    created = await ie.create_undo_job(
+        workspace_id=meta["workspace_id"], data_source_id=meta["data_source_id"], graph_id=graph_id,
+        job_id=job_id, actor=ACTOR, key=f"bench-undo:{job_id}")
+    result = await run_bulk_job("undo", ie, created["job_id"], store, expect_changed=changed,
+                                sourceJobId=job_id)
+    async with db.graphver_session() as s:
+        sample = list((await s.execute(select(EntityHeadORM.entity_id).where(
+            EntityHeadORM.graph_id == graph_id, EntityHeadORM.branch_id == branch_id,
+            EntityHeadORM.entity_kind == "node").order_by(func.random()).limit(UNDO_SAMPLE))).scalars())
+    differ = 0
+    for eid in sample:
+        now = await svc.entity_value(graph_id=graph_id, entity_id=eid, branch_id=branch_id)
+        was = await svc.entity_value(graph_id=graph_id, entity_id=eid)
+        differ += (now or {}).get("properties") != (was or {}).get("properties")
+    result["metrics"].update(restored_sample=len(sample), restored_differ=differ,
+                             restored_ok=bool(sample) and not differ)
+    result["checks"] = evaluate("undo", result["metrics"])
+    return result
 
 
 async def run_export(*, graph_id: str, store: CountingStore, out: Optional[str] = None) -> Dict[str, Any]:
@@ -1060,10 +1446,11 @@ async def run_seed(*, upload_key: str, store: CountingStore, keep: bool = False,
 
 async def run_project(*, graph_id: str, keep: bool = False, full: bool = False,
                       factory=None) -> Dict[str, Any]:
-    """The projector's pass over the graph's last commit — the window a publish leaves it — into a
+    """The projector's passes over the graph's last commit — the window a publish leaves it — into a
     new ``gvt_bench_*`` key (deleted after unless ``keep``): the graph is pinned there, owned and
-    projected up to the commit before, so the pass writes that one window and verifies it. With
-    ``full``, projected from nothing instead: the full reconcile a first seed or a rebuild runs."""
+    projected up to the commit before, so the passes write that one window and verify it. With
+    ``full``, projected from nothing instead: the full reconcile a first seed or a rebuild runs. A
+    pass that stops at ``PROJECTION_PASS_MAX_SECS`` is followed by the next, as the lane runs it."""
     from backend.app.services.versioning import db, models
     from backend.app.services.versioning.models import GraphORM, ProjectionStateORM
     from backend.app.services.versioning.projection import FalkorProjector, _write_marker
@@ -1085,17 +1472,601 @@ async def run_project(*, graph_id: str, keep: bool = False, full: bool = False,
         await _write_marker(client, head - 1, 0)   # the key as the pass before left it
     try:
         async with probing() as probes:
-            out = await FalkorProjector(factory, on_rollups_stale=_noop).project_graph(graph_id)
+            projector = FalkorProjector(factory, on_rollups_stale=_noop)
+            out, passes = await projector.project_graph(graph_id), 1
+            while out.get("partial"):       # past PROJECTION_PASS_MAX_SECS: the lane's next pass resumes
+                out, passes = await projector.project_graph(graph_id), passes + 1
         pg, fc = await _counts(graph_id, client, owned=True)
     finally:
         if not keep:
             with contextlib.suppress(Exception):
                 await client.delete()
     done = out.get("projected") == head and not out.get("verify_error")
-    return _result("project", probes.summary(), {"falkor_eq_pg": pg == fc, "pg": list(pg), "falkor": list(fc)},
+    return _result("project", probes.summary(),
+                   {"falkor_eq_pg": pg == fc, "pg": list(pg), "falkor": list(fc), "passes": passes},
                    status="completed" if done else "failed", error=out.get("verify_error"),
                    projected={"graphId": graph_id, "seq": out.get("projected"),
                               "falkorGraph": name if keep else None})
+
+
+# ── The round trip: export → change every entity → import → publish → project ──────────────────
+
+#: The property each cycle of ``run roundtrip`` sets on every node and edge row of the file.
+ROUNDTRIP_PROP = "bench_rev"
+
+
+def rewrite_lines(lines: Sequence[bytes], value: str) -> Tuple[List[bytes], Dict[str, int]]:
+    """``lines`` of an NDJSON export with every node and edge row's ``prop.<ROUNDTRIP_PROP>`` set
+    to ``value`` (pure CPU, run in a thread): a file that updates one property of every entity, as
+    an export edited offline and imported back is. Every other column — ``entity_id``,
+    ``baseVersion``, the urn, the ends — is kept, so each row names the entity it was exported
+    from. Returns the lines and how many rows of each kind changed."""
+    out: List[bytes] = []
+    counts = {"node": 0, "edge": 0}
+    for line in lines:
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        kind = rec.get("kind")
+        if kind in counts:
+            rec[f"prop.{ROUNDTRIP_PROP}"] = value
+            counts[kind] += 1
+        out.append(json.dumps(rec, separators=(",", ":"), ensure_ascii=False).encode())
+    return out, counts
+
+
+async def write_update(store, src: str, dst: str, value: str) -> Dict[str, int]:
+    """Stream the export at ``src`` into ``dst`` with every row updated (:func:`rewrite_lines`),
+    a few thousand lines at a time, the rewriting off the event loop."""
+    counts = {"node": 0, "edge": 0}
+
+    async def chunks():
+        buf = b""
+        async for chunk in store.open_stream(src):
+            buf += chunk
+            *whole, buf = buf.split(b"\n")
+            if whole:
+                lines, n = await asyncio.to_thread(rewrite_lines, whole, value)
+                for k, v in n.items():
+                    counts[k] += v
+                if lines:
+                    yield b"\n".join(lines) + b"\n"
+        if buf.strip():
+            lines, n = await asyncio.to_thread(rewrite_lines, [buf], value)
+            for k, v in n.items():
+                counts[k] += v
+            yield b"\n".join(lines) + b"\n"
+
+    await store.put_stream(dst, chunks())
+    return counts
+
+
+def _publish_hook(svc, containment: Sequence[str], rules=None):
+    """The publish a publish job runs, as the API's ``_publish_from_job`` runs it (the containment
+    types given here; a refusal answered as the hook answers it)."""
+    from backend.app.services.versioning.errors import FieldViolation
+
+    async def publish(job: Dict[str, Any]) -> Dict[str, Any]:
+        if job.get("mergedCommitId"):
+            return {"commitId": job["mergedCommitId"]}
+        try:
+            return {"commitId": await svc.publish(
+                graph_id=job["graphId"], branch_id=job["branchId"], actor=job["actor"],
+                message=job["message"], containment_edge_types=list(containment), queued=True,
+                ontology_rules=rules)}
+        except FieldViolation as exc:              # as the API's _domain_errors answers it
+            return {"error": {"status": exc.status_code, "detail": exc.detail}}
+    return publish
+
+
+async def _project_to_head(projector, graph_id: str) -> Tuple[Dict[str, Any], int]:
+    """The projector's passes until the graph is projected to its head, as the lane runs them: a
+    pass that stops at ``PROJECTION_PASS_MAX_SECS`` is followed by the next, and a window built
+    beside the serving key (more than ``buildAboveRows`` rows, on a graph that switches when ready)
+    is taken a step a pass — copy, catch-up, switch — and then the pass after its switch. A step
+    that asks to wait (``retryAt``) is waited for. ``out["builtBeside"]`` says a build ran."""
+    from datetime import datetime, timezone
+
+    out, passes = await projector.project_graph(graph_id), 1
+    built = bool(out.get("build"))
+    while out.get("partial") or out.get("build") or out.get("switched"):
+        if out.get("retryAt"):
+            wait = (datetime.fromisoformat(out["retryAt"]) - datetime.now(timezone.utc)).total_seconds()
+            await asyncio.sleep(min(30.0, max(0.5, wait)))
+        elif out.get("skipped"):
+            await asyncio.sleep(0.5)
+        out, passes = await projector.project_graph(graph_id), passes + 1
+        built = built or bool(out.get("build"))
+    out["builtBeside"] = built
+    return out, passes
+
+
+async def _values_landed(client, value: str) -> Tuple[int, int]:
+    """How many nodes and relationships of the key hold ``ROUNDTRIP_PROP`` = ``value``."""
+    nodes = await client.ro_query(f"MATCH (n) WHERE n.{ROUNDTRIP_PROP} = $v RETURN count(n)",
+                                  params={"v": value})
+    rels = await client.ro_query(f"MATCH ()-[r]->() WHERE r.{ROUNDTRIP_PROP} = $v RETURN count(r)",
+                                 params={"v": value})
+    return int(nodes.result_set[0][0]), int(rels.result_set[0][0])
+
+
+async def run_roundtrip(*, graph_id: str, store: CountingStore, cycles: int = 3,
+                        containment: Sequence[str] = (CONTAINS,), falkor_graph: Optional[str] = None,
+                        keep: bool = False, factory=None) -> Dict[str, Any]:
+    """The full-update round trip, ``cycles`` times on the published graph: each cycle exports main
+    as NDJSON (an export job), changes one property of every node and edge in the file
+    (:func:`write_update`), imports it into a new draft by ``entity_id`` (an import job), publishes
+    the draft (a publish job) and projects the published window into FalkorDB on top of the graph
+    as the previous cycle left it. Each stage is measured on its own; the run reports every cycle
+    and how much the last grew over the first — a stage whose cost grows with the graph's history,
+    not with the rows it changes, shows there.
+
+    The FalkorDB key: ``falkor_graph`` (a kept projection of this graph, ``run project --full
+    --keep``), else a new ``gvt_bench_*`` key seeded from Postgres first (measured as ``seed``).
+    It is deleted after unless ``keep``."""
+    from backend.app.services.versioning import db, job_lease, models
+    from backend.app.services.versioning.import_export.runner import TransferRunner
+    from backend.app.services.versioning.models import GraphORM, ProjectionStateORM
+    from backend.app.services.versioning.projection import FalkorProjector
+    from backend.app.services.versioning.service import GraphVersioningService
+
+    await models.create_schema_and_partitions()
+    factory = factory or falkor_factory()
+    svc = GraphVersioningService()
+    ie = _service(store, svc, publish_hook=_publish_hook(svc, containment))
+    meta = await svc.get_graph(graph_id)
+    ds = meta["data_source_id"]
+    projector = FalkorProjector(factory, on_rollups_stale=_noop)
+    name = falkor_graph or _new_id("gvt_bench_rt")
+    seeded: Optional[Dict[str, Any]] = None
+    if falkor_graph is None:
+        async with db.graphver_session() as s, s.begin():
+            head = (await s.get(GraphORM, graph_id)).main_head_commit_seq
+            ps = await s.get(ProjectionStateORM, graph_id)
+            if ps is None:
+                ps = ProjectionStateORM(graph_id=graph_id)
+                s.add(ps)
+            ps.falkor_graph_name, ps.falkor_provider, ps.owns_falkor_graph = name, None, True
+            ps.projected_commit_seq, ps.target_commit_seq = 0, head
+            ps.status, ps.last_error, ps.failed_attempts, ps.next_retry_at = "idle", None, 0, None
+        async with probing() as probes:
+            out, passes = await _project_to_head(projector, graph_id)
+        seeded = {**_metrics(probes.summary()), "passes": passes, "projected": out.get("projected"),
+                  "falkorTop": probes.summary()["falkor"]["top"][:8]}
+    client = await _client(factory, name)
+    rows: List[Dict[str, Any]] = []
+    status, error = "completed", None
+    try:
+        for cycle in range(1, cycles + 1):
+            value = f"r{cycle}-{uuid.uuid4().hex[:6]}"
+            row: Dict[str, Any] = {"cycle": cycle}
+            # 1. Export main (NDJSON), as the Export dialog's job writes it.
+            head = (await svc.get_graph(graph_id))["main_head_commit_seq"]
+            created = await ie.create_export_job(workspace_id=WORKSPACE, data_source_id=ds, graph_id=graph_id,
+                                                 actor=ACTOR, export_format="ndjson", as_of_seq=head)
+            await ie.start_export(created["job_id"])
+            async with probing(store) as probes:
+                await run_claimed(TransferRunner(lambda: ie), created["job_id"], job_lease.TRANSFER_TYPES,
+                                  job_lease.TRANSFER_READY)
+            exported = await ie.get_job(created["job_id"])
+            if exported["status"] != "completed":
+                raise RuntimeError(f"cycle {cycle}: the export {exported['status']}: {exported.get('errorMessage')}")
+            row["export"] = _metrics(probes.summary())
+            # 2. Every node and edge row gets the cycle's value: the file a person sends back.
+            t = time.monotonic()
+            key = f"{WORKSPACE}/{ds}/{graph_id}/roundtrip/{_new_id('rt')}/update.ndjson"
+            row["rows"] = await write_update(store, exported["resultUri"], key, value)
+            row["rewrite_s"] = round(time.monotonic() - t, 2)
+            # 3. Import it into a new draft, matched by entity_id.
+            draft = await svc.open_draft(graph_id=graph_id, owner=ACTOR, name=f"Round trip {cycle}")
+            job = await ie.create_import_job(
+                workspace_id=WORKSPACE, data_source_id=ds, graph_id=graph_id, actor=ACTOR,
+                import_format="ndjson", source_uri=key, branch_id=draft, reconcile_mode="upsert",
+                identifier="entity_id", name=f"Round trip {cycle}")
+            await ie.start_import(job["job_id"])
+            async with probing(store) as probes:
+                await run_claimed(TransferRunner(lambda: ie), job["job_id"], job_lease.TRANSFER_TYPES,
+                                  job_lease.TRANSFER_READY)
+            imported = await ie.get_job(job["job_id"])
+            row["import"] = {**_metrics(probes.summary()), "windows": probes.summary()["windows"],
+                             "slowest": probes.summary()["slowestStatements"][:3]}
+            row["tallies"] = {k: v for k, v in (imported.get("summary") or {}).items() if isinstance(v, int)}
+            if imported["status"] != "completed":
+                raise RuntimeError(f"cycle {cycle}: the import {imported['status']}: {imported.get('errorMessage')}")
+            # 4. Publish the draft by a publish job.
+            published = await ie.create_publish_job(workspace_id=WORKSPACE, data_source_id=ds, graph_id=graph_id,
+                                                    branch_id=draft, actor=ACTOR, message=f"round trip {cycle}")
+            await ie.start_publish(published["job_id"])
+            async with probing(store) as probes:
+                await run_claimed(TransferRunner(lambda: ie), published["job_id"], job_lease.TRANSFER_TYPES,
+                                  job_lease.TRANSFER_READY)
+            pub = await ie.get_job(published["job_id"])
+            row["publish"] = {**_metrics(probes.summary()), "slowest": probes.summary()["slowestStatements"][:3]}
+            if pub["status"] != "completed":
+                raise RuntimeError(f"cycle {cycle}: the publish {pub['status']}: {pub.get('errorMessage')}")
+            # 5. Project the published window onto the key as the last cycle left it.
+            async with probing() as probes:
+                out, passes = await _project_to_head(projector, graph_id)
+            row["project"] = {**_metrics(probes.summary()), "passes": passes,
+                              "falkorTop": probes.summary()["falkor"]["top"][:4]}
+            head = (await svc.get_graph(graph_id))["main_head_commit_seq"]
+            if out.get("projected") != head or out.get("verify_error"):
+                raise RuntimeError(f"cycle {cycle}: the projection stopped at {out.get('projected')} "
+                                   f"of {head}: {out.get('verify_error')}")
+            pg, fc = await _counts(graph_id, client, owned=True)
+            landed = await _values_landed(client, value)
+            row["falkor_eq_pg"] = pg == fc
+            row["values_ok"] = landed == (row["rows"]["node"], row["rows"]["edge"])
+            row["landed"] = list(landed)
+            rows.append(row)
+            print(f"cycle {cycle}: export {row['export']['total_s']} s, import {row['import']['total_s']} s, "
+                  f"publish {row['publish']['total_s']} s (lock {row['publish'].get('lock_hold_s')} s), "
+                  f"project {row['project']['total_s']} s; FalkorDB == Postgres {row['falkor_eq_pg']}, "
+                  f"values {row['values_ok']}", flush=True)
+    except Exception as exc:                          # the cycles so far are the result
+        status, error = "failed", f"{type(exc).__name__}: {exc}"
+    finally:
+        if not keep:
+            with contextlib.suppress(Exception):
+                await client.delete()
+    first, last = (rows[0], rows[-1]) if rows else ({}, {})
+
+    def secs(row, stage):
+        return (row.get(stage) or {}).get("total_s")
+
+    def growth(stage):
+        a, b = secs(first, stage), secs(last, stage)
+        return round(b / a - 1, 3) if len(rows) > 1 and a and b is not None else None
+
+    growths = {stage: growth(stage) for stage in ("import", "publish", "project")}
+    known = [g for g in growths.values() if g is not None]
+    metrics = {
+        "total_s": round(sum(secs(r, st) or 0 for r in rows for st in ("export", "import", "publish", "project")), 2),
+        "cycles": len(rows),
+        "import_s": secs(last, "import"), "publish_s": secs(last, "publish"),
+        "project_s": secs(last, "project"), "export_s": secs(last, "export"),
+        "first_import_s": secs(first, "import"), "first_publish_s": secs(first, "publish"),
+        "first_project_s": secs(first, "project"),
+        "lock_hold_s": max(((r.get("publish") or {}).get("lock_hold_s") or 0) for r in rows) if rows else None,
+        "rss_peak_mb": max((r[st]["rss_peak_mb"] for r in rows for st in ("import", "publish", "project")),
+                           default=None),
+        "import_window_max_s": max(((r.get("import") or {}).get("window_max_s") or 0) for r in rows) if rows else None,
+        "cycle_growth": max(known) if known else None,
+        **{f"{stage}_growth": g for stage, g in growths.items()},
+        "falkor_eq_pg": all(r["falkor_eq_pg"] for r in rows) if rows else None,
+        "values_ok": all(r["values_ok"] for r in rows) if rows else None,
+    }
+    probes_doc = {"cycles": rows, "seed": seeded}
+    return {"run": "roundtrip", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "status": status,
+            "error": error, "graphId": graph_id, "falkorGraph": name if keep else None,
+            "metrics": metrics, "probes": probes_doc, "checks": evaluate("roundtrip", metrics)}
+
+
+#: The rules ``run draft-search`` counts: one every node the job changed now matches (the key it
+#: wrote), one a level type and one a value the job leaves alone — or, renamed away, takes from
+#: every node that held it.
+SEARCH_RULES = {"benchOwner": {"kind": "hasProperty", "key": "bench_owner"},
+                "attributes": {"kind": "entityType", "op": "in", "values": ["attribute"]},
+                "team3": {"kind": "property", "key": "owner", "op": "eq", "value": "team3"}}
+#: The waits the client asks for: a counts request's first and later ones (``ruleCounts.ts``; the
+#: API moves counts on for 5 s at most), and a catalog request's (``propertyCatalog.ts``).
+COUNT_WAITS_MS = (1000, 5000)
+CATALOG_WAIT_MS = 800
+#: Requests after which a read is given up on (its target is 60).
+REQUESTS_MAX = 400
+
+
+async def _counts_request(overlay, scope, rules: Dict[str, Any], sessions: Dict[str, str], context,
+                          wait_ms: int) -> Dict[str, Dict[str, Any]]:
+    """One counts request, the draft provider's calls as ``AdvancedSearchService.counts`` makes
+    them: each rule's count on main read where it has got to, the draft's correction for every
+    rule at once (half the wait while main's counts move too), then main's unfinished counts moved
+    on. Each rule's main count, the draft's delta, the count shown, whether it is complete and its
+    note (approximate)."""
+    from backend.common.models.search import SearchOptions, SearchQuery
+
+    deadline = time.monotonic() + min(wait_ms / 1000.0, 5.0)
+
+    def query(rid: str, wait: int):
+        return SearchQuery(predicate=rules[rid], scope=scope,
+                           options=SearchOptions(results="hits", wait_ms=wait, session_id=sessions.get(rid)))
+
+    answers = {rid: await overlay.deep_search_count(query(rid, 0), context=context, advance=False)
+               for rid in rules}
+    pending = [rid for rid in rules if answers[rid]["status"] != "complete"]
+    drafted = await overlay.deep_search_count_deltas(
+        scope, list(rules.items()), context=context,
+        wait_ms=max(0, int((deadline - time.monotonic()) * 1000 * (0.5 if pending else 1.0))))
+    for n, rid in enumerate(pending):
+        left = max(0, int((deadline - time.monotonic()) * 1000))
+        if n and not left:
+            break
+        sessions[rid] = answers[rid]["sessionId"] or sessions.get(rid)
+        answers[rid] = await overlay.deep_search_count(query(rid, left), context=context)
+    drafted = drafted or {"deltas": {}, "approximate": {}, "status": "complete"}   # None: main's
+    out = {}
+    for rid, answer in answers.items():
+        sessions[rid] = answer["sessionId"] or sessions.get(rid)
+        delta = drafted["deltas"].get(rid, 0)
+        out[rid] = {"main": answer["count"], "delta": delta, "count": max(0, answer["count"] + delta),
+                    "complete": answer["status"] == drafted["status"] == "complete",
+                    "note": drafted["approximate"].get(rid)}
+    return out
+
+
+async def run_draft_search(*, graph_id: str, branch_id: str, falkor_graph: str, changed: int,
+                           op: str = "set") -> Dict[str, Any]:
+    """The draft's rule counts (:data:`SEARCH_RULES`) and property catalog, as the draft-aware
+    search answers them (``providers.draft_search``): the draft's provider over a FalkorDB provider
+    of ``falkor_graph`` (main, projected), each request as the client follows it (:data:`COUNT_WAITS_MS`,
+    :data:`CATALOG_WAIT_MS`) until it is complete. Main's counts and catalog are read to the end
+    first, unmeasured, as main's own readers leave them.
+
+    The draft changed ``changed`` nodes (``run property``'s ``op``). Within ``DRAFT_SEARCH_MAX_DELTA``
+    its answers must be exact: each count moved by what the job did, and the catalog holding
+    ``bench_owner`` on every node it changed. Past it, main's, every rule and the catalog with the
+    cutoff note (``draft_search.TOO_LARGE`` / ``TOO_LARGE_CATALOG``). Also measured: the cache Redis' memory (where the
+    sessions are kept) before and after the draft's requests."""
+    from falkordb.asyncio import FalkorDB
+    from pydantic import TypeAdapter
+
+    from backend.app.providers.draft_overlay_provider import DraftOverlayProvider
+    from backend.app.providers.draft_search import TOO_LARGE, TOO_LARGE_CATALOG
+    from backend.app.providers.falkordb_provider import FalkorDBProvider
+    from backend.app.services.deep_search import SearchRunContext
+    from backend.app.services.versioning import config as vconfig
+    from backend.app.services.versioning import models
+    from backend.app.services.versioning.service import GraphVersioningService
+    from backend.common.models.search import Predicate, SearchOptions, SearchQuery, SearchScope
+
+    await models.create_schema_and_partitions()
+    svc = GraphVersioningService()
+    from backend.common.env_port import env_port
+    host, port = os.getenv("FALKORDB_HOST", "localhost"), env_port("FALKORDB_PORT", 6379, store="falkordb")
+    # Its provider would make an empty key of a name that is gone (the integration suite's session
+    # end drops every gvt_* key of the FalkorDB it is pointed at).
+    if falkor_graph not in {k.decode() if isinstance(k, bytes) else k
+                            for k in await FalkorDB(host=host, port=port).list_graphs()}:
+        raise SystemExit(f"{falkor_graph} is not in FalkorDB any more: run project --full --keep again")
+    base = FalkorDBProvider(host=host, port=port, graph_name=falkor_graph)
+    await base._ensure_connected()
+    rules = {rid: TypeAdapter(Predicate).validate_python(p) for rid, p in SEARCH_RULES.items()}
+    scope = SearchScope(viewId="view_bench", scopeMode="data_source")
+    tag = uuid.uuid4().hex[:12]                  # its own sessions: nothing an earlier run left answers
+    context = SearchRunContext(data_version=f"{tag}.bench", scope_hash=f"bench-{tag}")
+
+    def overlay():
+        # One a request, as the API's engine makes one; the draft's patch set is shared by all.
+        p = DraftOverlayProvider(base, svc=svc, graph_id=graph_id, branch_id=branch_id)
+        p.set_containment_edge_types([CONTAINS])
+        return p
+
+    main_ctx = overlay()._main_context(context)
+    main_requests, main_counts = 0, {}
+    for rid in rules:
+        session = None
+        while True:
+            main_requests += 1
+            answer = await base.deep_search_count(SearchQuery(
+                predicate=rules[rid], scope=scope,
+                options=SearchOptions(results="hits", wait_ms=COUNT_WAITS_MS[1], session_id=session)),
+                context=main_ctx)
+            session = answer["sessionId"]
+            if answer["status"] == "complete":
+                main_counts[rid] = answer["count"]
+                break
+    session = None
+    while True:
+        main_requests += 1
+        main_catalog = await base.deep_search_catalog(scope, context=main_ctx, wait_ms=CATALOG_WAIT_MS,
+                                                      session_id=session)
+        session = main_catalog.get("sessionId")
+        if main_catalog.get("status") == "complete":
+            break
+
+    async def redis_mb() -> Optional[float]:
+        if base._redis is None:
+            return None
+        return round((await base._redis.info("memory"))["used_memory"] / 2 ** 20, 1)
+
+    redis_before = await redis_mb()
+    requests = {"counts": 0, "catalog": 0}
+    async with probing() as probes:
+        probes.mark("counts")
+        sessions: Dict[str, str] = {}
+        while requests["counts"] < REQUESTS_MAX:
+            t = time.monotonic()
+            counts = await _counts_request(overlay(), scope, rules, sessions, context,
+                                           COUNT_WAITS_MS[min(requests["counts"], 1)])
+            probes.record_window("counts", time.monotonic() - t)
+            requests["counts"] += 1
+            if all(c["complete"] for c in counts.values()):
+                break
+        probes.mark("catalog")
+        session = None
+        while requests["catalog"] < REQUESTS_MAX:
+            t = time.monotonic()
+            catalog = await overlay().deep_search_catalog(scope, context=context, wait_ms=CATALOG_WAIT_MS,
+                                                          session_id=session)
+            probes.record_window("catalog", time.monotonic() - t)
+            requests["catalog"] += 1
+            session = catalog.get("sessionId")
+            if catalog.get("status") == "complete":
+                break
+    redis_after = await redis_mb()
+
+    note = TOO_LARGE.format(n=vconfig.DRAFT_SEARCH_MAX_DELTA)
+    past = changed > vconfig.DRAFT_SEARCH_MAX_DELTA
+    want = {"benchOwner": changed, "attributes": 0, "team3": -main_counts["team3"] if op == "rename" else 0}
+    done = all(c["complete"] for c in counts.values())
+    if done and all(c["note"] == note for c in counts.values()):
+        counts_answer = "cutoff"
+    elif done and all(c["note"] is None and c["delta"] == want[rid] for rid, c in counts.items()):
+        counts_answer = "exact"
+    else:
+        counts_answer = "wrong"
+    held = {p["key"]: p["count"] for p in catalog.get("properties") or []}
+    if catalog.get("status") != "complete":
+        catalog_answer = "wrong"
+    elif TOO_LARGE_CATALOG.format(n=vconfig.DRAFT_SEARCH_MAX_DELTA) in (catalog.get("notes") or []):
+        catalog_answer = "cutoff"
+    else:
+        catalog_answer = "exact" if held.get("bench_owner") == changed else "wrong"
+    expected = "cutoff" if past else "exact"
+    extra = {"requests": max(requests.values()), "counts_requests": requests["counts"],
+             "catalog_requests": requests["catalog"], "main_requests": main_requests,
+             "counts_answer": counts_answer, "catalog_answer": catalog_answer, "draft_changed": changed,
+             "answered_ok": counts_answer == catalog_answer == expected,
+             "redis_delta_mb": None if redis_before is None else round(redis_after - redis_before, 1)}
+    return _result("draft-search", probes.summary(), extra, status="completed" if done else "running",
+                   counts=counts, expectedDeltas=want, mainCounts=main_counts,
+                   catalog={"status": catalog.get("status"), "entities": catalog.get("entities"),
+                            "benchOwner": held.get("bench_owner"), "notes": catalog.get("notes"),
+                            "progress": catalog.get("progress")},
+                   redisMb={"before": redis_before, "after": redis_after})
+
+
+async def run_draft_read(*, graph_id: str, branch_id: str, route: str, falkor_graph: Optional[str] = None,
+                         timeout_s: float = 300.0) -> Dict[str, Any]:
+    """The canvas's reads of a draft, each timed on its own, in the order a person opening it makes
+    them: the top level (the bootstrap's roots), nodes by type (a view's root query), the edges
+    among the roots and their aggregated lineage (the bootstrap's second wave), an expand of the
+    first root and of its first child, one node, an identity check, a search, a node's lineage,
+    and the draft's change summary and index. Then the top level again: the overlay builds its
+    patch set once per process and version, so the first read pays for it and the second doesn't.
+
+    ``route``: ``overlay`` reads the draft as the canvas does today (``DraftOverlayProvider`` over
+    main's store: the FalkorDB key ``falkor_graph`` when given, else main's Postgres reader);
+    ``postgres`` reads it straight from Postgres (``VersionedBranchProvider``). Both read through
+    bounded sessions, as ``context_engine._pg_reader`` does, so a statement past the read limit
+    fails as it would for a person. Each read is cut off after ``timeout_s`` and recorded as
+    failed, never waited on past it."""
+    from backend.app.providers.draft_overlay_provider import DraftOverlayProvider
+    from backend.app.providers.versioned_branch_provider import VersionedBranchProvider
+    from backend.app.services.versioning import db as gv_db
+    from backend.app.services.versioning import models
+    from backend.app.services.versioning.change_index import ChangeOrigin
+    from backend.app.services.versioning.service import DiffTooLarge, GraphVersioningService
+    from backend.common.models.graph import EdgeQuery, NodeQuery
+
+    await models.create_schema_and_partitions()
+    svc = GraphVersioningService()
+    main_id = await svc.main_branch_id(graph_id)
+
+    def pg_reader(branch: str):
+        read_svc = GraphVersioningService(gv_db.bounded_read_sessions(graph_id, slot=None))
+        return VersionedBranchProvider(svc, graph_id=graph_id, branch_id=branch, read_svc=read_svc)
+
+    if route == "postgres":
+        provider = pg_reader(branch_id)
+    else:
+        if falkor_graph:
+            from backend.app.providers.falkordb_provider import FalkorDBProvider
+            from backend.common.env_port import env_port
+            base = FalkorDBProvider(host=os.getenv("FALKORDB_HOST", "localhost"),
+                                    port=env_port("FALKORDB_PORT", 6379, store="falkordb"),
+                                    graph_name=falkor_graph)
+            await base._ensure_connected()
+        else:
+            base = pg_reader(main_id)
+        version = await svc.overlay_version(graph_id=graph_id, branch_id=branch_id)
+        provider = DraftOverlayProvider(base, svc=svc, graph_id=graph_id, branch_id=branch_id,
+                                        version=version,
+                                        read_ns="draft@" + ":".join(str(v) for v in version) + "@bench")
+    provider.set_containment_edge_types([CONTAINS])
+    origin = ChangeOrigin(branch_id=branch_id)
+    reads: List[Dict[str, Any]] = []
+    seen: Dict[str, Any] = {}
+
+    async with probing() as probes:
+        async def read(name: str, call: Callable[[], Any], size: Callable[[Any], int],
+                       answers: Tuple[type, ...] = ()) -> Any:
+            probes.mark(name)
+            before = sum(probes.statements.values())
+            families = {k: tuple(v) for k, v in probes.families.items()}
+            t = time.monotonic()
+            row: Dict[str, Any] = {"read": name}
+            try:
+                out = await asyncio.wait_for(call(), timeout_s)
+                row.update(ok=True, rows=size(out))
+            except answers as exc:                            # a refusal that is its answer
+                out = None
+                row.update(ok=True, note=f"{type(exc).__name__}: {str(exc)[:120]}")
+            except Exception as exc:                          # noqa: BLE001 — recorded, not raised
+                out = None
+                row.update(ok=False, error=(f"timed out after {timeout_s:.0f} s"
+                                            if isinstance(exc, asyncio.TimeoutError)
+                                            else f"{type(exc).__name__}: {str(exc)[:160]}"))
+            row.update(secs=round(time.monotonic() - t, 3),
+                       statements=sum(probes.statements.values()) - before, rssMb=round(_rss_mb()))
+            # The statement families this read spent its SQL time in, the costliest first.
+            spent = sorted(((v[1] - families.get(k, (0, 0.0))[1], v[0] - families.get(k, (0, 0.0))[0], k)
+                            for k, v in probes.families.items()), reverse=True)
+            row["top"] = [{"sql": k, "n": n, "secs": round(sec, 2)} for sec, n, k in spent[:2] if n]
+            reads.append(row)
+            return out
+
+        top = await read("top_level", lambda: provider.get_top_level_or_orphan_nodes(
+            limit=100, include_child_count=True), lambda r: len(r.nodes))
+        roots = [n.urn for n in (top.nodes if top else [])]
+        await read("nodes_by_type", lambda: provider.get_nodes(NodeQuery(entity_types=["layer"], limit=100)), len)
+        await read("bootstrap_edges", lambda: provider.get_edges(EdgeQuery(
+            source_urns=roots, target_urns=roots)), len)
+        await read("rollup", lambda: provider.get_aggregated_edges_between(
+            roots, roots, None, [CONTAINS], [LINEAGE]), lambda r: len(r.aggregated_edges))
+        # The first root: in a graph with one root (``--nodes N --edges 2N``), the hub holding every
+        # object.
+        hub = roots[0] if roots else None
+        first = await read("expand_root", lambda: provider.get_children_with_edges(
+            hub, edge_types=[CONTAINS], lineage_edge_types=[LINEAGE], limit=100),
+            lambda r: len(r.children)) if hub else None
+        child = first.children[0].urn if first and first.children else None
+        second = await read("expand_child", lambda: provider.get_children_with_edges(
+            child, edge_types=[CONTAINS], lineage_edge_types=[LINEAGE], limit=100),
+            lambda r: len(r.children)) if child else None
+        leaf = second.children[0].urn if second and second.children else child
+        if leaf:
+            seen["leaf"] = leaf
+            await read("node", lambda: provider.get_node(leaf), lambda r: int(r is not None))
+            await read("resolve", lambda: provider.resolve_identities([leaf, "urn:bench:none:0"]),
+                       lambda r: sum(1 for v in r.values() if v))
+            await read("lineage", lambda: provider.get_edges(EdgeQuery(
+                any_urns=[leaf], edge_types=[LINEAGE], limit=100)), len)
+        await read("search", lambda: provider.search_nodes("attribute_12", limit=10), len)
+        # What the draft bar asks first: the slim diff, refused (409) past the tree's cap after
+        # counting the draft's heads.
+        await read("slim_diff", lambda: svc.diff_branch_vs_base(
+            graph_id=graph_id, branch_id=branch_id, payloads="changes"),
+            lambda r: sum(len(r.get(k) or []) for k in ("added", "removed", "modified")),
+            answers=(DiffTooLarge,))
+        # The count pass itself, as a process that finds no kept change list runs it (the import
+        # keeps one when it ends; a draft changed since, or a kept list lost, is counted again).
+        await read("change_index_build", lambda: svc._build_draft_change_index(
+            graph_id, branch_id, (CONTAINS,)), lambda r: len(r.entries))
+        await read("change_summary", lambda: svc.change_summary(
+            graph_id=graph_id, origin=origin, containment_edge_types=[CONTAINS]),
+            lambda r: int(r.get("total") or 0) if isinstance(r, dict) else 0)
+        await read("change_index", lambda: svc.change_index_compact(
+            graph_id=graph_id, origin=origin, containment_edge_types=[CONTAINS]),
+            lambda r: len(r.get("entries") or []))
+        await read("top_level_again", lambda: provider.get_top_level_or_orphan_nodes(
+            limit=100, include_child_count=True), lambda r: len(r.nodes))
+
+    by = {r["read"]: r for r in reads}
+
+    def secs(*names: str) -> Optional[float]:
+        got = [by[n]["secs"] for n in names if n in by]
+        return round(sum(got), 3) if got else None
+
+    expands = [by[n]["secs"] for n in ("expand_root", "expand_child") if n in by]
+    extra = {"read_errors": sum(1 for r in reads if not r["ok"]),
+             # The bootstrap's three reads one after another: an upper bound on the first paint,
+             # whose second wave (edges and roll-up) runs concurrently.
+             "first_paint_s": secs("top_level", "bootstrap_edges", "rollup"),
+             "expand_max_s": round(max(expands), 3) if expands else None,
+             "read_max_s": round(max(r["secs"] for r in reads), 3) if reads else None}
+    return _result("draft-read", probes.summary(), extra, status="completed", route=route, reads=reads,
+                   graphId=graph_id, branchId=branch_id, falkorGraph=falkor_graph, **seen)
 
 
 async def run_bootstrap(*, graph: str, auto_decide: bool = True, factory=None) -> Dict[str, Any]:
@@ -1168,6 +2139,452 @@ async def _first_publish_verifies(graph_id: str, projector) -> bool:
 # ── State, output, CLI ────────────────────────────────────────────────────────
 
 
+# ── What readers get while a change lands (read modes) ─────────────────────────
+
+#: The read-mode runs: the platform's three read modes (docs/versioning/04, Read modes), and
+#: switch when ready in both its ways of making the new key: a copy of the serving key, and a seed
+#: from Postgres.
+READ_MODE_RUNS: Dict[str, Tuple[str, Optional[str]]] = {
+    "latest": ("latest", None), "in_place": ("in_place", None),
+    "beside": ("beside", "copy"), "beside_seed": ("beside", "reseed")}
+#: Readers go on this long once a change has landed, to read the version after it.
+AFTER_SECS = 5.0
+#: The phases a read falls in, by when it ran: while the change is imported into a draft (main does
+#: not move), from its publish until FalkorDB holds it, and after.
+READ_PHASES = ("import", "landing", "after")
+
+
+#: How many times the app's graph client tries a shed read again (``MAX_READ_RETRIES`` in
+#: frontend/src/services/graphRequestFailure.ts).
+_CLIENT_READ_RETRIES = 2
+
+
+async def _browse(args) -> int:
+    """Readers in a process of their own, as a web pod's are: each reads a random node and its
+    connections, again and again, by the route a read of main takes, as the process keeps it
+    (``route_cache``, as the context engine reads it: the key at the version it serves, else
+    Postgres at the head through the bounded reader the context engine uses, holding a place among
+    the process's and the graph's reads from Postgres as a web pod's do, and admitted to FalkorDB
+    as a web pod's are: ``PROVIDER_MAX_CONCURRENCY`` at once per key, a few more waiting, the rest
+    shed), until ``--stop`` exists. A read the bounds shed (``ProviderBusy``, 429, or
+    ``GraphReadBusy``, 503) is tried again as the app's graph client does: twice more at most, after
+    the server's Retry-After capped at 5 s, else 0.5 s then 1.5 s, each with up to 0.25 s of jitter.
+    One line per read in ``--out``: when, how long (its waits included), the route, the version it
+    saw, how many times it was shed, and the error it ended on, if any; and in ``--out``
+    ``.routes.json`` the process's route lookups by outcome (``route_cache.counts``)."""
+    from backend.app.providers.manager import provider_manager
+    from backend.app.services.context_engine import _pg_reader
+    from backend.app.services.versioning import db, route_cache
+    from backend.app.services.versioning.errors import GraphReadBusy
+    from backend.app.services.versioning.service import GraphVersioningService
+    from backend.common.adapters.circuit import ProviderBusy
+    from backend.common.models.graph import EdgeQuery
+
+    with open(args.nodes_file) as f:
+        pool = [tuple(x) for x in json.load(f)]
+    svc = GraphVersioningService()
+    main = await svc.main_branch_id(args.graph_id)
+    reader = _pg_reader(provider_manager, svc, args.graph_id, main)
+    factory = falkor_factory()
+    clients: Dict[str, Any] = {}
+    out = open(args.out, "a", buffering=1)
+
+    async def read(urn: str, label: str):
+        route = await route_cache.route_of_graph(args.graph_id)
+        state = await route.state() if route is not None else {}
+        name = state.get("falkor_graph_name")
+        if state.get("served") is not None and name:
+            client = clients.get(name) or await _client(factory, name)
+            clients[name] = client
+            slot = await provider_manager.acquire_provider_slot(state.get("falkor_provider") or "",
+                                                                name)
+            try:
+                res = await client.ro_query(f"MATCH (n:{label} {{urn: $u}}) OPTIONAL MATCH "
+                                            "(n)-[r]-(m) RETURN n.urn, count(m)", {"u": urn})
+            finally:
+                slot.release()
+            return "falkordb", state["served"], bool(getattr(res, "result_set", None))
+        found = await reader.get_node(urn) is not None
+        await reader.get_edges(EdgeQuery(any_urns=[urn], limit=50))
+        return "postgres", state.get("committed"), found
+
+    async def one(seed: int) -> None:
+        rng = random.Random(seed)
+        while not os.path.exists(args.stop):
+            urn, label = rng.choice(pool)
+            started, route, version, error, shed = time.perf_counter(), None, None, None, 0
+            while True:
+                try:
+                    route, version, found = await read(urn, label)
+                    # No change deletes a node readers read: one not found was not read at all.
+                    error = None if found else "NotFound"
+                except (ProviderBusy, GraphReadBusy) as exc:
+                    error = type(exc).__name__
+                    if shed < _CLIENT_READ_RETRIES:
+                        hinted = getattr(exc, "retry_after_seconds", None)
+                        wait = (min(5.0, float(hinted)) if hinted else (0.5, 1.5)[min(shed, 1)])
+                        shed += 1
+                        await asyncio.sleep(wait + rng.random() * 0.25)
+                        continue
+                except Exception as exc:  # noqa: BLE001 — every failure is what is measured
+                    error = type(exc).__name__
+                break
+            out.write(json.dumps({"t": time.time(), "ms": round((time.perf_counter() - started) * 1000, 2),
+                                  "route": route, "version": version, "shed": shed,
+                                  "error": error}) + "\n")
+
+    try:
+        await asyncio.gather(*(one(k) for k in range(args.readers)))
+    finally:
+        out.close()
+        with open(args.out + ".routes.json", "w") as f:
+            json.dump(route_cache.counts(), f)
+        await db.dispose_engine()
+    return 0
+
+
+def _read_summary(rows: List[Dict[str, Any]], bounds: Dict[str, Tuple[float, float]]) -> Dict[str, Any]:
+    """The reads of each phase: how many, how many failed and why, latency percentiles (ms), the
+    routes they took and the versions they saw."""
+    out = {}
+    for phase, (lo, hi) in bounds.items():
+        mine = [r for r in rows if lo <= r["t"] < hi]
+        ok = [r["ms"] for r in mine if not r["error"]]
+        routes: Dict[str, int] = {}
+        errors: Dict[str, int] = {}
+        for r in mine:
+            routes[r["route"] or "none"] = routes.get(r["route"] or "none", 0) + 1
+            if r["error"]:
+                errors[r["error"]] = errors.get(r["error"], 0) + 1
+        out[phase] = {"reads": len(mine), "errors": sum(errors.values()), "errorKinds": errors,
+                      # Reads the bounds shed at least once, and the retries they took: retried as
+                      # the client does, so only one that ended shed is an error.
+                      "shedReads": sum(1 for r in mine if r.get("shed")),
+                      "retries": sum(r.get("shed", 0) for r in mine),
+                      "p50Ms": _pct(ok, 0.5), "p95Ms": _pct(ok, 0.95), "p99Ms": _pct(ok, 0.99),
+                      "maxMs": max(ok, default=0.0), "routes": routes,
+                      "versions": sorted({r["version"] for r in mine if r["version"] is not None})}
+    return out
+
+
+async def _change_ops(svc, graph_id: str, r: int, n_updates: int, n_deletes: int,
+                      types: List[str], parents: List[int], keep: set, gone: Dict[str, set],
+                      rng: random.Random) -> List[dict]:
+    """Run ``r``'s updates and deletes of the published graph, by its entity ids on main (an import
+    derives them from the urns, so they are looked up): ``n_updates`` nodes rewritten (a new
+    description), and about ``n_deletes`` deletes — a few leaves outside ``keep`` with every edge
+    they have, then lineage edges of other leaves. Edges go before nodes. ``gone`` holds what
+    earlier runs deleted (``nodes``: indexes, ``edges``: ids), and takes this run's."""
+    def urn(i: int) -> str:
+        return f"urn:bench:{types[i]}:{i}"
+
+    async def ids_of(idx: List[int]) -> Dict[int, str]:
+        found: Dict[str, str] = {}
+        for lo in range(0, len(idx), 5_000):
+            rows = await svc.resolve_identities(graph_id=graph_id, identifier="urn",
+                                                values=[urn(i) for i in idx[lo:lo + 5_000]])
+            found.update({row["value"]: row["entityId"] for row in rows if row.get("entityId")})
+        return {i: found[urn(i)] for i in idx if urn(i) in found}
+
+    async def edges_of(idx: List[int], types_: Optional[List[str]] = None) -> List[str]:
+        out: List[str] = []
+        for lo in range(0, len(idx), 500):
+            rows = await svc.get_edges_from_state(graph_id=graph_id, any_urns=[urn(i) for i in idx[lo:lo + 500]],
+                                                  edge_types=types_, limit=1_000_000)
+            out += [row["id"] for row in rows]
+        return out
+
+    nodes = len(types)
+    live = [i for i in range(nodes) if i not in gone["nodes"]]
+    updated = rng.sample(live, min(n_updates, len(live)))
+    ops: List[dict] = []
+    for i, eid in (await ids_of(updated)).items():
+        payload = _node_payload(i, types[i], urn=True)
+        payload["description"] = f"{payload['description']} Revised by read-mode run {r}."
+        ops.append({"op": "update", "entity_kind": "node", "entity_id": eid, "payload": payload})
+    parent_of = {p for p in parents if p >= 0}
+    touched = set(updated)
+    leaves = [i for i in live if i not in keep and i not in parent_of and i not in touched]
+    rng.shuffle(leaves)
+    doomed = leaves[:max(1, n_deletes // 100)]
+    edges = [e for e in dict.fromkeys(await edges_of(doomed)) if e not in gone["edges"]]
+    want, at = max(0, n_deletes - len(doomed)), len(doomed)
+    seen = set(edges)
+    lineage: List[str] = []
+    while len(lineage) < want and at < len(leaves):
+        for e in await edges_of(leaves[at:at + 2_000], [LINEAGE]):
+            if e not in seen and e not in gone["edges"] and len(lineage) < want:
+                seen.add(e)
+                lineage.append(e)
+        at += 2_000
+    for e in edges + lineage:
+        gone["edges"].add(e)
+        ops.append({"op": "delete", "entity_kind": "edge", "entity_id": e, "payload": None})
+    for i, eid in (await ids_of(doomed)).items():
+        gone["nodes"].add(i)
+        ops.append({"op": "delete", "entity_kind": "node", "entity_id": eid, "payload": None})
+    return ops
+
+
+async def _drop_retired(graph_id: str, factory) -> int:
+    """The keys a switch left the graph (``retired_keys``), dropped now rather than after their
+    grace: the next run must not count them against FalkorDB's memory. Returns how many."""
+    from backend.app.services.versioning import db
+    from backend.app.services.versioning.models import ProjectionStateORM
+
+    async with db.graphver_session() as s, s.begin():
+        ps = await s.get(ProjectionStateORM, graph_id)
+        retired, ps.retired_keys = list(ps.retired_keys or []), []
+    for entry in retired:
+        with contextlib.suppress(Exception):
+            await (await _client(factory, entry["name"])).delete()
+    return len(retired)
+
+
+async def _memory_peak(stop: asyncio.Event, seen: Dict[str, int]) -> None:
+    """FalkorDB's ``used_memory`` high-water mark while ``stop`` is unset (a second key, a copy)."""
+    from falkordb.asyncio import FalkorDB
+    from redis.asyncio import ConnectionPool
+
+    from backend.common.env_port import env_port
+    pool = ConnectionPool(host=os.getenv("FALKORDB_HOST", "localhost"),
+                          port=env_port("FALKORDB_PORT", 6379, store="falkordb"), max_connections=2)
+    try:
+        conn = FalkorDB(connection_pool=pool).connection
+    except Exception:  # noqa: BLE001 — no reading is no run lost
+        with contextlib.suppress(Exception):
+            await pool.disconnect()
+        return
+    try:
+        while not stop.is_set():
+            with contextlib.suppress(Exception):
+                used = int((await conn.info("memory")).get("used_memory") or 0)
+                seen["peak"] = max(seen.get("peak", 0), used)
+                seen.setdefault("start", used)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(stop.wait(), 0.5)
+    finally:
+        with contextlib.suppress(Exception):
+            await pool.disconnect()
+
+
+async def _land(graph_id: str, factory, timeout_s: float) -> Dict[str, Any]:
+    """The projector's passes, one after another as the worker runs them, until FalkorDB serves
+    main's head and no build is left: how long, and how many passes."""
+    from backend.app.services.versioning import db
+    from backend.app.services.versioning.models import GraphORM, ProjectionStateORM
+    from backend.app.services.versioning.projection import FalkorProjector
+
+    started, passes, held = time.monotonic(), 0, 0
+    build: Dict[str, Any] = {"steps": []}
+    while True:
+        out = await FalkorProjector(factory, on_rollups_stale=_noop).project_graph(graph_id)
+        passes += 1
+        # Held back by its verify, pass after pass: FalkorDB does not hold what Postgres does, and
+        # no wait mends that. Said now, not after the timeout.
+        held = held + 1 if out.get("verify_error") else 0
+        if held >= 5:
+            raise RuntimeError(f"held back by its verify {held} passes in a row: {out.get('verify_error')}")
+        async with db.graphver_session() as s:
+            head = (await s.get(GraphORM, graph_id)).main_head_commit_seq
+            ps = await s.get(ProjectionStateORM, graph_id)
+        state = ps.candidate_state if isinstance(ps.candidate_state, dict) else None
+        if state:                                       # a build's steps, as each pass left it
+            if not build["steps"] or build["steps"][-1] != state.get("step"):
+                build["steps"].append(state.get("step"))
+            build.update({k: state[k] for k in ("mode", "copySecs") if state.get(k) is not None})
+        if (ps.projected_commit_seq >= head and ps.candidate_state is None and ps.status == "idle"
+                and ps.served_commit_seq == head):
+            return {"secs": round(time.monotonic() - started, 2), "passes": passes,
+                    "key": ps.falkor_graph_name, "seq": head,
+                    **({"build": build} if build["steps"] else {})}
+        if time.monotonic() - started > timeout_s:
+            # A build that waits says why (no room, a summaries job, ...), as its last error does.
+            why = {k: state[k] for k in ("step", "waiting", "attempts", "error")
+                   if state and state.get(k) is not None}
+            raise RuntimeError(f"not landed in {timeout_s:.0f} s: {out}"
+                               + (f"; build {why}" if why else ""))
+        if out.get("skipped") in ("build_backoff", "build_waiting", "backoff") or out.get("noop"):
+            await asyncio.sleep(1.0)
+
+
+async def run_readmodes(*, graph_id: str, store: CountingStore, nodes: int, edges: int,
+                        modes: Sequence[str], changes: int, readers: int,
+                        timeout_s: float = 3600.0, factory=None,
+                        reader_procs: int = 1) -> Dict[str, Any]:
+    """What readers get while a large change lands, in each read mode: the published graph seeded
+    whole into a fresh key of its own, then per mode a change of about ``changes`` version rows —
+    new nodes and edges by an import job into a draft, updates and deletes of the graph's own in
+    the same draft — published (Postgres first) and projected, with ``readers`` browsing all the
+    while in each of ``reader_procs`` processes of their own, as web pods' are (:func:`_browse`).
+    Per mode: the reads of each phase (count, errors, reads shed and retried, latency percentiles,
+    routes, versions seen), the time to land, FalkorDB's memory high-water mark, and whether
+    FalkorDB holds what Postgres does after."""
+    from backend.app.services.versioning import build_policy, db, models
+    from backend.app.services.versioning.models import ProjectionStateORM
+    from backend.app.services.versioning.reconcile import spelled_label
+    from backend.app.services.versioning.service import GraphVersioningService
+    from backend.app.providers.falkordb_provider import _sanitize_label
+
+    await models.create_schema_and_partitions()
+    factory = factory or falkor_factory()
+    svc = GraphVersioningService()
+    work = tempfile.mkdtemp(prefix="bench_readmodes_")
+    rng = random.Random(11)
+    types, parents, _pairs = plan_graph(nodes, edges)
+    keep = set(rng.sample(range(nodes), min(nodes // 2, 20_000)))     # what readers read
+    nodes_file = os.path.join(work, "nodes.json")
+    with open(nodes_file, "w") as f:
+        json.dump([[f"urn:bench:{types[i]}:{i}", _sanitize_label(spelled_label(types[i]))]
+                   for i in sorted(keep)], f)
+
+    # The graph whole in a fresh key of its own, as its first seed writes it.
+    name = _new_id("gvt_bench_modes")
+    async with db.graphver_session() as s, s.begin():
+        ps = await s.get(ProjectionStateORM, graph_id)
+        if ps is None:
+            ps = ProjectionStateORM(graph_id=graph_id)
+            s.add(ps)
+        ps.falkor_graph_name, ps.falkor_provider, ps.owns_falkor_graph = name, None, True
+        ps.projected_commit_seq, ps.served_commit_seq, ps.status = 0, None, "idle"
+        ps.last_error, ps.failed_attempts, ps.next_retry_at, ps.read_mode = None, 0, None, None
+    real = (build_policy.resolve, build_policy.current, build_policy.switch_state,
+            build_policy.read_mode_for)
+    runs, gone, keys = {}, {"nodes": set(), "edges": set()}, {name}
+    async with probing(store) as probes:
+        seeded = await _land(graph_id, factory, timeout_s)
+        await _modes(graph_id, svc, store, factory, modes, changes, readers, timeout_s, work,
+                     nodes_file, types, parents, keep, gone, rng, seeded, runs, keys, real,
+                     reader_procs=max(1, reader_procs))
+    landed = [x for x in runs.values() if not x.get("error")]
+    failed = next((f"{name}: {x['error']}" for name, x in runs.items() if x.get("error")), None)
+    errors = sum(ph["errors"] for run in landed for ph in run["reads"].values())
+    done = len(landed) == len(modes)
+    return _result("readmodes", probes.summary(),
+                   {"read_errors": errors, "falkor_eq_pg": all(x["falkor_eq_pg"] for x in landed),
+                    "beside_exact": all(x["exactVersions"] for x in landed if x["mode"] == "beside")},
+                   status="completed" if done else "failed", error=failed, seeded=seeded, modes=runs,
+                   graph={"nodes": nodes, "edges": edges, "changes": changes,
+                          "readers": readers * max(1, reader_procs),
+                          "readerProcs": max(1, reader_procs)})
+
+
+async def _modes(graph_id, svc, store, factory, modes, changes, readers, timeout_s, work, nodes_file,
+                 types, parents, keep, gone, rng, seeded, runs, keys, real, *,
+                 reader_procs: int = 1) -> None:
+    """Each read mode in turn (:func:`run_readmodes`), recorded in ``runs``; the keys it leaves in
+    ``keys``, each dropped at the end."""
+    from backend.app.services.versioning import build_policy
+
+    try:
+        for r, mode_run in enumerate(modes):
+            mode, build_mode = READ_MODE_RUNS[mode_run]
+            # Every run's change is built beside in the beside runs: well under its rows.
+            policy = build_policy.BuildPolicy({**build_policy.defaults().values,
+                                               "buildAboveRows": max(1, min(1_000, changes // 10)),
+                                               **({"buildMode": build_mode} if build_mode else {})})
+
+            async def resolve(session=None, _p=policy):
+                return _p
+
+            async def switch(session=None):
+                return True
+
+            def in_force(_m=mode, **_graph):
+                return build_policy.ReadMode(_m, _m, "graph", (), -1)
+            # The run's mode in force in this process, with builds on as above; and saved as the
+            # graph's own in the settings store, which the readers' processes resolve it from.
+            build_policy.resolve, build_policy.current, build_policy.switch_state = (
+                resolve, lambda _p=policy: _p, switch)
+            build_policy.read_mode_for = in_force
+            await svc.set_read_mode(graph_id, mode)
+
+            stop_file = os.path.join(work, f"stop_{mode_run}")
+            out_files = [os.path.join(work, f"reads_{mode_run}_{k}.jsonl") for k in range(reader_procs)]
+            root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            path = os.pathsep.join(p for p in (root, os.environ.get("PYTHONPATH")) if p)
+            browsers = [await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "backend.scripts.bench_versioning", "browse", "--graph-id", graph_id,
+                "--nodes-file", nodes_file, "--out", out_file, "--stop", stop_file, "--readers", str(readers),
+                env={**os.environ, "PYTHONPATH": path}) for out_file in out_files]
+            mem_stop, mem = asyncio.Event(), {}
+            sampler = asyncio.create_task(_memory_peak(mem_stop, mem))
+            marks = {"import": time.time()}
+            ops: List[dict] = []
+            try:
+                await asyncio.sleep(1.0)               # the readers under way first
+                package = os.path.join(work, f"change_{mode_run}.zip")
+                await gen_package(package, nodes=changes // 4, edges=changes // 4,
+                                  offset=(r + 1) * 100_000_000, seed=7 + r)
+                inspected = await run_inspect(package=package, store=store)
+                if inspected["status"] != "completed":
+                    raise RuntimeError(f"the change did not inspect: {inspected.get('error')}")
+                imported = await run_import(upload_key=inspected["upload"]["key"], store=store,
+                                            graph_id=graph_id)
+                if imported["status"] != "completed":
+                    raise RuntimeError(f"the change did not import: {imported.get('error')}")
+                draft = imported["draft"]["branchId"]
+                ops = await _change_ops(svc, graph_id, r, changes // 4, changes // 4, types, parents,
+                                        keep, gone, rng)
+                for lo in range(0, len(ops), 5_000):
+                    await svc.apply_ops(graph_id=graph_id, branch_id=draft, actor=ACTOR,
+                                        message=f"read-mode run {mode_run}", ops=ops[lo:lo + 5_000])
+                marks["landing"] = time.time()
+                published = await run_publish(graph_id=graph_id, branch_id=draft, store=store)
+                if published["status"] != "completed":
+                    raise RuntimeError(f"the change did not publish: {published.get('error')}")
+                landed = await _land(graph_id, factory, timeout_s)
+                marks["after"] = time.time()
+                keys.add(landed["key"])
+                await asyncio.sleep(AFTER_SECS)
+                marks["end"] = time.time()
+                landed["retiredDropped"] = await _drop_retired(graph_id, factory)
+            except Exception as exc:  # noqa: BLE001 — recorded; the runs after it would start wrong
+                runs[mode_run] = {"mode": mode, "buildMode": build_mode,
+                                  "error": f"{type(exc).__name__}: {exc}"[:500]}
+                break
+            finally:
+                open(stop_file, "w").close()
+                for browser in browsers:
+                    await browser.wait()
+                mem_stop.set()
+                await sampler
+            rows, lookups = [], {}
+            for out_file in out_files:
+                if os.path.exists(out_file):
+                    with open(out_file) as f:
+                        rows += [json.loads(line) for line in f if line.strip()]
+                if os.path.exists(out_file + ".routes.json"):
+                    with open(out_file + ".routes.json") as f:
+                        for outcome, n in json.load(f).items():
+                            lookups[outcome] = lookups.get(outcome, 0) + n
+            bounds = {p: (marks[p], marks[q]) for p, q in zip(READ_PHASES, (*READ_PHASES[1:], "end"))
+                      if p in marks and q in marks}
+            reads = _read_summary(rows, bounds)
+            pg, fc = await _counts(graph_id, await _client(factory, landed["key"]), owned=True)
+            before = seeded["seq"] if r == 0 else runs[modes[r - 1]]["landed"]["seq"]
+            landing = reads.get("landing", {})
+            runs[mode_run] = {
+                "mode": mode, "buildMode": build_mode, "changeOps": len(ops) + changes // 2,
+                "landed": landed, "publishSecs": published["metrics"]["total_s"],
+                "importSecs": imported["metrics"]["total_s"], "reads": reads,
+                # The readers' route lookups by outcome: Postgres is read for a route only when a
+                # write has moved it (route_cache).
+                "routeLookups": lookups,
+                "memoryMb": {k: round(v / 2 ** 20, 1) for k, v in mem.items()},
+                "falkor_eq_pg": pg == fc, "pg": list(pg), "falkor": list(fc),
+                # Switch when ready: while it lands, readers see the version before, whole, and
+                # then the new one; never a version in between.
+                "exactVersions": set(landing.get("versions", [])) <= {before, landed["seq"]},
+            }
+    finally:
+        (build_policy.resolve, build_policy.current, build_policy.switch_state,
+         build_policy.read_mode_for) = real
+        for key in keys:
+            with contextlib.suppress(Exception):
+                await (await _client(factory, key)).delete()
+
+
 def _load_state(path: str) -> Dict[str, Any]:
     try:
         with open(path) as f:
@@ -1194,12 +2611,22 @@ def markdown(results: List[Dict[str, Any]]) -> str:
     lines = ["| run | target | actual | ok |", "|---|---|---|---|"]
     for r in results:
         name = r.get("label") or r["run"]
-        done = r.get("status") == "completed"
-        lines.append(f"| **{name}** | completes | {r.get('status')} | {'✅' if done else '❌'} |")
+        expected = r.get("expected") or "completed"            # a refusal asked for: refused
+        done = r.get("status") == expected
+        lines.append(f"| **{name}** | {'completes' if expected == 'completed' else 'is ' + expected} "
+                     f"| {r.get('status')} | {'✅' if done else '❌'} |")
         for c in r["checks"]:
             lines.append(f"| {name} | {c['label']} ({c['metric']} {c['target']}) | {_fmt(c['actual'])} "
                          f"| {'✅' if c['ok'] else '❌'} |")
     for r in results:
+        if r.get("modes"):
+            lines += ["", _modes_table(r)]
+        if r.get("reads"):
+            lines += ["", _reads_table(r)]
+    for r in results:
+        if r["run"] == "roundtrip":
+            lines += ["", _roundtrip_table(r)]
+            continue
         p, m = r["probes"], r["metrics"]
         lines += ["", f"### {r.get('label') or r['run']} — {r.get('status')} in {_fmt(m['total_s'])} s"]
         if r.get("error"):
@@ -1210,6 +2637,12 @@ def markdown(results: List[Dict[str, Any]]) -> str:
                 f"{k} n={w['n']} p50 {w['p50']} s max {w['max']} s"
                 + (f" decile growth {w['decileGrowth']:+.0%}" if w["decileGrowth"] is not None else "")
                 + (" ⚠" if w["flagged"] else "") for k, w in p["windows"].items()))
+        if p.get("windowStatements"):
+            lines.append("- statements a window: " + "; ".join(
+                f"{k} p50 {w['p50']} max {w['max']}" for k, w in p["windowStatements"].items()))
+        if p.get("fieldChecks"):
+            f = p["fieldChecks"]
+            lines.append(f"- field checks: {f['n']} in {f['secs']} s (longest {f['maxSecs']} s)")
         lines.append(f"- statements: {_fmt(p['statements']['total'])} "
                      f"({', '.join(f'{k} {_fmt(v)}' for k, v in p['statements'].items() if k != 'total')})")
         lines.append(f"- FalkorDB: {_fmt(p['falkor']['queries'])} queries, {_fmt(p['falkor']['secs'])} s")
@@ -1232,6 +2665,91 @@ def markdown(results: List[Dict[str, Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _reads_table(r: Dict[str, Any]) -> str:
+    """A draft-read run's reads, one row each: its seconds, the SQL statements it sent, what it
+    answered, and the process's memory after it."""
+    lines = [f"#### {r.get('label') or r['run']} ({r.get('route')}): each read",
+             "| read | s | statements | rows | RSS after (MB) | costliest SQL | note or error |",
+             "|---|---|---|---|---|---|---|"]
+    for x in r["reads"]:
+        top = "; ".join(f"{t['n']}× {t['secs']} s `{t['sql'][:60]}`" for t in x.get("top") or [])
+        lines.append(f"| {x['read']} | {_fmt(x['secs'])} | {_fmt(x['statements'])} | {_fmt(x.get('rows'))} "
+                     f"| {_fmt(x['rssMb'])} | {top} | {x.get('error') or x.get('note') or ''} |")
+    return "\n".join(lines)
+
+
+def _roundtrip_table(r: Dict[str, Any]) -> str:
+    """A round trip as one table: per cycle, each stage's time, the publish lock, the import's
+    windows, and whether FalkorDB holds what Postgres does."""
+    m = r["metrics"]
+    lines = [f"### {r.get('label') or 'roundtrip'} — {r.get('status')}, {m.get('cycles')} cycle(s)"
+             + (f" — error: {r['error']}" if r.get("error") else ""),
+             "", "| cycle | rows (nodes / edges) | export s | import s | windows p50 / max s | publish s "
+             "| lock s | project s (passes) | FalkorDB == Postgres | values |",
+             "|---|---|---|---|---|---|---|---|---|---|"]
+    for row in r["probes"]["cycles"]:
+        win = [w for w in (row["import"].get("windows") or {}).values()]
+        p50 = max((w["p50"] for w in win), default=0)
+        mx = max((w["max"] for w in win), default=0)
+        lines.append(
+            f"| {row['cycle']} | {_fmt(row['rows']['node'])} / {_fmt(row['rows']['edge'])} "
+            f"| {_fmt(row['export']['total_s'])} | {_fmt(row['import']['total_s'])} | {p50} / {mx} "
+            f"| {_fmt(row['publish']['total_s'])} | {_fmt(row['publish'].get('lock_hold_s'))} "
+            f"| {_fmt(row['project']['total_s'])} ({row['project']['passes']}) "
+            f"| {'✅' if row['falkor_eq_pg'] else '❌'} | {'✅' if row['values_ok'] else '❌'} |")
+    seed = r["probes"].get("seed")
+    if seed:
+        lines.append(f"\nSeeded the FalkorDB key first in {_fmt(seed['total_s'])} s ({seed['passes']} passes).")
+    growth = ", ".join(f"{k.split('_')[0]} {v:+.0%}" for k, v in m.items()
+                       if k.endswith("_growth") and k != "cycle_growth" and v is not None)
+    if growth:
+        lines.append(f"\nLast cycle against the first: {growth}.")
+    cycles = r["probes"]["cycles"]
+    if len(cycles) > 1:     # where a stage's growth went: Postgres, FalkorDB or the worker itself
+        first, last = cycles[0], cycles[-1]
+        lines.append("\nIn Postgres, first cycle → last: " + "; ".join(
+            f"{st} {_fmt(first[st].get('sql_s'))} → {_fmt(last[st].get('sql_s'))} s"
+            for st in ("export", "import", "publish", "project"))
+            + f"; in FalkorDB, project {_fmt(first['project'].get('falkor_s'))} → "
+              f"{_fmt(last['project'].get('falkor_s'))} s.")
+    for row in r["probes"]["cycles"][-1:]:
+        for stage in ("import", "publish"):
+            slow = [q for q in row[stage].get("slowest") or [] if q["secs"] >= 0.5]
+            if slow:
+                lines.append(f"\nSlowest SQL of the last cycle's {stage}: " + "; ".join(
+                    f"{q['secs']} s `{q['sql'][:100]}`" for q in slow))
+    return "\n".join(lines)
+
+
+def _modes_table(r: Dict[str, Any]) -> str:
+    """A read-mode run as one table: per mode, how long its change took to land and what readers
+    saw meanwhile."""
+    g = r.get("graph") or {}
+    lines = [f"### What readers get while a change lands — {_fmt(g.get('nodes'))} nodes, "
+             f"{_fmt(g.get('edges'))} edges, changes of {_fmt(g.get('changes'))} rows, "
+             f"{g.get('readers')} readers",
+             "", "| mode | import s | publish s | landed in s (passes) | reads while landing | p50 / p95 / p99 ms "
+             + "| errors | routes | versions seen | FalkorDB MB (start → peak) | FalkorDB == Postgres |",
+             "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for name, m in r["modes"].items():
+        if m.get("error"):
+            lines.append(f"| {name} | failed: {m['error']} |  |  |  |  |  |  |  |  |  |")
+            continue
+        landing = (m.get("reads") or {}).get("landing") or {}
+        errors = sum(ph.get("errors", 0) for ph in (m.get("reads") or {}).values())
+        shed = sum(ph.get("shedReads", 0) for ph in (m.get("reads") or {}).values())
+        mem = m.get("memoryMb") or {}
+        lines.append(
+            f"| {name} | {_fmt(m.get('importSecs'))} | {_fmt(m.get('publishSecs'))} "
+            f"| {_fmt(m['landed']['secs'])} ({m['landed']['passes']}) | {_fmt(landing.get('reads'))} "
+            f"| {landing.get('p50Ms')} / {landing.get('p95Ms')} / {landing.get('p99Ms')} "
+            f"| {errors}{f' ({shed} shed, retried)' if shed else ''} "
+            f"| {', '.join(f'{k} {v}' for k, v in (landing.get('routes') or {}).items())} "
+            f"| {', '.join(str(v) for v in landing.get('versions') or [])} "
+            f"| {mem.get('start')} → {mem.get('peak')} | {'✅' if m.get('falkor_eq_pg') else '❌'} |")
+    return "\n".join(lines)
+
+
 def _emit(result: Dict[str, Any], args, state: Dict[str, Any]) -> int:
     if args.label:
         result["label"] = args.label
@@ -1246,8 +2764,10 @@ def _emit(result: Dict[str, Any], args, state: Dict[str, Any]) -> int:
             f.write(text)
     print(text)
     missed = [c for c in result["checks"] if not c["ok"]]
-    if result.get("status") not in ("completed", "paused"):     # paused: a bootstrap not decided
-        print(f"!! {result['run']} did not complete: {result.get('status')} {result.get('error') or ''}")
+    # paused: a bootstrap not decided; refused: a publish asked to be (``--field-rules fail``)
+    if result.get("status") not in (result.get("expected") or "completed", "paused"):
+        print(f"!! {result['run']} ended {result.get('status')}, not {result.get('expected') or 'completed'}: "
+              f"{result.get('error') or ''}")
         return 1
     if args.check and missed:
         print("!! targets missed: " + "; ".join(f"{c['label']}: {_fmt(c['actual'])}" for c in missed))
@@ -1256,8 +2776,9 @@ def _emit(result: Dict[str, Any], args, state: Dict[str, Any]) -> int:
 
 
 async def _run(args) -> int:
-    from backend.app.services.versioning import db
+    from backend.app.services.versioning import config, db
 
+    config.tune_gc()                   # the collector as the versioning worker runs it
     state = _load_state(args.state)
     store = counting_store()
     try:
@@ -1295,7 +2816,8 @@ async def _run(args) -> int:
             if not (graph_id and branch_id):
                 raise SystemExit("run publish needs a draft: run import first, or pass --graph-id and --branch-id")
             result = await run_publish(graph_id=graph_id, branch_id=branch_id, store=store,
-                                       containment=args.containment_types.split(","))
+                                       containment=args.containment_types.split(","),
+                                       field_rules=args.field_rules)
             if result["status"] == "completed":
                 state["published"] = result["published"]
         elif args.kind == "project":
@@ -1303,6 +2825,73 @@ async def _run(args) -> int:
             if not graph_id:
                 raise SystemExit("run project needs a published graph: run publish first, or pass --graph-id")
             result = await run_project(graph_id=graph_id, keep=args.keep, full=args.full)
+            if result["status"] == "completed" and args.keep:
+                state["projected"] = result["projected"]       # for run draft-search
+        elif args.kind == "readmodes":
+            graph_id = args.graph_id or (state.get("published") or {}).get("graphId")
+            if not graph_id:
+                raise SystemExit("run readmodes needs a published graph: run publish first, or pass --graph-id")
+            unknown = [m for m in args.modes.split(",") if m and m not in READ_MODE_RUNS]
+            if unknown:
+                raise SystemExit(f"unknown read-mode runs {unknown}: choose from {sorted(READ_MODE_RUNS)}")
+            result = await run_readmodes(
+                graph_id=graph_id, store=store, nodes=args.nodes, edges=args.edges,
+                modes=[m for m in args.modes.split(",") if m], changes=args.changes,
+                readers=args.readers, timeout_s=args.timeout, reader_procs=args.reader_procs)
+        elif args.kind == "property":
+            graph_id = args.graph_id or (state.get("published") or {}).get("graphId")
+            if not graph_id:
+                raise SystemExit("run property needs a published graph: run publish first, or pass --graph-id")
+            result = await run_property(graph_id=graph_id, store=store, op=args.op,
+                                        containment=args.containment_types.split(","))
+            if result["status"] == "completed":
+                # The draft every later run reads and publishes, and the job (an undo's source).
+                state["draft"] = result["draft"]
+                state["property"] = {"jobId": result["jobId"], "op": args.op, **result["draft"],
+                                     "changed": result["metrics"]["changed"]}
+        elif args.kind == "undo":
+            made = state.get("property") or {}
+            if not made:
+                raise SystemExit("run undo needs run property's job: run property first")
+            result = await run_undo(graph_id=made["graphId"], branch_id=made["branchId"], job_id=made["jobId"],
+                                    changed=made["changed"], store=store,
+                                    containment=args.containment_types.split(","))
+            if result["status"] == "completed":
+                made["undoneBy"] = result["jobId"]
+        elif args.kind == "draft-search":
+            made = state.get("property") or {}
+            projected = state.get("projected") or {}
+            if not made or made.get("undoneBy"):
+                raise SystemExit("run draft-search needs run property's draft, not undone: run property first")
+            if projected.get("graphId") != made["graphId"] or not projected.get("falkorGraph"):
+                raise SystemExit("run draft-search needs the published graph in FalkorDB: "
+                                 "run project --full --keep first")
+            result = await run_draft_search(graph_id=made["graphId"], branch_id=made["branchId"],
+                                            falkor_graph=projected["falkorGraph"], changed=made["changed"],
+                                            op=made["op"])
+        elif args.kind == "draft-read":
+            draft = state.get("draft") or {}
+            graph_id, branch_id = args.graph_id or draft.get("graphId"), args.branch_id or draft.get("branchId")
+            if not (graph_id and branch_id):
+                raise SystemExit("run draft-read needs a draft: run import or property first, "
+                                 "or pass --graph-id and --branch-id")
+            projected = state.get("projected") or {}
+            kept = args.falkor_graph or (projected.get("falkorGraph")
+                                         if projected.get("graphId") == graph_id else None)
+            result = await run_draft_read(graph_id=graph_id, branch_id=branch_id, route=args.route,
+                                          falkor_graph=kept, timeout_s=args.read_timeout)
+        elif args.kind == "roundtrip":
+            graph_id = args.graph_id or (state.get("published") or {}).get("graphId")
+            if not graph_id:
+                raise SystemExit("run roundtrip needs a published graph: run publish first, or pass --graph-id")
+            projected = state.get("projected") or {}
+            kept = args.falkor_graph or (projected.get("falkorGraph")
+                                         if projected.get("graphId") == graph_id else None)
+            result = await run_roundtrip(graph_id=graph_id, store=store, cycles=args.cycles,
+                                         containment=args.containment_types.split(","),
+                                         falkor_graph=kept, keep=args.keep)
+            if kept is None and result.get("falkorGraph"):
+                state["projected"] = {"graphId": graph_id, "falkorGraph": result["falkorGraph"]}
         elif args.kind == "export":
             graph_id = args.graph_id or (state.get("published") or {}).get("graphId")
             if not graph_id:
@@ -1328,7 +2917,8 @@ async def _gen_falkor(args) -> int:
     # Plain standalone Redis only, as the other FalkorDB scripts: --drop against a Cluster or a
     # Sentinel replica would half-apply.
     assert_standalone_env("bench_versioning.py")
-    db = FalkorDB(host=os.getenv("FALKORDB_HOST", "localhost"), port=int(os.getenv("FALKORDB_PORT", "6379")))
+    from backend.common.env_port import env_port
+    db = FalkorDB(host=os.getenv("FALKORDB_HOST", "localhost"), port=env_port("FALKORDB_PORT", 6379, store="falkordb"))
     client = db.select_graph(args.graph)
     if args.drop:
         with contextlib.suppress(Exception):
@@ -1484,22 +3074,57 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.add_argument("--state", default=DEFAULT_STATE)
         parser.add_argument("--json", help="also write the result(s) as JSON here")
         parser.add_argument("--md", help="also write the Markdown here (run: appended)")
-    run.add_argument("kind", choices=("export", "inspect", "import", "project", "publish", "seed", "bootstrap"))
+    run.add_argument("kind", choices=("export", "inspect", "import", "project", "publish", "seed", "bootstrap",
+                                     "readmodes", "property", "undo", "draft-search", "draft-read",
+                                     "roundtrip"))
     run.add_argument("--package", help="a package to upload (and inspect) first")
     run.add_argument("--upload", help="an inspected upload's record key (default: the state's)")
     run.add_argument("--target", default="empty",
                      help="import into: empty (a new graph), published (the last published one), graph:<id>")
-    run.add_argument("--graph-id", help="publish/project/export: the graph (default: the state's)")
-    run.add_argument("--branch-id", help="publish: the draft (default: the last import's)")
-    run.add_argument("--containment-types", default=CONTAINS, help="publish: comma-separated")
+    run.add_argument("--graph-id", help="publish/project/export/property: the graph (default: the state's)")
+    run.add_argument("--branch-id", help="publish, draft-read: the draft (default: the last import's or property run's)")
+    run.add_argument("--containment-types", default=CONTAINS, help="publish, property, undo: comma-separated")
+    run.add_argument("--field-rules", choices=("hold", "fail"),
+                     help="publish: with field rules every node holds, or every attribute breaks")
+    run.add_argument("--op", choices=tuple(PROPERTY_OPS), default="set",
+                     help="property: set bench_owner, or rename owner to it")
     run.add_argument("--graph", help="bootstrap: the FalkorDB source graph")
     run.add_argument("--auto-decide", action="store_true", help="bootstrap: collapse the duplicates it pauses on")
-    run.add_argument("--keep", action="store_true", help="seed, project: keep the new FalkorDB key")
+    run.add_argument("--keep", action="store_true",
+                     help="seed, project: keep the new FalkorDB key (a kept projection: draft-search's)")
     run.add_argument("--full", action="store_true",
                      help="project: from nothing (a first seed's or a rebuild's full reconcile)")
     run.add_argument("--out", help="export: save the package here")
+    run.add_argument("--modes", default=",".join(READ_MODE_RUNS),
+                     help="readmodes: the runs, in order (" + ", ".join(READ_MODE_RUNS) + ")")
+    run.add_argument("--changes", type=int, default=100_000,
+                     help="readmodes: version rows in each run's change (creates, updates, deletes)")
+    run.add_argument("--readers", type=int, default=4,
+                     help="readmodes: readers browsing meanwhile, in each reader process")
+    run.add_argument("--reader-procs", type=int, default=1,
+                     help="readmodes: processes of readers, each as a web pod's (--readers each)")
+    run.add_argument("--nodes", type=int, default=100_000, help="readmodes: the published graph's nodes")
+    run.add_argument("--edges", type=int, default=100_000, help="readmodes: the published graph's edges")
+    run.add_argument("--timeout", type=float, default=3600.0,
+                     help="readmodes: seconds a change may take to land before the run fails")
+    run.add_argument("--cycles", type=int, default=3,
+                     help="roundtrip: export → change every entity → import → publish → project, this many times")
+    run.add_argument("--falkor-graph",
+                     help="roundtrip, draft-read: a FalkorDB key holding the published graph (default: the "
+                          "state's kept projection of it; roundtrip: else a new key seeded first)")
+    run.add_argument("--route", choices=("overlay", "postgres"), default="overlay",
+                     help="draft-read: read the draft as the canvas does today (overlay), or from Postgres")
+    run.add_argument("--read-timeout", type=float, default=300.0,
+                     help="draft-read: seconds a read may take before it is recorded as failed")
     run.add_argument("--label", help="the result's name in reports")
     run.add_argument("--check", action="store_true", help="exit 1 when a target is missed")
+
+    browse = sub.add_parser("browse", help=argparse.SUPPRESS)      # readmodes' readers
+    browse.add_argument("--graph-id", required=True)
+    browse.add_argument("--nodes-file", required=True)
+    browse.add_argument("--out", required=True)
+    browse.add_argument("--stop", required=True)
+    browse.add_argument("--readers", type=int, default=4)
 
     e2e = sub.add_parser("e2e", help="the new-source flow over HTTP against a running stack")
     e2e.add_argument("--base", required=True)
@@ -1526,6 +3151,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return _report(args)
     if args.cmd == "e2e":
         return _e2e(args)
+    if args.cmd == "browse":
+        return asyncio.run(_browse(args))
     return asyncio.run(_run(args))
 
 

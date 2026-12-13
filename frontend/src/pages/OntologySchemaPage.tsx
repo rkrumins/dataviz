@@ -9,15 +9,18 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useParams, useNavigate, useSearchParams, useBlocker } from 'react-router-dom'
 import { Loader2, BookOpen, Box, GitBranch, FolderTree, BarChart3, Users, Activity, Settings, X, LayoutDashboard, Trash2, RotateCcw, Clock, AlertTriangle, Unlink } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { useSemanticLayerAccess } from '@/features/ontology/lib/useSemanticLayerAccess'
+import { BLOCKED_REASON, useSemanticLayerAccess } from '@/features/ontology/lib/useSemanticLayerAccess'
 import { EntityTypeEditor } from '@/components/schema/EntityTypeEditor'
 import { RelationshipTypeEditor } from '@/components/schema/RelationshipTypeEditor'
 import { ontologyDefinitionService } from '@/services/ontologyDefinitionService'
 import { workspaceService } from '@/services/workspaceService'
+import { playgroundService } from '@/services/playgroundService'
+import { queryClient } from '@/lib/queryClient'
 import { useWorkspacesStore } from '@/store/workspaces'
 import { fetchSchemaStats, fetchSchemaStatsWithMeta, generateSuggestedName, triggerIntrospectionRefresh } from '@/features/ontology/lib/ontology-utils'
 import { cn } from '@/lib/utils'
 import { Backdrop } from '@/components/ui/Backdrop'
+import { PersonChip } from '@/components/ui/PersonChip'
 import type { EntityTypeSchema, RelationshipTypeSchema } from '@/types/schema'
 import type { EntityTypeSummary, EdgeTypeSummary, GraphSchemaStats } from '@/providers/GraphDataProvider'
 
@@ -71,6 +74,8 @@ import { OntologyAlertBanner, type OntologyAlert } from '@/features/ontology/com
 import { EvalContextBar } from '@/features/ontology/components/EvalContextBar'
 import { DataSourcePicker } from '@/features/ontology/components/DataSourcePicker'
 import type { OntologyImpactResponse, OntologyImportResponse } from '@/services/ontologyDefinitionService'
+import { useGraphProviderIfAvailable } from '@/providers/GraphProviderContext'
+import { RemoteGraphProvider } from '@/providers/RemoteGraphProvider'
 import { PageContainer, pageGeometry } from '@/components/layout/PageContainer'
 
 // ---------------------------------------------------------------------------
@@ -92,6 +97,9 @@ const TAB_DEFS: Array<{
   { id: 'settings', label: 'Settings', icon: Settings },
 ]
 
+/** Why an import target is off when neither the layer nor creating is what stops it: the switch. */
+const IMPORT_OFF = 'Importing semantic layers is turned off for this deployment. An administrator can turn on “Import layers” under Admin → Features.'
+
 /** Map legacy tab URLs to new tab IDs for backward compatibility */
 const LEGACY_TAB_MAP: Record<string, OntologyTab> = {
   entities: 'schema',
@@ -100,6 +108,26 @@ const LEGACY_TAB_MAP: Record<string, OntologyTab> = {
   // Old combined "Adoption" tab is now split; land on Health (the match view).
   adoption: 'health',
   history: 'history',
+}
+
+/** The property keys each relationship type's edges carry in the graph the app has open, as search
+ *  discovery samples them (what `useDiscovery` gives as `keysByEdgeType`) — offered as a
+ *  relationship field's key. Asked once `wanted`; none without a graph to ask, which this page can
+ *  be without (so `useDiscovery`, which needs one, isn't used). */
+function useEdgePropertyKeys(wanted: boolean): Readonly<Record<string, string[]>> {
+  const provider = useGraphProviderIfAvailable()
+  const [keys, setKeys] = useState<Readonly<Record<string, string[]>>>({})
+  useEffect(() => {
+    if (!wanted || !(provider instanceof RemoteGraphProvider)) return
+    let live = true
+    provider.discoverSearchableProperties()
+      .then((found) => {
+        if (live) setKeys(Object.fromEntries(Object.entries(found.edges ?? {}).map(([type, info]) => [type, [...(info.keys ?? [])].sort()])))
+      })
+      .catch(() => { /* suggestions only: none is fine */ })
+    return () => { live = false }
+  }, [wanted, provider])
+  return keys
 }
 
 // ---------------------------------------------------------------------------
@@ -120,7 +148,13 @@ export function OntologySchemaPage() {
   // permission half. The other half is Admin → Features, whose six semantic-layer switches were
   // enforced nowhere: an admin could turn Import off and watch people go on importing. The server
   // refuses those calls now, and this hook keeps the UI from offering a button that will 403.
-  const access = useSemanticLayerAccess()
+  // Creating a layer answers to these org rules — its own permission and switch on top of editing;
+  // what may be done to the open layer is that layer's own answer (`access`, below, once it is read).
+  // Creating is offered to everyone who looks after layers: switched off, with why, when they
+  // can't; never to a reader.
+  const orgAccess = useSemanticLayerAccess()
+  const offerCreate = orgAccess.createBlockedBy !== 'permission'
+  const createBlockedReason = offerCreate && orgAccess.createBlockedBy ? BLOCKED_REASON[orgAccess.createBlockedBy] : null
 
   // ── Workspace context ──────────────────────────────────────────────
   const workspaces = useWorkspacesStore(s => s.workspaces)
@@ -205,6 +239,7 @@ export function OntologySchemaPage() {
   // ── React Query data ───────────────────────────────────────────────
   const { data: ontologies = [], isLoading: isLoadingOntologies } = useOntologies()
   const { data: selectedOntology } = useOntology(ontologyId)
+  const access = useSemanticLayerAccess(selectedOntology)
   useDocumentTitle(selectedOntology?.name ? `${selectedOntology.name} · Schema` : 'Schema')
   useAssistantPage(ontologyId ? { kind: 'ontology', id: ontologyId, title: selectedOntology?.name } : null)
   const mutations = useOntologyMutations()
@@ -218,6 +253,7 @@ export function OntologySchemaPage() {
 
   // ── Local state ────────────────────────────────────────────────────
   const [editorPanel, setEditorPanel] = useState<EditorPanel>(null)
+  const edgePropertyKeys = useEdgePropertyKeys(editorPanel?.kind === 'rel')
   const { notify } = useAppNotifications()
   const [search, setSearch] = useState('')
   const [isSaving, setIsSaving] = useState(false)
@@ -780,9 +816,10 @@ export function OntologySchemaPage() {
     const newCanContain = entityType.hierarchy.canContain
     const newCanBeContainedBy = entityType.hierarchy.canBeContainedBy
 
+    // Over what is stored: what the editor doesn't hold (a key a later server added) is kept.
     const updatedDefs: Record<string, unknown> = {
       ...currentDefs,
-      [entityType.id]: entitySchemaToBackend(entityType),
+      [entityType.id]: entitySchemaToBackend(entityType, oldDef),
     }
 
     // Bidirectional sync — canContain side
@@ -842,9 +879,10 @@ export function OntologySchemaPage() {
     // it added a second, differently-cased key (Has + HAS) and pushed the uppercased id into
     // the containment/lineage lists, which the backend then rejected as a duplicate type.
     const relId = relType.id
+    // Over what is stored: what the editor doesn't hold (a key a later server added) is kept.
     const updatedRelDefs = {
       ...workingRelDefs,
-      [relId]: relSchemaToBackend(relType),
+      [relId]: relSchemaToBackend(relType, (workingRelDefs as Record<string, Record<string, unknown>>)[relId]),
     }
 
     let containment = [...(workingContainment ?? selectedOntology.containmentEdgeTypes ?? [])]
@@ -1142,7 +1180,14 @@ export function OntologySchemaPage() {
   async function handleClone() {
     if (!selectedOntology) return
     try {
-      const cloned = await mutations.clone.mutateAsync(selectedOntology.id)
+      // A maker's own layer is copied as another of their own; the org clone is for org editors.
+      const cloned = access.isOwn
+        ? await playgroundService.createLayer({ name: `${selectedOntology.name} (copy)`, from: { cloneOf: selectedOntology.id } })
+        : await mutations.clone.mutateAsync(selectedOntology.id)
+      if (access.isOwn) {
+        mutations.invalidateAll()
+        void queryClient.invalidateQueries({ queryKey: ['playground'] })
+      }
       navigate(schemaUrl(cloned.id))
       notify('success', 'Cloned — now editing an independent copy')
     } catch (err: unknown) {
@@ -1283,6 +1328,13 @@ export function OntologySchemaPage() {
     }
     reader.onerror = () => notify('error', 'Failed to read file')
     reader.readAsText(file)
+  }
+
+  /** On a maker's own layer, "import as new" makes another layer of their own; the org import is for org editors. */
+  async function importAsOwnLayer(data: Record<string, unknown>): Promise<OntologyImportResponse> {
+    const ontology = await playgroundService.createLayer({ name: String(data.name), from: { layer: data } })
+    void queryClient.invalidateQueries({ queryKey: ['playground'] })
+    return { ontology, status: 'created', summary: `Imported as "${ontology.name}"`, changes: null }
   }
 
   function handleImportSuccess(result: OntologyImportResponse) {
@@ -1518,7 +1570,8 @@ export function OntologySchemaPage() {
             workspaces={workspaces}
             isLoading={isLoadingOntologies}
             isSuggesting={isSuggesting}
-            canManage={access.canEdit}
+            canManage={offerCreate}
+            createBlockedReason={createBlockedReason}
             onCreateDraft={() => setShowCreateDialog(true)}
             onSuggest={handleSuggestOntology}
             dashboardMode={dashboardMode}
@@ -1541,7 +1594,8 @@ export function OntologySchemaPage() {
                 onUnassign={requestUnassign}
                 onBulkUnassign={entries => setBulkUnassignTargets(entries)}
                 onSuggest={handleSuggestForDataSource}
-                onCreateDraft={() => setShowCreateDialog(true)}
+                onCreateDraft={offerCreate ? () => setShowCreateDialog(true) : undefined}
+                createBlockedReason={createBlockedReason}
                 onSuggestFromGraph={access.canSuggest ? handleSuggestOntology : undefined}
                 canSuggest={access.canSuggest}
                 isAssigning={isAssigning}
@@ -1557,7 +1611,7 @@ export function OntologySchemaPage() {
                     <p className="text-sm font-semibold text-red-600 dark:text-red-400">This semantic layer has been deleted</p>
                     <p className="text-xs text-red-500/70 mt-0.5">
                       {selectedOntology?.deletedAt && `Deleted on ${new Date(selectedOntology.deletedAt).toLocaleDateString()}`}
-                      {selectedOntology?.deletedBy && ` by ${selectedOntology.deletedBy}`}
+                      {selectedOntology?.deletedBy && <> by <PersonChip id={selectedOntology.deletedBy} size="xs" /></>}
                       . It is read-only and hidden from active lists.
                     </p>
                   </div>
@@ -1912,6 +1966,7 @@ export function OntologySchemaPage() {
                           relType={editorPanel.data}
                           availableEntityTypes={entityTypes.map(et => ({ id: et.id, name: et.name }))}
                           existingTypeIds={relTypes.map(rt => rt.id)}
+                          propertyKeys={editorPanel.data ? edgePropertyKeys[editorPanel.data.id] : undefined}
                           siblingTypes={relTypes.map(rt => ({
                             id: rt.id,
                             name: rt.name,
@@ -2027,6 +2082,8 @@ export function OntologySchemaPage() {
           onCreateDraft={handleSuggestCreateDraft}
           onClose={() => { if (!isSuggesting) setShowSuggestDialog(false) }}
           isCreating={isSuggesting}
+          createBlockedReason={orgAccess.createBlockedBy ? BLOCKED_REASON[orgAccess.createBlockedBy] : null}
+          cloneBlockedReason={orgAccess.cloneBlockedBy ? BLOCKED_REASON[orgAccess.cloneBlockedBy] : null}
         />
       )}
 
@@ -2036,9 +2093,13 @@ export function OntologySchemaPage() {
           importData={importData}
           currentOntology={selectedOntology ?? null}
           onClose={() => setImportData(null)}
-          onImportNew={ontologyDefinitionService.importNew}
+          onImportNew={access.isOwn ? importAsOwnLayer : ontologyDefinitionService.importNew}
           onImportInto={ontologyDefinitionService.importInto}
           onSuccess={handleImportSuccess}
+          newBlockedReason={access.canImportNew ? null
+            : access.createBlockedBy ? BLOCKED_REASON[access.createBlockedBy] : IMPORT_OFF}
+          intoBlockedReason={access.canImport ? null
+            : access.editingBlockedBy ? BLOCKED_REASON[access.editingBlockedBy] : IMPORT_OFF}
         />
       )}
 

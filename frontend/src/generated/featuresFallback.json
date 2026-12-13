@@ -546,6 +546,122 @@
       "dependsOn": []
     },
     {
+      "key": "playgroundEnabled",
+      "name": "Playground",
+      "description": "One shared sandbox workspace that anyone who can sign in may join, to build their own graphs from blank and try views out \u2014 without access to any team's workspace or its data.",
+      "category": "auth",
+      "type": "boolean",
+      "default": false,
+      "options": null,
+      "helpUrl": null,
+      "adminHint": "On, everyone who can sign in may join the Playground and create graphs on its sandbox provider, up to the quota you set. Give it a provider of its own, kept apart from production, before turning this on. It needs Version control and Build lineage from scratch, which turning it on here turns on too.",
+      "impactWhenOff": "Try the Playground disappears and the server refuses joining it and starting new graphs in it. People already in it keep their graphs and views, which stay in the workspace; nothing is deleted.",
+      "impactWhenOn": null,
+      "sortOrder": 8,
+      "deprecated": false,
+      "stage": "active",
+      "implemented": true,
+      "enforcedServerSide": true,
+      "posture": "security",
+      "serverGates": [
+        "POST /playground/join \u2014 refused while off",
+        "GET /playground \u2014 says the Playground is off, and offers nothing",
+        "GET /playground/samples, POST /playground/samples/{sample_id} \u2014 refused while off",
+        "POST /playground/graphs (start a graph for your own data) \u2014 refused while off",
+        "POST /{ws_id}/versioning/blank-graphs in the Playground \u2014 starting a new graph there is refused",
+        "GET /playground/models and /playground/models/{id}/template \u2014 the semantic layers a member may build on, and their import templates \u2014 refused while off",
+        "POST /playground/models/match (with Suggest semantic layers) \u2014 scoring the layers on offer against a file \u2014 refused while off",
+        "POST /playground/layers, /playground/layers/{id}/share and /playground/layers/{id}/types \u2014 making, sharing and adding types to a semantic layer of your own \u2014 refused while off",
+        "Editing, publishing, deleting, importing into, exporting and reading the history of a Playground maker's own semantic layer without the semantic-layer switches \u2014 while off, the org's rules apply to it, and nobody but a platform admin changes it"
+      ],
+      "uiSurfaces": [
+        "Playground \u2014 in the sidebar, and on the Dashboard and Workspaces, opening it for anyone",
+        "Setting the Playground up, on Workspaces, for platform administrators",
+        "Start from a sample, under Your experiments in the Playground",
+        "Bring your own data and Start a blank graph, under Your experiments (with Version control and Build lineage from scratch)",
+        "Your first steps \u2014 the Playground's builder checklist",
+        "The Playground chip on a view's header",
+        "The blank-graph wizard's way back to a sample or your own data, in the Playground"
+      ],
+      "stillAllowed": [
+        "People already in the Playground keep their graphs and views; nothing is deleted",
+        "Semantic layers of their own are kept, and still read by them and the graphs built on them",
+        "Leaving the Playground",
+        "Moving an experiment out into a workspace, or asking to \u2014 its own semantic layer goes with it"
+      ],
+      "dependsOn": [
+        "versioningEnabled",
+        "blankModelsEnabled"
+      ]
+    },
+    {
+      "key": "workspaceRequestsEnabled",
+      "name": "Workspace requests",
+      "description": "Let anyone who can sign in ask for a workspace of their own \u2014 its name, what it is for, the teammates to add and the Playground graphs to bring along \u2014 for Org and Super Admins to approve, send back with a question, or decline.",
+      "category": "auth",
+      "type": "boolean",
+      "default": false,
+      "options": null,
+      "helpUrl": null,
+      "adminHint": "Approving creates the workspace, makes the requester its Workspace Admin and their teammates its Members, and moves the Playground graphs they chose into it with their views.",
+      "impactWhenOff": "Request a workspace and the requests screens disappear, the server refuses new and resubmitted requests, and nobody is reminded of waiting ones. Requests already sent are kept and come back when it is turned on again (the API still reads, withdraws and answers them); workspaces made from them keep everything. Nothing is deleted.",
+      "impactWhenOn": null,
+      "sortOrder": 9,
+      "deprecated": false,
+      "stage": "experimental",
+      "implemented": true,
+      "enforcedServerSide": true,
+      "posture": "capability",
+      "serverGates": [
+        "POST /workspace-requests \u2014 refused while off",
+        "PUT /me/workspace-requests/{id} (resubmitting one sent back) \u2014 refused while off",
+        "Reminders and escalations of requests left waiting pause"
+      ],
+      "uiSurfaces": [
+        "Request a workspace \u2014 the wizard, from the Playground, Dashboard and Workspaces",
+        "Workspace requests \u2014 your own, and Workspaces \u2192 Requests for platform and org admins"
+      ],
+      "stillAllowed": [
+        "Requests already sent are kept, and shown again when it is turned back on",
+        "Through the API: reading, withdrawing and answering requests already sent",
+        "Workspaces made from a request keep everything; nothing is deleted"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "dataRequestsEnabled",
+      "name": "Data requests",
+      "description": "Let anyone who can read a workspace ask for data to be connected to it \u2014 where it lives (Snowflake, Databricks, a dbt project, a file\u2026), what of it, why, by when and who knows it \u2014 for the platform team to take on, connect, or decline.",
+      "category": "auth",
+      "type": "boolean",
+      "default": false,
+      "options": null,
+      "helpUrl": null,
+      "adminHint": "Org and Super Admins answer every workspace's requests under Workspaces \u2192 Requests. A workspace's admins may start and connect that workspace's requests, and a source's named Owner or Stewards may connect a request as that source. Nobody answers their own.",
+      "impactWhenOff": "Ask for data and the data requests screens disappear, the server refuses new requests, and nobody is reminded of waiting ones. Requests already sent are kept and come back when it is turned on again (the API still reads, withdraws and answers them); data sources connected for them are kept. Nothing is deleted.",
+      "impactWhenOn": null,
+      "sortOrder": 10,
+      "deprecated": false,
+      "stage": "experimental",
+      "implemented": true,
+      "enforcedServerSide": true,
+      "posture": "capability",
+      "serverGates": [
+        "POST /admin/workspaces/{ws_id}/data-requests \u2014 refused while off",
+        "Reminders and escalations of requests left waiting pause"
+      ],
+      "uiSurfaces": [
+        "Ask for data \u2014 the wizard, from a workspace's Data \u2192 Sources and its Overview",
+        "Data requests \u2014 a workspace's Data \u2192 Sources, and Workspaces \u2192 Requests for platform and org admins"
+      ],
+      "stillAllowed": [
+        "Requests already sent are kept, and shown again when it is turned back on",
+        "Through the API: reading, withdrawing and answering requests already sent",
+        "Data sources connected for a request are kept; nothing is deleted"
+      ],
+      "dependsOn": []
+    },
+    {
       "key": "versioningEnabled",
       "name": "Version control",
       "description": "Drafts, reviews, publishing, history and rollback for data sources \u2014 the whole change-management workflow.",
@@ -565,7 +681,8 @@
       "posture": "capability",
       "serverGates": [
         "versioning_gate.py \u2014 every /graph write (drafts, commits, merges, reverts)",
-        "versioned_write_provider.py \u2014 backstop on the write-through path"
+        "versioned_write_provider.py \u2014 backstop on the write-through path",
+        "GET /playground/samples, POST /playground/samples/{sample_id}, POST /playground/graphs \u2014 a starter graph is a versioned graph (and a sample's first version and example draft)"
       ],
       "uiSurfaces": [
         "Canvas edit mode, drafts, reviews and history",
@@ -626,9 +743,9 @@
       "default": false,
       "options": null,
       "helpUrl": "/docs/versioning-forks-and-residency#16-turning-residency-on",
-      "adminHint": "Graph residency needs Version control on. Before turning it on, give every FalkorDB master a maxmemory and run this release on every pod, and set the classes and values you want under Admin \u2192 Infrastructure \u2192 Versioned graphs. Each change of this switch, the grace period, and every eviction and load are recorded in the activity log.",
+      "adminHint": "Graph residency needs Version control on. Before turning it on, give every FalkorDB master a maxmemory and run this release on every pod, and set the classes and values you want under Admin \u2192 Versioned graphs \u2192 Settings \u2192 Memory & residency. Each change of this switch, the grace period, and every eviction and load are recorded in the activity log.",
       "impactWhenOff": "Every graph stays loaded, as before residency. Turning it off brings evicted graphs back as memory allows \u2014 until then they read from Postgres \u2014 so make room first. The classes and the values are kept, and apply again once it is on.",
-      "impactWhenOn": "FalkorDB keeps each graph by its class \u2014 Always, Standard or Coldline \u2014 and by each master's memory. The first eviction waits 90 seconds after it is turned on. An evicted graph reads from Postgres, more slowly, until it is loaded again when it is needed, and loads wait for room on their master. Every FalkorDB master needs a maxmemory, and every pod must run this release first. The values are under Admin \u2192 Infrastructure \u2192 Versioned graphs \u2192 Residency & eviction. Turning it off brings graphs back as memory allows.",
+      "impactWhenOn": "FalkorDB keeps each graph by its class \u2014 Always, Standard or Coldline \u2014 and by each master's memory. The first eviction waits 90 seconds after it is turned on. An evicted graph reads from Postgres, more slowly, until it is loaded again when it is needed, and loads wait for room on their master. Every FalkorDB master needs a maxmemory, and every pod must run this release first. The values are under Admin \u2192 Versioned graphs \u2192 Settings \u2192 Memory & residency. Turning it off brings graphs back as memory allows.",
       "sortOrder": 2,
       "deprecated": false,
       "stage": "experimental",
@@ -641,12 +758,47 @@
         "Admission on a new graph's first seed, a move, an Adopt and a package seed, and a new graph's class from the policy"
       ],
       "uiSurfaces": [
-        "The Residency & eviction card on Admin \u2192 Infrastructure \u2192 Versioned graphs: whether residency is on, its grace period, and the graphs being brought back",
-        "Each graph's class, Load now and Adopt controls in the versioned graphs list"
+        "The Memory & residency category on Admin \u2192 Versioned graphs \u2192 Settings: the Graph residency switch, and its settings marked Inactive while it is off",
+        "Each graph's class, Load now and Adopt in the list of every versioned graph on Admin \u2192 Versioned graphs"
       ],
       "stillAllowed": [
         "Every graph stays loaded, as before residency; an evicted graph reads from Postgres until it is brought back",
         "Setting classes and the residency values, Load now and Adopt",
+        "Nothing is deleted \u2014 Postgres is the source of truth"
+      ],
+      "dependsOn": [
+        "versioningEnabled"
+      ]
+    },
+    {
+      "key": "candidateKeysEnabled",
+      "name": "New-version builds",
+      "description": "A large publish, rebuild or move builds the graph's next version in a second FalkorDB key while the current one keeps serving, then switches readers to it. Needs Version control.",
+      "category": "lineage",
+      "type": "boolean",
+      "default": false,
+      "options": null,
+      "helpUrl": "/docs/versioning-projection-and-cache",
+      "adminHint": "New-version builds needs Version control on. Check that FalkorDB has room for a second copy of your largest graphs, and set the threshold and room under Admin \u2192 Versioned graphs \u2192 Settings \u2192 New-version builds, and the pacing under Updates & loading. Each build's steps, switches and failures are recorded in the activity log.",
+      "impactWhenOff": "Every change is written into the key that serves reads, as before: during a large import, readers may see the graph partly updated. Builds that haven't started copying are cancelled and their changes are written in place; builds already copying finish.",
+      "impactWhenOn": "A publish that changes more rows than the threshold, and rebuilds and moves of platform-owned keys, are built in a second key: readers keep the current version, complete, until the new one is checked and switched to. A copy needs room on its node for a second copy of the graph; with no room the build waits, or is seeded from Postgres elsewhere. The settings are under Admin \u2192 Versioned graphs \u2192 Settings \u2192 New-version builds.",
+      "sortOrder": 5,
+      "deprecated": false,
+      "stage": "experimental",
+      "implemented": true,
+      "enforcedServerSide": true,
+      "posture": "capability",
+      "serverGates": [
+        "Building a large publish, a rebuild or a move of a platform-owned key in a second FalkorDB key while the current one serves, then switching readers to it, in the versioning worker's projection pass"
+      ],
+      "uiSurfaces": [
+        "The New-version builds category on Admin \u2192 Versioned graphs \u2192 Settings: the New-version builds switch, and its settings marked Inactive while it is off",
+        "The graphs building a new version, counted and listed on Admin \u2192 Versioned graphs",
+        "Each graph's build progress in its Versioning tab, Data health and sync status"
+      ],
+      "stillAllowed": [
+        "Every change is written into the serving key, paced, as before",
+        "Changing the New-version build settings",
         "Nothing is deleted \u2014 Postgres is the source of truth"
       ],
       "dependsOn": [
@@ -879,11 +1031,14 @@
       "enforcedServerSide": true,
       "posture": "capability",
       "serverGates": [
-        "POST /blank-graphs \u2014 provision a lineage model with no data source"
+        "POST /blank-graphs \u2014 provision a lineage model with no data source",
+        "GET /playground/samples, POST /playground/samples/{sample_id} \u2014 a sample is a blank model",
+        "POST /playground/graphs \u2014 a graph started for your own data is a blank model"
       ],
       "uiSurfaces": [
         "Blank-model option in the View wizard",
-        "'Start from scratch' on the canvas empty state"
+        "'Start from scratch' on the canvas empty state",
+        "Start from a sample, in the Playground"
       ],
       "stillAllowed": [
         "Every blank model already built keeps working and stays editable",
@@ -1000,6 +1155,42 @@
       ]
     },
     {
+      "key": "dataSourceMetadataEnabled",
+      "name": "Data source details",
+      "description": "Let people describe each data source \u2014 what it is, links to read more, and tags \u2014 and say whether to trust it: how sensitive it is (Public, Internal, Confidential or Restricted) and whether it is Certified, In review or Deprecated. Each source also shows how it was connected and its history.",
+      "category": "governance",
+      "type": "boolean",
+      "default": false,
+      "options": null,
+      "helpUrl": null,
+      "adminHint": "A preview. Anyone who manages a source edits its description, links and tags; its sensitivity and status are set by the workspace's admins and the source's named Owner and Stewards. Turning this on also lets people name a source's data contacts, as Questions and conversations does.",
+      "impactWhenOff": "Details can no longer be changed, and the About card, the trust badges, the tags filter and a source's Activity tab disappear. Everything already written is kept and comes back when it is turned on again. Nothing is deleted.",
+      "impactWhenOn": null,
+      "sortOrder": 5,
+      "deprecated": false,
+      "stage": "experimental",
+      "implemented": true,
+      "enforcedServerSide": true,
+      "posture": "capability",
+      "serverGates": [
+        "PUT /admin/workspaces/{ws_id}/data-sources/{ds_id}/metadata \u2014 description, links and tags",
+        "PUT /admin/workspaces/{ws_id}/data-sources/{ds_id}/metadata/trust \u2014 sensitivity and status",
+        "GET /admin/workspaces/{ws_id}/data-sources/{ds_id}/activity/events \u2014 a source's history",
+        "PUT /admin/workspaces/{ws_id}/data-sources/{ds_id}/contacts \u2014 naming data contacts (open while this or conversationsEnabled is on)"
+      ],
+      "uiSurfaces": [
+        "About this data source \u2014 a data source's Overview, with its edit and status forms",
+        "Trust badges \u2014 the data source drawer, the Sources grid and a view's Built on",
+        "Tags and the filter bar \u2014 the Sources grid; description and tags in the search palette",
+        "Activity \u2014 a data source's history tab"
+      ],
+      "stillAllowed": [
+        "Reading a source's details (GET \u2026/metadata), with nothing editable",
+        "Details already written stay on every data source and view read; nothing is deleted"
+      ],
+      "dependsOn": []
+    },
+    {
       "key": "nodeSortingEnabled",
       "name": "Node sorting controls",
       "description": "Let people choose how nodes are ordered inside a Context View layer \u2014 alphabetical, by type, by size, or a hand-arranged custom order (drag to reorder in a draft).",
@@ -1054,7 +1245,8 @@
         "DELETE /admin/ontologies/{id} \u2014 delete",
         "POST /admin/ontologies/{id}/restore",
         "POST /admin/ontologies/{id}/new-version",
-        "POST /admin/ontologies/import and /{id}/import \u2014 importing IS editing"
+        "POST /admin/ontologies/import and /{id}/import \u2014 importing IS editing",
+        "POST /admin/ontologies/{id}/approve \u2014 approving a workspace's layer for everyone"
       ],
       "uiSurfaces": [
         "Create / Edit / Delete controls on the semantic layer pages",
@@ -1064,7 +1256,8 @@
         "Publishing",
         "Cloning",
         "Exporting",
-        "Reading every layer"
+        "Reading every layer",
+        "A Playground maker's own layers, which they edit whatever this says"
       ],
       "dependsOn": []
     },
@@ -1087,14 +1280,15 @@
       "enforcedServerSide": true,
       "posture": "security",
       "serverGates": [
-        "Every semantic-layer write (create, update, delete, restore, new-version, publish, clone, import) \u2014 a non-admin is refused unless this is on"
+        "Every semantic-layer write (create, update, delete, restore, new-version, publish, clone, import, approve) \u2014 a non-admin is refused unless this is on"
       ],
       "uiSurfaces": [
         "Edit controls are hidden from non-admins on the semantic layer pages"
       ],
       "stillAllowed": [
         "Admins can always manage layers",
-        "Everyone can read layers"
+        "Everyone can read layers",
+        "A Playground maker manages their own layers whatever this says"
       ],
       "dependsOn": [
         "semanticLayerEditMode"
@@ -1127,7 +1321,8 @@
       ],
       "stillAllowed": [
         "Editing layers in the UI editor",
-        "Exporting"
+        "Exporting",
+        "A Playground maker importing into their own layer, or starting one from a layer file"
       ],
       "dependsOn": [
         "semanticLayerEditMode"
@@ -1158,7 +1353,8 @@
         "Export button on the semantic layer pages"
       ],
       "stillAllowed": [
-        "Reading and editing layers in the UI"
+        "Reading and editing layers in the UI",
+        "A Playground maker exporting their own layers"
       ],
       "dependsOn": []
     },
@@ -1181,7 +1377,8 @@
       "enforcedServerSide": true,
       "posture": "capability",
       "serverGates": [
-        "POST /admin/ontologies/suggest \u2014 score layers against a graph"
+        "POST /admin/ontologies/suggest \u2014 score layers against a graph",
+        "POST /playground/models/match \u2014 score the Playground's layers against a file"
       ],
       "uiSurfaces": [
         "Suggest-from-graph step in the onboarding and data-source wizards",
@@ -1219,7 +1416,43 @@
         "History and audit tabs on a semantic layer"
       ],
       "stillAllowed": [
-        "History is hidden, not deleted \u2014 every version is retained and returns when this is switched back on"
+        "History is hidden, not deleted \u2014 every version is retained and returns when this is switched back on",
+        "A Playground maker reading the history of their own layers"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "semanticLayerCreation",
+      "name": "Create semantic layers",
+      "description": "Start new semantic layers \u2014 a blank draft, one built from a graph, a clone of an existing layer, or a file imported as a new layer.",
+      "category": "semantic_layers",
+      "type": "boolean",
+      "default": true,
+      "options": null,
+      "helpUrl": null,
+      "adminHint": "Turn this off to keep the set of layers fixed \u2014 while you consolidate near-duplicates, say \u2014 without freezing the ones in use. Who may create layers when it is on is the workspace:ontology:create permission, which every role that manages layers holds by default.",
+      "impactWhenOff": "Nobody can start a new semantic layer, admins included: New semantic layer, Clone and Import as new are switched off and the server refuses them. Existing layers can still be changed, versioned, published and exported, and data sources can still be given any of them. Playground members still make layers of their own there.",
+      "impactWhenOn": null,
+      "sortOrder": 6,
+      "deprecated": false,
+      "stage": "active",
+      "implemented": true,
+      "enforcedServerSide": true,
+      "posture": "capability",
+      "serverGates": [
+        "POST /admin/ontologies \u2014 create",
+        "POST /admin/ontologies/{id}/clone \u2014 a clone is a new layer",
+        "POST /admin/ontologies/import \u2014 import as a new layer"
+      ],
+      "uiSurfaces": [
+        "New semantic layer, Clone and Import as new on the semantic layer pages",
+        "Create from graph in the onboarding wizard"
+      ],
+      "stillAllowed": [
+        "Changing, versioning and publishing existing layers",
+        "Exporting",
+        "Reading every layer",
+        "A Playground member making layers of their own in the Playground"
       ],
       "dependsOn": []
     },
@@ -1247,6 +1480,48 @@
       "uiSurfaces": [],
       "stillAllowed": [
         "Announcements are hidden, not deactivated \u2014 turning this back on restores them"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "conversationsEnabled",
+      "name": "Questions and conversations",
+      "description": "Let anyone who can open a view or a data source ask the people behind it about it \u2014 its owners and the people named as its data contacts \u2014 openly or privately, mention colleagues who can open it too, answer and accept answers, and watch a view or a source for new questions. Workspace admins name each source's Owner and Stewards.",
+      "category": "notifications",
+      "type": "boolean",
+      "default": false,
+      "options": null,
+      "helpUrl": null,
+      "adminHint": "A preview. A question reaches only people who can open what it is about; private questions are seen by the people in them, the view's owners or the source's data contacts, and the workspace's admins.",
+      "impactWhenOff": "Questions, profiles and question counts disappear, and nobody can ask, reply, edit, watch or (unless Data source details is on) change a source's data contacts; reminders and watcher notices stop. Everything already said is kept and comes back when it is turned on again (the API still reads, closes and deletes it), and deleted messages are still blanked after 30 days. Nothing else is deleted.",
+      "impactWhenOn": null,
+      "sortOrder": 1,
+      "deprecated": false,
+      "stage": "experimental",
+      "implemented": true,
+      "enforcedServerSide": true,
+      "posture": "capability",
+      "serverGates": [
+        "POST /discussions/subjects/{type}/{id} \u2014 asking is refused while off",
+        "POST /discussions/{id}/messages, PATCH /discussions/{id}/messages/{mid} \u2014 replying and editing",
+        "PUT /discussions/subjects/{type}/{id}/watch, PUT /discussions/{id}/me (following) \u2014 watching",
+        "PUT /admin/workspaces/{ws_id}/data-sources/{ds_id}/contacts \u2014 naming data contacts (open while this or dataSourceMetadataEnabled is on)",
+        "Watcher notices, reminders and escalations pause (deleted messages are still blanked after 30 days)"
+      ],
+      "uiSurfaces": [
+        "Questions \u2014 the view header, the Explorer preview, a data source's Questions tab and Watch",
+        "Ask about this \u2014 a canvas node's menu; question marks on canvas rows",
+        "Question counts on view and data source cards",
+        "Who to ask and Data contacts \u2014 a view's About sheet, a data source's Overview",
+        "Profiles \u2014 /me/profile and /people/{id}, links from people's names, the menu under your avatar, your account settings, the command palette",
+        "Conversations and Watching \u2014 your profile; the Inbox's All conversations",
+        "Analytics \u2014 the Collaboration tab's figures, and its findings on the Overview"
+      ],
+      "stillAllowed": [
+        "Conversations already started are kept, and shown again when it is turned back on",
+        "Through the API: reading them, marking read, muting, unfollowing, unwatching, closing and deleting",
+        "GET /people/{id} \u2014 a person's profile, through the API",
+        "Data contacts already named are kept; nothing is deleted"
       ],
       "dependsOn": []
     },
@@ -1633,9 +1908,13 @@
     "apiKeySsoRoundTripStepUp": false,
     "serviceAccountUnmanagedGrace": "14",
     "workspaceDirectoryEnabled": false,
+    "playgroundEnabled": false,
+    "workspaceRequestsEnabled": false,
+    "dataRequestsEnabled": false,
     "versioningEnabled": true,
     "forksEnabled": false,
     "residencyEnabled": false,
+    "candidateKeysEnabled": false,
     "importInMemoryReconcile": false,
     "traceEnabled": true,
     "graphExportEnabled": true,
@@ -1646,6 +1925,7 @@
     "viewPortabilityEnabled": false,
     "viewExportEnabled": true,
     "viewImportEnabled": true,
+    "dataSourceMetadataEnabled": false,
     "nodeSortingEnabled": true,
     "semanticLayerEditMode": true,
     "semanticLayerNonAdminEditing": true,
@@ -1653,7 +1933,9 @@
     "semanticLayerExportEnabled": true,
     "semanticLayerAutoSuggest": true,
     "semanticLayerVersionHistory": true,
+    "semanticLayerCreation": true,
     "announcementsEnabled": true,
+    "conversationsEnabled": false,
     "toursEnabled": false,
     "canvasLayerFoldEnabled": false,
     "canvasLineageRollupEnabled": false,

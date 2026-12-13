@@ -59,6 +59,9 @@ from backend.app.providers.falkordb_deep_search import (
     within_hops_parts,
     within_hops_walk,
 )
+from backend.app.providers.falkordb_provider import (
+    _ident_match, _ident_of, _identity_str, _pinned_identity,
+)
 from backend.app.providers.falkordb_search.keys import SortSpec
 from backend.app.providers.falkordb_search.raw_properties import RawLeaf, probe_condition
 from backend.app.services.deep_search import CompileError
@@ -436,7 +439,8 @@ async def _ids_of(run: Run, labels: Sequence[str], urns: Sequence[str]) -> List[
     if not labels or not urns:
         return []
     union = " UNION ALL ".join(
-        f"MATCH (r:`{_sanitize_label(lbl)}`) WHERE r.urn IN $_urns RETURN ID(r) AS id"
+        f"MATCH (r:`{_sanitize_label(lbl)}`) WHERE {_ident_match(_pinned_identity(), 'r', '_urns')} "
+        "RETURN ID(r) AS id"
         for lbl in labels
     )
     urns = list(urns)
@@ -635,7 +639,7 @@ async def _far_end_ids(run: Run, labels: Sequence[str], trace: Dict[str, Any],
         if unit.exclude:
             conds.append("NOT (" + " OR ".join(
                 f"n:`{_sanitize_label(lbl)}`" for lbl in unit.exclude) + ")")
-        conds.append("n.urn IS NOT NULL")
+        conds.append(f"{_ident_of(_pinned_identity(), 'n')} IS NOT NULL")
         res = await run(
             f"MATCH (n:`{_sanitize_label(unit.label or '')}`) WHERE {' AND '.join(conds)} "
             f"{tail} WITH n LIMIT $_lim RETURN collect(ID(n))",
@@ -775,16 +779,18 @@ async def _in_scope(run: Run, provider, query, compiler, labels: Sequence[str],
         allowed = set(_labels_in_scope(provider, labels, query.scope.entity_types))
     rel = _rel(containment)
     deepest = max(depths) if clamps else 0
+    n_of = _ident_of(_pinned_identity(), "n")
     up = (f"OPTIONAL MATCH _sp = (n)<-[:{rel}*0..{int(deepest)}]-(_r) "
-          "RETURN ID(n), n.urn, labels(n), collect([ID(_r), length(_sp)])"
-          if clamps else "RETURN ID(n), n.urn, labels(n), []")
+          f"RETURN ID(n), {n_of}, labels(n), collect([ID(_r), length(_sp)])"
+          if clamps else f"RETURN ID(n), {n_of}, labels(n), []")
     roots = set(query.scope.root_urns or ()) if members is not None else set()
     kept: List[int] = []
     step = 5_000
     for i in range(0, len(ids), step):
         res = await run(f"UNWIND $_ids AS _ii MATCH (n) WHERE ID(n) = _ii {up}",
                         {"_ids": ids[i:i + step]})
-        rows = res.result_set or []
+        # An identity as the client holds it: text (a mapped one may be stored otherwise).
+        rows = [(r[0], _identity_str(r[1]), *r[2:]) for r in res.result_set or []]
         held = (await members.holds([r[1] for r in rows if r[1] is not None])
                 if members is not None else set())
         for nid, urn, node_labels, ancestors in rows:
@@ -878,16 +884,19 @@ async def describe_unit(unit: Unit, run) -> Optional[str]:
     """The one entity a unit that can't be cut reads, as a person names it
     — "“orders” (dataset)" — or None for anything else, or when it can't be
     read either. A walk is its root and what is inside it."""
+    ident = _pinned_identity()
+    n_of = _ident_of(ident, "n")
     if unit.kind == "visible" and unit.urns and len(unit.urns) == 1:
-        cypher = (f"MATCH (n:`{_sanitize_label(unit.label or '')}`) WHERE n.urn = $_u "
-                  "RETURN n.displayName, n.urn, labels(n)[0] LIMIT 1")
+        cypher = (f"MATCH (n:`{_sanitize_label(unit.label or '')}`) "
+                  f"WHERE {_ident_match(ident, 'n', '_u', '=')} "
+                  f"RETURN n.displayName, {n_of}, labels(n)[0] LIMIT 1")
         params: Dict[str, Any] = {"_u": unit.urns[0]}
     elif unit.kind in ("walk", "ids") and len(unit.roots or []) == 1:
-        cypher = "MATCH (n) WHERE ID(n) = $_id RETURN n.displayName, n.urn, labels(n)[0]"
+        cypher = f"MATCH (n) WHERE ID(n) = $_id RETURN n.displayName, {n_of}, labels(n)[0]"
         params = {"_id": unit.roots[0]}
     elif unit.kind == "range" and unit.hi is not None and unit.hi - (unit.lo or 0) == 1:
         cypher = (f"MATCH (n:`{_sanitize_label(unit.label or '')}`) WHERE ID(n) = $_id "
-                  "RETURN n.displayName, n.urn, labels(n)[0]")
+                  f"RETURN n.displayName, {n_of}, labels(n)[0]")
         params = {"_id": unit.lo or 0}
     else:
         return None
@@ -913,20 +922,22 @@ def match_statement(unit: Unit, ctx: Context, clamps: List[List[int]]
     params: Dict[str, Any] = dict(ctx.params)
     rel = _rel(ctx.containment)
     where = [] if ctx.where in ("", "true") else [grouped(ctx.where)]
+    ident = _pinned_identity()
+    held = f"{_ident_of(ident, 'n')} IS NOT NULL"       # an entity the client can name
     if unit.kind == "walk":
         params["_walk"] = list(unit.roots or [])
         head = ("UNWIND $_walk AS _wi MATCH (_w) WHERE ID(_w) = _wi "
                 f"MATCH (_w)-[:{rel}*0..{int(unit.depth or ctx.max_depth)}]->(n) "
                 "WITH DISTINCT n "
-                "WHERE " + " AND ".join(["n.urn IS NOT NULL"] + where))
+                "WHERE " + " AND ".join([held] + where))
     elif unit.kind == "ids":
         params["_ids"] = list(unit.roots or [])
         head = ("UNWIND $_ids AS _ii MATCH (n) WHERE ID(n) = _ii AND "
-                + " AND ".join(["n.urn IS NOT NULL"] + where))
+                + " AND ".join([held] + where))
     else:
         conds: List[str] = []
         if unit.kind in ("visible", "members"):
-            conds.append("n.urn IN $_visible")
+            conds.append(_ident_match(ident, "n", "_visible"))
             params["_visible"] = list(unit.urns if unit.urns is not None else ctx.visible or [])
         else:
             if unit.lo is not None:
@@ -938,7 +949,7 @@ def match_statement(unit: Unit, ctx: Context, clamps: List[List[int]]
         if unit.exclude:
             conds.append("NOT (" + " OR ".join(
                 f"n:`{_sanitize_label(lbl)}`" for lbl in unit.exclude) + ")")
-        conds.append("n.urn IS NOT NULL")
+        conds.append(held)
         head = (f"MATCH (n:`{_sanitize_label(unit.label or '')}`) WHERE "
                 + " AND ".join(conds + where))
     parts = [head]
@@ -1029,7 +1040,8 @@ def tally_statement(unit: Unit, ctx: Context, clamps: List[List[int]], after: in
             "WHERE ID(_c) > $_tallyafter "
             "WITH _c, labels(n)[0] AS _et, count(DISTINCT n) AS _k "
             "WITH _c, collect([_et, _k]) AS _per ORDER BY ID(_c) LIMIT $_tallypage "
-            "RETURN ID(_c), _c.urn, _c.displayName, labels(_c)[0], _per", params)
+            f"RETURN ID(_c), {_ident_of(_pinned_identity(), '_c')}, _c.displayName, labels(_c)[0], _per",
+            params)
 
 
 def after_statement(unit: Unit, ctx: Context, clamps: List[List[int]], k: int,

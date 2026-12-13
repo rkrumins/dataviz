@@ -26,6 +26,14 @@ export type ExplorerDensity = 'compact' | 'comfortable' | 'spacious'
  *  `minimal` is one line per entity. */
 export type CanvasDensity = 'minimal' | 'compact' | 'comfortable' | 'spacious'
 
+/** How large a Context View layer's header is drawn — its row, padding, icon
+ *  and name (`layerHeaderTokens`). `comfortable` is the header as it was. */
+export type CanvasHeaderSize = 'compact' | 'comfortable' | 'spacious'
+
+/** When an empty layer column says it is empty: always, not while a trace is
+ *  on (most layers hold nothing of its lineage then), or never. */
+export type EmptyLayerMessage = 'always' | 'tracing-hidden' | 'never'
+
 // Canvas zoom range — wide enough to support both tiny-overview ("zoom out
 // to see the whole hierarchy") and large-text accessibility ("zoom in for
 // readability") without forcing users into browser zoom (which scales the
@@ -38,6 +46,8 @@ export const CANVAS_ZOOM_STEP = 0.05
 /**
  * How lineage edges render on the canvas.
  *  - 'stubs'  : every node with lineage shows a small stub; real edges materialize on hover/click.
+ *  - 'click'  : as 'stubs', but only a SELECTED entity's lines draw — a hover draws nothing and
+ *               dims nothing, for a busy board read by pointing around it.
  *  - 'auto'   : all real edges below `autoStubThreshold`; above it the STRONGEST flows (by
  *               bundled edge count) render up to the threshold as a budget, per-node
  *               indicators summarize the rest, and hover/selection materializes a node's
@@ -45,14 +55,18 @@ export const CANVAS_ZOOM_STEP = 0.05
  *               escalation to 'raw'.
  *  - 'raw'    : every fetched edge renders as a real edge (legacy behavior). Prompts at >5,000.
  */
-export type LineageRenderMode = 'stubs' | 'auto' | 'raw'
+export type LineageRenderMode = 'stubs' | 'click' | 'auto' | 'raw'
+
+/** Every edge density this build draws — a stored one outside it is not trusted. */
+const LINEAGE_RENDER_MODES: readonly LineageRenderMode[] = ['stubs', 'click', 'auto', 'raw']
 
 /**
  * Which lineage lines move (the chevrons marching along a line) — see
- * `lineMotion.ts`. 'focus': the lines being looked at; 'all': every line
- * while the board is sparse; 'off': none.
+ * `lineMotion.ts`. 'focus': the lines being looked at; 'calm': as focus, but a
+ * crowd of them (a trace's big fan) is held still at full colour; 'all': every
+ * line while the board is sparse; 'off': none.
  */
-export type LineageMotion = 'focus' | 'all' | 'off'
+export type LineageMotion = 'focus' | 'calm' | 'all' | 'off'
 /** How heavy lineage lines are drawn on the canvas, in a trace as elsewhere. */
 export type LineWeight = 'thin' | 'regular' | 'thick'
 
@@ -141,6 +155,10 @@ interface PreferencesState {
   // sits there. Null until the reader drags it: the panel's own default.
   drawerWidth: number | null
   setDrawerWidth: (width: number | null) => void
+  // The Property Manager's width in px, kept apart from the details panel's:
+  // the two can be open side by side. Null until the reader drags it.
+  propertyManagerWidth: number | null
+  setPropertyManagerWidth: (width: number | null) => void
   // The entity drawer's sections — which show, in what order — per view.
   // Null is that view's default (panels/entity/drawerLayout.ts).
   drawerLayout: Record<PersonaMode, DrawerLayout | null>
@@ -174,6 +192,10 @@ interface PreferencesState {
   // Switching to 'raw' is the user's explicit opt-in to render everything.
   lineageRenderMode: LineageRenderMode
   setLineageRenderMode: (mode: LineageRenderMode) => void
+  /** "Expand" on a container (its menu, the selection bar, ⇧→): the next level
+   *  inside at a time, or every level (with checkpoints) — see useExpandBelow. */
+  expandDepthMode: 'level' | 'all'
+  setExpandDepthMode: (mode: 'level' | 'all') => void
   /** Threshold for 'auto' mode — a node with edgeCount ≤ this in a direction renders real edges instead of a stub. */
   lineageAutoThreshold: number
   setLineageAutoThreshold: (n: number) => void
@@ -235,6 +257,14 @@ interface PreferencesState {
   /** Arrowheads on lineage lines (Display › Direction). */
   showEdgeDirection: boolean
   toggleEdgeDirection: () => void
+  /** Where each end of a relationship sits — its containers, top first — wherever relationships
+   *  are listed or opened: drawers, the Edge Explorer, linking, Review & Save, change lists
+   *  (Display › Relationships). A person's own, like every reading aid. */
+  showEndPaths: boolean
+  toggleEndPaths: () => void
+  /** …and in the tip on a hovered line, too (only while `showEndPaths` is on). */
+  showEndPathsOnHover: boolean
+  toggleEndPathsOnHover: () => void
   /** Incoming (upstream) and outgoing (downstream) lineage colours — one pair
    *  for every surface (lib/lineageDirectionColors.ts). */
   lineageDirectionColors: LineageDirectionColors
@@ -292,6 +322,23 @@ interface PreferencesState {
   setViewSortOverride: (viewId: string, layerId: string, mode: LayerNodeSortAlgo | null) => void
   clearViewSortOverrides: (viewId: string) => void
 
+  /**
+   * Per VIEW, how many top-level entities it didn't place when the reader said
+   * "Not now" to them: the canvas says nothing more until that number changes.
+   * Device-local, and pruned to the most recent ~50 views.
+   */
+  unplacedRootsDismissed: Record<string, number>
+  dismissUnplacedRoots: (viewId: string, count: number) => void
+
+  /**
+   * The VIEWS whose editor this browser has asked whether to keep the view complete (a view
+   * that never said, holding every top-level entity of its types): marked when the question is
+   * shown, so it is asked once — answered or not — and never again here. The answer itself is
+   * the view's (`config.coverage`). Device-local, and pruned to the most recent ~200 views.
+   */
+  viewCoverageAsked: Record<string, true>
+  markViewCoverageAsked: (viewId: string) => void
+
   // Explorer density (affects grid gaps + list row padding)
   explorerDensity: ExplorerDensity
   setExplorerDensity: (density: ExplorerDensity) => void
@@ -301,18 +348,51 @@ interface PreferencesState {
   changeListLayout: ChangeListLayout | null
   setChangeListLayout: (layout: ChangeListLayout) => void
 
+
+  /** Whether a data, search or view export says where each entity sits: its parent and path, the
+   *  five informational columns (`lib/ancestryColumns`). Off, so a file reads as it always has to
+   *  whatever consumes it, until the person turns it on; then remembered for their next export.
+   *  One choice for every export of data and of views. */
+  exportWithPath: boolean
+  setExportWithPath: (on: boolean) => void
+  /** The same for a lineage download ("Everything it reaches"), whose file has always said where
+   *  each entity sits: on until the person turns it off, then remembered. */
+  traceExportWithPath: boolean
+  setTraceExportWithPath: (on: boolean) => void
+
   // Context View display settings — control canvas-side rendering density,
   // zoom, and visual chrome from the header's Display Settings popover.
   canvasZoom: number
   setCanvasZoom: (n: number) => void
   canvasDensity: CanvasDensity
   setCanvasDensity: (density: CanvasDensity) => void
+  /** How large each layer's header is. Comfortable by default. */
+  canvasHeaderSize: CanvasHeaderSize
+  setCanvasHeaderSize: (size: CanvasHeaderSize) => void
+  /** The "↑ N more · M lines" markers at a column's top and bottom: what is
+   *  scrolled past its ends, and the lines that lead there. On by default. */
+  showOffscreenLineMarkers: boolean
+  toggleOffscreenLineMarkers: () => void
+  /** The versioning bar's note of what was published since the reader last looked ("3 new
+   *  versions since your last visit"). On by default; off hides it on every graph. A review
+   *  waiting on the reader still shows. */
+  showGraphDigest: boolean
+  toggleGraphDigest: () => void
+  /** When an empty layer says so. Always by default. A column whose anchor
+   *  entity is gone, or held by another column, says why whatever this is. */
+  emptyLayerMessage: EmptyLayerMessage
+  setEmptyLayerMessage: (mode: EmptyLayerMessage) => void
   showCanvasTypeBadge: boolean
   toggleCanvasTypeBadge: () => void
   /** Each row's entity-type icon, from the ontology. Off, a row is its
    *  name alone — the reader's choice for a quieter, text-first canvas. */
   showCanvasEntityIcons: boolean
   toggleCanvasEntityIcons: () => void
+  /** The Technical view's ID line under each entity's name (on Context View
+   *  rows, Graph cards and Hierarchy rows). On by default; off, a row is its
+   *  name alone, as in the Business view. */
+  showCanvasEntityIds: boolean
+  toggleCanvasEntityIds: () => void
   /** Keep the memory gauge on screen. It shows itself anyway once the tab's
    *  script heap passes 1 GB. */
   showMemoryUsage: boolean
@@ -461,6 +541,8 @@ export const usePreferencesStore = create<PreferencesState>()(
       })),
       drawerWidth: null,
       setDrawerWidth: (drawerWidth) => set({ drawerWidth }),
+      propertyManagerWidth: null,
+      setPropertyManagerWidth: (propertyManagerWidth) => set({ propertyManagerWidth }),
       drawerLayout: { business: null, technical: null },
       setDrawerLayout: (mode, layout) => set((state) => ({
         drawerLayout: { ...state.drawerLayout, [mode]: layout },
@@ -493,6 +575,8 @@ export const usePreferencesStore = create<PreferencesState>()(
       // Lineage rendering
       lineageRenderMode: 'stubs',
       setLineageRenderMode: (lineageRenderMode) => set({ lineageRenderMode }),
+      expandDepthMode: 'level',
+      setExpandDepthMode: (expandDepthMode) => set({ expandDepthMode }),
       lineageAutoThreshold: 5,
       setLineageAutoThreshold: (lineageAutoThreshold) => set({ lineageAutoThreshold }),
       autoStubThreshold: 500,
@@ -518,6 +602,10 @@ export const usePreferencesStore = create<PreferencesState>()(
       toggleConnectedTrays: () => set((state) => ({ showConnectedTrays: !state.showConnectedTrays })),
       showEdgeDirection: true,
       toggleEdgeDirection: () => set((state) => ({ showEdgeDirection: !(state.showEdgeDirection ?? true) })),
+      showEndPaths: true,
+      toggleEndPaths: () => set((state) => ({ showEndPaths: !(state.showEndPaths ?? true) })),
+      showEndPathsOnHover: true,
+      toggleEndPathsOnHover: () => set((state) => ({ showEndPathsOnHover: !(state.showEndPathsOnHover ?? true) })),
       lineageDirectionColors: DEFAULT_LINEAGE_DIRECTION_COLORS,
       setLineageDirectionColors: (lineageDirectionColors) => set({ lineageDirectionColors }),
       lineagePortSides: 'direction',
@@ -563,6 +651,26 @@ export const usePreferencesStore = create<PreferencesState>()(
         return { viewSortOverrides: rest }
       }),
 
+      unplacedRootsDismissed: {},
+      dismissUnplacedRoots: (viewId, count) => set((state) => {
+        // Re-inserted last, so insertion order is recency; the oldest views beyond 50 go.
+        const others = { ...state.unplacedRootsDismissed }
+        delete others[viewId]
+        const keys = Object.keys(others)
+        for (const stale of keys.slice(0, Math.max(0, keys.length - 49))) delete others[stale]
+        return { unplacedRootsDismissed: { ...others, [viewId]: count } }
+      }),
+
+      viewCoverageAsked: {},
+      markViewCoverageAsked: (viewId) => set((state) => {
+        // As above: insertion order is recency, and the oldest views beyond 200 go.
+        const others = { ...state.viewCoverageAsked }
+        delete others[viewId]
+        const keys = Object.keys(others)
+        for (const stale of keys.slice(0, Math.max(0, keys.length - 199))) delete others[stale]
+        return { viewCoverageAsked: { ...others, [viewId]: true } }
+      }),
+
       // Onboarding
       onboardingCompletedSteps: [],
       onboardingDismissedAt: null,
@@ -584,6 +692,12 @@ export const usePreferencesStore = create<PreferencesState>()(
       changeListLayout: null,
       setChangeListLayout: (changeListLayout) => set({ changeListLayout }),
 
+
+      exportWithPath: false,
+      setExportWithPath: (exportWithPath) => set({ exportWithPath }),
+      traceExportWithPath: true,
+      setTraceExportWithPath: (traceExportWithPath) => set({ traceExportWithPath }),
+
       // Context View display settings
       canvasZoom: 1,
       setCanvasZoom: (n) => set({
@@ -595,10 +709,20 @@ export const usePreferencesStore = create<PreferencesState>()(
       // first-load state or after Reset.
       canvasDensity: 'spacious',
       setCanvasDensity: (canvasDensity) => set({ canvasDensity }),
+      canvasHeaderSize: 'comfortable',
+      setCanvasHeaderSize: (canvasHeaderSize) => set({ canvasHeaderSize }),
+      showOffscreenLineMarkers: true,
+      toggleOffscreenLineMarkers: () => set((s) => ({ showOffscreenLineMarkers: !(s.showOffscreenLineMarkers ?? true) })),
+      showGraphDigest: true,
+      toggleGraphDigest: () => set((s) => ({ showGraphDigest: !(s.showGraphDigest ?? true) })),
+      emptyLayerMessage: 'always',
+      setEmptyLayerMessage: (emptyLayerMessage) => set({ emptyLayerMessage }),
       showCanvasTypeBadge: true,
       toggleCanvasTypeBadge: () => set((s) => ({ showCanvasTypeBadge: !s.showCanvasTypeBadge })),
       showCanvasEntityIcons: true,
       toggleCanvasEntityIcons: () => set((s) => ({ showCanvasEntityIcons: !(s.showCanvasEntityIcons ?? true) })),
+      showCanvasEntityIds: true,
+      toggleCanvasEntityIds: () => set((s) => ({ showCanvasEntityIds: !(s.showCanvasEntityIds ?? true) })),
       showMemoryUsage: false,
       toggleMemoryUsage: () => set((s) => ({ showMemoryUsage: !s.showMemoryUsage })),
       subtleCanvasTreeLines: false,
@@ -606,8 +730,13 @@ export const usePreferencesStore = create<PreferencesState>()(
       resetCanvasDisplaySettings: () => set({
         canvasZoom: 1,
         canvasDensity: 'spacious',
+        canvasHeaderSize: 'comfortable',
+        showOffscreenLineMarkers: true,
+        showGraphDigest: true,
+        emptyLayerMessage: 'always',
         showCanvasTypeBadge: true,
         showCanvasEntityIcons: true,
+        showCanvasEntityIds: true,
         subtleCanvasTreeLines: false,
         showMemoryUsage: false,
       }),
@@ -679,6 +808,14 @@ export const usePreferencesStore = create<PreferencesState>()(
       // chooses (null) — minimized in the Business view. A stored `false` was
       // the old default, not a choice: reset it. A stored `true` was a choice.
       version: 11,
+      // The default shallow merge, except that a stored edge density this build
+      // does not know — written by a newer build, or one since retired — falls
+      // back to the default instead of reaching a canvas that draws nothing for it.
+      merge: (persisted, current) => {
+        const state = { ...current, ...(persisted as Partial<PreferencesState>) }
+        if (!LINEAGE_RENDER_MODES.includes(state.lineageRenderMode)) state.lineageRenderMode = current.lineageRenderMode
+        return state
+      },
       migrate: (persisted, version) => {
         let state = persisted as Record<string, unknown>
         if (version < 2) state = { ...state, lensFrameChildren: 'connected' }

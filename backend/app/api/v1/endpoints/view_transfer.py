@@ -44,7 +44,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.api.v1.endpoints.versioning import (
-    _domain_errors, draft_level, export_scope_of, get_import_export_service, get_versioning_service,
+    _domain_errors, _import_settings_for, _live_containment_map, draft_level, export_scope_of,
+    get_import_export_service, get_versioning_service,
 )
 from backend.app.api.v1.endpoints.large_json import json_response
 from backend.app.api.v1.endpoints.view_guards import editable_view, may_edit_view, readable_view
@@ -95,6 +96,8 @@ class ExportViewRef(BaseModel):
 class ExportRequest(BaseModel):
     views: List[ExportViewRef] = Field(..., min_length=1, max_length=limits.MAX_VIEWS_PER_BUNDLE)
     message: Optional[str] = Field(None, max_length=500)
+    #: Each entity of the manifest says where it sits (``common.ancestry_columns``): informational.
+    withPath: bool = False
 
 
 @router.post("/export", dependencies=[Depends(require_feature("viewExportEnabled"))])
@@ -109,7 +112,8 @@ async def export_view_file(
     Each view exports as a real version: the one asked for, or its current design, sealed as a
     new version first if it has unsaved changes and the caller may edit it (anyone else gets its
     latest version). Every view needs read access; one the caller can't read fails the whole
-    export with the same 404 a direct read would give.
+    export with the same 404 a direct read would give. ``withPath``: the manifest also says where
+    each entity sits there, which no import reads.
     """
     seen = set()
     requests = []
@@ -121,7 +125,8 @@ async def export_view_file(
         requests.append((view, ref.version, await may_edit_view(session, view, user, claims)))
 
     try:
-        bundle, sealed = await export_views(session, requests, actor=_actor(user), message=req.message)
+        bundle, sealed = await export_views(session, requests, actor=_actor(user), message=req.message,
+                                            with_path=req.withPath)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
@@ -160,6 +165,9 @@ class PackageRequest(BaseModel):
     message: Optional[str] = Field(None, max_length=500)
     #: Makes the request safe to send again: the same id answers with the job it started.
     requestId: Optional[str] = Field(None, min_length=8, max_length=128)
+    #: Each entity of the data, and of the views' manifest, says where it sits
+    #: (``common.ancestry_columns``): informational.
+    withPath: bool = False
 
 
 class ExportPreviewRequest(BaseModel):
@@ -201,7 +209,8 @@ async def export_view_package(
     at; an export job builds the package off the request — the views' file, then the data streamed
     into it (the view's own entities, as its sealed version places them, or the whole source). Poll
     and download it through the data source's export endpoints; the download is named for it.
-    Sending the same ``requestId`` again answers with the job it started.
+    Sending the same ``requestId`` again answers with the job it started. ``withPath``: its data
+    and the views' manifest also say where each entity sits, which no import reads.
     """
     if req.scope == "view" and len(req.views) != 1:
         raise HTTPException(status_code=422, detail=(
@@ -263,6 +272,9 @@ async def export_view_package(
     else:
         filename = f"{len(sealed)}-views.view-package.zip"
     views = [{"viewId": item.row.id, "version": item.version.version} for item in sealed]
+    # Asked for, the package's data says where each entity sits, up the containment the ontology
+    # has now.
+    containment = await _live_containment_map(session, workspace_id, ds_id) if req.withPath else None
     # The job reads these versions from another process, so they are committed before it exists.
     await session.commit()
 
@@ -274,7 +286,8 @@ async def export_view_package(
                 branch_id=branch_id, provider_id=graph.get("provider_id"),
                 as_of_seq=None if branch_id else graph.get("main_head_commit_seq"), idempotency_key=key,
                 package={"fileName": filename, "scope": req.scope, "dataVersion": req.dataVersion,
-                         "views": views, "actor": actor},
+                         "views": views, "actor": actor, "withPath": req.withPath},
+                with_path=containment,
             )
     except IntegrityError:                  # the same requestId, sent twice at once
         return _package_started(await ie.find_job(graph_id=graph["graph_id"], idempotency_key=key),
@@ -690,6 +703,9 @@ async def import_package_data(
             "type": "upload_expired",
             "message": "This package upload is about to expire. Choose the file again to import it."})
 
+    # Its rows find their entities, and it runs, by the data source's import settings, as any import.
+    identifier, settings = await _import_settings_for(
+        session, body.dataSourceId, None, fork=bool(graph.get("fork_parent_graph_id")))
     with _domain_errors():
         try:                                # its draft is opened with the job: none is left behind
             created = await ie.create_import_job(
@@ -698,7 +714,7 @@ async def import_package_data(
                 reconcile_mode="upsert", idempotency_key=key, name=name, originating_view_id=body.viewId,
                 # An update's data places the roots it creates in the draft's copy of that view (its
                 # staged view keeps them), or a curated view shows none of them.
-                scope_view_id=body.viewId,
+                scope_view_id=body.viewId, identifier=identifier, import_settings=settings,
                 draft_visibility=await draft_level(session, body.dataSourceId),
             )
         except IntegrityError:              # the same target, asked for twice at once

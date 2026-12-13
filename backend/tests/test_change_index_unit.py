@@ -179,6 +179,27 @@ async def test_the_cache_builds_each_index_once_and_keeps_within_its_bound():
     assert await cache.get(("c",), build_of("c", 20)) is big and builds[-1] == "c"
 
 
+async def test_a_discarded_index_is_built_again_and_gives_back_its_share():
+    cache = IndexCache(lambda: 10)
+    builds = []
+
+    def build_of(key, n):
+        async def build():
+            builds.append(key)
+            return _built([(f"{key}{i}", None, node(f"h{i}", f"x{i}")) for i in range(n)])
+        return build
+
+    a = await cache.get(("a",), build_of("a", 6))
+    cache.discard(a)
+    cache.discard(a)                                 # no longer kept: nothing to forget
+    # Within the bound once ``a``'s share is given back: both kept.
+    await cache.get(("b",), build_of("b", 4))
+    await cache.get(("c",), build_of("c", 4))
+    await cache.get(("b",), build_of("b", 4))
+    assert await cache.get(("a",), build_of("a", 6)) is not a
+    assert builds == ["a", "b", "c", "a"]
+
+
 async def test_a_failed_build_is_not_kept():
     cache = IndexCache(lambda: 10)
 

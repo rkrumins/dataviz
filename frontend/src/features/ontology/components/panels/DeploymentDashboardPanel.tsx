@@ -19,9 +19,11 @@ import {
   Shield, CheckCircle2, PenLine, Unlink, Sparkles, Link2,
   GitBranch, ChevronDown, ChevronUp, ChevronRight, X,
   Plus, BookOpen, Eye, HelpCircle, Compass, MoreHorizontal,
-  Grid3x3, LayoutList, Network, CircleDot, Check, Trash2,
+  Grid3x3, LayoutList, Network, CircleDot, Check, Trash2, Lock,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
+import { HoverTip } from '@/components/ui/HoverTip'
 import type { WorkspaceResponse } from '@/services/workspaceService'
 import type { OntologyDefinitionResponse } from '@/services/ontologyDefinitionService'
 import { useDeploymentMatrix } from '../../hooks/useDeploymentMatrix'
@@ -35,7 +37,7 @@ import { TablePagination } from '@/components/ui/TablePagination'
 const GROUP_PAGE_SIZE = 10
 /** Matrix cell budget — beyond this the matrix slices workspaces and says so. */
 const MATRIX_MAX_CELLS = 400
-import { WORKSPACE_PALETTES } from '@/components/dashboard/dashboard-constants'
+import { workspaceColor } from '@/lib/workspaceColor'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { TourLaunchButton } from '@/features/tour/TourLaunchButton'
 
@@ -88,9 +90,7 @@ const STATUS_STYLES: Record<string, { text: string; bg: string; border: string; 
 }
 
 function paletteForWorkspace(wsId: string) {
-  let hash = 0
-  for (let i = 0; i < wsId.length; i++) hash = (hash * 31 + wsId.charCodeAt(i)) | 0
-  return WORKSPACE_PALETTES[Math.abs(hash) % WORKSPACE_PALETTES.length]
+  return workspaceColor(wsId)
 }
 
 // ---------------------------------------------------------------------------
@@ -117,7 +117,10 @@ interface DeploymentDashboardPanelProps {
    *  so calling it in a loop would drop all but the last selection.) */
   onBulkUnassign?: (entries: DeploymentEntry[]) => void
   onSuggest: (workspaceId: string, dataSourceId: string) => void
+  /** Offered to those who look after layers; omitted for readers. */
   onCreateDraft?: () => void
+  /** Why "New Semantic Layer" is switched off for someone it is offered to; `null` when it isn't. */
+  createBlockedReason?: string | null
   onSuggestFromGraph?: () => void
   /** semanticLayerAutoSuggest flag — hides every "Suggest" affordance when off (server 403s otherwise). */
   canSuggest?: boolean
@@ -134,6 +137,7 @@ export function DeploymentDashboardPanel({
   onBulkUnassign,
   onSuggest,
   onCreateDraft,
+  createBlockedReason = null,
   onSuggestFromGraph,
   canSuggest = true,
   isAssigning,
@@ -347,7 +351,16 @@ export function DeploymentDashboardPanel({
                 Suggest from Graph
               </button>
             )}
-            {onCreateDraft && (
+            {onCreateDraft && createBlockedReason && (
+              <HoverTip label="Can’t start a new semantic layer" detail={createBlockedReason} className="inline-flex">
+                <button disabled
+                  className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold border border-dashed border-glass-border text-ink-muted cursor-not-allowed">
+                  <Lock className="w-4 h-4" />
+                  New Semantic Layer
+                </button>
+              </HoverTip>
+            )}
+            {onCreateDraft && !createBlockedReason && (
               <button onClick={onCreateDraft}
                 className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-gradient-to-r from-indigo-500 to-violet-600 text-white shadow-lg shadow-indigo-500/20 hover:shadow-xl hover:-translate-y-0.5 transition-all duration-200">
                 <Plus className="w-4 h-4" />
@@ -1260,8 +1273,8 @@ function DataSourceRow({
                 <MoreHorizontal className="w-3.5 h-3.5" />
               </button>
               {menuOpen && (
-                <div
-                  className="absolute top-full left-0 mt-1 w-48 rounded-xl border border-glass-border bg-canvas-elevated shadow-xl z-20 overflow-hidden ws-bar-in"
+                <AnchoredPanel
+                  className="w-48 rounded-xl border border-glass-border bg-canvas-elevated shadow-xl overflow-hidden ws-bar-in"
                   onClick={e => e.stopPropagation()}
                 >
                   <MenuItem
@@ -1286,7 +1299,7 @@ function DataSourceRow({
                     onClick={() => { setMenuOpen(false); onUnassign(entry.workspaceId, entry.dataSourceId) }}
                     danger
                   />
-                </div>
+                </AnchoredPanel>
               )}
             </div>
           </>
@@ -1375,7 +1388,7 @@ function AssignPopover({
         <Link2 className="w-3 h-3" /> Assign
       </button>
       {open && (
-        <div className="absolute right-0 top-full mt-1 z-30 w-64 rounded-xl border border-glass-border bg-canvas-elevated shadow-lg overflow-hidden">
+        <AnchoredPanel align="end" className="w-64 rounded-xl border border-glass-border bg-canvas-elevated shadow-lg overflow-hidden">
           {ontologies.length > 5 && (
             <div className="p-2 border-b border-glass-border/60">
               <input
@@ -1409,7 +1422,7 @@ function AssignPopover({
               </button>
             ))}
           </div>
-        </div>
+        </AnchoredPanel>
       )}
     </div>
   )

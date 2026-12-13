@@ -39,13 +39,16 @@ _UNKEYED_DELETE = "WHERE id(n) = i DETACH DELETE"
 
 
 class _Client:
-    """Records every query the projector sends."""
+    """Records every query the projector sends. A key that holds every end a rollup cell names:
+    each cell written lands."""
 
     def __init__(self):
         self.queries = []
 
     async def query(self, cypher, params=None, **_kw):
         self.queries.append(cypher)
+        if "MERGE (a)-[r:AGGREGATED]->(b)" in cypher:
+            return SimpleNamespace(result_set=[[len((params or {}).get("batch") or [])]])
         return SimpleNamespace(result_set=[])
 
     async def delete(self):
@@ -159,7 +162,7 @@ def _stub_reconcile(monkeypatch, proj, *, expected=({}, {}), actual=({}, {}, set
                 {k: ActualEdge(fp=fp) for k, fp in act_edges.items()},
                 set(parallel), list(unkeyed))
 
-    async def payloads(s, refs):
+    async def payloads(s, refs, hashes=None):
         return {r[2]: {"displayName": r[2]} for r in refs}
 
     async def apply(client, node_upserts, edge_upserts, node_deletes, edge_deletes, **_kw):

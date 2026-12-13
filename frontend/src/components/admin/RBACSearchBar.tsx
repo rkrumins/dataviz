@@ -8,7 +8,7 @@
  * the matched entity.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import {
     Search, Loader2, Users2, Briefcase, Lock, KeyRound, UserCog, X,
 } from 'lucide-react'
@@ -199,70 +199,66 @@ export function RBACSearchBar({
                 )}
             </div>
 
-            <AnimatePresence>
-                {showDropdown && (
-                    <motion.div
-                        initial={{ opacity: 0, y: -4, scale: 0.99 }}
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        exit={{ opacity: 0, y: -4, scale: 0.99 }}
-                        transition={{ duration: 0.14 }}
-                        className="absolute z-30 left-0 right-0 mt-2 rounded-xl bg-canvas-elevated border border-glass-border shadow-xl shadow-black/15 dark:shadow-black/40 overflow-hidden max-h-[60vh] flex flex-col"
-                    >
-                        <div className="px-4 py-2 border-b border-glass-border flex items-center gap-2">
-                            <span className="text-[10px] uppercase tracking-wider font-bold text-ink-muted">
-                                Results
+            {showDropdown && (
+                <AnchoredPanel
+                    matchWidth="exact"
+                    offset={8}
+                    className="rounded-xl bg-canvas-elevated border border-glass-border shadow-xl shadow-black/15 dark:shadow-black/40 overflow-hidden max-h-[60vh] flex flex-col animate-in fade-in slide-in-from-top-1 duration-150"
+                >
+                    <div className="px-4 py-2 border-b border-glass-border flex items-center gap-2">
+                        <span className="text-[10px] uppercase tracking-wider font-bold text-ink-muted">
+                            Results
+                        </span>
+                        {loading
+                            ? <Loader2 className="w-3 h-3 animate-spin text-ink-muted" />
+                            : <span className="text-[10px] text-ink-muted">
+                                {totalHits} hit{totalHits === 1 ? '' : 's'}
                             </span>
-                            {loading
-                                ? <Loader2 className="w-3 h-3 animate-spin text-ink-muted" />
-                                : <span className="text-[10px] text-ink-muted">
-                                    {totalHits} hit{totalHits === 1 ? '' : 's'}
-                                </span>
-                            }
-                        </div>
+                        }
+                    </div>
 
-                        <div className="flex-1 overflow-y-auto">
-                            {error ? (
-                                <p className="px-4 py-6 text-xs text-red-600 dark:text-red-400">
-                                    {error}
-                                </p>
-                            ) : hits === null || hits.length === 0 ? (
-                                loading ? (
-                                    <p className="px-4 py-6 text-xs text-ink-muted">Searching…</p>
-                                ) : (
-                                    <p className="px-4 py-6 text-xs text-ink-muted">
-                                        No matches for <code className="font-mono text-ink">{query.trim()}</code>.
-                                    </p>
-                                )
+                    <div className="flex-1 overflow-y-auto">
+                        {error ? (
+                            <p className="px-4 py-6 text-xs text-red-600 dark:text-red-400">
+                                {error}
+                            </p>
+                        ) : hits === null || hits.length === 0 ? (
+                            loading ? (
+                                <p className="px-4 py-6 text-xs text-ink-muted">Searching…</p>
                             ) : (
-                                ENTITY_ORDER.map(type => {
-                                    const list = grouped[type]
-                                    if (list.length === 0) return null
-                                    const v = TYPE_VISUAL[type]
-                                    const Icon = v.icon
-                                    return (
-                                        <div key={type} className="py-1">
-                                            <div className="px-4 py-1.5 flex items-center gap-1.5">
-                                                <Icon className="w-3 h-3 text-ink-muted" />
-                                                <span className="text-[10px] uppercase tracking-wider font-bold text-ink-muted">
-                                                    {v.label}{list.length > 1 ? 's' : ''}
-                                                </span>
-                                                <span className="text-[10px] text-ink-muted">({list.length})</span>
-                                            </div>
-                                            {list.map(h => (
-                                                <ResultRow
-                                                    key={`${h.type}:${h.id}`}
-                                                    hit={h}
-                                                    onSelect={handleSelect}
-                                                />
-                                            ))}
+                                <p className="px-4 py-6 text-xs text-ink-muted">
+                                    No matches for <code className="font-mono text-ink">{query.trim()}</code>.
+                                </p>
+                            )
+                        ) : (
+                            ENTITY_ORDER.map(type => {
+                                const list = grouped[type]
+                                if (list.length === 0) return null
+                                const v = TYPE_VISUAL[type]
+                                const Icon = v.icon
+                                return (
+                                    <div key={type} className="py-1">
+                                        <div className="px-4 py-1.5 flex items-center gap-1.5">
+                                            <Icon className="w-3 h-3 text-ink-muted" />
+                                            <span className="text-[10px] uppercase tracking-wider font-bold text-ink-muted">
+                                                {v.label}{list.length > 1 ? 's' : ''}
+                                            </span>
+                                            <span className="text-[10px] text-ink-muted">({list.length})</span>
                                         </div>
-                                    )
-                                })
-                            )}
-                        </div>
-                    </motion.div>
-                )}
-            </AnimatePresence>
+                                        {list.map(h => (
+                                            <ResultRow
+                                                key={`${h.type}:${h.id}`}
+                                                hit={h}
+                                                onSelect={handleSelect}
+                                            />
+                                        ))}
+                                    </div>
+                                )
+                            })
+                        )}
+                    </div>
+                </AnchoredPanel>
+            )}
         </div>
     )
 }

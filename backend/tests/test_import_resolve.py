@@ -405,6 +405,50 @@ def test_a_new_node_takes_the_id_its_urn_derives_and_keeps_the_urn_as_given():
     assert all(r["resolved_op"] == "create" for r in res.values())
 
 
+_A = {"urn": "urn:a", "entityType": "Table", "displayName": "A", "qualifiedName": "db.a"}
+
+
+def _identified_run(rows, *, required=True, identity_prop="id"):
+    """As an import into the Playground resolves rows: every node row must give its identifier."""
+    v7s = iter(f"urn:uuid:0192f5a4-0000-7000-8000-00000000000{i}" for i in range(10))
+    ops, res = resolve_rows(rows, {"urn_to_eid": {"urn:a": "N1"}, "qname_to_eid": {"db.a": "N1"},
+                                   "edge_to_eid": {}, "node_eids": {"N1"}, "current": {"N1": _A}},
+                            mint_id=lambda: next(v7s), mint_urn=lambda _t: next(v7s),
+                            identity_prop=identity_prop, derive_urn=lambda seed: pointer_id("ds1", seed),
+                            require_identifier=required)
+    return ops, {r["_row_index"]: r for r in res}
+
+
+_IDENTIFIED = [
+    _node_row(0, urn="urn:li:x", displayName="x"),
+    _node_row(1, displayName="y", properties={"id": "Y-1"}),
+    _node_row(2, qualifiedName="db.new", displayName="new"),                # new, by no identifier
+    _node_row(3, qualifiedName="db.a", displayName="A renamed"),            # found by its qualifiedName
+    _node_row(4, entity_id="N1", displayName="A again"),                    # by its entity id
+    {**_node_row(5, qualifiedName="db.gone"), "op": "delete"},
+]
+
+
+def test_into_the_playground_a_node_row_must_give_its_urn_or_its_id():
+    """A row found by its qualifiedName, or new with only one, is refused: its thing would have no
+    identifier of its own for the next file to find it by. One naming its entity by its entity id
+    is exempt, and so is a delete."""
+    _ops, res = _identified_run(_IDENTIFIED)
+    assert [res[i]["resolved_op"] for i in (0, 1)] == ["create", "create"]
+    for i in (2, 3):
+        assert (res[i]["resolved_op"], res[i]["code"], res[i]["reasons"]) == (
+            "invalid", "no_key", ["Needs an identifier (urn or id)"]), res[i]
+    assert res[4]["resolved_op"] == "update"
+    assert res[5]["resolved_op"] == "unchanged" and res[5]["reasons"] == [_ALREADY_GONE]
+
+    # Anywhere else the same rows are matched as they always were; and a graph that identifies its
+    # things by urn alone is asked for the urn.
+    _ops, anywhere = _identified_run(_IDENTIFIED, required=False)
+    assert [anywhere[i]["resolved_op"] for i in (2, 3)] == ["create", "update"]
+    _ops, by_urn = _identified_run([_node_row(0, qualifiedName="db.new")], identity_prop=None)
+    assert by_urn[0]["reasons"] == ["Needs an identifier (urn)"]
+
+
 def test_a_node_row_that_names_nothing_is_refused_and_so_is_an_edge_to_it():
     """Named only by the file's own entity_id, a node would be created again by every import (and
     a replace would delete the one before): refused, with the reason and its code."""
@@ -417,7 +461,8 @@ def test_a_node_row_that_names_nothing_is_refused_and_so_is_an_edge_to_it():
     assert (res[0]["resolved_op"], res[0]["code"]) == ("invalid", "no_key"), res[0]
     assert "give it a urn" in res[0]["reasons"][0]
     assert (res[1]["resolved_op"], res[1]["code"]) == ("invalid", "end_refused"), res[1]
-    assert "rowIndex 0" in res[1]["reasons"][0], "it names the refused row to fix"
+    # Its reader said nothing of where the row is: it is named by its row, counted from 1.
+    assert "the file's row 1, which" in res[1]["reasons"][0], "it names the refused row to fix"
     # A qualifiedName finds its node again: such a row is still made.
     assert res[2]["resolved_op"] == "create" and [o["entity_id"] for o in ops] == [
         res[2]["matched_entity_id"]]
@@ -488,6 +533,60 @@ def test_a_new_edge_takes_the_id_its_ends_and_type_derive():
     assert edge_pointer_id("ds2", "N1", "N2", "FLOWS") != ops[0]["entity_id"]
     # The second row names the same edge: one edge, the second row its update (or refused).
     assert [r["matched_entity_id"] for r in res] == [ops[0]["entity_id"]] * 2
+
+
+_E1 = "urn:uuid:0192f5a4-0000-7000-8000-0000000000e1"
+_E2 = "urn:uuid:0192f5a4-0000-7000-8000-0000000000e2"
+
+
+def _edge_ids(rows, identifier="entity_id", **indexes):
+    base = {"node_eids": {"N1", "N2", "N3"}, "edge_taken": set()}
+    ops, res = resolve_rows(rows, {**base, **indexes}, mint_id=lambda: "minted",
+                            derive_edge=lambda s, t, e: f"edge:{s}>{t}:{e}", identifier=identifier)
+    return ops, {r["_row_index"]: r for r in res}
+
+
+def test_a_new_edge_keeps_its_own_urn_uuid_from_another_environment():
+    """An export's edge, imported where nothing holds its id (dev → UAT): it keeps that id, as a node
+    keeps its own — in any case, stored canonical. One with no id, or another kind of id, derives."""
+    ops, res = _edge_ids([
+        _edge_row(0, entity_id=_E1.upper().replace("URN:UUID:", "urn:uuid:"),
+                  source_entity_id="N1", target_entity_id="N2"),
+        _edge_row(1, entity_id="", source_entity_id="N1", target_entity_id="N3"),
+        _edge_row(2, entity_id="edge-7", source_entity_id="N2", target_entity_id="N3"),
+    ])
+    assert [res[i]["matched_entity_id"] for i in (0, 1, 2)] == [
+        _E1, "edge:N1>N3:FLOWS", "edge:N2>N3:FLOWS"], res
+    assert [o["entity_id"] for o in ops] == [_E1, "edge:N1>N3:FLOWS", "edge:N2>N3:FLOWS"]
+
+
+def test_a_new_edge_derives_its_id_when_its_own_is_held_or_unknown():
+    """An id an entity holds — live or deleted, node or edge (edge_taken), a node of this pass, or an
+    edge an earlier row made — is never a second entity's; and without edge_taken (not read) no id
+    is kept. Nor by the urn alone, or by a property: those name nothing by an entity_id."""
+    rows = [_edge_row(0, entity_id=_E1, source_entity_id="N1", target_entity_id="N2"),
+            _edge_row(1, entity_id=_E2, source_entity_id="N1", target_entity_id="N3")]
+    _ops, res = _edge_ids(rows, edge_taken={_E1})
+    assert [res[i]["matched_entity_id"] for i in (0, 1)] == ["edge:N1>N2:FLOWS", _E2]
+    _ops, res = _edge_ids(rows, node_eids={"N1", "N2", "N3", _E2})
+    assert res[1]["matched_entity_id"] == "edge:N1>N3:FLOWS"
+    _ops, res = _edge_ids([rows[0], {**rows[1], "entity_id": _E1}])
+    assert [res[i]["matched_entity_id"] for i in (0, 1)] == [_E1, "edge:N1>N3:FLOWS"]
+    _ops, res = _edge_ids(rows, edge_taken=None)
+    assert [res[i]["matched_entity_id"] for i in (0, 1)] == ["edge:N1>N2:FLOWS", "edge:N1>N3:FLOWS"]
+    _ops, res = _edge_ids(rows, identifier="urn")
+    assert res[0]["matched_entity_id"] == "edge:N1>N2:FLOWS"
+
+
+def test_an_edge_its_ends_and_type_already_hold_is_matched_not_made_again():
+    """Matching is unchanged: the live edge of the row's (source, target, type) wins over its id, so
+    a promotion into an environment that made the same edge itself never makes a second."""
+    ops, res = _edge_ids([_edge_row(0, entity_id=_E1, source_entity_id="N1", target_entity_id="N2")],
+                         edge_to_eid={("N1", "N2", "FLOWS"): "uat-edge"},
+                         current={"uat-edge": {"sourceEntityId": "N1", "targetEntityId": "N2",
+                                               "edgeType": "FLOWS"}})
+    assert res[0]["matched_entity_id"] == "uat-edge" and res[0]["resolved_op"] == "unchanged", res[0]
+    assert ops == []
 
 
 def test_a_matched_row_keeps_its_nodes_urn_and_identifier():
@@ -636,6 +735,8 @@ def test_an_exported_edge_with_a_new_end_is_refused_not_doubled():
                             node_eids={"N1", "N2", "N3"}, edge_eids={"E1"}, current={"E1": e},
                             edge_to_eid={("N1", "N2", "FLOWS"): "E9"})        # a parallel edge
     assert res[0]["resolved_op"] == "invalid" and "differ from edge E1" in res[0]["reasons"][0]
+    assert res[0]["code"] == "edge_moved" and res[0].get("mentions") == ["N1", "N2", "N3"], (
+        "the ends it names, and its edge's, are kept by a replace as any edge row's are")
     assert res[1]["resolved_op"] == "update" and res[1]["matched_entity_id"] == "E1"
     assert [o["entity_id"] for o in ops] == ["E1"]
 
@@ -901,9 +1002,9 @@ def test_by_the_property_alone_an_edge_end_given_by_urn_says_how_to_find_it_and_
 def test_an_edge_whose_end_was_a_refused_node_row_says_which_row_to_fix():
     _ops, res = _by_prop([_edge_row(0, sourceKeys={"ext": "BAD"}, targetKeys={"ext": "E1"})],
                          urn_to_eid={"E1": "O1"}, node_eids={"O1"},
-                         refused_names={"BAD": (7, "invalid_type")})
+                         refused_names={"BAD": ("line 8", "invalid_type")})
     row = res[0]
-    assert row["code"] == "end_refused" and "rowIndex 7" in row["reasons"][0], row
+    assert row["code"] == "end_refused" and "the file's line 8, which" in row["reasons"][0], row
     assert "invalid_type" in row["reasons"][0] and row.get("mentions") == ["O1"], row
 
 
@@ -926,15 +1027,39 @@ def test_a_delete_row_with_no_key_its_identifier_reads_is_refused_not_already_go
                            "entityType": "Table", "urn": "urn:svc:x"}])
     assert (res[0]["status"], res[0]["code"]) == ("invalid", "no_key"), res[0]
     assert "mentions" not in res[0], "a refused delete keeps nothing its row meant to delete"
+    # It says why as a delete, and — it has a urn — that ,urn would find it, counted as such.
+    assert res[0]["reasons"] == [
+        "it names nothing identifier=prop.ext finds a node by, so what it would delete can't be told: "
+        "give it the ext (or entity_id) of the node to delete. It has a urn: to find a row without "
+        "its ext by its urn, send identifier=prop.ext,urn"], res[0]
+    assert res[0].get("hint") == "by_urn"
+
+
+def test_a_delete_row_named_by_a_field_its_type_matches_by_that_finds_nothing_is_already_gone():
+    """A delete named only by a field its type matches imports by names what it would delete, as a
+    create named so is found again: one that finds nothing is done already, not refused. Named by
+    nothing its identifier reads, it is refused as a delete (no_key), with no hint: it has no urn."""
+    keys = KeyIndex(match={"Table": ["sap_id"]})
+    _ops, res = _pointer_run([
+        _node_row(0, op="delete", properties={"sap_id": "S-GONE"}),
+        _node_row(1, op="delete", properties={"other": "x"}),
+    ], keys=keys)
+    assert (res[0]["resolved_op"], res[0]["code"]) == ("unchanged", "already_gone"), res[0]
+    assert (res[1]["status"], res[1]["code"]) == ("invalid", "no_key"), res[1]
+    assert res[1]["reasons"] == [
+        "it names nothing identifier=entity_id finds a node by, so what it would delete can't be "
+        "told: give it the urn (or entity_id) of the node to delete"] and "hint" not in res[1]
 
 
 def test_in_one_pass_an_edge_whose_node_row_was_refused_above_says_so():
     """A dry run resolves nodes and edges together: an edge naming a node row refused in the same
-    pass is end_refused, naming that row, as across an import's windows."""
+    pass is end_refused, naming that row where its file has it, as across an import's windows."""
     _ops, res = _by_prop([
-        _node_row(0, urn="urn:svc:domain", displayName="Sales"),                       # no ext
+        _node_row(0, urn="urn:svc:domain", displayName="Sales", _at={"line": 1}),      # no ext
         _node_row(1, urn="urn:svc:a", displayName="a", properties={"ext": "EA"}),
         _edge_row(2, sourceUrn="urn:svc:domain", targetKeys={"ext": "EA"}),
     ])
     assert res[0]["code"] == "no_key"
-    assert res[2]["code"] == "end_refused" and "rowIndex 0" in res[2]["reasons"][0], res[2]
+    assert res[2]["code"] == "end_refused" and res[2]["reasons"] == [
+        "its source urn:svc:domain is the node of the file's line 1, which was refused (no_key): fix "
+        "that row, and this edge finds it"], res[2]

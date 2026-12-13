@@ -27,7 +27,10 @@ import {
   Layers, Loader2, Search, Trash2, Undo2, X,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { endLabelOf } from '@/lib/endLabel'
 import { Backdrop } from '@/components/ui/Backdrop'
+import { RelationshipIcon } from '@/components/panels/shell/RelationshipEnds'
+import { useRelationshipName } from '@/components/panels/relationship/useRelationshipName'
 import { HoverTip } from '@/components/ui/HoverTip'
 import type { ResolutionMap } from '@/services/versioningApiService'
 import {
@@ -76,13 +79,20 @@ function ValueText({ value }: { value: unknown }) {
   return <span className={cn('break-all line-clamp-3', muted ? 'italic text-ink-muted/60' : 'text-ink')}>{text}</span>
 }
 
-/** Resolve an entity's display type + name from any payload we have (seed or a whole-entity slice). */
-function entityMeta(eid: string, list: Conflict[], seed?: Record<string, unknown>) {
+/** Resolve an entity's display type + name from any payload we have (seed or a whole-entity slice).
+ *  A relationship is named by its ends: as the conflicts' own values name them, else the canvas. */
+function entityMeta(eid: string, list: Conflict[], seed?: Record<string, unknown>,
+  seeds?: Record<string, Record<string, unknown> | undefined>) {
   const payloads = [seed, ...list.flatMap((c) => (c.path.length === 0 ? [c.ours, c.base, c.theirs] : []))]
     .filter((p): p is Record<string, unknown> => !!p && typeof p === 'object')
+  const edge = payloads.find((p) => typeof p.sourceEntityId === 'string' && typeof p.targetEntityId === 'string')
+  if (edge) {
+    const nameOf = (id: string) => (seeds?.[id]?.displayName as string | undefined) || endLabelOf(id)
+    return { type: String(edge.edgeType ?? ''), name: `${nameOf(edge.sourceEntityId as string)} → ${nameOf(edge.targetEntityId as string)}`, edge: true }
+  }
   const type = (payloads.map((p) => p.entityType).find(Boolean) as string) || 'entity'
   const name = (payloads.map((p) => p.displayName).find(Boolean) as string) || eid.split(':').pop() || eid
-  return { type, name }
+  return { type, name, edge: false }
 }
 
 export function ConflictResolver({
@@ -126,7 +136,7 @@ export function ConflictResolver({
     const q = query.trim().toLowerCase()
     if (!q) return allEntries
     return allEntries.filter(([eid, list]) =>
-      eid.toLowerCase().includes(q) || entityMeta(eid, list, seeds[eid]).name.toLowerCase().includes(q))
+      eid.toLowerCase().includes(q) || entityMeta(eid, list, seeds[eid], seeds).name.toLowerCase().includes(q))
   }, [allEntries, query, seeds])
 
   // Bulk over ALL entities (not just the filtered view). "Take all incoming" on a delete/modify
@@ -260,7 +270,7 @@ export function ConflictResolver({
                       className="pb-3"
                     >
                       <EntityCard
-                        eid={eid} list={list} seed={seeds[eid]}
+                        eid={eid} list={list} seed={seeds[eid]} seeds={seeds}
                         picks={picks} setPicks={setPicks}
                         deleted={!!deleted[eid]} setDeleted={setDeleted}
                       />
@@ -315,17 +325,19 @@ export function ConflictResolver({
 
 // ── one entity's conflicts ───────────────────────────────────────────────────────────────────────
 function EntityCard({
-  eid, list, seed, picks, setPicks, deleted, setDeleted,
+  eid, list, seed, seeds, picks, setPicks, deleted, setDeleted,
 }: {
   eid: string
   list: Conflict[]
   seed?: Record<string, unknown>
+  seeds?: Record<string, Record<string, unknown> | undefined>
   picks: Record<string, Side>
   setPicks: React.Dispatch<React.SetStateAction<Record<string, Side>>>
   deleted: boolean
   setDeleted: React.Dispatch<React.SetStateAction<Record<string, boolean>>>
 }) {
-  const { type, name } = entityMeta(eid, list, seed)
+  const { type, name, edge } = entityMeta(eid, list, seed, seeds)
+  const relationshipName = useRelationshipName(type)
   const Icon = iconForType(type)
   const dm = list.find(isDeleteModify)
   const core = list.filter((c) => c.path[0] !== 'properties')
@@ -341,11 +353,11 @@ function EntityCard({
       <div className="flex items-center justify-between gap-2 mb-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="flex items-center justify-center w-7 h-7 rounded-lg bg-canvas-overlay shrink-0">
-            <Icon className="w-4 h-4 text-ink-muted" />
+            {edge ? <RelationshipIcon type={type} /> : <Icon className="w-4 h-4 text-ink-muted" />}
           </span>
           <div className="min-w-0">
             <p className="text-[13px] font-semibold text-ink truncate" title={eid}>{name}</p>
-            <p className="text-[10px] text-ink-muted/70 capitalize">{type}</p>
+            <p className={cn('text-[10px] text-ink-muted/70', !edge && 'capitalize')}>{edge ? relationshipName : type}</p>
           </div>
           {!dm && !deleted && (
             <span className="ml-1 shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400">

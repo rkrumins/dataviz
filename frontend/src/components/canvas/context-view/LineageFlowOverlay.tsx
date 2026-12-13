@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useCallback, useRef, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import type { ColumnGeometryApi, ComputedEdge, OverflowBadge, OverflowDirection } from './types'
+import { classifyHiddenEnd, columnVisibleRect, type Box, type RowRect } from './hiddenEnd'
 import { sameRow, sameRows } from './rowEquality'
 import { edgeDashArray } from './edgeDash'
 import { useDrawnEdgesStore } from '@/store/drawnEdges'
@@ -12,6 +13,8 @@ import { LineMotionLayer } from './LineMotionLayer'
 import { useSchemaStore } from '@/store/schema'
 import { edgeTypeCopy, relationshipLabel } from '@/lib/relationshipLabel'
 import { formatUrnLabel } from '@/lib/urnLabels'
+import { useEndpointPaths } from '@/components/panels/relationship/useEndpointPaths'
+import { EntityPath } from '@/components/panels/shell/EntityPath'
 
 /**
  * Keep the previous viewport object when neither number moved.
@@ -48,6 +51,9 @@ import { unitNoun } from './connections/connectionUnits'
 import { lineStrokeWidth, type LineState } from './lineWeight'
 import type { OffCanvasLineage } from '@/hooks/useEdgeProjection'
 import { usePreferencesStore, type LineagePortSides } from '@/store/preferences'
+import { useDisplayRuleMatchStore } from '@/store/displayRuleMatchStore'
+import { RuleChipRow } from '../property-manager/DisplayRuleTagChips'
+import { dashArrayOf, type RuleLineLook } from '../ruleLines'
 
 // Global visibility tracker — which layer-node-* elements are currently in the viewport
 const globalVisibleNodes = new Set<string>()
@@ -142,6 +148,7 @@ export function LineageFlowOverlay({
   highlightedEdges,
   isHighlightActive = false,
   countLabels,
+  ruleLooks,
   resolveEdgeColor,
   resolveEdgeStrokeStyle,
   onEdgeDoubleClick,
@@ -157,6 +164,7 @@ export function LineageFlowOverlay({
   childMap,
   hoverPool,
   hoverBudget = 500,
+  hoverLines = true,
   offCanvasLineage,
   onOpenOffCanvas,
   layerNames,
@@ -176,6 +184,9 @@ export function LineageFlowOverlay({
   /** Per highlighted line, what its badge says instead of its weight — a
    *  Connections search's matches on it. Shown on each such line. */
   countLabels?: ReadonlyMap<string, string>,
+  /** Per line, the look the view's relationship display rules give it
+   *  (`memberRuleLooks`) — none while a trace is drawn. */
+  ruleLooks?: ReadonlyMap<string, RuleLineLook>,
   resolveEdgeColor?: (edgeType: string) => string,
   /** Sibling of `resolveEdgeColor` — the ontology's stroke style for the
    *  edge's primary type, honoured by `edgeDashArray` when the edge is not
@@ -220,6 +231,11 @@ export function LineageFlowOverlay({
    *  drawn by this overlay rather than by a canvas re-render per hover. */
   hoverPool?: readonly PoolLine[],
   hoverBudget?: number,
+  /** Whether pointing at an entity draws anything: its lines, the spotlight
+   *  that lights them and dims the rest, an open container's own lines, and
+   *  the Anchor Rail following it. Off in On Click, where only a selection
+   *  draws — a hovered EDGE still says what it is. */
+  hoverLines?: boolean,
   /** Per row: lineage whose far end is outside this view — drawn as a stub
    *  beside the row. See ghostCues. */
   offCanvasLineage?: ReadonlyMap<string, OffCanvasLineage>,
@@ -234,6 +250,8 @@ export function LineageFlowOverlay({
   // Lines that point back, in the reader's alert colour — or null, not marked.
   const backPointerColor = usePreferencesStore((s) => (s.highlightBackPointers ? s.backPointerColor || '#ef4444' : null))
   const lineWeight = usePreferencesStore((s) => s.lineWeight) ?? 'regular'
+  // The view's display rules, in its order: what a hovered line's card names as styling it.
+  const ruleMeta = useDisplayRuleMatchStore((s) => s.ruleMeta)
   // Overflow indicators — badges at top/bottom of column gutters for off-screen connections
   const [overflowBadges, setOverflowBadges] = useState<OverflowBadge[]>([])
   // Trailing edge stubs — partial curves from visible nodes toward container boundary
@@ -427,7 +445,8 @@ export function LineageFlowOverlay({
     if (!containerRef.current) return
     // Read from the DOM, where the rows write it — never canvas state, so a
     // hover costs this pass and not a canvas re-render (hoverSpotlight.ts).
-    const hovered = document.documentElement.dataset.hoveredNode ?? lingerHoverRef.current
+    // In On Click a hovered entity is not one this pass draws for.
+    const hovered = hoverLines ? document.documentElement.dataset.hoveredNode ?? lingerHoverRef.current : null
 
     const containerRect = containerRef.current.getBoundingClientRect()
     // Find scroll parent once
@@ -540,12 +559,32 @@ export function LineageFlowOverlay({
       anchorCache.set(domId, hit)
       return hit
     }
-    const partnerRects = new Map<string, { top: number; height: number; left: number; right: number } | null>()
-    const partnerRect = (nodeId: string) => {
-      let hit = partnerRects.get(nodeId)
+    // An off-screen partner's rect — exact when mounted, the column geometry's
+    // estimate when not — and which way it is hidden, read against its OWN
+    // column's visible box (hiddenEnd.ts): `end` is null when it is on screen
+    // after all. Cached per partner, and each column's list box per column.
+    const listRects = new Map<string, Box | null>()
+    const listRectOf = (nodeId: string): Box | null => {
+      const layerId = findOwningLayer(nodeId)
+      if (!layerId) return null
+      let hit = listRects.get(layerId)
       if (hit === undefined) {
-        hit = getEl(`layer-node-${nodeId}`)?.getBoundingClientRect() ?? estimateNodeRect(nodeId)
-        partnerRects.set(nodeId, hit)
+        hit = geometryRegistry?.get(layerId)?.getListRect() ?? null
+        listRects.set(layerId, hit)
+      }
+      return hit
+    }
+    const partnerPlaces = new Map<string, { rect: RowRect; end: OverflowDirection | null } | null>()
+    const partnerPlace = (nodeId: string) => {
+      let hit = partnerPlaces.get(nodeId)
+      if (hit === undefined) {
+        const el = getEl(`layer-node-${nodeId}`)
+        const rect = el?.getBoundingClientRect() ?? estimateNodeRect(nodeId)
+        const list = (el && getClipRect(el)) ?? listRectOf(nodeId)
+        hit = rect
+          ? { rect, end: classifyHiddenEnd(rect, list ? columnVisibleRect(list, viewportRect) : viewportRect) }
+          : null
+        partnerPlaces.set(nodeId, hit)
       }
       return hit
     }
@@ -671,6 +710,18 @@ export function LineageFlowOverlay({
         edgeOpacity = 0.15
         lineState = 'faint'
       }
+      // A display rule styling this line's relationships paints it — its colour, dash and width —
+      // at rest and while the reader looks at it. Dimmed, faint or in a trace, the line keeps the
+      // look that says so.
+      const look = !isTracing && lineState !== 'dimmed' && lineState !== 'faint'
+        ? ruleLooks?.get(edge.id) : undefined
+      if (look) {
+        color = look.color
+        baseStrokeWidth = look.width
+        // A rule's line reads at rest, as it does on the Graph canvas: the faint resting lines are
+        // the ones no rule picked out.
+        edgeOpacity = Math.max(edgeOpacity, lineState === 'highlighted' ? 0.95 : 0.85)
+      }
       const dynamicStrokeWidth = lineStrokeWidth(baseStrokeWidth, lineState, lineWeight)
 
       newComputedEdges.push({
@@ -682,7 +733,7 @@ export function LineageFlowOverlay({
         isBundled: edge.isBundled || false,
         isAggregated: edge.isAggregated || false,
         edgeCount: edge.edgeCount || 0,
-        dashArray,
+        dashArray: look ? dashArrayOf(look.dash, dynamicStrokeWidth) ?? 'none' : dashArray,
         sx, sy, tx, ty,
         types: Array.isArray(edge.types) && edge.types.length > 0
           ? edge.types
@@ -693,6 +744,7 @@ export function LineageFlowOverlay({
         isReverseFlow: !!edge.isReverseFlow,
         isBidirectional: !!(edge as any).isBidirectional,
         pointsBack,
+        ...(look ? { ruleColor: look.color, ruleChipIds: look.chips.map(c => c.id) } : {}),
       })
     }
 
@@ -784,29 +836,18 @@ export function LineageFlowOverlay({
         : vRect.left - containerRect.left - GUTTER_HALF
       const sy = vRect.top + vRect.height / 2 - containerRect.top
 
-      // 4-way partner classification: exact DOM rect when the partner is
-      // mounted (including mounted-but-horizontally-off-viewport cards),
-      // registry estimate for vertically-unmounted rows, legacy y-guess
-      // as a last resort. Dominant overshoot axis picks the direction so
-      // horizontal scrolling gets left/right badges instead of a
-      // meaningless up/down.
+      // 4-way partner classification against the partner's own column
+      // (hiddenEnd.ts) — one answer for the column's "↑/↓ N lines" and the
+      // tray the line docks to. A partner on screen after all (the visibility
+      // observer not caught up yet) is not off-screen: its line is drawn on
+      // the next pass. With no rect at all, the legacy y-guess.
       const partnerId = offscreenNodeId.slice('layer-node-'.length)
-      const pRect = partnerRect(partnerId)
+      const place = partnerPlace(partnerId)
+      const pRect = place?.rect
       let direction: OverflowDirection
-      if (pRect) {
-        const px = (pRect.left + pRect.right) / 2
-        const py = pRect.top + pRect.height / 2
-        const dx = px < viewportRect.left ? px - viewportRect.left : px > viewportRect.right ? px - viewportRect.right : 0
-        const dy = py < viewportRect.top ? py - viewportRect.top : py > viewportRect.bottom ? py - viewportRect.bottom : 0
-        if (dx === 0 && dy === 0) {
-          // Inside the viewport box but outside the IO margin edge case —
-          // keep the legacy vertical guess.
-          direction = sy > containerH * 0.5 ? 'up' : 'down'
-        } else if (Math.abs(dy) >= Math.abs(dx)) {
-          direction = dy < 0 ? 'up' : 'down'
-        } else {
-          direction = dx < 0 ? 'left' : 'right'
-        }
+      if (place) {
+        if (!place.end) return
+        direction = place.end
       } else {
         direction = sy > containerH * 0.5 ? 'up' : 'down'
       }
@@ -1190,8 +1231,7 @@ export function LineageFlowOverlay({
       setComputedRibbons(prev => (prev.length === 0 && nextRibbons.length === 0 ? prev : nextRibbons))
     }
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [edgeIndex, isTracing, traceResult, highlightedEdges, isHighlightActive, resolveEdgeColor, resolveEdgeStrokeStyle, hoveredEdgeId, geometryRegistry, flowRibbons, hoverLinesFor, poolById, hoverBudget, tints, portSides, backPointerColor, lineWeight])
+  }, [edgeIndex, isTracing, traceResult, highlightedEdges, isHighlightActive, resolveEdgeColor, resolveEdgeStrokeStyle, hoveredEdgeId, geometryRegistry, flowRibbons, hoverLinesFor, poolById, hoverBudget, tints, portSides, backPointerColor, lineWeight, hoverLines, ruleLooks])
 
   // NOTE: an earlier "pass-through edges" layer drew ESTIMATED dashed
   // curves for edges whose endpoints were both unmounted. Removed after
@@ -1493,14 +1533,15 @@ export function LineageFlowOverlay({
   //
   // A `MutationObserver` on the one attribute the rows write drives it — no
   // polling. No spotlight during a trace, or while a selection's own
-  // highlight is on: a click highlight wins over hover, as it always has.
+  // highlight is on: a click highlight wins over hover, as it always has —
+  // nor in On Click (`hoverLines` off), where a hover lights nothing at all.
   const hotEdgesRef = useRef<SVGGElement[]>([])
   const spotlightScrollerRef = useRef<HTMLElement | null>(null)
   // Latest inputs for the observer callback, which is bound once. Synced
   // before the recompute effect below, which reads them.
-  const spotlightInputs = useRef({ edges, childMap, allowed: true, hoverLinesFor })
+  const spotlightInputs = useRef({ edges, childMap, allowed: true, hoverLinesFor, hoverLines })
   useEffect(() => {
-    spotlightInputs.current = { edges, childMap, allowed: !isTracing && !isHighlightActive, hoverLinesFor }
+    spotlightInputs.current = { edges, childMap, allowed: hoverLines && !isTracing && !isHighlightActive, hoverLinesFor, hoverLines }
   })
 
   /** Mark the lit lines. Re-run after every render too: React may have
@@ -1557,7 +1598,7 @@ export function LineageFlowOverlay({
   // trace starting): the spotlight follows.
   useEffect(() => {
     applySpotlight()
-  }, [edges, childMap, isTracing, isHighlightActive, hoverLinesFor, applySpotlight])
+  }, [edges, childMap, isTracing, isHighlightActive, hoverLinesFor, hoverLines, applySpotlight])
 
   useEffect(() => {
     if (typeof MutationObserver === 'undefined') return
@@ -1581,8 +1622,8 @@ export function LineageFlowOverlay({
       if (railTimerRef.current) clearTimeout(railTimerRef.current)
       railTimerRef.current = setTimeout(() => {
         railTimerRef.current = null
-        dwellFocusRef.current = hovered
-        const next = selectedFocusRef.current ?? hovered
+        dwellFocusRef.current = spotlightInputs.current.hoverLines ? hovered : null
+        const next = selectedFocusRef.current ?? dwellFocusRef.current
         if (next !== focusNodeIdRef.current) {
           focusNodeIdRef.current = next
           scheduleUpdate()
@@ -1928,6 +1969,7 @@ export function LineageFlowOverlay({
           )
         })}
 
+
         {/* Per-node lineage hairlines now render inside each FlatTreeItem
             (anchored to the row box) — see FlatTreeItem. */}
 
@@ -1955,6 +1997,22 @@ export function LineageFlowOverlay({
         hoveredEdgeId={hoveredEdgeId}
         highlighted={isHighlightActive ? highlightedEdges ?? null : null}
       />
+
+      {/* The rules' chips, above every line and its motion — no line may run through them —
+          and on the lines being looked at only: on every line, a dense view would read
+          as a wall of labels. Hovering any line names them in its card. */}
+      {visibleEdges.map(edge => {
+        if (!edge.ruleChipIds?.length) return null
+        const isConnectedToSelected = !!(isHighlightActive && highlightedEdges?.has(edge.id))
+        if (!isConnectedToSelected && edge.id !== openLineId) return null
+        // Above the line's count badge when it shows one (the line is looked at: see above).
+        const counted = (isConnectedToSelected && countLabels?.get(edge.id) !== undefined)
+          || (!isTracing && edge.isBundled && edge.edgeCount > 1)
+        return (
+          <LineRuleChips key={`rule-chips-${edge.id}`} lineId={edge.id} ids={edge.ruleChipIds}
+                         x={(edge.sx + edge.tx) / 2} y={(edge.sy + edge.ty) / 2 - (counted ? 16 : 0)} />
+        )
+      })}
 
       {/* Edge hover panel rendered via Portal — escapes the canvas's z-[5]
           stacking context so it always sits above the column content (z-10)
@@ -2141,6 +2199,7 @@ export function LineageFlowOverlay({
     {hoveredEdgeId && hoverMousePos && (() => {
       const edge = computedEdges.find(e => e.id === hoveredEdgeId)
       if (!edge) return null
+      const hoveredRuleTags = (edge.ruleChipIds ?? []).flatMap(id => ruleMeta.filter(m => m.id === id))
       // Resolve source/target node display names via DOM — the elementCache
       // already has the rendered node refs. A line into a folded layer ends on
       // a fold anchor, which carries the row's name as `data-label`
@@ -2169,7 +2228,7 @@ export function LineageFlowOverlay({
       // Position above-right of the cursor; flip below if near top, left if near right edge.
       const margin = 18
       const panelW = 280
-      const panelH = 156
+      const panelH = 172
       let left = hoverMousePos.x + margin
       let top = hoverMousePos.y - panelH - margin
       if (left + panelW > window.innerWidth - 8) left = hoverMousePos.x - panelW - margin
@@ -2247,6 +2306,15 @@ export function LineageFlowOverlay({
                 {targetType && <p className="text-[10px] text-white/45 truncate">{targetType}</p>}
               </div>
             </div>
+            <HoverEndPaths source={edge.source} target={edge.target} />
+
+            {hoveredRuleTags.length > 0 && (
+              <div className="flex items-start gap-2 mt-2.5 pt-2 border-t border-white/[0.06]"
+                   data-testid="line-hover-rules">
+                <span className="text-[9px] uppercase tracking-wider text-white/40 mt-0.5 shrink-0">Styled by</span>
+                <RuleChipRow tags={hoveredRuleTags} size="xs" max={4} subject="relationship" />
+              </div>
+            )}
 
             {confPct !== null && (
               <div className="flex items-center gap-1.5 mt-2.5 pt-2 border-t border-white/[0.06]">
@@ -2358,6 +2426,7 @@ const EdgeLine = React.memo(function EdgeLine({
       data-edge-src={edge.source}
       data-edge-tgt={edge.target}
       data-edge-back={edge.pointsBack || undefined}
+      data-edge-rule={edge.ruleColor}
       className={edgeClasses}
       // Opacity inline ONLY when this line is dimmed: an inline `opacity: 1`
       // outranks the stylesheet, and the hover spotlight dims lines from
@@ -2484,6 +2553,20 @@ const EdgeLine = React.memo(function EdgeLine({
   && sameRow(a.edge, b.edge),
 )
 
+/** The chips of the display rules that style a line, centred on (``x``, ``y``) in the overlay's
+ *  space: at most two, the rest as "+N", on the canvas's own colour so the line stops at them. */
+function LineRuleChips({ lineId, ids, x, y }: { lineId: string; ids: readonly string[]; x: number; y: number }) {
+  const meta = useDisplayRuleMatchStore((s) => s.ruleMeta)
+  const tags = useMemo(() => ids.flatMap((id) => meta.filter((m) => m.id === id)), [ids, meta])
+  if (tags.length === 0) return null
+  return (
+    <div className="absolute -translate-x-1/2 -translate-y-1/2 rounded bg-canvas pointer-events-none whitespace-nowrap"
+         style={{ left: x, top: y }} data-testid="rule-line-chips" data-line-id={lineId}>
+      <RuleChipRow tags={tags} size="xs" max={2} subject="relationship" className="flex-nowrap" />
+    </div>
+  )
+}
+
 /** Half the width of a line badge that holds `text`: 16px for up to two
  *  characters, as it always was, growing ~4.5px a character past that. */
 function badgeHalfWidth(text: string): number {
@@ -2569,4 +2652,24 @@ function FocusHitLayer({ visibleEdges, focusNodeId, hoveredEdgeId, highlightedEd
   ), [visibleEdges, effectiveNode, focusNodeId, isHighlightActive, highlightedEdges, hoveredEdgeId])
   if (focus.length === 0) return null
   return <HitLayer edges={focus} {...handlers} />
+}
+
+/** Where each end of a hovered line sits, once known — under its From / To. Its own component, so
+ *  the answers re-render this line alone, not the overlay. */
+function HoverEndPaths({ source, target }: { source: string; target: string }) {
+  const ids = useMemo(() => [source, target], [source, target])
+  const paths = useEndpointPaths(ids, 'hover')
+  const from = paths.get(source)
+  const to = paths.get(target)
+  if (!from?.length && !to?.length) return null
+  const end = (path: typeof from) => (path
+    ? <EntityPath path={path} topLevel="Top level" className="flex-1 text-[10px] text-white/45" />
+    : <span className="flex-1" />)
+  return (
+    <div className="flex items-start gap-2 mt-1" data-testid="line-hover-paths">
+      {end(from)}
+      <span className="w-[22px] flex-shrink-0" aria-hidden />
+      {end(to)}
+    </div>
+  )
 }

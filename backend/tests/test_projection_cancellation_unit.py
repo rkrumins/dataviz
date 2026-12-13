@@ -119,7 +119,7 @@ async def _run(monkeypatch, hang_at: str, projected=3, target=5) -> _FakePS:
         return "main1"
     monkeypatch.setattr(proj._svc, "_main_branch_id", fake_main_branch_id)
 
-    async def fake_compute_changes(s, graph, main_id, from_seq, to_seq):
+    async def fake_compute_changes(s, graph, main_id, from_seq, to_seq, **_kw):
         return [], [], [], []
     monkeypatch.setattr(proj, "_compute_changes", fake_compute_changes)
 

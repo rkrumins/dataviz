@@ -155,6 +155,14 @@ export type Status = 'complete' | 'running' | 'expired'
  */
 export type Refresh = boolean
 export type Sessionid1 = string | null
+/**
+ * ``entities`` (the default) or ``relationships``.
+ */
+export type Subject = 'entities' | 'relationships'
+/**
+ * A key whose every value the catalog keeps (up to 1,000) is listed, not only the 20 most held — for merging near-duplicate values.
+ */
+export type Valuesfor = string | null
 export type Waitms = number
 /**
  * When the read began (UTC).
@@ -200,6 +208,10 @@ export type Max = number | null
  */
 export type Min = number | null
 /**
+ * False on a draft that changed a value at either end of the range: ``min`` and ``max`` still bound every value, but may be wider than they are.
+ */
+export type Rangeexact = boolean
+/**
  * Entities holding it in propertiesRaw, past the native-key budget.
  */
 export type Residual = number
@@ -222,6 +234,7 @@ export type Sessionid2 = string
  */
 export type Stale = boolean
 export type Status1 = 'running' | 'complete'
+export type Subject1 = 'entities' | 'relationships'
 /**
  * Entities carrying any tag — null when a unit held too many distinct tag sets to count them.
  */
@@ -620,6 +633,10 @@ export type Items = SearchRuleItem[]
 export type Purpose = 'rule' | 'search'
 export type Waitms1 = number
 /**
+ * On a draft: the published graph's count, not corrected for what the draft changed — ``note`` says why.
+ */
+export type Approximate = boolean
+/**
  * Matches found so far — exact once complete.
  */
 export type Count6 = number
@@ -628,6 +645,10 @@ export type Error = string | null
  * Complete, but a floor: part of the view couldn't be read in time and was left out, so there may be more matches.
  */
 export type Lowerbound = boolean
+/**
+ * Why the count is approximate.
+ */
+export type Note = string | null
 export type Sessionid3 = string | null
 export type Status2 = 'running' | 'complete'
 export type Dataversion1 = string | null
@@ -749,6 +770,10 @@ export type Predicate1 =
 export type Sessionid4 = string | null
 export type Waitms2 = number
 /**
+ * Each entity's parent and path (parentUrn, parentName, parentType, path, pathUrns), after its qualified name: informational columns, which an import ignores. One containment read for every thousand matches. Not for a Connections search, whose ends name their parents.
+ */
+export type Withpath = boolean
+/**
  * Every column, in order.
  */
 export type Columns2 = string[]
@@ -768,10 +793,21 @@ export type Format1 = 'csv' | 'ndjson'
 export type Rows1 = number
 export type Sessionid5 = string
 export type Status3 = 'running' | 'complete'
+export type Id1 = string
+export type Source = string
+export type Target1 = string
+/**
+ * The relationships on screen the Connections rules are asked about.
+ */
+export type Edges1 = SearchMembershipEdge[]
 export type Items1 = SearchRuleItem[]
 export type Urns3 = string[]
 export type Dataversion3 = string | null
 export type Elapsedms3 = number
+/**
+ * On a draft: the rules whose matches among the entities the draft changed are the published graph's, and why.
+ */
+export type Notes4 = string[]
 export type $Schemaversion = '1'
 /**
  * Parallel facets — each spec produces its own bucket list in the response. Omit for hits-only requests.
@@ -949,12 +985,12 @@ export type Edgetypecounts = {
 /**
  * A Connections search's page of edges, in order: source name, target name, edge type.
  */
-export type Edges1 = EdgeHit[] | null
+export type Edges2 = EdgeHit[] | null
 export type Edgetype = string
 /**
  * The edge's id as the canvas knows it: its own id when it has one, else source|TYPE|target.
  */
-export type Id1 = string
+export type Id2 = string
 /**
  * Unique within the answer: list rows, selection and stepping key on it.
  */
@@ -978,7 +1014,7 @@ export type Paths = PathHit[] | null
 export type Edgetype1 = string
 export type Sourceurn = string
 export type Targeturn = string
-export type Edges2 = EdgeRef[]
+export type Edges3 = EdgeRef[]
 export type Hopcount = number
 /**
  * Ordered list — first is source endpoint, last is target endpoint.
@@ -990,7 +1026,7 @@ export type Estimatedrows = number | null
 /**
  * Diagnostic hints — e.g. 'no index on properties.foo'.
  */
-export type Notes4 = string[]
+export type Notes5 = string[]
 /**
  * The search session this page came from. Send it back as ``options.sessionId`` to continue a running one.
  */
@@ -1214,11 +1250,19 @@ export interface Typecounts {
  * entity in its scope, not a sample. A large view takes more than one
  * request: send it again with the returned ``sessionId`` until ``status``
  * is ``complete``.
+ *
+ * ``subject`` ``relationships`` lists the properties of the relationships
+ * between the entities in its scope instead (never a rollup): the answer
+ * has the same shape — ``entities`` counts relationships, ``entityTypes``
+ * and ``byEntityType`` are relationship types, ``residual`` counts those
+ * held in a relationship's JSON — and no tags.
  */
 export interface SearchCatalogRequest {
     refresh?: Refresh
     scope: SearchScope
     sessionId?: Sessionid1
+    subject?: Subject
+    valuesFor?: Valuesfor
     waitMs?: Waitms
 }
 export interface SearchCatalogResult {
@@ -1232,6 +1276,7 @@ export interface SearchCatalogResult {
     sessionId: Sessionid2
     stale?: Stale
     status: Status1
+    subject?: Subject1
     tagged?: Tagged
     tags?: Tags
 }
@@ -1258,6 +1303,7 @@ export interface SearchCatalogProperty {
     kinds?: Kinds
     max?: Max
     min?: Min
+    rangeExact?: Rangeexact
     residual?: Residual
     values?: Values
 }
@@ -1691,9 +1737,11 @@ export interface Counts1 {
     [k: string]: SearchRuleCount
 }
 export interface SearchRuleCount {
+    approximate?: Approximate
     count: Count6
     error?: Error
     lowerBound?: Lowerbound
+    note?: Note
     progress?: SearchProgress | null
     sessionId?: Sessionid3
     status: Status2
@@ -1788,6 +1836,7 @@ export interface SearchExportRequest {
     scope: SearchScope
     sessionId?: Sessionid4
     waitMs?: Waitms2
+    withPath?: Withpath
 }
 export interface SearchExportResult {
     columns?: Columns2
@@ -1802,19 +1851,39 @@ export interface SearchExportResult {
 }
 /**
  * ``POST /search/membership``: which of these entities — the ones on
- * screen — match which rules. Answers only for entities inside the view's
- * scope; one outside it never matches, whatever it holds.
+ * screen — match which rules, and which of these relationships match which
+ * rules that style relationships (a rule whose predicate is a Connections
+ * search). Answers only inside the view's scope; an entity outside it never
+ * matches, whatever it holds, nor a relationship with an end outside it.
  */
 export interface SearchMembershipRequest {
+    edges?: Edges1
     items: Items1
     scope: SearchScope
-    urns: Urns3
+    urns?: Urns3
+}
+/**
+ * A relationship on screen: its id — the canvas's, the one an edge read answers with — and
+ * its ends, which it is found through (by their urns), never by a scan of every edge.
+ */
+export interface SearchMembershipEdge {
+    id: Id1
+    source: Source
+    target: Target1
 }
 export interface SearchMembershipResult {
     dataVersion?: Dataversion3
+    edgeMatches?: Edgematches
     elapsedMs?: Elapsedms3
     errors?: Errors
     matches?: Matches
+    notes?: Notes4
+}
+/**
+ * Connections rule id → the ids of the requested relationships it matches (both ends in scope).
+ */
+export interface Edgematches {
+    [k: string]: string[]
 }
 /**
  * Rule id → why it could not be evaluated. Such a rule matches nothing here.
@@ -1930,7 +1999,7 @@ export interface SearchResultPage {
     dataVersion?: Dataversion5
     deadlineExceeded?: Deadlineexceeded
     edgeTypeCounts?: Edgetypecounts
-    edges?: Edges1
+    edges?: Edges2
     elapsedMs: Elapsedms5
     hits?: Hits
     paths?: Paths
@@ -2004,7 +2073,7 @@ export interface Properties1 {
  */
 export interface EdgeHit {
     edgeType: Edgetype
-    id: Id1
+    id: Id2
     key: Key5
     properties?: Properties2
     source: EdgeEnd
@@ -2033,7 +2102,7 @@ export interface EdgeEnd {
  * ``target_urns`` (after direction normalisation).
  */
 export interface PathHit {
-    edges: Edges2
+    edges: Edges3
     hopCount: Hopcount
     nodes: Nodes
 }
@@ -2063,7 +2132,7 @@ export interface QueryExplain {
     costScore?: Costscore
     cypher: Cypher1
     estimatedRows?: Estimatedrows
-    notes?: Notes4
+    notes?: Notes5
 }
 /**
  * Response shape for ``GET /search/values``: a property's most common

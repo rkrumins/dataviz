@@ -66,10 +66,30 @@ class _TraceFake:
             "weight": weight, "sd": sd, "td": td, "types": list(types),
         }
 
+    def _coarse(self, cypher, params):
+        # trace_closure_coarse — every rollup cell INCIDENT to the focus,
+        # one direction per query, heaviest first, capped. Answered on the
+        # PROJECTION reader only: the cells live there (in dedicated mode
+        # the source graph holds none), so a coarse read sent to the source
+        # graph hits ro_query's "unhandled" assertion.
+        if self.fail_coarse:
+            raise RuntimeError("coarse read timed out")
+        incoming = "<-[r" in cypher
+        rows = []
+        for (src, tgt), e in self.agg.items():
+            near, far = (tgt, src) if incoming else (src, tgt)
+            if near != params["urn"]:
+                continue
+            rows.append([far, _label(far), e["weight"], e["sd"], e["td"], None, e["types"]])
+        rows.sort(key=lambda r: (-r[2], r[0]))
+        return _Result(rows[:params["cap"]])
+
     async def proj_ro_query(self, cypher, params=None, timeout=None, **kwargs):
         # **kwargs: the provider's query wrappers pass telemetry kwargs
         # (op=...) — a fake that rejects them fails as 'descendants_failed'.
         params = params or {}
+        if "AS partner" in cypher and "[r:" in cypher:
+            return self._coarse(cypher, params)
         if "_AggMeta" in cypher:
             regime, stamp = self.meta
             return _Result([[regime, stamp, None, "2026-07-11T00:00:00Z"]])
@@ -117,20 +137,6 @@ class _TraceFake:
 
     async def ro_query(self, cypher, params=None, timeout=None, **kwargs):
         params = params or {}
-        if "AS partner" in cypher and "[r:" in cypher:
-            # trace_closure_coarse — every rollup cell INCIDENT to the focus,
-            # one direction per query, heaviest first, capped.
-            if self.fail_coarse:
-                raise RuntimeError("coarse read timed out")
-            incoming = "<-[r" in cypher
-            rows = []
-            for (src, tgt), e in self.agg.items():
-                near, far = (tgt, src) if incoming else (src, tgt)
-                if near != params["urn"]:
-                    continue
-                rows.append([far, _label(far), e["weight"], e["sd"], e["td"], None, e["types"]])
-            rows.sort(key=lambda r: (-r[2], r[0]))
-            return _Result(rows[:params["cap"]])
         if "RETURN 'd' AS side" in cypher and "RETURN 'p' AS side" in cypher:
             # The ASYMMETRIC collectors: one side steps, the partner
             # contributes itself and its whole subtree.
@@ -177,7 +183,7 @@ class _TraceFake:
                 elif not incoming and s in wanted:
                     counts[s] += 1
             return _Result([[u, c] for u, c in counts.items()])
-        if "WHERE id(r) >= $after" in cypher:
+        if "id(r) >= $after" in cypher:
             # _page_raw_lineage_single: cursor page over ONE node's
             # adjacency. `self.adjacency[(urn, direction)]` is an ordered
             # [(other_urn, edge_type)] list — the list index IS the fake's
@@ -241,7 +247,7 @@ class _TraceFake:
             # caller applies: a hop that asks for 3 rows gets 3 rows back, so
             # what the caller asked for is observable in what it receives.
             return _Result(rows[:params["limit"]])
-        if "RETURN f.urn AS urn, labels(f)[0] AS label" in cypher:
+        if " AS urn, labels(f)[0] AS label" in cypher:
             # _collect_lineage_seed — TWO separately-valid queries (FalkorDB
             # rejects the combined `WITH [f] + collect(DISTINCT d)` form with
             # "_AR_EXP_UpdateEntityIdx: Unable to locate a value with alias
@@ -251,7 +257,7 @@ class _TraceFake:
             focus = params["urn"]
             lin_nodes = {s for s, _, _ in self.lineage} | {t for _, t, _ in self.lineage}
             return _Result([[focus, _label(focus)]] if focus in lin_nodes else [])
-        if "RETURN DISTINCT d.urn AS urn, labels(d)[0] AS label" in cypher:
+        if " AS urn, labels(d)[0] AS label" in cypher:
             #   (2) which containment descendants carry lineage? → the
             #       CONTAINER case, truncated at $cap (mirrors the real
             #       LIMIT so seed_capped is exercisable against the fake).

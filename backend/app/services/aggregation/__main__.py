@@ -703,7 +703,8 @@ async def _serve_metrics():
 
         from backend.app.api.v1.endpoints import metrics as metrics_endpoint
 
-        port = int(os.getenv("METRICS_PORT", "9100"))
+        from backend.common.env_port import env_port
+        port = env_port("METRICS_PORT", 9100)
         metrics_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
         metrics_app.include_router(metrics_endpoint.router)
         config = uvicorn.Config(
@@ -822,7 +823,8 @@ async def main() -> None:
     )
 
     # Start health endpoint
-    health_port = int(os.getenv("WORKER_HEALTH_PORT", "8090"))
+    from backend.common.env_port import env_port
+    health_port = env_port("WORKER_HEALTH_PORT", 8090)
     try:
         await _run_health_server(consumer, health_port)
     except Exception as e:
@@ -868,12 +870,17 @@ async def main() -> None:
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, _signal_handler)
 
+    # Whatever this process counts (services/settings/signals.py), added to Redis every ten seconds.
+    from backend.app.services.settings import signals
+    signals.start_flusher()
+
     # Run the consumer loop
     try:
         await consumer.start()
     finally:
         logger.info("Consumer stopped — draining active jobs...")
         await consumer.drain(timeout=60.0)
+        await signals.stop_flusher()
         try:
             await cancel_listener.stop()
         except Exception:

@@ -11,7 +11,7 @@ import pytest
 
 from backend.common.interfaces.provider import GraphDataProvider
 from backend.common.models.graph import (
-    AggregatedEdgeResult, EdgeTypeMetadata, GraphSchemaStats, LineageResult,
+    AggregatedEdgeResult, EdgeTypeMetadata, GraphSchemaStats,
     OntologyMetadata,
 )
 from backend.app.ontology.models import (
@@ -37,16 +37,8 @@ class _AliasRecordingProvider(GraphDataProvider):
     async def get_edges(self, query): return []
     async def get_children(self, parent_urn, **kw): return []
     async def get_parent(self, child_urn): return None
-    async def get_upstream(self, urn, depth, **kw):
-        return LineageResult(nodes=[], edges=[], totalCount=0, hasMore=False)
-    async def get_downstream(self, urn, depth, **kw):
-        return LineageResult(nodes=[], edges=[], totalCount=0, hasMore=False)
-    async def get_full_lineage(self, urn, u, d, **kw):
-        return LineageResult(nodes=[], edges=[], totalCount=0, hasMore=False)
     async def get_aggregated_edges_between(self, s, t, g, c, l):
         return AggregatedEdgeResult(aggregatedEdges=[], totalSourceEdges=0)
-    async def get_trace_lineage(self, urn, direction, depth, c, l):
-        return LineageResult(nodes=[], edges=[], totalCount=0, hasMore=False)
     async def get_stats(self): return {"nodeCount": 0, "edgeCount": 0}
     async def get_schema_stats(self): return GraphSchemaStats(totalNodes=0, totalEdges=0)
     async def get_distinct_values(self, p): return []

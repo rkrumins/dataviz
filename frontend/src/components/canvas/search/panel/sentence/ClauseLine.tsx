@@ -357,8 +357,8 @@ function LineMenu({ line }: { line: Extract<SentenceLine, { kind: 'clause' | 're
                 </button>
             </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
-                <DropdownMenu.Content align="end" sideOffset={4}
-                                      className="z-50 min-w-[12rem] rounded-xl border border-glass-border bg-canvas-elevated p-1 shadow-2xl shadow-black/25">
+                <DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8}
+                                      className="z-50 min-w-[12rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto rounded-xl border border-glass-border bg-canvas-elevated p-1 shadow-2xl shadow-black/25">
                     <DropdownMenu.Item className={item} onSelect={() => ctx.duplicate(line.path)}>
                         <Copy className="h-3.5 w-3.5 text-ink-muted" /> Duplicate
                     </DropdownMenu.Item>

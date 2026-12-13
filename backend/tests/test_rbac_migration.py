@@ -37,6 +37,7 @@ _ANALYTICS_PERM_MIGRATION_PATH = _VERSIONS_DIR / "20260823_1200_analytics_perm.p
 _DATASOURCE_PUBLISH_MIGRATION_PATH = (
     _VERSIONS_DIR / "20261017_1000_datasource_publish.py"
 )
+_PLAYGROUND_MIGRATION_PATH = _VERSIONS_DIR / "20261120_1000_playground.py"
 # Layout templates added system:templates:manage — curating organization
 # templates and hiding built-ins. Seeded by the layout-templates revision.
 _TEMPLATES_MIGRATION_PATH = _VERSIONS_DIR / "20261018_1200_layout_templates.py"
@@ -53,6 +54,10 @@ _NATIVE_QUERY_MIGRATION_PATH = _VERSIONS_DIR / "20261024_1000_native_query.py"
 _ORG_READ_MIGRATION_PATH = _VERSIONS_DIR / "20261026_1200_sa_org_read.py"
 # The AI assistant added workspace:ai:use — asking it about a workspace's data.
 _AI_ASSISTANT_MIGRATION_PATH = _VERSIONS_DIR / "20261121_1000_ai_assistant.py"
+# Joining the AI line with main's granted it to the Playground member, made on main meanwhile.
+_MERGE_AI_MIGRATION_PATH = _VERSIONS_DIR / "20261212_1000_merge_ai.py"
+# Creating semantic layers split workspace:ontology:create off manage.
+_ONTOLOGY_CREATE_MIGRATION_PATH = _VERSIONS_DIR / "20261201_1000_ontology_create.py"
 
 
 def _load_migration(path: Path, name: str):
@@ -155,6 +160,7 @@ def test_seed_leaves_match_catalogue(migration_module, ws_reads_migration_module
             _DATASOURCE_PUBLISH_MIGRATION_PATH, "_rbac_ds_publish_migration"
         )._NEW_PERMISSIONS
     }
+    perm_ids.add(_load_migration(_ONTOLOGY_CREATE_MIGRATION_PATH, "_rbac_ont_create_migration")._PERMISSION)
     for prefix, leaves in _SEED_LEAVES.items():
         expected = {p for p in perm_ids if p.startswith(prefix + ":")}
         assert leaves == expected, (
@@ -285,6 +291,21 @@ def test_every_workspace_template_role_reads_as_a_word():
 
     assert {r for r in WORKSPACE_TEMPLATE_ROLES if role_label(r) == r} == set()
     assert role_label("workspace_publisher") == "Publisher"
+
+
+def test_every_role_reads_as_a_name_never_with_underscores():
+    """The Playground's role has its own name, and so does every role the platform seeds; a
+    custom role reads as its name in words."""
+    from backend.app.config.rbac_seed import SYSTEM_ROLES as ROLES
+    from backend.app.services import playground_policy
+    from backend.common.roles import RoleName, role_label
+
+    assert playground_policy.PLAYGROUND_ROLE == RoleName.WORKSPACE_PLAYGROUND_MEMBER.value
+    assert role_label("workspace_playground_member") == "Playground member"
+    assert [r["name"] for r in ROLES if "_" in role_label(r["name"])] == []
+    assert role_label("marketing_lead") == "Marketing lead"
+    assert role_label("data-quality__reviewers") == "Data quality reviewers"
+    assert role_label("Finance Analysts") == "Finance Analysts"
 
 
 def test_datasource_publish_migration_runs_and_reverts():
@@ -530,10 +551,12 @@ def test_native_query_permission_reaches_an_existing_database():
         mod._DESCRIPTION, mod._LONG_DESCRIPTION,
     )
     migration_grants = set(mod._ROLE_PERMISSIONS)
-    # workspace_publisher comes later, with 20261017_1000_datasource_publish, which grants it too.
+    # workspace_publisher comes later, with 20261017_1000_datasource_publish, which grants it too;
+    # and the Playground member, with the migration that makes the role.
     publish = _load_migration(_DATASOURCE_PUBLISH_MIGRATION_PATH, "_ds_publish_migration")
-    later = {(r, p) for r, p in publish._NEW_ROLE_PERMISSIONS if p == perm}
-    assert later == {("workspace_publisher", perm)}
+    playground = _load_migration(_PLAYGROUND_MIGRATION_PATH, "_playground_migration")
+    later = {(r, p) for r, p in publish._NEW_ROLE_PERMISSIONS + playground._ROLE_PERMISSIONS if p == perm}
+    assert later == {("workspace_publisher", perm), ("workspace_playground_member", perm)}
     assert migration_grants | later == {(r, perm) for r, p in rbac_seed.ROLE_GRANTS if p == perm}
     readers = {r for r, p in rbac_seed.ROLE_GRANTS if p == "workspace:datasource:read"}
     assert {r for r, _ in migration_grants | later} == readers
@@ -541,6 +564,36 @@ def test_native_query_permission_reaches_an_existing_database():
         reads = "workspace:datasource:read" in spec.permissions
         assert (perm in spec.permissions) == reads, role
     assert perm in _WORKSPACE_CATEGORY_LEAVES
+
+
+def test_ontology_create_permission_reaches_an_existing_database():
+    """``workspace:ontology:create`` arrives by migration AND ``rbac_seed``, with the same text and
+    the same grants, and "Reset to default" restores it: every built-in role that manages
+    semantic layers holds it, ``workspace:admin`` implies it in code, and it never collapses into
+    a wildcard read+manage could stand for."""
+    from backend.app.config import rbac_seed
+    from backend.app.services.permission_service import _SEED_LEAVES, _WORKSPACE_CATEGORY_LEAVES
+    from backend.common.role_defaults import SYSTEM_ROLE_DEFAULTS
+
+    perm = "workspace:ontology:create"
+    assert _ONTOLOGY_CREATE_MIGRATION_PATH.exists(), f"missing migration: {_ONTOLOGY_CREATE_MIGRATION_PATH}"
+    mod = _load_migration(_ONTOLOGY_CREATE_MIGRATION_PATH, "_ontology_create_migration")
+    assert mod._PERMISSION == perm
+    assert mod.revision == _ONTOLOGY_CREATE_MIGRATION_PATH.stem and len(mod.revision) <= 32
+
+    seed_perm = next(p for p in rbac_seed.PERMISSIONS if p["id"] == perm)
+    assert (seed_perm["category"], seed_perm["description"], seed_perm["long_description"]) == (
+        "workspace", mod._DESCRIPTION, mod._LONG_DESCRIPTION,
+    )
+    assert json.loads(seed_perm["examples"]) == mod._EXAMPLES
+    seed_grants = {(r, p) for r, p in rbac_seed.ROLE_GRANTS if p == perm}
+    assert set(mod._ROLE_PERMISSIONS) == seed_grants
+    managers = {r for r, p in rbac_seed.ROLE_GRANTS if p == "workspace:ontology:manage"}
+    assert {r for r, _ in seed_grants} == managers
+    for role, spec in SYSTEM_ROLE_DEFAULTS.items():
+        assert (perm in spec.permissions) == ("workspace:ontology:manage" in spec.permissions), role
+    assert perm in _WORKSPACE_CATEGORY_LEAVES
+    assert perm in _SEED_LEAVES["workspace:ontology"]
 
 
 def test_the_org_reader_role_reaches_an_existing_database():
@@ -584,9 +637,14 @@ def test_the_ai_permission_reaches_an_existing_database():
         mod._DESCRIPTION, mod._LONG_DESCRIPTION,
     )
     assert json.loads(seed_perm["examples"]) == mod._EXAMPLES
-    assert {(r, perm) for r in mod._ROLES} == {(r, p) for r, p in rbac_seed.ROLE_GRANTS if p == perm}
+    # The Playground member comes later, with the merge revision: the role may not exist yet here.
+    merge = _load_migration(_MERGE_AI_MIGRATION_PATH, "_merge_ai_migration")
+    later = {(r, p) for r, p in merge._ROLE_PERMISSIONS if p == perm}
+    assert later == {("workspace_playground_member", perm)}
+    grants = {(r, perm) for r in mod._ROLES} | later
+    assert grants == {(r, p) for r, p in rbac_seed.ROLE_GRANTS if p == perm}
     readers = {r for r, p in rbac_seed.ROLE_GRANTS if p == "workspace:datasource:read"}
-    assert set(mod._ROLES) == readers
+    assert {r for r, _ in grants} == readers
     for role, spec in SYSTEM_ROLE_DEFAULTS.items():
         reads = "workspace:datasource:read" in spec.permissions
         assert (perm in spec.permissions) == reads, role

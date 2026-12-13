@@ -10,14 +10,15 @@
  *
  * A roll-up's own relationships are between entities inside the two cards, which
  * the canvas has not loaded: they are read from the data source and listed with
- * the rest, each openable like any other.
+ * the rest, each openable like any other — or all of them compared and edited
+ * as one ("Compare & edit").
  */
 import { useId, useMemo, useState } from 'react'
-import { ChevronRight, Crosshair, Waypoints } from 'lucide-react'
+import { ChevronRight, Columns3, Crosshair, Waypoints } from 'lucide-react'
 import { useCanvasStore, type DrawerEdgeTarget, type EdgeMemberRef, type LineageNode } from '@/store/canvas'
 import { useViewRelationshipTypes } from '@/hooks/useViewSchema'
 import { useEdgeVisual, useEntityColorSet, useEntityTypeLabel } from '@/hooks/useEntityVisual'
-import { targetFromMember } from '@/lib/drawerEdgeTarget'
+import { targetFromMember, targetFromMembers } from '@/lib/drawerEdgeTarget'
 import { useRelationshipsBeneath } from '@/hooks/useRelationshipsBeneath'
 import { Button } from '@/components/ui/Button'
 import { Segmented } from '@/components/ui/Segmented'
@@ -27,6 +28,8 @@ import { DrawerBody, DrawerHeader, DrawerShell } from '../shell/DrawerShell'
 import { DrawerTopBar, KindBadge } from '../shell/DrawerTopBar'
 import { Bridge, Notice, TypeChip } from './RelationshipParts'
 import { useEndpoints, useOpenEndpoint, type Endpoint } from './useEndpoints'
+import { useEndpointPaths, type EndPaths } from './useEndpointPaths'
+import { EndPathsLine } from '../shell/EndPathsLine'
 import type { GraphEdge } from '@/providers/GraphDataProvider'
 import { openInEdgeExplorer, relationshipCopy } from './relationshipModel'
 
@@ -57,6 +60,7 @@ export function ConnectionView({ target, onClose, resolveNode, onFocusNode, onLo
     ...[...allRelationships.slice(0, ROW_CAP), ...allRollups.slice(0, ROW_CAP)].flatMap((m) => [m.source, m.target]),
   ])], [target.source, target.target, allRelationships, allRollups])
   const endpoints = useEndpoints(ids, resolveNode)
+  const paths = useEndpointPaths(ids)
   const opener = useOpenEndpoint(onFocusNode, resolveNode)
   const color = useEdgeVisual(target.types[0] ?? '').strokeColor
   const label = target.types.length === 1
@@ -100,6 +104,7 @@ export function ConnectionView({ target, onClose, resolveNode, onFocusNode, onLo
           onOpen={opener.open}
           pendingId={opener.pendingId}
           unreachableId={opener.unreachableId}
+          paths={paths}
         />
         <p className="mt-3 text-xs text-ink-muted">
           Stands for <span className="font-semibold text-ink">{target.weight.toLocaleString()}</span>{' '}
@@ -117,6 +122,12 @@ export function ConnectionView({ target, onClose, resolveNode, onFocusNode, onLo
           {onLocateMany && (
             <Button size="sm" variant="subtle" leftIcon={Crosshair} onClick={() => { void onLocateMany([target.source, target.target]) }}>
               Locate both ends
+            </Button>
+          )}
+          {relationshipCount > 1 && (
+            <Button size="sm" variant="subtle" leftIcon={Columns3}
+              onClick={() => useCanvasStore.getState().openEdgeDrawer(targetFromMembers(allRelationships, target.id))}>
+              Compare &amp; edit {relationshipCount.toLocaleString()}
             </Button>
           )}
           <Button
@@ -177,6 +188,7 @@ export function ConnectionView({ target, onClose, resolveNode, onFocusNode, onLo
                       label={relationshipCopy(m.edgeType, relationshipTypes).label}
                       source={endpoints.get(m.source)}
                       target={endpoints.get(m.target)}
+                      paths={paths}
                       onOpen={() => openMember(m)}
                     />
                   ))}
@@ -215,6 +227,7 @@ export function ConnectionView({ target, onClose, resolveNode, onFocusNode, onLo
                     label={relationshipCopy(m.edgeType, relationshipTypes).label}
                     source={endpoints.get(m.source)}
                     target={endpoints.get(m.target)}
+                    paths={paths}
                     onOpen={() => openMember(m)}
                   />
                 ))}
@@ -249,14 +262,17 @@ function withBeneath(loaded: EdgeMemberRef[], read: GraphEdge[] | undefined): Ed
   return [...loaded, ...more]
 }
 
-function MemberRow({ member, label, source, target, onOpen }: {
+function MemberRow({ member, label, source, target, paths, onOpen }: {
   member: EdgeMemberRef
   label: string
   source?: Endpoint
   target?: Endpoint
+  paths: EndPaths
   onOpen: () => void
 }) {
   const color = useEdgeVisual(member.edgeType).strokeColor
+  const fromPath = paths.get(member.source)
+  const toPath = paths.get(member.target)
   return (
     <li>
       <button
@@ -277,6 +293,7 @@ function MemberRow({ member, label, source, target, onOpen }: {
             <span className="text-ink-muted flex-shrink-0" aria-hidden>→</span>
             <EndName endpoint={target} id={member.target} />
           </span>
+          <EndPathsLine from={fromPath} to={toPath} testId="member-paths" />
         </span>
         <ChevronRight className="w-4 h-4 text-ink-muted flex-shrink-0" />
       </button>

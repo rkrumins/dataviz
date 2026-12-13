@@ -24,7 +24,7 @@ import logging
 import time
 from contextlib import nullcontext
 from dataclasses import replace
-from typing import Any, Awaitable, Callable, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -47,7 +47,6 @@ from backend.app.services.view_scope import (
     ViewScopeResolver,
 )
 from backend.common.derived_artifacts import is_derived_edge_type
-from backend.common.edge_properties import EDGE_NATIVE_KEYS, JSON_OPS
 from backend.common.interfaces.provider import ProviderConfigurationError
 from backend.common.models.search import (
     LINEAGE_AXES,
@@ -199,16 +198,12 @@ def _path_ends(predicate):
 
 
 def _validate_edges(p: EdgesPredicate, *, depth: int, path: str, rule: bool) -> int:
-    """A Connections search is the whole query, and never a display rule's
-    (a rule tags entities; this returns edges). Its From and To are each
+    """A Connections search is the whole query. Its From and To are each
     held to a top-level condition's caps — inside a container included —
     but follow no route (``withinHops``, a path) and trace nothing: the
-    engine tests one end per entity and the other per edge."""
-    if rule:
-        raise ValidationError(
-            f"A display rule tags entities, and the Connections search at {path} returns "
-            "edges — make the rule from its From or To condition instead"
-        )
+    engine tests one end per entity and the other per edge. ``rule``: a
+    display rule that styles relationships — asked of every relationship on
+    the canvas, so its ends follow lineage one hop, as an entity rule does."""
     if depth > 1:
         raise ValidationError(
             f"The Connections search at {path} must be the whole query — not beside other "
@@ -217,7 +212,8 @@ def _validate_edges(p: EdgesPredicate, *, depth: int, path: str, rule: bool) -> 
     if p.edge_predicate is not None:
         _validate_edge_filter(p.edge_predicate, f"{path}.edgePredicate")
     return 1 + sum(
-        _validate_predicate(where, depth=depth + 1, path=f"{path}.{alias}", top=False, end=True)
+        _validate_predicate(where, depth=depth + 1, path=f"{path}.{alias}", rule=rule,
+                            top=False, end=True)
         for where, alias in _path_ends(p) if where is not None)
 
 
@@ -318,13 +314,10 @@ def _validate_edge_comparisons(predicate, path: str, *, groups: int) -> int:
             for i, child in enumerate(predicate.children)
         )
     if isinstance(predicate, EdgePropertyPredicate):
+        # Every operator: an edge's properties are native within the name budget. A value an
+        # edge still keeps in its JSON is reached by presence and equality alone
+        # (``falkordb_deep_search._visit_edge_property``; discovery's ``storedAs`` says which).
         _resolve_or_raise(predicate, path)
-        if predicate.key not in EDGE_NATIVE_KEYS and predicate.op not in JSON_OPS:
-            raise ValidationError(
-                f"{path} ({predicate.key}): an edge keeps its own properties as JSON "
-                "text, which a condition can test with is set, is, is not or is one "
-                f"of — not {predicate.op!r}"
-            )
     return 1
 
 
@@ -1060,30 +1053,52 @@ class AdvancedSearchService:
         *,
         run_context: Optional[SearchRunContext] = None,
     ) -> SearchMembershipResult:
-        """Which of the requested (on-screen) entities match which rules,
-        inside the view's scope — resolved here, never taken from the
-        client."""
+        """Which of the requested (on-screen) entities match which rules, and
+        which of the requested relationships match which rules that style
+        relationships (a Connections search, ``edgeMatches``) — inside the
+        view's scope, resolved here, never taken from the client."""
+        # A Connections search sent in an AND group of its own is the search itself.
+        request = request.model_copy(update={"items": [
+            item.model_copy(update={"predicate": unwrap_edges(item.predicate)})
+            for item in request.items]})
         _validate_items(request.items)
+        connections = {item.id for item in request.items
+                       if isinstance(item.predicate, EdgesPredicate)}
         refused = self._refused_on_a_shared_link(request.items)
         scope, _eff = await self._rule_scope(request.scope, members=True)
         if scope is None:
-            return SearchMembershipResult(matches={item.id: [] for item in request.items},
-                                          errors=refused)
-        op = self._provider_op("deep_search_membership")
+            return SearchMembershipResult(
+                matches={item.id: [] for item in request.items if item.id not in connections},
+                edge_matches={item_id: [] for item_id in connections}, errors=refused)
+        entity_op = (self._provider_op("deep_search_membership")
+                     if len(connections) < len(request.items) else None)
+        edge_op = (self._provider_op("deep_search_edge_membership")
+                   if connections and request.edges else None)
         context = replace(run_context or SearchRunContext(),
                           members=self._members(request.scope, _eff))
-        items, unusable = await self._resolve_item_refs(
+        if context.members is not None:
+            refused.update({item_id: CONNECTIONS_PAST_THE_CAP for item_id in connections
+                            if item_id not in refused})
+        items, unusable, context = await self._resolve_item_refs(
             [item for item in request.items if item.id not in refused], scope, context)
         items, unplaced = _resolve_item_layers(items, _eff)
         refused = {**refused, **unusable, **unplaced}
         boundary = await self._scope_boundary(scope, _eff, context)
-        out = await op(scope, [(item.id, self._in_subset(item.predicate, _eff, boundary))
-                               for item in items],
-                       request.urns, context=context)
+        judged = [(item.id, self._in_subset(item.predicate, _eff, boundary)) for item in items]
+        none: Dict[str, Any] = {"matches": {}, "errors": {}, "elapsedMs": 0}
+        entities = [(i, p) for i, p in judged if i not in connections]
+        out = (await entity_op(scope, entities, request.urns, context=context)
+               if entity_op is not None and entities else none)
+        lines = [(i, p) for i, p in judged if i in connections]
+        edge_out = (await edge_op(scope, lines, request.edges, context=context)
+                    if edge_op is not None and lines else {**none, "matches": {i: [] for i, _ in lines}})
         return SearchMembershipResult(
-            matches={**{item_id: [] for item_id in refused}, **out["matches"]},
-            errors={**out["errors"], **refused},
-            data_version=context.data_version or None, elapsed_ms=out["elapsedMs"],
+            matches={**{i: [] for i in refused if i not in connections}, **out["matches"]},
+            edge_matches={**{i: [] for i in refused if i in connections}, **edge_out["matches"]},
+            errors={**out["errors"], **edge_out["errors"], **refused},
+            data_version=context.data_version or None,
+            elapsed_ms=out["elapsedMs"] + edge_out["elapsedMs"],
+            notes=[*(out.get("notes") or []), *(edge_out.get("notes") or [])],
         )
 
     def _refused_on_a_shared_link(self, items) -> dict:
@@ -1127,7 +1142,7 @@ class AdvancedSearchService:
         if context.members is not None:
             errors.update({item.id: CONNECTIONS_PAST_THE_CAP for item in request.items
                            if isinstance(item.predicate, EdgesPredicate)})
-        resolved, unusable = await self._resolve_item_refs(
+        resolved, unusable, context = await self._resolve_item_refs(
             [item for item in request.items if item.id not in errors], scope, context)
         resolved, unplaced = _resolve_item_layers(resolved, eff)
         errors.update(unusable)
@@ -1157,6 +1172,15 @@ class AdvancedSearchService:
         pending = sorted((i for i in request.items
                           if i.id in answers and answers[i.id]["status"] != "complete"),
                          key=done)
+        # On a draft, main's counts above are main's own; what the draft changed is counted
+        # apart, for every rule at once — half the wait while main's counts move too.
+        drafted = None
+        draft_op = getattr(self._engine.provider, "deep_search_count_deltas", None)
+        counted = [(item.id, predicates[item.id]) for item in request.items if item.id in answers]
+        if callable(draft_op) and counted:
+            share = 0.5 if pending else 1.0
+            drafted = await draft_op(scope, counted, context=context, wait_ms=max(
+                0, int((deadline - time.monotonic()) * 1000 * share)))
         for n, item in enumerate(pending):
             wait_ms = max(0, int((deadline - time.monotonic()) * 1000))
             if n and not wait_ms:
@@ -1180,12 +1204,24 @@ class AdvancedSearchService:
                                                   error=errors[item.id])
                 continue
             answer = answers[item.id]
+            count, status, progress = answer["count"], answer["status"], answer.get("progress")
+            note = None
+            if drafted is not None:
+                # Main's count, moved by what the draft changed: complete once both are.
+                note = drafted["approximate"].get(item.id)
+                count = max(0, count + drafted["deltas"].get(item.id, 0))
+                if drafted["status"] != "complete":
+                    status = "running"
+                if progress and drafted["progress"]["total"]:
+                    progress = {**progress,
+                                "scanned": progress["scanned"] + drafted["progress"]["scanned"],
+                                "total": progress["total"] + drafted["progress"]["total"]}
             counts[item.id] = SearchRuleCount(
-                count=answer["count"], status=answer["status"],
+                count=count, status=status,
                 session_id=answer["sessionId"],
-                progress=(SearchProgress(**answer["progress"])
-                          if answer.get("progress") else None),
+                progress=SearchProgress(**progress) if progress else None,
                 lower_bound=bool(answer.get("lowerBound")),
+                approximate=note is not None, note=note,
             )
         return SearchCountsResult(counts=counts, data_version=context.data_version or None,
                                   elapsed_ms=int((time.monotonic() - started) * 1000))
@@ -1196,16 +1232,20 @@ class AdvancedSearchService:
         *,
         run_context: Optional[SearchRunContext] = None,
     ) -> SearchCatalogResult:
-        """Every property the view's entities carry, exactly — in the view's
-        scope, resolved here as a search's is."""
+        """Every property the view's entities carry, exactly — or, ``subject``
+        ``relationships``, the relationships between them — in the view's
+        scope, resolved here as a search's (or a Connections search's) is."""
+        relationships = request.subject == "relationships"
         scope, eff = await self._rule_scope(request.scope)
         self._refuse_outside_subset(eff, "list the properties of what this view searches in")
         if scope is None:
-            return SearchCatalogResult(session_id="", status="complete")
+            return SearchCatalogResult(session_id="", subject=request.subject, status="complete")
         op = self._provider_op("deep_search_catalog")
         context = replace(run_context or SearchRunContext(), scope_hash=eff.scope_hash)
         out = await op(scope, context=context, wait_ms=request.wait_ms,
-                       session_id=request.session_id, refresh=request.refresh)
+                       session_id=request.session_id, refresh=request.refresh,
+                       **({"values_for": request.values_for} if request.values_for else {}),
+                       **({"subject": request.subject} if relationships else {}))
         return SearchCatalogResult.model_validate(out)
 
     async def export(
@@ -1214,11 +1254,15 @@ class AdvancedSearchService:
         *,
         run_context: Optional[SearchRunContext] = None,
         principal: str = "",
+        signing_key: Optional[str] = None,
     ) -> SearchExportResult:
         """Every entity in the view matching the request's predicate, written
         to a file — exactly, however many, in the view's scope resolved here
         as a search's is. A large export takes more than one request; the
-        answer that completes it carries a download token for ``principal``."""
+        answer that completes it carries a download token for ``principal``,
+        signed with the API's key — or with ``signing_key``, by a caller that
+        reads the export itself (a bulk property job, on a worker that holds
+        no API key), so the token vouches to that caller alone."""
         request = request.model_copy(update={"predicate": unwrap_edges(request.predicate)})
         leaves = _validate_predicate(request.predicate, path="$.predicate")
         max_leaves = get_deep_search_settings().max_leaf_count
@@ -1231,7 +1275,8 @@ class AdvancedSearchService:
             return SearchExportResult(
                 session_id="", status="complete", format=request.format,
                 columns=export_columns(request.columns,
-                                       edges=isinstance(request.predicate, EdgesPredicate)))
+                                       edges=isinstance(request.predicate, EdgesPredicate),
+                                       with_path=request.with_path))
         op = self._provider_op("deep_search_export")
         context = replace(run_context or SearchRunContext(), scope_hash=eff.scope_hash,
                           members=None if edges else self._members(request.scope, eff))
@@ -1241,13 +1286,17 @@ class AdvancedSearchService:
         predicate = self._in_subset(predicate, eff, await self._scope_boundary(scope, eff, context))
         query = SearchQuery(predicate=predicate, scope=scope,
                             options=SearchOptions(results="hits"))
+        # Where each match sits, only when asked for: a bulk property job reading its targets
+        # through an export never asks, and pays nothing for it.
         out = await op(query, context=context, fmt=request.format, columns=request.columns,
-                       wait_ms=request.wait_ms, session_id=request.session_id)
+                       wait_ms=request.wait_ms, session_id=request.session_id,
+                       **({"with_path": True} if request.with_path and not edges else {}))
         result = SearchExportResult.model_validate(out)
         if result.status == "complete" and result.session_id:
             from backend.auth_service.core import config as auth_config
             result.download_token = mint_download_token(
-                result.session_id, eff.scope_hash, principal, auth_config.JWT_SECRET_KEY)
+                result.session_id, eff.scope_hash, principal,
+                signing_key or auth_config.JWT_SECRET_KEY)
         return result
 
     async def open_export(self, session_id: str, scope_hash: str):
@@ -1336,21 +1385,25 @@ class AdvancedSearchService:
 
     async def _resolve_item_refs(self, items, scope: SearchScope, context: SearchRunContext):
         """Each rule with its name references resolved — in one round for
-        every rule — and the rules whose references can't be used, each with
-        why. One rule's unusable reference is its own error."""
+        every rule — the rules whose references can't be used, each with
+        why, and ``context`` naming the urns each rule's names resolved to
+        (``SearchRunContext.named``). One rule's unusable reference is its
+        own error."""
         found = [(item, ref) for i, item in enumerate(items)
                  for _, ref in _path_refs(item.predicate, f"$.items[{i}].predicate")]
         if not found:
-            return list(items), {}
+            return list(items), {}, context
         answers = await self._provider_op("deep_search_resolve_refs")(
             scope, [ref for _, ref in found], context=context, confined=self._confined)
-        named, errors = {}, {}
+        named, errors, by_item = {}, {}, {}
         for (item, ref), answer in zip(found, answers):
             if answer.get("error"):
                 errors[item.id] = answer["error"]
             named[id(ref)] = answer["urns"]
-        return [item.model_copy(update={"predicate": _with_resolved_refs(item.predicate, named)})
-                for item in items if item.id not in errors], errors
+            by_item[item.id] = by_item.get(item.id, frozenset()) | frozenset(answer["urns"])
+        return ([item.model_copy(update={"predicate": _with_resolved_refs(item.predicate, named)})
+                 for item in items if item.id not in errors], errors,
+                replace(context, named=by_item))
 
     async def _rule_scope(self, requested: SearchScope, *, members: bool = False):
         """The resolved scope a rule is evaluated in, or None when every root

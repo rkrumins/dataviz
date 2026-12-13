@@ -60,13 +60,18 @@ import logging
 import re
 import time
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from backend.app.providers.falkordb_provider import (
     _RESERVED_NODE_KEYS,
+    _ident_cmp,
+    _ident_match,
+    _ident_of,
+    _identity_str,
     _is_query_timeout_error,
+    _pinned_identity,
     platform_property_names,
 )
 from backend.app.providers.falkordb_placement import layer_test
@@ -79,13 +84,14 @@ from backend.app.services.native_query.parse_cost import grouped, negated, opera
 from backend.common.adapters.circuit import ProviderBusy, ProviderTimeout, ProviderUnavailable
 from backend.common.derived_artifacts import is_derived_edge_type, is_derived_label
 from backend.common.edge_properties import (
-    EDGE_NATIVE_KEYS,
+    EDGE_IDENTITY_KEYS,
     JSON_OPS,
     folds,
     key_needle,
     value_texts,
 )
 from backend.common.search_semantics import (
+    POSITIVE_OF,
     SemanticsError,
     element_texts,
     fold_case,
@@ -674,7 +680,7 @@ class _Compiler:
             return "false"
         pn = self._next()
         self.params[pn] = urns
-        return f"{self._var}.urn IN ${pn}"
+        return _ident_match(_pinned_identity(), self._var, pn)
 
     def _resolve_degree_edge_types(self, predicate) -> List[str]:
         """Resolve the edge-type list for a degree / withinHops predicate.
@@ -1220,8 +1226,9 @@ class _Compiler:
         k, v = self._name(), self._var
         rel = "|".join(_sanitize_label(t) for t in sorted(self._containment_edge_types))
         bound = self._bind(urns)
-        return (f"({v}.urn IN {bound} OR ANY(_xb{k} IN [({v})<-[:{rel}*1..{int(depth)}]"
-                f"-(_xr{k}) WHERE _xr{k}.urn IN {bound} | true] WHERE _xb{k}))")
+        ident = _pinned_identity()
+        return (f"({_ident_cmp(ident, v, 'IN', bound)} OR ANY(_xb{k} IN [({v})<-[:{rel}*1..{int(depth)}]"
+                f"-(_xr{k}) WHERE {_ident_cmp(ident, f'_xr{k}', 'IN', bound)} | true] WHERE _xb{k}))")
 
     # ---- Edge-predicate compilation (inside PathPredicate / WithinHops) ----
 
@@ -1248,44 +1255,52 @@ class _Compiler:
         raise CompileError(f"unknown edge predicate kind: {kind!r}")
 
     def _visit_edge_property(self, ep) -> str:
-        if ep.key in EDGE_NATIVE_KEYS:
-            return self._compile_comparison(
-                f"{self._edge_var}.{_safe_property_name(ep.key)}", ep)
+        """An edge holds a property natively — as the writers store one within the graph's
+        property-name budget, and another tool's graph keeps them — or in its JSON
+        (``r.properties``: past the budget, and on relationships written before edges were stored
+        natively). Every operator reads the native value; presence and equality (``JSON_OPS``)
+        read the JSON as well, so a graph whose relationships are still bag-only is searched as
+        it is, with nothing to migrate first."""
+        col = f"{self._edge_var}.{_safe_property_name(ep.key)}"
         try:
             cmp = resolve_predicate(ep)
         except SemanticsError as exc:
             raise CompileError(f"edge property {ep.key!r}: {exc}") from exc
-        if cmp.op not in JSON_OPS:
-            raise CompileError(
-                f"edge property {ep.key!r} is kept in the edge's JSON: it can be "
-                f"tested with is set, is, is not or is one of — not {cmp.op!r}")
+        if ep.key in EDGE_IDENTITY_KEYS or cmp.op not in JSON_OPS:
+            return compile_comparison(col, cmp, self._bind)
+        def present() -> str:
+            return f"({col} IS NOT NULL OR {self._edge_key_present(ep.key)})"
+
         if cmp.op in ("isSet", "isNotSet"):
-            present = self._edge_key_present(ep.key)
-            return present if cmp.op == "isSet" else f"NOT ({present})"
-        # ``"key": <value>`` followed by a comma, or ending the object
-        # (``edge_properties``).
+            return present() if cmp.op == "isSet" else f"NOT {present()}"
+        positive = POSITIVE_OF.get(cmp.op)
+        pos = replace(cmp, op=positive) if positive else cmp
+        equal = f"({compile_comparison(col, pos, self._bind)} OR {self._edge_json_equal(ep.key, pos)})"
+        if positive is None:
+            return equal
+        if cmp.include_missing:
+            return f"NOT {equal}"
+        return f"({present()} AND NOT {equal})"
+
+    def _edge_json_equal(self, key: str, cmp) -> str:
+        """``"key": <value>`` in the edge's JSON, followed by a comma or ending the object
+        (``edge_properties``)."""
         text = self._edge_json()
         if folds(cmp):
             text = f"toLower({text})"
         hits = []
         for value in value_texts(cmp):
-            needle = key_needle(ep.key) + value
+            needle = key_needle(key) + value
             if folds(cmp):
                 needle = fold_case(needle)
             hits.append(f"{text} CONTAINS {self._bind(needle + ',')}")
             hits.append(f"{text} ENDS WITH {self._bind(needle + '}')}")
-        equal = "(" + " OR ".join(hits) + ")"
-        if cmp.op in ("eq", "in"):
-            return equal
-        if cmp.include_missing:
-            return f"NOT {equal}"
-        return f"({self._edge_key_present(ep.key)} AND NOT {equal})"
+        return "(" + " OR ".join(hits) + ")"
 
     def _visit_edge_has_property(self, ep) -> str:
-        if ep.key in EDGE_NATIVE_KEYS:
-            expr = f"EXISTS({self._edge_var}.{_safe_property_name(ep.key)})"
-        else:
-            expr = self._edge_key_present(ep.key)
+        expr = f"EXISTS({self._edge_var}.{_safe_property_name(ep.key)})"
+        if ep.key not in EDGE_IDENTITY_KEYS:
+            expr = f"({expr} OR {self._edge_key_present(ep.key)})"
         return f"NOT ({expr})" if ep.negate else expr
 
     def _edge_json(self) -> str:
@@ -1757,7 +1772,7 @@ def _maybe_add_visible_urns_clause(
     if scope_mode != "visible" or not visible_urns:
         return where_fragment, False
     base_params["_visibleUrns"] = list(visible_urns)
-    clause = "n.urn IN $_visibleUrns"
+    clause = _ident_match(_pinned_identity(), "n", "_visibleUrns")
     if where_fragment and where_fragment != "true":
         return f"{grouped(clause)} AND {grouped(where_fragment)}", True
     return clause, True
@@ -1798,7 +1813,7 @@ def _build_scope_continuation(
     # the very roots that define the view.
     fragment = (
         f"MATCH (root)-[:{rel}*0..{int(max_depth)}]->(n) "
-        f"WHERE root.urn IN $_rootUrns "
+        f"WHERE {_ident_match(_pinned_identity(), 'root', '_rootUrns')} "
         f"WITH DISTINCT n"
     )
     return fragment, {"_rootUrns": list(effective_root_urns)}
@@ -1857,7 +1872,7 @@ def _build_scope_continuation_chain(
         params[param_name] = list(urns)
         fragments.append(
             f"MATCH ({root_var})-[:{rel}*0..{depth}]->(n) "
-            f"WHERE {root_var}.urn IN ${param_name} "
+            f"WHERE {_ident_match(_pinned_identity(), root_var, param_name)} "
             f"WITH DISTINCT n"
         )
     return " ".join(fragments), params
@@ -1932,7 +1947,7 @@ def _build_scope_pre_filter(
     rel = "|".join(_sanitize_label(t) for t in ctypes)
     fragment = (
         f"MATCH (root)-[:{rel}*0..{int(max_depth)}]->(n) "
-        f"WHERE root.urn IN $_rootUrns "
+        f"WHERE {_ident_match(_pinned_identity(), 'root', '_rootUrns')} "
         f"WITH DISTINCT n"
     )
     return fragment, {"_rootUrns": list(effective_root_urns)}
@@ -2016,6 +2031,7 @@ def within_hops_parts(
     step. A group ``up`` of one (X's parent, its ancestors) is checked down
     from the anchor instead; one chain can't go both ways, so such an
     entry tests each group on the anchor in a projection."""
+    ident = _pinned_identity()
     parts: List[str] = []
     params: Dict[str, Any] = {}
     pid = next_param_id
@@ -2033,12 +2049,12 @@ def within_hops_parts(
                 pid += 1
                 params[p] = list(g["urns"])
                 lo, hi = int(g["lo"]), int(g["hi"])
-                one = [f"anchor.urn IN ${p}"] if lo == 0 else []
+                one = [_ident_match(ident, "anchor", p)] if lo == 0 else []
                 if hi > 0:
                     k = f"{idx}_{j}"
                     chain = (f"(anchor)-[:{crel}*{max(1, lo)}..{hi}]->(_whX{k})" if g.get("up")
                              else f"(anchor)<-[:{crel}*{max(1, lo)}..{hi}]-(_whX{k})")
-                    one.append(f"ANY(_whB{k} IN [{chain} WHERE _whX{k}.urn IN ${p} | true] "
+                    one.append(f"ANY(_whB{k} IN [{chain} WHERE {_ident_match(ident, f'_whX{k}', p)} | true] "
                                f"WHERE _whB{k})")
                 tests.append(" OR ".join(one))
             where = (" WHERE " + " AND ".join(conds)) if conds else ""
@@ -2055,7 +2071,7 @@ def within_hops_parts(
                 p = f"_whUrns{pid}"
                 pid += 1
                 params[p] = list(g["urns"])
-                alts.append(f"(_whG{idx}.urn IN ${p} AND length(_whC{idx}) >= {int(g['lo'])} "
+                alts.append(f"({_ident_match(ident, f'_whG{idx}', p)} AND length(_whC{idx}) >= {int(g['lo'])} "
                             f"AND length(_whC{idx}) <= {int(g['hi'])})")
             parts.append(
                 f"MATCH {pattern} MATCH _whC{idx} = (anchor)<-[:{crel}*0..{top}]-(_whG{idx}) "
@@ -2067,7 +2083,7 @@ def within_hops_parts(
         pid += 1
         params[urns_param] = list(entry["urns"])
         parts.append(
-            f"MATCH {pattern} WHERE " + " AND ".join([f"anchor.urn IN ${urns_param}"] + conds)
+            f"MATCH {pattern} WHERE " + " AND ".join([_ident_match(ident, "anchor", urns_param)] + conds)
             + " WITH DISTINCT n"
         )
     return parts, params, pid
@@ -2922,6 +2938,35 @@ def _accumulate_tag_values(raw: Any, into: Dict[str, int]) -> None:
         into[stripped] = into.get(stripped, 0) + 1
 
 
+async def _sample_edges_per_type(provider, cap: int, timeout_s: float) -> List[List[Any]]:
+    """``[type, r]`` rows: up to ``cap`` edges, shared between the graph's
+    relationship types — each type its own sample, so one with millions of
+    edges (containment, rollups) never leaves another unseen."""
+    res = await provider._ro_query("CALL db.relationshipTypes() YIELD relationshipType "
+                                   "RETURN relationshipType", timeout=timeout_s)
+    types = sorted({str(r[0]) for r in res.result_set or [] if r and r[0]})
+    if not types:
+        return []
+    per_type = max(_EDGE_SAMPLE_FLOOR, cap // len(types))
+    gate = asyncio.Semaphore(_EDGE_SAMPLE_PARALLEL)
+
+    async def sample(edge_type: str) -> List[List[Any]]:
+        async with gate:
+            out = await provider._ro_query(
+                f"MATCH ()-[r:{_sanitize_label(edge_type)}]->() WITH r LIMIT $lim "
+                "RETURN type(r) AS edgeType, r",
+                params={"lim": per_type}, timeout=timeout_s)
+            return out.result_set or []
+
+    return [row for rows in await asyncio.gather(*(sample(t) for t in types)) for row in rows]
+
+
+#: Edges each relationship type's sample reads at the least, however many types share the cap.
+_EDGE_SAMPLE_FLOOR = 50
+#: Types sampled at once.
+_EDGE_SAMPLE_PARALLEL = 8
+
+
 async def _discover_edge_metadata(
     provider, *, timeout_s: float = 5.0,
 ) -> Dict[str, Dict[str, Any]]:
@@ -2937,16 +2982,11 @@ async def _discover_edge_metadata(
     """
     _s = get_deep_search_settings()
     try:
-        res = await provider._ro_query(
-            "MATCH ()-[r]->() WITH r LIMIT $lim RETURN type(r) AS edgeType, r",
-            params={"lim": _s.discover_edge_sample_cap},
-            timeout=timeout_s,
-        )
+        rows = await _sample_edges_per_type(provider, _s.discover_edge_sample_cap, timeout_s)
     except Exception as exc:
         logger.warning("discover: edge sampling failed: %s", exc)
         return {}
 
-    rows = res.result_set or []
     per_type: Dict[str, Dict[str, Any]] = {}
     for row in rows:
         if not row or len(row) < 2:
@@ -3012,9 +3052,13 @@ def _edge_user_properties(raw: Any) -> Dict[str, Any]:
 
 def _edge_properties(native: Any) -> Dict[str, Any]:
     """An edge's properties as a reader sees them: a user's, parsed from
-    its JSON, beside the platform's own fields."""
+    its JSON, beside the platform's own fields. A name both hold: the JSON's
+    value, as every reader takes it (``falkordb_provider.edge_user_properties``)
+    — but the edge's own id, confidence and hash are always the platform's."""
     props = dict(native or {})
-    return {**_edge_user_properties(props.pop("properties", None)), **props}
+    bag = _edge_user_properties(props.pop("properties", None))
+    envelope = {k: props.pop(k) for k in ("id", "confidence", "gvHash") if k in props}
+    return {**props, **bag, **envelope}
 
 
 # ---------------------------------------------------------------------------
@@ -3061,17 +3105,18 @@ def _build_path_cypher(hoisted: Dict[str, Any], *, anchor: str, scope_head: str 
         parts.append(tail_clauses(second, carry="p, s, t", alias="_xz"))
     # Each path: list of {urn, displayName, entityType} for nodes;
     # list of {sourceUrn, targetUrn, edgeType, properties} for edges.
+    ident = _pinned_identity()
     parts.append(
         "WITH p LIMIT $_pathMaxPaths "
         "WITH p, nodes(p) AS ns, relationships(p) AS rs "
         "RETURN [n IN ns | { "
-        "  urn: n.urn, "
+        f"  urn: {_ident_of(ident, 'n')}, "
         "  displayName: n.displayName, "
         "  entityType: labels(n)[0] "
         "}] AS nodes, "
         "[rel IN rs | { "
-        "  sourceUrn: startNode(rel).urn, "
-        "  targetUrn: endNode(rel).urn, "
+        f"  sourceUrn: {_ident_of(ident, 'startNode(rel)')}, "
+        f"  targetUrn: {_ident_of(ident, 'endNode(rel)')}, "
         "  edgeType: type(rel), "
         "  properties: properties(rel) "
         "}] AS edges, "
@@ -3134,7 +3179,7 @@ async def _run_path_query(
         hop_count = int(row[2]) if row[2] is not None else 0
         node_refs = [
             AncestorRef(
-                urn=str(n.get("urn", "")),
+                urn=_identity_str(n.get("urn")) or "",
                 display_name=str(n.get("displayName", "")),
                 entity_type=str(n.get("entityType", "")),
             )
@@ -3142,8 +3187,8 @@ async def _run_path_query(
         ]
         edge_refs = [
             EdgeRef(
-                source_urn=str(e.get("sourceUrn", "")),
-                target_urn=str(e.get("targetUrn", "")),
+                source_urn=_identity_str(e.get("sourceUrn")) or "",
+                target_urn=_identity_str(e.get("targetUrn")) or "",
                 edge_type=str(e.get("edgeType", "")),
                 properties=_edge_properties(e.get("properties")),
             )
@@ -3177,8 +3222,9 @@ async def _path_scope_head(run, labels, scope, rel: str, params: Dict[str, Any])
                 if params["_pathScope"] else "")
     if mode == "view" and scope.entity_types:
         params["_pathScope"] = [t.lower() for t in scope.entity_types]
-        return "MATCH (s) WHERE s.urn IS NOT NULL AND toLower(labels(s)[0]) IN $_pathScope"
-    return "MATCH (s) WHERE s.urn IS NOT NULL"
+        return (f"MATCH (s) WHERE {_ident_of(_pinned_identity(), 's')} IS NOT NULL "
+                "AND toLower(labels(s)[0]) IN $_pathScope")
+    return f"MATCH (s) WHERE {_ident_of(_pinned_identity(), 's')} IS NOT NULL"
 
 
 def _candidate_prefixes(
@@ -3752,7 +3798,7 @@ async def _run_aggregation_ancestor_type(
         f"WITH anc, count(DISTINCT n) AS mc, "
         f"collect(DISTINCT n)[..{k}] AS samples "
         f"ORDER BY mc DESC LIMIT {int(spec.max_buckets)} "
-        f"RETURN anc.urn AS urn, anc.displayName AS name, "
+        f"RETURN {_ident_of(_pinned_identity(), 'anc')} AS urn, anc.displayName AS name, "
         f"labels(anc)[0] AS etype, mc, samples"
     )
     params = dict(cand_params)
@@ -3877,7 +3923,7 @@ async def _run_aggregation_parent(
         "WITH parent, count(DISTINCT n) AS mc, "
         f"collect(DISTINCT n)[..{k}] AS samples "
         f"ORDER BY mc DESC LIMIT {int(spec.max_buckets)} "
-        "RETURN parent.urn AS urn, parent.displayName AS name, "
+        f"RETURN {_ident_of(_pinned_identity(), 'parent')} AS urn, parent.displayName AS name, "
         "labels(parent)[0] AS etype, mc, samples"
     )
     result = await provider._ro_query(
@@ -3928,7 +3974,7 @@ async def _run_aggregation_ancestor_level(
             "WITH anc, count(DISTINCT n) AS mc, "
             f"collect(DISTINCT n)[..{k}] AS samples "
             f"ORDER BY mc DESC LIMIT {int(spec.max_buckets)} "
-            "RETURN anc.urn AS urn, anc.displayName AS name, "
+            f"RETURN {_ident_of(_pinned_identity(), 'anc')} AS urn, anc.displayName AS name, "
             "labels(anc)[0] AS etype, mc, samples"
         )
     else:
@@ -3941,7 +3987,7 @@ async def _run_aggregation_ancestor_level(
             "WITH anc, count(DISTINCT n) AS mc, "
             f"collect(DISTINCT n)[..{k}] AS samples "
             f"ORDER BY mc DESC LIMIT {int(spec.max_buckets)} "
-            "RETURN anc.urn AS urn, anc.displayName AS name, "
+            f"RETURN {_ident_of(_pinned_identity(), 'anc')} AS urn, anc.displayName AS name, "
             "labels(anc)[0] AS etype, mc, samples"
         )
     result = await provider._ro_query(
@@ -4005,7 +4051,7 @@ async def _run_aggregation_ancestor(
         "WITH anc, labels(n)[0] AS et, count(DISTINCT n) AS c "
         "WITH anc, sum(c) AS mc, collect([et, c]) AS breakdown "
         f"ORDER BY mc DESC LIMIT {int(spec.max_buckets)} "
-        "RETURN anc.urn AS urn, anc.displayName AS name, "
+        f"RETURN {_ident_of(_pinned_identity(), 'anc')} AS urn, anc.displayName AS name, "
         "labels(anc)[0] AS etype, mc, breakdown"
     )
     result = await provider._ro_query(
@@ -4017,7 +4063,7 @@ async def _run_aggregation_ancestor(
             row[0], row[1], row[2], row[3], row[4],
         )
         buckets.append(SearchAggregateBucket(
-            ancestor_urn=urn or "",
+            ancestor_urn=_identity_str(urn) or "",
             ancestor_display_name=name or "",
             ancestor_entity_type=etype or "",
             ancestor_depth_from_scope_root=0,  # v1: not computed
@@ -4051,7 +4097,7 @@ def _rows_to_buckets(provider, rows) -> List[SearchAggregateBucket]:
             if node:
                 sample_hits.append(SearchHit(node=node))
         buckets.append(SearchAggregateBucket(
-            ancestor_urn=urn or "",
+            ancestor_urn=_identity_str(urn) or "",
             ancestor_display_name=name or "",
             ancestor_entity_type=etype or "",
             ancestor_depth_from_scope_root=0,  # v1: not computed
@@ -4460,7 +4506,7 @@ def _hit_projection(provider, query: SearchQuery) -> _HitProjection:
 
     for core in _PROJECTION_CORE:
         add(core)
-    identity_key = getattr(provider, "_node_identity_property", None)
+    identity_key = _pinned_identity()      # the request's (``_snapshots_identity``)
     name_key = getattr(provider, "_name_property", None)
     add(identity_key)
     add(name_key)
@@ -4523,13 +4569,9 @@ def _rows_to_candidates(
 
     candidates: List[_CandidateRow] = []
     for row in rows:
-        # ``identity_key`` mirrors ``_node_from_props``, but it cannot
-        # actually fire here: the page is hydrated by ``get_nodes_batch``,
-        # which matches on ``n.urn``, so a graph whose nodes carry only an
-        # alternative identity property would rank rows it could never
-        # fetch. An id-keyed source is not a supported configuration for
-        # deep search; the fallback is kept only so this reader and node
-        # hydration cannot disagree about what identity means.
+        # ``identity_key`` mirrors ``_node_from_props``: under a mapped
+        # identity an entity the identity stamp has not reached is read by
+        # its mapped property, as ``get_nodes_batch`` hydrates it.
         urn = cell(row, "urn") or cell(row, identity_key)
         if not urn:
             continue

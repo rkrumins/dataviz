@@ -17,6 +17,7 @@ import type { LucideIcon } from 'lucide-react'
 import { Check, ChevronDown, Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { keyboardScopeProps } from '@/lib/keyboardScope'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 /** The colour family the trigger + active options use. */
 export type FilterAccent =
@@ -228,10 +229,11 @@ export function FilterDropdown({
       </button>
 
       {open && (
-        <div
+        <AnchoredPanel
           {...keyboardScopeProps('view-filters')}
+          offset={6}
           className={cn(
-            'absolute left-0 top-full z-50 mt-1.5 bg-canvas border border-glass-border rounded-xl shadow-xl overflow-hidden',
+            'bg-canvas border border-glass-border rounded-xl shadow-xl overflow-hidden',
             'max-w-[calc(100vw-2rem)]',
             panelWidthClassName,
           )}
@@ -334,7 +336,7 @@ export function FilterDropdown({
               )
             })}
           </div>
-        </div>
+        </AnchoredPanel>
       )}
     </div>
   )

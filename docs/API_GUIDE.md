@@ -361,7 +361,6 @@ Two answers break the envelope: the retired trace route answers `{"error": {"cod
 | `403` | Not allowed: a permission your role lacks (`missing_permission`, naming it in `permission`); a feature switched off (`feature_disabled`); the CSRF header missing (`csrf_failed`); a password to change first (`password_change_required`); more than the API key may do (`api_key_…`) |
 | `404` | Not found, or in a workspace you can't see |
 | `409` | A conflict: someone else changed it first, a draft is behind its published graph, a job is already running |
-| `410` | A retired route (below) |
 | `413` | The request body is too large |
 | `422` | The body doesn't match the model, or breaks a rule of the data (an ontology violation) |
 | `429` | Too busy right now, or too many attempts — see below |
@@ -407,16 +406,6 @@ done
 
 > **Warning:** A `504` means the server stopped waiting, not that nothing happened: the write
 > may have landed. Read the state again before you send a write a second time.
-
-### Retired routes answer 410
-
-A route that has been retired answers `410 Gone` with RFC 8594 headers: `Sunset` (the
-retirement date), `Deprecation: true`, and a `Link` to its successor. Today one route does:
-`POST /api/v1/{ws_id}/graph/trace`.
-
-> **Note:** That route's `Link` header and body point at `/api/v2/{ws_id}/graph/trace`, which
-> this release does not serve. Use `POST /api/v1/{ws_id}/graph/trace/v2` —
-> see [Run a lineage trace](#run-a-lineage-trace).
 
 ### Lists and paging
 
@@ -790,15 +779,18 @@ The whole round trip, once for each identifier, with every request and answer: [
    [Send Data From Your Service](/docs/import-from-your-service).
 
    `format` is `ndjson`, `csv`, `tsv`, `json` or `xlsx`. `reconcileMode=replace` also deletes
-   everything in scope that the file doesn't mention. `viewId=` places what the import creates
-   in that view's layout, so it needs edit access to the view too — with a key, **Views: read &
-   write**.
+   everything in scope that the file doesn't mention. With a property identifier,
+   `replaceScope=keyed` deletes only the nodes that hold the property, and the edges between two of
+   them. What the app or another source made stays, with its edges, except an edge to a node the
+   replace deletes: that edge goes with the node. `viewId=` places what the import creates in that
+   view's layout, so it needs edit access to the view too — with a key, **Views: read & write**.
 
    `identifier=` says what the file's rows find their entities by: `entity_id` (the default),
-   `urn`, which takes a row's entity id or its urn and nothing else, or `prop.<name>`, a property
-   of your own such as `prop.external_id`. A row it finds is updated with
-   only the fields it carries; one it doesn't is created, keeping its urn, under an id derived from
-   it; an entity's id never changes. A refused row says why with a `code` (`no_key`: give it a urn).
+   `urn`, which takes a row's entity id or its urn and nothing else, `prop.<name>`, a property
+   of your own such as `prop.external_id`, or `prop.<name>,urn`, the property, else the urn. A row
+   it finds is updated with only the fields it carries; one it doesn't is created, keeping its urn,
+   under an id derived from it; an entity's id never changes. A refused row says why with a `code`
+   (`no_key`: give it a key the identifier reads).
    Leave `identifier` out and the graph's default applies, which a workspace admin sets on the data
    source's Versioning tab: `GET …/graphs/{gid}/import-settings` says what it is, where it comes
    from, the replace guard's limits in force, and the properties its imports match by.
@@ -861,13 +853,16 @@ The whole round trip, once for each identifier, with every request and answer: [
    api POST "/api/v1/$WS/versioning/graphs/$GID/branches/$BRANCH/publish" -d '{"message": "Nightly import"}'
    ```
 
-   The answer is `{"commitId": "cmt_…", "revisionId": 42, "status": "completed"}`: the commit
-   the draft landed as, and the revision of the published graph that holds it (what `asOfSeq=42`
-   reads the graph as of). A `409 not_up_to_date` means the published graph moved since the
-   draft began: pull the latest in with `POST …/branches/$BRANCH/rebase` (body `{}`), then publish
-   again. A draft that changes more than 20,000 entities publishes as a job: the answer is `202`
-   with `status` and a `statusUrl` (`GET …/graphs/$GID/publish-jobs/$JOB`) to poll until `status`
-   is `completed`, with `commitId` and `revisionId`, or `failed`, with `error`. An API key
+   The answer is `{"outcome": "published", "commitId": "cmt_…", "revisionId": 42, "status":
+   "completed"}`: the commit the draft landed as, and the revision of the published graph that
+   holds it (what `asOfSeq=42` reads the graph as of). `"outcome": "unchanged"` means the published
+   graph had the draft's changes already, so nothing was committed: `commitId` and `revisionId` are
+   its head, which holds them, not a commit this made. Check `outcome` before you revert or diff
+   `commitId`. A `409 not_up_to_date` means the published graph moved since the draft began: pull
+   the latest in with `POST …/branches/$BRANCH/rebase` (body `{}`), then publish again. A draft
+   that changes more than 20,000 entities publishes as a job: the answer is `202` with `status` and
+   a `statusUrl` (`GET …/graphs/$GID/publish-jobs/$JOB`) to poll until `status` is `completed`,
+   with `outcome`, `commitId` and `revisionId`, or `failed`, with `error`. An API key
    publishes where the person or service account it belongs to holds publish
    (`403 publish_required` elsewhere). Or raise a merge request
    (`POST …/branches/$BRANCH/merge-requests`) for a person to review.
@@ -1259,7 +1254,6 @@ in [Single Sign-On](/guide/sso-setup).
 | `401` with `{"error": "session_foreign"}` | The cookies belong to another environment or signing key | Start a new cookie jar and sign in again |
 | `403` `feature_disabled` | An administrator switched the feature off | Ask them, or see [Feature Switches API](/docs/api-features) for which switch |
 | `404` for something you can see in the app | Wrong workspace, data source or id in the path, or a URN not percent-encoded | Check the ids with `GET /api/v1/admin/workspaces`; encode URNs |
-| `410` on `POST …/graph/trace` | The route is retired | Use `POST …/graph/trace/v2` |
 | `413` | The body is larger than the route accepts | For imports, send the file in parts |
 | `422` "Part n must hold exactly … bytes" on `PUT …/imports/uploads/{id}/parts/{n}` | The body isn't the file's bytes from `n × partBytes` to the end of a part or of the file: the client split the file at another size | Split it at the upload's `partBytes`, start the upload with your own `partBytes` (5 MiB to 100 MiB), or send the whole file to part `0` |
 | `429` `busy` on an import's file or part | The API is taking in as many import files at once as it allows | Send it again after `Retry-After` |

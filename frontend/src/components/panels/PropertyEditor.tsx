@@ -17,7 +17,7 @@
  * (with Restore).
  */
 
-import { useState, useCallback, useMemo, useRef, useEffect, memo, createContext, useContext, type ReactNode } from 'react'
+import { useState, useCallback, useMemo, useRef, useEffect, memo, createContext, useContext, useId, type ReactNode } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { createPortal } from 'react-dom'
 import { motion, AnimatePresence, Reorder } from 'framer-motion'
@@ -39,10 +39,13 @@ import {
   Undo2,
   Sparkles,
   SlidersHorizontal,
+  ListChecks,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { HighlightedText } from '@/components/ui/HighlightedText'
 import { HoverTip } from '@/components/ui/HoverTip'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
+import { SuggestionListbox, suggestionOptionId } from '@/components/ui/SuggestionListbox'
 import { fieldTone, STATE_DOT } from '@/features/versioning/model/changeTone'
 import { FieldCountChips } from '@/features/versioning/components/ChangeSummary'
 import {
@@ -71,6 +74,9 @@ import { detectValue, parsePastedLines, rankSuggestions, type PastedProperty, ty
 import { useRecentPropertyKeys } from '@/store/recentPropertyKeys'
 import { usePersonaMode } from '@/store/persona'
 import { usePreferencesStore } from '@/store/preferences'
+import { fieldWarning } from '@/lib/fieldRules'
+import { GovernedFieldsContext, type GovernedFields } from './property/governedFields'
+import { AllowedValuePicker, FieldNote } from './property/FieldGovernance'
 
 // ============================================
 // Types
@@ -90,6 +96,15 @@ const EditTextModeContext = createContext<EditTextMode>('rich')
 
 /** Values are edited where they are read (see the header). */
 const InlineModeContext = createContext(false)
+
+/** "Make this a field" on a property's row: the properties it is offered on, and what it does. */
+export interface MakeField {
+  offered: (key: string) => boolean
+  onSelect: (key: string) => void
+  /** Whose field it would be, as the tip names them ("Feeds relationships"). */
+  typeLabel: string
+}
+const MakeFieldContext = createContext<MakeField | null>(null)
 
 export interface PropertyEditorProps {
   value: unknown
@@ -126,6 +141,12 @@ export interface PropertyEditorProps {
   featuredKeys?: readonly string[]
   /** Feature a property at a glance, or stop — offered on each row. */
   onToggleFeatured?: (key: string) => void
+  /** The entity type's fields a publish judges: their rows offer the allowed values and, edited,
+   *  warn of a value publishing would refuse (a removed required one too). Never a block. */
+  governed?: GovernedFields | null
+  /** Make a property a field of the type, in the semantic layer — offered on each top-level row
+   *  `offered` says. Absent, no row offers it. */
+  makeField?: MakeField | null
 }
 
 const MAX_DEPTH = 6
@@ -171,13 +192,19 @@ export function PropertyEditor({
   sectionsKey,
   featuredKeys,
   onToggleFeatured,
+  governed = null,
+  makeField = null,
 }: PropertyEditorProps) {
   return (
     <InlineModeContext.Provider value={!!inline && !readOnly}>
-      <PropertyEditorRoot value={value} onChange={onChange} readOnlyKeys={readOnlyKeys} bare={bare} readOnly={readOnly}
-        searchable={searchable} groupByPath={groupByPath} original={original} published={published}
-        startAdding={startAdding} suggestions={suggestions} sectionsKey={sectionsKey}
-        featuredKeys={featuredKeys} onToggleFeatured={onToggleFeatured} />
+      <GovernedFieldsContext.Provider value={governed}>
+      <MakeFieldContext.Provider value={makeField}>
+        <PropertyEditorRoot value={value} onChange={onChange} readOnlyKeys={readOnlyKeys} bare={bare} readOnly={readOnly}
+          searchable={searchable} groupByPath={groupByPath} original={original} published={published}
+          startAdding={startAdding} suggestions={suggestions} sectionsKey={sectionsKey}
+          featuredKeys={featuredKeys} onToggleFeatured={onToggleFeatured} />
+      </MakeFieldContext.Provider>
+      </GovernedFieldsContext.Provider>
     </InlineModeContext.Provider>
   )
 }
@@ -197,7 +224,7 @@ function PropertyEditorRoot({
   sectionsKey,
   featuredKeys,
   onToggleFeatured,
-}: Omit<PropertyEditorProps, 'inline'>) {
+}: Omit<PropertyEditorProps, 'inline' | 'governed'>) {
   const rootKind = kindOf(value)
 
   // If the root isn't an object/array, render a single value editor.
@@ -601,6 +628,8 @@ interface PropertyRowProps {
   featured?: boolean
   /** Feature it at a glance, or stop. */
   onToggleFeatured?: () => void
+  /** The property's whole key, when the entity type's fields may govern it (`governed`). */
+  governKey?: string
 }
 
 /** A key as stored. A flat key's folders (`Technical/Physical/`) read quieter than its own name;
@@ -651,8 +680,17 @@ const PropertyRow = memo(function PropertyRow({
   onRevert,
   featured,
   onToggleFeatured,
+  governKey,
 }: PropertyRowProps) {
   const inline = useContext(InlineModeContext)
+  const governed = useContext(GovernedFieldsContext)
+  // A top-level property the type has no field for yet: made one from its row.
+  const makeField = useContext(MakeFieldContext)
+  const fieldKey = governKey && !isArrayItem && makeField?.offered(governKey) ? governKey : null
+  // A field of the entity's type: edited, its allowed values are offered, and a value the draft
+  // gives it (a marked row) that publishing would refuse is said under it.
+  const rule = governKey && !readOnly ? governed?.fields.get(governKey) : undefined
+  const warning = rule && mark ? fieldWarning(rule, value, governed!.typeLabel, governed!.edges) : null
   const fieldType = inferFieldType(value)
   const isContainer = fieldType === 'group' || fieldType === 'list'
   // Long text takes the row's whole width, under its key: a paragraph squeezed beside the key
@@ -794,6 +832,10 @@ const PropertyRow = memo(function PropertyRow({
               </span>
             </HoverTip>
           )}
+          {rule && (rule.allowedValues?.length ?? 0) > 0 && (
+            <AllowedValuePicker field={rule} value={value} label={rule.name || rowKey} onPick={onValueChange} className="mt-1" />
+          )}
+          {warning && <FieldNote className="mt-1">{warning}</FieldNote>}
         </div>
 
         {/* Inline, the row reads as a value: its type and actions float over its end when you
@@ -830,6 +872,18 @@ const PropertyRow = memo(function PropertyRow({
                 className="w-6 h-6 flex items-center justify-center rounded text-ink-muted hover:text-ink hover:bg-black/[0.05] dark:hover:bg-white/10"
               >
                 <Code className="w-3 h-3" />
+              </button>
+            </HoverTip>
+          )}
+          {fieldKey && (
+            <HoverTip label="Make this a field" detail={`Of ${makeField!.typeLabel}, in the semantic layer — typed, and checked when a draft is published`} className="inline-flex">
+              <button
+                type="button"
+                onClick={() => makeField!.onSelect(fieldKey)}
+                aria-label={`Make ${fieldKey} a field`}
+                className="w-6 h-6 flex items-center justify-center rounded text-ink-muted hover:text-accent-lineage hover:bg-black/[0.05] dark:hover:bg-white/10"
+              >
+                <ListChecks className="w-3 h-3" />
               </button>
             </HoverTip>
           )}
@@ -1159,11 +1213,11 @@ function FieldTypeChip({
         {showLabel && meta.label}
       </button>
       {open && onChange && (
-        <div className="absolute left-0 top-7 z-50 min-w-[200px] rounded-lg border border-glass-border bg-canvas-elevated shadow-lg p-1">
+        <AnchoredPanel offset={8} className="min-w-[200px] rounded-lg border border-glass-border bg-canvas-elevated shadow-lg p-1">
           {COMMON_TYPES.map(renderOption)}
           <div className="my-1 px-2 text-2xs uppercase tracking-wider text-ink-muted/70">Advanced</div>
           {ADVANCED_TYPES.map(renderOption)}
-        </div>
+        </AnchoredPanel>
       )}
     </div>
   )
@@ -1173,7 +1227,7 @@ function FieldTypeChip({
 // PropertyComposer — guided add: key + type + value in one step
 // ============================================
 
-function PropertyComposer({
+export function PropertyComposer({
   onAdd,
   onCancel,
   existingKeys,
@@ -1183,6 +1237,7 @@ function PropertyComposer({
   suggestions = [],
   onAddMany,
   onUpdateExisting,
+  size = 'md',
 }: {
   /** key is '' for array items; value is the fully-formed value to insert. */
   onAdd: (key: string, value: unknown) => void
@@ -1199,7 +1254,15 @@ function PropertyComposer({
   onAddMany?: (entries: Array<[string, unknown]>) => void
   /** A name already there: set its value instead. */
   onUpdateExisting?: (key: string, value: unknown) => void
+  /** `lg` where adding is the main thing being done (a drawer's own adder): larger fields,
+   *  preview and buttons, the Value label on a line of its own. Nested adders keep `md`. */
+  size?: 'md' | 'lg'
 }) {
+  const lg = size === 'lg'
+  const box = cn('mt-2 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] border border-accent-lineage/30 shadow-sm', lg ? 'p-4 space-y-3' : 'p-3 space-y-2.5')
+  const field = lg ? 'h-10 px-3' : 'px-2.5 py-1.5'
+  const quiet = lg ? 'h-9 px-4 text-sm' : 'px-3 py-1.5 text-xs'
+  const primary = lg ? 'h-9 px-4 text-sm' : 'px-3.5 py-1.5 text-xs'
   const smartish = variant === 'object'
   const [key, setKey] = useState(initialKey)
   const [type, setType] = useState<FieldType>('text')
@@ -1214,6 +1277,7 @@ function PropertyComposer({
   const [highlight, setHighlight] = useState(-1)
   const [nameFocused, setNameFocused] = useState(false)
   const nameRef = useRef<HTMLInputElement>(null)
+  const listId = useId()
   const recent = useRecentPropertyKeys((st) => st.keys)
   const remember = useRecentPropertyKeys((st) => st.remember)
 
@@ -1222,8 +1286,9 @@ function PropertyComposer({
   const canSubmit = variant === 'array' || (key.trim() !== '' && !isDup)
   const value = typeChosen ? draft : detected.value
   const shownType: FieldType = typeChosen ? type : detected.type
+  // Every match: the list scrolls, and says how many it holds.
   const offered = useMemo(
-    () => (smartish ? rankSuggestions(key, suggestions, recent, existingKeys.map((k) => (prefixLabel && k.startsWith(`${prefixLabel}/`) ? k.slice(prefixLabel.length + 1) : k))) : []),
+    () => (smartish ? rankSuggestions(key, suggestions, recent, existingKeys.map((k) => (prefixLabel && k.startsWith(`${prefixLabel}/`) ? k.slice(prefixLabel.length + 1) : k)), Infinity) : []),
     [smartish, key, suggestions, recent, existingKeys, prefixLabel])
   const listOpen = nameFocused && offered.length > 0 && !(offered.length === 1 && offered[0].key === key.trim())
   const picked = suggestions.find((p) => p.key === key.trim())
@@ -1283,8 +1348,7 @@ function PropertyComposer({
     const dupes = pasted.filter((p) => existingKeys.includes(prefixLabel ? `${prefixLabel}/${p.key}` : p.key)).length
     const adding = pasted.length - dupes
     return (
-      <div onKeyDown={onFormKeyDown}
-        className="mt-2 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] border border-accent-lineage/30 p-3 space-y-2.5 shadow-sm">
+      <div onKeyDown={onFormKeyDown} className={box}>
         <p className="text-xs font-semibold text-ink">
           {pasted.length.toLocaleString()} properties pasted
           {dupes > 0 && <span className="font-normal text-ink-muted"> · {dupes} already there, left as they are</span>}
@@ -1305,12 +1369,12 @@ function PropertyComposer({
         </div>
         <div className="flex items-center justify-end gap-2">
           <button type="button" onClick={() => setPasted(null)}
-            className="px-3 py-1.5 rounded-lg text-xs font-medium text-ink-muted hover:text-ink hover:bg-black/[0.04] dark:hover:bg-white/5 transition-colors">
+            className={cn('rounded-lg font-medium text-ink-muted hover:text-ink hover:bg-black/[0.04] dark:hover:bg-white/5 transition-colors', quiet)}>
             Back
           </button>
           <button type="button" onClick={addPasted} disabled={adding === 0} autoFocus
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-accent-lineage text-white hover:brightness-110 shadow-sm disabled:opacity-50">
-            <Plus className="w-3.5 h-3.5" aria-hidden />Add {adding.toLocaleString()}
+            className={cn('flex items-center gap-1.5 rounded-lg font-semibold bg-accent-lineage text-white hover:brightness-110 shadow-sm disabled:opacity-50', primary)}>
+            <Plus className={lg ? 'w-4 h-4' : 'w-3.5 h-3.5'} aria-hidden />Add {adding.toLocaleString()}
           </button>
         </div>
       </div>
@@ -1318,10 +1382,7 @@ function PropertyComposer({
   }
 
   return (
-    <div
-      onKeyDown={onFormKeyDown}
-      className="mt-2 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] border border-accent-lineage/30 p-3 space-y-2.5 shadow-sm"
-    >
+    <div onKeyDown={onFormKeyDown} className={box}>
       {/* Row 1: name (with what others of this type carry) + type */}
       <div className="flex items-center gap-2">
         {prefixLabel && (
@@ -1341,6 +1402,8 @@ function PropertyComposer({
               aria-label="Property name"
               role="combobox"
               aria-expanded={listOpen}
+              aria-controls={listId}
+              aria-activedescendant={listOpen && highlight >= 0 ? suggestionOptionId(listId, highlight) : undefined}
               aria-autocomplete="list"
               onChange={(e) => { setKey(e.target.value); setHighlight(-1); setNameFocused(true) }}
               onFocus={() => setNameFocused(true)}
@@ -1355,26 +1418,33 @@ function PropertyComposer({
                 }
               }}
               className={cn(
-                "w-full text-sm px-2.5 py-1.5 rounded-md bg-black/[0.03] dark:bg-white/5 border outline-none",
+                "w-full text-sm rounded-md bg-black/[0.03] dark:bg-white/5 border outline-none",
+                field,
                 isDup ? "border-red-500/40" : "border-black/10 dark:border-white/10 focus:border-accent-lineage/50",
               )}
             />
             {listOpen && (
-              <ul role="listbox" aria-label="Suggested names"
-                className="absolute left-0 right-0 top-full mt-1 z-20 rounded-lg border border-glass-border bg-canvas-elevated shadow-lg py-1 max-h-56 overflow-y-auto">
-                {offered.map((o, i) => (
-                  <li key={o.key} role="option" aria-selected={i === highlight}
-                    onMouseDown={(e) => { e.preventDefault(); pick(o.key) }}
-                    className={cn('flex items-center gap-2 px-2.5 py-1.5 cursor-pointer text-xs',
-                      i === highlight ? 'bg-accent-lineage/10' : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.05]')}>
-                    <span className="font-mono text-ink truncate">{o.key}</span>
-                    <span className="ml-auto shrink-0 text-[10.5px] text-ink-muted truncate max-w-[55%]">
-                      {o.recent ? 'You used it recently'
-                        : `${o.count.toLocaleString()} other${o.count === 1 ? '' : 's'}${o.examples[0] ? ` · e.g. ${o.examples[0]}` : ''}`}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+              <SuggestionListbox
+                id={listId}
+                label="Suggested names"
+                anchorRef={nameRef}
+                items={offered}
+                getKey={(o) => o.key}
+                activeIndex={highlight}
+                onActiveChange={setHighlight}
+                onPick={(o) => pick(o.key)}
+                rowHeight={30}
+                narrowing={key.trim() !== ''}
+                className="text-xs"
+                renderItem={(o) => (<>
+                  <span className="font-mono text-ink truncate">{o.key}</span>
+                  <span className="ml-auto shrink-0 text-[10.5px] text-ink-muted truncate max-w-[55%]">
+                    {o.recent ? 'You used it recently'
+                      : [o.count > 0 && `${o.count.toLocaleString()} other${o.count === 1 ? '' : 's'}`, o.examples[0] && `e.g. ${o.examples[0]}`]
+                        .filter(Boolean).join(' · ')}
+                  </span>
+                </>)}
+              />
             )}
           </div>
         ) : (
@@ -1384,7 +1454,7 @@ function PropertyComposer({
       </div>
 
       {isDup && (
-        <p className="flex items-center gap-2 text-2xs text-red-500 pl-1">
+        <p className={cn('flex items-center gap-2 text-red-500 pl-1', lg ? 'text-xs' : 'text-2xs')}>
           “{candidateKey}” already exists.
           {onUpdateExisting && (
             <button type="button" onClick={updateInstead} className="font-semibold text-accent-lineage hover:underline">
@@ -1395,11 +1465,12 @@ function PropertyComposer({
       )}
 
       {/* Row 2: value — typed as text and detected, until a type is picked */}
-      <div className="flex items-center gap-2">
-        <span className="text-2xs uppercase tracking-wider text-ink-muted w-10 flex-shrink-0">Value</span>
+      <div className={lg ? 'space-y-1.5' : 'flex items-center gap-2'}>
+        <span className={cn('text-2xs uppercase tracking-wider text-ink-muted', lg ? 'block' : 'w-10 flex-shrink-0')}>Value</span>
         <div className="flex-1 min-w-0">
           {typeChosen ? (
             <ComposerValueField
+              size={size}
               type={type}
               value={draft}
               onChange={setDraft}
@@ -1414,7 +1485,7 @@ function PropertyComposer({
               onChange={(e) => setText(e.target.value)}
               onPaste={onPaste}
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) submit() }}
-              className="w-full text-sm px-2.5 py-1.5 rounded-md bg-black/[0.03] dark:bg-white/5 border border-black/10 dark:border-white/10 focus:border-accent-lineage/50 outline-none"
+              className={cn('w-full text-sm rounded-md bg-black/[0.03] dark:bg-white/5 border border-black/10 dark:border-white/10 focus:border-accent-lineage/50 outline-none', field)}
             />
           )}
         </div>
@@ -1422,13 +1493,13 @@ function PropertyComposer({
 
       {/* What it will read as, before it is added. */}
       {smartish && key.trim() && !isDup && (
-        <div className="flex items-center gap-2 pl-1 text-xs min-w-0" aria-live="polite">
-          <span className={cn('px-1.5 py-px rounded text-[9.5px] font-bold uppercase tracking-wide shrink-0', fieldTone('added').chip)}>New</span>
+        <div className={cn('flex items-center gap-2 pl-1 min-w-0', lg ? 'text-sm' : 'text-xs')} aria-live="polite">
+          <span className={cn('px-1.5 py-px rounded font-bold uppercase tracking-wide shrink-0', lg ? 'text-[10px]' : 'text-[9.5px]', fieldTone('added').chip)}>New</span>
           <span className="font-mono text-ink-secondary truncate shrink-0 max-w-[40%]">{candidateKey}</span>
           {/* Drawn as the list will draw it. */}
           <span className="min-w-0 flex-1 truncate [&_*]:truncate"><RichValue value={value} fieldKey={candidateKey} /></span>
           {!typeChosen && text.trim() && detected.type !== 'text' && (
-            <span className="ml-auto shrink-0 text-[10.5px] text-ink-muted">read as {FIELD_TYPE_META[detected.type].label.toLowerCase()}</span>
+            <span className={cn('ml-auto shrink-0 text-ink-muted', lg ? 'text-xs' : 'text-[10.5px]')}>read as {FIELD_TYPE_META[detected.type].label.toLowerCase()}</span>
           )}
         </div>
       )}
@@ -1436,11 +1507,11 @@ function PropertyComposer({
       {/* Row 3: actions */}
       <div className="flex items-center justify-end gap-2 pt-0.5">
         {smartish && onAddMany && (
-          <span className="mr-auto text-[10.5px] text-ink-muted hidden sm:inline">Paste several “name: value” lines to add them all</span>
+          <span className={cn('mr-auto text-ink-muted hidden sm:inline', lg ? 'text-xs' : 'text-[10.5px]')}>Paste several “name: value” lines to add them all</span>
         )}
         <button
           onClick={onCancel}
-          className="px-3 py-1.5 rounded-lg text-xs font-medium text-ink-muted hover:text-ink hover:bg-black/[0.04] dark:hover:bg-white/5 transition-colors"
+          className={cn('rounded-lg font-medium text-ink-muted hover:text-ink hover:bg-black/[0.04] dark:hover:bg-white/5 transition-colors', quiet)}
         >
           Cancel
         </button>
@@ -1449,13 +1520,14 @@ function PropertyComposer({
             onClick={() => submit()}
             disabled={!canSubmit}
             className={cn(
-              "flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all",
+              "flex items-center gap-1.5 rounded-lg font-semibold transition-all",
+              primary,
               canSubmit
                 ? "bg-accent-lineage text-white hover:brightness-110 shadow-sm shadow-accent-lineage/25"
                 : "bg-black/[0.03] dark:bg-white/5 text-ink-muted/50 cursor-not-allowed",
             )}
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className={lg ? 'w-4 h-4' : 'w-3.5 h-3.5'} />
             Add
           </button>
         </HoverTip>
@@ -1475,12 +1547,14 @@ function PropertyComposer({
 
 /** Inline value editor used inside the composer; adapts to the chosen type. */
 function ComposerValueField({
+  size,
   type,
   value,
   onChange,
   onExpand,
   onEnter,
 }: {
+  size: 'md' | 'lg'
   type: FieldType
   value: unknown
   onChange: (v: unknown) => void
@@ -1507,7 +1581,7 @@ function ComposerValueField({
         value={value as number}
         onChange={(e) => { const n = Number(e.target.value); onChange(Number.isFinite(n) ? n : 0) }}
         onKeyDown={(e) => { if (e.key === 'Enter') onEnter() }}
-        className="w-full px-2 py-1.5 rounded-md bg-black/[0.03] dark:bg-white/5 border border-black/10 dark:border-white/10 text-xs font-mono focus:border-accent-lineage/50 outline-none transition-colors"
+        className={cn('w-full rounded-md bg-black/[0.03] dark:bg-white/5 border border-black/10 dark:border-white/10 font-mono focus:border-accent-lineage/50 outline-none transition-colors', size === 'lg' ? 'h-10 px-3 text-sm' : 'px-2 py-1.5 text-xs')}
       />
     )
   }
@@ -1532,13 +1606,13 @@ function ComposerValueField({
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter') onEnter() }}
         placeholder="Enter a value…"
-        className="flex-1 min-w-0 px-2 py-1.5 rounded-md bg-black/[0.03] dark:bg-white/5 border border-black/10 dark:border-white/10 text-xs focus:border-accent-lineage/50 outline-none transition-colors"
+        className={cn('flex-1 min-w-0 rounded-md bg-black/[0.03] dark:bg-white/5 border border-black/10 dark:border-white/10 focus:border-accent-lineage/50 outline-none transition-colors', size === 'lg' ? 'h-10 px-3 text-sm' : 'px-2 py-1.5 text-xs')}
       />
       <HoverTip label="Open editor (Markdown)" className="inline-flex flex-shrink-0">
         <button
           onClick={onExpand}
           aria-label="Open editor (Markdown)"
-          className="flex-shrink-0 w-7 h-7 flex items-center justify-center rounded-md text-ink-muted hover:text-ink hover:bg-black/[0.05] dark:hover:bg-white/10 transition-colors"
+          className={cn('flex-shrink-0 flex items-center justify-center rounded-md text-ink-muted hover:text-ink hover:bg-black/[0.05] dark:hover:bg-white/10 transition-colors', size === 'lg' ? 'w-10 h-10' : 'w-7 h-7')}
         >
           <Maximize2 className="w-3.5 h-3.5" />
         </button>
@@ -2119,8 +2193,8 @@ function ViewMenu({ flat, onFlat, text }: {
         </button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content align="end" sideOffset={4}
-          className="z-[9999] w-52 p-1 bg-canvas-elevated border border-glass-border rounded-xl shadow-xl">
+        <DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8}
+          className="z-[9999] w-52 p-1 bg-canvas-elevated border border-glass-border rounded-xl shadow-xl max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto">
           <DropdownMenu.Label className={heading}>Layout</DropdownMenu.Label>
           <DropdownMenu.RadioGroup value={flat ? 'flat' : 'sections'} onValueChange={(v) => onFlat(v === 'flat')}>
             <DropdownMenu.RadioItem value="sections" className={item}>
@@ -2219,6 +2293,7 @@ function RootAdder({ api, adding, setAdding, suggestions = [], peers = [] }: {
       suggestions={peers}
       onAddMany={(entries) => api.addEntries(entries)}
       onUpdateExisting={(k, v) => api.updateValue(k, v)}
+      size="lg"
     />
   ) : (
     <div className="flex items-center gap-x-2 gap-y-1.5 flex-wrap mt-1.5 ml-1">
@@ -2257,6 +2332,13 @@ function RemovedRows({ rows, onRestore, unsaved }: {
   onRestore?: (key: string) => void
   unsaved?: ReadonlySet<string>
 }) {
+  // A required field removed: publishing refuses the entity until it has one again.
+  const governed = useContext(GovernedFieldsContext)
+  const warnings = onRestore && governed ? rows.flatMap(([key]) => {
+    const rule = governed.fields.get(key)
+    const warning = rule ? fieldWarning(rule, undefined, governed.typeLabel, governed.edges) : null
+    return warning ? [warning] : []
+  }) : []
   if (rows.length === 0) return null
   return (
     <div className="space-y-1 pt-1">
@@ -2279,6 +2361,7 @@ function RemovedRows({ rows, onRestore, unsaved }: {
           </button>}
         </div>
       ))}
+      {warnings.map((w) => <FieldNote key={w} className="pl-5">{w}</FieldNote>)}
     </div>
   )
 }
@@ -2326,6 +2409,7 @@ const LeafRow = memo(function LeafRow({
       onRevert={mark && !readOnly ? () => api.revert(leaf.fullKey) : undefined}
       featured={featured}
       onToggleFeatured={canFeature ? () => api.toggleFeatured(leaf.fullKey) : undefined}
+      governKey={leaf.fullKey}
     />
   )
 }, (prev, next) =>

@@ -25,6 +25,10 @@ export interface RuleCount {
     /** Counted to the end, but a floor: part of the view couldn't be read
      *  in time and was left out. */
     lowerBound?: boolean
+    /** On a draft: Published's count for this rule, not moved by what the
+     *  draft changed — ``note`` says why. */
+    approximate?: boolean
+    note?: string
 }
 
 export interface RuleToCount {
@@ -102,7 +106,8 @@ async function countGroup(
     counts: Map<string, RuleCount>,
     opts: CountRulesOptions,
 ): Promise<void> {
-    const sessions: Record<string, string> = {}
+    // A Map, not an object: a rule id is anyone's text ("__proto__" included).
+    const sessions = new Map<string, string>()
     const items = rules.map((r) => ({ id: r.id, predicate: asGroup(r.predicate) }))
     const scope = opts.scope ?? { viewId, scopeMode: 'view' }
     const started = Date.now()
@@ -111,7 +116,7 @@ async function countGroup(
         // The graph busy or failing over: asked again, for minutes.
         const answer = await rideOut(() => provider.searchCounts(
             { scope, items, waitMs: request === 0 ? FIRST_WAIT_MS : FOLLOW_WAIT_MS,
-              sessions: { ...sessions },
+              sessions: Object.fromEntries(sessions),
               ...(opts.purpose ? { purpose: opts.purpose } : {}) },
             { signal: opts.signal },
         ), opts.signal)
@@ -119,7 +124,7 @@ async function countGroup(
         for (const rule of rules) {
             const c = answer.counts[rule.id]
             if (!c) continue
-            if (c.sessionId) sessions[rule.id] = c.sessionId
+            if (c.sessionId) sessions.set(rule.id, c.sessionId)
             const done = c.status === 'complete'
             complete = complete && done
             counts.set(rule.id, {
@@ -128,6 +133,7 @@ async function countGroup(
                 percent: done ? 100 : percentOf(c.progress),
                 ...(c.error ? { error: c.error } : {}),
                 ...(c.lowerBound ? { lowerBound: true } : {}),
+                ...(c.approximate ? { approximate: true, ...(c.note ? { note: c.note } : {}) } : {}),
             })
         }
         opts.onUpdate?.(new Map(counts))

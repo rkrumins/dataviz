@@ -31,8 +31,8 @@ class _Snap:
     async def lookup_live(self, kind, ids):
         return {eid: Winner(eid, True) for eid in ids if eid in self._nodes}
 
-    async def edges_between(self, sources, targets):
-        return {(s, t, "CONTAINS"): eid for eid, (s, t) in self._edges.items() if s in sources and t in targets}
+    async def edge_ids_between(self, sources, targets):
+        return sorted(eid for eid, (s, t) in self._edges.items() if s in sources and t in targets)
 
     async def incident_edges(self, nodes):
         return {eid for eid, (s, t) in self._edges.items() if s in nodes or t in nodes}
@@ -88,6 +88,43 @@ async def test_a_view_scoped_replace_deletes_only_the_views_own_entities(monkeyp
     assert svc.deletes == [("edge", "b_c"), ("node", "C")], "X and x_a are outside the view"
 
 
+async def test_a_view_scoped_replace_deletes_the_parallel_copies_no_row_matched(monkeypatch):
+    # a_b and a_b2 join A to B by one type (the enable kept both); the file's row matched a_b.
+    async def view_entities(_snap, _scope):
+        return {"keep": {"A", "B"}}
+
+    monkeypatch.setattr(import_worker, "view_entities", view_entities)
+    worker, svc = _worker({"A", "B", "a_b"}, scope={"assigned_urns": ["urn:A"]})
+    snap = _Snap(["A", "B"], {"a_b": ("A", "B"), "a_b2": ("A", "B")})
+
+    assert await worker._delete_absent("vjob_1", snap, "g1", "br1", "u") == 1
+    assert svc.deletes == [("edge", "a_b2")]
+
+
+class _Links:
+    """A snapshot's containment links: ``{edge id: (parent, child)}``."""
+
+    def __init__(self, links):
+        self._links = links
+
+    async def containment_links(self, children, _directions):
+        out = {}
+        for eid, (parent, child) in self._links.items():
+            if child in children:
+                out.setdefault(child, {})[eid] = (parent, "CONTAINS")
+        return out
+
+
+async def test_before_it_deletes_a_replace_finds_the_loops_the_files_own_links_close():
+    # d1 holds s1, a link a row of the file names; s1 holds t1, a link the file leaves out (the
+    # replace deletes it). Held back: d1 in t1, and d1 in s1.
+    worker, _svc = _worker({"c1"})
+    snap = _Links({"c1": ("d1", "s1"), "c3": ("s1", "t1")})
+    makes = {"x": ("t1", "d1"),    # t1 -> s1 -> d1 runs through s1 -> t1, which goes: it waits
+             "y": ("s1", "d1")}    # s1 -> d1 is the file's own: refused before anything is deleted
+    assert await worker._loops_kept("vjob_1", snap, makes, {"CONTAINS": False}) == {"y"}
+
+
 # ── A replace refuses to delete when the file has rows it couldn't apply ─────────────────────
 # A replace deletes whatever no row matched. A row that is invalid, or a record that is neither a
 # node nor an edge, may name an entity the file means to keep, so its entity would be deleted.
@@ -139,6 +176,20 @@ async def test_a_replace_with_skipped_records_writes_nothing(monkeypatch):
     with pytest.raises(import_worker.ReplaceRowsRefused, match="Nothing was deleted: 1 record"):
         await worker._resolve_and_build("vjob_1", "g1", "br1", "u", "replace")
     assert svc.deletes == [] and windows == [], "refused before the first window"
+
+
+async def test_a_replace_stopped_in_its_retry_resumes_there_and_deletes_nothing_again(monkeypatch):
+    """The rows held back are retried after the replace's deletes: a job stopped in that retry
+    (cursor ``held:<row>``) goes back to it — neither the windows before it nor its deletes run
+    again."""
+    worker, svc, windows = _replace(monkeypatch, {"new": 9, "held": 1})
+
+    async def position(_job_id):
+        return import_worker._Position("held:4", {"new": 9, "held": 1}, 10, 10)
+
+    worker._position = position
+    await worker._resolve_and_build("vjob_1", "g1", "br1", "u", "replace")
+    assert svc.deletes == [] and len(windows) == 1, "only the retry"
 
 
 async def test_an_upsert_reports_skipped_records_and_applies_the_rest(monkeypatch):

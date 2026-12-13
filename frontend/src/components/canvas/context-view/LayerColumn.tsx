@@ -32,15 +32,24 @@ import { useNarrowVisibility } from '@/features/narrow/narrowStore'
 import type { LayerNodeSortAlgo, LayerNodeSortMode, ViewLayerConfig } from '@/types/schema'
 import type { HierarchyNode, FlatTreeNode, ColumnGeometryApi } from './types'
 import { FlatTreeItem, type GroupActions, type RowSelectModifiers } from './FlatTreeItem'
+import { ChangeKindTag, DropHint } from './DropHint'
+import { dropSurfaceClass, moveHint, sameHint, type DropHintSpec } from './dropKind'
+import { draggedEntity } from './entityDrag'
+import { draggedLayer, setDraggedLayer } from './layerDrag'
+import { useReparentNode } from './useReparentNode'
+import { COLUMN_KIND_ICON, columnKind, columnKindCopy, type ColumnKind, type ColumnKindCopy, type MapOffer } from './columnKind'
+import { ColumnKindMark } from './ColumnKindMark'
+import { nodeIndexOf } from '@/lib/storeIndex'
+import { resolveEntityName } from '@/lib/entityDisplayName'
 import type { PlacedOut, PlacementInfo } from './placement'
 import { groupNameClash, groupSubtreeIds, listGroups, parentGroupOf } from './layerMutations'
-import { LayerSortMenu, SORT_MODE_LABELS } from './LayerSortMenu'
+import { LayerSortMenu, SORT_MODE_ICONS, SORT_MODE_LABELS } from './LayerSortMenu'
 import { ValueView, humanizeKey } from '@/components/ui/ValueView'
 import { LoadMoreItem } from './LoadMoreItem'
 import { SearchBoxItem } from './SearchBoxItem'
 import { SearchHitInlineRow } from './SearchHitInlineRow'
 import { GhostFlatTreeItem, GHOST_COUNT_PER_LAYER } from './GhostFlatTreeItem'
-import { densityRowHeights, TECHNICAL_LINE_HEIGHT } from './density'
+import { densityRowHeights, layerHeaderTokens, TECHNICAL_LINE_HEIGHT } from './density'
 import { SPINE_MAX_WIDTH_PX } from './layerFold'
 import { inlineSearchHits, type InlineSearchHitRow } from './inlineSearchHits'
 import { formatUnitCount, unitMeaning, unitNoun } from './connections/connectionUnits'
@@ -73,11 +82,21 @@ interface LayerColumnProps {
    *  from the last-clicked one to the clicked one — resolved HERE because
    *  this column owns the visible order. */
   onSelectRange: (ids: string[]) => void
+  /** ⌘A in the column: select everything the layer shows, folded containers'
+   *  insides included — the same answer the layer's menu gives (layerSelection.ts).
+   *  Absent, ⌘A selects the rows the column has open. */
+  onSelectAllInLayer?: (layerId: string) => void
   onToggle: (id: string) => void
+  /** ⇧→ on a row: open the next level inside it (or every level, as the reader
+   *  chose) — the menu's Expand. ⇧← : collapse everything inside it. */
+  onExpandBelow?: (id: string) => void
+  onCollapseInside?: (id: string) => void
   onContextMenu: (e: React.MouseEvent, id: string) => void
   onDoubleClick: (id: string, event?: React.MouseEvent) => void
   onAddChild?: (parentId: string) => void
   onAddToLayer?: (layerId: string) => void
+  /** The entity the column is mapped to, which its "+" adds inside — named by the "+" and the empty hint. */
+  addInsideName?: string
   /**
    * True only for a `kind === 'blank'` model — one authored from nothing.
    *
@@ -170,10 +189,15 @@ interface LayerColumnProps {
   onMoveGroupContents?: (layerId: string, fromId: string, toId: string) => void
   onUngroup?: (layerId: string, groupId: string, groupName: string) => void
   onDeleteLayer?: (layerId: string) => void
+  /** Delete in one click, with an Undo in its notice (the header's delete asks first instead). */
+  onDeleteWithUndo?: (layerId: string) => void
   onReorderLayer?: (draggedLayerId: string, targetLayerId: string) => void
   /** Right-click on the header (folded or not): this layer's menu — insert a layer beside it,
    *  rename, colour, move, delete. Reachable from the Layer Strip too, so no scrolling is needed. */
   onHeaderContextMenu?: (e: React.MouseEvent, layerId: string) => void
+  /** This layer's menu is open (from its header's ⋯, a right-click, or its Layer Strip pill): the
+   *  header's actions tray stays out until it closes, rather than vanishing from under it. */
+  layerMenuOpen?: boolean
   /** Draft: insert a new layer just before this one — the "+" on the header's left edge, which
    *  sits in the gutter between this column and the one before it. */
   onInsertLayerBefore?: (layerId: string) => void
@@ -203,6 +227,11 @@ interface LayerColumnProps {
   /** Keyboard reorder nudge (⌥↑/↓) — resolves the sibling set canvas-side so it
    *  works for roots and children alike. */
   onReorderNudge?: (nodeId: string, dir: 'up' | 'down') => void
+  /** Whether a dragged entity is among a row's siblings — the set custom order arranges. */
+  reorderAccepts?: (draggedId: string, targetId: string) => boolean
+  /** The canvas takes moves (a draft open and writable, editing on): any row can be dropped inside
+   *  another, a data change. */
+  moveEnabled?: boolean
   /** True during initial canvas hydration when this layer has no nodes yet.
    * Shows the ghost-card stack instead of the "No entities yet" empty state.
    * See ContextViewCanvas where this is computed from useCanvasStore.hydrationPhase. */
@@ -271,6 +300,15 @@ interface LayerColumnProps {
   /** Why an anchored column can never fill — see anchorIssueByLayer. Changes
    *  the empty state from "nothing assigned" (untrue here) to the real reason. */
   anchorIssue?: 'missing' | 'duplicate'
+  /** A column of types: how many entities of other types are placed in it by hand. */
+  handPlaced?: number
+  /** Mapping the column to an entity (a view change, columnKind.ts `mapOffer`): what it offers
+   *  here, or why not. Absent: nothing to say (a column of types, or no editing). */
+  mapOffer?: MapOffer
+  /** Open the picker that maps this column to an entity — or, mapped already, to another. */
+  onMapLayer?: (layerId: string) => void
+  /** Show the entity this column is mapped to as a row in it instead. */
+  onUnmapLayer?: (layerId: string) => void
   /** Folded into a spine. The canvas's fold window decides (useLayerFold);
    *  the column only asks, through `onFoldChange`. */
   isFolded?: boolean
@@ -290,19 +328,27 @@ interface LayerColumnProps {
   onFoldChange?: (layerId: string, folded: boolean) => void
 }
 
-/** Where an open column's first row starts: below its header (measured
- *  74px in Chromium, the header's `py-3` around the title and the count).
- *  A folded layer's lines land at the heights its rows WOULD have, so a
- *  line does not jump when the layer folds or unfolds. */
-const FOLD_LIST_TOP_PX = 74
-
 /** A spine narrower than this drops to its compact type and padding. */
 const NARROW_SPINE_PX = 36
+
+/** One control in a header's actions tray: `p-1.5` round a 14px glyph, and the gap. */
+const TRAY_BUTTON_PX = 28
+/** The tray's leading edge, where its backing fades in over the name. */
+const TRAY_FADE_PX = 24
+/** How much of the name the tray must leave uncovered while it shows; what
+ *  does not fit beside that waits in the layer's menu (⋯). */
+const TITLE_PEEK_PX = 96
+/** The tray's own controls besides the sort and ⋯, most wanted first. */
+type TrayAction = 'add' | 'group' | 'build' | 'rename' | 'delete'
 
 const compactCount = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 })
 
 /** No Anchor Rail in a column: no one to name. */
 const NO_RAIL_IDS: readonly string[] = []
+
+/** Empty room past a column's last row: the height of its edge scrims, and of
+ *  the gap its bottom tray keeps from the edge (`h-12`, `bottom-12`). */
+const LIST_PAD_END_PX = 48
 
 /** A pin: where lines meet a folded layer's spine, half outside its edge. */
 const FOLD_PIN =
@@ -349,11 +395,15 @@ export const LayerColumn = React.memo(function LayerColumn({
   searchResults,
   onSelect,
   onSelectRange,
+  onSelectAllInLayer,
   onToggle,
+  onExpandBelow,
+  onCollapseInside,
   onContextMenu,
   onDoubleClick,
   onAddChild,
   onAddToLayer,
+  addInsideName,
   isBlankModel = false,
   onBuildToLayer,
   onBeginConnect,
@@ -390,8 +440,10 @@ export const LayerColumn = React.memo(function LayerColumn({
   onMoveGroupContents,
   onUngroup,
   onDeleteLayer,
+  onDeleteWithUndo,
   onReorderLayer,
   onHeaderContextMenu,
+  layerMenuOpen = false,
   onInsertLayerBefore,
   renameNonce = 0,
   newGroupNonce = 0,
@@ -406,6 +458,8 @@ export const LayerColumn = React.memo(function LayerColumn({
   reorderEnabled = false,
   onReorderDrop,
   onReorderNudge,
+  reorderAccepts,
+  moveEnabled = false,
   isHydratingInitial = false,
   revealTarget,
   geometryRegistry,
@@ -428,6 +482,10 @@ export const LayerColumn = React.memo(function LayerColumn({
   onResizeLayer,
   anchorMore,
   anchorIssue,
+  handPlaced = 0,
+  mapOffer,
+  onMapLayer,
+  onUnmapLayer,
   subsetFeed,
   emptyText,
   onSearchInLayer,
@@ -519,6 +577,9 @@ export const LayerColumn = React.memo(function LayerColumn({
   const [draftGroupName, setDraftGroupName] = useState('')
   const headerNameTaken = draftGroupName.trim() !== '' && !!groupNameClash([layer], layer.id, null, [draftGroupName])
   const [draftName, setDraftName] = useState(layer.name)
+  // A name left as the header shows it is no rename — least of all for a column whose name follows
+  // its entity, which a rename would stop following.
+  const commitRename = () => { if (onRenameLayer && draftName.trim() !== layer.name) onRenameLayer(layer.id, draftName) }
   // A rename asked for from outside (the layer menu, or a layer just inserted): open the name the
   // moment the request is new — adjusted during render, so there is no effect and no extra paint.
   const [renameSeen, setRenameSeen] = useState(0)
@@ -535,8 +596,10 @@ export const LayerColumn = React.memo(function LayerColumn({
     setDraftGroupName('')
     setIsNamingGroup(true)
   }
-  const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [dragKind, setDragKind] = useState<'entity' | 'layer' | 'group' | null>(null)
+  // A column hovering this header: where it lands — after this one coming from the left, before it
+  // from the right (reorderLayer's rule).
+  const [layerDropTitle, setLayerDropTitle] = useState<string | null>(null)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
 
   // ── Drag auto-scroll (rAF-driven) ──────────────────────────────────────────
@@ -659,9 +722,13 @@ export const LayerColumn = React.memo(function LayerColumn({
           rows: InlineSearchHitRow[]; overflow: number; endsTheGroup: boolean }
 
     const stack: FrameItem[] = []
+    // Neither column-level "Load more" belongs to a trace: the walk has
+    // already brought every row the trace draws, and a page loaded under it
+    // has nowhere to go (the canvas ignores the click while tracing) — the
+    // per-parent rows below stand down the same way.
     // Open scope: the column's type feeds have more. Pushed FIRST so the LIFO
     // stack emits it LAST — the very foot of the column, below any anchor row.
-    if (feedMore && !localFocusId) {
+    if (feedMore && !localFocusId && !isTracing) {
       stack.push({
         kind: 'loadMore',
         parent: {
@@ -687,7 +754,7 @@ export const LayerColumn = React.memo(function LayerColumn({
     // `node.id`, so handing it the anchor's id routes the click into exactly
     // the same paged `loadChildren(anchorUrn)` every expandable row uses.
     // Pushed first, so the LIFO stack emits it last — at the foot of the column.
-    if (anchorMore && !localFocusId) {
+    if (anchorMore && !localFocusId && !isTracing) {
       stack.push({
         kind: 'loadMore',
         // A COMPLETE stand-in, not a two-field cast: the row pipeline walks
@@ -1137,9 +1204,11 @@ export const LayerColumn = React.memo(function LayerColumn({
   // has never mounted contributes to `getTotalSize()` and to every
   // `scrollToIndex` offset. The chrome rows below (search box, search hit,
   // skeleton, load-more, error) render no technical line and keep their size.
-  // Minimal sets the identifier on the name's line, so its rows do not grow.
+  // Minimal sets the identifier on the name's line, so its rows do not grow,
+  // and with the IDs hidden in Display settings there is no line at all.
   const personaMode = usePersonaMode()
-  const technicalExtra = personaMode === 'technical' && density !== 'minimal' ? TECHNICAL_LINE_HEIGHT : 0
+  const showEntityIds = usePreferencesStore(s => s.showCanvasEntityIds) ?? true
+  const technicalExtra = personaMode === 'technical' && showEntityIds && density !== 'minimal' ? TECHNICAL_LINE_HEIGHT : 0
   const virtualizer = useVirtualizer({
     count: flatTree.length,
     getScrollElement: () => scrollContainerRef.current,
@@ -1153,17 +1222,21 @@ export const LayerColumn = React.memo(function LayerColumn({
       return (item.depth === 0 ? rowHeights.root : rowHeights.child) + technicalExtra
     },
     overscan,
+    // Room past the last row, so it can always scroll clear of what sits on
+    // the column's foot: the edge scrims and trays (h-12), and the pills that
+    // float over the bottom of the canvas.
+    paddingEnd: LIST_PAD_END_PX,
     getItemKey: (index) => getItemKey(flatTree[index], index),
   })
 
-  // Re-measure all virtualized rows when density or the persona flips so the
-  // cached measurements from the previous mode don't leave the row stack
-  // pinned to stale heights. `itemSizeCache` survives unmount and is read
-  // ahead of `estimateSize`, so without this a row first measured in Business
-  // mode keeps its shorter height for the rest of the session.
+  // Re-measure all virtualized rows when density, the persona or the IDs
+  // switch flips so the cached measurements from the previous mode don't leave
+  // the row stack pinned to stale heights. `itemSizeCache` survives unmount and
+  // is read ahead of `estimateSize`, so without this a row first measured in
+  // Business mode keeps its shorter height for the rest of the session.
   useEffect(() => {
     virtualizer.measure()
-  }, [density, personaMode, virtualizer])
+  }, [density, personaMode, showEntityIds, virtualizer])
 
   // Auto-scroll keyboard-focused row into view via virtualizer
   const focusedNodeId = navigableItems[focusIndex]?.node.id ?? null
@@ -1293,17 +1366,24 @@ export const LayerColumn = React.memo(function LayerColumn({
   // minimum distance and no-ops when the row is already visible, so
   // mid-viewport expansions never jump. Pending reveals expire so a
   // slow child load can't hijack the user's scroll seconds later.
+  //
+  // A BULK expansion (a whole level opened at once — useExpandBelow) reveals
+  // only its topmost row. Revealing each in turn scrolled the column to every
+  // one of them, so it ended wherever the last page happened to land.
   const prevExpandedRef = useRef<Set<string>>(expandedNodes)
   const pendingExpandRevealRef = useRef<Map<string, number>>(new Map())
   useEffect(() => {
     const prev = prevExpandedRef.current
     prevExpandedRef.current = expandedNodes
     const pending = pendingExpandRevealRef.current
+    let topmost: string | null = null
     expandedNodes.forEach(id => {
-      if (!prev.has(id) && nodeToFlatIndexMap.has(id)) {
-        pending.set(id, Date.now() + 2000)
-      }
+      if (prev.has(id)) return
+      const idx = nodeToFlatIndexMap.get(id)
+      if (idx === undefined) return
+      if (topmost === null || idx < nodeToFlatIndexMap.get(topmost)!) topmost = id
     })
+    if (topmost !== null) pending.set(topmost, Date.now() + 2000)
     pending.forEach((deadline, id) => {
       if (!expandedNodes.has(id) || deadline < Date.now()) {
         pending.delete(id)
@@ -1337,6 +1417,25 @@ export const LayerColumn = React.memo(function LayerColumn({
         return
       }
     }
+    // Cmd/Ctrl+A selects every entity the layer shows, in one write — the
+    // selection bar then offers to compare and edit them. Only on the column
+    // itself. The canvas answers what "every" is, so this, the layer's menu and
+    // an empty column's menu agree.
+    if ((e.key === 'a' || e.key === 'A') && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.target === e.currentTarget) {
+      if (onSelectAllInLayer) {
+        e.preventDefault()
+        e.stopPropagation()
+        onSelectAllInLayer(layer.id)
+        return
+      }
+      const ids = navigableItems.filter((item) => !item.node.isLogical).map((item) => item.node.id)
+      if (ids.length > 0) {
+        e.preventDefault()
+        e.stopPropagation()
+        onSelectRange(ids)
+      }
+      return
+    }
     // Space or Cmd/Ctrl+Enter toggles the focused row in the selection — the
     // keyboard's Cmd-click. Only on the column itself: typed into a row's
     // search box or rename field, or on a focused button, the key is theirs.
@@ -1360,13 +1459,15 @@ export const LayerColumn = React.memo(function LayerColumn({
       case 'ArrowRight': {
         e.preventDefault()
         const item = navigableItems[focusIndex]
-        if (item && !expandedNodes.has(item.node.id)) onToggle(item.node.id)
+        if (item && e.shiftKey && onExpandBelow) onExpandBelow(item.node.id)
+        else if (item && !expandedNodes.has(item.node.id)) onToggle(item.node.id)
         break
       }
       case 'ArrowLeft': {
         e.preventDefault()
         const item = navigableItems[focusIndex]
-        if (item && expandedNodes.has(item.node.id)) onToggle(item.node.id)
+        if (item && e.shiftKey && onCollapseInside) onCollapseInside(item.node.id)
+        else if (item && expandedNodes.has(item.node.id)) onToggle(item.node.id)
         break
       }
       case 'Enter': {
@@ -1394,7 +1495,7 @@ export const LayerColumn = React.memo(function LayerColumn({
         setFocusIndex(count - 1)
         break
     }
-  }, [navigableItems, focusIndex, expandedNodes, onToggle, onSelect, selectedNodeId, reorderEnabled, onReorderNudge])
+  }, [navigableItems, focusIndex, expandedNodes, onToggle, onExpandBelow, onCollapseInside, onSelect, onSelectRange, onSelectAllInLayer, layer.id, selectedNodeId, reorderEnabled, onReorderNudge])
 
   // After a keyboard reorder, re-point focus at the moved node's new row
   // (its index shifts by the displaced neighbor's visible subtree size).
@@ -1670,9 +1771,9 @@ export const LayerColumn = React.memo(function LayerColumn({
   nodeToFlatIndexMapRef.current = nodeToFlatIndexMap
   useEffect(() => {
     if (!geometryRegistry) return
-    // Matches the `py-2` on the totalSize wrapper below — virtualizer
-    // offsets are relative to the padded content box.
-    const LIST_PAD_TOP = 8
+    // Virtualizer offsets are from the top of the totalSize wrapper below:
+    // its rows are absolutely positioned at `top: 0`, so its `py-2` padding
+    // does not move them.
     const api: ColumnGeometryApi = {
       hasNode: (nodeId) => nodeToFlatIndexMapRef.current.has(nodeId),
       getNodeRect: (nodeId) => {
@@ -1687,16 +1788,173 @@ export const LayerColumn = React.memo(function LayerColumn({
         // px while getBoundingClientRect returns scaled viewport px.
         const scale = el.clientHeight > 0 ? rect.height / el.clientHeight : 1
         return {
-          top: rect.top + (LIST_PAD_TOP + m.start - el.scrollTop) * scale,
+          top: rect.top + (m.start - el.scrollTop) * scale,
           height: m.size * scale,
           left: rect.left,
           right: rect.right,
         }
       },
+      getListRect: () => scrollContainerRef.current?.getBoundingClientRect() ?? null,
     }
     geometryRegistry.set(layer.id, api)
     return () => { geometryRegistry.delete(layer.id) }
   }, [geometryRegistry, layer.id, virtualizer])
+
+  // ── A column mapped to an entity takes a drop anywhere in its body ──────────
+  // The column IS that entity, so an entity dropped on its body (not on a row — a row takes its
+  // own drop) goes inside it: a DATA change, said as one while the drag hovers. The header keeps
+  // its view-only meaning (show in this column).
+  const { reparent, verdict } = useReparentNode()
+  const anchorUrn = layer.anchorUrn && !anchorIssue ? layer.anchorUrn : null
+  const anchorNode = useCanvasStore((s) => (anchorUrn ? nodeIndexOf(s.nodes).get(anchorUrn) : undefined))
+  const [bodyHint, setBodyHint] = useState<(DropHintSpec & { top: number }) | null>(null)
+  // The hint rides just above the pointer, so it never sits far from where the drop lands — moved
+  // in place on each dragover rather than re-rendering the column.
+  const bodyChipRef = useRef<HTMLDivElement>(null)
+  const chipTop = (clientY: number, box: DOMRect) => Math.max(10, Math.min(clientY - box.top - 44, box.height - 40))
+  const bodyHintFor = (): DropHintSpec | null => {
+    if (!anchorNode) return null
+    const dragged = draggedEntity()
+    return moveHint(dragged ? verdict(dragged, anchorNode.id) : { kind: 'data', edgeType: null },
+      resolveEntityName(anchorNode.data, personaMode, anchorNode.id))
+  }
+  /** A drag over a row — or over the end zone arranging this column's own rows — which answers
+   *  for itself. */
+  const overRow = (e: React.DragEvent) => {
+    const at = e.target as Element | null
+    return !!at?.closest?.('[id^="layer-node-"]') || (!!at?.closest?.('[data-end-zone]') && !forTheBody())
+  }
+  /** In a mapped column, a row dragged from elsewhere is for the body — not the end zone, which
+   *  arranges this column's own rows. */
+  const forTheBody = () => {
+    const dragged = draggedEntity()
+    return !!anchorNode && !!dragged && !nodes.some((n) => n.id === dragged)
+  }
+  // What kind of column this is — mapped to an entity, by type, or hand-picked — said by a mark
+  // on its tile and in its name's card, in the reader's view.
+  const kind = columnKind(layer, { resolved: !!anchorNode, issue: anchorIssue })
+  const anchorName = anchorNode ? resolveEntityName(anchorNode.data, personaMode, anchorNode.id) : undefined
+  const kindCopy = columnKindCopy(kind, {
+    persona: personaMode,
+    anchorName,
+    anchorUrn: layer.anchorUrn,
+    typeNames: (layer.entityTypes ?? []).map((id) => viewEntityTypes.find((t) => t.id === id)?.name ?? id),
+    typePlurals: (layer.entityTypes ?? []).map((id) => {
+      const t = viewEntityTypes.find((x) => x.id === id)
+      return t?.pluralName ?? `${t?.name ?? id}s`
+    }),
+    typeIds: layer.entityTypes,
+    ruleCount: layer.rules?.length,
+    handPlaced,
+  })
+  // A row that can't hold what is dropped on it passes the drop to the entity the column is.
+  const anchorId = anchorNode?.id
+  const forwardTo = useMemo(() => (anchorId && anchorName ? { id: anchorId, name: anchorName } : undefined), [anchorId, anchorName])
+  const openAnchor = kind === 'mapped' && anchorNode ? () => {
+    const id = anchorNode.id
+    useCanvasStore.getState().requestDrawerMove(() => {
+      const st = useCanvasStore.getState()
+      st.openNodeDrawer(id)
+      st.selectNode(id)
+    })
+  } : undefined
+  // Mapping it to an entity: map it (to another), show its entity as a row — or why not.
+  const layerId = layer.id
+  const mapping = useMemo((): { onMap?: () => void; onUnmap?: () => void; refused?: string } | undefined => {
+    if (!mapOffer) return undefined
+    if (mapOffer.kind === 'refused') return { refused: mapOffer.reason }
+    return {
+      onMap: onMapLayer ? () => onMapLayer(layerId) : undefined,
+      onUnmap: mapOffer.kind === 'mapped' && mapOffer.canUnmap && onUnmapLayer ? () => onUnmapLayer(layerId) : undefined,
+    }
+  }, [mapOffer, onMapLayer, onUnmapLayer, layerId])
+  // What the name's card offers for it.
+  const mapLabel = layer.anchorUrn ? 'Map to another entity…' : 'Map this column to…'
+  const cardMapping = useMemo((): CardMapping | undefined => {
+    if (!mapping) return undefined
+    if (mapping.refused) return { refused: mapping.refused, actions: [] }
+    const actions: CardMapping['actions'] = []
+    if (mapping.onUnmap && anchorName) actions.push({ label: `Show ${anchorName} as a row`, icon: LucideIcons.Rows3, onClick: mapping.onUnmap })
+    if (mapping.onMap) actions.push({ label: mapLabel, icon: LucideIcons.Link2, onClick: mapping.onMap })
+    return actions.length > 0 ? { actions } : undefined
+  }, [mapping, anchorName, mapLabel])
+  // An empty mapped column is its entity with nothing inside — never a column whose entity vanished.
+  const anchorTypeName = useMemo(() => {
+    const id = anchorNode?.data?.type as string | undefined
+    return id ? viewEntityTypes.find((t) => t.id === id)?.name ?? id : undefined
+  }, [anchorNode, viewEntityTypes])
+
+  // dragleave fires on the element left, so a drag cancelled or dropped elsewhere clears it here.
+  useEffect(() => {
+    if (!bodyHint) return
+    const clear = () => setBodyHint(null)
+    window.addEventListener('dragend', clear)
+    window.addEventListener('drop', clear)
+    return () => {
+      window.removeEventListener('dragend', clear)
+      window.removeEventListener('drop', clear)
+    }
+  }, [bodyHint])
+
+  // ── The header's actions tray ─────────────────────────────────────────────
+  // Its controls besides the sort and ⋯, most wanted first. The Business view
+  // keeps the header to the layer and its sort: adding, grouping, building and
+  // deleting wait in the layer's menu (⋯), with its settings.
+  const technical = personaMode === 'technical'
+  const trayOptional = [
+    technical && onAddToLayer && 'add',
+    technical && onCreateGroup && 'group',
+    technical && onBuildToLayer && 'build',
+    onRenameLayer && 'rename',
+    technical && onDeleteLayer && 'delete',
+  ].filter((a): a is TrayAction => !!a)
+  // How many controls the tray has room for: as many as leave the name
+  // TITLE_PEEK_PX of itself while they show. Measured off the title's own box,
+  // which is exactly the room the name has at rest — and as a count, not a
+  // width, so a column resize re-renders the column only when the tray changes
+  // shape, not on every frame of the drag. Room for all until measured: jsdom
+  // never measures, and a browser does before the tray is first seen.
+  const titleBoxRef = useRef<HTMLDivElement>(null)
+  const [traySlots, setTraySlots] = useState(Infinity)
+  useEffect(() => {
+    const el = titleBoxRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(([entry]) => {
+      setTraySlots(Math.floor((entry.contentRect.width - TITLE_PEEK_PX - TRAY_FADE_PX) / TRAY_BUTTON_PX))
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [isCollapsed])
+  // The sort and ⋯ always show; the rest fill the room left, and what does not
+  // fit waits in the layer's menu, which holds every one of them. With no menu
+  // to hold them, the tray shows them all.
+  const trayFixed = (onSetSortMode ? 1 : 0) + (onHeaderContextMenu ? 1 : 0)
+  const trayShown = onHeaderContextMenu ? trayOptional.slice(0, Math.max(0, traySlots - trayFixed)) : trayOptional
+  const trayHas = (action: TrayAction) => trayShown.includes(action)
+  const trayCount = trayFixed + trayShown.length
+  // How much of the name the tray covers while it shows, for the title's card.
+  const trayWidth = trayCount > 0 ? trayCount * TRAY_BUTTON_PX + TRAY_FADE_PX : 0
+  const [sortMenuOpen, setSortMenuOpen] = useState(false)
+  // A sort menu unmounted open (the column folds, a rename starts) never says it closed.
+  if (sortMenuOpen && (isCollapsed || isNamingGroup || isRenaming || !onSetSortMode)) setSortMenuOpen(false)
+  // It stays out while something it opened is still open: the layer's menu
+  // (from ⋯, a right-click or the Layer Strip), the sort menu.
+  const trayPinned = layerMenuOpen || sortMenuOpen
+  const OverrideSortIcon = SORT_MODE_ICONS[sortMode]
+  // Display › Header size: an open header's row, padding, icon and name — one
+  // height for every column at a size (`layerHeaderTokens`).
+  const canvasHeaderSize = usePreferencesStore(s => s.canvasHeaderSize) ?? 'comfortable'
+  const header = layerHeaderTokens(canvasHeaderSize)
+  // Display › Show off-screen markers: the "↑ N more · M lines" at the column's ends.
+  const showOffscreenMarkers = usePreferencesStore(s => s.showOffscreenLineMarkers) ?? true
+  // Display › Empty layers. A column whose anchor entity is gone, or held by
+  // another column, is a problem with the data to fix, not an empty layer: it
+  // says why whatever this is.
+  const emptyLayerMessage = usePreferencesStore(s => s.emptyLayerMessage) ?? 'always'
+  const showEmptyMessage = !!anchorIssue || kind === 'mapped'
+    || !(emptyLayerMessage === 'never' || (emptyLayerMessage === 'tracing-hidden' && isTracing))
+  // An empty column mapped to an entity: what is inside it — nothing, yet, or ever.
+  const emptyInside = kind === 'mapped' && anchorName && !emptyText ? anchorName : null
 
   return (
     <motion.div
@@ -1743,7 +2001,11 @@ export const LayerColumn = React.memo(function LayerColumn({
         <div
           aria-hidden
           className="absolute inset-x-0 bottom-4 z-20 pointer-events-none"
-          style={{ top: FOLD_LIST_TOP_PX }}
+          // Where an open column's first row starts: right below its header,
+          // at the size it is drawn. A folded layer's lines land at the
+          // heights its rows WOULD have, so a line does not jump when the
+          // layer folds or unfolds.
+          style={{ top: header.heightPx }}
         >
           {foldAnchors.map(({ id, name, offset, share, in: arriving, out: leaving }) => (
             <div
@@ -1826,7 +2088,9 @@ export const LayerColumn = React.memo(function LayerColumn({
             onResizeLayer?.(layer.id, null)
           }}
           title={`${customWidth !== null ? 'Your personal width' : "This view's authored width"} (${effectiveWidth}px). Click to reset to the default — or double-click the drag handle on the column edge.`}
-          className="absolute top-[52px] right-1.5 z-30 flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9.5px] font-semibold tracking-wide text-ink-muted/80 hover:text-ink bg-canvas-elevated/85 border border-white/10 shadow-sm opacity-0 group-hover/column:opacity-100 transition-opacity"
+          // On the header's bottom edge.
+          style={{ top: header.heightPx - 9 }}
+          className="absolute right-1.5 z-30 flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9.5px] font-semibold tracking-wide text-ink-muted/80 hover:text-ink bg-canvas-elevated/85 border border-white/10 shadow-sm opacity-0 group-hover/column:opacity-100 transition-opacity"
         >
           <LucideIcons.RotateCcw className="w-2.5 h-2.5" />
           Reset width · {effectiveWidth}px
@@ -1838,11 +2102,12 @@ export const LayerColumn = React.memo(function LayerColumn({
           column, stretched (`flex-1`) to its siblings' height, and one
           button — anywhere on it unfolds the layer. */}
       <div
-        role={isCollapsed ? 'button' : undefined}
+        // Open, it is named for its layer — in full, whatever the clamp shows.
+        role={isCollapsed ? 'button' : 'group'}
         tabIndex={isCollapsed ? 0 : undefined}
         aria-label={isCollapsed
           ? `Unfold ${layer.name}${spineLinesSaid ? ` — ${spineLinesSaid}` : ''}`
-          : undefined}
+          : layer.name}
         title={isCollapsed ? `Unfold ${layer.name}` : undefined}
         onKeyDown={isCollapsed ? (e) => {
           if (e.key !== 'Enter' && e.key !== ' ') return
@@ -1850,10 +2115,12 @@ export const LayerColumn = React.memo(function LayerColumn({
           requestFold(false)
         } : undefined}
         className={cn(
-          "sticky top-0 z-10 border-b cursor-pointer transition-all duration-200",
+          "group/header sticky top-0 z-10 border-b transition-all duration-200",
+          // Open and reorderable, the header is a handle: grab it to move the column.
+          onReorderLayer && !isCollapsed && !isRenaming ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
           isCollapsed
             ? "flex-1 py-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-lineage/50"
-            : "flex-shrink-0 px-4 py-3",
+            : cn("flex-shrink-0", header.paddingClass),
           isDragOver
             ? "border-white/30"
             : "border-white/[0.08] dark:border-white/[0.05]"
@@ -1863,15 +2130,29 @@ export const LayerColumn = React.memo(function LayerColumn({
           // scroll beneath comes from opacity, not a blurred backdrop (a sticky
           // blur surface inside a scroller ghosts as white strips on rows).
           background: `linear-gradient(135deg, ${layer.color}12 0%, ${layer.color}05 100%), var(--nx-bg-elevated)`,
-          boxShadow: isDragOver ? `inset 0 0 0 2px ${layer.color}80, 0 0 20px ${layer.color}20` : undefined,
+          // A drop on the header only arranges this view: a dashed outline, as every view change is.
+          outline: isDragOver ? `2px dashed ${layer.color ?? 'currentColor'}` : undefined,
+          outlineOffset: isDragOver ? -3 : undefined,
         }}
         onClick={() => isCollapsed && requestFold(false)}
         onContextMenu={onHeaderContextMenu ? (e) => onHeaderContextMenu(e, layer.id) : undefined}
+        // The whole header is the handle for reordering — not only its icon tile — except while its
+        // name is being edited (a drag there selects text).
+        draggable={!!onReorderLayer && !isRenaming}
+        onDragStart={onReorderLayer && !isRenaming ? (e) => {
+          e.dataTransfer.effectAllowed = 'move'
+          e.dataTransfer.setData('text/x-layer-id', layer.id)
+          setDraggedLayer({ id: layer.id, order: layer.order })
+        } : undefined}
+        onDragEnd={onReorderLayer ? () => setDraggedLayer(null) : undefined}
         onDragOver={(e) => {
           const types = e.dataTransfer.types
           const isLayer = types.includes('text/x-layer-id')
           const isEntity = types.includes('text/x-entity-id')
           const isGroup = types.includes('text/x-group-id')
+          // A column over its own header: nothing to do there.
+          const from = isLayer ? draggedLayer() : null
+          if (from && from.id === layer.id) return
           // Only accept a drag this column can actually handle (getData is unreadable in dragover, so
           // gate on the presence of the typed key + the matching handler).
           if ((isLayer && onReorderLayer) || (isEntity && onAssignToLayer) || (isGroup && groupActions)) {
@@ -1879,15 +2160,20 @@ export const LayerColumn = React.memo(function LayerColumn({
             e.dataTransfer.dropEffect = 'move'
             setIsDragOver(true)
             setDragKind(isLayer ? 'layer' : isGroup ? 'group' : 'entity')
+            if (isLayer) {
+              const title = !from ? 'Drop to reorder here' : from.order < layer.order ? `Move after ${layer.name}` : `Move before ${layer.name}`
+              if (title !== layerDropTitle) setLayerDropTitle(title)
+            }
           }
         }}
         onDragLeave={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node)) { setIsDragOver(false); setDragKind(null) }
+          if (!e.currentTarget.contains(e.relatedTarget as Node)) { setIsDragOver(false); setDragKind(null); setLayerDropTitle(null) }
         }}
         onDrop={(e) => {
           e.preventDefault()
           setIsDragOver(false)
           setDragKind(null)
+          setLayerDropTitle(null)
           const layerId = e.dataTransfer.getData('text/x-layer-id')
           if (layerId && onReorderLayer) { onReorderLayer(layerId, layer.id); return }
           const groupId = e.dataTransfer.getData('text/x-group-id')
@@ -1928,28 +2214,33 @@ export const LayerColumn = React.memo(function LayerColumn({
         {/* Drop hint overlay */}
         {isDragOver && (
           <div
-            className="absolute inset-0 flex items-center justify-center rounded-sm pointer-events-none"
+            // Over the header's own name and tile, which sit in positioned boxes of their own.
+            className="absolute inset-0 z-[25] flex items-center justify-center rounded-sm pointer-events-none"
             style={{ backgroundColor: `${layer.color}15` }}
           >
-            <div className={cn(
-              "flex items-center gap-2 rounded-xl bg-black/40 border border-white/20",
-              isCollapsed ? "p-1" : "px-3 py-1.5",
-            )}>
-              <LucideIcons.MoveRight className="w-3.5 h-3.5" style={{ color: layer.color }} />
-              {/* A spine has no room for the sentence; the tint and the
-                  arrow carry it. */}
-              {!isCollapsed && (
-                <span className="text-xs font-medium" style={{ color: layer.color }}>
-                  {dragKind === 'layer' ? 'Drop to reorder here' : dragKind === 'group' ? `Move group to ${layer.name}` : `Move to ${layer.name}`}
-                </span>
-              )}
-            </div>
+            {/* A spine has no room for the sentence; the tint and the
+                dashed outline carry it. */}
+            {isCollapsed ? (
+              <span className="grid place-items-center w-6 h-6 rounded-full bg-canvas-elevated border border-dashed border-ink-muted/60">
+                <LucideIcons.Eye className="w-3.5 h-3.5 text-ink" aria-hidden />
+              </span>
+            ) : (
+              <DropHint
+                kind="view"
+                title={dragKind === 'layer' ? layerDropTitle ?? 'Drop to reorder here' : dragKind === 'group' ? `Move group to ${layer.name}` : 'Show in this column'}
+                detail="only this view"
+                className="mx-2"
+              />
+            )}
           </div>
         )}
-        <div className={cn(
-          "flex items-center",
-          isCollapsed ? "flex-col gap-2.5 h-full" : "gap-3"
-        )}>
+        <div
+          className={cn(
+            "flex items-center",
+            isCollapsed ? "flex-col gap-2.5 h-full" : "relative gap-3"
+          )}
+          style={isCollapsed ? undefined : { height: header.rowPx }}
+        >
           {/* Fold Toggle + Icon Container */}
           <div className="flex items-center gap-2">
             {!isCollapsed && onFoldChange && (
@@ -1965,18 +2256,12 @@ export const LayerColumn = React.memo(function LayerColumn({
               </button>
             )}
             <div
-              draggable={!!onReorderLayer}
-              onDragStart={onReorderLayer ? (e) => {
-                e.stopPropagation()
-                e.dataTransfer.effectAllowed = 'move'
-                e.dataTransfer.setData('text/x-layer-id', layer.id)
-              } : undefined}
               title={onReorderLayer ? `Drag to reorder ${layer.name}` : undefined}
               className={cn(
-                "flex items-center justify-center flex-shrink-0 shadow-sm transition-all duration-300",
+                "relative flex items-center justify-center flex-shrink-0 shadow-sm transition-all duration-300",
                 isCollapsed
                   ? (spineWidth < NARROW_SPINE_PX ? "rounded-md" : "rounded-lg")
-                  : "rounded-xl w-9 h-9 group-hover/column:scale-105 group-hover/column:shadow-md",
+                  : cn(header.tileClass, "group-hover/column:scale-105 group-hover/column:shadow-md"),
                 onReorderLayer && "cursor-grab active:cursor-grabbing"
               )}
               style={{
@@ -1991,10 +2276,15 @@ export const LayerColumn = React.memo(function LayerColumn({
                   "transition-transform duration-300",
                   isCollapsed
                     ? (spineWidth < NARROW_SPINE_PX ? "w-2.5 h-2.5" : "w-4 h-4")
-                    : "w-4 h-4 group-hover/column:scale-110"
+                    : cn(header.glyphClass, "group-hover/column:scale-110")
                 )}
                 style={{ color: layer.color }}
               />
+              {/* The column's kind, over the tile's corner: no width of its own. A narrow spine
+                  has no corner to spare. */}
+              {!(isCollapsed && spineWidth < NARROW_SPINE_PX) && (
+                <ColumnKindMark kind={kind} copy={kindCopy} small={isCollapsed || canvasHeaderSize === 'compact'} />
+              )}
             </div>
           </div>
 
@@ -2068,238 +2358,283 @@ export const LayerColumn = React.memo(function LayerColumn({
             </div>
           ) : (
             <>
-              {isNamingGroup && onCreateGroup ? (
-                <input
-                  autoFocus
-                  value={draftGroupName}
-                  placeholder="New group name"
-                  aria-label={`Name the new group in ${layer.name}`}
-                  aria-invalid={headerNameTaken || undefined}
-                  title={headerNameTaken ? `There's already a group called “${draftGroupName.trim()}” in ${layer.name}` : undefined}
-                  onChange={(e) => setDraftGroupName(e.target.value)}
-                  onClick={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => {
-                    e.stopPropagation()
-                    // A taken name is refused with a notice saying why; the field stays open to fix it.
-                    if (e.key === 'Enter') { onCreateGroup(layer.id, draftGroupName); if (!headerNameTaken) setIsNamingGroup(false) }
-                    if (e.key === 'Escape') setIsNamingGroup(false)
-                  }}
-                  onBlur={() => { if (draftGroupName.trim() && !headerNameTaken) onCreateGroup(layer.id, draftGroupName); setIsNamingGroup(false) }}
-                  className={cn(
-                    "flex-1 min-w-0 px-2 py-1 rounded-lg bg-canvas-overlay border text-sm font-semibold text-ink outline-none placeholder:text-ink-muted placeholder:font-normal",
-                    headerNameTaken ? "border-red-400" : "border-violet-400/60",
-                  )}
-                />
-              ) : isRenaming && onRenameLayer ? (
-                <input
-                  autoFocus
-                  value={draftName}
-                  onChange={(e) => setDraftName(e.target.value)}
-                  onClick={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => {
-                    e.stopPropagation()
-                    if (e.key === 'Enter') { onRenameLayer(layer.id, draftName); setIsRenaming(false) }
-                    if (e.key === 'Escape') { setDraftName(layer.name); setIsRenaming(false) }
-                  }}
-                  onBlur={() => { onRenameLayer(layer.id, draftName); setIsRenaming(false) }}
-                  className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-canvas-overlay border border-accent-lineage/60 text-sm font-semibold text-ink outline-none"
-                />
-              ) : (
-                <div className="flex-1 min-w-0 flex items-center gap-1">
+              {/* The title: the name, up to two lines and then an ellipsis, and at the row's
+                  right end what must stay on screen at rest — the count and the order marks,
+                  compact so the name keeps the width. It used to share one shrinking row with
+                  the sort and every edit button, so a draft's name came down to "Transformat",
+                  or to nothing at all; the actions wait in the tray now. One row, one height:
+                  every column's header is the same, long name or short. */}
+              <div ref={titleBoxRef} className="flex-1 min-w-0 flex items-center gap-2">
+                {isNamingGroup && onCreateGroup ? (
+                  <input
+                    autoFocus
+                    value={draftGroupName}
+                    placeholder="New group name"
+                    aria-label={`Name the new group in ${layer.name}`}
+                    aria-invalid={headerNameTaken || undefined}
+                    title={headerNameTaken ? `There's already a group called “${draftGroupName.trim()}” in ${layer.name}` : undefined}
+                    onChange={(e) => setDraftGroupName(e.target.value)}
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => {
+                      e.stopPropagation()
+                      // A taken name is refused with a notice saying why; the field stays open to fix it.
+                      if (e.key === 'Enter') { onCreateGroup(layer.id, draftGroupName); if (!headerNameTaken) setIsNamingGroup(false) }
+                      if (e.key === 'Escape') setIsNamingGroup(false)
+                    }}
+                    onBlur={() => { if (draftGroupName.trim() && !headerNameTaken) onCreateGroup(layer.id, draftGroupName); setIsNamingGroup(false) }}
+                    className={cn(
+                      "flex-1 min-w-0 px-2 rounded-lg bg-canvas-overlay border font-semibold text-ink outline-none placeholder:text-ink-muted placeholder:font-normal",
+                      header.inputClass,
+                      headerNameTaken ? "border-red-400" : "border-violet-400/60",
+                    )}
+                  />
+                ) : isRenaming && onRenameLayer ? (
+                  <input
+                    autoFocus
+                    value={draftName}
+                    aria-label={`Rename ${layer.name}`}
+                    onChange={(e) => setDraftName(e.target.value)}
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => {
+                      e.stopPropagation()
+                      if (e.key === 'Enter') { commitRename(); setIsRenaming(false) }
+                      if (e.key === 'Escape') { setDraftName(layer.name); setIsRenaming(false) }
+                    }}
+                    onBlur={() => { commitRename(); setIsRenaming(false) }}
+                    className={cn("flex-1 min-w-0 px-2 rounded-lg bg-canvas-overlay border border-accent-lineage/60 font-semibold text-ink outline-none", header.inputClass)}
+                  />
+                ) : (
                   <LayerHeaderTitle
                     name={layer.name}
                     description={layer.description}
                     color={layer.color}
                     properties={layer.properties}
+                    coverRight={trayWidth}
+                    nameClass={header.nameClass}
+                    kind={kind}
+                    kindCopy={kindCopy}
+                    onOpenAnchor={openAnchor}
+                    anchorName={anchorName}
+                    mapping={cardMapping}
                   />
-                  {onRenameLayer && (
-                    <button
-                      onClick={(e) => { e.stopPropagation(); setDraftName(layer.name); setIsRenaming(true) }}
-                      className="opacity-0 group-hover/column:opacity-100 p-1 rounded text-ink-muted hover:text-ink hover:bg-white/10 transition-all flex-shrink-0"
-                      title="Rename layer"
+                )}
+                <div className="flex-shrink-0 flex items-center gap-1.5">
+                  {/* Loading pill — replaces the entity-count pill while this
+                      layer is hydrating with no entities yet. Premium spinner +
+                      layer-tinted background makes the loading state legible at
+                      a glance from anywhere on the canvas. */}
+                  {shouldShowGhosts && flatTree.length === 0 ? (
+                    <motion.div
+                      initial={{ opacity: 0, scale: 0.92 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      exit={{ opacity: 0, scale: 0.92 }}
+                      className="flex items-center gap-1.5 px-1.5 py-px rounded-full border"
+                      style={{
+                        backgroundColor: `${layer.color}1a`,
+                        borderColor: `${layer.color}40`,
+                        color: layer.color,
+                      }}
                     >
-                      <LucideIcons.Pencil className="w-3 h-3" />
-                    </button>
+                      <LucideIcons.Loader2 className="w-3 h-3 animate-spin" />
+                      <span className="text-[10px] font-semibold tracking-wide">Loading…</span>
+                    </motion.div>
+                  ) : (
+                    <div
+                      className="flex items-center gap-1 px-1.5 py-px rounded-full bg-white/[0.06] dark:bg-white/[0.04] border border-white/[0.08]"
+                      title={isTracing
+                        ? onLineageLabel
+                        : subsetFeed
+                          ? `${feedCountSentence(subsetFeed)} in this layer${subsetAsOf ? ` — ${subsetAsOf}, a fresh answer is on its way` : ''}`
+                          : `${visibleCount.toLocaleString()} entit${visibleCount === 1 ? 'y' : 'ies'} in the tree · ${loadedCount.toLocaleString()} loaded · ${totalLabel} in this layer (with the children the server reports for loaded rows${totalIsFloor ? '; some types have no count yet' : ''})`}
+                    >
+                      {isTracing ? (
+                        <span className="text-[10px] font-semibold text-ink" style={{ color: layer.color }}>
+                          {onLineageCount}
+                        </span>
+                      ) : subsetFeed ? (
+                        <>
+                          <span className="text-[10px] font-semibold text-ink tabular-nums" style={{ color: layer.color }}>
+                            {subsetFeed.delivered.toLocaleString()}{subsetShowsTotal ? '' : '+'}
+                          </span>
+                          {subsetShowsTotal && (
+                            <>
+                              <span className="text-[9px] text-ink-muted/60">/</span>
+                              <span className="text-[10px] text-ink-muted/60 tabular-nums">{totalLabel}</span>
+                            </>
+                          )}
+                          {subsetFeed.status === 'running' && (
+                            <LucideIcons.Loader2 className="w-2.5 h-2.5 animate-spin text-ink-muted/60" aria-label="still counting" />
+                          )}
+                          {subsetAsOf && <LucideIcons.Clock3 className="w-2.5 h-2.5 text-ink-muted/60" aria-label={subsetAsOf} />}
+                        </>
+                      ) : (
+                        <>
+                          <span className="text-[10px] font-semibold text-ink" style={{ color: layer.color }}>
+                            {loadedCount.toLocaleString()}
+                          </span>
+                          <span className="text-[9px] text-ink-muted/60">/</span>
+                          <span className="text-[10px] text-ink-muted/60">{totalLabel}</span>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {/* Curated-order signal — always visible (never hover-gated) so
+                      read-only consumers know the arrangement is deliberate. A mark, not
+                      a worded pill, so it takes none of the name's width. */}
+                  {sortMode === 'custom' && (
+                    <HoverTip label="Custom order" detail="Arranged by hand — this layer's own order, not the view default">
+                      <span
+                        role="img"
+                        aria-label="Custom order"
+                        className="grid place-items-center w-[18px] h-[18px] rounded-full"
+                        style={{ backgroundColor: `${layer.color}1a`, color: layer.color }}
+                      >
+                        <LucideIcons.ListOrdered className="w-3 h-3" aria-hidden />
+                      </span>
+                    </HoverTip>
+                  )}
+                  {/* A sort of the layer's own. The sort control waits in the tray now,
+                      so its at-rest mark (full strength, with a dot) is kept here. */}
+                  {sortIsOverride && sortMode !== 'custom' && (
+                    <HoverTip label={`Sorted ${SORT_MODE_LABELS[sortMode]}`} detail="This layer's own order, not the view default">
+                      <span
+                        role="img"
+                        aria-label={`Sorted ${SORT_MODE_LABELS[sortMode]}`}
+                        className="flex items-center"
+                        style={{ color: layer.color }}
+                      >
+                        <OverrideSortIcon className="w-3 h-3" aria-hidden />
+                      </span>
+                    </HoverTip>
+                  )}
+                </div>
+              </div>
+
+              {/* The actions tray. Hidden at rest, so it never takes width from the name, it
+                  rises over the right of the header on hover and while focus is in it — over an
+                  opaque, tinted backing that fades in across the title (no backdrop-filter: inside
+                  the column scroller a blurred surface ghosts as white strips). It stays out while
+                  something it opened is open: the layer's menu, the sort menu, the delete confirm.
+                  A device with no hover keeps the sort and ⋯ in the row at rest instead (the sort
+                  is in no menu; the rest are all in the layer's). */}
+              {!isNamingGroup && !isRenaming && trayCount > 0 && (
+                <div
+                  role="group"
+                  aria-label={`${layer.name}: actions`}
+                  data-header-tray
+                  data-pinned={trayPinned || undefined}
+                  className={cn(
+                    "absolute inset-y-0 right-0 flex items-center gap-0.5 pl-6",
+                    "[background:var(--tray-bg)] [mask-image:linear-gradient(to_right,transparent,#000_1.25rem)]",
+                    "transition-[opacity,transform] duration-150 ease-out motion-reduce:transition-none",
+                    trayPinned
+                      ? "opacity-100"
+                      : cn(
+                        "opacity-0 translate-x-1 pointer-events-none",
+                        "group-hover/header:opacity-100 group-hover/header:translate-x-0 group-hover/header:pointer-events-auto",
+                        // Focus inside it, not only keyboard focus: a menu it opened hands focus back to
+                        // its button on closing, and that button's tip must not point at a hidden tray.
+                        "focus-within:opacity-100 focus-within:translate-x-0 focus-within:pointer-events-auto",
+                      ),
+                    "[@media(hover:none)]:static [@media(hover:none)]:flex-shrink-0 [@media(hover:none)]:pl-0 [@media(hover:none)]:[background:none] [@media(hover:none)]:[mask-image:none]",
+                    "[@media(hover:none)]:opacity-100 [@media(hover:none)]:translate-x-0 [@media(hover:none)]:pointer-events-auto",
+                  )}
+                  style={{ '--tray-bg': `linear-gradient(${layer.color}08, ${layer.color}08), var(--nx-bg-elevated)` } as React.CSSProperties}
+                >
+                  {onSetSortMode && (
+                    <LayerSortMenu
+                      layerName={layer.name}
+                      layerColor={layer.color}
+                      mode={sortMode}
+                      isOverride={sortIsOverride}
+                      viewDefault={viewDefaultSortMode}
+                      canPersist={canPersistSort}
+                      onSelectMode={(mode) => onSetSortMode(layer.id, mode)}
+                      onApplyToView={() => onApplySortToView?.(layer.id)}
+                      onResetCustomOrder={onResetCustomOrder ? () => onResetCustomOrder(layer.id) : undefined}
+                      onOpenChange={setSortMenuOpen}
+                    />
+                  )}
+                  {trayHas('rename') && (
+                    <TrayButton
+                      label={`Rename ${layer.name}`}
+                      onClick={() => { setDraftName(layer.name); setIsRenaming(true) }}
+                      menuHasIt={!!onHeaderContextMenu}
+                      className="text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/[0.1]"
+                    >
+                      <LucideIcons.Pencil className="w-3.5 h-3.5" />
+                    </TrayButton>
+                  )}
+                  {trayHas('add') && onAddToLayer && (
+                    <TrayButton
+                      label={addInsideName ? `Add inside ${addInsideName}` : `Add entity to ${layer.name}`}
+                      onClick={() => onAddToLayer(layer.id)}
+                      menuHasIt={!!onHeaderContextMenu}
+                      className="bg-green-500/10 hover:bg-green-500/20 text-green-500 hover:scale-110 active:scale-95"
+                    >
+                      <LucideIcons.Plus className="w-3.5 h-3.5" />
+                    </TrayButton>
+                  )}
+                  {trayHas('group') && (
+                    <TrayButton
+                      label={`New group in ${layer.name}`}
+                      detail="Organise entities in this view — the data is unchanged"
+                      onClick={() => { setDraftGroupName(''); setIsNamingGroup(true) }}
+                      menuHasIt={!!onHeaderContextMenu}
+                      className="bg-violet-500/10 hover:bg-violet-500/20 text-violet-500 hover:scale-110 active:scale-95"
+                    >
+                      <LucideIcons.FolderPlus className="w-3.5 h-3.5" />
+                    </TrayButton>
+                  )}
+                  {trayHas('build') && onBuildToLayer && (
+                    <TrayButton
+                      label={`Build a lot at once in ${layer.name}`}
+                      onClick={() => onBuildToLayer(layer.id)}
+                      menuHasIt={!!onHeaderContextMenu}
+                      className="bg-accent-lineage/10 hover:bg-accent-lineage/20 text-accent-lineage hover:scale-110 active:scale-95"
+                    >
+                      <LucideIcons.LayoutGrid className="w-3.5 h-3.5" />
+                    </TrayButton>
+                  )}
+                  {/* Delete — the trash opens Delete layer…'s dialog, which says what happens to
+                      what the column shows before anything does: it is the confirm. */}
+                  {trayHas('delete') && onDeleteLayer && (
+                    <TrayButton
+                      label={`Delete ${layer.name}`}
+                      onClick={() => onDeleteLayer(layer.id)}
+                      menuHasIt={!!onHeaderContextMenu}
+                      className="bg-rose-500/10 hover:bg-rose-500/20 text-rose-500"
+                    >
+                      <LucideIcons.Trash2 className="w-3.5 h-3.5" />
+                    </TrayButton>
+                  )}
+                  {onHeaderContextMenu && (
+                    <HoverTip
+                      label="More for this layer"
+                      detail={trayShown.length < trayOptional.length
+                        ? 'Every action for it, with those this column has no room to show here'
+                        : 'Its settings, colour and place — the menu a right-click opens'}
+                    >
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          // The menu drops from the button, clicked or pressed.
+                          const r = e.currentTarget.getBoundingClientRect()
+                          onHeaderContextMenu(Object.assign(e, { clientX: r.left, clientY: r.bottom + 4 }), layer.id)
+                        }}
+                        aria-label={`${layer.name}: layer actions`}
+                        aria-haspopup="menu"
+                        aria-expanded={layerMenuOpen}
+                        data-canvas-menu-trigger
+                        className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/[0.1] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-lineage/50"
+                      >
+                        <LucideIcons.Ellipsis className="w-3.5 h-3.5" />
+                      </button>
+                    </HoverTip>
                   )}
                 </div>
               )}
-              <div className="flex items-center gap-2">
-                {/* Loading pill — replaces the entity-count pill while this
-                    layer is hydrating with no entities yet. Premium spinner +
-                    layer-tinted background makes the loading state legible at
-                    a glance from anywhere on the canvas. */}
-                {shouldShowGhosts && flatTree.length === 0 ? (
-                  <motion.div
-                    initial={{ opacity: 0, scale: 0.92 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.92 }}
-                    className="flex items-center gap-1.5 px-2 py-1 rounded-full border"
-                    style={{
-                      backgroundColor: `${layer.color}1a`,
-                      borderColor: `${layer.color}40`,
-                      color: layer.color,
-                    }}
-                  >
-                    <LucideIcons.Loader2 className="w-3 h-3 animate-spin" />
-                    <span className="text-[10px] font-semibold tracking-wide">Loading…</span>
-                  </motion.div>
-                ) : (
-                  <div
-                    className="flex items-center gap-1 px-2 py-1 rounded-full bg-white/[0.06] dark:bg-white/[0.04] border border-white/[0.08]"
-                    title={isTracing
-                      ? onLineageLabel
-                      : subsetFeed
-                        ? `${feedCountSentence(subsetFeed)} in this layer${subsetAsOf ? ` — ${subsetAsOf}, a fresh answer is on its way` : ''}`
-                        : `${visibleCount.toLocaleString()} entit${visibleCount === 1 ? 'y' : 'ies'} in the tree · ${loadedCount.toLocaleString()} loaded · ${totalLabel} in this layer (with the children the server reports for loaded rows${totalIsFloor ? '; some types have no count yet' : ''})`}
-                  >
-                    {isTracing ? (
-                      <span className="text-[10px] font-semibold text-ink" style={{ color: layer.color }}>
-                        {onLineageCount}
-                      </span>
-                    ) : subsetFeed ? (
-                      <>
-                        <span className="text-[10px] font-semibold text-ink tabular-nums" style={{ color: layer.color }}>
-                          {subsetFeed.delivered.toLocaleString()}{subsetShowsTotal ? '' : '+'}
-                        </span>
-                        {subsetShowsTotal && (
-                          <>
-                            <span className="text-[9px] text-ink-muted/60">/</span>
-                            <span className="text-[10px] text-ink-muted/60 tabular-nums">{totalLabel}</span>
-                          </>
-                        )}
-                        {subsetFeed.status === 'running' && (
-                          <LucideIcons.Loader2 className="w-2.5 h-2.5 animate-spin text-ink-muted/60" aria-label="still counting" />
-                        )}
-                        {subsetAsOf && <LucideIcons.Clock3 className="w-2.5 h-2.5 text-ink-muted/60" aria-label={subsetAsOf} />}
-                      </>
-                    ) : (
-                      <>
-                        <span className="text-[10px] font-semibold text-ink" style={{ color: layer.color }}>
-                          {loadedCount.toLocaleString()}
-                        </span>
-                        <span className="text-[9px] text-ink-muted/60">/</span>
-                        <span className="text-[10px] text-ink-muted/60">{totalLabel}</span>
-                      </>
-                    )}
-                  </div>
-                )}
-                {/* Curated-order signal — always visible (never hover-gated) so
-                    read-only consumers know the arrangement is deliberate. */}
-                {sortMode === 'custom' && (
-                  <div
-                    className="flex items-center gap-1 px-2 py-1 rounded-full"
-                    style={{ backgroundColor: `${layer.color}1a`, color: layer.color }}
-                    title="This layer uses a curated custom order"
-                  >
-                    <LucideIcons.ListOrdered className="w-3 h-3" />
-                    <span className="text-[10px] font-semibold">Custom</span>
-                  </div>
-                )}
-                {onSetSortMode && (
-                  <LayerSortMenu
-                    layerName={layer.name}
-                    layerColor={layer.color}
-                    mode={sortMode}
-                    isOverride={sortIsOverride}
-                    viewDefault={viewDefaultSortMode}
-                    canPersist={canPersistSort}
-                    onSelectMode={(mode) => onSetSortMode(layer.id, mode)}
-                    onApplyToView={() => onApplySortToView?.(layer.id)}
-                    onResetCustomOrder={onResetCustomOrder ? () => onResetCustomOrder(layer.id) : undefined}
-                  />
-                )}
-                {/* The Business view keeps the header to the layer and its sort:
-                    adding, grouping, building and deleting wait in its menu (⋯),
-                    with the layer's settings. */}
-                {personaMode !== 'technical' && onHeaderContextMenu && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      // The menu drops from the button, clicked or pressed.
-                      const r = e.currentTarget.getBoundingClientRect()
-                      onHeaderContextMenu(Object.assign(e, { clientX: r.left, clientY: r.bottom + 4 }), layer.id)
-                    }}
-                    aria-label={`${layer.name}: layer actions`}
-                    aria-haspopup="menu"
-                    data-canvas-menu-trigger
-                    className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/[0.1] transition-colors"
-                  >
-                    <LucideIcons.Ellipsis className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                {personaMode === 'technical' && onAddToLayer && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      onAddToLayer(layer.id)
-                    }}
-                    className="p-1.5 rounded-lg bg-green-500/10 hover:bg-green-500/20 text-green-500 transition-all duration-200 hover:scale-110 active:scale-95"
-                    title={`Add entity to ${layer.name}`}
-                  >
-                    <LucideIcons.Plus className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                {personaMode === 'technical' && onCreateGroup && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      setDraftGroupName('')
-                      setIsNamingGroup(true)
-                    }}
-                    className="p-1.5 rounded-lg bg-violet-500/10 hover:bg-violet-500/20 text-violet-500 transition-all duration-200 hover:scale-110 active:scale-95"
-                    title={`New group in ${layer.name} — organise entities in this view (the data is unchanged)`}
-                    aria-label={`New group in ${layer.name}`}
-                  >
-                    <LucideIcons.FolderPlus className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                {personaMode === 'technical' && onBuildToLayer && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      onBuildToLayer(layer.id)
-                    }}
-                    className="p-1.5 rounded-lg bg-accent-lineage/10 hover:bg-accent-lineage/20 text-accent-lineage transition-all duration-200 hover:scale-110 active:scale-95"
-                    title={`Build a lot at once in ${layer.name}`}
-                  >
-                    <LucideIcons.LayoutGrid className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                {/* Delete — hover-revealed trash → inline check/✗ confirm (the check's tooltip warns
-                    when the layer has entities: hand-placed ones fall back to the default layer,
-                    rule-placed ones become unassigned unless another layer claims their type). */}
-                {personaMode === 'technical' && onDeleteLayer && (
-                  confirmingDelete ? (
-                    <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        onClick={(e) => { e.stopPropagation(); onDeleteLayer(layer.id); setConfirmingDelete(false) }}
-                        title={loadedCount > 0
-                          ? `Delete — ${loadedCount} ${loadedCount === 1 ? 'entity' : 'entities'} here: hand-placed ones move to the default layer; ones placed by this layer's type rules become unassigned unless another layer claims their type`
-                          : 'Delete layer'}
-                        className="p-1.5 rounded-lg bg-rose-500/15 text-rose-500 hover:bg-rose-500/25 transition-all"
-                      >
-                        <LucideIcons.Check className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={(e) => { e.stopPropagation(); setConfirmingDelete(false) }}
-                        title="Cancel"
-                        className="p-1.5 rounded-lg text-ink-muted hover:bg-white/10 transition-all"
-                      >
-                        <LucideIcons.X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      onClick={(e) => { e.stopPropagation(); setConfirmingDelete(true) }}
-                      className="opacity-0 group-hover/column:opacity-100 p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 transition-all duration-200"
-                      title={`Delete ${layer.name}`}
-                    >
-                      <LucideIcons.Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )
-                )}
-              </div>
             </>
           )}
         </div>
@@ -2349,6 +2684,19 @@ export const LayerColumn = React.memo(function LayerColumn({
       {/* Flat Tree Content - Virtualized, hidden when collapsed */}
       {!isCollapsed && (
         <div className="flex-1 relative flex flex-col min-h-0">
+          {/* A drag over a mapped column's body: what dropping it here does, over the whole list. */}
+          {bodyHint && (
+            <div
+              data-body-drop={bodyHint.kind}
+              className={cn('pointer-events-none absolute inset-1 z-30 rounded-xl transition-shadow duration-150', dropSurfaceClass(bodyHint.kind))}
+            >
+              <div ref={bodyChipRef} className="absolute inset-x-0 flex justify-center px-2 transition-[top] duration-75" style={{ top: bodyHint.top }}>
+                <DropHint kind={bodyHint.kind} title={bodyHint.title} detail={bodyHint.detail} />
+              </div>
+            </div>
+          )}
+          {/* Display › Show off-screen markers: off, neither scrim is drawn. */}
+          {showOffscreenMarkers && <>
           {/* ── Periphery scrims — "content continues" affordances at the
               column edges. A gradient veil lets the boundary rows fade
               out beneath it (the veil IS the signal that more follows),
@@ -2495,6 +2843,7 @@ export const LayerColumn = React.memo(function LayerColumn({
               </motion.div>
             )}
           </AnimatePresence>
+          </>}
 
           {/* ── Anchor Rail — docked stand-ins for the SELECTED node's
               off-screen partners that live in this column. Real DOM
@@ -2595,20 +2944,24 @@ export const LayerColumn = React.memo(function LayerColumn({
                   </button>
                 )
               }
-              const moreEntry = anchorProxies.moreCount > 0 && onProxyMore && (
+              // What the rail's cap leaves out, in the tray on the side it lies.
+              const moreOf = (direction: 'up' | 'down') =>
+                onProxyMore ? (direction === 'up' ? anchorProxies.moreUp : anchorProxies.moreDown) : 0
+              const moreEntry = (more: number) => more > 0 && (
                 <button
                   key="anchor-more"
                   type="button"
                   data-canvas-interactive
-                  onClick={(e) => { e.stopPropagation(); onProxyMore() }}
+                  onClick={(e) => { e.stopPropagation(); onProxyMore?.() }}
                   title="Every flow of the focused entity, grouped and searchable"
                   className="pointer-events-auto w-full flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium text-accent-lineage hover:bg-accent-lineage/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-lineage/40 transition-colors"
                 >
                   <LucideIcons.Focus className="w-3 h-3 flex-shrink-0" />
-                  {anchorProxies.moreCount.toLocaleString()} more in the lens
+                  {more.toLocaleString()} more in the lens
                 </button>
               )
-              const tray = (direction: 'up' | 'down', entries: typeof upProxies, withMore: boolean) => {
+              const tray = (direction: 'up' | 'down', entries: typeof upProxies) => {
+                const more = moreOf(direction)
                 const where = direction === 'up' ? 'above' : 'below'
                 // The selection itself, scrolled out of this column: its
                 // partners still on screen dock to it here.
@@ -2618,7 +2971,7 @@ export const LayerColumn = React.memo(function LayerColumn({
                 // dock to, until a click opens the tray. The tray itself is the
                 // default. The selection's own pill takes the reader back to it.
                 if (!trayOpen(direction)) {
-                  const count = entries.reduce((n, p) => n + (p.partners ?? 1), 0) + (withMore ? anchorProxies.moreCount : 0)
+                  const count = entries.reduce((n, p) => n + (p.partners ?? 1), 0) + more
                   const label = focusEntry
                     ? `${focusName}${focusIsSelection ? ', selected' : ''}, off-screen ${where} — back to it`
                     : `${count.toLocaleString()} connected to ${focusName}, ${where} — show them`
@@ -2694,7 +3047,7 @@ export const LayerColumn = React.memo(function LayerColumn({
                       </button>
                     </p>
                     {entries.map(renderEntry)}
-                    {withMore && moreEntry}
+                    {moreEntry(more)}
                   </div>
                 )
               }
@@ -2707,9 +3060,8 @@ export const LayerColumn = React.memo(function LayerColumn({
                   transition={{ duration: 0.15, ease: [0.4, 0, 0.2, 1] }}
                   className="pointer-events-none"
                 >
-                  {(upProxies.length > 0 || (downProxies.length === 0 && moreEntry)) &&
-                    tray('up', upProxies, downProxies.length === 0)}
-                  {downProxies.length > 0 && tray('down', downProxies, true)}
+                  {(upProxies.length > 0 || moreOf('up') > 0) && tray('up', upProxies)}
+                  {(downProxies.length > 0 || moreOf('down') > 0) && tray('down', downProxies)}
                 </motion.div>
               )
             })()}
@@ -2769,17 +3121,39 @@ export const LayerColumn = React.memo(function LayerColumn({
               if (dragScrollRafRef.current == null) {
                 dragScrollRafRef.current = requestAnimationFrame(dragScrollStep)
               }
+              // A mapped column's body: the drop goes inside the entity the column is.
+              if (!isGroup && anchorNode && !overRow(e)) {
+                const hint = bodyHintFor()
+                if (hint) {
+                  e.preventDefault()
+                  e.dataTransfer.dropEffect = 'move'
+                }
+                const top = chipTop(e.clientY, e.currentTarget.getBoundingClientRect())
+                if (!sameHint(hint, bodyHint)) setBodyHint(hint ? { ...hint, top } : null)
+                else if (bodyChipRef.current) bodyChipRef.current.style.top = `${top}px`
+              }
             }}
+            // A row stops the drag reaching here; seen on the way down, its hint gives way to the row's.
+            onDragOverCapture={(e) => { if (bodyHint && overRow(e)) setBodyHint(null) }}
             onDragLeave={(e) => {
-              if (dragKind === 'group' && !e.currentTarget.contains(e.relatedTarget as Node)) { setIsDragOver(false); setDragKind(null) }
+              const left = !e.currentTarget.contains(e.relatedTarget as Node)
+              if (dragKind === 'group' && left) { setIsDragOver(false); setDragKind(null) }
+              if (bodyHint && left) setBodyHint(null)
             }}
             onDrop={(e) => {
               const groupId = e.dataTransfer.getData('text/x-group-id')
-              if (!groupId || !groupActions) return
+              if (groupId && groupActions) {
+                e.preventDefault()
+                setIsDragOver(false)
+                setDragKind(null)
+                groupActions.receive(groupId, e.dataTransfer.getData('text/x-group-layer') || layer.id, null)
+                return
+              }
+              setBodyHint(null)
+              const entityId = e.dataTransfer.getData('text/x-entity-id')
+              if (!entityId || !anchorNode || overRow(e)) return
               e.preventDefault()
-              setIsDragOver(false)
-              setDragKind(null)
-              groupActions.receive(groupId, e.dataTransfer.getData('text/x-group-layer') || layer.id, null)
+              reparent(entityId, anchorNode.id)
             }}
             onContextMenu={(e) => {
               // Right-click on EMPTY layer space → create-in-this-layer menu.
@@ -2794,10 +3168,6 @@ export const LayerColumn = React.memo(function LayerColumn({
             tabIndex={0}
             className="flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar relative outline-none focus-visible:ring-1 focus-visible:ring-accent-lineage/30 focus-visible:ring-inset"
           >
-          {/* Subtle top fade for scroll indication — slimmer now that the
-              floating chip handles the indicator role. */}
-          <div className="absolute top-0 left-0 right-0 h-3 bg-gradient-to-b from-canvas/80 to-transparent pointer-events-none z-10" />
-
           {/* First-use guidance for custom order — a dismissible caption in the
               ghost-stack style, shown only while the layer is reorderable and
               until the user dismisses it (preferences-flagged, once ever). */}
@@ -2855,7 +3225,7 @@ export const LayerColumn = React.memo(function LayerColumn({
                     <GhostFlatTreeItem key={`ghost-${i}`} index={i} layer={layer} depth={0} />
                   ))}
                 </motion.div>
-              ) : (
+              ) : showEmptyMessage ? (
                 <motion.div
                   key="empty-state"
                   initial={{ opacity: 0, y: 12 }}
@@ -2878,7 +3248,9 @@ export const LayerColumn = React.memo(function LayerColumn({
                       ? 'This column\u2019s entity is gone'
                       : anchorIssue === 'duplicate'
                         ? 'Another column holds this entity'
-                        : emptyText ?? (isBlankModel ? 'No entities yet' : 'No assigned entities yet')}
+                        : emptyInside
+                          ? (addInsideName ? `Nothing inside ${emptyInside} yet` : `Nothing inside ${emptyInside}`)
+                          : emptyText ?? (isBlankModel ? 'No entities yet' : 'No assigned entities yet')}
                   </p>
                   {/* Plain token, not `/40`: an alpha suffix on a CSS-variable
                       token emits no CSS at all, so the neighbouring hint has been
@@ -2887,22 +3259,51 @@ export const LayerColumn = React.memo(function LayerColumn({
                   {anchorIssue && (
                     <p className="text-xs text-ink-muted mt-1 text-center max-w-[220px]">
                       {anchorIssue === 'missing'
-                        ? 'It was removed from the source, so there is nothing left to show here. Delete the column, or point it at another entity.'
-                        : 'Two columns are built around the same entity; only the first can show it. Delete this one, or anchor it elsewhere.'}
+                        ? 'This source doesn’t hold it now, so there is nothing to show here. Map the column to another entity, keep it as a hand-picked column, or delete it.'
+                        : 'Two columns are built around the same entity; only the first can show it. Delete this one, or map it to another entity.'}
                     </p>
                   )}
+                  {anchorIssue && mapping?.onMap && (
+                    <EmptyAction color={layer.color} icon={LucideIcons.Link2} label="Map to another entity…" onClick={mapping.onMap} />
+                  )}
+                  {/* Its entity gone, the column offers the other two ways on, wherever mapping is
+                      offered (a draft that can change its layers). */}
+                  {anchorIssue === 'missing' && mapping && !mapping.refused && (
+                    <>
+                      {onUnmapLayer && (
+                        <EmptyAction color={layer.color} icon={LucideIcons.Pin} label="Show as a hand-picked column" onClick={() => onUnmapLayer(layer.id)} />
+                      )}
+                      {onDeleteWithUndo && (
+                        <EmptyAction color={layer.color} icon={LucideIcons.Trash2} label="Delete the column" onClick={() => onDeleteWithUndo(layer.id)} />
+                      )}
+                    </>
+                  )}
+                  {emptyInside && (addInsideName ? (
+                    onAddToLayer
+                      ? <EmptyAction color={layer.color} icon={LucideIcons.Plus} label={`Add inside ${emptyInside}`} onClick={() => onAddToLayer(layer.id)} />
+                      : <p className="text-xs text-ink-muted mt-1 text-center max-w-[220px]">What\u2019s added inside {emptyInside} shows here.</p>
+                  ) : (
+                    <>
+                      <p className="text-xs text-ink-muted mt-1 text-center max-w-[220px]">
+                        {`${/^[aeiou]/i.test(anchorTypeName ?? '') ? 'An' : 'A'} ${anchorTypeName ?? 'entity of this type'} holds nothing, so this column stays empty.`}
+                      </p>
+                      {mapping?.onUnmap && (
+                        <EmptyAction color={layer.color} icon={LucideIcons.Rows3} label={`Show ${emptyInside} as a row`} onClick={mapping.onUnmap} />
+                      )}
+                    </>
+                  ))}
                   {/* The hint follows the affordance. `onAddToLayer` is what renders the "+"
                       (see the header above), and the caller only passes it inside a draft — so
                       with editing unavailable (read-only, or version control switched off) there
                       is no "+" anywhere on screen, and telling someone to click one is just a
                       small lie in the corner of the page. */}
-                  {onAddToLayer && !anchorIssue && (
+                  {onAddToLayer && !anchorIssue && !emptyInside && (
                     <p className="text-xs text-ink-muted/40 mt-1">
-                      {isBlankModel ? 'Click + to add entities' : 'Click + to assign entities'}
+                      {addInsideName ? `Click + to add inside ${addInsideName}` : isBlankModel ? 'Click + to add entities' : 'Click + to assign entities'}
                     </p>
                   )}
                 </motion.div>
-              )}
+              ) : null}
             </AnimatePresence>
           ) : (
             <div
@@ -3163,6 +3564,9 @@ export const LayerColumn = React.memo(function LayerColumn({
                         onBeginConnect={onBeginConnect}
                         reorderEnabled={reorderEnabled}
                         onReorderDrop={onReorderDrop}
+                        reorderAccepts={reorderAccepts}
+                        forwardTo={forwardTo}
+                        moveEnabled={moveEnabled}
                         ports={showLineageIndicators ? lineagePorts?.get(node.id) : undefined}
                         portStrengthLeft={lineageLogMax > 0 ? Math.log2(1 + sideVolume(lineagePorts?.get(node.id), 'left')) / lineageLogMax : 0}
                         portStrengthRight={lineageLogMax > 0 ? Math.log2(1 + sideVolume(lineagePorts?.get(node.id), 'right')) / lineageLogMax : 0}
@@ -3184,12 +3588,13 @@ export const LayerColumn = React.memo(function LayerColumn({
               the end of the custom arrangement instead of being dead. */}
           {reorderEnabled && flatTree.length > 0 && (
             <div
+              data-end-zone
               className={cn(
                 "mx-1 my-1 h-12 rounded-xl border border-dashed flex items-center justify-center transition-colors duration-150",
                 endZoneHover ? "border-accent-lineage/60 bg-accent-lineage/5" : "border-transparent",
               )}
               onDragOver={(e) => {
-                if (!e.dataTransfer.types.includes('text/x-entity-id')) return
+                if (!e.dataTransfer.types.includes('text/x-entity-id') || forTheBody()) return
                 e.preventDefault()
                 e.dataTransfer.dropEffect = 'move'
                 if (!endZoneHover) setEndZoneHover(true)
@@ -3198,25 +3603,21 @@ export const LayerColumn = React.memo(function LayerColumn({
               onDrop={(e) => {
                 const draggedId = e.dataTransfer.getData('text/x-entity-id')
                 setEndZoneHover(false)
-                if (!draggedId || !onReorderDrop) return
+                if (!draggedId || !onReorderDrop || forTheBody()) return
                 e.preventDefault()
                 e.stopPropagation()
                 const lastRoot = [...nodes].reverse().find(n => !n.isLogical)
                 if (lastRoot && lastRoot.id !== draggedId) onReorderDrop(draggedId, lastRoot.id, 'after')
               }}
             >
-              {endZoneHover && (
-                <span className="flex items-center gap-1.5 text-[10px] font-semibold text-accent-lineage">
-                  <LucideIcons.CornerDownRight className="w-3 h-3" />
-                  Move to end
-                </span>
-              )}
+              {endZoneHover && <DropHint kind="view" title="Move to the end" detail="only this view" />}
             </div>
           )}
 
           {/* A capped subset layer: the canvas lists its first rows; the rest are
-              found by searching in the layer, or exported. */}
-          {subsetFeed?.capped && (
+              found by searching in the layer, or exported. Not under a trace,
+              which lists the rows its walk reached, not the layer's first ones. */}
+          {subsetFeed?.capped && !isTracing && (
             <div className="mx-2 mt-1 mb-3 rounded-xl border border-glass-border/70 bg-black/[0.02] dark:bg-white/[0.03] px-3 py-2.5">
               <p className="text-[11.5px] font-semibold text-ink tabular-nums">{cappedText(subsetFeed.delivered, subsetFeed.total)}</p>
               <p className="mt-0.5 text-[11px] text-ink-muted leading-snug">The canvas lists the first {subsetFeed.delivered.toLocaleString()}. For the rest:</p>
@@ -3237,9 +3638,6 @@ export const LayerColumn = React.memo(function LayerColumn({
             </div>
           )}
 
-          {/* Bottom fade — slimmer now that the floating chip handles the
-              indicator role. Sits beneath the bottom chip as a soft mask. */}
-          <div className="absolute bottom-0 left-0 right-0 h-3 bg-gradient-to-t from-canvas/80 to-transparent pointer-events-none z-10" />
           </div>
         </div>
       )}
@@ -3247,11 +3645,44 @@ export const LayerColumn = React.memo(function LayerColumn({
   )
 })
 
+/** A control in a layer header's actions tray: a glyph, named for what it does, with its tip. */
+function TrayButton({ label, detail, onClick, menuHasIt, autoFocus, className, children }: {
+  label: string
+  detail?: string
+  onClick: () => void
+  /** The layer's menu offers it too, so a device with no hover leaves it to the ⋯. */
+  menuHasIt: boolean
+  autoFocus?: boolean
+  className: string
+  children: React.ReactNode
+}) {
+  return (
+    <HoverTip label={label} detail={detail} className={menuHasIt ? '[@media(hover:none)]:hidden' : undefined}>
+      <button
+        type="button"
+        aria-label={label}
+        autoFocus={autoFocus}
+        onClick={(e) => { e.stopPropagation(); onClick() }}
+        className={cn(
+          "p-1.5 rounded-lg transition-all duration-200",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-lineage/50",
+          className,
+        )}
+      >
+        {children}
+      </button>
+    </HoverTip>
+  )
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
-// LayerHeaderTitle — name + description block for an expanded layer column.
+// LayerHeaderTitle — the name of an expanded layer column.
 //
-// Wraps the title in a 2-line clamp so long names wrap legibly and a hover
-// popover that materialises ONLY when text is actually truncated. The
+// Wraps the title in a 2-line clamp so long names wrap legibly, and a hover
+// popover that materialises when there is more to read: the name cut short
+// (clamped, or under the header's actions tray), what KIND of column it is and
+// what adding or dropping there does, the layer's description — which the
+// header never prints, so every header is one height — or its properties. The
 // popover (createPortal + framer-motion) mirrors LineageDisplayPopover's
 // pattern so the two header surfaces feel like a matched set.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3262,11 +3693,45 @@ const TITLE_POPOVER_WIDTH = 320
 /** A layer card lists this many properties; Layer settings has them all. */
 const LAYER_CARD_PROPERTIES = 8
 
+/** What a column's card offers for mapping it to an entity (a view change), or why it can't. */
+interface CardMapping {
+  actions: Array<{ label: string; icon: LucideIcons.LucideIcon; onClick: () => void }>
+  refused?: string
+}
+
+/** One way on from an empty column: a soft pill in the column's colour. */
+function EmptyAction({ color, icon: Icon, label, onClick }: {
+  color?: string
+  icon: LucideIcons.LucideIcon
+  label: string
+  onClick: () => void
+}) {
+  const tint = color ?? '#6366f1'
+  return (
+    <button
+      type="button"
+      onClick={(e) => { e.stopPropagation(); onClick() }}
+      className="mt-3 inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12px] font-semibold transition-colors hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-lineage/40"
+      style={{ color: tint, backgroundColor: `${tint}14`, borderColor: `${tint}33` }}
+    >
+      <Icon className="w-3.5 h-3.5" aria-hidden />
+      {label}
+    </button>
+  )
+}
+
 function LayerHeaderTitle({
   name,
   description,
   color,
   properties,
+  coverRight = 0,
+  nameClass,
+  kind,
+  kindCopy,
+  onOpenAnchor,
+  anchorName,
+  mapping,
 }: {
   name: string
   description?: string
@@ -3274,40 +3739,62 @@ function LayerHeaderTitle({
   /** The layer's own properties: an owner, a purpose, an SLA. Shown on its
    *  card, read at a glance — the header itself only says there are some. */
   properties?: Record<string, unknown>
+  /** How much of the right of the row the title sits in the header's actions
+   *  tray covers while it shows, px. */
+  coverRight?: number
+  /** The name's size and how many lines it may take (Display › Header size). */
+  nameClass: string
+  /** What kind of column this is, explained (see columnKind.ts). */
+  kind?: ColumnKind
+  kindCopy?: ColumnKindCopy
+  /** A mapped column: open the details of the entity it is. */
+  onOpenAnchor?: () => void
+  anchorName?: string
+  /** Mapping it to an entity: the ways it offers, or why not. */
+  mapping?: CardMapping
 }) {
   const resolvedColor = color ?? '#6b7280'
   const propertyEntries = Object.entries(properties ?? {}).filter(([, v]) => v !== undefined && v !== null && v !== '')
   const hasProperties = propertyEntries.length > 0
   const containerRef = useRef<HTMLDivElement>(null)
   const nameRef = useRef<HTMLHeadingElement>(null)
-  const descRef = useRef<HTMLParagraphElement>(null)
+  const nameTextRef = useRef<HTMLSpanElement>(null)
+  const coverRightRef = useRef(coverRight)
   const [isTruncated, setIsTruncated] = useState(false)
   const [open, setOpen] = useState(false)
   const [anchor, setAnchor] = useState<{ top: number; left: number } | null>(null)
   const openTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
-  // Detect overflow after layout / on every name/description change. The
-  // popover only opens when there's actually more text to show.
-  useLayoutEffect(() => {
+  // Is the name cut short? Clamped, or running on under the actions tray, which covers the end of a long name while the header is
+  // hovered: hidden there as surely as past the clamp. Reads refs only. The
+  // tray covers the right of the ROW; this box is only as wide as its words,
+  // so the row's edge is read off the box it sits in.
+  const measureCut = useCallback(() => {
     const nameOverflow = nameRef.current ? nameRef.current.scrollHeight > nameRef.current.clientHeight + 1 : false
-    const descOverflow = descRef.current ? descRef.current.scrollHeight > descRef.current.clientHeight + 1 : false
-    setIsTruncated(nameOverflow || descOverflow)
-  }, [name, description])
+    const box = containerRef.current?.parentElement?.getBoundingClientRect()
+    const underTray = !!box && coverRightRef.current > 0
+      && Array.from(nameTextRef.current?.getClientRects() ?? []).some((line) => line.right > box.right - coverRightRef.current)
+    setIsTruncated(nameOverflow || underTray)
+  }, [])
+
+  // Detect overflow after layout / on every name change.
+  useLayoutEffect(() => {
+    coverRightRef.current = coverRight
+    measureCut()
+  }, [measureCut, name, coverRight, nameClass])
 
   // Re-check on container resize (column width can change as users open
-  // the right-rail drawer or toggle adjacent layers).
+  // the right-rail drawer or toggle adjacent layers) — and on the row's: a
+  // short name keeps its own width as the column narrows under it.
   useEffect(() => {
     const el = containerRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(() => {
-      const nameOverflow = nameRef.current ? nameRef.current.scrollHeight > nameRef.current.clientHeight + 1 : false
-      const descOverflow = descRef.current ? descRef.current.scrollHeight > descRef.current.clientHeight + 1 : false
-      setIsTruncated(nameOverflow || descOverflow)
-    })
+    const ro = new ResizeObserver(measureCut)
     ro.observe(el)
+    if (el.parentElement) ro.observe(el.parentElement)
     return () => ro.disconnect()
-  }, [])
+  }, [measureCut])
 
   useLayoutEffect(() => {
     if (!open) return
@@ -3336,10 +3823,21 @@ function LayerHeaderTitle({
     clearTimeout(closeTimerRef.current)
   }, [])
 
+  // A drag (the header is the handle for reordering) puts the card away: it would ride over the
+  // columns the reader is dropping onto.
+  useEffect(() => {
+    const putAway = () => {
+      clearTimeout(openTimerRef.current)
+      setOpen(false)
+    }
+    window.addEventListener('dragstart', putAway)
+    return () => window.removeEventListener('dragstart', putAway)
+  }, [])
+
   const scheduleOpen = () => {
-    // The card opens when the header cuts something short — or the layer has
-    // properties to read.
-    if (!isTruncated && !hasProperties) return
+    // The card opens when the header cuts the name short — or there is more
+    // to read: what kind of column it is, its description, its properties.
+    if (!isTruncated && !kindCopy && !description && !hasProperties) return
     clearTimeout(closeTimerRef.current)
     clearTimeout(openTimerRef.current)
     openTimerRef.current = setTimeout(() => setOpen(true), TITLE_HOVER_OPEN_DELAY_MS)
@@ -3353,7 +3851,8 @@ function LayerHeaderTitle({
   return (
     <div
       ref={containerRef}
-      className="flex-1 min-w-0"
+      // The row's width, less the count at its end.
+      className="flex-1 min-w-0 flex items-center gap-1.5"
       onMouseEnter={scheduleOpen}
       onMouseLeave={scheduleClose}
       onFocus={scheduleOpen}
@@ -3361,30 +3860,35 @@ function LayerHeaderTitle({
     >
       <h3
         ref={nameRef}
-        className="text-sm font-semibold tracking-tight line-clamp-2 leading-snug"
+        // A name with no spaces still breaks, inside its lines, rather than
+        // running out of the box with no ellipsis.
+        className={cn("min-w-0 font-semibold tracking-tight break-words", nameClass)}
         style={{ color: resolvedColor }}
-        title={isTruncated || hasProperties ? undefined : name}
+        title={isTruncated || kindCopy || description || hasProperties ? undefined : name}
       >
-        {name}
-        {hasProperties && (
-          <span
-            className="ml-1.5 inline-flex items-center gap-0.5 align-middle text-[10px] font-medium text-ink-muted"
-            role="img"
-            aria-label={`${propertyEntries.length} ${propertyEntries.length === 1 ? 'property' : 'properties'}`}
-          >
-            <LucideIcons.Tags className="w-3 h-3" aria-hidden />
-            {propertyEntries.length}
-          </span>
-        )}
+        <span ref={nameTextRef}>{name}</span>
       </h3>
-      {description && (
-        <p
-          ref={descRef}
-          className="text-[10px] text-ink-muted/70 line-clamp-2 mt-0.5 leading-snug"
-        >
-          {description}
-        </p>
+      {/* What the card holds besides the name. Beside the name, never inside
+          its clamp, so a long name's ellipsis cannot take them away. */}
+      {(description || hasProperties) && (
+        <span className="flex-shrink-0 flex items-center gap-1.5 text-ink-muted">
+          {description && (
+            <LucideIcons.AlignLeft className="w-3 h-3" role="img" aria-label="Has a description" />
+          )}
+          {hasProperties && (
+            <span
+              className="inline-flex items-center gap-0.5 text-[10px] font-medium tabular-nums"
+              role="img"
+              aria-label={`${propertyEntries.length} ${propertyEntries.length === 1 ? 'property' : 'properties'}`}
+            >
+              <LucideIcons.Tags className="w-3 h-3" aria-hidden />
+              {propertyEntries.length}
+            </span>
+          )}
+        </span>
       )}
+      {/* Read out after the name; seen in the card. */}
+      {description && <p className="sr-only">{description}</p>}
 
       {/* No AnimatePresence: the tooltip unmounts instantly on close so an
           interrupted exit can never strand an invisible click-blocker at
@@ -3420,6 +3924,57 @@ function LayerHeaderTitle({
                   {name}
                 </div>
               </div>
+              {kind && kindCopy && (() => {
+                const KindIcon = COLUMN_KIND_ICON[kind]
+                return (
+                  <div data-column-kind-card={kind} className="px-3 py-2.5 flex items-start gap-2.5 border-b border-black/[0.06] dark:border-white/[0.04]">
+                    <span className="mt-px grid place-items-center w-6 h-6 rounded-lg bg-black/[0.04] dark:bg-white/[0.06] text-ink-secondary shrink-0">
+                      <KindIcon className="w-3.5 h-3.5" aria-hidden />
+                    </span>
+                    <div className="min-w-0 space-y-1">
+                      <p className="text-[12px] font-semibold text-ink leading-snug">{kindCopy.label}</p>
+                      <p className="text-[12px] text-ink/80 leading-relaxed">{kindCopy.detail}</p>
+                      {kindCopy.technical && (
+                        <p className="font-mono text-[10.5px] text-ink-muted break-all">{kindCopy.technical}</p>
+                      )}
+                      {onOpenAnchor && (
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); setOpen(false); onOpenAnchor() }}
+                          className="mt-0.5 inline-flex items-center gap-1 text-[12px] font-semibold text-accent-lineage hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-lineage/40 rounded"
+                        >
+                          Open {anchorName ? `${anchorName}’s` : 'its'} details
+                          <LucideIcons.ArrowUpRight className="w-3 h-3" aria-hidden />
+                        </button>
+                      )}
+                      {mapping?.refused && (
+                        <div data-column-mapping="refused" className="pt-1">
+                          <DropHint compact kind="blocked" title="Can’t map this column to an entity" detail={mapping.refused} />
+                        </div>
+                      )}
+                      {mapping && mapping.actions.length > 0 && (
+                        <div data-column-mapping="offered" className="pt-1.5 space-y-1.5">
+                          <div className="flex flex-wrap gap-1.5">
+                            {mapping.actions.map(({ label, icon: Icon, onClick }) => (
+                              <button
+                                key={label}
+                                type="button"
+                                // Pressing it focused it, which asks the card to open again: it stays shut.
+                                onClick={(e) => { e.stopPropagation(); clearTimeout(openTimerRef.current); setOpen(false); onClick() }}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-black/[0.10] dark:border-white/[0.10] bg-black/[0.03] dark:bg-white/[0.04] px-2 py-1 text-[12px] font-semibold text-ink hover:bg-accent-lineage/10 hover:text-accent-lineage hover:border-accent-lineage/30 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-lineage/40"
+                              >
+                                <Icon className="w-3.5 h-3.5" aria-hidden />
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                          <ChangeKindTag kind="view" />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )
+              })()}
               {description && (
                 <div className="px-3 py-2.5 text-[12px] text-ink/85 leading-relaxed whitespace-pre-wrap">
                   {description}

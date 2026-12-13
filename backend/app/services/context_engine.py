@@ -3,9 +3,9 @@ import hashlib
 import json as _json
 import logging
 import time
-from typing import Iterable, List, Dict, Any, Set, Optional, Tuple, TYPE_CHECKING
+from typing import Iterable, List, Dict, Any, Optional, Tuple, TYPE_CHECKING
 from ..models.graph import (
-    GraphNode, GraphEdge, LineageResult, NodeQuery, EdgeQuery, GraphSchemaStats, OntologyMetadata,
+    GraphNode, GraphEdge, NodeQuery, EdgeQuery, GraphSchemaStats, OntologyMetadata,
     GraphSchema, EntityTypeDefinition, RelationshipTypeDefinition, EntityVisualSchema, EntityHierarchySchema, EntityBehaviorSchema,
     RelationshipVisualSchema, FieldSchema, AggregatedEdgeRequest, AggregatedEdgeResult, AggregatedEdgeInfo,
     CreateNodeRequest, CreateNodeResult, ChildrenWithEdgesResult, NodePage, TopLevelNodesResult,
@@ -13,10 +13,12 @@ from ..models.graph import (
 )
 from backend.common.models.graph import (
     TraceResultV2, TraceExpandRequest, TraceDelta, TraceMeta, MegaNodeInfo,
-    TraceClosureRequest, TraceClosureResult, EdgesBeneathResult,
+    TraceClosureRequest, TraceClosureResult, EdgesBeneathResult, ChildrenBatchParent,
 )
+from backend.common.interfaces.provider import children_batch_by_query
 
 from ..providers.base import GraphDataProvider
+from .settings import signals
 from .versioning.errors import HTTP_MAPPED, AccessDenied
 from ..config.resilience import (
     FALKORDB_AGGREGATED_READ_TIMEOUT_SECS,
@@ -66,11 +68,43 @@ def _real_lineage_types(edge_types: Iterable[str]) -> List[str]:
     ]
 
 
+def _field_schemas(fields) -> List[FieldSchema]:
+    """A type's fields (an entity type's or a relationship type's) as the schema carries them."""
+    return [
+        FieldSchema(
+            id=f.id, name=f.name, type=f.type,
+            required=f.required,
+            showInNode=f.show_in_node, showInPanel=f.show_in_panel,
+            showInTooltip=f.show_in_tooltip, displayOrder=f.display_order,
+            reconciliationKey=f.reconciliation_key, unique=f.unique,
+            format=f.format, allowedValues=list(f.allowed_values), allowOther=f.allow_other,
+        )
+        for f in fields
+    ]
+
+
 def _not_enabled():
     """What a write to a data source without version control raises. It is passed through, so
     the caller gets 409 ``versioning_not_enabled`` (main.py), not a 200 saying it failed."""
     from ..providers.versioned_write_provider import VersioningNotEnabled
     return VersioningNotEnabled
+
+
+def _pg_reader(registry, svc, graph_id: str, branch_id: str, **kwargs):
+    """A Postgres reader of ``graph_id`` (``VersionedBranchProvider``) whose reads are bounded: each
+    of its sessions holds a place among the process's and the graph's reads from Postgres
+    (``registry.pg_read_slot``), and each statement is cut off past New-version builds' statement
+    limit (``db.bounded_read_sessions``) — so a large graph read from Postgres, while FalkorDB holds
+    no version of it, can't take the connection pool from every other read. Writes go through
+    ``svc``, unbounded."""
+    from ..providers.versioned_branch_provider import VersionedBranchProvider
+    from .versioning import db as gv_db
+    from .versioning.service import GraphVersioningService
+
+    read_svc = GraphVersioningService(gv_db.bounded_read_sessions(
+        graph_id, slot=getattr(registry, "pg_read_slot", None)))
+    return VersionedBranchProvider(svc, graph_id=graph_id, branch_id=branch_id, read_svc=read_svc,
+                                   **kwargs)
 
 
 class ContextEngine:
@@ -173,9 +207,20 @@ class ContextEngine:
             if fork and as_of_seq is not None:
                 from .versioning.errors import RevisionUnsupported
                 raise RevisionUnsupported("fork", "A fork's past revisions can't be opened yet")
-            provider = None if fork else await registry.get_provider_for_workspace(
-                workspace_id, session, data_source_id
-            )
+            provider, provider_error = None, None
+            if not fork:
+                try:
+                    provider = await registry.get_provider_for_workspace(
+                        workspace_id, session, data_source_id
+                    )
+                except (ProviderUnavailable, ConnectionError, OSError, asyncio.TimeoutError) as exc:
+                    # Not raised yet: a versioned graph whose main Postgres serves (FalkorDB holds
+                    # no version of it) needs no FalkorDB, so its read goes on below. Raised there
+                    # for anything that does need it, and for a source that isn't versioned.
+                    provider_error = exc if isinstance(exc, ProviderUnavailable) else ProviderUnavailable(
+                        provider_name=f"ws:{workspace_id}",
+                        reason=f"Provider instantiation failed: {exc}",
+                    )
         except ProviderUnavailable:
             raise
         except KeyError:
@@ -203,7 +248,16 @@ class ContextEngine:
             from .versioning.service import GraphVersioningService
             from .versioned_sources import serves_pin
             svc = GraphVersioningService()
-            graph = await svc.get_graph_by_data_source(data_source_id)
+            # The lookups that route the read run on the route engine: reads that fill the main
+            # pool can't stop them (db.get_route_engine). Each process reads a graph's route there
+            # once per change to it, not once per read (route_cache).
+            from .versioning import db as gv_db
+            from .versioning import route_cache
+            route = GraphVersioningService(gv_db.graphver_route_session)
+            snap = await route_cache.route_of_source(data_source_id)
+            graph = snap.graph() if snap is not None else None
+            if graph is None and provider_error is not None:
+                raise provider_error
             if graph is None and fork:
                 raise KeyError(f"Data source not found: {data_source_id}")   # its graph is trashed
             if graph is None and as_of_seq is not None:
@@ -216,9 +270,10 @@ class ContextEngine:
                 # out of FalkorDB and asks for its load. A fork's read does both for its root, once
                 # its plan says it reads through the root's store.
                 from .versioning import residency
+                held = None
                 if not fork and viewer is not None:
-                    await residency.hold(svc, graph)
-                main_id = await svc.main_branch_id(gid)
+                    held = await residency.hold(svc, graph)
+                main_id = snap.main_branch_id or await route.main_branch_id(gid)
                 is_draft = norm not in ("", "main", main_id)
                 if is_draft and as_of_seq is not None:
                     from .versioning.errors import RevisionUnsupported
@@ -233,9 +288,17 @@ class ContextEngine:
                     main_reader = await cls._fork_main_reader(
                         registry, session, workspace_id, svc, gid, main_id, actor, viewer)
                 else:
-                    wm = await svc.projection_watermark(gid)
+                    if held is not None:
+                        # The lease came after the route was read: as it is now, so an eviction
+                        # committed before the lease is seen (cache_manager.evict).
+                        snap = await route_cache.route_of_graph(gid) or snap
+                    wm = await snap.state()
                     if viewer is not None:
                         await residency.mark(graph, wm)
+                    if wm["served"] is not None and provider_error is not None:
+                        # FalkorDB holds a version to serve, and can't be reached: as before, the
+                        # read fails rather than load Postgres when FalkorDB is overloaded.
+                        raise provider_error
                     # Main is served from FalkorDB only from the key the projection publishes, at
                     # the version it holds (``served``, serving_seq): the head, or, while the
                     # projection catches up or rebuilds in place, the version it last published,
@@ -245,6 +308,14 @@ class ContextEngine:
                             getattr(provider, "manager_cache_key", None), wm.get("falkor_provider"),
                             wm.get("falkor_graph_name"), gid):
                         served = wm["served"]
+                    elif wm["served"] is None and wm.get("status") is not None:
+                        # Postgres serves it: counted when its key holds a version, further behind
+                        # the head than the read mode allows. Never a reason for the read to fail.
+                        from .versioning.service import serving_seq
+                        if serving_seq(wm.get("projected") or 0, wm.get("committed") or 0,
+                                       wm["status"], getattr(snap, "served_commit_seq", None),
+                                       -1) is not None:
+                            signals.bump("reads.from_database_while_behind", graph_id=gid)
                 main_served = served is not None
                 read_provider = None
                 read_branch: Optional[str] = None
@@ -267,10 +338,9 @@ class ContextEngine:
                     # changed since over it, read-only. The patch set rewinds every entity changed
                     # after the revision, so a store at the revision or later reads it right: one
                     # still catching up from an earlier version reads it from Postgres.
-                    from ..providers.versioned_branch_provider import VersionedBranchProvider
                     from ..providers.draft_overlay_provider import DraftOverlayProvider
-                    base = provider if main_served and served >= revision else VersionedBranchProvider(
-                        svc, graph_id=gid, branch_id=main_id, actor=actor)
+                    base = provider if main_served and served >= revision else _pg_reader(
+                        registry, svc, gid, main_id, actor=actor)
                     # Keyed by the store's version it reads against, as a fork's is, so nothing
                     # read while the store was out or catching up outlives that.
                     read_provider = DraftOverlayProvider(
@@ -293,10 +363,9 @@ class ContextEngine:
                     # Postgres main reader. A draft over a key still catching up shows main as that
                     # key does, as main's own readers see it.
                     # A no-change draft has an empty delta → pure pass-through → identical to main.
-                    from ..providers.versioned_branch_provider import VersionedBranchProvider
                     from ..providers.draft_overlay_provider import DraftOverlayProvider
-                    base = provider if main_served else main_reader or VersionedBranchProvider(
-                        svc, graph_id=gid, branch_id=main_id, actor=actor)
+                    base = provider if main_served else main_reader or _pg_reader(
+                        registry, svc, gid, main_id, actor=actor)
                     # The draft's version (its head, branch point, main's head, status) keys every
                     # cached read of it (``read_ns`` → ``graph_ns``): a commit to the draft from
                     # anywhere — an import window, another tab, the API — moves it, so no reader is
@@ -304,17 +373,26 @@ class ContextEngine:
                     # So does the version of main its base serves: nothing read over a key catching
                     # up outlives its catching up.
                     version = await svc.overlay_version(graph_id=gid, branch_id=norm)
-                    read_provider = DraftOverlayProvider(
-                        base, svc=svc, graph_id=gid, branch_id=norm, actor=actor, version=version,
-                        read_ns="draft@" + ":".join(str(v) for v in version) + f"@{served}")
+                    if await svc.draft_reads_from(graph_id=gid, branch_id=norm,
+                                                  version=version) == "postgres":
+                        # Too large to build whole in each process: read from Postgres a page at
+                        # a time, keyed by the draft's version as the overlay is. Its search runs
+                        # on the published graph, as an overlaid draft's does.
+                        read_provider = _pg_reader(
+                            registry, svc, gid, norm, actor=actor, search_base=base,
+                            read_ns="draftpg@" + ":".join(str(v) for v in version) + f"@{served}")
+                    else:
+                        read_provider = DraftOverlayProvider(
+                            base, svc=svc, graph_id=gid, branch_id=norm, actor=actor,
+                            version=version,
+                            read_ns="draft@" + ":".join(str(v) for v in version) + f"@{served}")
                     read_branch = norm
                 elif not main_served:
                     # No version of main in FalkorDB to serve (a first seed, a move, a key out of
                     # FalkorDB, or GRAPHVER_READ_MAX_LAG past): serve it from Postgres; once the key
                     # holds one, the FalkorDB hot path is used.
-                    from ..providers.versioned_branch_provider import VersionedBranchProvider
-                    read_provider = main_reader or VersionedBranchProvider(
-                        svc, graph_id=gid, branch_id=main_id, actor=actor)
+                    read_provider = main_reader or _pg_reader(registry, svc, gid, main_id,
+                                                              actor=actor)
                     read_branch = main_id
                 if read_provider is not None:
                     engine = cls(provider=read_provider, ontology_service=ontology_service)
@@ -392,8 +470,11 @@ class ContextEngine:
     async def _fork_main_reader(registry, session, workspace_id: str, svc, gid: str, main_id: str,
                                 actor: Optional[str], viewer=None):
         """What reads a fork's ``main``: its root's store — the root's FalkorDB provider, built from
-        the root's data source, while its projection holds its head in the key it publishes; else
-        the root's Postgres reader — with the fork's patch set over it (``DraftOverlayProvider``).
+        the root's data source, while the key its projection publishes holds a version of the
+        root's main whole (the head, or behind it, the version it last published, while no pass
+        has written into it since: ``fork_serving_seq``; the fork's patch set is then against the
+        root there); else the root's Postgres reader, at its head — with the fork's patch set over
+        it (``DraftOverlayProvider``).
         Past ``GRAPHVER_FORK_REWIND_MAX`` entities to classify (``fork_reads_from``), the fork's
         own layered Postgres reads, which read nothing of its root's. Who may read is the fork's to
         decide, as it was decided: the root's source is read on its behalf. A person's read through
@@ -401,9 +482,10 @@ class ContextEngine:
         the root's state as its plan read it — or, with residency on, as read again after the
         root's hold."""
         from ..providers.draft_overlay_provider import DraftOverlayProvider
-        from ..providers.versioned_branch_provider import FORK_NO_DEEP_SEARCH, VersionedBranchProvider
+        from ..providers.versioned_branch_provider import FORK_NO_DEEP_SEARCH
         from .versioned_sources import serves_pin
         from .versioning.residency import on_read
+        from .versioning.service import fork_serving_seq
 
         # One session reads the fork's version, its ceiling, its root and the root's store.
         try:
@@ -411,8 +493,8 @@ class ContextEngine:
         except ValueError as exc:                    # its parent is gone: a fork not found
             raise KeyError(str(exc)) from exc
         if plan["reads_from"] == "postgres":
-            return VersionedBranchProvider(svc, graph_id=gid, branch_id=main_id, actor=actor,
-                                           deep_search_gap=FORK_NO_DEEP_SEARCH)
+            return _pg_reader(registry, svc, gid, main_id, actor=actor,
+                              deep_search_gap=FORK_NO_DEEP_SEARCH)
         root_id = plan["root_id"]
         # Residency (doc 17): with it on, the root's read lease is held before its store is read
         # for what follows — the plan read it before — and the read counts for the root.
@@ -420,10 +502,20 @@ class ContextEngine:
                                     "data_source_id": plan["root_data_source_id"]},
                               viewer=viewer, state=plan)
         if store is not None:
-            plan.update({k: store[k] for k in ("projected", "status", "fresh", "falkor_provider",
+            plan.update({k: store[k] for k in ("projected", "status", "fresh", "serving",
+                                               "window_rows", "last_error", "falkor_provider",
                                                "falkor_graph_name")})
+        serving = fork_serving_seq(plan["serving"], plan["fresh"], plan["status"],
+                                   plan["window_rows"], plan["last_error"])
+        if serving is None and not plan["root_trashed"]:
+            # Postgres serves the root: counted for it when its key holds a version it is still
+            # writing past, or one further behind the head than its read mode allows.
+            from .versioning.service import serving_seq
+            if plan["serving"] is not None or serving_seq(
+                    plan["projected"], plan["committed"], plan["status"], None, -1) is not None:
+                signals.bump("reads.from_database_while_behind", graph_id=root_id)
         base = None
-        if plan["fresh"] and not plan["root_trashed"]:
+        if serving is not None and not plan["root_trashed"]:
             try:
                 provider = await registry.get_provider_for_workspace(
                     workspace_id, session, plan["root_data_source_id"])
@@ -435,16 +527,19 @@ class ContextEngine:
                 if serves_pin(getattr(provider, "manager_cache_key", None), plan["falkor_provider"],
                               plan["falkor_graph_name"], root_id):
                     base = provider
+        # The root's seq the patch set is against: the version its key serves, else its head, which
+        # its Postgres reader reads.
+        root_at = serving if base is not None else plan["committed"]
         if base is None:
-            base = VersionedBranchProvider(svc, graph_id=root_id, branch_id=plan["root_main"],
-                                           actor=actor)
+            base = _pg_reader(registry, svc, root_id, plan["root_main"], actor=actor)
         # Its cache keys carry the root store's version it reads against: the root's writes and
         # projections bump only the root's cache (DraftOverlayProvider.physical_graph_id); and the
         # store's status, so nothing read while the root was out or loading outlives that.
         return DraftOverlayProvider(
             base, svc=svc, graph_id=gid, branch_id=main_id, actor=actor, fork=True,
-            version=plan["version"],
-            read_ns=f"{root_id}@{plan['committed']}:{plan['projected']}:{plan['status']}")
+            version=(*plan["version"][:2], root_at, plan["version"][3]),
+            root_at=root_at if root_at != plan["committed"] else None,
+            read_ns=f"{root_id}@{plan['committed']}:{plan['projected']}:{plan['status']}:{root_at}")
 
     # ------------------------------------------------------------------ #
     # Connection-aware factory (legacy compat)                             #
@@ -759,6 +854,18 @@ class ContextEngine:
                     # queries (childCount, hierarchy) use the correct edge set.
                     # Always push — even an empty list is meaningful (= no containment).
                     self._inject_resolved(resolved)
+                    # Per-source node identity: which physical property plays
+                    # the role of `urn`, and where the human name lives.
+                    # Resolved from the data source's whole scope chain and
+                    # injected before the first read, so a mapping declared on
+                    # the provider or workspace applies immediately rather than
+                    # waiting for an aggregation run to stamp the graph. BEFORE
+                    # the index sweep below: the sweep indexes the mapped
+                    # property per label, which is what keeps every identity
+                    # anchor an index seek — injected after it, the first
+                    # sweep of a generation never created that index.
+                    self._node_identity = await self._resolve_node_identity()
+                    self._inject_identity(self._node_identity)
                     # Ensure indices exist for all ontology-defined entity types.
                     # Runs only on this full-resolution path (once per
                     # generation per pod) — a shared-cache hit skips the DDL.
@@ -776,14 +883,6 @@ class ContextEngine:
                             resolved, introspected_entity_ids, introspected_rel_ids)
                     except Exception as exc:
                         logger.warning("source vocabulary alignment failed (non-fatal): %s", exc)
-                    # Per-source node identity: which physical property plays
-                    # the role of `urn`, and where the human name lives.
-                    # Resolved from the data source's whole scope chain and
-                    # injected before the first read, so a mapping declared on
-                    # the provider or workspace applies immediately rather than
-                    # waiting for an aggregation run to stamp the graph.
-                    self._node_identity = await self._resolve_node_identity()
-                    self._inject_identity(self._node_identity)
                     if gen_before is not None:
                         from . import resolved_ontology_cache as ont_cache
                         ont_cache.store(
@@ -970,6 +1069,30 @@ class ContextEngine:
             sort_direction=sort_direction,
             **scope_kw,
         )
+
+    async def get_children_batch(
+        self, parents: List[ChildrenBatchParent], edge_types: Optional[List[str]] = None,
+        lineage_edge_types: Optional[List[str]] = None,
+        limit: int = 100,
+        include_lineage_edges: bool = True,
+        sort_direction: str = "asc",
+        lineage_scope: str = "page",
+    ) -> Dict[str, ChildrenWithEdgesResult]:
+        """``get_children_with_edges`` for many parents at once, resolved the same way."""
+        edge_types = await self._ensure_containment_edge_types(edge_types)
+        if not lineage_edge_types:
+            resolved = await self._resolve_ontology()
+            if resolved and resolved.lineage_edge_types:
+                lineage_edge_types = list(resolved.lineage_edge_types)
+        scope_kw = {"lineage_scope": lineage_scope} if lineage_scope != "page" else {}
+        kw = dict(edge_types=edge_types, lineage_edge_types=lineage_edge_types, limit=limit,
+                  include_lineage_edges=include_lineage_edges, sort_direction=sort_direction, **scope_kw)
+        batch = getattr(self.provider, "get_children_batch", None)
+        if batch is None:
+            # A reader that is not a GraphDataProvider (a draft overlay, a versioned
+            # branch) reads each parent through its own single read.
+            return await children_batch_by_query(self.provider, parents, **kw)
+        return await batch(parents, **kw)
 
     async def get_top_level_or_orphan_nodes(
         self,
@@ -1165,422 +1288,6 @@ class ContextEngine:
             "neighbors": neighbor_nodes
         }
 
-    async def get_lineage(
-        self, 
-        urn: str, 
-        upstream_depth: int, 
-        downstream_depth: int,
-        granularity: Optional[str] = None,
-        aggregate_edges: bool = True,
-        exclude_containment_edges: bool = True,
-        include_inherited_lineage: bool = True,
-        lineage_edge_types: Optional[List[str]] = None
-    ) -> LineageResult:
-        """
-        Get lineage and optionally aggregate it to a coarser granularity.
-
-        All edge classification (containment vs lineage) is derived from
-        the ontology metadata — no hardcoded edge type references.
-
-        Args:
-            urn: Starting entity URN
-            upstream_depth: How many hops upstream to traverse
-            downstream_depth: How many hops downstream to traverse
-            granularity: Entity type ID to project to (e.g. "dataset", "term").
-                        Nodes finer than this type (higher hierarchy.level) are collapsed
-                        upward to their nearest ancestor at this level.
-                        None = no aggregation, return all levels as-is.
-            aggregate_edges: Whether to aggregate lineage edges at the granularity level
-            exclude_containment_edges: Filter out containment edges (for pure data lineage)
-            include_inherited_lineage: Aggregate lineage from children to parent
-            lineage_edge_types: Optional whitelist of lineage edge types to include.
-                               When set, only edges of these types are treated as lineage.
-                               When None, all ontology-classified lineage types are used.
-        """
-        # Load ontology metadata once — merges DB overrides + introspection
-        ontology = await self.get_ontology_metadata()
-        containment_types = {t.upper() for t in ontology.containment_edge_types} if ontology.containment_edge_types else set()
-        all_lineage_types = {t.upper() for t in ontology.lineage_edge_types} if ontology.lineage_edge_types else set()
-        
-        # Apply optional lineage type filter (user can select subset via TraceOptions)
-        if lineage_edge_types:
-            active_lineage_types = {t.upper() for t in lineage_edge_types} & all_lineage_types
-        else:
-            active_lineage_types = all_lineage_types
-        
-        # Always fetch column lineage at the base to ensure we have data to roll up
-        include_cols = True 
-        
-        # Use new Targeted Trace method
-        # Convert sets to lists for the provider
-        containment_list = list(containment_types)
-        lineage_list = list(active_lineage_types)
-        
-        
-        # If specific direction requested, we might need to filter the result?
-        # get_trace_lineage takes 'direction'.
-        trace_direction = "both"
-        if upstream_depth > 0 and downstream_depth == 0:
-            trace_direction = "upstream"
-        elif downstream_depth > 0 and upstream_depth == 0:
-            trace_direction = "downstream"
-            
-        # Re-call with correct direction if needed, or just let it return everything?
-        # The provider's get_trace_lineage takes 'direction' but I didn't pass it above.
-        # Let's correct the call.
-        
-        result = await self.provider.get_trace_lineage(
-            urn,
-            trace_direction,
-            max(upstream_depth, downstream_depth),
-            containment_list,
-            lineage_list
-        )
-        
-        # Build containment map BEFORE filtering - needed for column->table aggregation
-        containment_map = self._build_containment_map(result.nodes, result.edges, containment_types)
-        
-        # Filter containment edges if requested (for pure data lineage view)
-        # Filter containment edges if requested (for pure data lineage view)
-        # We DO NOT filter containment edges here because they are needed for structural context (nesting nodes).
-        # "exclude_containment_edges" implies broad traversal behavior, not visual suppression.
-        # if exclude_containment_edges:
-        #    result = self._filter_containment_edges(result, containment_types)
-        
-        # Handle inherited lineage - if entity has no direct lineage, try parent
-        if include_inherited_lineage:
-            result = await self._apply_inherited_lineage(
-                urn, result, upstream_depth, downstream_depth,
-                containment_types, active_lineage_types
-            )
-        
-        if not aggregate_edges and granularity is None:
-            return result
-
-        # When projecting, ensure ancestor nodes at the target level are in the set
-        # so aggregated edges have nodes to connect to
-        if granularity is not None:
-            node_map = {n.urn: n for n in result.nodes}
-            ancestor_urns_to_add = set()
-            for node in result.nodes:
-                anc = self._find_ancestor_at_granularity(
-                    node.urn, granularity, result.nodes, containment_map
-                )
-                if anc and anc not in node_map:
-                    ancestor_urns_to_add.add(anc)
-            if ancestor_urns_to_add:
-                extra_nodes = await self.provider.get_nodes(NodeQuery(urns=list(ancestor_urns_to_add)))
-                for n in extra_nodes:
-                    if n.urn not in node_map:
-                        result.nodes.append(n)
-                        node_map[n.urn] = n
-            
-        # Perform Server-Side Projection (pass containment_map for column aggregation)
-        projected_result = self._project_graph(
-            result, granularity, aggregate_edges, containment_map, containment_types
-        )
-        return projected_result
-    
-    def _filter_containment_edges(
-        self, result: LineageResult, containment_types: Set[str]
-    ) -> LineageResult:
-        """Remove containment edges from result, keeping only data lineage edges."""
-        filtered_edges = [
-            e for e in result.edges
-            if self._normalize_edge_type(e.edge_type) not in containment_types
-        ]
-        
-        return LineageResult(
-            nodes=result.nodes,
-            edges=filtered_edges,
-            upstreamUrns=result.upstream_urns,
-            downstreamUrns=result.downstream_urns,
-            totalCount=result.total_count,
-            hasMore=result.has_more,
-            aggregatedEdges=result.aggregated_edges
-        )
-    
-    @staticmethod
-    def _normalize_edge_type(edge_type) -> str:
-        """Normalize edge type to uppercase string for comparison."""
-        return str(edge_type).upper()
-
-    def _entity_level(self, entity_type: str) -> int:
-        """
-        Return the hierarchy.level of an entity type from the resolved ontology.
-        Level 0 = coarsest (root); higher = finer grained.
-        Returns a very high value for unknown types so they are treated as leaves.
-        """
-        if self._resolved_ontology_cache:
-            ent_def = self._resolved_ontology_cache.entity_type_definitions.get(entity_type)
-            if ent_def is not None:
-                return ent_def.hierarchy.level
-        return 9999  # unknown type → treat as finest leaf
-
-    def _target_level(self, target_granularity: Optional[str]) -> int:
-        """Return the hierarchy.level of the target granularity entity type. None → -1 (accept all)."""
-        if target_granularity is None:
-            return -1
-        return self._entity_level(target_granularity)
-
-    async def _apply_inherited_lineage(
-        self, 
-        urn: str, 
-        result: LineageResult, 
-        upstream_depth: int, 
-        downstream_depth: int, 
-        containment_types: Set[str],
-        lineage_types: Set[str]
-    ) -> LineageResult:
-        """
-        If the target entity has no direct lineage edges, inherit from parent.
-        This handles cases like clicking on a column that has no lineage but its table does.
-        
-        Edge classification is derived from ontology — no hardcoded type references.
-        """
-        # Check if result has any lineage edges using ontology-derived types
-        has_direct_lineage = any(
-            self._normalize_edge_type(e.edge_type) in lineage_types
-            for e in result.edges
-        )
-        
-        if has_direct_lineage:
-            # Check if we should merge with parent anyway? 
-            # Usually strict inheritance means "use parent if child has none".
-            # But if we want comprehensive "context", maybe we always add parent?
-            # For now, stick to standard inheritance pattern.
-            return result
-        
-        # Try to get parent's lineage
-        parent = await self.provider.get_parent(urn)
-        if not parent:
-            return result  # No parent, nothing to inherit
-        
-        # Fetch parent's lineage
-        parent_result = await self.provider.get_full_lineage(
-            parent.urn, upstream_depth, downstream_depth, include_column_lineage=True
-        )
-        
-        # Filter containment edges from parent result too
-        # parent_result = self._filter_containment_edges(parent_result, containment_types)
-        
-        # Merge: Add original node to parent's result, mark as inherited
-        merged_nodes = list(parent_result.nodes)
-        original_node = next((n for n in result.nodes if n.urn == urn), None)
-        if original_node and original_node not in merged_nodes:
-            # We want to insert it, but ensure we don't duplicate
-            merged_nodes.append(original_node)
-        
-        # Update upstream/downstream to include parent
-        merged_upstream = parent_result.upstream_urns.copy()
-        merged_downstream = parent_result.downstream_urns.copy()
-        
-        # Mark the inheritance in aggregated edges metadata
-        aggregated = parent_result.aggregated_edges or {}
-        aggregated['_inheritedFrom'] = parent.urn
-        
-        return LineageResult(
-            nodes=merged_nodes,
-            edges=parent_result.edges,
-            upstreamUrns=merged_upstream,
-            downstreamUrns=merged_downstream,
-            totalCount=len(merged_nodes),
-            hasMore=parent_result.has_more,
-            aggregatedEdges=aggregated
-        )
-
-    def _project_graph(
-        self,
-        result: LineageResult,
-        target_granularity: Optional[str],
-        aggregate_edges: bool,
-        containment_map: Optional[Dict[str, str]] = None,
-        containment_types: Optional[Set[str]] = None
-    ) -> LineageResult:
-        nodes = result.nodes
-        edges = result.edges
-
-        if containment_types is None:
-            containment_types = set()
-
-        # Use provided containment map or build from edges
-        if containment_map is None:
-            containment_map = self._build_containment_map(nodes, edges, containment_types)
-
-        # target_level: nodes at or coarser (level <=) are visible; finer nodes collapse upward.
-        # Level 0 = coarsest (root). None target = show everything.
-        tlevel = self._target_level(target_granularity)
-
-        visible_nodes = []
-        visible_node_ids = set()
-
-        for node in nodes:
-            entity_key = str(node.entity_type)
-            node_level = self._entity_level(entity_key)
-            # Include if at or coarser than target (lower or equal level number)
-            if tlevel < 0 or node_level <= tlevel:
-                visible_nodes.append(node)
-                visible_node_ids.add(node.urn)
-                
-        # Filter edges (keep only those connecting visible nodes, for now)
-        # BUT we need to aggregate first!
-        
-        aggregated_edges_map = {}
-        visible_edges = []
-        
-        if aggregate_edges:
-            aggregated_list = self._aggregate_lineage_edges(
-                edges, nodes, containment_map, target_granularity, containment_types
-            )
-            for agg in aggregated_list:
-                # Only include if both source/target are visible
-                if agg["sourceUrn"] in visible_node_ids and agg["targetUrn"] in visible_node_ids:
-                    agg_id = agg["id"]
-                    aggregated_edges_map[agg_id] = agg
-                    
-                    # Create a synthetic edge for the graph
-                    visible_edges.append(GraphEdge(
-                        id=agg_id,
-                        sourceUrn=agg["sourceUrn"],
-                        targetUrn=agg["targetUrn"],
-                        edgeType="AGGREGATED",
-                        confidence=agg["confidence"],
-                        properties={
-                            "isAggregated": True,
-                            "sourceEdgeCount": len(agg["sourceEdges"])
-                        }
-                    ))
-        
-        # Add original edges that are visible at this level
-        for edge in edges:
-            if edge.source_urn in visible_node_ids and edge.target_urn in visible_node_ids:
-                # If it's a containment edge, keep it if it fits
-                edge_type_normalized = self._normalize_edge_type(edge.edge_type)
-                if edge_type_normalized in containment_types:
-                     visible_edges.append(edge)
-                else:
-                    visible_edges.append(edge)
-
-        # Update upstream/downstream URNs to reflect visible nodes?
-        # Actually LineageResult.upstream_urns usually refers to the root entities found.
-        # We might need to map them to ancestors if they were columns.
-        new_upstream = set()
-        for urn in result.upstream_urns:
-            ancestor = self._find_ancestor_at_granularity(urn, target_granularity, nodes, containment_map)
-            if ancestor: new_upstream.add(ancestor)
-            
-        new_downstream = set()
-        for urn in result.downstream_urns:
-            ancestor = self._find_ancestor_at_granularity(urn, target_granularity, nodes, containment_map)
-            if ancestor: new_downstream.add(ancestor)
-
-        return LineageResult(
-            nodes=visible_nodes,
-            edges=visible_edges,
-            upstreamUrns=new_upstream,
-            downstreamUrns=new_downstream,
-            totalCount=len(visible_nodes),
-            hasMore=False,
-            aggregatedEdges=aggregated_edges_map
-        )
-
-    def _build_containment_map(
-        self, nodes: List[GraphNode], edges: List[GraphEdge],
-        containment_types: Set[str]
-    ) -> Dict[str, str]:
-        """Build child -> parent mapping using ontology-classified containment types."""
-        containment = {}
-        for edge in edges:
-            edge_type_normalized = self._normalize_edge_type(edge.edge_type)
-            if edge_type_normalized in containment_types or edge.properties.get("relationship") == "contains":
-                containment[edge.target_urn] = edge.source_urn
-        return containment
-
-    def _find_ancestor_at_granularity(
-        self,
-        urn: str,
-        target_granularity: Optional[str],
-        nodes: List[GraphNode],
-        containment_map: Dict[str, str]
-    ) -> Optional[str]:
-        """
-        Walk up the containment chain from `urn` until reaching a node whose
-        hierarchy.level <= the target type's level (i.e. at or coarser than target).
-        Returns the URN of that ancestor, or None if not found.
-        target_granularity=None means no projection — always return the node itself.
-        """
-        if target_granularity is None:
-            return urn
-
-        node_map = {n.urn: n for n in nodes}
-        tlevel = self._target_level(target_granularity)
-
-        current_urn = urn
-        visited: Set[str] = set()
-
-        while current_urn and current_urn not in visited:
-            visited.add(current_urn)
-            node = node_map.get(current_urn)
-            if node:
-                node_level = self._entity_level(str(node.entity_type))
-            else:
-                # Ancestor not in our node set — treat as coarser (level 0) so we stop here
-                node_level = 0
-
-            if node_level <= tlevel:
-                return current_urn
-
-            current_urn = containment_map.get(current_urn)
-
-        return None
-
-    def _aggregate_lineage_edges(
-        self,
-        edges: List[GraphEdge],
-        nodes: List[GraphNode],
-        containment_map: Dict[str, str],
-        target_granularity: Optional[str],
-        containment_types: Optional[Set[str]] = None
-    ) -> List[Dict[str, Any]]:
-        
-        if containment_types is None:
-            containment_types = set()
-        
-        aggregated_map = {} # key -> data
-        
-        for edge in edges:
-            # Skip containment edges — ontology-driven
-            edge_type_normalized = self._normalize_edge_type(edge.edge_type)
-            if edge_type_normalized in containment_types:
-                continue
-                
-            source_ancestor = self._find_ancestor_at_granularity(
-                edge.source_urn, target_granularity, nodes, containment_map
-            )
-            target_ancestor = self._find_ancestor_at_granularity(
-                edge.target_urn, target_granularity, nodes, containment_map
-            )
-            
-            if source_ancestor and target_ancestor and source_ancestor != target_ancestor:
-                key = f"{source_ancestor}->{target_ancestor}"
-                
-                if key not in aggregated_map:
-                    aggregated_map[key] = {
-                        "id": f"agg-{key}",
-                        "sourceUrn": source_ancestor,
-                        "targetUrn": target_ancestor,
-                        "sourceEdges": [],
-                        "confidence": 0.0,
-                        "granularity": target_granularity
-                    }
-                
-                aggregated_map[key]["sourceEdges"].append(edge.id)
-                # Simple confidence logic
-                count = len(aggregated_map[key]["sourceEdges"])
-                aggregated_map[key]["confidence"] = min(1.0, count / 5.0) # Arbitrary scaling
-
-        return list(aggregated_map.values())
-
     # ------------------------------------------------------------------ #
     # Trace v2 — thin pass-through to the provider primitives             #
     #                                                                     #
@@ -1602,6 +1309,7 @@ class ContextEngine:
         containment_types = list(resolved.containment_edge_types or [])
 
         async with self._trace_semaphore():
+            self._inject_identity(getattr(self, "_node_identity", None))   # see trace_closure
             return await self.provider.trace_at_level(
                 urn=req.urn,
                 level=level,
@@ -1666,6 +1374,11 @@ class ContextEngine:
             coarse_fn = getattr(self.provider, "trace_closure_coarse", None)
             if coarse_fn is not None:
                 async with self._trace_semaphore():
+                    # The provider instance is shared: another data source's
+                    # request may have re-pointed its identity while this one
+                    # queued. Re-assert ours with no await in between — the
+                    # provider pins it for the whole walk on entry.
+                    self._inject_identity(getattr(self, "_node_identity", None))
                     result = await coarse_fn(
                         urn=req.urn,
                         direction=req.direction,
@@ -1682,6 +1395,7 @@ class ContextEngine:
             raise NotImplementedError("provider does not support trace_closure")
 
         async with self._trace_semaphore():
+            self._inject_identity(getattr(self, "_node_identity", None))   # see the coarse lane above
             result = await fn(
                 urn=req.urn,
                 upstream_depth=req.upstream_depth if req.direction in ("upstream", "both") else 0,
@@ -1850,6 +1564,7 @@ class ContextEngine:
         use_raw = (level is not None and finest_level is not None and level >= finest_level)
 
         async with self._trace_semaphore():
+            self._inject_identity(getattr(self, "_node_identity", None))   # see trace_closure
             return await self.provider.expand_aggregated(
                 source_urn=req.source_urn,
                 target_urn=req.target_urn,
@@ -2160,16 +1875,7 @@ class ContextEngine:
                     borderStyle=ent_def.visual.border_style,
                     showInMinimap=ent_def.visual.show_in_minimap,
                 ),
-                fields=[
-                    FieldSchema(
-                        id=f.id, name=f.name, type=f.type,
-                        required=f.required,
-                        showInNode=f.show_in_node, showInPanel=f.show_in_panel,
-                        showInTooltip=f.show_in_tooltip, displayOrder=f.display_order,
-                        reconciliationKey=f.reconciliation_key, unique=f.unique,
-                    )
-                    for f in ent_def.fields
-                ] or [
+                fields=_field_schemas(ent_def.fields) or [
                     FieldSchema(id='name', name='Name', type='string', required=True,
                                 showInNode=True, showInPanel=True, showInTooltip=True, displayOrder=1),
                 ],
@@ -2232,6 +1938,7 @@ class ContextEngine:
                 isContainment=rel_def.is_containment,
                 isLineage=rel_def.is_lineage,
                 category=rel_def.category,
+                fields=_field_schemas(rel_def.fields),
             ))
 
         return result
@@ -2317,6 +2024,7 @@ class ContextEngine:
                 isContainment=is_containment,
                 isLineage=is_lineage,
                 category=rel_def.category if rel_def else ("structural" if is_containment else "flow" if is_lineage else "association"),
+                fields=_field_schemas(rel_def.fields) if rel_def else [],
             ))
         return result
 

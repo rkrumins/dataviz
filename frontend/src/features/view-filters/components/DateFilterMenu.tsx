@@ -24,6 +24,7 @@ import { CalendarRange, Check, ChevronDown, ChevronRight, X } from 'lucide-react
 import { cn } from '@/lib/utils'
 import { keyboardScopeProps } from '@/lib/keyboardScope'
 import { Segmented } from '@/components/ui/Segmented'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import { RangeCalendar } from '@/components/analytics/RangeCalendar'
 import { EMPTY_FILTERS, type DateField, type ViewFilterState } from '../model'
 import type { ResolveContext } from '../params'
@@ -165,12 +166,13 @@ export function DateFilterMenu({
       </button>
 
       {open && (
-        <div
+        <AnchoredPanel
           {...keyboardScopeProps('view-filters')}
+          offset={6}
           role="dialog"
           aria-label="Filter by date"
           className={cn(
-            'absolute left-0 top-full z-50 mt-1.5 rounded-xl border border-glass-border bg-canvas shadow-xl',
+            'rounded-xl border border-glass-border bg-canvas shadow-xl',
             'max-w-[calc(100vw-2rem)] animate-in fade-in slide-in-from-top-1 duration-150',
             custom ? 'w-[20.5rem] sm:w-[34rem]' : 'w-[19rem]',
           )}
@@ -309,7 +311,7 @@ export function DateFilterMenu({
               )}
             </div>
           )}
-        </div>
+        </AnchoredPanel>
       )}
     </div>
   )

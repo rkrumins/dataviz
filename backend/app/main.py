@@ -481,6 +481,15 @@ async def lifespan(_app: FastAPI):
     except Exception as exc:              # noqa: BLE001 — never fail startup
         logger.warning("metrics backend not installed: %s", exc)
 
+    # A versioned-graph setting's environment default that the setting can't take: said once here,
+    # as the setting then runs on its code default.
+    try:
+        from .services.versioning.config import warn_invalid_settings_env
+
+        warn_invalid_settings_env()
+    except Exception as exc:              # noqa: BLE001 — never fail startup
+        logger.warning("versioned-graph settings: the environment was not checked: %s", exc)
+
     # Interactive reads first: when the breaker proxy sees FalkorDB starve a
     # read (queue full, server-side or client deadline), stamp the shared
     # read-pressure key so aggregation writers in other pods yield their
@@ -1677,6 +1686,20 @@ async def lifespan(_app: FastAPI):
             name="access-housekeeping",
         )
 
+    # Conversations: watcher notices of new questions, reminders when nobody answers,
+    # retention and archiving. Same owner role, a lock per transaction.
+    _app.state._discussions_housekeeping_shutdown = asyncio.Event()
+    _app.state._discussions_housekeeping_task = None
+    if runs_scheduler():
+        from .services.discussions.housekeeping import run_sweeper as _run_discussions_housekeeping
+        _app.state._discussions_housekeeping_task = asyncio.create_task(
+            _run_discussions_housekeeping(
+                get_jobs_session,
+                _app.state._discussions_housekeeping_shutdown,
+            ),
+            name="discussions-housekeeping",
+        )
+
     # Product-event retention sweep. ``product_events`` now takes a row per
     # view open, lineage trace and graph search, so it grows with usage and
     # needs a horizon. Same owner role, same reason.
@@ -1720,6 +1743,21 @@ async def lifespan(_app: FastAPI):
                 _app.state._analytics_warmer_shutdown,
             ),
             name="analytics-warmer",
+        )
+
+    # People indexer — backfills People analytics' join and first/last-activity
+    # index from history, and attributes usage signals to workspaces, then keeps
+    # both current. Same owner role; nothing on a request path waits for it.
+    _app.state._people_indexer_shutdown = asyncio.Event()
+    _app.state._people_indexer_task = None
+    if runs_scheduler():
+        from .services.people_activity_indexer import run_indexer as _run_people_indexer
+        _app.state._people_indexer_task = asyncio.create_task(
+            _run_people_indexer(
+                get_jobs_session,
+                _app.state._people_indexer_shutdown,
+            ),
+            name="people-indexer",
         )
 
     # IdP reachability → idp_provider_reachability, the evidence the
@@ -1767,6 +1805,12 @@ async def lifespan(_app: FastAPI):
         _api_key_usage.run_flusher(_app.state._api_key_usage_shutdown),
         name="api-key-usage",
     )
+
+    # Signals (services/settings/signals.py): counted in this process's memory where they happen
+    # — reads, and the projection and transfer lanes when they run in-process — and added to Redis
+    # every ten seconds. Every process that counts flushes.
+    from .services.settings import signals as _signals
+    _signals.start_flusher()
 
     # Everything startup built lives as long as the process: take it out of
     # the garbage collector's reach. A full collection otherwise walks this
@@ -1901,6 +1945,21 @@ async def lifespan(_app: FastAPI):
             except (asyncio.CancelledError, Exception):
                 pass  # cancelled on purpose, past its grace: shutting down regardless
 
+    # Stop the conversations housekeeping before DB pool teardown, same shape.
+    _disc_hk_shutdown = getattr(_app.state, "_discussions_housekeeping_shutdown", None)
+    _disc_hk_task = getattr(_app.state, "_discussions_housekeeping_task", None)
+    if _disc_hk_shutdown is not None:
+        _disc_hk_shutdown.set()
+    if _disc_hk_task is not None and not _disc_hk_task.done():
+        try:
+            await asyncio.wait_for(_disc_hk_task, timeout=2.0)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            _disc_hk_task.cancel()
+            try:
+                await _disc_hk_task
+            except (asyncio.CancelledError, Exception):
+                pass  # cancelled on purpose, past its grace: shutting down regardless
+
     # Stop the product-event sweeper before DB pool teardown, same shape.
     _pe_gc_shutdown = getattr(_app.state, "_product_event_gc_shutdown", None)
     _pe_gc_task = getattr(_app.state, "_product_event_gc_task", None)
@@ -1943,6 +2002,21 @@ async def lifespan(_app: FastAPI):
             _warm_task.cancel()
             try:
                 await _warm_task
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    # Stop the people indexer before DB pool teardown, same shape.
+    _pi_shutdown = getattr(_app.state, "_people_indexer_shutdown", None)
+    _pi_task = getattr(_app.state, "_people_indexer_task", None)
+    if _pi_shutdown is not None:
+        _pi_shutdown.set()
+    if _pi_task is not None and not _pi_task.done():
+        try:
+            await asyncio.wait_for(_pi_task, timeout=2.0)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            _pi_task.cancel()
+            try:
+                await _pi_task
             except (asyncio.CancelledError, Exception):
                 pass
 
@@ -1998,6 +2072,10 @@ async def lifespan(_app: FastAPI):
         await asyncio.wait_for(_usage_recorder.flush(), timeout=5.0)
     except Exception as exc:  # noqa: BLE001 — shutting down either way
         logger.warning("Final API key usage flush failed: %s", exc)
+
+    # And the signals counted since their last flush, while the bus Redis is still open.
+    from .services.settings import signals as _signals
+    await _signals.stop_flusher()
 
     # Stop the stuck-job reconciler so it doesn't try to commit during
     # DB pool teardown. Setting the shutdown event lets it exit at the

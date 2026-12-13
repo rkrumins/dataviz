@@ -27,9 +27,7 @@ import type {
     NodeDegree,
     EdgeQuery,
     EdgesBeneath,
-    LineageResult,
     ContainmentResult,
-    TraceOptions,
     TraceV2Request,
     TraceV2Result,
     TraceClosureRequest,
@@ -50,6 +48,8 @@ import type {
     EdgeMutationResult,
     TopLevelNodesQuery,
     TopLevelNodesResult,
+    UnplacedTopLevelRequest,
+    UnplacedTopLevelResult,
     CanvasBootstrapRequest,
     CanvasBootstrapResult,
 } from './GraphDataProvider'
@@ -790,13 +790,15 @@ export class RemoteGraphProvider implements GraphDataProvider {
         })
     }
 
-    /** Where a complete set downloads from: its members, or the flows between them. */
+    /** Where a complete set downloads from: its members, or the flows between them. Its members
+     *  say where each sits unless `withPath` is false. */
     memberSetDownloadUrl(
         setId: string, token: string, format: MemberSetFormat,
-        part: 'nodes' | 'edges' = 'nodes', columns: readonly string[] = [],
+        part: 'nodes' | 'edges' = 'nodes', columns: readonly string[] = [], withPath = true,
     ): string {
         return this.buildUrl(`/member-sets/${encodeURIComponent(setId)}/download`, {
             token, format, part, ...(columns.length ? { columns: columns.join(',') } : {}),
+            ...(withPath ? {} : { withPath: 'false' }),
         })
     }
 
@@ -1012,6 +1014,41 @@ export class RemoteGraphProvider implements GraphDataProvider {
         })
     }
 
+    /** This server answered /nodes/children-batch with 404 or 405 (it predates
+     *  the route: a deploy in progress), so for the rest of the session each
+     *  parent is loaded alone, without asking again. */
+    private childrenBatchMissing = false
+
+    async getChildrenBatch(
+        parents: Array<{ urn: URN; offset?: number; cursor?: string | null }>,
+        options?: {
+            edgeTypes?: string[]
+            lineageEdgeTypes?: string[]
+            limit?: number
+            includeLineageEdges?: boolean
+            sortDirection?: 'asc' | 'desc'
+            lineageScope?: 'page' | 'siblings'
+        }
+    ): Promise<Record<URN, Awaited<ReturnType<RemoteGraphProvider['getChildrenWithEdges']>>> | null> {
+        if (this.childrenBatchMissing) return null
+        try {
+            const res = await this.fetch<{ results: Record<URN, Awaited<ReturnType<RemoteGraphProvider['getChildrenWithEdges']>>> }>(
+                '/nodes/children-batch', {
+                    method: 'POST',
+                    body: JSON.stringify({ parents, ...options }),
+                    timeoutMs: TIMEOUTS.GET_CHILDREN_MS,
+                })
+            return res.results
+        } catch (error) {
+            const status = (error as { status?: number } | null)?.status
+            if (status === 404 || status === 405) {
+                this.childrenBatchMissing = true
+                return null
+            }
+            throw error
+        }
+    }
+
     async getParent(childUrn: URN): Promise<GraphNode | null> {
         return await this.fetch<GraphNode | null>(`/nodes/${encodeURIComponent(childUrn)}/parent`)
     }
@@ -1045,6 +1082,19 @@ export class RemoteGraphProvider implements GraphDataProvider {
         )
     }
 
+    async getUnplacedTopLevel(
+        request: UnplacedTopLevelRequest,
+        opts?: { signal?: AbortSignal },
+    ): Promise<UnplacedTopLevelResult> {
+        // The top-level read, paged to the end of the set server-side: its budget.
+        return await this.fetch<UnplacedTopLevelResult>('/nodes/top-level/unplaced', {
+            method: 'POST',
+            body: JSON.stringify(request),
+            timeoutMs: TIMEOUTS.TOP_LEVEL_MS,
+            ...(opts?.signal ? { signal: opts.signal } : {}),
+        })
+    }
+
     async getContainment(params: { parentUrn: URN; searchQuery?: string; limit?: number }): Promise<ContainmentResult> {
         const { parentUrn, searchQuery, limit = 50 } = params
         const [parent, children] = await Promise.all([
@@ -1068,69 +1118,6 @@ export class RemoteGraphProvider implements GraphDataProvider {
     // ==========================================
     // Lineage Traversal
     // ==========================================
-
-    async getUpstream(
-        urn: URN,
-        depth: number,
-        options?: TraceOptions
-    ): Promise<LineageResult> {
-        return this.fetch<LineageResult>('/trace', {
-            method: 'POST',
-            body: JSON.stringify({
-                urn,
-                direction: 'upstream',
-                upstreamDepth: depth,
-                downstreamDepth: 0,
-                granularity: options?.granularity ?? 'table',
-                aggregateEdges: options?.aggregateEdges ?? true,
-                excludeContainmentEdges: options?.excludeContainmentEdges ?? true,
-                includeInheritedLineage: options?.includeInheritedLineage ?? true,
-            })
-        })
-    }
-
-    async getDownstream(
-        urn: URN,
-        depth: number,
-        options?: TraceOptions
-    ): Promise<LineageResult> {
-        return this.fetch<LineageResult>('/trace', {
-            method: 'POST',
-            body: JSON.stringify({
-                urn,
-                direction: 'downstream',
-                upstreamDepth: 0,
-                downstreamDepth: depth,
-                granularity: options?.granularity ?? 'table',
-                aggregateEdges: options?.aggregateEdges ?? true,
-                excludeContainmentEdges: options?.excludeContainmentEdges ?? true,
-                includeInheritedLineage: options?.includeInheritedLineage ?? true,
-            })
-        })
-    }
-
-    async getFullLineage(
-        urn: URN,
-        upstreamDepth: number,
-        downstreamDepth: number,
-        options?: TraceOptions
-    ): Promise<LineageResult> {
-        return this.fetch<LineageResult>('/trace', {
-            method: 'POST',
-            body: JSON.stringify({
-                urn,
-                direction: 'both',
-                upstreamDepth,
-                downstreamDepth,
-                granularity: options?.granularity ?? 'table',
-                aggregateEdges: options?.aggregateEdges ?? true,
-                excludeContainmentEdges: options?.excludeContainmentEdges ?? true,
-                includeInheritedLineage: options?.includeInheritedLineage ?? true,
-                // Ontology-driven: pass lineage edge type filter to backend
-                ...(options?.lineageEdgeTypes?.length ? { lineageEdgeTypes: options.lineageEdgeTypes } : {}),
-            })
-        })
-    }
 
     /**
      * Trace v2 — POST /trace/v2. Server-side level filter via n.level index;

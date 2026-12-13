@@ -9,7 +9,7 @@ import logging
 import os
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Sequence, Set
+from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from sqlalchemy import and_, case, false, literal_column, select, delete, func, or_, update
 from sqlalchemy.exc import IntegrityError
@@ -106,17 +106,23 @@ async def _get_context_model_name(
     return result.scalar_one_or_none()
 
 
-async def _get_data_source_name(
+_NO_SOURCE = (None, None, None)
+
+
+async def _get_data_source_facts(
     session: AsyncSession, data_source_id: Optional[str]
-) -> Optional[str]:
+) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """A live source's ``(label, classification, trust_status)``; Nones when there is none."""
     if not data_source_id:
-        return None
+        return _NO_SOURCE
     result = await session.execute(
-        select(WorkspaceDataSourceORM.label)
+        select(WorkspaceDataSourceORM.label, WorkspaceDataSourceORM.classification,
+               WorkspaceDataSourceORM.trust_status)
         .where(WorkspaceDataSourceORM.id == data_source_id)
         .where(WorkspaceDataSourceORM.deleted_at.is_(None))
     )
-    return result.scalar_one_or_none()
+    row = result.one_or_none()
+    return tuple(row) if row else _NO_SOURCE
 
 
 async def _get_favourite_count(
@@ -236,8 +242,12 @@ def _health_for(row: ViewORM, facts: _ScopeFacts) -> Dict[str, Optional[str]]:
             return {"status": "broken", "reason": "Data source no longer exists"}
         if not facts.ds_active:
             return {"status": "warning", "reason": "Data source is inactive"}
+    # Stale is judged on the last change of either kind, as the "needs attention"
+    # filter is (``_last_change_expr``): a view whose data is published every week
+    # is not stale because nobody has touched its settings since spring.
+    changed = max(row.updated_at or "", row.data_updated_at or "")
     try:
-        updated = datetime.fromisoformat((row.updated_at or "").replace("Z", "+00:00"))
+        updated = datetime.fromisoformat(changed.replace("Z", "+00:00"))
         if updated.tzinfo is None:
             updated = updated.replace(tzinfo=timezone.utc)
         age_days = (datetime.now(timezone.utc) - updated).days
@@ -290,6 +300,8 @@ def _to_response(
     *,
     workspace_name: Optional[str] = None,
     data_source_name: Optional[str] = None,
+    data_source_classification: Optional[str] = None,
+    data_source_trust_status: Optional[str] = None,
     context_model_name: Optional[str] = None,
     created_by_name: Optional[str] = None,
     created_by_email: Optional[str] = None,
@@ -341,6 +353,8 @@ def _to_response(
         workspaceName=workspace_name,
         dataSourceId=row.data_source_id,
         dataSourceName=data_source_name,
+        dataSourceClassification=data_source_classification,
+        dataSourceTrustStatus=data_source_trust_status,
         viewType=label.get("viewType") or row.view_type or "graph",
         layoutType=layout_type,
         config=config_dict,
@@ -390,7 +404,7 @@ async def _to_enriched_response(
     reads the row's stored config unchanged.
     """
     ws_name = await _get_workspace_name(session, row.workspace_id)
-    ds_name = await _get_data_source_name(session, row.data_source_id)
+    ds_name, ds_class, ds_trust = await _get_data_source_facts(session, row.data_source_id)
     cm_name = await _get_context_model_name(session, row.context_model_id, user_id)
     # Resolve creator, modifier AND data-publisher in one batched lookup
     # (dedupes when they're the same principal) — avatars included.
@@ -417,6 +431,8 @@ async def _to_enriched_response(
             getattr(row, 'publish_requested_by', None) or "", (None, None, None))[0],
         workspace_name=ws_name,
         data_source_name=ds_name,
+        data_source_classification=ds_class,
+        data_source_trust_status=ds_trust,
         context_model_name=cm_name,
         created_by_name=creator_name,
         created_by_email=creator_email,
@@ -506,14 +522,16 @@ async def _batch_enrich_rows(
         )
         ws_map = {wid: name for wid, name in res.all()}
 
-    ds_map: Dict[str, str] = {}
+    # id → (label, classification, trust status), for live sources only.
+    ds_map: Dict[str, Tuple[Optional[str], Optional[str], Optional[str]]] = {}
     if ds_ids:
         res = await session.execute(
-            select(WorkspaceDataSourceORM.id, WorkspaceDataSourceORM.label)
+            select(WorkspaceDataSourceORM.id, WorkspaceDataSourceORM.label,
+                   WorkspaceDataSourceORM.classification, WorkspaceDataSourceORM.trust_status)
             .where(WorkspaceDataSourceORM.id.in_(ds_ids))
             .where(WorkspaceDataSourceORM.deleted_at.is_(None))
         )
-        ds_map = {did: label for did, label in res.all()}
+        ds_map = {did: (label, cls, trust) for did, label, cls, trust in res.all()}
 
     cm_map: Dict[str, str] = {}
     if cm_ids:
@@ -560,11 +578,14 @@ async def _batch_enrich_rows(
         creator = user_map.get(row.created_by or "", (None, None, None))
         modifier = user_map.get(row.updated_by or "", (None, None, None))
         publisher = user_map.get(getattr(row, 'data_updated_by', None) or "", (None, None, None))
+        ds_name, ds_class, ds_trust = ds_map.get(row.data_source_id, _NO_SOURCE) if row.data_source_id else _NO_SOURCE
         responses.append(_to_response(
             row,
             config_override=followed.get(row.id),
             workspace_name=ws_map.get(row.workspace_id) if row.workspace_id else None,
-            data_source_name=ds_map.get(row.data_source_id) if row.data_source_id else None,
+            data_source_name=ds_name,
+            data_source_classification=ds_class,
+            data_source_trust_status=ds_trust,
             context_model_name=cm_map.get(row.context_model_id) if row.context_model_id else None,
             created_by_name=creator[0],
             created_by_email=creator[1],
@@ -644,7 +665,7 @@ async def create_view(
         config=json.dumps(config) if config else "{}",
         visibility=req.visibility or "private",
         created_by=user_id,
-        tags=json.dumps(req.tags) if req.tags else None,
+        tags=json.dumps(req.tags, ensure_ascii=False) if req.tags else None,
         is_pinned=req.is_pinned,
         ontology_digest=ontology_digest,
     )
@@ -712,7 +733,9 @@ async def update_view(
     the existing ``updated_by`` is preserved.
 
     The layout and scope in ``config`` are not written here; the stored
-    ones are kept (see ``_keep_config_layout``).
+    ones are kept (see ``_keep_config_layout``). Neither is a coverage it
+    leaves out (see ``_keep_coverage``); ``req.coverage`` writes one on its
+    own, over whatever ``config`` said.
     """
     # populate_existing: the endpoint loaded the row before the lock; read
     # what the lock holds, not that.
@@ -735,14 +758,20 @@ async def update_view(
     if req.view_type is not None:
         row.view_type = req.view_type
     if req.config is not None:
-        _keep_config_layout(req.config, _load_config(row))
+        stored = _load_config(row)
+        _keep_config_layout(req.config, stored)
+        _keep_coverage(req.config, stored)
         row.config = json.dumps(req.config)
+    if req.coverage is not None:
+        config = _load_config(row)
+        config["coverage"] = req.coverage
+        row.config = json.dumps(config)
     # visibility is NOT written here: it is a security field with its own
     # authorization (publish gate) — see update_visibility. The endpoint
     # 422s before reaching this function; skipping it here keeps a direct
     # repo caller from bypassing that rule too.
     if req.tags is not None:
-        row.tags = json.dumps(req.tags)
+        row.tags = json.dumps(req.tags, ensure_ascii=False)
     if req.is_pinned is not None:
         row.is_pinned = req.is_pinned
     if ontology_digest is not None:
@@ -775,6 +804,19 @@ def _keep_display_rules(new_layout: Any, previous_layout: Any) -> None:
         new_layout["displayRules"] = rules
     else:
         new_layout.pop("displayRules", None)
+
+
+def _keep_coverage(new_config: Any, stored_config: dict) -> None:
+    """Keep the stored ``coverage`` on a whole replacement config that says nothing of it.
+
+    ``coverage`` says whether a view is meant to show everything in its source ('complete') or
+    only what it was made to show ('specialised'). It is changed on its own
+    (``ViewUpdateRequest.coverage``), so most config saves never mention it: one built by a
+    client that doesn't know the key, or from a copy read before it was set, would otherwise
+    drop it, and the view would go back to saying neither. A config that does carry the key
+    writes it."""
+    if isinstance(new_config, dict) and "coverage" not in new_config and "coverage" in stored_config:
+        new_config["coverage"] = stored_config["coverage"]
 
 
 def _keep_config_layout(new_config: Any, stored_config: dict) -> None:
@@ -1482,7 +1524,7 @@ async def _promote_staged_import(
     row.config = merged_config
     row.name = label.get("name") or row.name
     row.description = label.get("description") or None
-    row.tags = json.dumps(label["tags"]) if label.get("tags") else None
+    row.tags = json.dumps(label["tags"], ensure_ascii=False) if label.get("tags") else None
     row.view_type = label.get("viewType") or row.view_type
     if staged.get("portableId"):
         row.portable_id = staged["portableId"]
@@ -1619,6 +1661,12 @@ async def permanently_delete_view(
 # ------------------------------------------------------------------ #
 # Filtered listing & discovery                                         #
 # ------------------------------------------------------------------ #
+
+def _contains(text: str) -> str:
+    """A LIKE pattern matching ``text`` anywhere, with its own ``%``, ``_`` and ``\\``
+    escaped (pair it with ``escape="\\"``) so they match literally."""
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
 
 def _last_change_expr():
     """When the view last changed: the later of its last settings/layout edit
@@ -1803,12 +1851,13 @@ def _apply_view_filters(
 
     # Tag filter — OR semantics across the supplied tags. Tags are stored
     # as a JSON-encoded string (e.g. ``["finance","pii"]``), so we look
-    # for the quoted token. This is a pragmatic match that's safe for
-    # normal tag values (alphanumeric + dashes); more exotic characters
-    # should be normalised upstream.
+    # for the token as JSON writes it. In both spellings: tags written before
+    # 2026-11 escaped every non-ASCII character (``"Caf\u00e9"``), newer ones
+    # store it as typed (``"Café"``), and the filter must find either.
     if tags:
+        tokens = {json.dumps(t, ensure_ascii=a) for t in tags for a in (False, True)}
         query = query.where(
-            or_(*[ViewORM.tags.ilike(f'%"{t}"%') for t in tags])
+            or_(*[ViewORM.tags.ilike(_contains(token), escape="\\") for token in sorted(tokens)])
         )
 
     # Search / attention both need workspace + data source joins; do them once.
@@ -1827,21 +1876,23 @@ def _apply_view_filters(
     if search:
         terms = search.split()
         if terms:
+            # A term is text: its % and _ match themselves, not "anything".
             query = query.where(and_(*[
                 (
-                    ViewORM.name.ilike(f"%{term}%")
-                    | ViewORM.description.ilike(f"%{term}%")
-                    | WorkspaceORM.name.ilike(f"%{term}%")
-                    | WorkspaceDataSourceORM.label.ilike(f"%{term}%")
-                    | ViewORM.created_by.ilike(f"%{term}%")
-                    | ViewORM.tags.ilike(f"%{term}%")
+                    ViewORM.name.ilike(_contains(term), escape="\\")
+                    | ViewORM.description.ilike(_contains(term), escape="\\")
+                    | WorkspaceORM.name.ilike(_contains(term), escape="\\")
+                    | WorkspaceDataSourceORM.label.ilike(_contains(term), escape="\\")
+                    | ViewORM.created_by.ilike(_contains(term), escape="\\")
+                    | ViewORM.tags.ilike(_contains(term), escape="\\")
                 )
                 for term in terms
             ]))
 
     if attention_only:
-        # Views "needing attention" are those that are stale (not updated in
-        # 90 days), or reference an inactive/missing workspace or data source.
+        # Views "needing attention" are those that are stale (nothing changed,
+        # settings or data, in 90 days), or reference an inactive/missing
+        # workspace or data source.
         # Mirrors the useViewHealth hook on the frontend so server-side
         # filtering returns the same set the client would compute locally.
         stale_cutoff = (
@@ -1853,7 +1904,7 @@ def _apply_view_filters(
         )
         query = query.where(
             or_(
-                ViewORM.updated_at < stale_cutoff,
+                _last_change_expr() < stale_cutoff,  # nothing changed, settings or data
                 WorkspaceORM.id.is_(None),          # workspace missing (broken)
                 WorkspaceORM.is_active.is_(False),  # workspace inactive (warning)
                 WorkspaceDataSourceORM.is_active.is_(False),
@@ -1975,12 +2026,66 @@ async def list_recent_views(
     return out
 
 
-def _view_order_by(sort: Optional[str]):
-    """Map a Explorer sort key to an ORDER BY clause list. Time-based sorts run
-    server-side (so they order across the WHOLE result, not just the loaded
-    page); name/popularity sorts fall through to the default and are refined
-    client-side. ``data_updated_at`` is TEXT ISO timestamps, so NULLs (views
-    whose data was never published) are pushed last via a coalesce sentinel."""
+#: The Type column's labels (frontend ``lib/domainLabels.ts`` VIEW_TYPE_LABELS), so a
+#: Type sort orders by what the reader sees — ``reference`` reads "Context View".
+_VIEW_TYPE_SORT_LABELS = {
+    "graph": "Graph", "hierarchy": "Hierarchy", "reference": "Context View",
+    "layered-lineage": "Layered Lineage", "tree": "Tree", "list": "List", "grid": "Grid",
+    "timeline": "Timeline",
+}
+
+#: "Most opened" counts opens over the same trailing window the cards' usage shows.
+_OPENS_WINDOW_DAYS = 30
+
+
+#: "Most opened" ranks this many of the most-opened views; the rest tie behind them
+#: and fall back to the last change, so the ORDER BY stays a bounded CASE.
+_OPENS_RANK_CAP = 1000
+
+
+def _view_order_by(sort: Optional[str], rank: Optional[Dict[str, int]] = None):
+    """Map an Explorer sort key to an ORDER BY clause list. Every sort runs here,
+    so it orders the WHOLE result, not just the loaded page, and every one ends on
+    the id: offset paging over tied keys (one publish stamps the same time on every
+    view of a source; names repeat) would otherwise skip or repeat rows.
+    ``data_updated_at`` is TEXT ISO timestamps, so NULLs (views whose data was
+    never published) are pushed last via a coalesce sentinel.
+
+    ``rank`` carries what another domain knows (a creator's display name, a view's
+    opens) as plain ids → positions, read beforehand by :func:`_sort_rank` — never
+    JOINed (``backend/app/db/DOMAIN_OWNERSHIP.md``)."""
+    return [*_view_order_keys(sort, rank or {}), ViewORM.id.asc()]
+
+
+async def _sort_rank(session: AsyncSession, sort: Optional[str], filter_kwargs: dict) -> Dict[str, int]:
+    """The positions an owner or most-opened sort orders by, read from the owning
+    domain by id: creators' names through :func:`resolve_user_ids` (identity), opens
+    through the analytics event log. Only the creators of THIS result are named."""
+    if sort in ("owner-az", "owner-za"):
+        creators = (await session.execute(
+            _apply_view_filters(select(ViewORM.created_by).distinct(), **filter_kwargs)
+        )).scalars().all()
+        names = await resolve_user_ids(session, set(creators))
+        named = sorted(names, key=lambda uid: ((names[uid][0] or "").lower(), uid),
+                       reverse=sort == "owner-za")
+        return {uid: i for i, uid in enumerate(named)}
+    if sort == "most-opened":
+        from backend.app.db.repositories.analytics_repo import view_open_counts
+        since = (datetime.now(timezone.utc) - timedelta(days=_OPENS_WINDOW_DAYS)).isoformat()
+        return await view_open_counts(session, since=since, limit=_OPENS_RANK_CAP)
+    return {}
+
+
+def _favourite_count():
+    # Correlated so popularity sorts across the whole result without reshaping the joins.
+    return (
+        select(func.count(ViewFavouriteORM.id))
+        .where(ViewFavouriteORM.view_id == ViewORM.id)
+        .scalar_subquery()
+    )
+
+
+def _view_order_keys(sort: Optional[str], rank: Dict[str, int]):
     if sort == "newest":
         return [ViewORM.created_at.desc()]
     if sort == "oldest":
@@ -1996,24 +2101,38 @@ def _view_order_by(sort: Optional[str]):
         # Oldest changed data first; never-published (NULL) → "9999" sorts last.
         return [func.coalesce(ViewORM.data_updated_at, "9999").asc(), ViewORM.updated_at.asc()]
     if sort == "recently-modified":
-        # Freshest of data-publish OR settings-edit — the intuitive default.
-        return [func.coalesce(ViewORM.data_updated_at, ViewORM.updated_at).desc()]
+        # The later of data-publish and settings-edit — the intuitive default.
+        return [_last_change_expr().desc()]
+    if sort == "modified-asc":
+        # The same "last changed" the list's Updated column shows, oldest first.
+        return [_last_change_expr().asc()]
+    # A–Z as people read it: "apple" sits beside "Apple", not after "Zebra".
+    by_name = func.lower(ViewORM.name)
     if sort == "az":
-        return [ViewORM.name.asc()]
+        return [by_name.asc()]
     if sort == "za":
-        return [ViewORM.name.desc()]
+        return [by_name.desc()]
+    # Equal likes fall back to the last change, settings or data, as the list's
+    # Updated column shows it.
     if sort == "popular":
-        # Correlated favourite-count subquery so popularity sorts across the
-        # whole result set (not the loaded page) without reshaping the joins.
-        fav_count = (
-            select(func.count(ViewFavouriteORM.id))
-            .where(ViewFavouriteORM.view_id == ViewORM.id)
-            .scalar_subquery()
-        )
-        return [fav_count.desc(), ViewORM.updated_at.desc()]
-    # Default (also covers the list-header column sorts refined client-side):
-    # settings-updated desc.
-    return [ViewORM.updated_at.desc()]
+        return [_favourite_count().desc(), _last_change_expr().desc()]
+    if sort == "likes-asc":
+        return [_favourite_count().asc(), _last_change_expr().desc()]
+    if sort in ("type-az", "type-za"):
+        label = case(_VIEW_TYPE_SORT_LABELS, value=ViewORM.view_type, else_=ViewORM.view_type)
+        return [label.asc() if sort == "type-az" else label.desc(), by_name.asc()]
+    if sort in ("owner-az", "owner-za"):
+        # Positions in name order (reversed for Z→A); a creator with no account sorts last.
+        if not rank:
+            return [by_name.asc()]
+        return [case(rank, value=ViewORM.created_by, else_=len(rank)).asc(), by_name.asc()]
+    if sort == "most-opened":
+        if not rank:
+            return [_last_change_expr().desc()]
+        return [case(rank, value=ViewORM.id, else_=0).desc(), _last_change_expr().desc()]
+    # Default (no sort, or one this list doesn't know): recently modified, as the
+    # endpoint documents — the later of a settings edit and a data publish.
+    return [_last_change_expr().desc()]
 
 
 async def count_views(session: AsyncSession, **filters) -> int:
@@ -2139,7 +2258,7 @@ async def list_views_filtered(
     select_query = _apply_view_filters(select(ViewORM), **filter_kwargs)
     select_query = (
         select_query
-        .order_by(*_view_order_by(sort))
+        .order_by(*_view_order_by(sort, await _sort_rank(session, sort, filter_kwargs)))
         .limit(limit)
         .offset(offset)
     )
@@ -2276,8 +2395,14 @@ async def get_view_facets(
     response = ViewFacetsResponse(tags=[], view_types=[], creators=[])
 
     if "tags" in fields:
-        # Parsed in Python since the column is a JSON string.
-        tag_counts: Counter = Counter({t: 0 for t in filters.get("tags") or ()})
+        # Parsed in Python since the column is a JSON string. Counted case-blind,
+        # as the tag filter matches (``PII`` finds ``pii``), once per view, under the
+        # first spelling met (a chosen tag keeps the reader's own).
+        tag_counts: Counter = Counter()
+        label: Dict[str, str] = {}
+        for t in filters.get("tags") or ():
+            label.setdefault(t.lower(), t)
+            tag_counts[t.lower()] += 0
         tag_rows = await session.execute(counted(
             select(ViewORM.tags).where(ViewORM.tags.isnot(None)), "tags",
         ))
@@ -2288,13 +2413,15 @@ async def get_view_facets(
                 continue
             if not isinstance(parsed, list):
                 continue
+            for key in {t.lower() for t in parsed if isinstance(t, str) and t}:
+                tag_counts[key] += 1
             for t in parsed:
                 if isinstance(t, str) and t:
-                    tag_counts[t] += 1
-        selected_tags = set(filters.get("tags") or ())
+                    label.setdefault(t.lower(), t)
+        selected_tags = {t.lower() for t in filters.get("tags") or ()}
         response.tags = [
-            ViewFacetValue(value=v, count=c)
-            for v, c in _capped(
+            ViewFacetValue(value=label[k], count=c)
+            for k, c in _capped(
                 list(tag_counts.items()), lambda x: (-x[1], x[0]),
                 lambda x: x[0] in selected_tags,
             )
@@ -2466,6 +2593,7 @@ async def get_view_stats(
     deleted_only: bool = False,
     attention_only: bool = False,
     readable=None,
+    recent_since: Optional[str] = None,
 ) -> ViewCatalogStats:
     """Compute the Explorer stats bar numbers for a given filter set.
 
@@ -2517,16 +2645,19 @@ async def get_view_stats(
     total_result = await session.execute(total_query)
     total = total_result.scalar_one() or 0
 
-    # Recently added — same filters plus a created_after overlay.
-    seven_days_ago = (
+    # Recently added — same filters plus a created_after overlay. From the
+    # caller's own cutoff when it sends one: the Explorer's Recent list holds its
+    # "seven days ago" from when the page opened, and the tile must count that
+    # list, not a window that slides on with every refetch.
+    since = recent_since or (
         datetime.now(timezone.utc) - timedelta(days=7)
     ).isoformat()
     # Caller may already have a stricter created_after; use the later
     # of the two so we never broaden what they asked for.
     effective_created_after = (
-        max(created_after, seven_days_ago)
+        max(created_after, since)
         if created_after
-        else seven_days_ago
+        else since
     )
     recent_kwargs = {**filter_kwargs, "created_after": effective_created_after}
     recent_query = _apply_view_filters(
@@ -2545,9 +2676,10 @@ async def get_view_stats(
     attention_result = await session.execute(attention_query)
     needs_attention = attention_result.scalar_one() or 0
 
-    # Last activity — MAX(updated_at) across the same filtered set.
+    # Last activity across the same filtered set: the later of a settings edit and
+    # a data publish, which is what the cards show.
     last_activity_query = _apply_view_filters(
-        select(func.max(ViewORM.updated_at)),
+        select(func.max(_last_change_expr())),
         **filter_kwargs,
     )
     last_activity_result = await session.execute(last_activity_query)
@@ -2587,6 +2719,41 @@ async def count_views_grouped(
     return {value: int(n) for value, n in rows.all()}
 
 
+async def count_views_by_scope(
+    session: AsyncSession,
+    *,
+    readable=None,
+    workspace_ids: Optional[Sequence[str]] = None,
+    data_source_ids: Optional[Sequence[str]] = None,
+) -> Tuple[int, Dict[str, int], Dict[str, int]]:
+    """Live views the caller can read: ``(total, by workspace, by data source)``.
+
+    One GROUP BY over (workspace, data source), counted through
+    ``_apply_view_filters`` like ``count_views_grouped``, and summed both ways
+    here: a view has one of each, so the sums are exact. ``workspace_ids`` /
+    ``data_source_ids`` narrow what is counted — all three numbers.
+    """
+    query = select(
+        ViewORM.workspace_id, ViewORM.data_source_id, func.count(func.distinct(ViewORM.id)),
+    )
+    for column, ids in ((ViewORM.workspace_id, workspace_ids), (ViewORM.data_source_id, data_source_ids)):
+        if ids is not None:
+            if not ids:
+                return 0, {}, {}
+            query = query.where(column.in_(list(ids)))
+    rows = await session.execute(_apply_view_filters(
+        query.group_by(ViewORM.workspace_id, ViewORM.data_source_id), readable=readable,
+    ))
+    total, by_ws, by_ds = 0, {}, {}
+    for ws_id, ds_id, n in rows.all():
+        total += n
+        if ws_id:
+            by_ws[ws_id] = by_ws.get(ws_id, 0) + n
+        if ds_id:
+            by_ds[ds_id] = by_ds.get(ds_id, 0) + n
+    return total, by_ws, by_ds
+
+
 
 async def set_context_model_version(
     session: AsyncSession, view_id: str, version: int, *, user_id: Optional[str] = None,
@@ -2603,6 +2770,50 @@ async def set_context_model_version(
         return None
     await session.refresh(row)
     return await _to_enriched_response(session, row, user_id)
+
+
+async def touch_views_data_updated(
+    session: AsyncSession, ds_id: str, actor: Optional[str], *,
+    summary: str = "Underlying data updated", changes: Optional[dict] = None,
+) -> int:
+    """Stamp ``data_updated_at``/``data_updated_by`` on every live view that reads
+    data source ``ds_id``, and record a ``data_changed`` activity on each (the
+    timeline's Data channel). Returns how many views it stamped; the caller commits.
+
+    The views that read it are its own and, when it is its workspace's default,
+    the views with no data source of their own there — they read it too
+    (``SourceKindSets.kind_for``), and missed every publish while only the
+    first kind was stamped. ``updated_at`` is self-assigned so the column's
+    ``onupdate`` does not fire: data freshness must not pose as a settings edit
+    (the whole reason the two are separate). ``actor`` is None for a change made
+    outside this app, which nobody here published."""
+    from backend.app.db.repositories import data_source_repo, view_activity_repo
+
+    reads = ViewORM.data_source_id == ds_id
+    ds = await session.get(WorkspaceDataSourceORM, ds_id)
+    if ds is not None:
+        defaults = await data_source_repo.default_data_source_ids(session, [ds.workspace_id])
+        if defaults.get(ds.workspace_id) == ds_id:
+            reads = or_(reads, and_(
+                ViewORM.data_source_id.is_(None), ViewORM.workspace_id == ds.workspace_id,
+            ))
+    live = and_(reads, ViewORM.deleted_at.is_(None))
+    # Snapshot the affected views BEFORE the bulk update, for their activity rows.
+    affected = (await session.execute(select(ViewORM.id, ViewORM.workspace_id).where(live))).all()
+    if not affected:
+        return 0
+    await session.execute(
+        update(ViewORM).where(live)
+        .values(data_updated_at=datetime.now(timezone.utc).isoformat(), data_updated_by=actor,
+                updated_at=ViewORM.updated_at)
+        .execution_options(synchronize_session=False)
+    )
+    for view_id, workspace_id in affected:
+        await view_activity_repo.record_view_activity(
+            session, view_id=view_id, workspace_id=workspace_id,
+            action="data_changed", actor=actor, summary=summary, changes=changes,
+        )
+    return len(affected)
 
 
 async def last_built_from(session: AsyncSession, user_id: str, template_ids: Sequence[str]) -> Dict[str, str]:
@@ -2707,7 +2918,7 @@ async def list_popular_views(
         row = row_tuple[0]
         fav_count = row_tuple[1] or 0
         ws_name = await _get_workspace_name(session, row.workspace_id)
-        ds_name = await _get_data_source_name(session, row.data_source_id)
+        ds_name, ds_class, ds_trust = await _get_data_source_facts(session, row.data_source_id)
         cm_name = await _get_context_model_name(session, row.context_model_id, user_id)
         # The data publisher too, in the same lookup: without it this path showed
         # every trail without its last publisher, unlike the batched one.
@@ -2727,6 +2938,8 @@ async def list_popular_views(
             config_override=followed.get(row.id),
             workspace_name=ws_name,
             data_source_name=ds_name,
+            data_source_classification=ds_class,
+            data_source_trust_status=ds_trust,
             context_model_name=cm_name,
             created_by_name=creator_name,
             created_by_email=creator_email,

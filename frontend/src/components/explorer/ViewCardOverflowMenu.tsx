@@ -2,10 +2,16 @@
  * ViewCardOverflowMenu — "..." overflow menu on view cards with
  * lifecycle actions: Delete, Change Visibility, Share — and, for a Context
  * View, keeping its layers as a layout template.
+ *
+ * The menu is an AnchoredPanel: the card is `overflow-hidden`, and a menu taller
+ * than the card (any card once Versions, Export and the rest are on, and every
+ * card in the visibility panel) was cut off at the card's edge with its last
+ * options out of reach.
  */
 import { useState, useRef, useEffect, useCallback, useContext } from 'react'
 import {
   MoreHorizontal, Pencil, Trash2, Share2, Eye, History, Settings2, Loader2, FileDown, FileUp, Milestone, LayoutTemplate,
+  MessageCircleQuestion,
 } from 'lucide-react'
 import {
   buildVisibilityOptions, visibilityDescription, VISIBILITY_ACCENT,
@@ -23,6 +29,9 @@ import { ViewEditorContext } from '@/components/layout/viewEditorContext'
 import { SaveAsTemplateDialog } from '@/components/templates/SaveAsTemplateDialog'
 import { useLayoutTemplatesEnabled } from '@/hooks/useLayoutTemplates'
 import type { ViewLayerConfig } from '@/types/schema'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
+import { useFeature } from '@/store/features'
+import { useDiscussionsDrawer } from '@/features/discussions/drawerStore'
 
 interface ViewCardOverflowMenuProps {
   viewId: string
@@ -67,6 +76,8 @@ export function ViewCardOverflowMenu({
   const [versionsOpen, setVersionsOpen] = useState(false)
   const [savingAsTemplate, setSavingAsTemplate] = useState(false)
   const templatesOn = useLayoutTemplatesEnabled()
+  const conversations = useFeature('conversationsEnabled')
+  const openQuestions = useDiscussionsDrawer((s) => s.open)
   const portability = useViewPortability()
   const exportEnabled = portability.canExport
   // Updating a view from a file runs in the wizard, which only exists inside the app layout.
@@ -161,15 +172,18 @@ export function ViewCardOverflowMenu({
       )}
       <button
         onClick={e => { e.preventDefault(); e.stopPropagation(); setIsOpen(!isOpen) }}
+        aria-haspopup="menu"
+        aria-expanded={isOpen}
         className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 transition-colors duration-150"
       >
         <MoreHorizontal className="w-4 h-4 text-ink-muted" />
       </button>
 
       {isOpen && (
-        <div
+        <AnchoredPanel
+          align="end"
           className={cn(
-            'absolute right-0 top-full mt-1 py-1 z-50',
+            'py-1 custom-scrollbar',
             visibilitySubmenu ? 'w-72' : 'w-52',
             'bg-white dark:bg-slate-900 rounded-2xl shadow-lg',
             'border border-glass-border',
@@ -233,6 +247,16 @@ export function ViewCardOverflowMenu({
                 <History className="w-3.5 h-3.5" />
                 Activity
               </button>
+              {conversations && (
+                <button
+                  onClick={() => { setIsOpen(false); openQuestions({ subject: { type: 'view', id: viewId, name: viewName }, compose: true }) }}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-sm font-medium text-ink-muted hover:text-ink hover:bg-black/5 dark:hover:bg-white/5 transition-colors duration-150 rounded-xl mx-0.5"
+                  style={{ width: 'calc(100% - 4px)' }}
+                >
+                  <MessageCircleQuestion className="w-3.5 h-3.5" />
+                  Ask a question
+                </button>
+              )}
               {portability.versions && (
                 <button
                   onClick={() => { setVersionsOpen(true); setIsOpen(false) }}
@@ -372,7 +396,7 @@ export function ViewCardOverflowMenu({
               </button>
             </>
           )}
-        </div>
+        </AnchoredPanel>
       )}
     </div>
   )

@@ -41,13 +41,20 @@ describe('fieldChanges', () => {
 })
 
 describe('sentenceFor', () => {
+  it('names a relationship type as the view does, else spells it out', () => {
+    const created = change({ type: 'create_edge', after: { source: 'urn:orders', target: 'urn:sales', edgeType: 'DATA_FLOWS_TO' } })
+    expect(text(sentenceFor(created, lookup))).toBe('Connected Orders → Sales as data flows to')
+    expect(text(sentenceFor(created, { ...lookup, relationshipName: () => 'Copies into' })))
+      .toBe('Connected Orders → Sales as copies into')
+  })
+
   it('says each kind of change in words', () => {
     expect(text(sentenceFor(change({ type: 'rename_entity', before: { label: 'orders' }, after: { label: 'Orders v2' } }), lookup)))
       .toBe('Renamed orders to Orders v2')
     expect(text(sentenceFor(change({ type: 'create_entity', after: { displayName: 'Refunds', parentUrn: 'urn:db' } }), lookup)))
       .toBe('Added Refunds inside Warehouse')
     expect(text(sentenceFor(change({ type: 'create_edge', after: { source: 'urn:orders', target: 'urn:sales', edgeType: 'FEEDS' } }), lookup)))
-      .toBe('Connected Orders → Sales as FEEDS')
+      .toBe('Connected Orders → Sales as feeds')
     expect(text(sentenceFor(change({ type: 'delete_edge', before: { edge: { source: 'urn:orders', target: 'urn:sales' } } }), lookup)))
       .toBe('Disconnected Orders → Sales')
     expect(text(sentenceFor(change({
@@ -55,6 +62,15 @@ describe('sentenceFor', () => {
     }), lookup))).toBe('Deleted Orders — with 3 items inside it and 2 relationships')
     expect(text(sentenceFor(change({ type: 'move_entity', after: { childId: 'urn:orders', parentId: 'urn:db' } }), lookup)))
       .toBe('Moved Orders inside Warehouse')
+    expect(text(sentenceFor(change({ type: 'reverse_edge', before: { edge: { source: 'urn:orders', target: 'urn:sales' } } }), lookup)))
+      .toBe('Reversed Orders → Sales — it now runs from Sales to Orders')
+  })
+
+  it('names an end the canvas has not loaded by its id’s readable tail, never the raw urn', () => {
+    const groups = buildReviewGroups([change({ type: 'delete_edge', before: { edge: { source: 'urn:li:dataset:orders_raw', target: 'urn:sales' } } })], lookup)
+    expect(groups[0].name).toBe('orders_raw → Sales')
+    expect(groups[0].ends?.sourceName).toBe('orders_raw')
+    expect(text(groups[0].sentence)).toBe('Disconnected orders_raw → Sales')
   })
 
   it('falls back to the change’s own summary when it carries too little to say more', () => {
@@ -79,7 +95,14 @@ describe('buildReviewGroups', () => {
       ['layout', 'a summary', 'modified', 1],
     ])
     expect(groups[0].typeId).toBe('table')
-    expect(describeScope(groups)).toBe('2 entities, 1 relationship and 1 layout change')
+    // A relationship keeps its ends by id, so its row can say where each sits — named and typed.
+    expect(groups[2].ends).toEqual({
+      source: 'urn:orders', target: 'urn:sales', sourceName: 'Orders', targetName: 'Sales', sourceType: 'dataset', targetType: 'dataset',
+    })
+    expect(groups[1].ends).toBeUndefined()
+    expect(describeScope(groups)).toBe('3 data changes (every view) and 1 view change (only this view)')
+    expect(describeScope(groups.slice(0, 1), 'this view and 3 others on Retail')).toBe('1 data change (this view and 3 others on Retail)')
+    expect(describeScope(groups.slice(3))).toBe('1 view change (only this view)')
   })
 
   it('suggests a publish title from the first change', () => {

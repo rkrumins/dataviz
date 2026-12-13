@@ -29,6 +29,8 @@ export interface CreateViewRequest {
     contextModelVersion?: number
     visibility?: ViewVisibility
     tags?: string[]
+    /** A Context View's `config.coverage`: whether it is meant to show everything in its source. */
+    coverage?: 'complete' | 'specialised'
 }
 
 export interface UpdateViewRequest {
@@ -44,6 +46,9 @@ export interface UpdateViewRequest {
     contextModelVersion?: number
     visibility?: ViewVisibility
     tags?: string[]
+    /** Sent on its own, beside the config (the server writes it over whatever the config says).
+     *  Left out, the view keeps its own. */
+    coverage?: 'complete' | 'specialised'
 }
 
 export interface ViewServiceResult<T> {
@@ -119,7 +124,7 @@ function buildViewConfig(
  * Published row but not the layout or scope, so its response carries the
  * base layout. On a draft the store holds the draft's layout, and the canvas
  * saves the store into the draft on its next gesture, so the store's own
- * layout and scope are kept.
+ * layout and scope are kept, with the draft they're from (`layoutBranchId`).
  */
 function withStoredLayout(viewConfig: ViewConfiguration): ViewConfiguration {
     const existing = useSchemaStore.getState().schema?.views.find((v) => v.id === viewConfig.id)
@@ -128,6 +133,7 @@ function withStoredLayout(viewConfig: ViewConfiguration): ViewConfiguration {
         ...viewConfig,
         layout: { ...viewConfig.layout, referenceLayout: existing.layout?.referenceLayout },
         content: { ...viewConfig.content, entityScope: existing.content?.entityScope },
+        layoutBranchId: existing.layoutBranchId,
     }
 }
 
@@ -149,7 +155,7 @@ class ViewServiceImpl {
                 workspaceId: request.workspaceId,
                 dataSourceId: request.dataSourceId,
                 viewType: request.layoutType,
-                config: buildViewConfig(request),
+                config: { ...buildViewConfig(request), ...(request.coverage && { coverage: request.coverage }) },
                 visibility: request.visibility ?? 'private',
                 tags: request.tags,
             })
@@ -189,6 +195,7 @@ class ViewServiceImpl {
                 ...(request.layoutType && { viewType: request.layoutType }),
                 config: buildViewConfig(request, base),
                 tags: request.tags,
+                coverage: request.coverage,
             })
 
             if (request.visibility && request.visibility !== result.visibility) {

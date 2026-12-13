@@ -18,28 +18,40 @@
  */
 import { useState } from 'react'
 import {
+    Activity,
+    AlertTriangle,
     ArrowRightLeft,
+    AtSign,
     Bell,
     Building2,
     CalendarClock,
     CheckCheck,
     CheckCircle2,
+    CircleSlash,
     ClipboardCheck,
     Clock,
+    Database,
+    Eye,
     GitMerge,
     GitPullRequestArrow,
+    Globe,
+    Hand,
     KeyRound,
     KeySquare,
     LayoutTemplate,
     Lock,
     Megaphone,
+    MessageCircleQuestion,
     MessageSquare,
+    MessagesSquare,
     Share2,
+    Reply,
     RotateCcw,
     ShieldAlert,
     Sparkles,
     Trash2,
     Undo2,
+    UserCheck,
     UserMinus,
     UserPlus,
     XCircle,
@@ -51,6 +63,8 @@ import { useInbox } from '@/hooks/useInbox'
 import { formatUtc, timeAgo } from '@/lib/timeAgo'
 import type { InboxItem } from '@/services/inboxService'
 import { cn } from '@/lib/utils'
+import { UserAvatar } from '@/components/ui/UserAvatar'
+import { useFeature } from '@/store/features'
 
 interface KindVisual {
     Icon: LucideIcon
@@ -135,6 +149,105 @@ const KIND_VISUALS: Record<string, KindVisual> = {
         icon: 'text-emerald-500',
         tile: 'bg-emerald-500/10',
     },
+    // Asking for a workspace of one's own: the ask (and an answer to a question) reaches the
+    // platform team; approval, a question or a no reaches the person who asked.
+    'workspace_request.submitted': {
+        Icon: Building2,
+        icon: 'text-violet-500',
+        tile: 'bg-violet-500/10',
+    },
+    'workspace_request.resubmitted': {
+        Icon: Building2,
+        icon: 'text-violet-500',
+        tile: 'bg-violet-500/10',
+    },
+    'workspace_request.approved': {
+        Icon: CheckCircle2,
+        icon: 'text-emerald-500',
+        tile: 'bg-emerald-500/10',
+    },
+    'workspace_request.sent_back': {
+        Icon: Clock,
+        icon: 'text-amber-500',
+        tile: 'bg-amber-500/10',
+    },
+    // A request for a workspace left waiting: brought up to the approvers, then further.
+    'workspace_request.reminder': {
+        Icon: Clock,
+        icon: 'text-amber-500',
+        tile: 'bg-amber-500/10',
+    },
+    'workspace_request.escalated': {
+        Icon: ShieldAlert,
+        icon: 'text-amber-500',
+        tile: 'bg-amber-500/10',
+    },
+    // A workspace group to link to the identity provider: asked of the platform
+    // administrators, then linked or declined.
+    'idp_link.requested': {
+        Icon: KeyRound,
+        icon: 'text-violet-500',
+        tile: 'bg-violet-500/10',
+    },
+    'idp_link.linked': {
+        Icon: KeyRound,
+        icon: 'text-emerald-500',
+        tile: 'bg-emerald-500/10',
+    },
+    'idp_link.declined': {
+        Icon: XCircle,
+        icon: 'text-rose-500',
+        tile: 'bg-rose-500/10',
+    },
+    // A link left waiting: the platform administrators are reminded, then a last time.
+    'idp_link.reminder': {
+        Icon: Clock,
+        icon: 'text-amber-500',
+        tile: 'bg-amber-500/10',
+    },
+    'idp_link.escalated': {
+        Icon: ShieldAlert,
+        icon: 'text-amber-500',
+        tile: 'bg-amber-500/10',
+    },
+    'workspace_request.declined': {
+        Icon: XCircle,
+        icon: 'text-rose-500',
+        tile: 'bg-rose-500/10',
+    },
+    // Asking for data in a workspace: the ask reaches the platform team and the workspace's
+    // admins; taking it on, connecting it or declining it reaches the person who asked.
+    'data_request.submitted': {
+        Icon: Database,
+        icon: 'text-indigo-500',
+        tile: 'bg-indigo-500/10',
+    },
+    'data_request.started': {
+        Icon: Hand,
+        icon: 'text-sky-500',
+        tile: 'bg-sky-500/10',
+    },
+    'data_request.connected': {
+        Icon: CheckCircle2,
+        icon: 'text-emerald-500',
+        tile: 'bg-emerald-500/10',
+    },
+    'data_request.declined': {
+        Icon: XCircle,
+        icon: 'text-rose-500',
+        tile: 'bg-rose-500/10',
+    },
+    // A request for data left waiting: brought up to the workspace's admins, then to the platform team.
+    'data_request.reminder': {
+        Icon: Clock,
+        icon: 'text-amber-500',
+        tile: 'bg-amber-500/10',
+    },
+    'data_request.escalated': {
+        Icon: ShieldAlert,
+        icon: 'text-amber-500',
+        tile: 'bg-amber-500/10',
+    },
     // A request nobody has answered, brought up again — then to the Org Admins.
     'access_request.reminder': {
         Icon: Clock,
@@ -202,6 +315,12 @@ const KIND_VISUALS: Record<string, KindVisual> = {
         icon: 'text-slate-500',
         tile: 'bg-slate-500/10',
     },
+    // A source's counts jumped or fell far more than usual at its last refresh.
+    'insights.counts_anomaly': {
+        Icon: Activity,
+        icon: 'text-amber-500',
+        tile: 'bg-amber-500/10',
+    },
     'data_source.moved': {
         Icon: ArrowRightLeft,
         icon: 'text-indigo-500',
@@ -249,6 +368,12 @@ const KIND_VISUALS: Record<string, KindVisual> = {
         icon: 'text-indigo-500',
         tile: 'bg-indigo-500/10',
     },
+    // A graph you watch, or an entity in it, has a new version.
+    'watch.new_version': {
+        Icon: Eye,
+        icon: 'text-indigo-500',
+        tile: 'bg-indigo-500/10',
+    },
     // A review you are part of: you were asked to review it, it was
     // approved, sent back for changes, commented on, merged, or closed.
     'review.requested': {
@@ -280,6 +405,113 @@ const KIND_VISUALS: Record<string, KindVisual> = {
         Icon: XCircle,
         icon: 'text-slate-500',
         tile: 'bg-slate-500/10',
+    },
+    // A review's discussion: you were mentioned, someone replied in a thread
+    // you are in, or commented on a review you are part of.
+    'review.mention': {
+        Icon: AtSign,
+        icon: 'text-violet-500',
+        tile: 'bg-violet-500/10',
+    },
+    'review.reply': {
+        Icon: Reply,
+        icon: 'text-sky-500',
+        tile: 'bg-sky-500/10',
+    },
+    'review.comment': {
+        Icon: MessageSquare,
+        icon: 'text-sky-500',
+        tile: 'bg-sky-500/10',
+    },
+    // Part of a draft you worked on was published; the rest stays on it.
+    'draft.returned': {
+        Icon: GitMerge,
+        icon: 'text-teal-500',
+        tile: 'bg-teal-500/10',
+    },
+    // A view in your workspace was published to everyone signed in.
+    'view.published': {
+        Icon: Globe,
+        icon: 'text-emerald-500',
+        tile: 'bg-emerald-500/10',
+    },
+    // Questions about a view or a data source: one asked of you, a mention,
+    // a reply, an answer accepted, a question closed by someone else, one
+    // still waiting (to the people asked, then to the admins), a new one on
+    // something you watch — and being named one of a source's data contacts.
+    'discussion.asked': {
+        Icon: MessageCircleQuestion,
+        icon: 'text-amber-500',
+        tile: 'bg-amber-500/10',
+    },
+    'discussion.mentioned': {
+        Icon: AtSign,
+        icon: 'text-violet-500',
+        tile: 'bg-violet-500/10',
+    },
+    'discussion.replied': {
+        Icon: MessageSquare,
+        icon: 'text-sky-500',
+        tile: 'bg-sky-500/10',
+    },
+    'discussion.answered': {
+        Icon: CheckCircle2,
+        icon: 'text-emerald-500',
+        tile: 'bg-emerald-500/10',
+    },
+    'discussion.closed': {
+        Icon: XCircle,
+        icon: 'text-slate-500',
+        tile: 'bg-slate-500/10',
+    },
+    'discussion.reminder': {
+        Icon: Clock,
+        icon: 'text-amber-500',
+        tile: 'bg-amber-500/10',
+    },
+    'discussion.escalated': {
+        Icon: ShieldAlert,
+        icon: 'text-amber-500',
+        tile: 'bg-amber-500/10',
+    },
+    'discussion.watched': {
+        Icon: Eye,
+        icon: 'text-sky-500',
+        tile: 'bg-sky-500/10',
+    },
+    'data_source.contact_added': {
+        Icon: UserCheck,
+        icon: 'text-indigo-500',
+        tile: 'bg-indigo-500/10',
+    },
+    // A bulk property change you started on a draft (an undo too): it
+    // finished after a minute or more, it failed, or someone else stopped it.
+    // The glyphs its row in the draft's Changes panel shows.
+    property_job_completed: {
+        Icon: CheckCircle2,
+        icon: 'text-emerald-500',
+        tile: 'bg-emerald-500/10',
+    },
+    property_job_failed: {
+        Icon: AlertTriangle,
+        icon: 'text-rose-500',
+        tile: 'bg-rose-500/10',
+    },
+    property_job_cancelled: {
+        Icon: CircleSlash,
+        icon: 'text-slate-500',
+        tile: 'bg-slate-500/10',
+    },
+    // An import you started: it finished after a minute or more, or it failed.
+    import_completed: {
+        Icon: CheckCircle2,
+        icon: 'text-emerald-500',
+        tile: 'bg-emerald-500/10',
+    },
+    import_failed: {
+        Icon: AlertTriangle,
+        icon: 'text-rose-500',
+        tile: 'bg-rose-500/10',
     },
     'reconcile.suspended': {
         Icon: ShieldAlert,
@@ -386,6 +618,7 @@ export function InboxBell() {
     const [isOpen, setIsOpen] = useState(false)
     const navigate = useNavigate()
     const { items, unread, isLoading, markAllRead, markRead } = useInbox()
+    const conversations = useFeature('conversationsEnabled')
 
     const handleOpenItem = (item: InboxItem) => {
         // Only spend a request when there is something to change. Re-marking
@@ -427,8 +660,9 @@ export function InboxBell() {
 
             <Popover.Portal>
                 <Popover.Content
-                    className="w-80 bg-canvas-elevated border border-glass-border rounded-xl shadow-lg overflow-hidden z-50 animate-in fade-in zoom-in-95 data-[side=bottom]:slide-in-from-top-2"
+                    className="w-80 flex flex-col max-h-[var(--radix-popover-content-available-height)] bg-canvas-elevated border border-glass-border rounded-xl shadow-lg overflow-hidden z-50 animate-in fade-in zoom-in-95 data-[side=bottom]:slide-in-from-top-2"
                     sideOffset={8}
+                    collisionPadding={8}
                     align="end"
                 >
                     {/* Header */}
@@ -446,7 +680,7 @@ export function InboxBell() {
                     </div>
 
                     {/* Content */}
-                    <div className="max-h-[60vh] overflow-y-auto custom-scrollbar">
+                    <div className="max-h-[60vh] min-h-0 flex-1 overflow-y-auto custom-scrollbar">
                         {isLoading ? (
                             <div className="px-4 py-6 text-center">
                                 <div className="w-5 h-5 border-2 border-accent-lineage/30 border-t-accent-lineage rounded-full animate-spin mx-auto" />
@@ -472,6 +706,18 @@ export function InboxBell() {
                             </div>
                         )}
                     </div>
+
+                    {/* Questions and their replies live on as conversations: all of them, in one place. */}
+                    {conversations && (
+                        <button
+                            type="button"
+                            onClick={() => { setIsOpen(false); navigate('/conversations') }}
+                            className="w-full flex items-center justify-center gap-1.5 px-4 py-2.5 border-t border-glass-border text-xs font-semibold text-ink-secondary hover:text-accent-lineage hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors"
+                        >
+                            <MessagesSquare className="w-3.5 h-3.5" aria-hidden />
+                            All conversations
+                        </button>
+                    )}
                 </Popover.Content>
             </Popover.Portal>
         </Popover.Root>
@@ -489,6 +735,8 @@ function InboxRow({
 }) {
     const { Icon, icon, tile } = visualFor(item.kind)
     const isUnread = !item.readAt
+    // A conversation is a person talking to you: their face, with what they did as a badge.
+    const person = item.resourceType === 'discussion' && item.actorId
 
     return (
         <div
@@ -502,9 +750,20 @@ function InboxRow({
             tabIndex={0}
             onKeyDown={(e) => e.key === 'Enter' && onClick()}
         >
-            <div className={cn('w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5', tile)}>
-                <Icon className={cn('w-3.5 h-3.5', icon)} />
-            </div>
+            {person ? (
+                <span className="relative shrink-0 mt-0.5" data-testid="inbox-actor-avatar">
+                    <UserAvatar userId={item.actorId} name={item.actorName || 'Someone'} className="w-7 h-7 text-[10px] font-bold" />
+                    <span className="absolute -bottom-1 -right-1 rounded-full bg-canvas-elevated p-px">
+                        <span className={cn('w-3.5 h-3.5 rounded-full flex items-center justify-center', tile)}>
+                            <Icon className={cn('w-2.5 h-2.5', icon)} />
+                        </span>
+                    </span>
+                </span>
+            ) : (
+                <div className={cn('w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5', tile)}>
+                    <Icon className={cn('w-3.5 h-3.5', icon)} />
+                </div>
+            )}
 
             <div className="min-w-0 flex-1">
                 <p

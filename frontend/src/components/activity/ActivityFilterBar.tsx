@@ -35,6 +35,7 @@ import { ChoicePill } from './ChoicePill'
 import { CATEGORY_META, LENSES, WORKSPACE_LENS_IDS, isPersonId } from './activityMeta'
 import type { ActivityParams } from './useActivityParams'
 import { useDebouncedCommit, useSuggestions } from './useSuggestions'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 /** Names for ids the URL carries — gathered from what is on screen. */
 export type ActivityNames = Record<string, string>
@@ -98,10 +99,11 @@ function PersonField({ params, people }: { params: ActivityParams; people: Activ
                 )}
             </label>
             {open && (
-                <div
+                <AnchoredPanel
                     {...list.listProps}
                     aria-label="People active in this range"
-                    className="absolute left-0 top-full z-30 mt-1.5 w-72 overflow-hidden rounded-xl border border-glass-border bg-canvas-elevated p-1.5 shadow-xl"
+                    offset={6}
+                    className="w-72 overflow-hidden rounded-xl border border-glass-border bg-canvas-elevated p-1.5 shadow-xl"
                 >
                     <p role="presentation" className="px-2 pb-1 pt-1 text-[10px] font-bold uppercase tracking-[0.14em] text-ink-muted">
                         Active in this range
@@ -131,7 +133,7 @@ function PersonField({ params, people }: { params: ActivityParams; people: Activ
                             </div>
                         )
                     })}
-                </div>
+                </AnchoredPanel>
             )}
         </div>
     )

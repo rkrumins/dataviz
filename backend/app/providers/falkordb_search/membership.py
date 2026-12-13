@@ -24,9 +24,14 @@ nothing about one entity on its own, so a rule using them is refused
 A property a node keeps raw (``propertiesRaw``) is answered as a search
 answers it (``raw_properties``): the batch's raw JSON is read first, when
 the graph keeps anything raw.
+
+A rule that styles relationships — a Connections search — is asked about
+the relationships on screen instead (``evaluate_edge_membership``), by the
+Connections search's own statement.
 """
 from __future__ import annotations
 
+import dataclasses
 import time
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -35,7 +40,11 @@ from backend.app.providers.falkordb_deep_search import (
     _sanitize_label,
     _searchable_labels,
 )
-from backend.app.providers.falkordb_search.plan import _labels_in_scope, _quote, _rel
+from backend.app.providers.falkordb_provider import (
+    _ident_match, _ident_of, _identity_mapped, _identity_str, _pinned_identity,
+)
+from backend.app.providers.falkordb_search.edges import _ends, _far_scope, edge_context, edge_match
+from backend.app.providers.falkordb_search.plan import Unit, _ids_of, _labels_in_scope, _quote, _rel
 from backend.app.providers.falkordb_search.session import store_for
 from backend.app.providers.falkordb_search.raw_properties import (
     RawLeaf, answered, empty_params, evaluate_rows, graph_raw_labels, probe_condition,
@@ -44,7 +53,7 @@ from backend.app.services.deep_search import CompileError
 from backend.app.services.native_query.parse_cost import (
     MAX_PARSE_COST, grouped, operand, parse_cost,
 )
-from backend.common.models.search import SearchScope
+from backend.common.models.search import SearchQuery, SearchScope
 
 
 async def evaluate_membership(
@@ -94,7 +103,8 @@ async def evaluate_membership(
 
     # Each list its own variable: FalkorDB binds a name reused across pattern
     # comprehensions, and the second ``_ma`` list comes back empty.
-    anc = (", ".join(f"[(n)<-[:{_rel(containment)}*0..{d}]-(_ma{i}) | _ma{i}.urn]"
+    ident = _pinned_identity()
+    anc = (", ".join(f"[(n)<-[:{_rel(containment)}*0..{d}]-(_ma{i}) | {_ident_of(ident, f'_ma{i}')}]"
                      for i, d in enumerate(depths))
            if depths else "[]")
     width = max(1, len(depths))
@@ -110,19 +120,21 @@ async def evaluate_membership(
                 f"{operand(f'ANY(_mz IN [0] WHERE {answered(columns[i][1], raw_leaves, lists)})')} "
                 f"AS m{i}" for i in chunk)
             res = await run(
-                f"MATCH (n:`{_sanitize_label(label)}`) WHERE n.urn IN $_urns "
-                f"RETURN n.urn, labels(n), {anc if n == 0 else blank}, {flags}",
+                f"MATCH (n:`{_sanitize_label(label)}`) WHERE {_ident_match(ident, 'n', '_urns')} "
+                f"RETURN {_ident_of(ident, 'n')}, labels(n), {anc if n == 0 else blank}, {flags}",
                 {**params, **lists, "_urns": label_urns},
             )
             for row in res.result_set or []:
-                urn, node_labels, values = row[0], row[1], row[2 + width:]
+                # Identities as the client holds them: text.
+                urn, node_labels, values = _identity_str(row[0]), row[1], row[2 + width:]
                 seen = rows.get(urn)
                 if seen is None:
                     seen = rows[urn] = ({str(x).lower() for x in node_labels or []}, {},
                                         [False] * len(columns))
                 # A node read under two labels: the same answer, its ancestors once more.
                 for i, d in enumerate(depths):
-                    seen[1].setdefault(d, set()).update(a for a in row[2 + i] or [] if a)
+                    seen[1].setdefault(d, set()).update(
+                        a for a in map(_identity_str, row[2 + i] or []) if a)
                 for i, value in zip(chunk, values):
                     seen[2][i] = bool(value)
 
@@ -154,7 +166,8 @@ async def _raw_answers(run, label: str, urns: List[str], leaves: Sequence[RawLea
     if not leaves:
         return {}
     cond, params = probe_condition(leaves)
-    res = await run(f"MATCH (n:`{_sanitize_label(label)}`) WHERE n.urn IN $_urns AND {cond} "
+    res = await run(f"MATCH (n:`{_sanitize_label(label)}`) "
+                    f"WHERE {_ident_match(_pinned_identity(), 'n', '_urns')} AND {cond} "
                     "RETURN ID(n), n.propertiesRaw", {**params, "_urns": urns})
     return evaluate_rows(res.result_set or [], leaves)
 
@@ -242,15 +255,16 @@ async def _labels_of(run, labels: Sequence[str], urns: List[str]) -> Dict[str, L
     """Which label each URN is under, through the per-label urn index."""
     if not labels:
         return {}
+    ident = _pinned_identity()
     union = " UNION ALL ".join(
-        f"MATCH (n:`{_sanitize_label(lbl)}`) WHERE n.urn IN $_urns "
-        f"RETURN '{_quote(lbl)}' AS label, n.urn AS urn"
+        f"MATCH (n:`{_sanitize_label(lbl)}`) WHERE {_ident_match(ident, 'n', '_urns')} "
+        f"RETURN '{_quote(lbl)}' AS label, {_ident_of(ident, 'n')} AS urn"
         for lbl in labels
     )
     res = await run(union, {"_urns": urns})
     out: Dict[str, List[str]] = {}
     for label, urn in res.result_set or []:
-        out.setdefault(str(label), []).append(urn)
+        out.setdefault(str(label), []).append(_identity_str(urn))
     return out
 
 
@@ -259,6 +273,105 @@ def _containment(provider) -> Tuple[str, ...]:
         return tuple(sorted(provider._get_containment_edge_types()))
     except Exception:
         return ()
+
+
+async def evaluate_edge_membership(
+    provider, scope: SearchScope, items: Sequence[Tuple[str, Any]], edges: Sequence[Any],
+    *, run, timeout_s: float,
+) -> Dict[str, Any]:
+    """``{"matches": {item: [edge id…]}, "errors": {item: why}, "elapsedMs"}``: which of the
+    relationships on screen (``edges``: each its id and its ends' urns) each rule that styles
+    relationships — a Connections search — matches, inside the RESOLVED ``scope``.
+
+    Each rule is its Connections search's own statement (``edges.edge_match``), read from the
+    relationships' ends rather than the scope's units: one ``ids`` unit of their sources' node
+    IDs — found once, through the urn index of each label the scope reads, so an end of
+    another type is never one — the view's roots and the rule's own "inside" clamping it as
+    they clamp a unit, and each relationship sought among its source's edges by its id (one
+    stored without an id by its ends and type, as an edge read names it). ``either`` reads a
+    second pass from the targets, as the search does. The far end is held to the scope as the
+    search holds it (``edges._far_scope``); on the canvas (``visible``), both ends are."""
+    started = time.monotonic()
+    matches: Dict[str, List[str]] = {item_id: [] for item_id, _ in items}
+    errors: Dict[str, str] = {}
+    wanted: Dict[str, Any] = {}
+    for edge in edges:
+        wanted.setdefault(edge.id, edge)
+    if not wanted or not items:
+        return _result(matches, errors, started)
+    labels = await _searchable_labels(provider, timeout_s=timeout_s)
+    containment = _containment(provider)
+    visible = (set(scope.visible_urns or [])
+               if scope.scope_mode == "visible" and scope.visible_urns else None)
+    rooted = scope.scope_mode == "view" and bool(scope.root_urns) and bool(containment)
+    anchors = (labels if visible is not None or rooted
+               else _labels_in_scope(provider, labels, scope.entity_types))
+    ends = sorted({u for e in wanted.values() for u in (e.source, e.target)
+                   if visible is None or u in visible})
+    ids = await _node_ids(run, anchors, ends)
+    far = await _far_scope(run, provider, SearchQuery(predicate=items[0][1], scope=scope),
+                           labels, containment)
+    eids = list(wanted)
+    for item_id, predicate in items:
+        try:
+            ectx = edge_context(provider, SearchQuery(predicate=predicate, scope=scope),
+                                {"anchor": "source", **far})
+        except CompileError as exc:
+            errors[item_id] = str(exc)
+            continue
+        if not ectx.types:
+            continue                     # no edges of these types in the data source
+        clamps: Optional[List[List[int]]] = []
+        if containment:
+            for urns, _ in ectx.anchor_sets:
+                found = await _ids_of(run, labels, urns)
+                if not found:
+                    clamps = None        # nothing is inside roots that aren't there
+                    break
+                clamps.append(found)
+        if clamps is None:
+            continue
+        ectx = dataclasses.replace(ectx, anchor=dataclasses.replace(
+            ectx.anchor, clamp_depths=tuple(d for _, d in ectx.anchor_sets)))
+        hit: Set[str] = set()
+        for reverse in (False, True) if predicate.direction == "either" else (False,):
+            # The first pass reads each relationship from its source, the second from its target.
+            roots = sorted({ids[u] for e in wanted.values()
+                            for u in [e.target if reverse else e.source] if u in ids})
+            if not roots:
+                continue
+            unit = Unit("ids", roots=roots, reverse=reverse)
+            _, src, tgt = _ends(unit, ectx)
+            # The id an edge with none of its own is read under: its ends' identities.
+            ident = _pinned_identity()
+            s_of, t_of = _ident_of(ident, src), _ident_of(ident, tgt)
+            if _identity_mapped(ident):
+                s_of, t_of = f"toString({s_of})", f"toString({t_of})"
+            key = f"coalesce(toString(e.id), {s_of} + '|' + type(e) + '|' + {t_of})"
+            seek = " AND ".join(w for w in (grouped(ectx.edge_where) if ectx.edge_where else "",
+                                            f"{key} IN $_eids") if w)
+            cypher, params, _, _ = edge_match(unit, dataclasses.replace(ectx, edge_where=seek),
+                                              clamps)
+            params["_eids"] = eids
+            res = await run(f"{cypher} RETURN DISTINCT {key}", params)
+            hit.update(str(r[0]) for r in res.result_set or [] if r and r[0] is not None)
+        matches[item_id] = [eid for eid in eids if eid in hit]
+    return _result(matches, errors, started)
+
+
+async def _node_ids(run, labels: Sequence[str], urns: Sequence[str]) -> Dict[str, int]:
+    """Each of ``urns`` under one of ``labels``, by its node ID, through the labels' urn index."""
+    if not labels or not urns:
+        return {}
+    ident = _pinned_identity()
+    union = " UNION ALL ".join(
+        f"MATCH (r:`{_sanitize_label(lbl)}`) WHERE {_ident_match(ident, 'r', '_urns')} "
+        f"RETURN {_ident_of(ident, 'r')} AS urn, ID(r) AS id"
+        for lbl in labels
+    )
+    res = await run(union, {"_urns": list(urns)})
+    return {_identity_str(r[0]): int(r[1]) for r in res.result_set or []
+            if r and r[0] is not None and r[1] is not None}
 
 
 def _result(matches, errors, started) -> Dict[str, Any]:

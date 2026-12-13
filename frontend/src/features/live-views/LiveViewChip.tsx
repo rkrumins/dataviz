@@ -100,7 +100,7 @@ export function LiveViewChip({ view, canEdit }: { view: View; canEdit: boolean }
           sideOffset={8}
           align="start"
           collisionPadding={12}
-          className="z-50 w-[400px] max-w-[calc(100vw-24px)] max-h-[min(640px,calc(100vh-96px))] overflow-y-auto custom-scrollbar rounded-2xl border border-glass-border bg-canvas-elevated shadow-2xl shadow-black/20"
+          className="z-50 w-[400px] max-w-[calc(100vw-24px)] max-h-[min(640px,var(--radix-popover-content-available-height))] overflow-y-auto custom-scrollbar rounded-2xl border border-glass-border bg-canvas-elevated shadow-2xl shadow-black/20"
         >
           <LiveViewPanel view={view} status={status} canEdit={canEdit} />
         </Popover.Content>
@@ -129,7 +129,7 @@ function PausedChip() {
           sideOffset={8}
           align="start"
           collisionPadding={12}
-          className="z-50 w-[340px] max-w-[calc(100vw-24px)] rounded-2xl border border-glass-border bg-canvas-elevated shadow-2xl shadow-black/20 px-4 py-3 space-y-1.5 text-[12.5px] text-ink-muted"
+          className="z-50 w-[340px] max-w-[calc(100vw-24px)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-2xl border border-glass-border bg-canvas-elevated shadow-2xl shadow-black/20 px-4 py-3 space-y-1.5 text-[12.5px] text-ink-muted"
         >
           <p className="font-semibold text-ink">Updates paused</p>
           <p>

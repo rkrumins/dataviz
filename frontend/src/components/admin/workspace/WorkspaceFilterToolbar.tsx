@@ -16,6 +16,7 @@ import {
   ChevronDown,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -171,7 +172,7 @@ export function WorkspaceFilterToolbar({
           </button>
 
           {healthOpen && (
-            <div className="absolute right-0 mt-1 w-56 rounded-xl bg-canvas-elevated border border-glass-border shadow-lg z-10 py-1">
+            <AnchoredPanel align="end" className="w-56 rounded-xl bg-canvas-elevated border border-glass-border shadow-lg py-1">
               {HEALTH_OPTIONS.map(opt => {
                 const count = opt.key === 'all'
                   ? (healthCounts?.all ?? undefined)
@@ -202,7 +203,7 @@ export function WorkspaceFilterToolbar({
                   </button>
                 )
               })}
-            </div>
+            </AnchoredPanel>
           )}
         </div>
 
@@ -227,7 +228,7 @@ export function WorkspaceFilterToolbar({
           </button>
 
           {sortOpen && (
-            <div className="absolute right-0 mt-1 w-48 rounded-xl bg-canvas-elevated border border-glass-border shadow-lg z-10 py-1">
+            <AnchoredPanel align="end" className="w-48 rounded-xl bg-canvas-elevated border border-glass-border shadow-lg py-1">
               {SORT_OPTIONS.map(opt => (
                 <button
                   key={opt.key}
@@ -240,7 +241,7 @@ export function WorkspaceFilterToolbar({
                   {opt.label}
                 </button>
               ))}
-            </div>
+            </AnchoredPanel>
           )}
         </div>
 

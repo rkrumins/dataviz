@@ -53,7 +53,6 @@ from backend.common.models.graph import (
     GraphEdge,
     GraphNode,
     GraphSchemaStats,
-    LineageResult,
     NodeQuery,
     OntologyMetadata,
     TagSummary,
@@ -962,118 +961,6 @@ class SpannerProvider(GraphDataProvider):
             orphanCount=max(0, len(nodes) - root_count),
         )
 
-    # ----- Lineage --------------------------------------------------------
-
-    async def get_upstream(
-        self,
-        urn: str,
-        depth: int,
-        include_column_lineage: bool = False,
-        descendant_types: Optional[List[str]] = None,
-    ) -> LineageResult:
-        return await self._directional_lineage(urn, depth, direction="upstream")
-
-    async def get_downstream(
-        self,
-        urn: str,
-        depth: int,
-        include_column_lineage: bool = False,
-        descendant_types: Optional[List[str]] = None,
-    ) -> LineageResult:
-        return await self._directional_lineage(urn, depth, direction="downstream")
-
-    async def get_full_lineage(
-        self,
-        urn: str,
-        upstream_depth: int,
-        downstream_depth: int,
-        include_column_lineage: bool = False,
-        descendant_types: Optional[List[str]] = None,
-    ) -> LineageResult:
-        # TaskGroup (over plain gather) ensures that if one branch raises,
-        # the surviving sibling is awaited / cancelled cleanly before the
-        # exception propagates — combined with the seam's read_only=True
-        # cancellation contract, no worker thread is left holding a session.
-        async with asyncio.TaskGroup() as tg:
-            up_task = tg.create_task(
-                self._directional_lineage(urn, upstream_depth, direction="upstream")
-            )
-            down_task = tg.create_task(
-                self._directional_lineage(urn, downstream_depth, direction="downstream")
-            )
-        up, down = up_task.result(), down_task.result()
-        nodes_by_urn: Dict[str, GraphNode] = {n.urn: n for n in up.nodes}
-        for n in down.nodes:
-            nodes_by_urn.setdefault(n.urn, n)
-        edges_by_id: Dict[str, GraphEdge] = {e.id: e for e in up.edges}
-        for e in down.edges:
-            edges_by_id.setdefault(e.id, e)
-        return LineageResult(
-            nodes=list(nodes_by_urn.values()),
-            edges=list(edges_by_id.values()),
-            upstreamUrns=up.upstream_urns,
-            downstreamUrns=down.downstream_urns,
-            totalCount=len(nodes_by_urn),
-            hasMore=False,
-        )
-
-    async def _directional_lineage(
-        self, urn: str, depth: int, direction: str,
-    ) -> LineageResult:
-        await self._ensure_connected()
-        self._require_gql()
-        safe_depth = max(1, min(_DEFAULT_MAX_QUANTIFIER_DEPTH, _safe_int(depth, default=3, max_value=_DEFAULT_MAX_QUANTIFIER_DEPTH)))
-        ltypes = self._resolved_lineage_types or []
-        # Direction shapes the GQL pattern arrows.
-        if direction == "upstream":
-            pattern = "(focus:Entity {urn: @urn})<-[e]-{1," + str(safe_depth) + "}(other:Entity)"
-        else:
-            pattern = "(focus:Entity {urn: @urn})-[e]->{1," + str(safe_depth) + "}(other:Entity)"
-        gql = (
-            f"GRAPH {self._graph_name}\n"
-            # ``ANY SHORTEST`` short-circuits BFS once the first shortest
-            # path between focus and ``other`` is found. The path variable
-            # binding is intentionally omitted -- we use the edge sequence
-            # ``e`` directly. Spanner GQL accepts ``MATCH ANY SHORTEST
-            # <pattern>`` without a path variable.
-            f"MATCH ANY SHORTEST {pattern}\n"
-            "WHERE (@ltypes IS NULL OR ALL(edge IN e WHERE edge.label IN UNNEST(@ltypes)))\n"
-            "RETURN other.urn AS urn, other.label AS label,\n"
-            "       TO_JSON(other.properties) AS properties,\n"
-            "       ARRAY(SELECT AS STRUCT edge.urn AS source_urn, "
-            "             edge.dest_urn AS target_urn, edge.edge_id AS id, "
-            "             edge.label AS edge_type, "
-            "             TO_JSON(edge.properties) AS properties FROM UNNEST(e) edge"
-            "       ) AS edges"
-        )
-        rows = await self._execute_query(
-            gql,
-            op_name=f"get_{direction}",
-            params={"urn": urn, "ltypes": ltypes or None},
-            param_types_={
-                "urn": _ParamTypes.STRING,
-                "ltypes": _ParamTypes.array(_ParamTypes.STRING),
-            },
-        )
-        nodes_by_urn: Dict[str, GraphNode] = {}
-        edges_by_id: Dict[str, GraphEdge] = {}
-        side: Set[str] = set()
-        for r in rows:
-            n = self._row_to_node(r)
-            nodes_by_urn[n.urn] = n
-            side.add(n.urn)
-            for e_struct in r.get("edges") or []:
-                e = self._row_to_edge(e_struct)
-                edges_by_id[e.id] = e
-        return LineageResult(
-            nodes=list(nodes_by_urn.values()),
-            edges=list(edges_by_id.values()),
-            upstreamUrns=side if direction == "upstream" else set(),
-            downstreamUrns=side if direction == "downstream" else set(),
-            totalCount=len(nodes_by_urn),
-            hasMore=False,
-        )
-
     # ----- Trace v2 (delegated) -------------------------------------------
 
     async def trace_at_level(
@@ -1124,21 +1011,6 @@ class SpannerProvider(GraphDataProvider):
             use_raw_edges=use_raw_edges,
             include_containment_edges=include_containment_edges,
         )
-
-    async def get_trace_lineage(
-        self,
-        urn: str,
-        direction: str,
-        depth: int,
-        containment_edges: List[str],
-        lineage_edges: List[str],
-    ) -> LineageResult:
-        # Legacy adapter — delegate to direction-based fetch.
-        if direction == "upstream":
-            return await self.get_upstream(urn, depth)
-        if direction == "downstream":
-            return await self.get_downstream(urn, depth)
-        return await self.get_full_lineage(urn, depth, depth)
 
     # ----- Aggregated edges ------------------------------------------------
 

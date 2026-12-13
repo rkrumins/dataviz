@@ -1,16 +1,31 @@
 # A versioned graph of a million nodes and a million edges, end to end, each step in its own
 # process (backend/scripts/bench_versioning.py): a view package is generated, inspected and
 # imported into a new graph's draft; the draft is published; the published window is projected
-# into FalkorDB; the graph is rebuilt there from nothing; and it is exported.
+# into FalkorDB; the graph is rebuilt there from nothing; and it is exported. Then a bulk property
+# job gives every node a property in a new draft, that draft's rule counts and property catalog
+# are read as the draft-aware search answers them, and the job is undone; a second job's draft is
+# published with field rules every node holds, so every page's field check runs.
 #
 # A step fails the job when it does not complete, when its peak memory passes its ceiling, or
-# when FalkorDB and Postgres disagree after it. The ceilings hold at any size: a step that holds a
-# page at a time stays under them, and one that starts holding the whole graph again does not.
+# when FalkorDB and Postgres disagree after it; a bulk property job or its undo also when a window
+# takes more than 15 s or 100 SQL statements, or its last windows run 20% slower than its first, or
+# it leaves nodes as they were (the undo: as the job wrote them); the draft's search when it takes
+# more than 60 requests, or answers wrong. These hold at any size: a step that holds a page at a
+# time stays under them, and one that starts holding the whole graph again does not.
 # docs/versioning/09-scale-limits-and-roadmap.md §2 has what this measured, and how to measure at
 # your own size.
 #
-# It took 35 minutes on a 4-CPU machine, so it runs weekly, on demand (at any size), and on a
-# pull request that changes the harness or this file.
+# Then, on the same graph, what readers get while a large change lands in each read mode
+# (docs/versioning/04, Read modes): Always the latest, Keep serving and update in place, and Keep
+# serving and switch when ready, its new key copied and seeded from Postgres. Each change, of
+# CHANGES version rows (creates by an import job, updates and deletes in the same draft), is
+# published Postgres first and projected while readers in a process of their own browse the graph;
+# the report has, per mode, the time to land, read latency, errors, routes and the versions readers
+# saw, and FalkorDB's memory.
+#
+# The first six steps took 35 minutes on a 4-CPU machine and the five after them about 20 more,
+# besides the read modes, so it runs weekly, on demand (at any size), and on a pull request that
+# changes the harness or this file.
 name: versioning-scale
 
 on:
@@ -24,6 +39,30 @@ on:
       edges:
         description: Edges in the generated graph
         default: "1000000"
+      changes:
+        description: Version rows in each read mode's change
+        default: "100000"
+      modes:
+        description: The read-mode runs, in order (latest, in_place, beside, beside_seed)
+        default: "latest,in_place,beside,beside_seed"
+      roundtrip_nodes:
+        description: Nodes in the round trip's graph (its targets are written for 100,000)
+        default: "100000"
+      roundtrip_edges:
+        description: Edges in the round trip's graph
+        default: "100000"
+      cycles:
+        description: Round-trip cycles (export, change every entity, import, publish, project)
+        default: "3"
+      readers:
+        description: Readers browsing in each reader process while each change lands
+        default: "4"
+      reader_procs:
+        description: Reader processes, each as a web pod (up to 10; each admits 24 reads of one graph at a time)
+        default: "1"
+      timeout_minutes:
+        description: The job's time limit (a graph of 5,000,000 needs several hours)
+        default: "150"
   pull_request:
     paths:
       - backend/scripts/bench_versioning.py
@@ -40,26 +79,18 @@ jobs:
   scale:
     name: A versioned graph of millions, end to end
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: ${{ fromJSON(inputs.timeout_minutes || '150') }}
+    # Postgres is started by a step, not as a service: its data goes on the runner's large disk
+    # (/mnt) when there is one. A graph of 5,000,000 nodes and edges leaves about 30 GB of graphver
+    # in Postgres, more than the root disk holds.
     services:
-      postgres:
-        image: postgres:16.14-alpine
-        env:
-          POSTGRES_USER: synodic
-          POSTGRES_PASSWORD: synodic
-          POSTGRES_DB: synodic
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U synodic"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
       falkordb:
         image: falkordb/falkordb:v4.18.11
         env:
-          # As in backend-tests.yml's versioning-e2e: unlimited replies, as every deploy runs it.
-          FALKORDB_ARGS: MAX_QUEUED_QUERIES 25 TIMEOUT 1000 RESULTSET_SIZE -1
+          # Unlimited replies, as every deploy runs it. Its queue as the production cluster overlay
+          # gives it (150): each reader process is admitted as a web pod is
+          # (PROVIDER_MAX_CONCURRENCY, 8 at once per key), so ten of them ask for at most 80.
+          FALKORDB_ARGS: MAX_QUEUED_QUERIES 150 TIMEOUT 1000 RESULTSET_SIZE -1
         ports:
           - 6379:6379
         options: >-
@@ -83,6 +114,200 @@ jobs:
       FALKORDB_PORT: "6379"
       NODES: ${{ inputs.nodes || '1000000' }}
       EDGES: ${{ inputs.edges || '1000000' }}
+      CHANGES: ${{ inputs.changes || '100000' }}
+      MODES: ${{ inputs.modes || 'latest,in_place,beside,beside_seed' }}
+      READERS: ${{ inputs.readers || '4' }}
+      READER_PROCS: ${{ inputs.reader_procs || '1' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start Postgres, its data on the large disk
+        run: |
+          set -euo pipefail
+          df -h / /mnt 2>/dev/null || df -h /
+          data=/mnt/pgdata
+          if ! sudo mkdir -p "$data" 2>/dev/null; then data="$RUNNER_TEMP/pgdata"; mkdir -p "$data"; fi
+          sudo chmod 777 "$data"
+          # Connections for every process the run starts, as for a deployment's pods
+          # (docs/SCALING_CONCURRENT_USERS.md §4): a reader process, as a web pod, opens at most
+          # graphver's two pools (10+5, and the route pool's 3+2) and the management READONLY pool
+          # (10+5), 35; ten of them and the harness's own come to about 430.
+          # The WAL as a deployment sets it (docs/INFRASTRUCTURE_LAUNCH_SCALE.md §5.2), sized for
+          # this runner: full-page images compressed, and checkpoints far enough apart that a bulk
+          # import doesn't force one every few seconds (docs/versioning/09-scale-limits-and-roadmap.md §2).
+          docker run -d --name postgres -p 5432:5432 --shm-size=1g \
+            -e POSTGRES_USER=synodic -e POSTGRES_PASSWORD=synodic -e POSTGRES_DB=synodic \
+            -e PGDATA=/var/lib/postgresql/data/pgdata -v "$data":/var/lib/postgresql/data \
+            postgres:16.14-alpine -c max_connections=500 \
+            -c wal_compression=lz4 -c max_wal_size=4GB -c checkpoint_timeout=15min
+          for _ in $(seq 1 60); do
+            docker exec postgres pg_isready -U synodic && exit 0
+            sleep 2
+          done
+          docker logs postgres
+          exit 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+      - name: No FalkorDB snapshots
+        # A background save of a graph of gigabytes forks the server's memory and writes it to the
+        # root disk, and nothing here reads it back.
+        run: python -c "import redis; redis.Redis(port=6379).config_set('save', '')"
+      - name: Build the management and graphver schemas
+        run: |
+          python -m backend.scripts.upgrade upgrade
+          python -c "import asyncio; from backend.app.services.versioning import models; asyncio.run(models.create_schema_and_partitions())"
+      - name: Generate the graph
+        run: python -m backend.scripts.bench_versioning gen-package --nodes "$NODES" --edges "$EDGES" --out "$RUNNER_TEMP/graph.zip"
+      - name: Import, publish, project, rebuild and export it, then edit, search and publish a draft
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/results"
+          step() {  # step <name> <run arguments…>: one job, in a process of its own
+            name=$1; shift
+            python -m backend.scripts.bench_versioning run "$@" --label "$name" \
+              --state "$RUNNER_TEMP/state.json" --json "$RUNNER_TEMP/results/$name.json"
+          }
+          step inspect inspect --package "$RUNNER_TEMP/graph.zip"
+          step import import --target empty
+          # The import's draft, before it is published, read as the canvas reads a draft past
+          # GRAPHVER_DRAFT_OVERLAY_MAX: from Postgres, a page at a time.
+          step draft-read draft-read --route postgres
+          step publish publish
+          step project project
+          step rebuild project --full --keep     # kept: the draft's search reads it
+          step export export
+          step property property
+          # Its search sessions in the cache Redis, as the API keeps them: the bus's, in a db of its own.
+          REDIS_CACHE_HOST=localhost REDIS_CACHE_PORT=6380 REDIS_CACHE_DB=1 step draft-search draft-search
+          # Undone after its search (an undone draft reads as the published graph); another job's
+          # draft is published.
+          step undo undo
+          step property-again property
+          step publish-fields publish --field-rules hold
+          step readmodes readmodes --nodes "$NODES" --edges "$EDGES" --changes "$CHANGES" --modes "$MODES" \
+            --readers "$READERS" --reader-procs "$READER_PROCS"
+      - name: What the run left on disk
+        if: always()
+        run: df -h / /mnt 2>/dev/null || df -h /
+      - name: Report
+        if: always()
+        run: python -m backend.scripts.bench_versioning report --state "$RUNNER_TEMP/state.json" --md "$GITHUB_STEP_SUMMARY"
+      - name: Hold each step to its ceiling
+        run: |
+          python - "$RUNNER_TEMP/results" <<'EOF'
+          import json, os, pathlib, sys
+          # Peak memory (MB) each step may reach at any size. A publish holds the Merkle
+          # fingerprint's list of changes, up to 1,000,000 entries, besides its page. The draft's
+          # search is not flat: any read of a draft builds its overlay, about 1.2 KB a changed
+          # entity and more while it is built — 1.7 GB at its peak for a job over a million
+          # nodes, nearly all of it that — so it may take 1.6 KB a node besides 512 MB.
+          CEILING_MB = {"inspect": 512, "import": 512, "publish": 1024, "project": 512,
+                        "rebuild": 512, "export": 512, "property": 512,
+                        "draft-search": 512 + int(os.environ["NODES"]) * 16 // 10240,
+                        "undo": 512, "property-again": 512, "publish-fields": 1024,
+                        "draft-read": 512}
+          # What else holds at any size: a bulk property job's window is 10,000 entities (an
+          # undo's, one commit of the job), and past 200,000 changes the draft's search answers as
+          # the published graph, saying so.
+          WINDOWS = [("window_max_s", 15, "its longest window took {} s"),
+                     ("window_statements_max", 100, "a window sent {} statements"),
+                     ("decile_growth", 0.2, "its last windows ran {:.0%} slower than its first")]
+          LIMITS = {"property": WINDOWS, "undo": WINDOWS, "property-again": WINDOWS,
+                    "draft-search": [("requests", 60, "it took {} requests")],
+                    "draft-read": [("read_errors", 0, "{} of its reads failed")]}
+          WRONG = {"falkor_eq_pg": "FalkorDB and Postgres disagree",
+                   "changed_all": "the job left nodes unchanged",
+                   "restored_ok": "the undo left nodes as the job wrote them",
+                   "answered_ok": "the draft's counts or catalog came back wrong",
+                   "refusal_ok": "the publish was refused"}
+          missed = []
+          for name, ceiling in CEILING_MB.items():
+              m = json.loads((pathlib.Path(sys.argv[1]) / f"{name}.json").read_text())["metrics"]
+              print(f"{name}: {m['total_s']:.0f} s, peak {m['rss_peak_mb']:.0f} MB (ceiling {ceiling})")
+              if m["rss_peak_mb"] > ceiling:
+                  missed.append(f"{name} peaked at {m['rss_peak_mb']:.0f} MB, past {ceiling} MB")
+              for key, most, said in LIMITS.get(name, []):
+                  if m.get(key) is not None and m[key] > most:
+                      missed.append(f"{name}: {said.format(m[key])}, past {most}")
+              missed += [f"{name}: {said}" for key, said in WRONG.items() if m.get(key) is False]
+          # The read modes: every mode's change landed, no read failed, FalkorDB holds what Postgres
+          # does after each, and switch when ready showed one whole version at a time.
+          r = json.loads((pathlib.Path(sys.argv[1]) / "readmodes.json").read_text())
+          m = r["metrics"]
+          print(f"readmodes: {r.get('status')}, {m.get('read_errors')} read errors")
+          if r.get("status") != "completed":
+              missed.append(f"readmodes did not complete: {r.get('error')}")
+          for metric, want in (("read_errors", 0), ("falkor_eq_pg", True), ("beside_exact", True)):
+              if m.get(metric) != want:
+                  missed.append(f"readmodes: {metric} is {m.get(metric)}, not {want}")
+          if missed:
+              sys.exit("\n".join(missed))
+          EOF
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: versioning-scale-results
+          path: ${{ runner.temp }}/results
+          if-no-files-found: ignore
+
+  roundtrip:
+    # The full-update round trip a person or a script makes (bench_versioning.py, run roundtrip):
+    # export main, change one property of every node and edge in the file, import it back by
+    # entity_id into a draft, publish, project — several times on the same graph. Each cycle's
+    # stages must cost what the rows they change cost, not what the graph's history holds: the
+    # last cycle is held to within 20% of the first, at any size. At 100,000 + 100,000 the stages
+    # are also held to their time targets (TARGETS["roundtrip"]).
+    name: The full-update round trip, cycle after cycle
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ fromJSON(inputs.timeout_minutes || '150') }}
+    services:
+      falkordb:
+        image: falkordb/falkordb:v4.18.11
+        env:
+          FALKORDB_ARGS: MAX_QUEUED_QUERIES 150 TIMEOUT 1000 RESULTSET_SIZE -1
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6380:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      postgres:
+        image: postgres:16.14-alpine
+        env:
+          POSTGRES_USER: synodic
+          POSTGRES_PASSWORD: synodic
+          POSTGRES_DB: synodic
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U synodic"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      MANAGEMENT_DB_URL: postgresql+asyncpg://synodic:synodic@localhost:5432/synodic
+      FALKORDB_HOST: localhost
+      FALKORDB_PORT: "6379"
+      NODES: ${{ inputs.roundtrip_nodes || '100000' }}
+      EDGES: ${{ inputs.roundtrip_edges || '100000' }}
+      CYCLES: ${{ inputs.cycles || '3' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -94,17 +319,25 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
+      - name: No FalkorDB snapshots
+        run: python -c "import redis; redis.Redis(port=6379).config_set('save', '')"
+      - name: The WAL as the scale job sets it
+        # A service container takes no server flags; these three apply on a reload.
+        run: |
+          docker exec ${{ job.services.postgres.id }} psql -U synodic -d synodic -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET wal_compression = 'lz4'" -c "ALTER SYSTEM SET max_wal_size = '4GB'" \
+            -c "ALTER SYSTEM SET checkpoint_timeout = '15min'" -c "SELECT pg_reload_conf()"
       - name: Build the management and graphver schemas
         run: |
           python -m backend.scripts.upgrade upgrade
           python -c "import asyncio; from backend.app.services.versioning import models; asyncio.run(models.create_schema_and_partitions())"
       - name: Generate the graph
         run: python -m backend.scripts.bench_versioning gen-package --nodes "$NODES" --edges "$EDGES" --out "$RUNNER_TEMP/graph.zip"
-      - name: Import, publish, project, rebuild and export it
+      - name: Load it, then round-trip every entity
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/results"
-          step() {  # step <name> <run arguments…>: one job, in a process of its own
+          step() {
             name=$1; shift
             python -m backend.scripts.bench_versioning run "$@" --label "$name" \
               --state "$RUNNER_TEMP/state.json" --json "$RUNNER_TEMP/results/$name.json"
@@ -112,28 +345,33 @@ jobs:
           step inspect inspect --package "$RUNNER_TEMP/graph.zip"
           step import import --target empty
           step publish publish
-          step project project
-          step rebuild project --full
-          step export export
+          check=""
+          if [ "$NODES" = "100000" ] && [ "$EDGES" = "100000" ]; then check="--check"; fi
+          step roundtrip roundtrip --cycles "$CYCLES" $check
       - name: Report
         if: always()
         run: python -m backend.scripts.bench_versioning report --state "$RUNNER_TEMP/state.json" --md "$GITHUB_STEP_SUMMARY"
-      - name: Hold each step to its ceiling
+      - name: Hold the round trip flat, and right, at any size
         run: |
-          python - "$RUNNER_TEMP/results" <<'EOF'
-          import json, pathlib, sys
-          # Peak memory (MB) each step may reach at any size. A publish holds the Merkle
-          # fingerprint's list of changes, up to 1,000,000 entries, besides its page.
-          CEILING_MB = {"inspect": 512, "import": 512, "publish": 1024, "project": 512,
-                        "rebuild": 512, "export": 512}
+          python - "$RUNNER_TEMP/results/roundtrip.json" <<'EOF'
+          import json, sys
+          r = json.load(open(sys.argv[1]))
+          m = r["metrics"]
           missed = []
-          for name, ceiling in CEILING_MB.items():
-              m = json.loads((pathlib.Path(sys.argv[1]) / f"{name}.json").read_text())["metrics"]
-              print(f"{name}: {m['total_s']:.0f} s, peak {m['rss_peak_mb']:.0f} MB (ceiling {ceiling})")
-              if m["rss_peak_mb"] > ceiling:
-                  missed.append(f"{name} peaked at {m['rss_peak_mb']:.0f} MB, past {ceiling} MB")
-              if m.get("falkor_eq_pg") is False:
-                  missed.append(f"{name}: FalkorDB and Postgres disagree")
+          if r.get("status") != "completed":
+              missed.append(f"the round trip did not complete: {r.get('error')}")
+          if m.get("cycle_growth") is not None and m["cycle_growth"] >= 0.2:
+              missed.append(f"its last cycle ran {m['cycle_growth']:.0%} slower than its first")
+          for metric in ("falkor_eq_pg", "values_ok"):
+              if m.get(metric) is not True:
+                  missed.append(f"{metric} is {m.get(metric)}")
           if missed:
               sys.exit("\n".join(missed))
           EOF
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: versioning-roundtrip-results
+          path: ${{ runner.temp }}/results
+          if-no-files-found: ignore

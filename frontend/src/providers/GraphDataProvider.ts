@@ -6,7 +6,7 @@
  * other graph data source.
  */
 
-import { LogicalNodeConfig, LayerAssignmentRuleConfig, RuleCondition, ScopeFilterConfig, EntityAssignmentConfig } from '../types/schema'
+import { LogicalNodeConfig, LayerAssignmentRuleConfig, RuleCondition, ScopeFilterConfig, EntityAssignmentConfig, type FieldFormat } from '../types/schema'
 import type { TraceMeta } from '@/services/traceApi'
 import type { MembershipPlan, MembershipRequest, MembershipResolving, MembershipResult, PlanRequest } from '@/types/membership'
 import type { ViewFeedPage, ViewFeedRequest, ViewMembersRequest } from '@/types/searchView'
@@ -181,6 +181,11 @@ export interface FieldSchema {
     showInPanel: boolean
     showInTooltip: boolean
     displayOrder: number
+    reconciliationKey?: boolean
+    unique?: boolean
+    format?: FieldFormat | null
+    allowedValues?: string[]
+    allowOther?: boolean
 }
 
 export interface EntityVisualSchema {
@@ -241,6 +246,8 @@ export interface RelationshipTypeDefinition {
     isContainment: boolean
     isLineage: boolean
     category: 'structural' | 'flow' | 'metadata' | 'association'
+    /** The properties its relationships carry that a publish judges. Absent from an older server. */
+    fields?: FieldSchema[]
 }
 
 export interface GraphSchema {
@@ -691,29 +698,6 @@ export interface LensClosureExtras {
     grain?: 'fine' | 'coarse' | null
 }
 
-/**
- * Options for trace/lineage operations
- */
-export interface TraceOptions {
-    /** Include column-level lineage (default: true) */
-    includeColumnLineage?: boolean
-
-    /** Exclude containment edges for pure data lineage (default: true) */
-    excludeContainmentEdges?: boolean
-
-    /** Include inherited lineage from children (default: true) */
-    includeInheritedLineage?: boolean
-
-    /** Target entity type ID to aggregate to (e.g. "dataset", "term"). null = no aggregation. */
-    granularity?: string | null
-
-    /** Aggregate edges at granularity level (default: true) */
-    aggregateEdges?: boolean
-
-    /** Optional whitelist of lineage edge types to trace (default: all ontology lineage types) */
-    lineageEdgeTypes?: string[]
-}
-
 export interface ContainmentResult {
     /** Parent node (null if querying root) */
     parent: GraphNode | null
@@ -777,6 +761,25 @@ export interface TopLevelNodesResult {
     /** How many nodes on THIS PAGE are orphans of non-root types (missing
      *  containment in-edge; not a total). */
     orphanCount: number
+}
+
+/** `POST /nodes/top-level/unplaced`: the types a view is about, and the urns it places of them. */
+export interface UnplacedTopLevelRequest {
+    entityTypes: EntityType[]
+    placedUrns: URN[]
+    /** The first page's size (1..200, default 50). */
+    limit?: number
+}
+
+/** The top-level entities of those types the view doesn't place. */
+export interface UnplacedTopLevelResult {
+    /** The first of them, by name. */
+    nodes: GraphNode[]
+    /** How many, by entity type. */
+    byType: Record<string, number>
+    totalCount: number
+    /** False: the read stopped at its ceiling, and the counts are a lower bound. */
+    complete: boolean
 }
 
 // ============================================
@@ -970,6 +973,25 @@ export interface GraphDataProvider {
     }>
 
     /**
+     * A page of children for each of up to 50 parents in ONE round trip
+     * (`POST /nodes/children-batch`), by parent URN: for each, exactly what
+     * `getChildrenWithEdges` answers with the same options. An unknown parent
+     * has an empty page. Optional capability, and `null` when the server has
+     * no such route (an older one): the caller then loads each parent alone.
+     */
+    getChildrenBatch?(
+        parents: Array<{ urn: URN; offset?: number; cursor?: string | null }>,
+        options?: {
+            edgeTypes?: string[]
+            lineageEdgeTypes?: string[]
+            limit?: number
+            includeLineageEdges?: boolean
+            sortDirection?: 'asc' | 'desc'
+            lineageScope?: 'page' | 'siblings'
+        }
+    ): Promise<Record<URN, Awaited<ReturnType<GraphDataProvider['getChildrenWithEdges']>>> | null>
+
+    /**
      * Get parent of a node (inverse of CONTAINS)
      */
     getParent(childUrn: URN): Promise<GraphNode | null>
@@ -1004,47 +1026,20 @@ export interface GraphDataProvider {
      */
     getTopLevelNodes(query: TopLevelNodesQuery): Promise<TopLevelNodesResult>
 
+    /**
+     * The top-level entities of some types a view doesn't place — how many,
+     * by type, and the first of them by name (`POST /nodes/top-level/unplaced`,
+     * the draft's on a branch). A view's health check asks it once per load.
+     * Optional capability: without it, the check says nothing.
+     */
+    getUnplacedTopLevel?(
+        request: UnplacedTopLevelRequest,
+        opts?: { signal?: AbortSignal },
+    ): Promise<UnplacedTopLevelResult>
+
     // ==========================================
     // Lineage Traversal
     // ==========================================
-
-    /**
-     * Get upstream lineage (data sources flowing INTO this entity)
-     * @param urn - Starting entity URN
-     * @param depth - How many hops upstream
-     * @param options - Additional trace options
-     */
-    getUpstream(
-        urn: URN,
-        depth: number,
-        options?: TraceOptions
-    ): Promise<LineageResult>
-
-    /**
-     * Get downstream lineage (entities this data flows TO)
-     * @param urn - Starting entity URN
-     * @param depth - How many hops downstream
-     * @param options - Additional trace options
-     */
-    getDownstream(
-        urn: URN,
-        depth: number,
-        options?: TraceOptions
-    ): Promise<LineageResult>
-
-    /**
-     * Get both upstream and downstream lineage
-     * @param urn - Starting entity URN
-     * @param upstreamDepth - How many hops upstream
-     * @param downstreamDepth - How many hops downstream
-     * @param options - Additional trace options
-     */
-    getFullLineage(
-        urn: URN,
-        upstreamDepth: number,
-        downstreamDepth: number,
-        options?: TraceOptions
-    ): Promise<LineageResult>
 
     /**
      * Trace v2 — Cypher-native, ontology-aware. Returns nodes already at

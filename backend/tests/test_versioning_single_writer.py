@@ -160,6 +160,20 @@ async def test_an_endpoint_main_never_recorded_is_backfilled_from_falkordb(nudge
 
 
 @pytest.mark.asyncio
+async def test_an_adopted_endpoint_is_stamped_before_it_is_recorded(nudges):
+    # Read through a mapped identity, the endpoint may hold only that property; the projector
+    # MERGEs it by urn, so without the stamp a duplicate lands beside the original.
+    inner, svc = _Falkor("a", "b"), _Svc({"a": _A})
+    stamped: List[list] = []
+
+    async def stamp(urns):
+        stamped.append(list(urns))
+    inner.stamp_identity_for = stamp
+    await _provider(inner, svc).create_edge(
+        GraphEdge(id="e1", sourceUrn="a", targetUrn="b", edgeType="FLOWS_TO"))
+    assert stamped == [["b"]]                    # the recorded endpoint is left alone
+
+@pytest.mark.asyncio
 async def test_update_of_an_edge_postgres_does_not_hold_is_not_found(nudges):
     inner, svc = _Falkor(), _Svc()
     assert await _provider(inner, svc).update_edge("e1", {"w": 2}) is None

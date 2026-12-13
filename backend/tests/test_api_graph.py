@@ -17,7 +17,6 @@ from backend.common.models.graph import (
     GraphEdge,
     GraphNode,
     GraphSchemaStats,
-    LineageResult,
     NodeQuery,
     EdgeQuery,
     OntologyMetadata,
@@ -81,20 +80,8 @@ class _StubProvider(GraphDataProvider):
     async def get_parent(self, child_urn: str) -> Optional[GraphNode]:
         return None
 
-    async def get_upstream(self, urn, depth, include_column_lineage=False, descendant_types=None) -> LineageResult:
-        return LineageResult(nodes=list(self._nodes.values()), edges=self._edges, totalCount=len(self._nodes), hasMore=False)
-
-    async def get_downstream(self, urn, depth, include_column_lineage=False, descendant_types=None) -> LineageResult:
-        return LineageResult(nodes=list(self._nodes.values()), edges=self._edges, totalCount=len(self._nodes), hasMore=False)
-
-    async def get_full_lineage(self, urn, upstream_depth, downstream_depth, include_column_lineage=False, descendant_types=None) -> LineageResult:
-        return LineageResult(nodes=list(self._nodes.values()), edges=self._edges, totalCount=len(self._nodes), hasMore=False)
-
     async def get_aggregated_edges_between(self, source_urns, target_urns, granularity, containment_edges, lineage_edges, *, timeout=None) -> Any:
         return []
-
-    async def get_trace_lineage(self, urn, direction, depth, containment_edges, lineage_edges) -> LineageResult:
-        return LineageResult(nodes=list(self._nodes.values()), edges=self._edges, totalCount=len(self._nodes), hasMore=False)
 
     async def get_stats(self) -> Dict[str, Any]:
         return {"node_count": len(self._nodes), "edge_count": len(self._edges)}
@@ -227,53 +214,15 @@ def _get_sample_urn(engine: ContextEngine) -> str:
     return "urn:li:dataset:(urn:li:dataPlatform:demo,DemoTable,PROD)"
 
 
-# ── POST /trace ───────────────────────────────────────────────────────
+# ── POST /trace (retired) ─────────────────────────────────────────────
 
-async def test_trace_returns_lineage_result(graph_client):
-    """POST /trace is removed — returns 410 Gone with a migration pointer.
-
-    The v1 lineage trace was deprecated in favour of POST /trace/v2 (see
-    graph.py ``get_lineage_trace_deprecated``). Actual trace behaviour is
-    covered by the v2 suites (test_trace_v2_falkordb / _invalidation)."""
+async def test_the_v1_trace_route_is_retired(graph_client):
+    """POST /trace, the v1 lineage trace, answered 410 through its deprecation
+    window (sunset 25 May 2026) and is gone: traces are /trace/closure and
+    /trace/v2."""
     client, engine = graph_client
-    urn = _get_sample_urn(engine)
-
-    resp = await client.post(
-        "/api/v1/test-ws/graph/trace",
-        json={
-            "urn": urn,
-            "direction": "both",
-            "depth": 1,
-        },
-    )
-    assert resp.status_code == 410
-    assert resp.json()["error"]["code"] == "v1_trace_deprecated"
-    assert resp.headers["Deprecation"] == "true"
-    assert "Sunset" in resp.headers
-
-
-async def test_trace_upstream_only(graph_client):
-    """POST /trace with direction=upstream — 410 Gone (deprecated)."""
-    client, engine = graph_client
-    urn = _get_sample_urn(engine)
-
-    resp = await client.post(
-        "/api/v1/test-ws/graph/trace",
-        json={"urn": urn, "direction": "upstream", "depth": 2},
-    )
-    assert resp.status_code == 410
-
-
-async def test_trace_downstream_only(graph_client):
-    """POST /trace with direction=downstream — 410 Gone (deprecated)."""
-    client, engine = graph_client
-    urn = _get_sample_urn(engine)
-
-    resp = await client.post(
-        "/api/v1/test-ws/graph/trace",
-        json={"urn": urn, "direction": "downstream", "depth": 2},
-    )
-    assert resp.status_code == 410
+    resp = await client.post("/api/v1/test-ws/graph/trace", json={"urn": _get_sample_urn(engine)})
+    assert resp.status_code == 404
 
 
 # ── POST /trace/closure ──────────────────────────────────────────────

@@ -9,16 +9,19 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
-    Float,
     ForeignKey,
     Index,
     Integer,
     LargeBinary,
+    PrimaryKeyConstraint,
+    Sequence,
     Text,
     UniqueConstraint,
     and_,
+    func,
     text,
 )
+from sqlalchemy.dialects.postgresql import DOUBLE_PRECISION, JSONB, TIMESTAMP, UUID
 from sqlalchemy.orm import relationship
 
 from .engine import Base
@@ -348,6 +351,173 @@ class PlatformSettingsORM(Base):
 
 
 # ------------------------------------------------------------------ #
+# setting_values / setting_changes / settings_imports                  #
+# (the settings store: ``backend.app.services.settings.store``)        #
+# ------------------------------------------------------------------ #
+
+#: Every write to ``setting_values`` takes the next number, so a process reloads only the rows
+#: written since it last read (``rev > :last``). ``create_all`` makes both sequences before the
+#: tables. The defaults are spelled ``func.nextval`` / ``func.now`` so the SQLite test harness can
+#: still ``create_all`` (it wraps them in parentheses; Postgres gets them as written).
+_SETTING_VALUES_REV = "setting_values_rev_seq"
+_SETTING_CHANGES_ID = "setting_changes_id_seq"
+Sequence(_SETTING_VALUES_REV, metadata=Base.metadata)
+Sequence(_SETTING_CHANGES_ID, metadata=Base.metadata)
+
+
+class SettingValueORM(Base):
+    """One value chosen for a setting, at one scope.
+
+    Code says what a setting is (``backend.app.config.versioned_graph_settings``); this table
+    holds only what the platform, a workspace or a graph chose. ``scope_id`` is ``''`` for the
+    platform, else the workspace's id, or the data source's id for its versioned graph. ``value``
+    NULL means nothing is chosen here, and the scope above decides: the one marker for "inherit"
+    (``"unlimited"`` and ``"forever"`` are values). ``limits``, on platform rows only, bound what
+    workspace admins may choose below (``allowed``, ``range``, ``lock``); NULL takes the
+    setting's default limits. ``version`` is the value's own, for optimistic concurrency; ``rev``
+    the domain's change counter. Rows are never deleted.
+    """
+
+    __tablename__ = "setting_values"
+
+    domain = Column(Text, nullable=False)
+    key = Column(Text, nullable=False)
+    scope = Column(Text, nullable=False)
+    scope_id = Column(Text, nullable=False)
+    value = Column(JSONB(none_as_null=True), nullable=True)
+    limits = Column(JSONB(none_as_null=True), nullable=True)
+    version = Column(Integer, nullable=False)
+    rev = Column(BigInteger, nullable=False, server_default=func.nextval(_SETTING_VALUES_REV))
+    updated_at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+    updated_by = Column(Text, nullable=True)
+
+    __table_args__ = (
+        PrimaryKeyConstraint("domain", "key", "scope", "scope_id", name="pk_setting_values"),
+        # A process's reload: what was written since it last read.
+        Index("ix_setting_values_rev", "domain", "rev"),
+        # A workspace's or a graph's own values.
+        Index("ix_setting_values_scope", "domain", "scope", "scope_id"),
+        CheckConstraint("scope IN ('platform','workspace','graph')",
+                        name="ck_setting_values_scope"),
+        CheckConstraint("(scope = 'platform') = (scope_id = '')",
+                        name="ck_setting_values_scope_id"),
+        CheckConstraint("limits IS NULL OR scope = 'platform'",
+                        name="ck_setting_values_limits"),
+    )
+
+
+class SettingChangeORM(Base):
+    """One value's change, before and after (its value and its limits), under the change set of
+    the save it was part of: who, why (``X-Activity-Reason``), and how — ``api``, ``legacy_api``
+    (an old endpoint), ``migration`` (copied from where it was saved before the store) or
+    ``revert``. ``version`` is the value's after the change."""
+
+    __tablename__ = "setting_changes"
+
+    id = Column(BigInteger, primary_key=True, server_default=func.nextval(_SETTING_CHANGES_ID))
+    change_set = Column(UUID(as_uuid=True), nullable=False)
+    domain = Column(Text, nullable=False)
+    key = Column(Text, nullable=False)
+    scope = Column(Text, nullable=False)
+    scope_id = Column(Text, nullable=False)
+    before_value = Column(JSONB(none_as_null=True), nullable=True)
+    after_value = Column(JSONB(none_as_null=True), nullable=True)
+    before_limits = Column(JSONB(none_as_null=True), nullable=True)
+    after_limits = Column(JSONB(none_as_null=True), nullable=True)
+    version = Column(Integer, nullable=False)
+    actor = Column(Text, nullable=True)
+    reason = Column(Text, nullable=True)
+    source = Column(Text, nullable=False)
+    at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_setting_changes_set", "change_set"),
+        # History, newest first, of one scope or one setting.
+        Index("ix_setting_changes_scope", "domain", "scope", "scope_id", "id"),
+        Index("ix_setting_changes_key", "domain", "key", "id"),
+        CheckConstraint("source IN ('api','legacy_api','migration','revert')",
+                        name="ck_setting_changes_source"),
+    )
+
+
+class SettingsImportORM(Base):
+    """A one-time import into the settings store that has run, by name, with what it did."""
+
+    __tablename__ = "settings_imports"
+
+    name = Column(Text, primary_key=True)
+    at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+    detail = Column(JSONB(none_as_null=True), nullable=True)
+
+
+# ------------------------------------------------------------------ #
+# graph_seen / graph_watches                                           #
+# (what changed since you last looked, and watching: ``graph_digest``) #
+# ------------------------------------------------------------------ #
+
+class GraphSeenORM(Base):
+    """How far one person has looked at a versioned graph: the version of its published line they
+    marked seen, and when. Keyed by the data source (one versioned graph each). The marker only
+    moves forward (``graph_watch_repo.mark_seen``)."""
+
+    __tablename__ = "graph_seen"
+
+    user_id = Column(Text, nullable=False)
+    data_source_id = Column(Text, nullable=False)
+    seen_seq = Column(BigInteger, nullable=False)
+    seen_at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        PrimaryKeyConstraint("user_id", "data_source_id", name="pk_graph_seen"),
+    )
+
+
+class GraphWatchORM(Base):
+    """One person watching a versioned graph (``entity_urn`` NULL) or one entity in it (its urn):
+    a publish that changes what they watch tells them in their Inbox. NULLs are distinct to a
+    unique constraint, so ``uq_graph_watches_graph`` holds "the whole graph" to one row.
+
+    ``entity_kind`` says what ``entity_urn`` names: an entity (``node``), by its urn, or a
+    relationship (``edge``), by its id, as a relationship has no urn. ``uq_graph_watches`` leaves
+    the kind out: a relationship's id and an entity's urn don't coincide in one graph (a copy from
+    a source graph re-keys a relationship whose id is an entity's)."""
+
+    __tablename__ = "graph_watches"
+
+    id = Column(Text, primary_key=True, default=lambda: f"gw_{uuid.uuid4().hex[:12]}")
+    user_id = Column(Text, nullable=False)
+    data_source_id = Column(Text, nullable=False)
+    entity_urn = Column(Text, nullable=True)
+    entity_kind = Column(Text, nullable=False, default="node", server_default="node")
+    created_at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "data_source_id", "entity_urn", name="uq_graph_watches"),
+        Index("uq_graph_watches_graph", "user_id", "data_source_id", unique=True,
+              postgresql_where=text("entity_urn IS NULL"),
+              sqlite_where=text("entity_urn IS NULL")),
+        # Who to tell when a graph is published.
+        Index("ix_graph_watches_ds", "data_source_id", "entity_urn"),
+    )
+
+
+class GraphWatchToldORM(Base):
+    """How far a watched versioned graph's watchers have been told of the versions its published
+    line gained (``digest.tell_pending``, in the versioning worker): all of them up to
+    ``told_seq``; a round in progress up to ``round_to``, through the watcher ``round_through`` (by
+    user id), saved with each batch it tells. ``told_seq`` NULL: not read yet, so the worker starts
+    it at the graph's head. Keyed by the data source, like ``graph_watches``."""
+
+    __tablename__ = "graph_watch_told"
+
+    data_source_id = Column(Text, primary_key=True)
+    told_seq = Column(BigInteger, nullable=True)
+    round_to = Column(BigInteger, nullable=True)
+    round_through = Column(Text, nullable=True)
+    updated_at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+
+# ------------------------------------------------------------------ #
 # feature_categories  (definitions: id, label, icon, color, order)     #
 # ------------------------------------------------------------------ #
 
@@ -563,6 +733,13 @@ class OntologyORM(Base):
     created_at = Column(Text, nullable=False, default=_now)
     updated_at = Column(Text, nullable=False, default=_now, onupdate=_now)
     deleted_at = Column(Text, nullable=True, default=None)             # soft delete timestamp
+    # The workspace that owns it: a Playground maker's own layer (with ``created_by`` its maker),
+    # or one that moved into a workspace with its graph. NULL: an org layer, as every layer was.
+    owner_workspace_id = Column(
+        Text, ForeignKey("workspaces.id", ondelete="SET NULL"), nullable=True, default=None,
+    )
+    # An owned layer: ``private`` to its maker, or ``workspace`` — shared with its workspace.
+    owner_visibility = Column(Text, nullable=True, default=None)
 
     # Relationships
     data_sources = relationship(
@@ -571,6 +748,7 @@ class OntologyORM(Base):
 
     __table_args__ = (
         Index("idx_ontologies_name_version", "name", "version"),
+        Index("idx_ontologies_owner_workspace", "owner_workspace_id"),
         Index("idx_ontologies_is_system", "is_system"),
         Index("idx_ontologies_schema_id", "schema_id"),
         Index("idx_ontologies_deleted", "deleted_at"),
@@ -595,15 +773,15 @@ class OntologyORM(Base):
 class OntologyAuditLogORM(Base):
     """
     Immutable audit trail for ontology lifecycle events.
-    Each row captures a single action (create, update, publish, delete, restore, clone)
-    along with who performed it and a summary of what changed.
+    Each row captures a single action (create, update, publish, delete, restore, clone, a new
+    version, import, approval) along with who performed it and a summary of what changed.
     """
     __tablename__ = "ontology_audit_log"
 
     id = Column(Text, primary_key=True, default=lambda: f"oal_{uuid.uuid4().hex[:12]}")
     ontology_id = Column(Text, nullable=False, index=True)
     schema_id = Column(Text, nullable=False, index=True)           # groups events across versions
-    action = Column(Text, nullable=False)                           # created | updated | published | deleted | restored | cloned
+    action = Column(Text, nullable=False)                           # created | updated | published | deleted | restored | cloned | versioned | imported | approved
     actor = Column(Text, nullable=True)                             # user who performed the action
     version = Column(Integer, nullable=True)                        # ontology version at time of action
     summary = Column(Text, nullable=True)                           # human-readable summary
@@ -616,7 +794,8 @@ class OntologyAuditLogORM(Base):
         Index("idx_oal_created", "created_at"),
         Index("idx_oal_actor_action", "actor", "action", "created_at"),
         CheckConstraint(
-            "action IN ('created', 'updated', 'published', 'deleted', 'restored', 'cloned')",
+            "action IN ('created', 'updated', 'published', 'deleted', 'restored', 'cloned', 'imported', "
+            "'versioned', 'approved')",
             name="ck_oal_action_enum",
         ),
     )
@@ -738,6 +917,16 @@ class WorkspaceORM(Base):
     review_self_merge = Column(Boolean, nullable=True)
     review_required_approvals = Column(Integer, nullable=True)
     review_threads_hold = Column(Boolean, nullable=True)
+    # What kind of workspace this is. 'standard' — a team's own, with the data it
+    # onboards. 'playground' — the one platform-provided sandbox anyone can join to
+    # build their own graphs from blank: no production data can be attached, nothing
+    # is published to everyone, and each person changes only what they made
+    # (``backend.app.services.playground_policy``). At most one (partial unique index).
+    kind = Column(Text, nullable=False, default="standard", server_default="standard")
+    # The playground's own settings, as JSON: ``sandboxProviderId`` (the only provider
+    # its blank graphs go on), ``starterOntologyIds`` (the data models its members may
+    # start from) and ``graphQuota`` (graphs per person). NULL on a standard workspace.
+    playground_settings = Column(Text, nullable=True)
     # Audit-only attribution; does not grant any permission. Resolved
     # access lives in role_bindings.
     created_by = Column(Text, nullable=True, default=None)
@@ -775,6 +964,12 @@ class WorkspaceORM(Base):
         CheckConstraint(
             "review_required_approvals IS NULL OR review_required_approvals BETWEEN 0 AND 10",
             name="ck_workspaces_required_approvals",
+        ),
+        CheckConstraint("kind IN ('standard', 'playground')", name="ck_workspaces_kind"),
+        Index(
+            "uq_workspaces_one_playground", "kind", unique=True,
+            postgresql_where=text("kind = 'playground' AND deleted_at IS NULL"),
+            sqlite_where=text("kind = 'playground' AND deleted_at IS NULL"),
         ),
     )
 
@@ -832,14 +1027,16 @@ class WorkspaceDataSourceORM(Base):
     review_required_approvals = Column(Integer, nullable=True)
     review_threads_hold = Column(Boolean, nullable=True)
     # This source's import settings (``backend.app.services.import_settings``): what an import's rows
-    # find their entities by when it names no identifier (``entity_id``, ``urn`` or ``prop.<name>``),
-    # and the replace guard's limits. NULL = the platform's (``GRAPHVER_IMPORT_IDENTIFIER``,
-    # ``IMPORT_REPLACE_*``).
+    # find their entities by when it names no identifier (``entity_id``, ``urn``, ``prop.<name>`` or
+    # ``prop.<name>,urn``), and the replace guard's limits. NULL = the platform's
+    # (``GRAPHVER_IMPORT_IDENTIFIER``, ``IMPORT_REPLACE_*``).
     import_identifier = Column(Text, nullable=True)
     import_replace_min_live = Column(Integer, nullable=True)
-    import_replace_delete_fraction = Column(Float, nullable=True)
-    import_replace_create_fraction = Column(Float, nullable=True)
-    import_replace_min_match_fraction = Column(Float, nullable=True)
+    # DOUBLE_PRECISION, not Float: Postgres stores ``FLOAT`` as double precision and reflection reads
+    # it back so, which ``upgrade verify-schema`` would call a type mismatch.
+    import_replace_delete_fraction = Column(DOUBLE_PRECISION, nullable=True)
+    import_replace_create_fraction = Column(DOUBLE_PRECISION, nullable=True)
+    import_replace_min_match_fraction = Column(DOUBLE_PRECISION, nullable=True)
     extra_config = Column(Text, nullable=True)  # JSON — per-data-source config (schema mapping overrides, etc.)
     # Node-identity property — the physical graph property that plays the role
     # the platform's canonical ``urn`` does (universal node identity). NULL means
@@ -875,6 +1072,22 @@ class WorkspaceDataSourceORM(Base):
     aggregation_edge_count = Column(Integer, nullable=False, default=0)  # count of AGGREGATED edges created
     graph_fingerprint = Column(Text, nullable=True)  # JSON hash of node/edge counts by type (change detection)
     aggregation_schedule = Column(Text, nullable=True)  # Cron expression (e.g., "0 */6 * * *") for periodic checks
+    # ── Details (``backend.app.services.data_source_metadata``) ──
+    # What it is and where to read more — anyone who manages the source edits these.
+    description = Column(Text, nullable=True)             # ≤4000
+    links = Column(Text, nullable=True)                   # JSON [{label, url}], ≤10, http(s) only
+    tags = Column(Text, nullable=True)                    # JSON [str], ≤20 × 40 chars
+    # Whether to trust it — the workspace's admins and the source's named contacts set these.
+    # ``classification`` is how sensitive the data is; it is NOT ``is_restricted`` (the publish gate).
+    classification = Column(Text, nullable=True)          # public | internal | confidential | restricted
+    trust_status = Column(Text, nullable=True)            # certified | in_review | deprecated
+    trust_note = Column(Text, nullable=True)              # ≤500, e.g. "Use Finance v2 instead"
+    trust_status_by = Column(Text, nullable=True)         # who set the CURRENT status, and when
+    trust_status_at = Column(Text, nullable=True)
+    # The last change to any detail — and the lock token a save sends back. Not ``updated_at``,
+    # which aggregation writes.
+    metadata_updated_by = Column(Text, nullable=True)
+    metadata_updated_at = Column(Text, nullable=True)
     # Audit-only attribution; does not grant any permission.
     created_by = Column(Text, nullable=True, default=None)
     created_at = Column(Text, nullable=False, default=_now)
@@ -956,6 +1169,22 @@ class WorkspaceDataSourceORM(Base):
             "source_mode IS NULL OR source_mode IN ('managed', 'federated')",
             name="ck_ds_source_mode",
         ),
+        CheckConstraint(
+            "description IS NULL OR length(description) <= 4000",
+            name="ck_ds_description_len",
+        ),
+        CheckConstraint(
+            "classification IS NULL OR classification IN ('public', 'internal', 'confidential', 'restricted')",
+            name="ck_ds_classification",
+        ),
+        CheckConstraint(
+            "trust_status IS NULL OR trust_status IN ('certified', 'in_review', 'deprecated')",
+            name="ck_ds_trust_status",
+        ),
+        CheckConstraint(
+            "trust_note IS NULL OR length(trust_note) <= 500",
+            name="ck_ds_trust_note_len",
+        ),
     )
 
 
@@ -1033,6 +1262,348 @@ class DataSourceTransferORM(Base):
             f"<DataSourceTransfer id={self.id!r} ds={self.data_source_id!r} "
             f"{self.from_workspace_id!r}->{self.to_workspace_id!r} status={self.status!r}>"
         )
+
+
+class WorkspaceRequestORM(Base):
+    """Someone asking for a workspace of their own, for the people who create
+    workspaces to answer.
+
+    ``pending`` → ``approved`` | ``declined`` | ``withdrawn``, or ``pending`` →
+    ``changes_requested`` (an approver asked a ``question``) → ``pending`` again when
+    the requester edits and resubmits, or ``withdrawn`` / ``declined``. Approval
+    creates the workspace (``workspace_id``) and records what it did in ``outcome``
+    (JSON): the Playground graphs moved into it, those that could not be, and the
+    teammates added. One open request per person (``uq_workspace_requests_one_open``).
+
+    ``teammate_ids`` and ``playground_source_ids`` are JSON lists of ids;
+    ``proposed_groups`` a JSON list of the groups to make with it (``ProposedGroup``):
+    each with its role, the people to put in it, and the identity-provider group to
+    link it to. No foreign
+    keys, like ``data_source_transfers``: people, workspaces and sources are named by
+    id, and the record outlives them.
+    """
+    __tablename__ = "workspace_requests"
+
+    id = Column(Text, primary_key=True, default=lambda: f"wsr_{uuid.uuid4().hex[:12]}")
+    requester_id = Column(Text, nullable=False)
+    name = Column(Text, nullable=False)
+    description = Column(Text, nullable=True)
+    purpose = Column(Text, nullable=False)
+    team_name = Column(Text, nullable=True)
+    teammate_ids = Column(Text, nullable=False, default="[]")            # JSON
+    playground_source_ids = Column(Text, nullable=False, default="[]")   # JSON
+    proposed_groups = Column(Text, nullable=False, default="[]")         # JSON
+    data_needs = Column(Text, nullable=True)
+    note = Column(Text, nullable=True)
+    status = Column(Text, nullable=False, default="pending")
+    question = Column(Text, nullable=True)
+    created_at = Column(Text, nullable=False, default=_now)
+    updated_at = Column(Text, nullable=False, default=_now)
+    resolved_at = Column(Text, nullable=True)
+    resolved_by = Column(Text, nullable=True)
+    resolution_note = Column(Text, nullable=True)
+    workspace_id = Column(Text, nullable=True)
+    outcome = Column(Text, nullable=True)                                # JSON
+    #: When a request left waiting was brought up again to the approvers, then to
+    #: the platform administrators (``access_housekeeping``); cleared on resubmit.
+    reminded_at = Column(Text, nullable=True)
+    escalated_at = Column(Text, nullable=True)
+
+    __table_args__ = (
+        Index("idx_workspace_requests_status_created", "status", "created_at"),
+        Index("idx_workspace_requests_requester", "requester_id", "created_at"),
+        CheckConstraint(
+            "purpose IN ('team', 'project', 'poc', 'reporting', 'other')",
+            name="ck_workspace_requests_purpose",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'changes_requested', 'approved', 'declined', 'withdrawn')",
+            name="ck_workspace_requests_status",
+        ),
+        CheckConstraint(
+            "(status = 'pending' AND resolved_at IS NULL) "
+            "OR (status = 'changes_requested' AND resolved_at IS NULL AND question IS NOT NULL) "
+            "OR (status = 'approved' AND resolved_at IS NOT NULL AND workspace_id IS NOT NULL) "
+            "OR (status IN ('declined', 'withdrawn') AND resolved_at IS NOT NULL)",
+            name="ck_workspace_requests_state_consistency",
+        ),
+        # Both dialects, or SQLite silently builds a plain UNIQUE.
+        Index(
+            "uq_workspace_requests_one_open", "requester_id",
+            unique=True,
+            postgresql_where=text("status IN ('pending', 'changes_requested')"),
+            sqlite_where=text("status IN ('pending', 'changes_requested')"),
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<WorkspaceRequest id={self.id!r} requester={self.requester_id!r} "
+            f"name={self.name!r} status={self.status!r}>"
+        )
+
+
+class DataRequestORM(Base):
+    """Someone in a workspace asking for data to be connected to it, for the
+    platform team (or the workspace's admins, or the source's named contacts) to connect.
+
+    ``pending`` → ``in_progress`` (someone took it: ``assignee_id``) →
+    ``connected`` (optionally naming the ``data_source_id`` it became) or
+    ``declined``; a ``pending`` one may also be connected or declined straight
+    away, or ``withdrawn`` by the person who asked. ``system`` is where the data
+    lives, ``details`` what of it, ``purpose`` why, ``urgency`` by when, and
+    ``contact_ids`` (JSON list) the people who know it.
+
+    No foreign keys, like ``workspace_requests``: the workspace, people and the
+    data source are named by id, and the record outlives them.
+    """
+    __tablename__ = "data_requests"
+
+    id = Column(Text, primary_key=True, default=lambda: f"dr_{uuid.uuid4().hex[:12]}")
+    workspace_id = Column(Text, nullable=False)
+    requested_by = Column(Text, nullable=False)
+    title = Column(Text, nullable=False)
+    system = Column(Text, nullable=False)
+    details = Column(Text, nullable=True)
+    purpose = Column(Text, nullable=True)
+    urgency = Column(Text, nullable=False, default="no_rush")
+    contact_ids = Column(Text, nullable=False, default="[]")             # JSON
+    status = Column(Text, nullable=False, default="pending")
+    assignee_id = Column(Text, nullable=True)
+    resolution_note = Column(Text, nullable=True)
+    data_source_id = Column(Text, nullable=True)
+    created_at = Column(Text, nullable=False, default=_now)
+    updated_at = Column(Text, nullable=False, default=_now)
+    resolved_at = Column(Text, nullable=True)
+    resolved_by = Column(Text, nullable=True)
+    #: When a request left waiting was brought up again to the people who connect it,
+    #: then to the platform team (``access_housekeeping``). Once each.
+    reminded_at = Column(Text, nullable=True)
+    escalated_at = Column(Text, nullable=True)
+
+    __table_args__ = (
+        Index("idx_data_requests_workspace_created", "workspace_id", "created_at"),
+        Index("idx_data_requests_status_created", "status", "created_at"),
+        Index("idx_data_requests_requester", "requested_by", "created_at"),
+        Index("idx_data_requests_source", "data_source_id",
+              postgresql_where=text("data_source_id IS NOT NULL"),
+              sqlite_where=text("data_source_id IS NOT NULL")),
+        CheckConstraint(
+            "system IN ('snowflake', 'databricks', 'bigquery', 'postgres', 'dbt', 'datahub', "
+            "'neo4j', 'file', 'other')",
+            name="ck_data_requests_system",
+        ),
+        CheckConstraint(
+            "urgency IN ('no_rush', 'this_month', 'this_week')",
+            name="ck_data_requests_urgency",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'in_progress', 'connected', 'declined', 'withdrawn')",
+            name="ck_data_requests_status",
+        ),
+        CheckConstraint(
+            "(status = 'pending' AND resolved_at IS NULL) "
+            "OR (status = 'in_progress' AND resolved_at IS NULL AND assignee_id IS NOT NULL) "
+            "OR (status IN ('connected', 'declined', 'withdrawn') AND resolved_at IS NOT NULL)",
+            name="ck_data_requests_state_consistency",
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<DataRequest id={self.id!r} workspace={self.workspace_id!r} "
+            f"title={self.title!r} status={self.status!r}>"
+        )
+
+
+class DataSourceContactORM(Base):
+    """A data source's named data contacts: at most one ``owner`` and up to ten
+    ``steward`` rows, each a person (``subject_type='user'``) or a group.
+
+    Who to ask about a source's data. When a source names nobody, its contacts are
+    worked out when read (``services.discussions.readers``); the first save writes
+    them down. A save replaces the whole set, so every row of one save carries the
+    same ``created_at`` and the newest of them is the set's ``updatedAt``.
+    The person or group is named by id (no FK out of the workspace domain).
+    """
+    __tablename__ = "data_source_contacts"
+
+    id = Column(Text, primary_key=True, default=lambda: f"dsct_{uuid.uuid4().hex[:12]}")
+    data_source_id = Column(
+        Text, ForeignKey("workspace_data_sources.id", ondelete="CASCADE"), nullable=False,
+    )
+    role = Column(Text, nullable=False)
+    subject_type = Column(Text, nullable=False)
+    subject_id = Column(Text, nullable=False)
+    added_by = Column(Text, nullable=True)
+    created_at = Column(Text, nullable=False, default=_now)
+
+    __table_args__ = (
+        UniqueConstraint("data_source_id", "subject_type", "subject_id", name="uq_data_source_contacts"),
+        Index("uq_data_source_contacts_owner", "data_source_id", unique=True,
+              postgresql_where=text("role = 'owner'"),
+              sqlite_where=text("role = 'owner'")),
+        Index("idx_data_source_contacts_subject", "subject_type", "subject_id"),
+        CheckConstraint("role IN ('owner', 'steward')", name="ck_data_source_contacts_role"),
+        CheckConstraint("subject_type IN ('user', 'group')", name="ck_data_source_contacts_subject"),
+    )
+
+
+# ------------------------------------------------------------------ #
+# collaboration: questions and conversations about views and sources  #
+# ------------------------------------------------------------------ #
+
+class DiscussionORM(Base):
+    """A question about a view or a data source (``subject_type`` / ``subject_id``),
+    optionally about one entity in it (``entity_id``), and the conversation after it.
+
+    ``visibility`` ``open`` (everyone who can open the subject) or ``private`` (the
+    people in it, the subject's maintainers and the workspace's admins — who must
+    still be able to open the subject). ``status`` ``open`` → ``answered`` (a reply
+    accepted: ``answer_message_id``) or ``closed``. ``version`` is bumped by status,
+    answer and delete changes only, which are checked against it.
+
+    The counters (``message_count``, ``participant_count``, ``last_activity_at``,
+    ``last_message_by``, ``first_response_at``) are kept by the same conditional
+    UPDATE that adds a message, so lists never aggregate. The subject's workspace
+    is not stored: a data source can move, so it is looked up when read.
+    """
+    __tablename__ = "discussions"
+
+    id = Column(Text, primary_key=True, default=lambda: f"dis_{uuid.uuid4().hex[:12]}")
+    subject_type = Column(Text, nullable=False)
+    subject_id = Column(Text, nullable=False)
+    entity_id = Column(Text, nullable=True)
+    entity_label = Column(Text, nullable=True)
+    #: The containers it sits in, top first, as a JSON list of names; and its type.
+    entity_path = Column(Text, nullable=True)
+    entity_type = Column(Text, nullable=True)
+    visibility = Column(Text, nullable=False, default="open")
+    status = Column(Text, nullable=False, default="open")
+    asked_by = Column(Text, nullable=False)
+    excerpt = Column(Text, nullable=False)
+    answer_message_id = Column(Text, nullable=True)
+    resolved_at = Column(Text, nullable=True)
+    resolved_by = Column(Text, nullable=True)
+    message_count = Column(Integer, nullable=False, default=1)
+    participant_count = Column(Integer, nullable=False, default=0)
+    last_activity_at = Column(Text, nullable=False, default=_now)
+    last_message_by = Column(Text, nullable=False)
+    first_response_at = Column(Text, nullable=True)
+    reminded_at = Column(Text, nullable=True)
+    escalated_at = Column(Text, nullable=True)
+    watchers_notified_at = Column(Text, nullable=True)
+    watchers_cursor = Column(Text, nullable=True)
+    archived_at = Column(Text, nullable=True)
+    version = Column(Integer, nullable=False, default=1)
+    created_at = Column(Text, nullable=False, default=_now)
+    updated_at = Column(Text, nullable=False, default=_now)
+    deleted_at = Column(Text, nullable=True)
+    deleted_by = Column(Text, nullable=True)
+
+    __table_args__ = (
+        Index("idx_discussions_subject_activity", "subject_type", "subject_id", "last_activity_at", "id"),
+        Index("idx_discussions_subject_updated", "subject_type", "subject_id", "updated_at"),
+        Index("idx_discussions_subject_entity", "subject_type", "subject_id", "entity_id",
+              postgresql_where=text("entity_id IS NOT NULL"),
+              sqlite_where=text("entity_id IS NOT NULL")),
+        Index("idx_discussions_status_response", "status", "first_response_at", "created_at"),
+        Index("idx_discussions_asker_activity", "asked_by", "last_activity_at", "id"),
+        # Analytics: the questions asked in a window, platform-wide.
+        Index("idx_discussions_created", "created_at"),
+        # The watcher fan-out's queue: open questions whose watchers have not all heard.
+        Index("idx_discussions_fanout", "created_at",
+              postgresql_where=text("watchers_notified_at IS NULL AND visibility = 'open' AND deleted_at IS NULL"),
+              sqlite_where=text("watchers_notified_at IS NULL AND visibility = 'open' AND deleted_at IS NULL")),
+        CheckConstraint("subject_type IN ('view', 'data_source')", name="ck_discussions_subject_type"),
+        CheckConstraint("visibility IN ('open', 'private')", name="ck_discussions_visibility"),
+        CheckConstraint("status IN ('open', 'answered', 'closed')", name="ck_discussions_status"),
+    )
+
+
+class DiscussionMessageORM(Base):
+    """The question (``kind='question'``, one per thread) or a reply. ``mentions`` is a
+    JSON list of person ids. ``(author_id, client_key)`` is unique: a post retried with
+    the same key is answered with the original. A deleted message keeps its row; its
+    body is blanked 30 days later."""
+    __tablename__ = "discussion_messages"
+
+    id = Column(Text, primary_key=True, default=lambda: f"dmsg_{uuid.uuid4().hex[:12]}")
+    discussion_id = Column(Text, ForeignKey("discussions.id", ondelete="CASCADE"), nullable=False)
+    kind = Column(Text, nullable=False)
+    author_id = Column(Text, nullable=False)
+    body = Column(Text, nullable=False)
+    mentions = Column(Text, nullable=False, default="[]")                # JSON
+    client_key = Column(Text, nullable=True)
+    version = Column(Integer, nullable=False, default=1)
+    created_at = Column(Text, nullable=False, default=_now)
+    edited_at = Column(Text, nullable=True)
+    deleted_at = Column(Text, nullable=True)
+    deleted_by = Column(Text, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("author_id", "client_key", name="uq_discussion_messages_client_key"),
+        Index("idx_discussion_messages_thread", "discussion_id", "created_at", "id"),
+        # Analytics: the replies posted in a window, platform-wide.
+        Index("idx_discussion_messages_replies", "created_at",
+              postgresql_where=text("kind = 'reply'"),
+              sqlite_where=text("kind = 'reply'")),
+        Index("uq_discussion_messages_question", "discussion_id", unique=True,
+              postgresql_where=text("kind = 'question'"),
+              sqlite_where=text("kind = 'question'")),
+        CheckConstraint("kind IN ('question', 'reply')", name="ck_discussion_messages_kind"),
+        CheckConstraint("length(body) <= 10000", name="ck_discussion_messages_body"),
+    )
+
+
+class DiscussionParticipantORM(Base):
+    """Someone in a thread: how they joined (``joined_via``), whether it was asked of
+    them (``asked_to``), when they were last mentioned, last posted and last read, and
+    whether they follow it (hear about replies) or muted it (hear nothing).
+
+    Unread = the thread's ``last_activity_at`` is after ``last_read_at`` and its last
+    message is not theirs. No per-message receipts."""
+    __tablename__ = "discussion_participants"
+
+    id = Column(Text, primary_key=True, default=lambda: f"dpt_{uuid.uuid4().hex[:12]}")
+    discussion_id = Column(Text, ForeignKey("discussions.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(Text, nullable=False)
+    joined_via = Column(Text, nullable=False)
+    asked_to = Column(Boolean, nullable=False, default=False, server_default="false")
+    mentioned_at = Column(Text, nullable=True)
+    muted = Column(Boolean, nullable=False, default=False, server_default="false")
+    following = Column(Boolean, nullable=False, default=True, server_default="true")
+    last_read_at = Column(Text, nullable=True)
+    posted_at = Column(Text, nullable=True)
+    created_at = Column(Text, nullable=False, default=_now)
+
+    __table_args__ = (
+        UniqueConstraint("discussion_id", "user_id", name="uq_discussion_participants"),
+        Index("idx_discussion_participants_user", "user_id", "discussion_id"),
+        Index("idx_discussion_participants_mentions", "user_id", "mentioned_at"),
+        CheckConstraint(
+            "joined_via IN ('asked', 'asked_to', 'mentioned', 'replied', 'followed')",
+            name="ck_discussion_participants_joined_via",
+        ),
+    )
+
+
+class WatchORM(Base):
+    """Someone watching a view or a data source: they hear about each new open
+    question on it (``services.discussions.housekeeping``'s fan-out)."""
+    __tablename__ = "watches"
+
+    id = Column(Text, primary_key=True, default=lambda: f"wch_{uuid.uuid4().hex[:12]}")
+    user_id = Column(Text, nullable=False)
+    subject_type = Column(Text, nullable=False)
+    subject_id = Column(Text, nullable=False)
+    created_at = Column(Text, nullable=False, default=_now)
+
+    __table_args__ = (
+        UniqueConstraint("subject_type", "subject_id", "user_id", name="uq_watches_subject_user"),
+        Index("idx_watches_user", "user_id", "created_at"),
+        CheckConstraint("subject_type IN ('view', 'data_source')", name="ck_watches_subject_type"),
+    )
 
 
 # ------------------------------------------------------------------ #
@@ -1299,6 +1870,9 @@ class ViewActivityLogORM(Base):
         Index("idx_val_view", "view_id"),
         Index("idx_val_view_created", "view_id", "created_at"),
         Index("idx_val_created", "created_at"),
+        # One person's edits, as a range scan: People analytics.
+        # Alembic 20261202_1000_pev_actor_ws.
+        Index("idx_val_actor_created", "actor", "created_at"),
         CheckConstraint(
             "action IN ('created', 'updated', 'visibility_changed', 'shared', "
             "'unshared', 'favourited', 'unfavourited', 'deleted', 'restored', "
@@ -1336,6 +1910,10 @@ class ProductEventORM(Base):
     # docs vote, a finished tour), which is why it is nullable rather than a
     # second required field on every signal.
     subject_id = Column(Text, nullable=True)
+    # Where a usage signal happened — a trace, a search, an export. NULL when
+    # the client sent none, for rows from before it was recorded, and for
+    # ``view.opened``, whose workspace is its view's (``subject_id``).
+    workspace_id = Column(Text, nullable=True)
     payload = Column(Text, nullable=True)        # JSON string
     created_at = Column(Text, nullable=False, default=_now)
 
@@ -1346,10 +1924,145 @@ class ProductEventORM(Base):
         # window" (equality on type, group on subject) and "this one view's
         # opens" (equality on both, range on created_at).
         Index("idx_product_events_subject", "event_type", "subject_id", "created_at"),
+        # One person's activity, as a range scan: People analytics.
+        # Alembic 20261202_1000_pev_actor_ws.
+        Index("idx_product_events_actor", "actor_id", "created_at"),
     )
 
     def __repr__(self) -> str:
         return f"<ProductEvent id={self.id!r} type={self.event_type!r}>"
+
+
+class PersonWorkspaceActivityORM(Base):
+    """When one person joined one workspace, and was first and last active in it.
+
+    One row per (person, workspace), and one per person with ``workspace_id = ''`` for the
+    platform as a whole. Maintained by ``services/people_activity_indexer`` from the stores
+    that record what people do — never written on a request path — and backfilled from all
+    of their history, so it outlives ``product_events`` retention.
+
+    Every column only ever moves one way: ``joined_at`` and ``first_active_at`` earlier,
+    ``last_active_at`` later. That makes each indexer pass an idempotent min/max upsert, and
+    a pass that runs twice, or overlaps another, harmless.
+    """
+    __tablename__ = "person_workspace_activity"
+
+    user_id = Column(Text, primary_key=True)
+    workspace_id = Column(Text, primary_key=True)        # '' = the platform as a whole
+    joined_at = Column(Text, nullable=True)              # first known access, NULL if never bound
+    first_active_at = Column(Text, nullable=True)
+    last_active_at = Column(Text, nullable=True)
+    updated_at = Column(Text, nullable=False, default=_now)
+
+    __table_args__ = (
+        # A workspace's people, most recently active first: the roster's read.
+        Index("idx_pwa_workspace_last", "workspace_id", "last_active_at"),
+    )
+
+
+class PersonActivityDailyORM(Base):
+    """What one person did on one UTC day, in one workspace, of one kind.
+
+    The People roster's only source: a roster costs people × days, never events. Written by
+    ``services/people_activity_indexer``, which recomputes a whole day at a time, so a row is
+    always the exact fold of that day's raw events — never an increment that could drift.
+
+    ``workspace_id`` is ``''`` for events that happened in no workspace (a sign-in, a docs
+    vote). ``kind`` is one of the activity kinds, or ``section.<name>`` for moves around the
+    app. ``n``/``first_at``/``last_at`` count every event; the ``_ws`` columns only those a
+    workspace admin may see (no auditor-only ledger rows, no admin opening a private view).
+    """
+    __tablename__ = "person_activity_daily"
+
+    day = Column(Text, primary_key=True)
+    user_id = Column(Text, primary_key=True)
+    workspace_id = Column(Text, primary_key=True)
+    kind = Column(Text, primary_key=True)
+    n = Column(Integer, nullable=False, default=0, server_default="0")
+    n_ws = Column(Integer, nullable=False, default=0, server_default="0")
+    first_at = Column(Text, nullable=True)
+    last_at = Column(Text, nullable=True)
+    first_ws_at = Column(Text, nullable=True)
+    last_ws_at = Column(Text, nullable=True)
+
+    __table_args__ = (
+        # One workspace's days: a workspace roster.
+        Index("idx_pad_workspace_day", "workspace_id", "day"),
+        # One person's days: their activity line, calendar and page.
+        Index("idx_pad_user_day", "user_id", "day"),
+    )
+
+
+class PersonDailyTotalORM(Base):
+    """What one person did on one UTC day in one scope, with no kind: what a roster reads.
+
+    ``workspace_id`` is a workspace the person did something in that day, or ``'*'`` for
+    everywhere (every workspace, none, and sign-ins). So a roster is a scan of one row per
+    person-day, however many workspaces and kinds their day spread over — the
+    ``person_activity_daily`` rows it is folded from can be ten times as many.
+
+    ``actions``/``last_action_at`` count every action; the ``_ws`` columns only what a
+    workspace admin may see. Sign-ins happen in no workspace, so only ``'*'`` rows hold them.
+    ``sections`` has bit ``i`` set when the person moved to ``people_kinds.SECTIONS[i]``.
+    """
+    __tablename__ = "person_daily_totals"
+
+    workspace_id = Column(Text, primary_key=True)
+    day = Column(Text, primary_key=True)
+    user_id = Column(Text, primary_key=True)
+    actions = Column(Integer, nullable=False, default=0, server_default="0")
+    actions_ws = Column(Integer, nullable=False, default=0, server_default="0")
+    signins = Column(Integer, nullable=False, default=0, server_default="0")
+    sections = Column(Integer, nullable=False, default=0, server_default="0")
+    last_action_at = Column(Text, nullable=True)
+    last_action_ws_at = Column(Text, nullable=True)
+    last_signin_at = Column(Text, nullable=True)
+
+    __table_args__ = (
+        # Some people's days in a scope: the sign-ins of a workspace's people.
+        Index("idx_pdt_user", "user_id", "workspace_id", "day"),
+        # A day across every scope: the indexer replacing it, the purge dropping it.
+        Index("idx_pdt_day", "day"),
+    )
+
+
+class PeopleDailyFacetORM(Base):
+    """The same days without the person: events by hour of day (``facet='hour'``) and by
+    event type (``facet='type'``) — the punchcard and "what people do", which name no one."""
+    __tablename__ = "people_daily_facets"
+
+    day = Column(Text, primary_key=True)
+    workspace_id = Column(Text, primary_key=True)
+    facet = Column(Text, primary_key=True)
+    value = Column(Text, primary_key=True)
+    n = Column(Integer, nullable=False, default=0, server_default="0")
+    n_ws = Column(Integer, nullable=False, default=0, server_default="0")
+
+    __table_args__ = (
+        Index("idx_pdf_workspace_day", "workspace_id", "day"),
+    )
+
+
+class PeopleIndexDayORM(Base):
+    """One UTC day the people indexer has computed, and whether something about it arrived
+    late (a ledger row the relay recorded after the fact) so it must be computed again."""
+    __tablename__ = "people_index_days"
+
+    day = Column(Text, primary_key=True)
+    computed_at = Column(Text, nullable=True)
+    dirty = Column(Boolean, nullable=False, default=False, server_default="false")
+
+
+class PeopleIndexCursorORM(Base):
+    """How far the people indexer has got through one source: a restart resumes from here,
+    and the page reports how much of history is indexed while a backfill runs."""
+    __tablename__ = "people_index_cursors"
+
+    name = Column(Text, primary_key=True)
+    through = Column(Text, nullable=True)        # ISO instant processed up to, inclusive
+    through_id = Column(Text, nullable=True)     # tie-break for row-keyed cursors
+    started_at = Column(Text, nullable=True)     # the first row this cursor ever processed
+    updated_at = Column(Text, nullable=False, default=_now)
 
 
 # ------------------------------------------------------------------ #
@@ -1793,6 +2506,42 @@ class ViewSavedQueryORM(Base):
 
     def __repr__(self) -> str:
         return f"<ViewSavedQuery id={self.id!r} view_id={self.view_id!r}>"
+
+
+class ViewReusableChangeORM(Base):
+    """A bulk property change kept under a name in a view's library, to run
+    again — for everyone who can open the view. Reusable changes belong to
+    the view, not to a branch.
+
+    ``change`` is ``{op, target}`` (JSON): the operation as a job keeps it,
+    and which entities it reaches, named as the bulk dialog names them (the
+    view, a key, a layer, a predicate) — never by id. ``position`` orders
+    the library's list."""
+    __tablename__ = "view_reusable_changes"
+
+    id = Column(Text, primary_key=True)
+    view_id = Column(
+        Text,
+        ForeignKey("views.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    position = Column(Integer, nullable=False, default=0)
+    name = Column(Text, nullable=False)
+    description = Column(Text, nullable=True)
+    change = Column(Text, nullable=False)                     # JSON
+    created_by = Column(Text, nullable=True)
+    created_at = Column(Text, nullable=False, default=_now)
+    # Stamped by the service when the reusable change itself changes — not
+    # by a reorder, which moves every row's position.
+    updated_by = Column(Text, nullable=True)
+    updated_at = Column(Text, nullable=False, default=_now)
+
+    __table_args__ = (
+        Index("idx_vrc_view", "view_id", "position"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<ViewReusableChange id={self.id!r} view_id={self.view_id!r}>"
 
 
 # ------------------------------------------------------------------ #
@@ -3120,6 +3869,11 @@ class GroupORM(Base):
     # an IdP group->group mapping. Set on groups that confer elevated
     # access so admin-only flows remain the only way to add members.
     is_protected = Column(Boolean, nullable=False, default=False)
+    # The workspace that owns the group, when one does: its admins manage it from
+    # the workspace (``services.workspace_groups``), and its name carries the
+    # workspace's — ``"<workspace> · <name>"``. NULL: a platform group. A plain id.
+    workspace_id = Column(Text, nullable=True)
+    created_by = Column(Text, nullable=True)
     created_at = Column(Text, nullable=False, default=_now)
     updated_at = Column(Text, nullable=False, default=_now, onupdate=_now)
     deleted_at = Column(Text, nullable=True, default=None)
@@ -3133,6 +3887,7 @@ class GroupORM(Base):
         UniqueConstraint("name", name="uq_groups_name"),
         Index("idx_groups_deleted_at", "deleted_at"),
         Index("idx_groups_external_id", "external_id"),
+        Index("idx_groups_workspace", "workspace_id"),
         CheckConstraint(
             "source IN ('local', 'scim')",
             name="ck_groups_source",
@@ -3285,6 +4040,73 @@ class IdpGroupRoleMappingORM(Base):
             f"<IdpGroupRoleMapping id={self.id!r} "
             f"group={self.idp_group!r} role={self.role_name!r} "
             f"{self.scope_type}={self.scope_id!r}>"
+        )
+
+
+# ------------------------------------------------------------------ #
+# idp_link_requests  (asking a platform admin to link a group to the   #
+# identity provider)                                                   #
+# ------------------------------------------------------------------ #
+
+
+class IdpLinkRequestORM(Base):
+    """A workspace's group waiting to be linked to an identity-provider group.
+
+    Linking a group to the identity provider is a platform administrator's call
+    (``system:admin``, the SSO rules' bar), so a workspace admin — or an approval
+    by someone without it — asks for one here. ``pending`` → ``linked`` (the
+    mapping it made: ``mapping_id``) | ``declined`` (``resolution_note``) |
+    ``cancelled`` (the group was deleted). ``source`` says where it was asked:
+    ``workspace`` (the workspace's Groups) or ``workspace_request`` (an approved
+    workspace request: ``source_id``). One pending per group
+    (``uq_idp_link_requests_one_pending``). No foreign keys: the group, workspace,
+    provider and people are named by id, and the record outlives them.
+    """
+    __tablename__ = "idp_link_requests"
+
+    id = Column(Text, primary_key=True, default=lambda: f"ilr_{uuid.uuid4().hex[:12]}")
+    group_id = Column(Text, nullable=False)
+    workspace_id = Column(Text, nullable=False)
+    idp_group = Column(Text, nullable=False)
+    provider_id = Column(Text, nullable=True)
+    requested_by = Column(Text, nullable=False)
+    requested_at = Column(Text, nullable=False, default=_now)
+    status = Column(Text, nullable=False, default="pending")
+    source = Column(Text, nullable=False, default="workspace")
+    source_id = Column(Text, nullable=True)
+    resolved_by = Column(Text, nullable=True)
+    resolved_at = Column(Text, nullable=True)
+    resolution_note = Column(Text, nullable=True)
+    mapping_id = Column(Text, nullable=True)
+    #: When a request left waiting was brought up again to the platform administrators,
+    #: then a last time (``access_housekeeping``). Once each.
+    reminded_at = Column(Text, nullable=True)
+    escalated_at = Column(Text, nullable=True)
+
+    __table_args__ = (
+        Index("idx_idp_link_requests_status", "status", "requested_at"),
+        Index("idx_idp_link_requests_group", "group_id"),
+        CheckConstraint(
+            "status IN ('pending', 'linked', 'declined', 'cancelled')",
+            name="ck_idp_link_requests_status",
+        ),
+        CheckConstraint(
+            "source IN ('workspace', 'workspace_request')",
+            name="ck_idp_link_requests_source",
+        ),
+        # Both dialects, or SQLite silently builds a plain UNIQUE.
+        Index(
+            "uq_idp_link_requests_one_pending", "group_id",
+            unique=True,
+            postgresql_where=text("status = 'pending'"),
+            sqlite_where=text("status = 'pending'"),
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<IdpLinkRequest id={self.id!r} group={self.group_id!r} "
+            f"idp_group={self.idp_group!r} status={self.status!r}>"
         )
 
 
@@ -4240,6 +5062,11 @@ class AuthAuditLogORM(Base):
               postgresql_where=text("category = 'operations' AND data_source_id IS NOT NULL"),
               sqlite_where=text("category = 'operations' AND data_source_id IS NOT NULL")),
         Index("idx_aal_ds_occurred", "data_source_id", "occurred_at"),
+        # A source's history (``GET …/data-sources/{ds}/activity/events``): its events of the
+        # allowed types, newest first. Alembic 20261124_1100_aal_ds_type.
+        Index("idx_aal_ds_type_occurred", "data_source_id", "event_type", "occurred_at",
+              postgresql_where=text("data_source_id IS NOT NULL"),
+              sqlite_where=text("data_source_id IS NOT NULL")),
         Index("idx_aal_target_occurred", "target_type", "target_id", "occurred_at"),
         Index("idx_aal_type_occurred", "event_type", "occurred_at"),
         Index("idx_aal_correlation", "correlation_id"),

@@ -15,7 +15,7 @@
 
 import React, { useState, useMemo, useCallback, useRef, useEffect, useContext } from 'react'
 import { AnimatePresence, motion, useReducedMotionConfig } from 'framer-motion'
-import { cn } from '@/lib/utils'
+import { cn, generateId } from '@/lib/utils'
 import {
   useSchemaStore,
   normalizeEdgeType,
@@ -27,28 +27,38 @@ import {
   useViewIsContainmentEdge,
   useViewRelationshipTypes,
   useViewEntityTypes,
+  useViewRootEntityTypes,
+  useViewEntityTypeHierarchyMap,
 } from '@/hooks/useViewSchema'
 import { isSelectableNode, useCanvasStore, useCanvasVersion, type LineageEdge, type LineageNode } from '@/store/canvas'
 import { useInstanceAssignments, useReferenceModelStore } from '@/store/referenceModelStore'
-import { registerLayoutWriter } from '@/store/canvasLayoutBridge'
+import { registerLayoutWriter, registerMoveHost } from '@/store/canvasLayoutBridge'
 import { registerCanvasActions } from '@/store/canvasActionsBridge'
 import { useAssistantStore } from '@/features/ai-assistant/store/assistantStore'
 import { useSearchSchema } from '@/hooks/useSearchSchema'
 import { decodePredicate } from '@/utils/predicateCodec'
 import { decodeSearchParam } from '@/lib/viewShareLink'
-import { useSaveProblemsStore } from '@/store/saveProblemsStore'
-import { BranchClosedError, DraftRoleRequiredError, IntegrityError, MergeConflictError, NotDraftOwnerError, OntologyViolationError, type Branch } from '@/services/versioningApiService'
-import { markConflicts } from '@/features/versioning/model/mapConflicts'
-import { copyStagedToNewDraft } from '@/features/versioning/model/copyStagedToNewDraft'
-import { mapSaveProblems } from '@/features/versioning/model/saveProblems'
-import { useReparentNode } from './useReparentNode'
+import { MOVE_NOTICE_MS, discardAction, useReparentNode } from './useReparentNode'
 import { useWorkspacesStore } from '@/store/workspaces'
+import { useWorkspaceViewCounts } from '@/features/ontology/hooks/useWorkspaceViewCounts'
+import { columnChoices, dataNoticeTail, dataTagText, moveFooter, reachNote, viewNotice, type DataReach } from './changeKind'
+import { MoveParentDialog } from './MoveParentDialog'
+import { MapColumnDialog, type MapCandidate } from './MapColumnDialog'
+import { DeleteColumnDialog, type DeleteColumnPlan } from './DeleteColumnDialog'
+import {
+  columnAfter, fateLines, fateOf, groupsLine, namesOf, outermostOf, placedLine, type PlacementAfter,
+} from './columnDelete'
+import type { DeleteImpact } from '@/services/versioningApiService'
+import { columnKind, mapOffer, type MapOffer } from './columnKind'
+import { nodeIndexOf } from '@/lib/storeIndex'
+import { registerLayoutSaveFlusher } from '@/lib/pendingLayoutSave'
 import { usePreferencesStore } from '@/store/preferences'
-import { usePersonaMode } from '@/store/persona'
+import { usePersonaMode, usePersonaStore } from '@/store/persona'
 import { useOpensDetailsOnSelect } from '@/store/detailsOnSelect'
 import { useFeature } from '@/store/features'
 import { NarrowChip } from '@/features/narrow/NarrowChip'
 import { NarrowComposer } from '@/features/narrow/NarrowComposer'
+import { useAskAboutNode } from '@/features/discussions/useAskAboutNode'
 import { PRESETS as NARROW_PRESETS, seedsLabel as narrowSeedsLabel, specFor, specKey, type PresetId } from '@/features/narrow/model'
 import { canShareNarrow, decodeNarrowShare, narrowLink } from '@/features/narrow/narrowShareCodec'
 import { useNarrowStore, type NarrowDraft } from '@/features/narrow/narrowStore'
@@ -63,29 +73,34 @@ import { getMembershipStatus, memberOps, MEMBERSHIP_QUERY_KEY } from '@/services
 import type { MemberOps, MembershipExpand, MembershipSpec } from '@/types/membership'
 import type { Predicate, SearchQuery } from '@/types/search'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useBranchStore, useEffectiveBranchId, useGraphId } from '@/store/branchStore'
+import { useBranchStore, useGraphId } from '@/store/branchStore'
 import { Link, useNavigate } from 'react-router-dom'
 import { usePermission, useAuthStore } from '@/store/auth'
 import { graphStoreLimitsPath } from '@/components/admin/shared/aggregationKnobs'
 import { canvasScopeWorkspaceId } from '@/lib/canvasScope'
-import { saveStagedChangesToDraft } from '@/features/versioning/model/saveStagedChangesToDraft'
+import { useCanvasBranchId } from '@/hooks/useCanvasBranchId'
+import { remapIdSet, useDraftSave, useStagedUndoShortcuts } from '@/features/versioning/canvas/useDraftSave'
 import { VERSIONING_KEYS, useResolveGraph } from '@/features/versioning/hooks/useVersioning'
 import { useActiveDraftAccess } from '@/features/versioning/hooks/useActiveDraftAccess'
+import { VIEW_ONLY_DRAFT } from '@/features/versioning/hooks/useEntityEditing'
 import { useViewExecutionContext } from '@/providers/ViewExecutionContext'
 import { deriveViewCapabilities } from '@/lib/viewAccess'
 import { edgeTypeCopy, relationshipLabel } from '@/lib/relationshipLabel'
 import { connectedEdgeTypes, deriveConnectableEdges } from '@/services/ontologyPreflightService'
 import { useGraphProvider } from '@/providers'
-import type { AggregatedEdgeInfo, GraphNode, TraceV2Result } from '@/providers/GraphDataProvider'
+import type { AggregatedEdgeInfo, GraphNode, TraceV2Result, UnplacedTopLevelResult } from '@/providers/GraphDataProvider'
 import { RemoteGraphProvider } from '@/providers/RemoteGraphProvider'
-import { layerClaimedTypes, subsetFeedKey, useGraphHydration } from '@/hooks/useGraphHydration'
+import { claimedFeedTypes, layerClaimedTypes, pinsFeedKey, subsetFeedKey, useGraphHydration } from '@/hooks/useGraphHydration'
+import { toCanvasNode } from '@/lib/canvasNodeMapper'
+import { ENTITY_COLUMNS_MAX } from '@/components/views/ViewWizard/useTopLevelEntities'
+import { placedOfTypes, rootTypesToCheck } from './unplacedRoots'
 import { Crosshair, X, History, Workflow, ChevronUp, ChevronDown } from 'lucide-react'
 import { LayerStrip } from './LayerStrip'
 import { CanvasEdgeFades } from './CanvasEdgeFades'
 import { SelectionBar } from './SelectionBar'
-import { BulkEditPanel } from './BulkEditPanel'
 import { LayerSettingsPanel } from './LayerSettingsPanel'
 import { useRevealNode, type RevealOptions } from '@/hooks/useRevealNode'
+import { useCanvasReveal } from '@/store/canvasReveal'
 import { ChangeNavigator } from './ChangeNavigator'
 import { useLocateManyOnCanvas } from '@/hooks/useLocateManyOnCanvas'
 import { useRevealPartners, REVEAL_PARTNERS_CAP } from '@/hooks/useRevealPartners'
@@ -122,9 +137,13 @@ import { renderedAggregationTargets, unparentedRows } from './aggregationTargets
 import { EdgeDetailPanel, generateEdgeTypeFilters } from '../../panels/EdgeDetailPanel'
 import { EntityDrawer } from '../../panels/entity/EntityDrawer'
 import { RelationshipDrawer } from '../../panels/RelationshipDrawer'
-import { lineForTarget, targetFromLine, type DrawnLine } from '@/lib/drawerEdgeTarget'
+import { lineForTarget, targetFromLine, targetFromMembers, type DrawnLine } from '@/lib/drawerEdgeTarget'
 import { HierarchyBuilderPanel } from '../create/HierarchyBuilderPanel'
 import { useHierarchyBuilderStore } from '../create/hierarchyBuilderStore'
+import {
+  childTypesLookup, resolveCreationScope, SCOPE_CHOICE_LIMIT, type CreationScope, type ScopeNode,
+} from '../create/resolveCreationScope'
+import { resolveEntityName, type EntityNameFields } from '@/lib/entityDisplayName'
 import { BuildPanel, type ContractRowLayer } from '../create/buildmode/BuildPanel'
 import { buildTypeLayerMap, buildTypeLayerMapFromContract, resolveRowLayer } from '../create/buildmode/resolveRowLayer'
 import { ConnectionsPanel } from './connections/ConnectionsPanel'
@@ -145,7 +164,8 @@ import { useEdgeDetailPanel, useEdgeTypeFilters } from '@/hooks/useEdgeFilters'
 import { getEdgeTypeDefinition, getEdgeTypeFromSchema, type EdgeTypeDefinition } from '@/utils/edgeTypeUtils'
 
 // UX-first interaction components
-import { CanvasContextMenu, type ContextMenuAction } from '../CanvasContextMenu'
+import { CanvasContextMenu, type ContextMenuAction, type EntityExit, type MoveChoices } from '../CanvasContextMenu'
+import { compareSelectionAction, menuSelection } from '../selectionMenu'
 import { InlineNodeEditor } from '../InlineNodeEditor'
 import { CommandPalette, type CommandItem } from '../CommandPalette'
 import { useEdgeConnect } from '../edge-create/useEdgeConnect'
@@ -159,7 +179,7 @@ import { BlankCanvasEmptyState } from './BlankCanvasEmptyState'
 import { FirstStepsChecklist } from './FirstStepsChecklist'
 import { useCanvasInteractions } from '@/hooks/useCanvasInteractions'
 import { useCanvasKeyboard } from '@/hooks/useCanvasKeyboard'
-import { useDuplicateSubtree } from '@/hooks/useDuplicateSubtree'
+import { copyPlacements, useDuplicateSubtree } from '@/hooks/useDuplicateSubtree'
 import { DuplicateDialog } from './DuplicateDialog'
 
 import type { ViewLayerConfig, LayerNodeSortAlgo, LayerNodeSortMode } from '@/types/schema'
@@ -176,8 +196,14 @@ import { computeTraceMergeSpine } from '@/hooks/lib/traceMergeSpine'
 import { LayerColumn } from './LayerColumn'
 import { SORT_MODE_LABELS } from './LayerSortMenu'
 import { CanvasStatusChips } from './CanvasStatusChips'
+import { CanvasStatusStack } from './CanvasStatusStack'
+import { selectableIdsInLayer } from './layerSelection'
+import { isPausedOn, nextLevel, outermost, pausedMenuActions, useExpandBelow, type ExpandTree } from './useExpandBelow'
+import { CHILDREN_PAGE_SIZE } from '@/config/pagination'
+import { useCanvasProviderPill } from '../canvasProviderPill'
 import { computeFitZoom, COLUMN_GAP_PX } from './fitZoom'
 import { useLayerFold } from './useLayerFold'
+import { useColumnsOutOfSight } from './useColumnsOutOfSight'
 import { keepClearOfDrawer, shiftToClear } from './drawerClearance'
 import { LineageLens, type LensWalkSeed } from './LineageLens'
 import {
@@ -192,7 +218,7 @@ import {
 import { decodeLensShare } from './lens/shareCodec'
 import { useLensWalk } from '@/hooks/useLensWalk'
 import { selectionMembers, selectionFocusUrn, unionWalkModels, withSelectionFocus, type LensWalkModel } from './lens/closure-adapter'
-import { MAX_TRACE_SEEDS, useCanvasTraceWalk } from '@/hooks/useCanvasTraceWalk'
+import { MAX_TRACE_SEEDS, traceSeedAddition, useCanvasTraceWalk } from '@/hooks/useCanvasTraceWalk'
 import { useTraceOverlay, type TraceOverlay } from '@/hooks/useTraceOverlay'
 import { lanesToRenderTrees } from '@/hooks/lib/traceViewModel'
 import { useBranchCreatedDelta } from '@/hooks/useBranchCreatedDelta'
@@ -315,6 +341,8 @@ const SEARCH_LINE_CAP = 1000
 /** Module constant, not an inline `?? []`. `LayerColumn` is `React.memo`'d, and
  *  a fresh array literal per render defeated that memo for every EMPTY column —
  *  so the columns with nothing in them re-rendered on every canvas render. */
+/** A trace's expansion fetches nothing: nothing is ever loading. */
+const EMPTY_LOADING: ReadonlySet<string> = new Set<string>()
 const EMPTY_LAYER_NODES: HierarchyNode[] = []
 /** The right-click Narrow entries' icons, one per reach. */
 const NARROW_PRESET_ICONS: Record<PresetId, ContextMenuAction['icon']> = {
@@ -326,6 +354,11 @@ const NARROW_PRESET_ICONS: Record<PresetId, ContextMenuAction['icon']> = {
   downstream: 'ArrowDownRight',
 }
 const NO_URNS: readonly string[] = []
+// The placement preview's inputs while nothing is about to change: it then runs on nothing.
+const NO_NODES: LineageNode[] = []
+const NO_LAYERS: ViewLayerConfig[] = []
+const NO_PLACED = new Map<string, { layerId: string }>()
+const NO_ASSIGNMENTS: NormalizedReferenceLayout['assignments'] = {}
 
 /** Flag-on write policy for a NEW root entity (One Placement Contract): the layer to pin it to with
  *  an explicit entry, or undefined when none is needed — an open view whose contract already places
@@ -368,7 +401,7 @@ import { zoomScalesPercentages } from '@/lib/cssZoom'
 import { GhostLineageOverlay } from './GhostLineageOverlay'
 import { ContextViewHeader } from './ContextViewHeader'
 import { resetAllCircuitBreakers } from '@/services/circuitBreaker'
-import { deleteView, getView, updateViewLayout, viewToViewConfig } from '@/services/viewApiService'
+import { deleteView, getView, updateView, updateViewLayout, viewToViewConfig } from '@/services/viewApiService'
 import { useSourceChangedRefresh } from '@/hooks/useSourceChangedRefresh'
 import { useFailoverRetry } from '@/hooks/useFailoverRetry'
 import { StaleDataBanner } from '@/components/insights/StaleDataBanner'
@@ -384,13 +417,21 @@ import {
 } from '../search/session/useViewSearchSessionController'
 import { questionsFromHere } from '../search/session/queryFromHere'
 import { PropertyManagerDrawer } from '../property-manager/PropertyManagerDrawer'
+import { PropertyOpHost } from '../property-manager/PropertyOpHost'
+import { MAX_CONTAINERS, searchPreset, type TargetPreset } from '../property-manager/op/opModel'
+import { useCanvasPropertyJobs } from '@/features/versioning/canvas/useCanvasPropertyJobs'
+import { usePropertyJobsStore } from '@/store/propertyJobsStore'
 import { OrphansDrawer } from './OrphansDrawer'
 import { useDisplayRuleEngine } from '@/hooks/useDisplayRuleEngine'
+import { useDisplayRuleMatchStore } from '@/store/displayRuleMatchStore'
+import { memberRuleLooks, type MemberLine } from '../ruleLines'
 import { useViewLibrary } from '@/hooks/useViewLibrary'
 import { useLoadingNotification, useAppNotifications, useNotificationStore } from '@/components/ui/notifications'
+import { Kbd } from '@/components/ui/Kbd'
 import { useStagedChangesStore, type StagedChange } from '@/store/stagedChangesStore'
 import { StagedChangesPanel } from './StagedChangesPanel'
 import { ImportDialog } from '@/features/import-export/ImportDialog'
+import { reviewImportedChanges } from '@/features/import-export/reviewImportedChanges'
 import { ExportDialog } from '@/features/import-export/ExportDialog'
 import type { ImportSummary } from '@/services/importExportApiService'
 import { ExportViewDialog } from '@/features/view-transfer/ExportViewDialog'
@@ -400,7 +441,6 @@ import { fallbackNameFromUrn } from '@/components/views/ViewWizard/useWizardEnti
 import { ViewEditorContext } from '@/components/layout/viewEditorContext'
 import { invalidateAggregatedEdges } from '@/hooks/useAggregatedLineage'
 import { releaseProviderCaches } from '@/providers/providerPool'
-import { useVersioningPanelStore } from '@/store/versioningPanelStore'
 import { TraceBottomDock } from '../trace/TraceBottomDock'
 import type { TraceSeed } from '../trace/TraceSeedsPopover'
 import { TraceWalkIndicator } from './TraceWalkIndicator'
@@ -442,6 +482,46 @@ function explicitDescendants(
   return out
 }
 
+/** An entity by the name the reader sees it by, at the moment it is said. */
+const shownName = (data: EntityNameFields | null | undefined, fallback: string) =>
+  resolveEntityName(data, usePersonaStore.getState().mode, fallback)
+
+/** The entity the canvas holds as `urn`, by the name the reader sees it by — now. */
+const nameNow = (urn: string) => shownName(nodeIndexOf(useCanvasStore.getState().nodes).get(urn)?.data, urn)
+
+const LAYER_PALETTE = ['#6366f1', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '#06b6d4', '#ef4444', '#84cc16']
+/** A new column's colour at `at` (in `ordered`, display order): one its neighbours don't already
+ *  wear, so it reads as its own. */
+function freshLayerColor(ordered: readonly ViewLayerConfig[], at: number): string {
+  const neighbours = new Set([ordered[at - 1]?.color, ordered[at]?.color].filter(Boolean).map((c) => String(c).toLowerCase()))
+  const start = ordered.length % LAYER_PALETTE.length
+  return LAYER_PALETTE.map((_, i) => LAYER_PALETTE[(start + i) % LAYER_PALETTE.length]).find((c) => !neighbours.has(c)) ?? LAYER_PALETTE[start]
+}
+
+/** A column's name as it shows: its entity's, while it follows it (ViewLayerConfig.nameFromAnchor). */
+const columnName = (layer: ViewLayerConfig) => (layer.nameFromAnchor && layer.anchorUrn ? nameNow(layer.anchorUrn) : layer.name)
+
+/** What adding top-level entities says: "3 Domains", "5 top-level entities". */
+function rootsWhat(found: { byType: ReadonlyArray<{ one: string; many: string }> }, n: number): string {
+  return found.byType.length === 1
+    ? `${n.toLocaleString()} ${n === 1 ? found.byType[0].one : found.byType[0].many}`
+    : `${n.toLocaleString()} top-level ${n === 1 ? 'entity' : 'entities'}`
+}
+
+/** The entity a column is mapped to, when a complete load found it gone from this source — now. */
+function goneAnchorOf(layer: ViewLayerConfig): string | null {
+  const { hydrationStatus, nodes } = useCanvasStore.getState()
+  return layer.anchorUrn && hydrationStatus === 'ready' && !nodeIndexOf(nodes).get(layer.anchorUrn) ? layer.anchorUrn : null
+}
+
+/** What a placement said besides where it went: the columns mapped to it that let go of it. */
+function letGo(before: NormalizedReferenceLayout, after: NormalizedReferenceLayout): string {
+  return before.layers
+    .filter((l) => l.anchorUrn && !after.layers.find((a) => a.id === l.id)?.anchorUrn)
+    .map((l) => ` The ${columnName(l)} column is no longer mapped to it.`)
+    .join('')
+}
+
 /** The rendered-tree context used to resolve custom-order reordering. */
 interface ReorderTreeContext {
   displayMap: Map<string, HierarchyNode>
@@ -477,6 +557,13 @@ function siblingContext(
   }
 }
 
+/** The bottom-centre slot of the frame pill and the framed chrome: on top of
+ *  the stack below it — the dock, the layer strip, the selection bar — never
+ *  under any of them. */
+const FRAME_SLOT_BOTTOM = 'calc(var(--trace-dock-height, 0px) + var(--layer-strip-height, 0px) + max(0.75rem, var(--selection-bar-height, 0px)))'
+/** The slot's band: what is in it, and its 0.75rem lift off the chrome below. */
+const reserveFrameSlot = (el: HTMLElement) => el.offsetHeight + 12
+
 /** `gap-1.5` on the dock column below — the space between two stacked headers. */
 const DOCK_GAP_PX = 6
 
@@ -504,8 +591,8 @@ function paintedRow(nodeId: string): HTMLElement | null {
 }
 
 
-/** Give the right rail to a panel of the canvas's own (several entities, a
- *  layer's settings) in place of the drawers there — once an unsaved edit in
+/** Give the right rail to a panel of the canvas's own (a layer's settings) in
+ *  place of the drawers there — once an unsaved edit in
  *  one of them is settled, as any move of the drawer waits for. */
 function takeRail(open: () => void) {
   useCanvasStore.getState().requestDrawerMove(() => {
@@ -575,6 +662,9 @@ export function ContextViewCanvas({
   // Set form for the columns, which ask "is this row selected?" per row.
   const selectedNodeIdSet = useMemo(() => new Set(selectedNodeIds), [selectedNodeIds])
   const drawerNodeId = useCanvasStore((s) => s.drawerNodeId)
+  // The entity drawer is open on one entity, or on several compared as one.
+  const drawerNodeIds = useCanvasStore((s) => s.drawerNodeIds)
+  const entityDrawerOpen = !!drawerNodeId || !!drawerNodeIds
   const drawerEdge = useCanvasStore((s) => s.drawerEdge)
   const closeNodeDrawer = useCanvasStore((s) => s.closeNodeDrawer)
   const edgeFetchFailures = useCanvasStore((s) => s.edgeFetchFailures)
@@ -880,21 +970,21 @@ export function ContextViewCanvas({
     sortedLayers: ViewLayerConfig[]
     assignEntityToLayer: (entityId: string, layerId: string) => { success: boolean }
     parentMap: Map<string, string>
+    promotedAnchors: ReadonlyMap<string, string>
     setExpandedNodes: React.Dispatch<React.SetStateAction<Set<string>>>
     currentLayout: () => NormalizedReferenceLayout
     persistReferenceLayout: (next: NormalizedReferenceLayout) => void
   } | null>(null)
 
   // Duplicate a node's whole subtree as freshly-staged copies. onNodesCopied
-  // assigns EACH copy (root + every descendant) to its ORIGINAL's layer —
-  // ContextView only renders nodes that resolve to a layer, so without
-  // per-node assignment the descendant copies would vanish (don't rely on
-  // containment inheritance; assign explicitly). Reuses the same layer
-  // resolution the create flow's onEntityStaged uses. Writes BOTH the
-  // canonical view-config entry (keyed by the copy's temp urn, remapped to
-  // its real urn on save — same as a create) and the optimistic session
-  // assignment (immediate render feedback before the canonical write's
-  // debounce/re-render lands).
+  // places a copy in a column only where its original sits apart from its
+  // parent (copyPlacements): a top-level original, or one split out into
+  // another column. Every other copy follows its copied parent by containment,
+  // as the create flow's children do (onEntityStaged): a placed child loaded
+  // flat as a top-level row of its column on the reload after Save. Writes
+  // BOTH the canonical view-config entry (keyed by the copy's temp urn,
+  // remapped to its real urn on save — same as a create) and the optimistic
+  // session assignment.
   // Duplicate… — the dialog's entity (null when closed).
   const [duplicateFor, setDuplicateFor] = useState<string | null>(null)
   // After a copy is staged (⌘D or Duplicate…): reveal it beside the original —
@@ -930,25 +1020,31 @@ export function ContextViewCanvas({
   }
 
   const { duplicateSubtree, prepareDuplicate, commitDuplicate } = useDuplicateSubtree({
-    // Each copy in its original's layer — every one, in one layout write.
+    // The copies that need a column of their own, placed in one layout write.
     onNodesCopied: (copies) => {
       const wiring = duplicateWiringRef.current
       if (!wiring) return
-      const byLayer = new Map<string, string[]>()
-      for (const { originalId, copyUrn } of copies) {
-        const layer = wiring.nodeLayerMap.get(originalId) ?? wiring.sortedLayers[0]?.id
-        if (!layer) continue
-        wiring.assignEntityToLayer(copyUrn, layer)
-        byLayer.set(layer, [...(byLayer.get(layer) ?? []), copyUrn])
-      }
+      const byLayer = copyPlacements(copies, wiring.nodeLayerMap, wiring.parentMap, wiring.promotedAnchors, wiring.sortedLayers[0]?.id)
       if (byLayer.size === 0) return
       let layout = wiring.currentLayout()
-      for (const [layer, urns] of byLayer) layout = assignmentOps.assignEntities(layout, urns, layer)
+      for (const [layer, urns] of byLayer) {
+        for (const urn of urns) wiring.assignEntityToLayer(urn, layer)
+        layout = assignmentOps.assignEntities(layout, urns, layer)
+      }
       wiring.persistReferenceLayout(layout)
     },
   })
 
+  // What ⌘A and "Select everything" select: every entity the layers show, as
+  // their filters leave them — not every node the store holds (a loaded
+  // container's insides in a view that places them nowhere, say). Filled in
+  // once the layers exist, below.
+  const selectableEverythingRef = useRef<() => readonly string[]>(() => useCanvasStore.getState().nodes.map((n) => n.id))
+  // N: adds where the selection's layer would (see openCreation, below).
+  const createFromKeyRef = useRef<() => void>(() => useHierarchyBuilderStore.getState().open())
   const interactions = useCanvasInteractions({
+    onCreate: () => createFromKeyRef.current(),
+    selectableIds: () => selectableEverythingRef.current(),
     onTraceNode: (nodeId) => startTraceRef.current(nodeId),
     // A new entity is one to fill in: its details open, whatever a click does.
     onNodeCreated: (nodeId) => { selectNode(nodeId); useCanvasStore.getState().openNodeDrawer(nodeId) },
@@ -983,13 +1079,13 @@ export function ContextViewCanvas({
     },
     onCloseEdgePanel: () => {
       // The Explorer is only on screen when neither drawer is.
-      if (isEdgePanelOpen && !drawerNodeId && !drawerEdge) { closeEdgePanel(); return true }
+      if (isEdgePanelOpen && !entityDrawerOpen && !drawerEdge) { closeEdgePanel(); return true }
       return false
     },
     onCloseEntityDrawer: () => {
       // Held while a save or a publish from it runs.
       if (isStagedPanelOpen) { if (useStagedChangesStore.getState().applyStatus !== 'applying') closeStagedChangesPanel(); return true }
-      if (drawerNodeId || drawerEdge) {
+      if (entityDrawerOpen || drawerEdge) {
         // One move: with unsaved edits in the drawer, neither happens until the reader decides.
         useCanvasStore.getState().requestDrawerMove(() => { closeNodeDrawer(); clearSelection() })
         return true
@@ -999,6 +1095,14 @@ export function ContextViewCanvas({
     // ESC exits an active trace before any other panel close — gives the
     // user a single, predictable escape from a busy trace view.
     onExitTrace: exitTrace,
+    // …and, with nothing else open, puts away a search still shaping the
+    // canvas. Not while its panel is open: that is something else open.
+    onClearSearch: () => {
+      const session = searchRef.current
+      if (!session || session.panelOpen || useSearchStore.getState().matchUrnSet.size === 0) return false
+      session.clearQuery()
+      return true
+    },
   })
 
   // Edge authoring: drag-handle + connect-mode → ontology-filtered picker →
@@ -1120,7 +1224,7 @@ export function ContextViewCanvas({
   // Branch-per-view: also scope by the active view's id, so `isDraft` never reflects a
   // draft belonging to a DIFFERENT view on the same data source (branchStore is a single
   // global store — without this, a view switch could keep reading the prior view's gate).
-  const effectiveBranchId = useEffectiveBranchId(scopeWsId ?? '', dataSourceId, activeView?.id ?? null)
+  const effectiveBranchId = useCanvasBranchId(activeView)
   const isDraft = !!effectiveBranchId
   // editModeEnabled IS that separate flag: an independent admin switch that also 403s every
   // graph mutation route server-side (nodes/create, edges, /changes — graph.py's require_edit_mode),
@@ -1162,6 +1266,16 @@ export function ContextViewCanvas({
   const resolveQ = useResolveGraph(scopeWsId ?? undefined, dataSourceId, activeView?.id ?? null)
   const exportDataSourceName = useWorkspacesStore(s => s.workspaces
     .find(w => w.id === scopeWsId)?.dataSources?.find(d => d.id === dataSourceId)?.label)
+  // Who a data change made here reaches: the other views on this data source — those the reader can
+  // see (the count says no more than it knows), following once the draft is published.
+  const viewCounts = useWorkspaceViewCounts().counts
+  const sourceViews = dataSourceId ? viewCounts.byDataSource?.[dataSourceId] ?? 0 : 0
+  const dataReach: DataReach = {
+    otherViews: Math.max(0, sourceViews - 1),
+    source: exportDataSourceName,
+    sourceId: dataSourceId ?? undefined,
+    inDraft: isDraft,
+  }
   const isBlankModel = resolveQ.data?.kind === 'blank'
   const mainHeadSeq = resolveQ.data?.mainHeadCommitSeq ?? 0
 
@@ -1181,6 +1295,15 @@ export function ContextViewCanvas({
     canAdminPerm,
     canPublishPerm,
   })
+  // Who may change this view's layout — the server's own check (PUT /views/{id}/layout:
+  // can_edit_view, plus write access to the draft it lands on). A layout gesture is offered only
+  // when this holds, so nothing is changed on screen that its save would drop.
+  const layoutWritable = viewCaps.canEdit && !viewCaps.readOnlyData && (!isDraft || draftWritable)
+  const layoutDraft = isDraft && layoutWritable
+  // In a draft this person can't change the layout in, the column menu and settings say why.
+  const layoutLockedReason = isDraft && !layoutWritable
+    ? (draftWritable ? 'Only editors of this view can change its columns.' : VIEW_ONLY_DRAFT)
+    : undefined
   // The Import / Export menu's "This view": moving the view itself between environments. Updating
   // it from a file opens the View wizard's Import journey on it, for someone who may edit it.
   // Saving its layers as a template is open to anyone reading it: the layout is what they see.
@@ -1263,6 +1386,12 @@ export function ContextViewCanvas({
   // this hook more than once; `notify` is stable, which the effects below depend on). The header's
   // retry sits in a subline the user may never look at — a lost layout edit has to say so.
   const { notify: notifyLayoutSave } = useAppNotifications()
+  // A gesture made before this branch's layout was read: shown, never saved (persistReferenceLayout),
+  // and said so when the read replaces it.
+  const heldEdit = useRef(false)
+  // The view and branch whose layout the last read applied (rereadBranchView), so the re-read
+  // doesn't run again when its own write marks the layout read.
+  const layoutReadFor = useRef<string | null>(null)
 
   const doLayoutSave = useCallback(async () => {
     if (layoutSaveTimer.current) { clearTimeout(layoutSaveTimer.current); layoutSaveTimer.current = null }
@@ -1311,6 +1440,8 @@ export function ContextViewCanvas({
 
   /** Flush any pending debounced layout save NOW (no-op if none pending). Used by the Save button. */
   const flushLayoutSave = useCallback(async () => { await doLayoutSave() }, [doLayoutSave])
+  // …and by the Edit view wizard, which reads the layout from the server as it opens.
+  useEffect(() => registerLayoutSaveFlusher(flushLayoutSave), [flushLayoutSave])
 
   // On unmount, clear the debounce timer AND flush any armed save so a layout edit
   // made just before navigating away (still inside the 1500ms window) is persisted
@@ -1329,48 +1460,74 @@ export function ContextViewCanvas({
   // routing: a draft SEES its own overlay, while switching Published↔draft↔draft reloads the correct
   // layout instead of showing the last branch's. Also run after an import, which writes the imported
   // entities' placements into the draft's overlay server-side (see refreshAfterImport).
+  // The layout it applies carries `layoutBranchId`: the canvas's load waits for the branch's own.
+  // Resolves false when the read failed.
   const rereadBranchView = useCallback(async (viewId: string, cancelled: () => boolean = () => false) => {
     // FLUSH-ON-SWITCH: the single-slot pendingLayoutSave still holds the PREVIOUS branch's edit (its
     // payload carries that branch's id). Persist it BEFORE the re-fetch so switching branches within
     // the debounce window never drops it (the slot would otherwise be overwritten by the next edit).
     if (pendingLayoutSave.current) await flushLayoutSave()
-    if (cancelled()) return
+    if (cancelled()) return true
     let full
     try {
       full = await getView(viewId, effectiveBranchId ?? undefined)
     } catch (err) {
       console.error('[ContextViewCanvas] branch-effective view re-fetch failed', err)
-      return
+      return false
     }
-    if (cancelled()) return
+    if (cancelled()) return true
     // A local edit for THIS branch landed after we started (a new save is armed) → don't clobber the
     // optimistic layout. Branch-aware, not presence-based: a pending edit belonging to a DIFFERENT
     // branch has no claim here (its payload carries the branch it must go back to), and blocking on
     // it left the previous branch's columns on screen under this branch's name — then wrote them
     // over this branch's overlay on the next gesture.
-    if (pendingLayoutSave.current?.branchId === effectiveBranchId) return
+    // (Such a save is armed only once this branch's layout is read — persistReferenceLayout.)
+    if (pendingLayoutSave.current?.branchId === effectiveBranchId) return true
     const view = useSchemaStore.getState().getActiveView()
-    if (!view || view.id !== viewId) return   // the active view switched under us
+    if (!view || view.id !== viewId) return true   // the active view switched under us
     const nextRef = full.config?.layout?.referenceLayout
-    // Skip if the branch-effective layout equals what the store already has (no render thrash).
+    const layoutBranchId = effectiveBranchId ?? null
+    // Skip if the branch-effective layout equals what the store already has (no render thrash), but
+    // still say whose it is.
     const currentNorm = normalizeReferenceLayout(view.layout?.referenceLayout)
     const nextNorm = normalizeReferenceLayout(nextRef)
-    if (JSON.stringify(currentNorm) === JSON.stringify(nextNorm)) return
-    const nextScope = full.config?.content?.entityScope
-    useSchemaStore.getState().updateView(viewId, {
-      layout: { ...(view.layout ?? {}), referenceLayout: nextRef },
-      content: { ...view.content, entityScope: nextScope ?? view.content?.entityScope },
-    })
-  }, [effectiveBranchId, flushLayoutSave])
+    if (JSON.stringify(currentNorm) === JSON.stringify(nextNorm)) {
+      if ((view.layoutBranchId ?? null) !== layoutBranchId) useSchemaStore.getState().updateView(viewId, { layoutBranchId })
+    } else {
+      const nextScope = full.config?.content?.entityScope
+      useSchemaStore.getState().updateView(viewId, {
+        layout: { ...(view.layout ?? {}), referenceLayout: nextRef },
+        content: { ...view.content, entityScope: nextScope ?? view.content?.entityScope },
+        layoutBranchId,
+      })
+      if (heldEdit.current) {
+        notifyLayoutSave('error', "This draft's layers were still loading, so your change wasn't saved. Make it again.")
+      }
+    }
+    heldEdit.current = false
+    layoutReadFor.current = `${viewId}|${layoutBranchId ?? ''}`
+    return true
+  }, [effectiveBranchId, flushLayoutSave, notifyLayoutSave])
 
-  // When the active view or its effective branch changes, re-read the branch-effective view.
+  // When the active view or its effective branch changes, re-read the branch-effective view; also
+  // when the store's config was replaced by one that isn't this branch's (navigation, the views
+  // list). The canvas's load waits for it, so a failed read is tried again, backing off.
+  const layoutStale = (activeView?.layoutBranchId ?? null) !== (effectiveBranchId ?? null)
   useEffect(() => {
     const viewId = activeView?.id
     if (!viewId) return
+    if (!layoutStale && layoutReadFor.current === `${viewId}|${effectiveBranchId ?? ''}`) return   // just read
     let cancelled = false
-    void rereadBranchView(viewId, () => cancelled)
+    void (async () => {
+      for (let attempt = 0; !(await rereadBranchView(viewId, () => cancelled)); attempt++) {
+        if (cancelled) return
+        if (attempt === 0) notifyLayoutSave('error', "Couldn't read this view's layers. Trying again…")
+        await new Promise((resolve) => setTimeout(resolve, Math.min(30_000, 1_000 * 2 ** attempt)))
+        if (cancelled) return
+      }
+    })()
     return () => { cancelled = true }
-  }, [activeView?.id, rereadBranchView])
+  }, [activeView?.id, effectiveBranchId, rereadBranchView, layoutStale])
 
   /** The active view's CURRENT canonical layout, read LIVE so successive writes accumulate. Falls back
    *  to the default columns when the view has none, matching the prior `currentLayers()` behaviour. */
@@ -1394,19 +1551,27 @@ export function ContextViewCanvas({
     // Canonical-clean: layers + assignments (+ the defaultNodeSortMode side-field, which must ride the
     // wholesale write or it would be wiped by every gesture). Mirror the pinned scope into
     // content.entityScope locally so it's explicit for the NEXT gesture (the durable updateViewLayout
-    // writes it too).
+    // writes it too). A gesture that leaves the side-field out keeps the view's: only setting the
+    // view default changes it, so no gesture can drop it by building its own layout.
+    const defaultNodeSortMode = 'defaultNodeSortMode' in next
+      ? next.defaultNodeSortMode
+      : view.layout?.referenceLayout?.defaultNodeSortMode
     const referenceLayout = {
       layers: next.layers,
       assignments: next.assignments,
-      ...(next.defaultNodeSortMode ? { defaultNodeSortMode: next.defaultNodeSortMode } : {}),
+      ...(defaultNodeSortMode ? { defaultNodeSortMode } : {}),
     }
     useSchemaStore.getState().updateView(view.id, {
       layout: { ...(view.layout ?? {}), referenceLayout },
       content: { ...view.content, entityScope },
     })
-    // Arm the debounced durable save — managers only (viewers' edits stay session-local, matching the
-    // prior blueprint-autosync gate).
-    if (!canManage) return
+    // Arm the debounced durable save — for whoever may change the view's layout (gestures are
+    // offered only to them; a placement made alongside a data edit stays on screen until reload).
+    if (!layoutWritable) return
+    // This branch's layout isn't read yet (a draft just opened or switched to), so the gesture was
+    // made on another branch's, and the save replaces the draft's whole layout. Hold it: the read
+    // replaces it, and says so (rereadBranchView).
+    if ((view.layoutBranchId ?? null) !== (effectiveBranchId ?? null)) { heldEdit.current = true; return }
     // A view that follows another keeps no layers of its own — they are that view's, served on
     // every read — so only where people put things in it is saved.
     const follows = view.membership?.layout?.kind === 'follow'
@@ -1415,7 +1580,7 @@ export function ContextViewCanvas({
       entityScope, branchId: effectiveBranchId,
     }
     armLayoutSave()
-  }, [canManage, armLayoutSave, effectiveBranchId])
+  }, [layoutWritable, armLayoutSave, effectiveBranchId])
 
   // Hooks rendered below the canvas (a move from the drawer or a tree row) write layout through this.
   useEffect(
@@ -1558,7 +1723,13 @@ export function ContextViewCanvas({
         orderKey = generateKeyBetween(assignmentOps.lastOrderKeyInLayer(base, layerId), null)
       } catch { /* malformed keys — fall back to the unkeyed alpha tail */ }
     }
-    const after = assignmentOps.assignEntities(base, [entityId], layerId, { clearDescendants, orderKey })
+    // A column mapped to it lets go of it in the same change: it is shown here now.
+    const after = layerOps.unmapMovedAnchors(before,
+      assignmentOps.assignEntities(base, [entityId], layerId, { clearDescendants, orderKey }))
+    // What this drop changed — and only that comes back on discard (an edit made since stays).
+    const touch = layerOps.touchedBy(before, after)
+    const was = layerOps.layoutPart(before, touch)
+    const now = layerOps.layoutPart(after, touch)
     persistReferenceLayout(after)
     // A session-created/duplicated ROOT carries a stale reference-model-store instanceAssignment (from
     // the create/duplicate path) that wins at top priority in useLayerAssignment and would shadow this
@@ -1568,7 +1739,7 @@ export function ContextViewCanvas({
     useReferenceModelStore.getState().removeEntityAssignment(entityId)
 
     // Surface it in Review & Save as a VIEW-LAYOUT change: no graph op, undoable via discard/reapply.
-    useStagedChangesStore.getState().stageOrReplace(
+    const id = useStagedChangesStore.getState().stageOrReplace(
       (c) => c.type === 'assign_layer' && c.targetId === entityId,
       {
         type: 'assign_layer',
@@ -1577,10 +1748,16 @@ export function ContextViewCanvas({
         before: { layerId: prevLayerId, layerName: prevLayer?.name },
         after: { layerId, layerName: targetLayer?.name },
         summary: `Move '${entityName}' → ${targetLayer?.name ?? 'layer'}`,
-        discard: () => persistReferenceLayout(before),
-        reapply: () => persistReferenceLayout(after),
+        discard: () => persistReferenceLayout(layerOps.restoreLayoutPart(currentLayout(), was)),
+        reapply: () => persistReferenceLayout(layerOps.restoreLayoutPart(currentLayout(), now)),
       },
     )
+    useNotificationStore.getState().add({
+      type: 'success',
+      message: viewNotice(`${shownName(entity?.data, entityName)} now shows in ${targetLayer?.name ?? 'that layer'}.${letGo(before, after)}`, clearDescendants.length),
+      action: discardAction(id),
+      durationMs: MOVE_NOTICE_MS,
+    })
   }, [currentLayout, persistReferenceLayout, traceWriteLocked])
 
   // Expanded nodes state (for hierarchy expansion, not trace)
@@ -1622,7 +1799,8 @@ export function ContextViewCanvas({
   // Orphaned entities (Display menu → Advanced): a power-user panel, closed by default.
   const [orphansOpen, setOrphansOpen] = useState(false)
   // Display rules match through search, which reads the graph as it is now: off at a past revision.
-  useDisplayRuleEngine(atRevision ? null : activeView?.id ?? null)
+  // Those that style relationships paint the lines this canvas draws (`ruleLooks` below).
+  useDisplayRuleEngine(atRevision ? null : activeView?.id ?? null, { lines: true })
   // The view's display rules (the draft's own, on a draft) and saved queries, from its library.
   useViewLibrary(activeView?.id ?? null, effectiveBranchId)
 
@@ -1677,17 +1855,18 @@ export function ContextViewCanvas({
   const handleContextMenu = useCallback((e: React.MouseEvent, nodeId: string) => {
     e.preventDefault()
     e.stopPropagation()
-    // The menu is an authoring surface (rename/duplicate/delete/reorder) and
-    // its targets are resolved against the BROWSE tree, which is not what the
-    // columns are showing. No menu while a trace is on.
-    if (traceWriteLocked()) return
+    // During a trace too: the menu then reads only, leads with the trace's
+    // own actions, and says why there is nothing to edit (CanvasContextMenu's
+    // `trace`). Every write it could offer is gated on `canvasWritable`. A card
+    // the walk found and the browse store never loaded is found on the board
+    // the columns are drawing — the trace's lanes while one is on.
     const node = nodes.find(n => n.id === nodeId)
     interactions.openContextMenu(e, {
       type: 'node',
       id: nodeId,
-      data: node?.data as Record<string, unknown> || {},
+      data: (node?.data ?? renderMapRef.current.get(nodeId)?.data ?? {}) as Record<string, unknown>,
     })
-  }, [nodes, interactions, traceWriteLocked])
+  }, [nodes, interactions])
 
 
 
@@ -1727,9 +1906,13 @@ export function ContextViewCanvas({
 
   // Double-click handler: inline edit (default) or trace (shift+double-click)
   const handleDoubleClick = useCallback(async (nodeId: string, event?: React.MouseEvent) => {
-    // A trace is a read-only projection: no inline edit, and no re-trace
-    // gesture that would land mid-walk. ESC leaves first.
-    if (traceWriteLocked()) return
+    // A trace is a read-only projection: no inline edit. Shift+double-click
+    // still traces — from this card, as a new trace with the one on screen a
+    // Back away in the dock.
+    if (traceWriteLocked()) {
+      if (event?.shiftKey) toggleTraceRef.current(nodeId)
+      return
+    }
 
     // UX-first: Double-click = inline edit (modern approach)
     // Use Shift+Double-click for trace (power user feature)
@@ -1810,6 +1993,11 @@ export function ContextViewCanvas({
   const openStagedChangesPanel = useStagedChangesStore(s => s.openReviewPanel)
   const closeStagedChangesPanel = useStagedChangesStore(s => s.closeReviewPanel)
   const [showImportDialog, setShowImportDialog] = useState(false)
+  // The graph's types, which a simple file's types are matched to (and the ones it lacks named).
+  const importTypes = useMemo(() => schema ? {
+    entity: schema.entityTypes.map(t => ({ id: t.id, name: t.name })),
+    relationship: schema.relationshipTypes.map(t => ({ id: t.id, name: t.name })),
+  } : undefined, [schema])
   const [showExportDialog, setShowExportDialog] = useState(false)
   // The view itself, exported for another environment: its design alone, or with its data.
   const [viewExport, setViewExport] = useState<'view' | 'data' | null>(null)
@@ -1821,7 +2009,6 @@ export function ContextViewCanvas({
   // What the import did, said once its changes are on the canvas.
   const importedSummaryRef = useRef<ImportSummary | null>(null)
   const { notify: notifyImport } = useAppNotifications()
-  const applyStagedChanges = useStagedChangesStore(s => s.applyAll)
   const queryClient = useQueryClient()
   // Refresh the canvas + versioning surfaces after an import — but only on dialog exit, and only if
   // an import happened (re-hydrating while the dialog is open unmounts its preview). In order: the
@@ -1854,6 +2041,38 @@ export function ContextViewCanvas({
         { label: 'Review changes', onClick: () => useStagedChangesStore.getState().openReviewPanel('saved') })
     }
   }, [queryClient, rereadBranchView, notifyImport])
+  // ADD MORE DATA (`?import=1`, from a Playground graph's card or the end of "New data source from
+  // a file"): once the graph is known, the import opens in a draft — the open one, or one opened
+  // now — after a pending layout edit is saved, as the header's Import does. The dialog reads the
+  // draft from the branch store as it renders, so it opens only once the draft is switched to.
+  const [initialImport] = useState(() => new URLSearchParams(window.location.search).get('import') === '1')
+  const importAsked = useRef(false)
+  useEffect(() => {
+    if (!initialImport || importAsked.current || !graphId || !scopeWsId) return
+    importAsked.current = true
+    const forget = () => {
+      const params = new URLSearchParams(window.location.search)
+      params.delete('import')
+      const qs = params.toString()
+      window.history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`)
+    }
+    void (async () => {
+      const draft = useBranchStore.getState().isDraftMode() || !!(await ensureDraftOpen())
+      if (!draft) {
+        // A past revision says so itself (ensureDraftOpen); anything else is said here.
+        if (!useBranchStore.getState().revision) {
+          notifyImport('warning', versioningEnabled
+            ? 'Adding data opens a draft of this graph, and none could be opened: you may not be allowed to change it.'
+            : 'Adding data needs version control, which is turned off here.')
+        }
+        forget()
+        return
+      }
+      await flushLayoutSave()
+      setShowImportDialog(true)
+      forget()
+    })()
+  }, [initialImport, graphId, scopeWsId, versioningEnabled, flushLayoutSave, notifyImport])
   // After a publish/merge, `main@head` moves and the FalkorDB projection (which the canvas +
   // Properties panel read) catches up ASYNCHRONOUSLY, serving the version it last finished until
   // then. The view page re-hydrates when it finishes, for every viewer and canvas
@@ -1863,28 +2082,7 @@ export function ContextViewCanvas({
 
   // Keyboard shortcuts for Undo/Redo — works anywhere on the canvas, but only in draft (edit)
   // mode: Published is read-only, so there are no staged changes to undo/redo.
-  useEffect(() => {
-    if (!isDraft) return
-    const onKey = (e: KeyboardEvent) => {
-      // Ignore when the user is typing in an input/textarea
-      const t = e.target as HTMLElement | null
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
-      const isMod = e.metaKey || e.ctrlKey
-      if (!isMod) return
-      // Nothing is undone under a save in flight: it already carries the change.
-      if (useStagedChangesStore.getState().applyStatus === 'applying') return
-      const key = e.key.toLowerCase()
-      if (key === 'z' && !e.shiftKey) {
-        e.preventDefault()
-        undoStagedChange()
-      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
-        e.preventDefault()
-        redoStagedChange()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [isDraft, undoStagedChange, redoStagedChange])
+  useStagedUndoShortcuts(isDraft)
 
   // Ref to trigger edge redraw from child components
   const triggerEdgeRedrawRef = useRef<(() => void) | null>(null)
@@ -2049,13 +2247,6 @@ export function ContextViewCanvas({
       layout: { referenceLayout: { ...activeView?.layout?.referenceLayout, layers: activeLayers } },
     })
     : null), [placementContractOn, activeView?.content, activeView?.layout?.referenceLayout, activeLayers])
-
-  // Layer Strip chips — stable identity so the strip's scroll-measure
-  // effect doesn't re-attach on unrelated canvas re-renders.
-  const stripLayers = useMemo(
-    () => sortedLayers.map(l => ({ id: l.id, name: l.name, color: l.color || '#6366f1' })),
-    [sortedLayers],
-  )
 
   // Monotonic version counter — replaces brittle fingerprint sampling.
   // Incremented automatically by canvas store middleware on every node/edge mutation.
@@ -2241,7 +2432,7 @@ export function ContextViewCanvas({
     const t1 = setTimeout(() => triggerEdgeRedrawRef.current?.(), 250)
     const t2 = setTimeout(() => triggerEdgeRedrawRef.current?.(), 480)
     return () => { cancelAnimationFrame(raf); clearTimeout(t1); clearTimeout(t2) }
-  }, [drawerNodeId, drawerEdge, selectedNodeId, isEdgePanelOpen, search.panelOpen, builderOpen, buildOpen])
+  }, [drawerNodeId, drawerNodeIds, drawerEdge, selectedNodeId, isEdgePanelOpen, search.panelOpen, builderOpen, buildOpen])
 
   // A relationship the drawer shows was resolved from THIS view's lines. Leaving
   // the view (or this canvas) closes it, trail and all, rather than carrying a
@@ -2322,6 +2513,51 @@ export function ContextViewCanvas({
     whereTheySit: fedView && showWhereTheySit,
   })
   useEffect(() => { renderedLayerRef.current = nodeLayerMap }, [nodeLayerMap])
+
+  // A move made below the canvas (a row's drop, an anchored column's, the drawer's picker) asks
+  // through the move host: the same gates as the menus, what this view draws, and to open the new
+  // parent once moved. Registered once; it answers for the latest render through this ref.
+  const moveStateRef = useRef({ isDraft, editModeEnabled, draftWritable, serverPlaced, promotedAnchors, sortedLayers, parentMap, dataReach })
+  useEffect(() => {
+    moveStateRef.current = { isDraft, editModeEnabled, draftWritable, serverPlaced, promotedAnchors, sortedLayers, parentMap, dataReach }
+  })
+  useEffect(() => registerMoveHost({
+    blocked: () => {
+      const s = moveStateRef.current
+      if (traceWriteLocked()) {
+        return { hint: 'A trace is read-only', message: 'A trace is read-only — leave it to move an entity to a different parent.' }
+      }
+      if (!s.isDraft) return { hint: 'Open a draft to move it', message: 'Switch to a draft to move an entity to a different parent.' }
+      if (!s.editModeEnabled) {
+        return { hint: 'Editing is turned off', message: 'Editing is turned off for this workspace, so entities can’t be moved. An administrator can turn it back on.' }
+      }
+      if (!s.draftWritable) {
+        return { hint: 'This draft is read-only for you', message: 'This draft is read-only for you — open a draft of your own to move entities.' }
+      }
+      if (s.serverPlaced) {
+        return { hint: 'This view places its own entities', message: 'This view places its entities for you — move them in the view it comes from.' }
+      }
+      return null
+    },
+    columnOf: (id) => renderedLayerRef.current.get(id),
+    isDrawn: (id) => renderedLayerRef.current.has(id) || moveStateRef.current.promotedAnchors.has(id)
+      || moveStateRef.current.sortedLayers.some((l) => l.anchorUrn === id),
+    moved: (_childId, parentId) => {
+      if (!parentId) return
+      // The new parent and the way down to it: the moved entity stays in sight.
+      const up = moveStateRef.current.parentMap
+      setExpandedNodes((prev) => {
+        const next = new Set(prev)
+        const seen = new Set<string>()
+        for (let at: string | undefined = parentId; at && !seen.has(at); at = up.get(at)) {
+          seen.add(at)
+          next.add(at)
+        }
+        return next.size === prev.size ? prev : next
+      })
+    },
+    reach: () => moveStateRef.current.dataReach,
+  }), [traceWriteLocked])
 
   // The orphans panel's "where": the column an entity is drawn in, else where this view would put
   // it — flag on, by the canvas's own spec; off, by the wizard's resolver (its explicit entry, then
@@ -2446,7 +2682,7 @@ export function ContextViewCanvas({
   // ref declaration near the interactions call). Read lazily by onNodesCopied /
   // onNodeDuplicated so each duplicate action sees live layer state.
   duplicateWiringRef.current = {
-    nodeLayerMap, sortedLayers, assignEntityToLayer, parentMap, setExpandedNodes, currentLayout, persistReferenceLayout,
+    nodeLayerMap, sortedLayers, assignEntityToLayer, parentMap, promotedAnchors, setExpandedNodes, currentLayout, persistReferenceLayout,
   }
 
   // ── NATIVE canvas trace — Trace = the canvas shows the whole flow ──
@@ -2468,6 +2704,58 @@ export function ContextViewCanvas({
   // columns still show browse and every authoring affordance on them still
   // looks (and, ungated, still is) live.
   const canvasWritable = canEditGraph && !traceActive
+
+  // ── What the canvas WOULD draw, with a layout about to change ──────────────────────────────────
+  // A column about to be deleted (Delete layer…'s dialog), or entities about to lose their placement
+  // (the entity menu's "Remove from this view"): the canvas's own placement, run on the layout as it
+  // would be — so what the dialog or the menu says happens is what the canvas then draws, by parent,
+  // type, scope and session drag alike. With nothing about to change it runs on nothing.
+  const [deleteColumnFor, setDeleteColumnFor] = useState<string | null>(null)
+  const sessionPlaced = feedPlacements ?? instanceAssignments
+  // What "Remove from this view" would take out: the entity right-clicked, or the selection it is part of.
+  // Keyed by the ids themselves, so the preview runs once per opening, not once per render.
+  const menuTarget = interactions.state.contextMenu.isOpen ? interactions.state.contextMenu.target : null
+  const removalKey = menuTarget?.type === 'node' && layoutDraft && !traceActive && !serverPlaced
+    ? menuSelection(menuTarget.id, selectedNodeIds).filter((id) => displayMap.has(id) && !displayMap.get(id)!.isLogical).join('\n')
+    : ''
+  const removalIds = useMemo(() => (removalKey ? removalKey.split('\n') : NO_URNS), [removalKey])
+  const placementPreview = useMemo(() => {
+    const now: NormalizedReferenceLayout = { layers: activeLayers, assignments: activeReferenceLayout.assignments }
+    if (deleteColumnFor) {
+      return { layout: layerOps.deleteColumn(now, deleteColumnFor), drops: (_id: string, layerId: string) => layerId === deleteColumnFor }
+    }
+    // Only a placement can be taken away: with none among them, the canvas as it is answers.
+    const placed = removalIds.filter((id) => now.assignments[id] || sessionPlaced.has(id))
+    if (placed.length === 0) return null
+    const out = new Set(placed)
+    return { layout: assignmentOps.unassignEntities(now, placed), drops: (id: string) => out.has(id) }
+  }, [deleteColumnFor, removalIds, activeLayers, activeReferenceLayout.assignments, sessionPlaced])
+  const previewInputs = useMemo(() => {
+    if (!placementPreview) return null
+    const keep = <T extends { layerId: string }>(placed: ReadonlyMap<string, T>) =>
+      new Map([...placed].filter(([id, a]) => !placementPreview.drops(id, a.layerId)))
+    return {
+      layers: [...placementPreview.layout.layers].sort((a, b) => a.order - b.order),
+      session: keep(sessionPlaced),
+      backend: keep(effectiveAssignments),
+      spec: placementContractOn
+        ? compilePlacementSpec({ content: { ...activeView?.content, entityScope: activeEntityScope }, layout: { referenceLayout: placementPreview.layout } })
+        : null,
+    }
+  }, [placementPreview, sessionPlaced, effectiveAssignments, placementContractOn, activeView?.content, activeEntityScope])
+  const placedAfter = useLayerAssignment({
+    nodes: previewInputs ? nodes : NO_NODES,
+    sortedLayers: previewInputs?.layers ?? NO_LAYERS,
+    nodeEdgeFingerprint: previewInputs ? nodeEdgeFingerprint : '',
+    instanceAssignments: previewInputs?.session ?? NO_PLACED,
+    effectiveAssignments: previewInputs?.backend ?? NO_PLACED,
+    nodeMap, childMap, parentMap,
+    assignments: placementPreview?.layout.assignments ?? NO_ASSIGNMENTS,
+    entityScope: activeEntityScope,
+    defaultNodeSortMode: activeReferenceLayout.defaultNodeSortMode,
+    placementSpec: previewInputs?.spec ?? null,
+    placementChains,
+  })
   // Connect mode only makes sense on a writable canvas: leaving the draft or
   // starting a trace ends it, rather than leaving a tool on that can't link.
   const connectEngaged = edgeConnect.state.tool || edgeConnect.state.mode === 'armed'
@@ -2486,21 +2774,16 @@ export function ContextViewCanvas({
   // Where a click doesn't open an entity's details, the selection bar offers
   // them for one held entity while the drawer is closed.
   const opensDetailsOnSelect = useOpensDetailsOnSelect()
-  const offerDetails = !opensDetailsOnSelect && bulkSelection.length === 1 && !drawerNodeId && !drawerEdge
-  // Several held entities, read — and in a draft edited — as one (BulkEditPanel),
-  // as selected when it opened. An entity's or a relationship's own details take
-  // the rail back.
-  const [bulkEditFor, setBulkEditFor] = useState<string[] | null>(null)
-  // Adjusted while rendering, not in an effect: the two never paint together.
-  if (bulkEditFor && (drawerNodeId || drawerEdge)) setBulkEditFor(null)
-  // One layer's settings (LayerSettingsPanel), in the same rail.
+  const offerDetails = !opensDetailsOnSelect && bulkSelection.length === 1 && !entityDrawerOpen && !drawerEdge
+  // One layer's settings (LayerSettingsPanel), in the same rail. An entity's or a
+  // relationship's own details take the rail back — adjusted while rendering, not
+  // in an effect: the two never paint together.
   const [layerSettingsFor, setLayerSettingsFor] = useState<string | null>(null)
-  if (layerSettingsFor && (drawerNodeId || drawerEdge || bulkEditFor)) setLayerSettingsFor(null)
+  if (layerSettingsFor && (entityDrawerOpen || drawerEdge)) setLayerSettingsFor(null)
 
-  const openShared = () => {
-    const ids = [...bulkSelection]
-    takeRail(() => setBulkEditFor(ids))
-  }
+  // Several held entities, read — and in a draft edited — as one, in the entity
+  // drawer: as selected when it opened.
+  const openShared = () => useCanvasStore.getState().openNodesDrawer(bulkSelection)
   const bulkSelectionCount = bulkSelection.length
   // The server refuses trace requests when this is off; the header hides its
   // Trace and Focus for it, and the SelectionBar follows suit.
@@ -2945,6 +3228,31 @@ export function ContextViewCanvas({
     })
     canvasTraceRef.current.removeSeed(urn)
   }, [exitCanvasTrace, flushExpansionRecord, urnToIdMap])
+  // ADD SEEDS to the trace on screen — removeTraceSeed's other half. Not a new
+  // trace either: the seeds already walked stay in hand and only the new ones
+  // are walked, the picture stays, and the history entry on screen is
+  // rewritten in place rather than pushed (Back still returns to the trace
+  // before this one). Capped at MAX_TRACE_SEEDS by the caller, which says so.
+  const addTraceSeeds = useCallback((urns: readonly string[]) => {
+    const seeds = canvasTraceRef.current.tracedUrns
+    const next = [...seeds, ...urns.filter(u => !seeds.includes(u))].slice(0, MAX_TRACE_SEEDS)
+    if (next.length === seeds.length || seeds.length === 0) return
+    flushExpansionRecord()
+    const onScreen = traceSeedKey(seeds)
+    setTraceHistory(h => {
+      const cur = currentTraceEntry(h)
+      return cur && traceSeedKey(traceEntrySeeds(cur)) === onScreen
+        ? updateCurrentTraceSeeds(h, next, u => urnToIdMap.get(u) ?? u)
+        : h
+    })
+    canvasTraceRef.current.start(next)
+  }, [flushExpansionRecord, urnToIdMap])
+  /** What adding these entities to the trace on screen would add — the ones it
+   *  does not start from already — and, when they don't all fit, why not. */
+  const traceAddition = useCallback(
+    (ids: readonly string[]) => traceSeedAddition(canvasTrace.tracedUrns, ids.map(id => displayMap.get(id)?.urn ?? id)),
+    [canvasTrace.tracedUrns, displayMap],
+  )
   // Forward-declared refs, for hooks that fire earlier in render order.
   // Assigned in an effect (not render) — the interaction callbacks that
   // read them only fire after commit, and a render-time ref write blocks
@@ -3396,10 +3704,11 @@ export function ContextViewCanvas({
       // Partiality is DERIVED from the model (what is still owed), never a
       // budget park — there is no budget. The dock's truncation notice
       // therefore only speaks for a walk that genuinely lost something
-      // (a failed step) or is parked at the memory checkpoint.
-      truncated: traceModel.truncated
-        || canvasTrace.progress?.phase === 'checkpoint'
-        || canvasTrace.progress?.phase === 'error',
+      // (a failed step) or is parked at the memory checkpoint. NOT the
+      // model's own `truncated`: that is true whenever anything is still
+      // owed, so the strip said "a step failed at the data source" all
+      // through every normal walk.
+      truncated: tracePhase === 'checkpoint' || tracePhase === 'error',
       truncationReason: canvasTrace.progress?.phase === 'checkpoint'
         ? 'checkpoint'
         : (canvasTrace.progress?.phase === 'error' ? (canvasTrace.progress.error ?? 'timeout') : (traceModel.truncationReason ?? undefined)),
@@ -3465,7 +3774,7 @@ export function ContextViewCanvas({
         else if (phase === 'error') canvasTrace.retryWalk()
       },
     }
-  }, [traceActive, traceModel, tracedNodeId, trace, canvasTrace, traceParticipants, traceShowUpstream, traceShowDownstream, traceDepthUp, traceDepthDown, dockHistoryEntries, traceHistory, traceHistoryGo, recordTraceView])
+  }, [traceActive, traceModel, tracedNodeId, trace, canvasTrace, tracePhase, traceParticipants, traceShowUpstream, traceShowDownstream, traceDepthUp, traceDepthDown, dockHistoryEntries, traceHistory, traceHistoryGo, recordTraceView])
 
   // Auto-collapse the dock when trace exits so a stale open state doesn't
   // immediately reappear next time the user starts a trace.
@@ -3489,8 +3798,9 @@ export function ContextViewCanvas({
         // preventDefaults EVERY Escape for its clear-selection handler, so
         // that flag is always true here and would retire the exit entirely.
         // The open dialog is the real signal, and it is precise — the
-        // popovers unmount on close, leaving nothing behind to match.
-        if (document.querySelector('[role="dialog"]')) return
+        // popovers unmount on close, leaving nothing behind to match. The
+        // context menu, which opens during a trace too, is the same case.
+        if (document.querySelector('[role="dialog"], [data-canvas-context-menu]')) return
         e.preventDefault()
         exitCanvasTrace()
         return
@@ -3599,12 +3909,15 @@ export function ContextViewCanvas({
     const targetLayer = before.layers.find(l => l.id === layerId)
     const prevLayerId = before.assignments[entity.urn]?.layerId
     const clearDescendants = explicitDescendants(entity.urn, parentMap, before.assignments)
-    const after = assignmentOps.assignEntities(before, [entity.urn], layerId, { clearDescendants })
+    const after = layerOps.unmapMovedAnchors(before, assignmentOps.assignEntities(before, [entity.urn], layerId, { clearDescendants }))
+    const touch = layerOps.touchedBy(before, after)
+    const was = layerOps.layoutPart(before, touch)
+    const now = layerOps.layoutPart(after, touch)
     persistReferenceLayout(after)
     // Clear any stale store instanceAssignment so the canonical move renders immediately (see handleAssignToLayer).
     useReferenceModelStore.getState().removeEntityAssignment(entity.urn)
 
-    useStagedChangesStore.getState().stageOrReplace(
+    const id = useStagedChangesStore.getState().stageOrReplace(
       (c) => (c.type === 'move_to_layer' || c.type === 'assign_layer') && c.targetId === nodeId,
       {
         type: 'move_to_layer',
@@ -3613,19 +3926,26 @@ export function ContextViewCanvas({
         before: { layerId: prevLayerId, layerName: before.layers.find(l => l.id === prevLayerId)?.name },
         after: { layerId, layerName: targetLayer?.name },
         summary: `Move '${entity.name}' → ${targetLayer?.name ?? layerId}`,
-        discard: () => persistReferenceLayout(before),
-        reapply: () => persistReferenceLayout(after),
+        discard: () => persistReferenceLayout(layerOps.restoreLayoutPart(currentLayout(), was)),
+        reapply: () => persistReferenceLayout(layerOps.restoreLayoutPart(currentLayout(), now)),
       },
     )
+    useNotificationStore.getState().add({
+      type: 'success',
+      message: viewNotice(`${shownName(nodeMap.get(nodeId)?.data, entity.name)} now shows in ${targetLayer?.name ?? layerId}.${letGo(before, after)}`, clearDescendants.length),
+      action: discardAction(id),
+      durationMs: MOVE_NOTICE_MS,
+    })
 
     interactions.closeContextMenu()
-  }, [displayMap, parentMap, currentLayout, persistReferenceLayout, interactions])
+  }, [displayMap, nodeMap, parentMap, currentLayout, persistReferenceLayout, interactions])
 
   // Stage a view-layout change so it (a) shows in Review & Save under "View layout", (b) is undoable via
   // the shared Undo/Redo (undo runs `discard` → persistReferenceLayout(before)), while staying DECOUPLED
   // from the data source — `layer_config` has no apply hook, so it never becomes a graph op
-  // (stagedChangesToOps ignores it). persistReferenceLayout already ran, so the column is live; discard
-  // reverts the whole layout (layers + assignments, e.g. deleteLayer's remap).
+  // (stagedChangesToOps ignores it). persistReferenceLayout already ran, so the column is live. Discard
+  // and reapply put back only what THIS change touched, into the layout as it is then — restoring the
+  // whole layout from before it also took back every layer change made since (a later column reorder).
   const stageLayerChange = useCallback((
     targetId: string,
     before: NormalizedReferenceLayout,
@@ -3633,31 +3953,29 @@ export function ContextViewCanvas({
     action: 'add' | 'rename' | 'recolor' | 'edit' | 'delete' | 'reorder' | 'sort' | 'move',
     summary: string,
   ) => {
+    const touch = layerOps.layerChangeTouch(before, after)
+    const was = layerOps.layerChangePart(before, touch)
+    const now = layerOps.layerChangePart(after, touch)
     useStagedChangesStore.getState().stage({
       type: 'layer_config',
       targetId,
       before: { layers: before.layers },
       after: { layers: after.layers, action },
       summary,
-      discard: () => persistReferenceLayout(before),
-      reapply: () => persistReferenceLayout(after),
+      discard: () => persistReferenceLayout(layerOps.restoreLayerChange(currentLayout(), was)),
+      reapply: () => persistReferenceLayout(layerOps.restoreLayerChange(currentLayout(), now)),
     })
-  }, [persistReferenceLayout])
+  }, [currentLayout, persistReferenceLayout])
 
   // Add a layer — at the end (the Add layer tile), or at `at` in display order (Insert layer
   // left / right, the gutter "+"). Returns its id, so the caller can open its name.
   const addLayer = useCallback((name: string, opts?: { at?: number }): string => {
     const before = currentLayout()
-    const palette = ['#6366f1', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '#06b6d4', '#ef4444', '#84cc16']
     const id = `layer-${Date.now()}`
     // Display order, whatever order the stored array happens to be in.
     const ordered = [...before.layers].sort((a, b) => a.order - b.order)
     const at = opts?.at == null ? ordered.length : Math.max(0, Math.min(opts.at, ordered.length))
-    // A colour its neighbours don't already wear, so the new column reads as its own.
-    const neighbours = new Set([ordered[at - 1]?.color, ordered[at]?.color].filter(Boolean).map((c) => String(c).toLowerCase()))
-    const start = before.layers.length % palette.length
-    const color = palette.map((_, i) => palette[(start + i) % palette.length]).find((c) => !neighbours.has(c)) ?? palette[start]
-    const fresh = { id, name, description: '', icon: 'Layers', color, entityTypes: [], order: at }
+    const fresh = { id, name, description: '', icon: 'Layers', color: freshLayerColor(ordered, at), entityTypes: [], order: at }
     // Appending keeps the stored array exactly as it was; inserting works in display order.
     const layers = opts?.at == null
       ? layerOps.appendLayer(before.layers, fresh)
@@ -3864,11 +4182,14 @@ export function ContextViewCanvas({
     const entity = nodesRef.current.find(n => n.id === entityId || (n.data?.urn as string) === entityId)
     const key = (entity?.data?.urn as string) ?? entityId
     const name = (entity?.data?.label as string) ?? key
-    const after = assignmentOps.assignEntities(before, [key], layerId, { logicalNodeId: groupId })
+    const after = layerOps.unmapMovedAnchors(before, assignmentOps.assignEntities(before, [key], layerId, { logicalNodeId: groupId }))
+    const touch = layerOps.touchedBy(before, after)
+    const was = layerOps.layoutPart(before, touch)
+    const now = layerOps.layoutPart(after, touch)
     persistReferenceLayout(after)
     revealGroup(after.layers, layerId, groupId)
     useReferenceModelStore.getState().removeEntityAssignment(key)
-    useStagedChangesStore.getState().stageOrReplace(
+    const id = useStagedChangesStore.getState().stageOrReplace(
       (c) => (c.type === 'assign_layer' || c.type === 'move_to_layer') && c.targetId === key,
       {
         type: 'assign_layer',
@@ -3877,10 +4198,16 @@ export function ContextViewCanvas({
         before: { layerId: before.assignments[key]?.layerId },
         after: { layerId, logicalNodeId: groupId, entityName: name },
         summary: `Place '${name}' in group “${groupName}” (${layerNameOf(before, layerId)})`,
-        discard: () => persistReferenceLayout(before),
-        reapply: () => persistReferenceLayout(after),
+        discard: () => persistReferenceLayout(layerOps.restoreLayoutPart(currentLayout(), was)),
+        reapply: () => persistReferenceLayout(layerOps.restoreLayoutPart(currentLayout(), now)),
       },
     )
+    useNotificationStore.getState().add({
+      type: 'success',
+      message: viewNotice(`${shownName(entity?.data, name)} now shows in the group “${groupName}” in ${layerNameOf(before, layerId)}.${letGo(before, after)}`),
+      action: discardAction(id),
+      durationMs: MOVE_NOTICE_MS,
+    })
   }, [currentLayout, persistReferenceLayout, traceWriteLocked, layerNameOf, revealGroup])
 
   // Authored column width — part of the view definition (ships to every
@@ -3889,39 +4216,47 @@ export function ContextViewCanvas({
   // layout save. Fires once per drag (pointerup), never per move.
   const resizeLayer = useCallback((id: string, width: number | null) => {
     const before = currentLayout()
-    persistReferenceLayout({
-      layers: layerOps.setLayerWidth(before.layers, id, width ?? undefined),
-      assignments: before.assignments,
-    })
+    persistReferenceLayout({ ...before, layers: layerOps.setLayerWidth(before.layers, id, width ?? undefined) })
   }, [currentLayout, persistReferenceLayout])
 
   const renameLayer = useCallback((id: string, name: string) => {
     const trimmed = name.trim()
     const before = currentLayout()
     const old = before.layers.find((l) => l.id === id)
-    if (!trimmed || !old || old.name === trimmed) return
+    // Its own name, kept, also stops a column following its entity's.
+    if (!trimmed || !old || (old.name === trimmed && !old.nameFromAnchor)) return
     const after = { ...before, layers: layerOps.renameLayer(before.layers, id, trimmed) }
     persistReferenceLayout(after)
     stageLayerChange(`layer:${id}`, before, after, 'rename', `Renamed layer “${old.name}” → “${trimmed}”`)
   }, [currentLayout, persistReferenceLayout, stageLayerChange])
 
-  const deleteLayer = useCallback((id: string) => {
+  // Delete a column — a view change: the layer, its groups and every placement in it go; what it
+  // showed then shows where its parent or a type column puts it, or leaves the view (the dialog
+  // said which). Staged as ONE change carrying just the part of the layout it touched, so its Undo
+  // puts the column back where it stood, with its placements, and keeps every later edit.
+  const removeColumn = useCallback((id: string): string | undefined => {
     const before = currentLayout()
     const target = before.layers.find((l) => l.id === id)
-    if (!target) return
-    const layers = layerOps.removeLayer(before.layers, id)
-    const fallbackId = layers[0]?.id
-    // Remap the deleted layer's assignments to the first remaining layer so their entities don't vanish
-    // in curated scope (mirrors the old validLayerIds fallback). No layers remain ⇒ drop them.
-    const assignments: NormalizedReferenceLayout['assignments'] = {}
-    for (const [urn, entry] of Object.entries(before.assignments)) {
-      if (entry.layerId !== id) assignments[urn] = entry
-      else if (fallbackId) assignments[urn] = { ...entry, layerId: fallbackId }
-    }
-    const after = { ...before, layers, assignments }
+    if (!target) return undefined
+    const after = layerOps.deleteColumn(before, id)
+    const touch = layerOps.touchedBy(before, after)
+    const was = layerOps.layoutPart(before, touch)
+    const now = layerOps.layoutPart(after, touch)
     persistReferenceLayout(after)
-    stageLayerChange(`layer:${id}`, before, after, 'delete', `Deleted layer “${target.name}”`)
-  }, [currentLayout, persistReferenceLayout, stageLayerChange])
+    // A session record of where an entity was dragged outranks the layout: one naming this column
+    // would keep its entity there, in a column that is gone.
+    const session = useReferenceModelStore.getState()
+    for (const [urn, a] of session.instanceAssignments) if (a.layerId === id || touch.urns.includes(urn)) session.removeEntityAssignment(urn)
+    return useStagedChangesStore.getState().stage({
+      type: 'layer_config',
+      targetId: `layer:${id}`,
+      before: { part: was },
+      after: { part: now, action: 'delete' },
+      summary: `Deleted layer “${columnName(target)}”`,
+      discard: () => persistReferenceLayout(layerOps.restoreLayoutPart(currentLayout(), was)),
+      reapply: () => persistReferenceLayout(layerOps.restoreLayoutPart(currentLayout(), now)),
+    })
+  }, [currentLayout, persistReferenceLayout])
 
   // Reorder a layer column (drag). Assignments key off layer id, so nodes and their edges move with the
   // column for free.
@@ -3935,13 +4270,130 @@ export function ContextViewCanvas({
     stageLayerChange(`layer:${draggedId}`, before, after, 'reorder', `Reordered layer “${dragged.name}”`)
   }, [currentLayout, persistReferenceLayout, stageLayerChange])
 
+  // ── Mapping a column to an entity ─────────────────────────────────────────────────────────────
+  // A MAPPED column is a top-level entity: its rows are what is inside it (columnKind.ts). Mapping
+  // is a view change — the layer's anchor and the entity's placement in it, together (layerMutations
+  // `mapLayerToEntity` / `unmapLayer`) — staged as ONE change carrying exactly the part of the layout
+  // it touched: its Undo (and Redo) puts back that part alone, a later edit stays, and the same
+  // part takes it back after a reload (useStagedDraftPersistence) or with a discarded create it
+  // names (stagedChangesStore).
+  const stageMapping = useCallback((
+    targetId: string, before: NormalizedReferenceLayout, after: NormalizedReferenceLayout,
+    action: 'map' | 'unmap' | 'own-column' | 'clean-up' | 'add-columns' | 'add-to-column', summary: string,
+    /** What else its Undo (and Redo) does on the canvas, after (before) the layout. */
+    also?: { discard: () => void; reapply: () => void },
+  ): string => {
+    const touch = layerOps.touchedBy(before, after)
+    const was = layerOps.layoutPart(before, touch)
+    const now = layerOps.layoutPart(after, touch)
+    persistReferenceLayout(after)
+    // A session record of where an entity was dragged outranks the layout; the layout is the truth now.
+    for (const urn of touch.urns) useReferenceModelStore.getState().removeEntityAssignment(urn)
+    return useStagedChangesStore.getState().stage({
+      type: 'layer_config',
+      targetId,
+      before: { part: was },
+      after: { part: now, action },
+      summary,
+      discard: () => { persistReferenceLayout(layerOps.restoreLayoutPart(currentLayout(), was)); also?.discard() },
+      reapply: () => { also?.reapply(); persistReferenceLayout(layerOps.restoreLayoutPart(currentLayout(), now)) },
+    })
+  }, [currentLayout, persistReferenceLayout])
+
+  // What the mapping gestures read at the moment they run (a ref: their identities stay put, and
+  // with them LayerColumn's memo).
+  const mapStateRef = useRef({ nodeLayerMap, parentMap })
+  useEffect(() => { mapStateRef.current = { nodeLayerMap, parentMap } })
+  /** What is inside `urn` that holds it to the column it is in now (a custom order's placements) —
+   *  it goes with `urn` to the column mapped to it. */
+  const heldWith = useCallback((urn: string, layout: NormalizedReferenceLayout, into: string): string[] => {
+    const from = mapStateRef.current.nodeLayerMap.get(urn) ?? layout.assignments[urn]?.layerId
+    if (!from || from === into) return []
+    return explicitDescendants(urn, mapStateRef.current.parentMap, layout.assignments).filter((d) => layout.assignments[d]?.layerId === from)
+  }, [])
+
+  /** Map a column to an entity — or to another one. */
+  const mapColumn = useCallback((layerId: string, urn: string) => {
+    if (traceWriteLockedRef.current()) return
+    const before = currentLayout()
+    const layer = before.layers.find((l) => l.id === layerId)
+    if (!layer) return
+    const name = nameNow(urn)
+    const after = layerOps.mapLayerToEntity(before, layerId, urn, { name, clearDescendants: heldWith(urn, before, layerId) })
+    if (after === before) return
+    const column = columnName(layer)
+    // The entity it was mapped to keeps its placement in it: drawn there now, as a row.
+    const was = layer.anchorUrn && layer.anchorUrn !== urn && after.assignments[layer.anchorUrn]?.layerId === layerId ? layer.anchorUrn : null
+    const id = stageMapping(`layer:${layerId}`, before, after, 'map', `Mapped “${column}” to ${name}`)
+    useNotificationStore.getState().add({
+      type: 'success',
+      message: viewNotice(`Mapped “${column}” to ${name} — its rows are what’s inside ${name}.${was ? ` ${nameNow(was)} stays in it as a row.` : ''}`),
+      action: discardAction(id),
+      durationMs: MOVE_NOTICE_MS,
+    })
+  }, [currentLayout, stageMapping, heldWith])
+
+  /** Show the entity a column is mapped to as a row in it again. */
+  const unmapColumn = useCallback((layerId: string) => {
+    if (traceWriteLockedRef.current()) return
+    const before = currentLayout()
+    const layer = before.layers.find((l) => l.id === layerId)
+    if (!layer?.anchorUrn) return
+    // Its entity gone, there is no row to show: the column keeps the name it has, hand-picked now.
+    if (goneAnchorOf(layer)) {
+      const id = stageMapping(`layer:${layerId}`, before, layerOps.unmapLayer(before, layerId), 'unmap', `Made “${layer.name}” a hand-picked column`)
+      useNotificationStore.getState().add({
+        type: 'success',
+        message: viewNotice(`“${layer.name}” is a hand-picked column now.`),
+        action: discardAction(id),
+        durationMs: MOVE_NOTICE_MS,
+      })
+      return
+    }
+    const name = nameNow(layer.anchorUrn)
+    const after = layerOps.unmapLayer(before, layerId, { name })
+    const id = stageMapping(`layer:${layerId}`, before, after, 'unmap', `Showed ${name} as a row in “${columnName(layer)}”`)
+    useNotificationStore.getState().add({
+      type: 'success',
+      message: viewNotice(`${name} shows as a row now — the column is no longer mapped to it.`),
+      action: discardAction(id),
+      durationMs: MOVE_NOTICE_MS,
+    })
+  }, [currentLayout, stageMapping])
+
+  /** A top-level entity's own column, mapped to it, right after the column it is drawn in. */
+  const giveOwnColumn = useCallback((urn: string) => {
+    if (traceWriteLockedRef.current()) return
+    const before = currentLayout()
+    const ordered = [...before.layers].sort((a, b) => a.order - b.order)
+    const index = ordered.findIndex((l) => l.id === mapStateRef.current.nodeLayerMap.get(urn))
+    if (index < 0) return
+    const name = nameNow(urn)
+    const id = `layer-${Date.now()}`
+    // Named by nobody: it takes the entity's name, and follows it.
+    const fresh = { id, name: '', description: '', icon: 'Layers', color: freshLayerColor(ordered, index + 1), entityTypes: [], order: index + 1 }
+    const withColumn = { ...before, layers: layerOps.insertLayer(ordered, fresh, index + 1) }
+    const after = layerOps.mapLayerToEntity(withColumn, id, urn, { name, clearDescendants: heldWith(urn, before, id) })
+    const changeId = stageMapping(`layer:${id}`, before, after, 'own-column', `Gave ${name} its own column`)
+    setNewLayerId(id)
+    useNotificationStore.getState().add({
+      type: 'success',
+      message: viewNotice(`${name} has its own column now, next to ${columnName(ordered[index])}.`),
+      action: discardAction(changeId),
+      durationMs: MOVE_NOTICE_MS,
+    })
+    requestAnimationFrame(() => {
+      document.querySelector(`[data-layer-id="${id}"]`)?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' })
+    })
+  }, [currentLayout, stageMapping, heldWith])
+
   const sortModeLabel = (mode: LayerNodeSortMode) => SORT_MODE_LABELS[mode] ?? mode
 
   // Set a layer's node sort mode. Draft → persisted on the layer config (staged, undoable).
   // Read-only → device-local override (algorithmic modes only; the menu disables Custom there).
   const handleSetLayerSortMode = useCallback((layerId: string, mode: LayerNodeSortMode | null) => {
     const viewId = useSchemaStore.getState().getActiveView()?.id ?? ''
-    if (!isDraft) {
+    if (!layoutDraft) {
       if (mode === 'custom' || !viewId) return
       usePreferencesStore.getState().setViewSortOverride(viewId, layerId, mode)
       return
@@ -3974,7 +4426,7 @@ export function ContextViewCanvas({
       ? `View default (${sortModeLabel(before.defaultNodeSortMode ?? 'alpha-asc')})`
       : mode === 'custom' ? 'Custom order' : sortModeLabel(mode)
     stageLayerChange(`layer-sort:${layerId}`, before, after, 'sort', `Sort “${layer.name}”: ${label}`)
-  }, [isDraft, currentLayout, persistReferenceLayout, stageLayerChange])
+  }, [layoutDraft, currentLayout, persistReferenceLayout, stageLayerChange])
 
   // "Apply to all layers": promote this column's asc/desc mode to the view default and
   // clear other columns' asc/desc overrides (custom layers keep their arrangement).
@@ -3995,7 +4447,7 @@ export function ContextViewCanvas({
   // orderKey plus the mode override — falling back to the view default.
   // Staged + undoable like every other layout gesture.
   const handleResetCustomOrder = useCallback((layerId: string) => {
-    if (!isDraft) return
+    if (!layoutDraft) return
     const before = currentLayout()
     const layer = before.layers.find(l => l.id === layerId)
     if (!layer) return
@@ -4003,7 +4455,7 @@ export function ContextViewCanvas({
     if (after === before) return
     persistReferenceLayout(after)
     stageLayerChange(`layer-sort:${layerId}`, before, after, 'sort', `Reset custom order in “${layer.name}”`)
-  }, [isDraft, currentLayout, persistReferenceLayout, stageLayerChange])
+  }, [layoutDraft, currentLayout, persistReferenceLayout, stageLayerChange])
 
   // Drag-reorder — the top/bottom drop bands. Works in ANY draft column: a
   // manual reorder AUTO-ADOPTS custom order (the layer flips to 'custom' and
@@ -4014,6 +4466,11 @@ export function ContextViewCanvas({
   // minted between the drop-position neighbors — key order always matches the
   // current visual order. A cross-set drop is a safe no-op; the MIDDLE band
   // still reparents (nest into a node).
+  // Custom order arranges a row among its own siblings; any other row has nothing to be arranged
+  // among there, so the row offers it the move it would make instead.
+  const reorderAccepts = useCallback((draggedId: string, targetId: string) =>
+    !!siblingContext(targetId, reorderTreeRef.current)?.siblings.includes(draggedId), [])
+
   const handleReorderNode = useCallback((draggedId: string, targetId: string, position: 'before' | 'after') => {
     if (traceWriteLocked()) return                  // read-only while tracing
     if (draggedId === targetId) return
@@ -4086,6 +4543,11 @@ export function ContextViewCanvas({
       (c) => c.type === 'reorder_nodes' && c.targetId === draggedId,
     )
     const baseline = ((existing?.before as { layout?: NormalizedReferenceLayout } | undefined)?.layout) ?? before
+    // Undo/redo put back only what the reorder touched (the order keys, the column's sort mode), into
+    // the layout as it is then — never the whole earlier layout, which took back later column edits.
+    const touch = layerOps.layerChangeTouch(baseline, after)
+    const was = layerOps.layerChangePart(baseline, touch)
+    const now = layerOps.layerChangePart(after, touch)
     useStagedChangesStore.getState().stageOrReplace(
       (c) => c.type === 'reorder_nodes' && c.targetId === draggedId,
       {
@@ -4095,8 +4557,8 @@ export function ContextViewCanvas({
         before: { orderKey: baseline.assignments[draggedId]?.orderKey ?? null, layout: baseline },
         after: { orderKey: newKey, layerId },
         summary: `Reordered '${name}' in ${layer.name}`,
-        discard: () => persistReferenceLayout(baseline),
-        reapply: () => persistReferenceLayout(after),
+        discard: () => persistReferenceLayout(layerOps.restoreLayerChange(currentLayout(), was)),
+        reapply: () => persistReferenceLayout(layerOps.restoreLayerChange(currentLayout(), now)),
       },
     )
   }, [currentLayout, persistReferenceLayout, traceWriteLocked, notifyLayoutSave])
@@ -4194,15 +4656,33 @@ export function ContextViewCanvas({
   // Stable per-layer create/build/context-menu handlers — LayerColumn is
   // React.memo'd, so these must keep ONE identity (an inline arrow at the
   // render site re-renders every column on every canvas render).
-  const openBuilderForLayer = useCallback((layerId: string) => {
-    useHierarchyBuilderStore.getState().open({ layerId })
+  //
+  // Every way of adding from a layer — its "+", its menu's Add entity and Build, Create Entity Here,
+  // the blank model's hero, N on something in it — and the palette's Create <Type> asks
+  // resolveCreationScope where the new entity goes: inside the node a layer is mapped to, inside
+  // the selection, at the top level, or "where?" for a type that needs a parent. It reads what the
+  // canvas holds at the moment of asking, through `creationScopeRef` (filled in below, once those
+  // maps exist), so these handlers keep one identity.
+  const creationScopeRef = useRef<(layerId: string | null, typeId?: string) => CreationScope | null>(() => null)
+  const openCreation = useCallback((layerId: string | null, opts: { surface?: 'rail' | 'build'; typeId?: string } = {}) => {
+    const scope = creationScopeRef.current(layerId, opts.typeId)
+    useHierarchyBuilderStore.getState().open({
+      surface: opts.surface,
+      layerId: layerId ?? undefined,
+      initialTypeId: (scope?.preferredTypeId ?? opts.typeId) ?? undefined,
+      ...(scope && {
+        parentUrn: scope.parentUrn ?? undefined,
+        askParent: scope.askParent,
+        choices: scope.choices,
+        topLevelTypeId: scope.topLevelTypeId ?? undefined,
+      }),
+    })
   }, [])
-  const openBuildForLayer = useCallback((layerId: string) => {
-    useHierarchyBuilderStore.getState().openBuild({ layerId })
-  }, [])
+  const openBuilderForLayer = useCallback((layerId: string) => openCreation(layerId), [openCreation])
+  const openBuildForLayer = useCallback((layerId: string) => openCreation(layerId, { surface: 'build' }), [openCreation])
   const handleLayerContextMenuOpen = useCallback((e: React.MouseEvent, layerId: string) => {
-    // Rename / delete / reorder a layer all rewrite the reference layout.
-    if (traceWriteLockedRef.current()) return
+    // During a trace too: what it offers that writes (Create Entity Here) is
+    // gated on `canvasWritable`, and the rest only reads.
     interactions.openContextMenu(e, {
       type: 'canvas',
       position: { x: e.clientX, y: e.clientY },
@@ -4212,7 +4692,7 @@ export function ContextViewCanvas({
   }, [interactions.openContextMenu])
 
   // Toggle node expansion with Lazy Loading
-  const { loadChildren, cancelChildLoad, loadingNodes, failedNodes, retryEdges, loadMoreRoots, rootsLoaded, rootsHaveMore, exhaustedParents, loadMoreFeeds } = useGraphHydration()
+  const { loadChildren, loadChildrenBatch, cancelChildLoad, loadingNodes, failedNodes, retryEdges, loadMoreRoots, rootsLoaded, rootsHaveMore, exhaustedParents, loadMoreFeeds } = useGraphHydration()
 
   // Direction-aware child loading: a parent's children load server-sorted per
   // its layer's effective asc/desc (custom layers order ROOTS by orderKey;
@@ -4230,6 +4710,15 @@ export function ContextViewCanvas({
     (parentId: string) => loadChildren(parentId, { sortDirection: layerSortDirectionFor(parentId) }),
     [loadChildren, layerSortDirectionFor],
   )
+  // The same for many parents at once: one batch per direction.
+  const loadChildrenBatchSorted = useCallback((parentIds: readonly string[]) => {
+    const desc = parentIds.filter(id => layerSortDirectionFor(id) === 'desc')
+    const asc = parentIds.filter(id => layerSortDirectionFor(id) !== 'desc')
+    return Promise.all([
+      asc.length > 0 ? loadChildrenBatch(asc, { sortDirection: 'asc' }) : undefined,
+      desc.length > 0 ? loadChildrenBatch(desc, { sortDirection: 'desc' }) : undefined,
+    ])
+  }, [loadChildrenBatch, layerSortDirectionFor])
 
   /**
    * The same load, but it says what it did — "Snowflake · 5 datasets", named
@@ -4291,12 +4780,17 @@ export function ContextViewCanvas({
   // never loads more.
   const typeFeeds = useCanvasStore(s => s.typeFeeds)
   // A subset view's layer pages its own feed (`layer:<id>`): its search's matches.
+  // A column's pins that didn't load with the view are a feed of their own (`pins:<id>`), last.
   const feedTypesByLayer = useMemo(() => {
     const out = new Map<string, string[]>()
+    const withPins = (layerId: string, keys: string[]) => {
+      const all = typeFeeds[pinsFeedKey(layerId)] ? [...keys, pinsFeedKey(layerId)] : keys
+      if (all.length > 0) out.set(layerId, all)
+    }
     if (fedView) {
       for (const layer of sortedLayers) {
         const key = subsetFeedKey(layer.id)
-        if (typeFeeds[key]) out.set(layer.id, [key])
+        withPins(layer.id, typeFeeds[key] ? [key] : [])
       }
       return out
     }
@@ -4304,10 +4798,9 @@ export function ContextViewCanvas({
     if (feedTypes.length === 0) return out
     const byFold = new Map(feedTypes.map(t => [t.toLowerCase(), t]))
     for (const layer of sortedLayers) {
-      const types = [...new Set(layerClaimedTypes(layer)
+      withPins(layer.id, [...new Set(layerClaimedTypes(layer)
         .map(t => byFold.get(String(t).toLowerCase()))
-        .filter((t): t is string => !!t))]
-      if (types.length > 0) out.set(layer.id, types)
+        .filter((t): t is string => !!t))])
     }
     return out
   }, [typeFeeds, sortedLayers, fedView])
@@ -4342,14 +4835,18 @@ export function ContextViewCanvas({
       if (open.length === 0) continue
       const keys = open.map(t => `TYPE:${t}`)
       const feedSearch = typeFeeds[types[0]]?.search
+      const byType = types.filter(t => !typeFeeds[t]?.pins)
+      const pins = typeFeeds[pinsFeedKey(layerId)]
       out.set(layerId, {
         loading: keys.some(k => loadingNodes.has(k)),
         failed: keys.some(k => failedNodes.has(k)),
         remaining: feedSearch
           ? (feedSearch.countStatus === 'exact' && typeFeeds[types[0]].total != null
             ? Math.max(0, (typeFeeds[types[0]].total ?? 0) - feedSearch.delivered) : null)
-          : feedRemainder(types, typeFeeds, loadedByType),
-        types: feedSearch ? [] : open,
+          // A column that loads by type: its types' totals count its pins of those types already.
+          : byType.length > 0 ? feedRemainder(byType, typeFeeds, loadedByType)
+          : pins?.hasMore ? Math.max(0, (pins.total ?? 0) - pins.offset) : 0,
+        types: feedSearch ? [] : open.filter(t => !typeFeeds[t]?.pins),
       })
     }
     return out
@@ -4380,6 +4877,9 @@ export function ContextViewCanvas({
     // they reach it the same way they reach fit-to-width.
     searchRef.current = search
   })
+
+  // Whether "Expand next level" / "All levels" is running (useExpandBelow, below).
+  const expandRunningRef = useRef<() => boolean>(() => false)
 
   // Fetch aggregated edges when the set of COLLAPSED visible containers changes.
   // (Expanded nodes are excluded: their children are already visible and stand in
@@ -4416,9 +4916,14 @@ export function ContextViewCanvas({
   // view, and the rows' lineage into them draws nothing else. On a draft or
   // a branch too: an answer cut short there costs only the holders' own
   // request, which asks again on its own clock, never the rows' lines.
+  //
+  // While a level (or every level) is opening, it waits for the level to land
+  // with no ceiling: the ceiling is for a slow page or a column paging as the
+  // reader scrolls, and mid-level it asked for rows a moment from changing.
   useEffect(() => {
     if (!showLineageFlow || nodes.length === 0) return
     if (traceActive) return
+    if (expandRunningRef.current() && loadingNodes.size > 0) return
     // Wait for the tree to settle (re-runs when loadingNodes empties), but
     // not past the ceiling.
     const now = Date.now()
@@ -4483,6 +4988,8 @@ export function ContextViewCanvas({
   // recovers), so it is safe at this component's top level; it is read by JSX
   // only and is in no memo's dependency array.
   const projectionCatchUp = useProjectionCatchUp(dataSourceId, aggregationStaleReason)
+  // A load that came back short, said in this canvas's own status stack.
+  const providerPill = useCanvasProviderPill()
   // The summaries — the connections between collapsed items — the answer
   // lacks, when the source is not simply behind (the banner above says that
   // better): 'missing' when the source has none, or only ones an older
@@ -4690,6 +5197,8 @@ export function ContextViewCanvas({
     if (!isDrawnRow(nodeId)) await revealPartnersRef.current?.([nodeId], { anchoredOnly: true })
     return revealAndFocus(nodeId, revealOpts)
   }, [expandTraceChain, scrollHitIntoView, revealAndFocus, traceWriteLocked, isDrawnRow])
+  // "Show on canvas" from a question: the same reveal, rows not drawn yet included.
+  useCanvasReveal(revealOnCanvas)
 
   // Multi-locate (T24 F5): reveal each target (expanding collapsed
   // ancestors), then walk each one through the SAME virtualizer-aware
@@ -4750,7 +5259,7 @@ export function ContextViewCanvas({
     await revealSearchHit(urn, [])
   }, [provider, handleAssignToLayer, revealSearchHit])
 
-  const { returnToParent } = useReparentNode()
+  const { returnToParent, reparent, verdict } = useReparentNode()
   // A placed entity's path → its parent in the data, opened and scrolled to (the reveal walk expands
   // each ancestor on the way, exactly as for a search hit).
   const revealPlacementParent = useCallback((placement: PlacementInfo) => {
@@ -4853,6 +5362,230 @@ export function ContextViewCanvas({
     return out
   }, [sortedLayers, nodeMap, hydrationStatus, activeReferenceLayout])
   const isHydratingInitial = hydrationPhase !== 'complete'
+  // A column of types that also holds entities of other types placed there by hand says how many.
+  const handPlacedByLayer = useMemo(() => {
+    const out = new Map<string, number>()
+    const byId = new Map(sortedLayers.map((l) => [l.id, l]))
+    for (const [urn, a] of Object.entries(activeReferenceLayout.assignments)) {
+      const types = byId.get(a.layerId)?.entityTypes ?? []
+      const type = nodeMap.get(urn)?.data?.type
+      if (types.length > 0 && typeof type === 'string' && !types.includes(type)) out.set(a.layerId, (out.get(a.layerId) ?? 0) + 1)
+    }
+    return out
+  }, [sortedLayers, activeReferenceLayout.assignments, nodeMap])
+
+  // What resolveCreationScope reads — see openCreation. All lookups but `parentsFor`, which scans
+  // the canvas once, and only for a type that needs a parent.
+  const creationRootTypes = useViewRootEntityTypes()
+  const creationHierarchyMap = useViewEntityTypeHierarchyMap()
+  const creationChildTypes = useMemo(
+    () => childTypesLookup(schemaEntityTypes, creationRootTypes, creationHierarchyMap, relationshipTypes, containmentEdgeTypes),
+    [schemaEntityTypes, creationRootTypes, creationHierarchyMap, relationshipTypes, containmentEdgeTypes],
+  )
+  const scopeNodeOf = useCallback((idOrUrn: string): ScopeNode | undefined => {
+    const n = nodeMap.get(idOrUrn) ?? nodeMap.get(urnToIdMap.get(idOrUrn) ?? '')
+    const typeId = n?.data?.type as string | undefined
+    return n && typeId && n.data?.isPending !== 'delete' ? { urn: (n.data?.urn as string) || n.id, typeId } : undefined
+  }, [nodeMap, urnToIdMap])
+  const resolveScopeFor = useCallback((layerId: string | null, typeId?: string): CreationScope => {
+    const layer = layerId ? sortedLayers.find((l) => l.id === layerId) : undefined
+    // The layer's own top-level entities, a group's members among them.
+    const layerRoots: ScopeNode[] = []
+    const walk = (rows: readonly HierarchyNode[] | undefined) => {
+      for (const r of rows ?? []) {
+        if (layerRoots.length >= SCOPE_CHOICE_LIMIT) return
+        if (r.isLogical) { walk(r.children); continue }
+        const typeId = (r.data?.type as string) || r.entityTypeOption
+        if (typeId) layerRoots.push({ urn: r.urn || r.id, typeId })
+      }
+    }
+    if (layer) walk(nodesByLayer.get(layer.id))
+    const { selectedNodeIds, nodes: canvasNodes } = useCanvasStore.getState()
+    return resolveCreationScope(layer, {
+      typeId,
+      selectionId: selectedNodeIds.length === 1 ? selectedNodeIds[0] : null,
+      anchorIssue: layer ? anchorIssueByLayer.get(layer.id) : undefined,
+      node: scopeNodeOf,
+      layerOf: (id) => nodeLayerMap.get(id) ?? nodeLayerMap.get(urnToIdMap.get(id) ?? ''),
+      layerRoots,
+      childTypes: creationChildTypes,
+      // What the canvas shows (a row in some column, or a column's own entity) that can hold the
+      // type, up to what is offered, by name.
+      parentsFor: (t) => {
+        const columns = new Set(sortedLayers.filter((l) => l.anchorUrn && !anchorIssueByLayer.has(l.id)).map((l) => l.anchorUrn!))
+        const out: Array<ScopeNode & { name: string }> = []
+        for (const n of canvasNodes) {
+          if (out.length >= SCOPE_CHOICE_LIMIT) break
+          const nt = n.data?.type as string | undefined
+          const urn = (n.data?.urn as string) || n.id
+          if (!nt || n.data?.isPending === 'delete' || !(nodeLayerMap.has(n.id) || columns.has(urn))) continue
+          if (creationChildTypes(nt).includes(t)) out.push({ urn, typeId: nt, name: resolveEntityName(n.data, personaMode, n.id) })
+        }
+        return out.sort((a, b) => a.name.localeCompare(b.name)).map(({ urn, typeId }) => ({ urn, typeId }))
+      },
+      lastTypeIn: useHierarchyBuilderStore.getState().lastTypeIn,
+    })
+  }, [sortedLayers, nodesByLayer, anchorIssueByLayer, scopeNodeOf, nodeLayerMap, urnToIdMap, creationChildTypes, personaMode])
+  // N: in the selection's layer when it is in one; otherwise the top level, as it always was.
+  const createFromKey = useCallback(() => {
+    const { selectedNodeIds } = useCanvasStore.getState()
+    const layerId = selectedNodeIds.length === 1 ? nodeLayerMap.get(selectedNodeIds[0]) : undefined
+    if (layerId) openCreation(layerId)
+    else useHierarchyBuilderStore.getState().open()
+  }, [nodeLayerMap, openCreation])
+  useEffect(() => {
+    creationScopeRef.current = resolveScopeFor
+    createFromKeyRef.current = createFromKey
+  }, [resolveScopeFor, createFromKey])
+  // A column mapped to a node adds inside it: what its "+" and menu say.
+  const addInsideNameByLayer = useMemo(() => {
+    const out = new Map<string, string>()
+    for (const layer of sortedLayers) {
+      if (!layer.anchorUrn || anchorIssueByLayer.has(layer.id)) continue
+      const n = nodeMap.get(layer.anchorUrn) ?? nodeMap.get(urnToIdMap.get(layer.anchorUrn) ?? '')
+      const typeId = n?.data?.type as string | undefined
+      if (!n || !typeId || creationChildTypes(typeId).length === 0) continue
+      out.set(layer.id, resolveEntityName(n.data, personaMode, n.id))
+    }
+    return out
+  }, [sortedLayers, anchorIssueByLayer, nodeMap, urnToIdMap, creationChildTypes, personaMode])
+
+  // A column named after its entity shows the entity's live name, in the reader's view, until
+  // someone names the column (ViewLayerConfig.nameFromAnchor) — on every surface that names it.
+  // Keyed on the names themselves, so a node update elsewhere changes nothing here.
+  const anchorNamesKey = sortedLayers.map((l) => {
+    if (!l.nameFromAnchor || !l.anchorUrn || anchorIssueByLayer.has(l.id)) return ''
+    const n = nodeMap.get(l.anchorUrn) ?? nodeMap.get(urnToIdMap.get(l.anchorUrn) ?? '')
+    return n ? resolveEntityName(n.data, personaMode, l.name) : ''
+  }).join('\u0000')
+  const shownLayers = useMemo(() => {
+    const names = anchorNamesKey.split('\u0000')
+    const out = sortedLayers.map((l, i) => (names[i] && names[i] !== l.name ? { ...l, name: names[i] } : l))
+    return out.some((l, i) => l !== sortedLayers[i]) ? out : sortedLayers
+  }, [sortedLayers, anchorNamesKey])
+  // Layer Strip chips — stable identity so the strip's scroll-measure
+  // effect doesn't re-attach on unrelated canvas re-renders.
+  const stripLayers = useMemo(
+    () => shownLayers.map(l => ({ id: l.id, name: l.name, color: l.color || '#6366f1' })),
+    [shownLayers],
+  )
+
+  // What mapping each column to an entity offers (columnKind.ts `mapOffer`) — in a draft that changes
+  // its layers (as the layer menu's edits: no trace, and not a view whose layers or placements come
+  // from elsewhere).
+  const mappingEditable = layoutDraft && !traceActive && !serverPlaced
+  const [mapDialogFor, setMapDialogFor] = useState<string | null>(null)
+  // Keyed on the offers themselves: they change with a column's kind or contents, not per node.
+  const mapOffersKey = mappingEditable ? JSON.stringify(sortedLayers.map((layer) => {
+    const issue = anchorIssueByLayer.get(layer.id)
+    const resolved = !!layer.anchorUrn && !!(nodeMap.get(layer.anchorUrn) ?? nodeMap.get(urnToIdMap.get(layer.anchorUrn) ?? ''))
+    const roots = (nodesByLayer.get(layer.id) ?? []).filter((n) => !n.isLogical).length
+    return [layer.id, mapOffer(layer, { kind: columnKind(layer, { resolved, issue }), roots })]
+  })) : '[]'
+  const mapOffers = useMemo(() => new Map((JSON.parse(mapOffersKey) as Array<[string, MapOffer | null]>)
+    .filter((entry): entry is [string, MapOffer] => !!entry[1])), [mapOffersKey])
+
+  // The picker's choices: every top-level entity the view holds, the column's own first.
+  const mapCandidates = useMemo((): MapCandidate[] => {
+    const layer = mapDialogFor ? sortedLayers.find((l) => l.id === mapDialogFor) : undefined
+    if (!layer) return []
+    const columnNames = new Map(shownLayers.map((l) => [l.id, l.name]))
+    const ownColumn = new Map(shownLayers.filter((l) => l.anchorUrn && !anchorIssueByLayer.has(l.id)).map((l) => [l.anchorUrn!, l]))
+    const typeName = (id: unknown) => schemaEntityTypes.find((t) => t.id === id)?.name ?? (typeof id === 'string' ? id : '')
+    const out: Array<MapCandidate & { here: boolean }> = []
+    for (const n of nodes) {
+      if (n.id.startsWith('logical:') || parentMap.has(n.id) || n.data?.isPending === 'delete') continue
+      const urn = (n.data?.urn as string) || n.id
+      if (urn === layer.anchorUrn) continue
+      const own = ownColumn.get(urn)
+      const at = nodeLayerMap.get(n.id)
+      const where = own ? `Has its own column — moves here from “${own.name}”`
+        : at === layer.id ? 'In this column'
+          : at ? `In ${columnNames.get(at) ?? 'another column'}` : 'Not shown in this view yet'
+      out.push({ id: urn, name: resolveEntityName(n.data, personaMode, n.id), type: typeName(n.data?.type), where, here: at === layer.id })
+    }
+    return out
+      .sort((a, b) => Number(b.here) - Number(a.here) || a.name.localeCompare(b.name))
+      .map(({ here: _here, ...c }) => c)
+  }, [mapDialogFor, sortedLayers, shownLayers, anchorIssueByLayer, schemaEntityTypes, nodes, parentMap, nodeLayerMap, personaMode])
+  const mapDialogColumn = useMemo(() => {
+    const layer = mapDialogFor ? shownLayers.find((l) => l.id === mapDialogFor) : undefined
+    return layer ? { name: layer.name, mapped: !!layer.anchorUrn } : null
+  }, [mapDialogFor, shownLayers])
+
+  // "Give ‹it› its own column", from a top-level entity's row — drawn in a column, not its own.
+  const ownColumnFor = useCallback((nodeId: string) => {
+    if (!mappingEditable || nodeId.startsWith('logical:') || parentMap.has(nodeId)) return null
+    const node = nodeMap.get(nodeId)
+    const from = nodeLayerMap.get(nodeId)
+    if (!node || node.data?.isPending === 'delete' || !from) return null
+    if (sortedLayers.some((l) => l.id === from && l.anchorUrn === nodeId)) return null
+    return { name: resolveEntityName(node.data, personaMode, nodeId), onGive: () => giveOwnColumn(nodeId) }
+  }, [mappingEditable, parentMap, nodeMap, nodeLayerMap, sortedLayers, personaMode, giveOwnColumn])
+
+  // The first entity added to an EMPTY hand-picked column may BE the column — offered, one click,
+  // never done for the reader. A batch adds several at once: offered only when, once it has
+  // settled, this one entity is all the column holds.
+  const offerColumnFor = useCallback((urn: string, layerId: string) => {
+    const layer = currentLayout().layers.find((l) => l.id === layerId)
+    if (!mappingEditable || !layer || layer.anchorUrn || (layer.entityTypes?.length ?? 0) > 0 || (layer.rules?.length ?? 0) > 0
+      || (layer.logicalNodes?.length ?? 0) > 0 || (nodesByLayerRef.current.get(layerId)?.length ?? 0) > 0) return
+    queueMicrotask(() => {
+      const placed = Object.entries(currentLayout().assignments).filter(([, a]) => a.layerId === layerId)
+      if (placed.length !== 1 || placed[0][0] !== urn) return
+      const name = nameNow(urn)
+      const column = columnName(layer)
+      useNotificationStore.getState().add({
+        type: 'success',
+        message: `Added ${name} to ${column} — the column can be ${name} itself, showing what’s inside it.`,
+        detail: viewNotice('').trim(),
+        action: {
+          label: `Make this column ${name}`,
+          onClick: () => {
+            // Only while it is still all the column holds: mapping a column of several is never offered.
+            const others = (nodesByLayerRef.current.get(layerId) ?? []).filter((n) => n.id !== urn)
+            if (others.length > 0) {
+              useNotificationStore.getState().add({
+                type: 'info',
+                message: `${column} holds more than ${name} now — mapping isn’t offered for a column of several entities.`,
+              })
+              return
+            }
+            mapColumn(layerId, urn)
+          },
+        },
+        // The other answer, said as plainly: nothing changes.
+        secondaryAction: { label: 'Keep it a row', onClick: () => {} },
+        durationMs: MOVE_NOTICE_MS,
+      })
+    })
+  }, [mappingEditable, currentLayout, mapColumn])
+
+  // Move to Layer, guided: each column, with what choosing it changes for the entity right-clicked
+  // — a column mapped to an entity offers a move inside it (the data) beside showing it there (the
+  // view). The mapped entity is the one the column's header resolves (loaded, not missing, not
+  // another column's), by the name the reader sees.
+  const moveChoices = (nodeId: string): MoveChoices | null => {
+    const entity = displayMap.get(nodeId)
+    if (!entity || entity.isLogical) return null
+    return {
+      name: resolveEntityName(nodeMap.get(nodeId)?.data, personaMode, entity.name),
+      reach: dataReach,
+      footer: moveFooter(dataReach),
+      choices: columnChoices(shownLayers, {
+        entityId: nodeId,
+        shownIn: nodeLayerMap.get(nodeId),
+        anchorOf: (layer) => {
+          if (!layer.anchorUrn || anchorIssueByLayer.has(layer.id)) return undefined
+          const n = nodeMap.get(layer.anchorUrn) ?? nodeMap.get(urnToIdMap.get(layer.anchorUrn) ?? '')
+          return n ? { id: n.id, name: resolveEntityName(n.data, personaMode, n.id) } : undefined
+        },
+        verdict: (parentId) => verdict(nodeId, parentId),
+      }),
+    }
+  }
+  // Move to another parent… — the dialog's entity (null when closed).
+  const [moveParentFor, setMoveParentFor] = useState<string | null>(null)
 
   // Floating loading notifications — keep the full set so every long-running operation
   // is explicitly announced. Wording is centralised here.
@@ -4919,6 +5652,11 @@ export function ContextViewCanvas({
   // Warn the user once when any child fetch fails — gives them an explicit
   // signal beyond the inline error rows inside the affected parent's subtree.
   const { notify } = useAppNotifications()
+
+  // BULK PROPERTY CHANGES — written to the draft open here by a job on the server, while the canvas
+  // can write to it; followed to the end, the canvas re-read once one lands (useCanvasPropertyJobs).
+  const propertyGraphWrite = useCanvasPropertyJobs({ wsId: scopeWsId, graphId, branchId: effectiveBranchId, writable: canvasWritable })
+  const propertyLayers = useMemo(() => storeLayers.map((l) => ({ id: l.id, name: l.name })), [storeLayers])
   const lastFailedCountRef = useRef(0)
   useEffect(() => {
     const count = failedNodes?.size ?? 0
@@ -4980,6 +5718,13 @@ export function ContextViewCanvas({
     window.history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`)
     void narrowNow({ spec: initialNarrowShare.spec, seedsLabel: initialNarrowShare.label ?? 'the shared starting points' })
   }, [initialNarrowShare, narrowEnabled, narrowViewId, narrowNow])
+  // A property changed on every match of a search — the exact match set, every page — on the draft.
+  const editFromSearch = useCallback((query: SearchQuery, count: number | null) => {
+    usePropertyJobsStore.getState().requestOp({
+      // A Connections search's relationships, or any other search's matches.
+      target: searchPreset(query.predicate, query.scope?.scopeMode === 'data_source' ? 'data_source' : 'view', count ?? undefined),
+    })
+  }, [])
   const narrowFromSearch = useCallback((query: SearchQuery) => {
     openNarrow({
       spec: specFor({ query: query.predicate }, {}, query.scope?.scopeMode === 'data_source' ? 'dataSource' : 'view'),
@@ -5290,7 +6035,71 @@ export function ContextViewCanvas({
     return actions
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [interactions.state.contextMenu.target, membersEditable, displayMap, applyMemberOps, notify])
-  const nodeCustomActions = useMemo(() => [...memberMenuActions, ...reorderMenuActions], [memberMenuActions, reorderMenuActions])
+  // PROPERTIES from a right-click: compare a selection in the entity drawer; change a property on a
+  // container's children, or on everything inside it — however many, on the draft.
+  const propertyMenuActions = useMemo<ContextMenuAction[]>(() => {
+    const target = interactions.state.contextMenu.target
+    if (!target || target.type !== 'node' || !isSelectableNode(target.id)) return []
+    const ids = menuSelection(target.id, selectedNodeIds)
+    const actions: ContextMenuAction[] = []
+    if (ids.length > 1) actions.push(compareSelectionAction(ids, interactions.closeContextMenu))
+    const containers = canvasWritable
+      ? ids.filter((id) => Number(displayMap.get(id)?.data?.childCount ?? 0) > 0).slice(0, MAX_CONTAINERS) : []
+    if (containers.length > 0) {
+      const urns = containers.map((id) => (displayMap.get(id)?.data?.urn as string | undefined) ?? id)
+      const label = urns.length === 1 ? canvasDisplayName(urns[0]!) : `${urns.length} containers`
+      const ask = (target: TargetPreset) => () => { interactions.closeContextMenu(); usePropertyJobsStore.getState().requestOp({ target }) }
+      actions.push(
+        { id: 'properties-children', label: `Change properties of ${urns.length === 1 ? 'its' : 'their'} children…`, icon: 'ListTree',
+          onClick: ask({ kind: 'children', urns, label }) },
+        { id: 'properties-inside', label: 'Change properties of everything inside…', icon: 'FolderTree',
+          onClick: ask({ kind: 'inside', urns, label, includeSelf: false }) },
+      )
+    }
+    if (actions.length) actions[actions.length - 1] = { ...actions[actions.length - 1], dividerAfter: true }
+    return actions
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [interactions.state.contextMenu.target, selectedNodeIds, canvasWritable, displayMap])
+  const nodeCustomActions = useMemo(() => [...propertyMenuActions, ...memberMenuActions, ...reorderMenuActions],
+    [propertyMenuActions, memberMenuActions, reorderMenuActions])
+  // A trace card's own actions, at the top of its menu: start the trace again
+  // from here (Back in the dock returns to this one), add it to this trace,
+  // or take a starting point out. For the selection the card is part of.
+  const traceMenuActions = useMemo<ContextMenuAction[]>(() => {
+    const target = interactions.state.contextMenu.target
+    if (!traceActive || !target || target.type !== 'node' || !isSelectableNode(target.id)) return []
+    const ids = menuSelection(target.id, selectedNodeIds)
+    const several = ids.length > 1
+    const add = traceAddition(ids)
+    const urn = displayMap.get(target.id)?.urn ?? target.id
+    // Taking out the only starting point would be leaving the trace — the
+    // menu's footer is that.
+    const removable = !several && canvasTrace.tracedUrns.length > 1 && canvasTrace.tracedUrns.includes(urn)
+    return [
+      {
+        id: 'trace-from-here',
+        label: several ? `Trace these ${ids.length.toLocaleString()}` : 'Trace from here',
+        icon: 'GitBranch',
+        onClick: () => startCanvasTrace(ids),
+      },
+      ...(add.urns.length > 0 ? [{
+        id: 'trace-add',
+        label: add.urns.length > 1 ? `Add these ${add.urns.length.toLocaleString()} to this trace` : 'Add to this trace',
+        icon: 'ListPlus' as const,
+        disabled: !!add.blocked,
+        hint: add.blocked ?? undefined,
+        onClick: () => { if (!add.blocked) addTraceSeeds(add.urns) },
+      }] : []),
+      ...(removable ? [{ id: 'trace-remove', label: 'Remove from this trace', icon: 'ListMinus' as const, onClick: () => removeTraceSeed(urn) }] : []),
+    ]
+  }, [interactions.state.contextMenu.target, traceActive, selectedNodeIds, startCanvasTrace, traceAddition, addTraceSeeds,
+    displayMap, canvasTrace.tracedUrns, removeTraceSeed])
+  // What the selection adds to the trace on screen (the trace's selection bar).
+  const selectionTraceAddition = useMemo(
+    () => (traceActive ? traceAddition(bulkSelection) : null),
+    [traceActive, traceAddition, bulkSelection],
+  )
+
   // Right-click → Narrow to this: one entry per reach, applied at once; or
   // choose in the composer. The selection the entity is part of narrows together.
   const narrowMenuActions = useMemo<ContextMenuAction[]>(() => {
@@ -5326,6 +6135,37 @@ export function ContextViewCanvas({
   // shared `ensureDraftOpen` stays the path for the OTHER authoring entry points (create-link,
   // hierarchy builder, blank-model auto-draft) so this deliberate choice is only for the Edit button.
   const handleEnterEdit = useCallback(() => setShowStartEditing(true), [])
+
+  // Review & Save's save — the one every canvas runs (useDraftSave), with what this canvas keeps
+  // besides the graph: the view's layout.
+  const saveToDraft = useDraftSave({
+    wsId: scopeWsId,
+    viewId: activeView?.id ?? null,
+    // Re-key every new entity's layer assignment temp→real, so a node created in a
+    // layer keeps its layer column after Save. Re-keys BOTH the canonical view-config
+    // entry (assignEntities/onEntityStaged wrote it at create time, keyed by the temp
+    // urn) and the session store mirror — all of a save's creates at once: one layout
+    // write, which also drops a placement still on a temp urn (a create staged, then
+    // discarded before this Save — see assignmentMutations).
+    remapEntityIds: (ids) => {
+      remapEntityIds(ids)
+      // A column mapped to a new entity follows it to its urn too; one still mapped to a temp urn
+      // names a create discarded before this Save.
+      persistReferenceLayout(layerOps.pruneTempAnchors(layerOps.remapLayerAnchors(assignmentOps.pruneTempAssignments(
+        assignmentOps.remapAssignmentUrns(currentLayout(), ids)), ids)))
+      // An entity open before the save stays open after it: its expanded state was
+      // keyed by the temp urn, so a saved parent came back collapsed ("my children
+      // vanished").
+      setExpandedNodes(prev => remapIdSet(prev, ids))
+    },
+    // A save that created nothing still drops any placement keyed by a temp urn — a create
+    // that was staged (writing its placement) then discarded before this Save.
+    pruneTempAssignments: () => {
+      persistReferenceLayout(layerOps.pruneTempAnchors(assignmentOps.pruneTempAssignments(currentLayout())))
+    },
+    flushLayoutSave,
+    onOpenDraft: canManage && versioningEnabled && canEnterEdit && editModeEnabled ? handleEnterEdit : undefined,
+  })
 
   // Done: switching branches reloads the canvas, which would silently drop
   // staged edits — so route the user through the review panel instead.
@@ -5505,6 +6345,187 @@ export function ContextViewCanvas({
     if (merged) mergeDrilldownIntoCanvas(merged)
   }, [trace, nodes, edges, entityTypeLevels, mergeDrilldownIntoCanvas])
 
+  // WHAT A COLLAPSE FREES — moved here from toggleNode, and taking several rows
+  // at once, so "Collapse everything inside" prunes in ONE store write however
+  // many rows it closes. Each row is judged on its own: one whose subtree
+  // carries unsaved work keeps it, the rest are pruned.
+  //
+  // Collapse: drop every edge with an endpoint inside the collapsed
+  // subtree (the node itself + all descendants). Re-expanding
+  // refetches the dropped edges via `loadChildren` / drill paths so
+  // the store stays clean across many expand/collapse cycles.
+  //
+  // Trace-mode exemption: edges merged by `/trace/v2` or
+  // `autoDrillOnExpand` are tracked in
+  // `useUnifiedTrace.addedEdgeIds`. We preserve the ENTIRE set —
+  // both the lineage edges and the containment edges. Two reasons:
+  //
+  //  1. Lineage edges have no re-add path on re-expand. Neither
+  //     `loadChildren` nor `autoDrillOnExpand` refetches the
+  //     original `/trace/v2` lineage — it was a one-shot result.
+  //     Dropping it permanently kills the trace mesh until the
+  //     user re-runs the trace.
+  //
+  //  2. Containment edges are needed to keep the projection chain
+  //     intact. `useEdgeProjection`'s `ancestorMap` walks the
+  //     containment hierarchy (via `parentMap` from
+  //     `useContainmentHierarchy`) to roll a drilled child's
+  //     lineage edges up to its visible ancestor after collapse.
+  //     If we drop the drilled containment edges, the child node
+  //     stays in `canvas.nodes` but loses its parent entry — its
+  //     preserved lineage edges become unprojectable, and the
+  //     user sees "the ancestor lineage going into my focus node
+  //     vanished".
+  //
+  // Trade-off: preserving trace containment means
+  // `loadChildren`'s cache check (`currentChildrenCount >=
+  // childCount` in `useGraphHydration.ts`) short-circuits on
+  // re-expand, so browse-mode lineage between sibling children at
+  // deeper levels is not re-fetched. In trace mode this is
+  // acceptable — those edges are gated by
+  // `useEdgeProjection`'s trace context anyway (both endpoints
+  // must be in the trace context) and trace-relevant cross-edges
+  // are already in `addedEdgeIds` and preserved here.
+  //
+  // Browse-mode collapse (no trace active) is unchanged:
+  // `preserveEdgeIds === undefined` so every edge in the subtree
+  // is dropped, and the next `loadChildren` re-fetches everything
+  // from scratch.
+  // IMPORTANT: do NOT add ``nodeId`` itself to ``subtreeIds`` —
+  // only its descendants. ``removeEdgesByNodeIds`` drops every
+  // edge where source OR target is in the set, so including
+  // ``nodeId`` purges the parent's containment edge to
+  // ``nodeId`` as well. That orphans the just-collapsed node
+  // from ``useContainmentHierarchy``: the LayerColumn stops
+  // rendering it (the row vanishes) AND the parent's
+  // ``children.length`` drops below ``childCount`` so the
+  // virtualized tree spawns a stale "↓ load N more" pill. The
+  // bug only surfaced once ``useRevealSearchHit`` started
+  // priming deep entities that weren't in the initial page; the
+  // collapse flow was previously masked because the missing
+  // child was re-fetched via the normal page-load path anyway.
+  // The walk still seeds from ``nodeId`` so its descendants get
+  // enumerated; we just skip adding ``nodeId`` to the removal
+  // set itself.
+  //
+  // Only what the node DRAWS goes. A descendant drawn somewhere else — a
+  // child placed in another column or group, or the anchor of another
+  // column, with everything under it — is its own column's row, not
+  // this one's, and stays with its lines.
+  const pruneCollapsed = useCallback((nodeIds: readonly string[]) => {
+    // Each subtree node, to the collapsed row it belongs to.
+    const ownerOf = new Map<string, number>()
+    nodeIds.forEach((nodeId, row) => {
+      const drawnHere = new Set<string>()
+      const drawnStack = [...(displayMap.get(nodeId)?.children ?? [])]
+      while (drawnStack.length > 0) {
+        const child = drawnStack.pop()!
+        drawnHere.add(child.id)
+        drawnStack.push(...child.children)
+      }
+      const drawnElsewhere = (id: string) => (displayMap.has(id) && !drawnHere.has(id))
+        || promotedAnchors.has((nodeMap.get(id)?.data?.urn as string | undefined) ?? id)
+      const stack: string[] = [nodeId]
+      while (stack.length > 0) {
+        const id = stack.pop()!
+        const children = childMap.get(id)
+        if (!children) continue
+        for (const cid of children) {
+          if (drawnElsewhere(cid)) continue
+          if (!ownerOf.has(cid)) { ownerOf.set(cid, row); stack.push(cid) }
+        }
+      }
+    })
+
+    // Browse-mode collapse must PRUNE the subtree's descendant NODES, not
+    // just their containment edges. Dropping only edges leaves each
+    // descendant in `canvas.nodes` with no incoming containment edge; in a
+    // rule / entity-type-scoped Context View, `useLayerAssignment` then
+    // re-homes that edge-less node to its type column as a VISUAL ROOT
+    // (the root priority chain resolves it by entity type), and
+    // `useContainmentHierarchy` reports it parentless — so children and
+    // grandchildren float up as root-level siblings and the tree scrambles.
+    // Physically removing the descendants keeps collapse a true
+    // subtree-hide; re-expand refetches them via `loadChildren` (the
+    // backend returns each node with a correct `childCount`, including
+    // draft-created intermediates, so deeper drilling still works).
+    //
+    // Falls back to edge-only cleanup when:
+    //   • a trace is active — trace-merged edges have no re-add path and
+    //     `useTraceFilteredHierarchy` already hides non-context orphans, so
+    //     the existing preserve-edges behaviour is retained; or
+    //   • the subtree carries UNSAVED work. Pruning + refetch would make
+    //     in-progress authoring vanish from the canvas. Unsaved work has three
+    //     representations in this app, so the guard checks all three:
+    //       (1) a subtree NODE with an isPending overlay (create/modify/delete);
+    //       (2) a pending containment EDGE incident to the subtree — a
+    //           reparented / "Move to…" node is a SAVED, markerless node whose
+    //           pending marker lives on the NEW edge (useReparentNode.
+    //           restageContainment); pruning the node would drop it from the
+    //           canvas until a manual re-expand; and
+    //       (3) a staged property edit (rename/update) in stagedChangesStore
+    //           targeting a subtree node — these carry NO canvas marker at all.
+    //     `removeEdgesByNodeIds` already preserves unsaved edges in that fallback.
+    // One pass over each of the three, whatever the number of rows.
+    const { nodes: storeNodes, edges: storeEdges } = useCanvasStore.getState()
+    const unsaved = new Set<number>()
+    const urnOwner = new Map<string, number>()
+    for (const n of storeNodes) {
+      const row = ownerOf.get(n.id)
+      if (row === undefined) continue
+      urnOwner.set((n.data?.urn as string | undefined) ?? n.id, row)
+      if (n.data?.isPending) unsaved.add(row)
+    }
+    for (const e of storeEdges) {
+      if (!e.data?.isPending) continue
+      for (const end of [e.source, e.target]) {
+        const row = ownerOf.get(end)
+        if (row !== undefined) unsaved.add(row)
+      }
+    }
+    for (const c of useStagedChangesStore.getState().changes) {
+      const row = ownerOf.get(c.targetId) ?? (c.targetUrn ? urnOwner.get(c.targetUrn) : undefined)
+      if (row !== undefined) unsaved.add(row)
+    }
+    const prunable = traceActive ? [] : [...ownerOf].filter(([, row]) => !unsaved.has(row)).map(([id]) => id)
+
+    if (prunable.length > 0) {
+      // Atomic node + incident-edge removal.
+      removeStoreNodes(prunable)
+      // Drop the pruned descendants from `expandedNodes` so a re-expand
+      // starts from a clean single level instead of resurrecting stale
+      // expansion state that points at nodes no longer in the store.
+      setExpandedNodes((prev) => {
+        const next = new Set(prev)
+        for (const id of prunable) next.delete(id)
+        return next
+      })
+    }
+    // else — the subtree carries UNSAVED work: leave it FULLY intact in the
+    // store (no node or edge removal). The visual collapse is driven by
+    // `expandedNodes` alone, so the rows are hidden regardless; keeping every
+    // containment edge means no SAVED descendant is orphaned. Dropping the
+    // saved edges here (the old `removeEdgesByNodeIds` fallback) is exactly
+    // what re-homed those descendants as root-level siblings — the
+    // expand/collapse "scramble" that recurs whenever the subtree mixes saved
+    // nodes with new/renamed (pending) ones. Re-expand re-renders straight from
+    // the intact store (loadChildren short-circuits on the already-satisfied
+    // childCount, nothing duplicates), and every in-progress create / rename /
+    // reparent survives.
+
+    // Synchronous companion: drop matching entries in the aggregated-edge
+    // map too. Otherwise stale child-level aggregated edges linger for up
+    // to 500 ms (until the debounced fetchAggregated refreshes), producing
+    // a flicker after collapse. Resolve subtree URNs from displayMap so
+    // we don't depend on id == urn invariants.
+    const subtreeUrns = new Set<string>()
+    for (const id of ownerOf.keys()) {
+      const u = (displayMap.get(id)?.data?.urn as string | undefined) ?? id
+      if (u) subtreeUrns.add(u)
+    }
+    if (subtreeUrns.size > 0) purgeAggregatedEdgesIncidentToUrns(subtreeUrns)
+  }, [displayMap, childMap, removeStoreNodes, purgeAggregatedEdgesIncidentToUrns, traceActive, promotedAnchors, nodeMap])
+
   const toggleNode = useCallback(async (nodeId: string) => {
     // TRACE MODE: expansion belongs to the overlay. Opening a card is a
     // re-projection of the walk model the session already holds — no fetch,
@@ -5579,176 +6600,235 @@ export function ContextViewCanvas({
       // User collapsed — drop any pending/in-flight child load so a
       // slow response doesn't repopulate a now-collapsed subtree.
       cancelChildLoad(nodeId)
-
-      // Collapse: drop every edge with an endpoint inside the collapsed
-      // subtree (the node itself + all descendants). Re-expanding
-      // refetches the dropped edges via `loadChildren` / drill paths so
-      // the store stays clean across many expand/collapse cycles.
-      //
-      // Trace-mode exemption: edges merged by `/trace/v2` or
-      // `autoDrillOnExpand` are tracked in
-      // `useUnifiedTrace.addedEdgeIds`. We preserve the ENTIRE set —
-      // both the lineage edges and the containment edges. Two reasons:
-      //
-      //  1. Lineage edges have no re-add path on re-expand. Neither
-      //     `loadChildren` nor `autoDrillOnExpand` refetches the
-      //     original `/trace/v2` lineage — it was a one-shot result.
-      //     Dropping it permanently kills the trace mesh until the
-      //     user re-runs the trace.
-      //
-      //  2. Containment edges are needed to keep the projection chain
-      //     intact. `useEdgeProjection`'s `ancestorMap` walks the
-      //     containment hierarchy (via `parentMap` from
-      //     `useContainmentHierarchy`) to roll a drilled child's
-      //     lineage edges up to its visible ancestor after collapse.
-      //     If we drop the drilled containment edges, the child node
-      //     stays in `canvas.nodes` but loses its parent entry — its
-      //     preserved lineage edges become unprojectable, and the
-      //     user sees "the ancestor lineage going into my focus node
-      //     vanished".
-      //
-      // Trade-off: preserving trace containment means
-      // `loadChildren`'s cache check (`currentChildrenCount >=
-      // childCount` in `useGraphHydration.ts`) short-circuits on
-      // re-expand, so browse-mode lineage between sibling children at
-      // deeper levels is not re-fetched. In trace mode this is
-      // acceptable — those edges are gated by
-      // `useEdgeProjection`'s trace context anyway (both endpoints
-      // must be in the trace context) and trace-relevant cross-edges
-      // are already in `addedEdgeIds` and preserved here.
-      //
-      // Browse-mode collapse (no trace active) is unchanged:
-      // `preserveEdgeIds === undefined` so every edge in the subtree
-      // is dropped, and the next `loadChildren` re-fetches everything
-      // from scratch.
-      // IMPORTANT: do NOT add ``nodeId`` itself to ``subtreeIds`` —
-      // only its descendants. ``removeEdgesByNodeIds`` drops every
-      // edge where source OR target is in the set, so including
-      // ``nodeId`` purges the parent's containment edge to
-      // ``nodeId`` as well. That orphans the just-collapsed node
-      // from ``useContainmentHierarchy``: the LayerColumn stops
-      // rendering it (the row vanishes) AND the parent's
-      // ``children.length`` drops below ``childCount`` so the
-      // virtualized tree spawns a stale "↓ load N more" pill. The
-      // bug only surfaced once ``useRevealSearchHit`` started
-      // priming deep entities that weren't in the initial page; the
-      // collapse flow was previously masked because the missing
-      // child was re-fetched via the normal page-load path anyway.
-      // The walk still seeds from ``nodeId`` so its descendants get
-      // enumerated; we just skip adding ``nodeId`` to the removal
-      // set itself.
-      //
-      // Only what the node DRAWS goes. A descendant drawn somewhere else — a
-      // child placed in another column or group, or the anchor of another
-      // column, with everything under it — is its own column's row, not
-      // this one's, and stays with its lines.
-      const drawnHere = new Set<string>()
-      const drawnStack = [...(displayMap.get(nodeId)?.children ?? [])]
-      while (drawnStack.length > 0) {
-        const child = drawnStack.pop()!
-        drawnHere.add(child.id)
-        drawnStack.push(...child.children)
-      }
-      const drawnElsewhere = (id: string) => (displayMap.has(id) && !drawnHere.has(id))
-        || promotedAnchors.has((nodeMap.get(id)?.data?.urn as string | undefined) ?? id)
-      const subtreeIds = new Set<string>()
-      const stack: string[] = [nodeId]
-      while (stack.length > 0) {
-        const id = stack.pop()!
-        const children = childMap.get(id)
-        if (!children) continue
-        for (const cid of children) {
-          if (drawnElsewhere(cid)) continue
-          if (!subtreeIds.has(cid)) { subtreeIds.add(cid); stack.push(cid) }
-        }
-      }
-
-      // Browse-mode collapse must PRUNE the subtree's descendant NODES, not
-      // just their containment edges. Dropping only edges leaves each
-      // descendant in `canvas.nodes` with no incoming containment edge; in a
-      // rule / entity-type-scoped Context View, `useLayerAssignment` then
-      // re-homes that edge-less node to its type column as a VISUAL ROOT
-      // (the root priority chain resolves it by entity type), and
-      // `useContainmentHierarchy` reports it parentless — so children and
-      // grandchildren float up as root-level siblings and the tree scrambles.
-      // Physically removing the descendants keeps collapse a true
-      // subtree-hide; re-expand refetches them via `loadChildren` (the
-      // backend returns each node with a correct `childCount`, including
-      // draft-created intermediates, so deeper drilling still works).
-      //
-      // Falls back to edge-only cleanup when:
-      //   • a trace is active — trace-merged edges have no re-add path and
-      //     `useTraceFilteredHierarchy` already hides non-context orphans, so
-      //     the existing preserve-edges behaviour is retained; or
-      //   • the subtree carries UNSAVED work. Pruning + refetch would make
-      //     in-progress authoring vanish from the canvas. Unsaved work has three
-      //     representations in this app, so the guard checks all three:
-      //       (1) a subtree NODE with an isPending overlay (create/modify/delete);
-      //       (2) a pending containment EDGE incident to the subtree — a
-      //           reparented / "Move to…" node is a SAVED, markerless node whose
-      //           pending marker lives on the NEW edge (useReparentNode.
-      //           restageContainment); pruning the node would drop it from the
-      //           canvas until a manual re-expand; and
-      //       (3) a staged property edit (rename/update) in stagedChangesStore
-      //           targeting a subtree node — these carry NO canvas marker at all.
-      //     `removeEdgesByNodeIds` already preserves unsaved edges in that fallback.
-      const { nodes: storeNodes, edges: storeEdges } = useCanvasStore.getState()
-      const subtreeNodeUrns = new Set<string>()
-      let pendingNodeInSubtree = false
-      for (const n of storeNodes) {
-        if (!subtreeIds.has(n.id)) continue
-        subtreeNodeUrns.add((n.data?.urn as string | undefined) ?? n.id)
-        if (n.data?.isPending) pendingNodeInSubtree = true
-      }
-      const pendingEdgeInSubtree = storeEdges.some(
-        (e) => !!e.data?.isPending && (subtreeIds.has(e.source) || subtreeIds.has(e.target)),
-      )
-      const stagedEditInSubtree = useStagedChangesStore.getState().changes.some(
-        (c) => subtreeIds.has(c.targetId) || (c.targetUrn ? subtreeNodeUrns.has(c.targetUrn) : false),
-      )
-      const subtreeHasUnsavedWork = pendingNodeInSubtree || pendingEdgeInSubtree || stagedEditInSubtree
-      const canPrune = !traceActive && !subtreeHasUnsavedWork
-
-      if (canPrune && subtreeIds.size > 0) {
-        // Atomic node + incident-edge removal.
-        removeStoreNodes([...subtreeIds])
-        // Drop the pruned descendants from `expandedNodes` so a re-expand
-        // starts from a clean single level instead of resurrecting stale
-        // expansion state that points at nodes no longer in the store.
-        setExpandedNodes((prev) => {
-          const next = new Set(prev)
-          for (const id of subtreeIds) next.delete(id)
-          return next
-        })
-      }
-      // else — the subtree carries UNSAVED work: leave it FULLY intact in the
-      // store (no node or edge removal). The visual collapse is driven by
-      // `expandedNodes` alone, so the rows are hidden regardless; keeping every
-      // containment edge means no SAVED descendant is orphaned. Dropping the
-      // saved edges here (the old `removeEdgesByNodeIds` fallback) is exactly
-      // what re-homed those descendants as root-level siblings — the
-      // expand/collapse "scramble" that recurs whenever the subtree mixes saved
-      // nodes with new/renamed (pending) ones. Re-expand re-renders straight from
-      // the intact store (loadChildren short-circuits on the already-satisfied
-      // childCount, nothing duplicates), and every in-progress create / rename /
-      // reparent survives.
-
-      // Synchronous companion: drop matching entries in the aggregated-edge
-      // map too. Otherwise stale child-level aggregated edges linger for up
-      // to 500 ms (until the debounced fetchAggregated refreshes), producing
-      // a flicker after collapse. Resolve subtree URNs from displayMap so
-      // we don't depend on id == urn invariants.
-      const subtreeUrns = new Set<string>()
-      for (const id of subtreeIds) {
-        const u = (displayMap.get(id)?.data?.urn as string | undefined) ?? id
-        if (u) subtreeUrns.add(u)
-      }
-      if (subtreeUrns.size > 0) purgeAggregatedEdgesIncidentToUrns(subtreeUrns)
+      // …and free what it drew.
+      pruneCollapsed([nodeId])
     }
-  }, [displayMap, announceChildLoad, cancelChildLoad, childMap, removeStoreNodes, purgeAggregatedEdgesIncidentToUrns, traceActive, trace.isTracing, autoDrillOnExpand, traceWriteLocked, recordTraceExpansionSoon, promotedAnchors, nodeMap])
+  }, [displayMap, announceChildLoad, cancelChildLoad, trace.isTracing, autoDrillOnExpand, traceWriteLocked, recordTraceExpansionSoon, pruneCollapsed])
 
 
 
+
+  // ── OPEN WHAT IS INSIDE, a level at a time (useExpandBelow) ──────────────
+  // From an entity's menu, the selection bar, and ⇧→ / ⇧← on a row. One
+  // expansion update per level, each container's first page through the
+  // loader the chevron uses; every level only when the reader switches it on.
+  // During a trace the run walks the overlay's cards instead — it opens only
+  // what the trace holds, and fetches nothing.
+  const expandDepthMode = usePreferencesStore((s) => s.expandDepthMode) ?? 'level'
+  const setExpandDepthMode = usePreferencesStore((s) => s.setExpandDepthMode)
+  const traceTree = useMemo(() => {
+    const kids = new Map<string, string[]>()
+    const parents = new Map<string, string>()
+    for (const lane of overlay.view?.lanes ?? []) {
+      for (const [urn, card] of lane.cards) {
+        const held = (lane.childrenOf.get(urn) ?? []).flatMap((kid) => {
+          const child = lane.cards.get(kid)
+          return child ? [child.id] : []
+        })
+        kids.set(card.id, held)
+        for (const kid of held) parents.set(kid, card.id)
+      }
+    }
+    return { kids, parents }
+  }, [overlay.view])
+  const browseTree = useMemo<ExpandTree>(() => ({
+    expanded: expandedNodes,
+    childrenOf: (id) => displayMap.get(id)?.children.map((c) => c.id) ?? [],
+    isContainer: (id) => {
+      const row = displayMap.get(id)
+      return !!row && (row.children.length > 0 || Number(row.data?.childCount ?? 0) > 0)
+    },
+  }), [expandedNodes, displayMap])
+  const traceExpandTree = useMemo<ExpandTree>(() => ({
+    expanded: overlay.traceExpansion,
+    childrenOf: (id) => traceTree.kids.get(id) ?? [],
+    isContainer: (id) => (traceTree.kids.get(id)?.length ?? 0) > 0,
+  }), [overlay.traceExpansion, traceTree])
+  const expandTree = overlay.active ? traceExpandTree : browseTree
+  const rowLabel = useCallback((id: string) => renderMap.get(id)?.name || id, [renderMap])
+  const {
+    expand: runExpand, cancel: cancelExpand, resume: resumeExpand, running: expanding, paused: expandPaused, isRunning: isExpandRunning,
+  } = useExpandBelow(overlay.active ? {
+    ...traceExpandTree,
+    parentOf: (id) => traceTree.parents.get(id),
+    open: (ids) => { overlayRef.current?.expandPath(ids); recordTraceExpansionSoon() },
+    loading: EMPTY_LOADING,
+    loadedCount: () => useCanvasStore.getState().nodes.length,
+    labelOf: rowLabel,
+  } : {
+    ...browseTree,
+    parentOf: (id) => parentMap.get(id),
+    // One update for the level. The first pages are asked for below, so the
+    // auto-first-page effect is told they are in hand.
+    open: (ids) => setExpandedNodes((prev) => {
+      const next = new Set(prev)
+      for (const id of ids) next.add(id)
+      return next
+    }),
+    loadFirstPage: (id) => {
+      markFirstPageHandled(id)
+      return loadChildrenSorted(id)
+    },
+    // A level's small containers (their whole first page fits one page) come
+    // in batches, one request and one canvas update for up to 50 of them; a
+    // larger one pages on its own, as its column's Load more does.
+    loadFirstPages: (ids) => {
+      for (const id of ids) markFirstPageHandled(id)
+      const small = new Set(ids.filter(id => Number(displayMap.get(id)?.data?.childCount ?? Infinity) <= CHILDREN_PAGE_SIZE))
+      return Promise.allSettled([
+        loadChildrenBatchSorted([...small]),
+        ...ids.filter(id => !small.has(id)).map(id => loadChildrenSorted(id)),
+      ])
+    },
+    cancelLoad: cancelChildLoad,
+    loading: loadingNodes,
+    loadedCount: () => useCanvasStore.getState().nodes.length,
+    firstPageSize: (id) => Math.min(Number(displayMap.get(id)?.data?.childCount ?? 0), CHILDREN_PAGE_SIZE),
+    labelOf: rowLabel,
+  })
+  // While the walk runs and nothing is drawn yet, there is nothing to open:
+  // the columns still show browse, and opening it would write the store.
+  const expandOffered = !traceActive || overlay.active
+  useEffect(() => { expandRunningRef.current = isExpandRunning }, [isExpandRunning])
+  // A run walks the tree it began on. Starting a trace, its cards arriving, or leaving it ends
+  // one — a run paused over browse rows has nothing to go on with over a trace's cards.
+  const expandTreeKind = !traceActive ? 'browse' : overlay.active ? 'trace' : 'walk'
+  const expandTreeKindRef = useRef(expandTreeKind)
+  useEffect(() => {
+    if (expandTreeKindRef.current === expandTreeKind) return
+    expandTreeKindRef.current = expandTreeKind
+    cancelExpand()
+  }, [expandTreeKind, cancelExpand])
+  const expandRows = useCallback((ids: readonly string[]) => {
+    if (expandOffered) runExpand(ids, expandDepthMode === 'all')
+  }, [expandOffered, runExpand, expandDepthMode])
+  // The open rows beneath `ids`, and the outermost of them (each row's nearest
+  // open ancestor below the root is the root itself, or none).
+  const openBeneath = useCallback((ids: readonly string[]) => {
+    const below: string[] = []
+    const outer: string[] = []
+    const seen = new Set<string>()
+    const stack = ids.flatMap((id) => expandTree.childrenOf(id).map((kid) => ({ id: kid, underOpen: false })))
+    while (stack.length > 0) {
+      const { id, underOpen } = stack.pop()!
+      if (seen.has(id)) continue
+      seen.add(id)
+      const open = expandTree.expanded.has(id)
+      if (open) {
+        below.push(id)
+        if (!underOpen) outer.push(id)
+      }
+      for (const kid of expandTree.childrenOf(id)) stack.push({ id: kid, underOpen: underOpen || open })
+    }
+    return { below, outer }
+  }, [expandTree])
+  // What Collapse closes for these rows. COLLAPSE EVERYTHING INSIDE: the roots
+  // stay open on their first level and every row beneath them closes. With
+  // nothing open beneath — straight after one "Expand next level" — it closes
+  // the roots themselves instead ("Collapse"), so the way back from the last
+  // step is always offered.
+  const collapseTargets = useCallback((ids: readonly string[]) => {
+    const roots = outermost(ids, overlay.active ? (id) => traceTree.parents.get(id) : (id) => parentMap.get(id))
+    const { below, outer } = openBeneath(roots)
+    if (below.length > 0) return { below, outer, self: false }
+    const open = roots.filter((id) => expandTree.expanded.has(id))
+    return { below: open, outer: open, self: open.length > 0 }
+  }, [overlay.active, traceTree, parentMap, openBeneath, expandTree])
+  // ...and what those rows drew is freed (pruneCollapsed), in one store write.
+  const collapseInside = useCallback((ids: readonly string[]) => {
+    if (overlayRef.current?.active) {
+      const { below } = collapseTargets(ids)
+      for (const id of below) overlayRef.current.toggle(id)
+      if (below.length > 0) recordTraceExpansionSoon()
+      return
+    }
+    if (traceWriteLocked()) return
+    if (expanding) cancelExpand()
+    const { below, outer } = collapseTargets(ids)
+    if (below.length === 0) return
+    for (const id of below) if (loadingNodes.has(id)) cancelChildLoad(id)
+    setExpandedNodes((prev) => {
+      const next = new Set(prev)
+      for (const id of below) next.delete(id)
+      return next
+    })
+    pruneCollapsed(outer)
+  }, [collapseTargets, recordTraceExpansionSoon, traceWriteLocked, expanding, cancelExpand, loadingNodes, cancelChildLoad, pruneCollapsed])
+  /** What Expand and Collapse would do for these rows, for the menu and the bar. */
+  const expandChoices = useCallback((ids: readonly string[]) => {
+    const roots = outermost(ids, overlay.active ? (id) => traceTree.parents.get(id) : (id) => parentMap.get(id))
+    const collapse = collapseTargets(roots)
+    return {
+      canExpand: nextLevel(roots, expandTree).ids.length > 0,
+      canCollapse: collapse.below.length > 0,
+      collapseLabel: collapse.self ? 'Collapse' : 'Collapse everything inside',
+      // The run paused at a checkpoint is the one these rows started.
+      paused: isPausedOn(expandPaused, roots) ? expandPaused : null,
+    }
+  }, [overlay.active, traceTree, parentMap, expandTree, collapseTargets, expandPaused])
+  // ⇧→ / ⇧← on a focused row. One identity for LayerColumn's memo.
+  const expandRowsRef = useRef(expandRows)
+  const collapseInsideRef = useRef(collapseInside)
+  useEffect(() => {
+    expandRowsRef.current = expandRows
+    collapseInsideRef.current = collapseInside
+  }, [expandRows, collapseInside])
+  const expandRowBelow = useCallback((id: string) => expandRowsRef.current([id]), [])
+  const collapseRowInside = useCallback((id: string) => collapseInsideRef.current([id]), [])
+  // The menu's rows, for the entity right-clicked or the selection it is part
+  // of: Expand (with its All levels switch), Collapse everything inside — or,
+  // while a run is going, the way to stop it; paused, on the rows it started
+  // from, its choices. Elsewhere a paused run leaves the menu as it was: the
+  // canvas is not busy, and an Expand there replaces it.
+  const expandMenuActions = useMemo<ContextMenuAction[]>(() => {
+    const { target, isOpen } = interactions.state.contextMenu
+    // Only while the menu is open: its target outlives it, and this walks the
+    // open tree beneath — on every page that lands during a run, otherwise.
+    if (!isOpen || !expandOffered || !target || target.type !== 'node') return []
+    const ids = menuSelection(target.id, selectedNodeIds)
+    if (expanding && !expandPaused) {
+      return [{ id: 'expand-stop', label: 'Stop opening', icon: 'CircleStop', onClick: cancelExpand }]
+    }
+    const { canExpand, canCollapse, collapseLabel, paused } = expandChoices(ids)
+    if (paused) return pausedMenuActions(paused, resumeExpand, cancelExpand)
+    const all = expandDepthMode === 'all'
+    return [
+      ...(canExpand ? [{
+        id: 'expand-below',
+        label: all ? 'Expand all levels' : 'Expand next level',
+        icon: all ? 'ChevronsDown' as const : 'ChevronDown' as const,
+        shortcut: '⇧→',
+        toggle: { label: 'All levels', checked: all, onChange: (on: boolean) => setExpandDepthMode(on ? 'all' : 'level') },
+        onClick: () => expandRows(ids),
+      }] : []),
+      ...(canCollapse ? [{
+        id: 'collapse-inside',
+        label: collapseLabel,
+        icon: 'ChevronsUp' as const,
+        shortcut: '⇧←',
+        onClick: () => collapseInside(ids),
+      }] : []),
+    ]
+  }, [interactions.state.contextMenu, expandOffered, selectedNodeIds, expanding, expandPaused, cancelExpand, resumeExpand,
+    expandChoices, expandDepthMode, setExpandDepthMode, expandRows, collapseInside])
+  // The selection bar's: the same, for every entity held.
+  const selectionExpand = useMemo(() => {
+    if (!expandOffered || bulkSelection.length === 0) return undefined
+    const { canExpand, canCollapse, collapseLabel, paused } = expandChoices(bulkSelection)
+    const going = expanding && !expandPaused
+    if (!canExpand && !canCollapse && !going && !paused) return undefined
+    return {
+      collapseLabel,
+      allLevels: expandDepthMode === 'all',
+      onToggleAllLevels: () => setExpandDepthMode(expandDepthMode === 'all' ? 'level' : 'all'),
+      onExpand: canExpand ? () => expandRows(bulkSelection) : undefined,
+      onCollapse: canCollapse ? () => collapseInside(bulkSelection) : undefined,
+      running: going,
+      paused: paused ? { ...paused, onResume: resumeExpand } : undefined,
+      onCancel: cancelExpand,
+    }
+  }, [expandOffered, bulkSelection, expandChoices, expanding, expandPaused, expandDepthMode, setExpandDepthMode, expandRows,
+    collapseInside, cancelExpand, resumeExpand])
 
   // `traceContextSet` now comes directly from useTraceFilteredHierarchy above
   // (single source of truth for both filtering and edge projection).
@@ -5998,7 +7078,8 @@ export function ContextViewCanvas({
 
   // Render-mode resolution: `raw` shows every projected edge; `stubs`
   // suppresses ambient edges in favour of per-node indicators (hover /
-  // selection materializes); `auto` renders everything below
+  // selection materializes); `click` is `stubs` with the selection alone
+  // materializing (no hover pool, no hover spotlight); `auto` renders everything below
   // `autoStubThreshold` and switches to a BUDGETED presentation above it.
   // A trace bypasses it: the walk already bounds its lines and every trace
   // wire draws. Display › Edge Density says so.
@@ -6007,7 +7088,7 @@ export function ContextViewCanvas({
     // bounds the edge count — every trace wire draws, no stub culling.
     if (overlay.active) return false
     if (lineageRenderMode === 'raw') return false
-    if (lineageRenderMode === 'stubs') return true
+    if (lineageRenderMode === 'stubs' || lineageRenderMode === 'click') return true
     return drawableLineageEdges.length > autoStubThreshold
   }, [overlay.active, lineageRenderMode, drawableLineageEdges.length, autoStubThreshold])
 
@@ -6125,46 +7206,243 @@ export function ContextViewCanvas({
   // ── The layer menu: right-click a column header or a Layer Strip pill ──────────────────────────
   // Every layout edit it offers is a staged layer change (reviewable, undoable); outside a draft it
   // offers what a reader can do (fold) and the way into a draft.
-  const layerEditsAllowed = isDraft && !traceActive
+  const layerEditsAllowed = layoutDraft && !traceActive
   const openLayerMenu = useCallback((e: React.MouseEvent, layerId: string) => {
     interactions.openContextMenu(e, { type: 'layer', layerId })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [interactions.openContextMenu])
-  const deleteLayerWithUndo = useCallback((layerId: string) => {
-    const before = currentLayout()
-    const target = before.layers.find((l) => l.id === layerId)
-    if (!target) return
-    const ordered = [...before.layers].sort((a, b) => a.order - b.order)
-    const heir = ordered.find((l) => l.id !== layerId)
-    const placed = Object.values(before.assignments).filter((a) => a.layerId === layerId).length
-    deleteLayer(layerId)
+  // ── Delete layer…: what happens to what the column shows, said first (DeleteColumnDialog) ────────
+  // Where each entity goes without it is read off the placement preview above, run on the layout
+  // with the column gone. Deleting them from the data too needs a draft that takes data edits.
+  const deleteColumnPlan = useMemo((): (DeleteColumnPlan & { gone: string[]; targets: string[] }) | null => {
+    const layer = deleteColumnFor ? sortedLayers.find((l) => l.id === deleteColumnFor) : undefined
+    if (!layer) return null
+    const nameOf = (id: string) => resolveEntityName(nodeMap.get(id)?.data, personaMode, id)
+    const columnOf = (layerId: string) => { const l = sortedLayers.find((x) => x.id === layerId); return l ? columnName(l) : layerId }
+    const shownIn = (id: string) => nodeLayerMap.get(id) ?? promotedAnchors.get(id)
+    // What it shows at its top level, through its groups. A column that IS an entity stands for it.
+    const anchor = layer.anchorUrn && nodeMap.has(layer.anchorUrn) ? layer.anchorUrn : undefined
+    const roots: string[] = []
+    const walk = (list: readonly HierarchyNode[]) => list.forEach((n) => (n.isLogical ? walk(n.children) : roots.push(n.id)))
+    walk(nodesByLayer.get(layer.id) ?? [])
+    const items = anchor ? [anchor, ...roots.filter((id) => id !== anchor && parentMap.get(id) !== anchor)] : roots
+    const after: PlacementAfter = { layerOf: placedAfter.nodeLayerMap, promoted: placedAfter.promotedAnchors }
+    const holdsType = (layerId: string, id: string) =>
+      (sortedLayers.find((l) => l.id === layerId)?.entityTypes ?? []).includes(String(nodeMap.get(id)?.data?.type ?? ''))
+    const fates = items.map((id) => ({ id, fate: fateOf(id, after, (x) => parentMap.get(x), holdsType) }))
+    // Its entity's own placement is the mapping, not a hand placement — even when that entity is gone.
+    const placed = Object.entries(activeReferenceLayout.assignments).filter(([urn, a]) => a.layerId === layer.id && urn !== layer.anchorUrn).length
+    const groups = layerOps.listGroups(sortedLayers, layer.id).map((g) => g.name)
+    const targets = anchor ? [anchor] : outermostOf(items, (x) => parentMap.get(x))
+    const fresh = targets.filter(assignmentOps.isTempUrn)
+    // What is loaded inside them: counted for the new ones (no impact read knows them), and named
+    // where another column draws it — it goes too.
+    let freshInside = 0
+    const also: Array<{ name: string; column: string }> = []
+    const seen = new Set(targets)
+    for (const target of targets) {
+      const stack = [target]
+      while (stack.length > 0) {
+        const id = stack.pop()!
+        for (const child of childMap.get(id) ?? []) {
+          if (seen.has(child)) continue
+          seen.add(child)
+          stack.push(child)
+          if (assignmentOps.isTempUrn(target)) freshInside++
+          const at = shownIn(child)
+          if (at && at !== layer.id && at !== shownIn(id)) also.push({ name: nameOf(child), column: columnOf(at) })
+        }
+      }
+    }
+    const blocked = !editModeEnabled ? 'Editing is turned off for this workspace, so nothing can be deleted from the data.'
+      : !draftWritable ? 'This draft is read-only for you, so nothing can be deleted from the data.'
+        : targets.length === 0 ? 'Nothing it shows is loaded, so nothing here can be deleted from the data.' : undefined
+    return {
+      layerId: layer.id,
+      name: columnName(layer),
+      mapped: anchor ? nameOf(anchor) : undefined,
+      count: items.length,
+      empty: items.length === 0 && placed === 0,
+      keep: [...fateLines(fates, nameOf, columnOf), ...placedLine(placed), ...groupsLine(groups)],
+      data: blocked ? { blocked } : { saved: targets.filter((t) => !assignmentOps.isTempUrn(t)), fresh: { count: fresh.length, inside: freshInside }, also },
+      gone: fates.filter((f) => f.fate.kind === 'gone').map((f) => nameOf(f.id)),
+      targets,
+    }
+  }, [deleteColumnFor, sortedLayers, nodeMap, personaMode, nodeLayerMap, promotedAnchors, nodesByLayer, parentMap, childMap,
+    placedAfter, activeReferenceLayout.assignments, editModeEnabled, draftWritable])
+
+  /** Delete entities from the data, staged as ONE action: a saved one's delete (carrying its impact,
+   *  when already read), a new one's create discarded instead — and `along`, staged with them. One
+   *  Undo takes it all back, the new ones included. */
+  const stageDataDeletes = useCallback((ids: readonly string[], impacts?: ReadonlyMap<string, DeleteImpact>, along?: () => string | undefined) => {
+    const store = useStagedChangesStore.getState()
+    const createOf = new Map<string, string>()
+    for (const c of store.changes) if (c.type === 'create_entity') createOf.set(c.targetId, c.id)
+    const creates = ids.flatMap((id) => (createOf.has(id) ? [createOf.get(id)!] : []))
+    const staged: string[] = []
+    const step = store.asOneStep(() => {
+      if (creates.length > 0) store.discardMany(creates, { undoable: true })
+      staged.push(...interactions.stageDeletes(ids.filter((id) => !createOf.has(id)), impacts))
+      const more = along?.()
+      if (more) staged.push(more)
+    })
+    return { step, staged }
+  }, [interactions])
+
+  const confirmRemoveColumn = useCallback(() => {
+    const plan = deleteColumnPlan
+    const id = plan && removeColumn(plan.layerId)
+    if (!plan || !id) return
+    const gone = plan.gone.length > 0 ? ` ${namesOf(plan.gone)} ${plan.gone.length === 1 ? 'is' : 'are'} no longer in this view.` : ''
+    useNotificationStore.getState().add({
+      type: 'success', message: viewNotice(`Removed the ${plan.name} column.${gone}`), action: discardAction(id), durationMs: MOVE_NOTICE_MS,
+    })
+  }, [deleteColumnPlan, removeColumn])
+
+  // A plain function: the dialog keeps no memo for it to break, and the reach is per render.
+  const confirmDeleteColumnData = (impacts: ReadonlyMap<string, DeleteImpact>) => {
+    const plan = deleteColumnPlan
+    if (!plan) return
+    // Its entities first: a new one's discarded create takes back a mapping to it, and only then
+    // does the column go — so nothing brings the column back but this action's own Undo.
+    const { step, staged } = stageDataDeletes(plan.targets, impacts, () => removeColumn(plan.layerId))
+    const n = plan.targets.length
+    const what = plan.mapped ?? `its ${n.toLocaleString()} ${n === 1 ? 'entity' : 'entities'}`
     useNotificationStore.getState().add({
       type: 'success',
-      message: placed > 0 && heir
-        ? `Deleted layer “${target.name}” — its ${placed.toLocaleString()} placed ${placed === 1 ? 'entity moves' : 'entities move'} to “${heir.name}”.`
-        : `Deleted layer “${target.name}”.`,
-      action: {
-        label: 'Undo',
-        onClick: () => {
-          const staged = useStagedChangesStore.getState()
-          const changes = staged.getChangesForTarget(`layer:${layerId}`)
-          const last = changes[changes.length - 1]
-          if (last) staged.discard(last.id)
-        },
-      },
-      durationMs: 8000,
+      message: `Removed the ${plan.name} column and staged deleting ${what}, with everything inside ${plan.mapped || n === 1 ? 'it' : 'them'}. ${dataNoticeTail(dataReach)}`,
+      detail: reachNote(dataReach, personaMode),
+      action: discardAction(staged, step),
+      secondaryAction: { label: 'Review & Save', onClick: () => useStagedChangesStore.getState().openReviewPanel() },
+      durationMs: MOVE_NOTICE_MS,
     })
-  }, [currentLayout, deleteLayer])
+  }
+
+  // ── An entity's two ways out, from its menu ─────────────────────────────────────────────────────
+  // Out of this view (a view change: its placement goes), or out of the data (a data change: its
+  // delete staged) — for it, or the selection it is part of, with one notice. Only a real removal is
+  // offered as one: where its parent or a column's type would show it all the same, the menu says so.
+  const typeName = (type: string) => schema?.entityTypes?.find((t) => t.id.toLowerCase() === type.toLowerCase())?.name ?? type
+  const shownBecause = (id: string, after: PlacementAfter): string => {
+    const to = columnAfter(id, after)
+    const parent = parentMap.get(id)
+    if (parent && to && columnAfter(parent, after) === to) return `Shown because it’s inside ${shownName(nodeMap.get(parent)?.data, parent)}`
+    const layer = sortedLayers.find((l) => l.id === to)
+    const type = String(nodeMap.get(id)?.data?.type ?? '')
+    if (layer && (layer.entityTypes ?? []).includes(type)) return `Shown because ${columnName(layer)} holds every ${typeName(type)}`
+    return `Shown because this view places it in ${layer ? columnName(layer) : 'a column'}`
+  }
+  const removeEntitiesFromView = (ids: readonly string[], stays: readonly string[]) => {
+    const before = currentLayout()
+    const after = assignmentOps.unassignEntities(before, ids.filter((id) => before.assignments[id]))
+    persistReferenceLayout(after)
+    for (const id of ids) useReferenceModelStore.getState().removeEntityAssignment(id)
+    const at = Date.now()
+    // One change per entity, each taking back only its own placement — staged together: one Undo.
+    const changes = ids.filter((id) => before.assignments[id]).map((id): StagedChange => {
+      const touch = { layerIds: [], urns: [id] }
+      const was = layerOps.layoutPart(before, touch)
+      const now = layerOps.layoutPart(after, touch)
+      return {
+        id: generateId('staged'), timestamp: at, type: 'layer_config', targetId: id, targetUrn: id,
+        before: { part: was }, after: { part: now, action: 'remove' },
+        summary: `Remove '${nameNow(id)}' from this view`,
+        discard: () => persistReferenceLayout(layerOps.restoreLayoutPart(currentLayout(), was)),
+        reapply: () => persistReferenceLayout(layerOps.restoreLayoutPart(currentLayout(), now)),
+      }
+    })
+    useStagedChangesStore.getState().stageMany(changes)
+    const done = ids.length === 1 ? `${nameNow(ids[0])} is no longer in this view.` : `${ids.length.toLocaleString()} entities are no longer in this view.`
+    const kept = stays.length === 0 ? ''
+      : ` ${namesOf(stays.map(nameNow))} still ${stays.length === 1 ? 'shows' : 'show'}, where this view puts ${stays.length === 1 ? 'it' : 'them'}.`
+    useNotificationStore.getState().add({
+      type: 'success', message: viewNotice(`${done}${kept}`), action: discardAction(changes.map((c) => c.id)), durationMs: MOVE_NOTICE_MS,
+    })
+  }
+  const removeFromView = (nodeId: string): EntityExit | null => {
+    if (traceActive || serverPlaced || nodeId.startsWith('logical:')) return null
+    if (!isDraft) return canEnterEdit ? { label: 'Remove from this view', blocked: 'Start editing to change this view', onSelect: () => {} } : null
+    const ids = removalIds.includes(nodeId) ? removalIds : [nodeId]
+    const after: PlacementAfter = placementPreview
+      ? { layerOf: placedAfter.nodeLayerMap, promoted: placedAfter.promotedAnchors }
+      : { layerOf: nodeLayerMap, promoted: promotedAnchors }
+    const out = ids.filter((id) => !columnAfter(id, after))
+    const label = ids.length > 1 ? `Remove ${ids.length.toLocaleString()} from this view` : 'Remove from this view'
+    if (out.length === 0) {
+      return { label, blocked: ids.length === 1 ? shownBecause(ids[0], after) : 'Each is shown by its parent or a column’s type', onSelect: () => {} }
+    }
+    return { label, onSelect: () => removeEntitiesFromView(out, ids.filter((id) => !out.includes(id))) }
+  }
+  const deleteEntitiesFromData = (ids: readonly string[]) => {
+    // Named before: a new one's discarded create takes it off the canvas.
+    const one = ids.length === 1 ? nameNow(ids[0]) : undefined
+    const { step, staged } = stageDataDeletes(ids)
+    const discarded = staged.length === 0
+    useNotificationStore.getState().add({
+      type: 'success',
+      message: discarded
+        ? one ? `${one} was new in this draft — it’s discarded.` : `${ids.length.toLocaleString()} entities new in this draft are discarded.`
+        : `${one ?? `${ids.length.toLocaleString()} entities`} will be deleted from the data, with everything inside ${one ? 'it' : 'them'}. ${dataNoticeTail(dataReach)}`,
+      detail: discarded ? undefined : reachNote(dataReach, personaMode),
+      action: discardAction(staged, step),
+      ...(discarded ? {} : { secondaryAction: { label: 'Review & Save', onClick: () => useStagedChangesStore.getState().openReviewPanel() } }),
+      durationMs: MOVE_NOTICE_MS,
+    })
+  }
+  const deleteFromData = (nodeId: string): EntityExit | null => {
+    if (traceActive || nodeId.startsWith('logical:')) return null
+    const ids = menuSelection(nodeId, selectedNodeIds).filter((id) => nodeMap.has(id) && !id.startsWith('logical:'))
+    const label = ids.length > 1 ? `Delete ${ids.length.toLocaleString()} from data` : 'Delete from data'
+    const blocked = !isDraft ? (canEnterEdit ? 'Start editing to change the data' : null)
+      : !editModeEnabled ? 'Editing is turned off'
+        : !draftWritable ? 'This draft is read-only for you' : undefined
+    if (blocked === null) return null
+    return { label, blocked, reach: dataReach, onSelect: () => deleteEntitiesFromData(ids) }
+  }
+  // SELECT ALL IN A LAYER — one rule (layerSelection.ts) behind the layer's
+  // menu, an empty column's menu and ⌘A in a column: what the layer shows, as
+  // the search and the narrowing leave it (not a narrowing during a trace,
+  // which draws its own picture). Read when asked, so nothing subscribes.
+  const selectableInLayer = useCallback((layerId: string) => {
+    const searched = useSearchStore.getState()
+    return selectableIdsInLayer(layerId, renderByLayer, {
+      search: { mode: searched.canvasFilterMode, matches: searched.matchUrnSet, spine: searched.ancestorMatchCounts },
+      narrow: overlay.active ? null : narrowApplied?.visibility ?? null,
+      selected: new Set(useCanvasStore.getState().selectedNodeIds),
+    })
+  }, [renderByLayer, overlay.active, narrowApplied])
+  const selectableInLayerRef = useRef(selectableInLayer)
+  useEffect(() => {
+    selectableInLayerRef.current = selectableInLayer
+    selectableEverythingRef.current = () => sortedLayers.flatMap((layer) => selectableInLayer(layer.id))
+  }, [selectableInLayer, sortedLayers])
+  // ⌘A in a column. One identity for LayerColumn's memo.
+  const selectAllInLayer = useCallback((layerId: string) => {
+    const ids = selectableInLayerRef.current(layerId)
+    if (ids.length > 0) setSelection(ids)
+  }, [setSelection])
   const contextTarget = interactions.state.contextMenu.target
   const menuLayerId = contextTarget?.type === 'layer' ? contextTarget.layerId : null
+  // An empty column right-clicked: its own layer's "Select all", beside everything.
+  const canvasMenuLayer = contextTarget?.type === 'canvas' && contextTarget.layerId
+    ? sortedLayers.find((l) => l.id === contextTarget.layerId) ?? null
+    : null
+  const canvasMenuSelectLayer = useMemo(() => {
+    if (!canvasMenuLayer) return null
+    const ids = selectableInLayer(canvasMenuLayer.id)
+    return { name: canvasMenuLayer.name, count: ids.length, onSelect: () => setSelection(ids) }
+  }, [canvasMenuLayer, selectableInLayer, setSelection])
   const layerMenu = useMemo(() => {
     if (!menuLayerId) return null
     const index = sortedLayers.findIndex((l) => l.id === menuLayerId)
     const layer = sortedLayers[index]
     if (!layer) return null
     const neighbour = (dir: -1 | 1) => sortedLayers[index + dir]
+    const selectable = selectableInLayer(layer.id)
+    const offer = mapOffers.get(layer.id)
+    const anchorName = layer.anchorUrn ? nameNow(layer.anchorUrn) : undefined
     return {
-      name: layer.name,
+      name: shownLayers[index]?.name ?? layer.name,
       color: layer.color ?? '#6366f1',
       index,
       count: sortedLayers.length,
@@ -6180,15 +7458,16 @@ export function ContextViewCanvas({
       onToggleFold: layerFoldOffered && foldLayersEnabled
         ? () => layerFold.setLayerFolded(layer.id, !layerFold.folded.has(layer.id))
         : undefined,
-      onDelete: () => deleteLayerWithUndo(layer.id),
+      onDelete: () => setDeleteColumnFor(layer.id),
       onStartEditing: !isDraft && canEnterEdit ? handleEnterEdit : undefined,
-      onOpenSettings: () => takeRail(() => { setBulkEditFor(null); setLayerSettingsFor(layer.id) }),
-      // The Business view's header keeps to the essentials; its own actions are here.
-      ...(personaMode !== 'technical' && {
-        onAddEntity: canEditGraph && !serverPlaced ? () => openBuilderForLayer(layer.id) : undefined,
-        onNewGroup: isDraft && !traceActive && !serverPlaced ? () => requestNewGroup(layer.id) : undefined,
-        onBuild: canEditGraph && !serverPlaced ? () => openBuildForLayer(layer.id) : undefined,
-      }),
+      lockedReason: layoutLockedReason,
+      onOpenSettings: () => takeRail(() => setLayerSettingsFor(layer.id)),
+      // The header's own actions, in both views: the Business header keeps to the essentials,
+      // and a column too narrow for its tray of icons folds them into this menu (its ⋯).
+      onAddEntity: canEditGraph && !serverPlaced ? () => openBuilderForLayer(layer.id) : undefined,
+      addInside: addInsideNameByLayer.get(layer.id),
+      onNewGroup: layoutDraft && !traceActive && !serverPlaced ? () => requestNewGroup(layer.id) : undefined,
+      onBuild: canEditGraph && !serverPlaced ? () => openBuildForLayer(layer.id) : undefined,
       // Everything the view places in this layer, found as search's Layer filter finds it.
       onNarrow: narrowEnabled
         ? () => openNarrow({
@@ -6196,11 +7475,25 @@ export function ContextViewCanvas({
           seedsLabel: `everything in ${layer.name}`,
         })
         : undefined,
+      // A property changed on every entity the view places in it — however many — on the draft.
+      onEditProperties: canvasWritable
+        ? () => usePropertyJobsStore.getState().requestOp({ target: { kind: 'layer', layerId: layer.id, name: layer.name } })
+        : undefined,
+      // Everything the layer shows, in one selection — then the selection bar's bulk actions.
+      selectAll: { count: selectable.length, onSelect: () => setSelection(selectable) },
+      // Mapping it to an entity, a view change — or why not.
+      mapping: !offer ? undefined : offer.kind === 'refused' ? { refused: offer.reason } : {
+        onMap: () => setMapDialogFor(layer.id),
+        mapped: !!layer.anchorUrn,
+        unmap: offer.kind === 'mapped' && offer.canUnmap && anchorName
+          ? { name: anchorName, onUnmap: () => unmapColumn(layer.id) } : undefined,
+      },
     }
   }, [menuLayerId, sortedLayers, layerFold, layerEditsAllowed, subsetFollows, insertLayerBeside, requestLayerRename,
-    recolorLayer, reorderLayer, layerFoldOffered, foldLayersEnabled, deleteLayerWithUndo, isDraft,
-    canEnterEdit, handleEnterEdit, narrowEnabled, openNarrow, personaMode, canEditGraph, subsetView,
-    openBuilderForLayer, openBuildForLayer, traceActive, requestNewGroup, setBulkEditFor, setLayerSettingsFor])
+    recolorLayer, reorderLayer, layerFoldOffered, foldLayersEnabled, isDraft, layoutDraft, layoutLockedReason,
+    canEnterEdit, handleEnterEdit, narrowEnabled, openNarrow, canEditGraph, subsetView,
+    openBuilderForLayer, openBuildForLayer, traceActive, requestNewGroup, setLayerSettingsFor, canvasWritable,
+    selectableInLayer, setSelection, addInsideNameByLayer, shownLayers, mapOffers, unmapColumn])
 
   // What each folded layer holds of the lineage on screen:
   //   * `ports` — its rows with a line to an OPEN layer, which LayerColumn
@@ -6565,16 +7858,243 @@ export function ContextViewCanvas({
   const openNodeDrawer = useCanvasStore((s) => s.openNodeDrawer)
   // Placements that point at nothing here (recorded by the load: see useGraphHydration). Only
   // what the load asked for and didn't get, still placed, and still absent: an entity that has
-  // arrived since (a draft's deleted-entity ghost, an expanded child) is not reported.
+  // arrived since (a draft's deleted-entity ghost, an expanded child) is not reported. Never a temp
+  // urn (a save drops a discarded create's), nor a column's own entity: that column says so itself.
   const placementsCheck = useCanvasStore((s) => s.placementsNotFound)
   const notFoundPlacements = useMemo(() => {
     if (!placementsCheck || placementsCheck.viewId !== activeViewId || hydrationStatus !== 'ready' || traceActive) return []
     const assignments = activeReferenceLayout.assignments
     const layerNames = new Map(sortedLayers.map((l) => [l.id, l.name]))
+    const anchors = new Set(sortedLayers.map((l) => l.anchorUrn).filter(Boolean))
     return placementsCheck.urns
-      .filter((urn) => assignments[urn]?.layerId && !nodeMap.get(urn))
+      .filter((urn) => assignments[urn]?.layerId && !nodeMap.get(urn) && !assignmentOps.isTempUrn(urn) && !anchors.has(urn))
       .map((urn) => ({ urn, label: fallbackNameFromUrn(urn), layerName: layerNames.get(assignments[urn].layerId) }))
   }, [placementsCheck, activeViewId, hydrationStatus, traceActive, activeReferenceLayout, sortedLayers, nodeMap])
+  // Outside a draft, a repair offers the way into one — to someone who can open it.
+  const openDraftOffer = !isDraft && canManage && versioningEnabled && canEnterEdit && editModeEnabled ? handleEnterEdit : undefined
+  // Clean them up: their placements go, as ONE change — its Undo puts back only them.
+  const cleanUpNotFound = useCallback(() => {
+    if (traceWriteLockedRef.current()) return
+    const before = currentLayout()
+    const urns = notFoundPlacements.map((p) => p.urn).filter((urn) => before.assignments[urn])
+    if (urns.length === 0) return
+    const what = `${urns.length.toLocaleString()} ${urns.length === 1 ? 'placement that pointed at an entity' : 'placements that pointed at entities'} no longer in this source`
+    const id = stageMapping('view:placements-not-found', before, assignmentOps.unassignEntities(before, urns), 'clean-up', `Removed ${what}`)
+    useNotificationStore.getState().add({
+      type: 'success',
+      message: viewNotice(`Removed ${what}.`),
+      action: discardAction(id),
+      durationMs: MOVE_NOTICE_MS,
+    })
+  }, [notFoundPlacements, currentLayout, stageMapping])
+  // A column whose entity is gone says so in its own body — and here, while that body can't be
+  // seen: folded, or scrolled out of sight. "Show" brings it into view.
+  const goneColumnIds = useMemo(
+    () => (traceActive ? [] : sortedLayers.filter((l) => anchorIssueByLayer.get(l.id) === 'missing').map((l) => l.id)),
+    [traceActive, sortedLayers, anchorIssueByLayer],
+  )
+  const goneOutOfSight = useColumnsOutOfSight(horizontalScrollRef, goneColumnIds)
+  const goneColumns = useMemo(() => {
+    const names = new Map(shownLayers.map((l) => [l.id, l.name]))
+    return goneColumnIds
+      .filter((id) => layerFold.folded.has(id) || goneOutOfSight.has(id))
+      .map((id) => ({ id, name: names.get(id) ?? id }))
+  }, [goneColumnIds, goneOutOfSight, layerFold.folded, shownLayers])
+  const { folded: foldedLayers, focusLayer } = layerFold
+  const showColumn = useCallback((layerId: string) => {
+    if (foldedLayers.has(layerId)) focusLayer(layerId)
+    horizontalScrollRef.current?.querySelector(`[data-layer-id="${CSS.escape(layerId)}"]`)
+      ?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' })
+  }, [foldedLayers, focusLayer])
+
+  // ── Top-level entities this view doesn't place (UnplacedRootsChip) ──
+  // ONE read per load — keyed on the load's own record (placementsCheck), so no render, edit or
+  // poll asks again — of the root types the view is about, sending what it places of them. An open
+  // view's type layers load their types anyway: those are never asked about. A view placed by the
+  // server (a subset, one that follows another) has nothing of its own to add them to.
+  // Only a view meant to show everything (coverage 'complete') is offered them. A specialised one —
+  // some domains, one domain, part of one — never is, so nothing is asked. A view that says neither
+  // (every view made before views said) is read for only by someone who can edit it, and only to
+  // ask, once, whether to keep it complete (below); a reader is never asked or offered anything.
+  const coverage = activeView?.coverage
+  const rootsRead = coverage === 'complete' || (coverage === undefined && viewCaps.canEdit)
+  // Pins still to load (a column's Load more) have no type here yet, so the read would count them as
+  // not placed: it waits until every one has loaded.
+  const pinsPending = useMemo(() => Object.values(typeFeeds).some((f) => !!f.pins && f.hasMore), [typeFeeds])
+  const rootsAsk = useMemo(() => {
+    if (!rootsRead || !placementsCheck || placementsCheck.viewId !== activeViewId || hydrationStatus !== 'ready' || serverPlaced || pinsPending) return null
+    const assignments = activeReferenceLayout.assignments
+    const typeOf = (urn: string) => nodeMap.get(urn)?.data?.type as string | undefined
+    const entityTypes = rootTypesToCheck({
+      rootTypes: creationRootTypes,
+      layers: sortedLayers,
+      placedTypes: Object.keys(assignments).map(typeOf).filter((t): t is string => !!t),
+      fedTypes: activeEntityScope === 'curated' ? [] : claimedFeedTypes(sortedLayers, schemaEntityTypes),
+    })
+    if (entityTypes.length === 0) return null
+    return { token: placementsCheck, entityTypes, placedUrns: placedOfTypes(assignments, typeOf, entityTypes) }
+  }, [rootsRead, placementsCheck, activeViewId, hydrationStatus, serverPlaced, pinsPending, activeReferenceLayout, nodeMap, creationRootTypes, sortedLayers, activeEntityScope, schemaEntityTypes])
+  const rootsAskRef = useRef(rootsAsk)
+  useEffect(() => { rootsAskRef.current = rootsAsk })
+  const [unplaced, setUnplaced] = useState<{ token: object; result: UnplacedTopLevelResult } | null>(null)
+  const rootsToken = rootsAsk ? rootsAsk.token : null
+  useEffect(() => {
+    const ask = rootsAskRef.current
+    if (!rootsToken || !ask || !provider.getUnplacedTopLevel) return
+    const controller = new AbortController()
+    provider.getUnplacedTopLevel(
+      { entityTypes: ask.entityTypes, placedUrns: ask.placedUrns, limit: ENTITY_COLUMNS_MAX },
+      { signal: controller.signal },
+    ).then((result) => {
+      if (!controller.signal.aborted) setUnplaced({ token: rootsToken, result })
+    }).catch((err) => {
+      // A check that could not run says nothing: it is an offer, never a verdict.
+      if (!controller.signal.aborted) console.warn('[ContextViewCanvas] the unplaced top-level check failed', err)
+    })
+    return () => controller.abort()
+  }, [rootsToken, provider])
+  const dismissedRoots = usePreferencesStore((s) => (activeViewId ? s.unplacedRootsDismissed[activeViewId] : undefined))
+  // What it found, less what has been placed since — said once the load is complete, outside a trace.
+  // Offered to a complete view only: a view that never said is not offered what it leaves out.
+  const rootsFound = useMemo(() => {
+    if (coverage !== 'complete' || !unplaced || unplaced.token !== placementsCheck || hydrationStatus !== 'ready' || traceActive || serverPlaced) return null
+    if (dismissedRoots === unplaced.result.totalCount) return null
+    const assignments = activeReferenceLayout.assignments
+    const anchors = new Set(sortedLayers.map((l) => l.anchorUrn).filter(Boolean))
+    const placedNow = (urn: string) => !!assignments[urn]?.layerId || anchors.has(urn)
+    const counts = { ...unplaced.result.byType }
+    for (const n of unplaced.result.nodes) if (placedNow(n.urn)) counts[n.entityType] = (counts[n.entityType] ?? 1) - 1
+    const typeDef = (id: string) => schemaEntityTypes.find((t) => t.id === id)
+    const byType = Object.entries(counts).filter(([, n]) => n > 0).map(([type, count]) => ({
+      type, count, one: typeDef(type)?.name ?? type, many: typeDef(type)?.pluralName ?? `${typeDef(type)?.name ?? type}s`,
+    }))
+    if (byType.length === 0) return null
+    const nodes = unplaced.result.nodes.filter((n) => !placedNow(n.urn))
+    return { byType, atLeast: !unplaced.result.complete, nodes, total: unplaced.result.totalCount }
+  }, [coverage, unplaced, placementsCheck, hydrationStatus, traceActive, serverPlaced, dismissedRoots, activeReferenceLayout, sortedLayers, schemaEntityTypes])
+  // The columns they can be placed in: any that isn't an entity's own, those for their types first.
+  const rootsColumns = useMemo(() => {
+    if (!rootsFound) return []
+    const types = new Set(rootsFound.byType.map((t) => t.type.toLowerCase()))
+    const open = shownLayers.filter((l) => !l.anchorUrn)
+    const forThem = (l: ViewLayerConfig) => (l.entityTypes ?? []).some((t) => types.has(String(t).toLowerCase()))
+    return [...open.filter(forThem), ...open.filter((l) => !forThem(l))].map((l) => ({ id: l.id, name: l.name }))
+  }, [rootsFound, shownLayers])
+  /** Add them to the canvas, and take them off again with the change's Undo when nothing holds them. */
+  const stageRoots = useCallback((
+    nodesToAdd: GraphNode[], before: NormalizedReferenceLayout, after: NormalizedReferenceLayout,
+    action: 'add-columns' | 'add-to-column', summary: string,
+  ) => {
+    const add = () => useCanvasStore.getState().addGraph(nodesToAdd.map((n) => toCanvasNode(n)), [])
+    add()
+    return stageMapping('view:unplaced-roots', before, after, action, summary, {
+      discard: () => {
+        const placed = currentLayout().assignments
+        for (const n of nodesToAdd) if (!placed[n.urn]) useCanvasStore.getState().removeNode(n.urn)
+      },
+      reapply: add,
+    })
+  }, [stageMapping, currentLayout])
+  const addRootsAsColumns = useCallback(() => {
+    if (!rootsFound || traceWriteLockedRef.current()) return
+    const before = currentLayout()
+    let after = before
+    rootsFound.nodes.forEach((n, i) => {
+      const ordered = [...after.layers].sort((a, b) => a.order - b.order)
+      const id = `layer-${Date.now()}-${i}`
+      // Named by nobody: each takes its entity's name, and follows it.
+      const fresh = { id, name: '', description: '', icon: 'Layers', color: freshLayerColor(ordered, ordered.length), entityTypes: [], order: ordered.length }
+      after = layerOps.mapLayerToEntity({ ...after, layers: layerOps.appendLayer(after.layers, fresh) }, id, n.urn, { name: n.displayName || n.urn })
+    })
+    const what = rootsWhat(rootsFound, rootsFound.nodes.length)
+    const id = stageRoots(rootsFound.nodes, before, after, 'add-columns', `Added ${what} as columns`)
+    // Each column is what is inside its entity: its first page, as a load gives a mapped column.
+    void loadChildrenBatch(rootsFound.nodes.filter((n) => (n.childCount ?? 0) > 0).map((n) => n.urn))
+    useNotificationStore.getState().add({
+      type: 'success',
+      message: viewNotice(`Added ${what} as columns — each shows what’s inside it.`),
+      action: discardAction(id),
+      durationMs: MOVE_NOTICE_MS,
+    })
+  }, [rootsFound, currentLayout, stageRoots, loadChildrenBatch])
+  const addRootsToColumn = useCallback((layerId: string) => {
+    if (!rootsFound || traceWriteLockedRef.current()) return
+    const before = currentLayout()
+    const layer = before.layers.find((l) => l.id === layerId)
+    if (!layer) return
+    const what = rootsWhat(rootsFound, rootsFound.nodes.length)
+    const after = assignmentOps.assignEntities(before, rootsFound.nodes.map((n) => n.urn), layerId)
+    const id = stageRoots(rootsFound.nodes, before, after, 'add-to-column', `Added ${what} to “${columnName(layer)}”`)
+    useNotificationStore.getState().add({
+      type: 'success',
+      message: viewNotice(`Added ${what} to “${columnName(layer)}”.`),
+      action: discardAction(id),
+      durationMs: MOVE_NOTICE_MS,
+    })
+  }, [rootsFound, currentLayout, stageRoots])
+  const notNowRoots = useCallback(() => {
+    if (activeViewId && unplaced) usePreferencesStore.getState().dismissUnplacedRoots(activeViewId, unplaced.result.totalCount)
+  }, [activeViewId, unplaced])
+  const unplacedRoots = useMemo(() => {
+    if (!rootsFound) return null
+    // Outside a draft it says so only to someone who can open one.
+    const editable = layerEditsAllowed && !subsetFollows
+    if (!editable && !openDraftOffer) return null
+    const typeName = (id: string) => rootsFound.byType.find((t) => t.type === id)?.one ?? id
+    return {
+      byType: rootsFound.byType,
+      atLeast: rootsFound.atLeast,
+      listed: rootsFound.nodes.map((n) => ({ urn: n.urn, name: n.displayName || n.urn, typeName: typeName(n.entityType) })),
+      columns: editable ? rootsColumns : undefined,
+      onAddAsColumns: editable ? addRootsAsColumns : undefined,
+      onAddToColumn: editable && rootsColumns.length > 0 ? addRootsToColumn : undefined,
+      onOpenDraft: editable ? undefined : openDraftOffer,
+      onNotNow: notNowRoots,
+    }
+  }, [rootsFound, layerEditsAllowed, subsetFollows, openDraftOffer, rootsColumns, addRootsAsColumns, addRootsToColumn, notNowRoots])
+  // ── Keep this view complete? (KeepCompleteChip) ──
+  // A view that never said, whose read found none it doesn't place: it holds every top-level entity
+  // of its types today. Whether on purpose can't be told from that, so its editor is asked, in the
+  // offer's place — once in this browser: marked when it is shown, answered or not, and never asked
+  // here again. It stays for as long as the page is open, so what was asked when it opened decides.
+  // Nothing is written to the view until an answer is chosen. A read that found some it doesn't
+  // place says nothing: such a view is a lens, specialised.
+  const [askedBefore] = useState(() => usePreferencesStore.getState().viewCoverageAsked)
+  const [answering, setAnswering] = useState<string | null>(null)
+  // None left out, counted as the offer counts them: a column's own entity is shown by its column
+  // even when it is held as the column's anchor alone.
+  const holdsEveryRoot = useMemo(() => {
+    if (!unplaced || unplaced.token !== placementsCheck) return false
+    const anchors = new Set(sortedLayers.map((l) => l.anchorUrn).filter(Boolean))
+    const assignments = activeReferenceLayout.assignments
+    const shownNow = unplaced.result.nodes.filter((n) => !!assignments[n.urn]?.layerId || anchors.has(n.urn)).length
+    return unplaced.result.totalCount - shownNow === 0
+  }, [unplaced, placementsCheck, sortedLayers, activeReferenceLayout])
+  const askCoverage = coverage === undefined && viewCaps.canEdit && !!activeViewId && !askedBefore[activeViewId]
+    && answering !== activeViewId && holdsEveryRoot
+    && hydrationStatus === 'ready' && !traceActive && !serverPlaced
+  useEffect(() => {
+    if (askCoverage && activeViewId && !usePreferencesStore.getState().viewCoverageAsked[activeViewId]) {
+      usePreferencesStore.getState().markViewCoverageAsked(activeViewId)
+    }
+  }, [askCoverage, activeViewId])
+  // Saved on the view on its own (its settings, not its layout: never a draft's change).
+  const answerCoverage = useCallback((next: 'complete' | 'specialised') => {
+    if (!activeViewId) return
+    setAnswering(activeViewId)
+    updateView(activeViewId, { coverage: next })
+      .then(() => useSchemaStore.getState().updateView(activeViewId, { coverage: next }))
+      .catch((err) => {
+        notify('error', `Couldn’t save that: ${err instanceof Error ? err.message : 'the view could not be saved'}`)
+      })
+      // Saved, the view says; not saved, the question is back, to answer again.
+      .finally(() => setAnswering(null))
+  }, [activeViewId, notify])
+  const keepComplete = useMemo(() => (askCoverage ? {
+    sourceName: exportDataSourceName,
+    onKeep: () => answerCoverage('complete'),
+    onOnlyHere: () => answerCoverage('specialised'),
+  } : null), [askCoverage, exportDataSourceName, answerCoverage])
   const unassignedEntities = useMemo(() =>
     unassignedNodes.map((n) => ({
       id: n.id,
@@ -6962,6 +8482,11 @@ export function ContextViewCanvas({
   // the shortcut becomes learnable. Dismissed automatically when the
   // framed selection changes or clears.
   const [framedContext, setFramedContext] = useState<{ nodeId: string; count: number } | null>(null)
+  const framedShown = !!framedContext && selectedNodeId === framedContext.nodeId
+  // Their slot, stacked on the chrome below it (FRAME_SLOT_BOTTOM), reserves
+  // its band while either shows.
+  const frameSlotRef = useRef<HTMLDivElement>(null)
+  useBandReservation(frameSlotRef, '--frame-slot-height', reserveFrameSlot, !!framePill || framedShown)
   useEffect(() => {
     if (!framedContext) return
     if (selectedNodeId === framedContext.nodeId) return
@@ -7050,6 +8575,15 @@ export function ContextViewCanvas({
     () => (connectionHighlight ? new Set(connectionHighlight) : searchLit ? searchLineIds : mergedHighlightEdges),
     [connectionHighlight, searchLit, searchLineIds, mergedHighlightEdges]
   )
+  // The lines the view's relationship display rules paint, and how (ruleLines.ts): a line is
+  // painted for any relationship it stands for that a rule matches. Not in a trace, whose wires
+  // stand for no relationships of their own.
+  const ruleMeta = useDisplayRuleMatchStore((s) => s.ruleMeta)
+  const ruleEdgeMatches = useDisplayRuleMatchStore((s) => s.matchEdgesByRule)
+  const ruleLooks = useMemo(() => (overlay.active ? undefined
+    : memberRuleLooks(ruleMeta, ruleEdgeMatches, browseVisibleLineageEdges as MemberLine[])),
+  [overlay.active, ruleMeta, ruleEdgeMatches, browseVisibleLineageEdges])
+
   // A lit line's badge: how many matches it draws, at least, while pages of
   // them remain.
   const searchCountLabels = useMemo(() => (searchLit
@@ -7233,6 +8767,14 @@ export function ContextViewCanvas({
         onRevealNode={revealSearchHit}
         onFrameMatches={handleFrameMatches}
         onNarrowMatches={narrowEnabled ? narrowFromSearch : undefined}
+        onEditMatches={canvasWritable ? editFromSearch : undefined}
+        onEditPicked={canvasWritable
+          ? (urns) => usePropertyJobsStore.getState().requestOp({ target: { kind: 'selection', ids: urns } })
+          : undefined}
+        onEditPickedEdges={canvasWritable
+          ? (ids) => usePropertyJobsStore.getState().requestOp({ target: { kind: 'relationships', ids } })
+          : undefined}
+        onComparePickedEdges={(members) => useCanvasStore.getState().openEdgeDrawer(targetFromMembers(members))}
         onSaveMatchesAsView={(canSaveSearchAsView || editingSubset) ? onSaveMatchesAsView : undefined}
         saveMatchesLabel={editingSubset ? `Update “${editingSubset.name}”…` : undefined}
       />
@@ -7297,11 +8839,6 @@ export function ContextViewCanvas({
         onSetCanvasZoom={setCanvasZoom}
         onFitToWidth={handleFitToWidth}
         onOpenOrphans={() => setOrphansOpen(true)}
-        // The Reviews button's gate (ViewReviewsButton): a versioned graph with history to show.
-        // `branchWorkspaceId` is null in a read-only session, which gets no route into it.
-        onOpenHistory={branchWorkspaceId && graphId && (isBlankModel || mainHeadSeq > 1)
-          ? () => useVersioningPanelStore.getState().openPanel(isDraft ? 'changes' : 'history')
-          : undefined}
         canvasDensity={canvasDensity}
         onSetCanvasDensity={setCanvasDensity}
         showCanvasTypeBadge={showCanvasTypeBadge}
@@ -7340,92 +8877,107 @@ export function ContextViewCanvas({
               focusLabel={tracedLabel ?? undefined}
               seeds={traceSeeds}
               onRemoveSeed={removeTraceSeed}
+              // An entity only the walk holds opens too: the drawer resolves
+              // it through `resolveTraceNode`.
+              onOpenDetails={(ref) => useCanvasStore.getState().openNodeDrawer(urnToIdMap.get(ref) ?? ref)}
               outsideView={overlay.view?.outsideView ?? 0}
               keep={traceKeepActions}
               sinceSaved={sinceSaved}
             />
         )}
 
-        {/* THE CAPSULE — the board narrates while the trace computes (D4).
-            Visible from the FIRST click: the session opens instantly but the
-            overlay only draws once the model holds the focus, and the walk
-            then runs hands-free for as long as the flow is wide. Pointer
-            events only on its own buttons (the board underneath stays
-            interactive), and — like the dock — no AnimatePresence: it
-            unmounts with the trace. Keyed on the focus so a new trace
-            re-arms the finished beat. */}
-        {traceActive && canvasTrace.progress && (
-          <TraceWalkIndicator
-            key={traceSeedKey(canvasTrace.tracedUrns)}
-            // A combined trace is known before anything lands: say what it is.
-            subject={combinedTrace ? tracedLabel ?? undefined : undefined}
-            phase={canvasTrace.progress.phase}
-            nodes={canvasTrace.progress.nodes}
-            flows={canvasTrace.progress.flows}
-            requests={canvasTrace.progress.requests}
-            pending={canvasTrace.progress.pending}
-            error={canvasTrace.progress.error}
-            upCount={overlay.view?.counts.up ?? 0}
-            downCount={overlay.view?.counts.down ?? 0}
-            onCancel={exitCanvasTrace}
-            onContinue={canvasTrace.continuePastCheckpoint}
-            onRetry={canvasTrace.retryWalk}
-          />
-        )}
+        {/* THE TOP OF THE CANVAS — one status stack (CanvasStatusStack): the
+            banners, then what the canvas is showing, in flow; what it is doing
+            floats just below. Each lane most important first. Everything here
+            used to place itself, and any two of them could cover each other or
+            slide under the columns. */}
+        <CanvasStatusStack
+          notices={<>
+            {/* A load that came back short, over data still on screen —
+                from CanvasRouter, which holds its retry. First: it is about
+                everything else on the board. */}
+            {providerPill}
 
-        {/* Narrowed — the canvas shows part of the view, and says so for as
-            long as it does. Same top slot as the trace capsule and the connect
-            pill, which win it while they are up: a trace is then what is read,
-            and connecting is a moment. */}
-        {narrowEnabled && narrowApplied && !traceActive && narrowViewId
-          && !(canvasWritable && (edgeConnect.state.mode === 'armed' || (edgeConnect.state.mode === 'idle' && edgeConnect.state.tool))) && (
-          <NarrowChip
-            applied={narrowApplied}
-            onEdit={() => openNarrow({ spec: narrowApplied.spec, seedsLabel: narrowApplied.seedsLabel, seedNames: narrowApplied.seedNames })}
-            onClear={clearNarrow}
-            link={canShareNarrow(narrowApplied.spec) ? () => narrowLink(narrowApplied.spec, narrowApplied.seedsLabel) : undefined}
-            onRetry={() => { void narrowNow(narrowApplied) }}
-            onSaveAsView={canSaveAsView
-              ? () => setSaveAsDraft({ spec: narrowApplied.spec, seedsLabel: narrowApplied.seedsLabel, seedNames: narrowApplied.seedNames })
-              : undefined}
-          />
-        )}
+            {/* Narrowed — the canvas shows part of the view, and says so for as
+                long as it does, connecting included: the canvas is still
+                narrowed then. Not during a trace, which draws its own picture
+                rather than the narrowed one. */}
+            {narrowEnabled && narrowApplied && !traceActive && narrowViewId && (
+              <NarrowChip
+                applied={narrowApplied}
+                onEdit={() => openNarrow({ spec: narrowApplied.spec, seedsLabel: narrowApplied.seedsLabel, seedNames: narrowApplied.seedNames })}
+                onClear={clearNarrow}
+                link={canShareNarrow(narrowApplied.spec) ? () => narrowLink(narrowApplied.spec, narrowApplied.seedsLabel) : undefined}
+                onRetry={() => { void narrowNow(narrowApplied) }}
+                onSaveAsView={canSaveAsView
+                  ? () => setSaveAsDraft({ spec: narrowApplied.spec, seedsLabel: narrowApplied.seedsLabel, seedNames: narrowApplied.seedNames })
+                  : undefined}
+              />
+            )}
+          </>}
+          activity={<>
+            {/* THE CAPSULE — the board narrates while the trace computes (D4).
+                Visible from the FIRST click: the session opens instantly but the
+                overlay only draws once the model holds the focus, and the walk
+                then runs hands-free for as long as the flow is wide. Pointer
+                events only on its own buttons (the board underneath stays
+                interactive), and — like the dock — no AnimatePresence: it
+                unmounts with the trace. Keyed on the focus so a new trace
+                re-arms the finished beat. */}
+            {traceActive && canvasTrace.progress && (
+              <TraceWalkIndicator
+                key={traceSeedKey(canvasTrace.tracedUrns)}
+                // A combined trace is known before anything lands: say what it is.
+                subject={combinedTrace ? tracedLabel ?? undefined : undefined}
+                phase={canvasTrace.progress.phase}
+                nodes={canvasTrace.progress.nodes}
+                flows={canvasTrace.progress.flows}
+                requests={canvasTrace.progress.requests}
+                pending={canvasTrace.progress.pending}
+                error={canvasTrace.progress.error}
+                upCount={overlay.view?.counts.up ?? 0}
+                downCount={overlay.view?.counts.down ?? 0}
+                onCancel={exitCanvasTrace}
+                onContinue={canvasTrace.continuePastCheckpoint}
+                onRetry={canvasTrace.retryWalk}
+              />
+            )}
 
-        {/* Connect mode — what a click-to-connect is waiting for, and the way
-            out. Same top slot as the trace capsule: the two never coexist
-            (a trace makes the canvas read-only). */}
-        {canvasWritable && (edgeConnect.state.mode === 'armed' || (edgeConnect.state.mode === 'idle' && edgeConnect.state.tool)) && (
-          <ConnectModePill
-            phase={edgeConnect.state.mode === 'armed' ? 'armed' : 'tool'}
-            sourceLabel={(() => {
-              const id = edgeConnect.state.sourceId
-              if (!id) return null
-              const n = nodes.find((x) => x.id === id || (x.data?.urn as string) === id)
-              return (n?.data?.label as string) || null
-            })()}
-            sourceCount={edgeConnect.state.sourceIds.length}
-            targetCount={edgeConnect.state.targets.length}
-            nudge={edgeConnect.state.nudge}
-            tool={edgeConnect.state.tool}
-            onLinkTargets={() => edgeConnect.commitTargets()}
-            onClearTargets={edgeConnect.clearTargets}
-            onCancel={edgeConnect.cancel}
-            onExitTool={() => edgeConnect.setTool(false)}
-            onSearchTarget={() => {
-              // The keyboard path: the same link, its target chosen from a searchable list.
-              const id = edgeConnect.state.sourceId
-              if (!id) return
-              const n = nodes.find((x) => x.id === id || (x.data?.urn as string) === id)
-              edgeConnect.cancel()
-              useCreateLinkStore.getState().open({
-                sourceUrn: (n?.data?.urn as string) || id,
-                anchor: { x: Math.round(window.innerWidth / 2) - 150, y: 140 },
-              })
-            }}
-          />
-        )}
-
-
+            {/* Connect mode — what a click-to-connect is waiting for, and the way
+                out. Never beside the trace capsule: a trace makes the canvas
+                read-only. */}
+            {canvasWritable && (edgeConnect.state.mode === 'armed' || (edgeConnect.state.mode === 'idle' && edgeConnect.state.tool)) && (
+              <ConnectModePill
+                phase={edgeConnect.state.mode === 'armed' ? 'armed' : 'tool'}
+                sourceLabel={(() => {
+                  const id = edgeConnect.state.sourceId
+                  if (!id) return null
+                  const n = nodes.find((x) => x.id === id || (x.data?.urn as string) === id)
+                  return (n?.data?.label as string) || null
+                })()}
+                sourceCount={edgeConnect.state.sourceIds.length}
+                targetCount={edgeConnect.state.targets.length}
+                nudge={edgeConnect.state.nudge}
+                tool={edgeConnect.state.tool}
+                onLinkTargets={() => edgeConnect.commitTargets()}
+                onClearTargets={edgeConnect.clearTargets}
+                onCancel={edgeConnect.cancel}
+                onExitTool={() => edgeConnect.setTool(false)}
+                onSearchTarget={() => {
+                  // The keyboard path: the same link, its target chosen from a searchable list.
+                  const id = edgeConnect.state.sourceId
+                  if (!id) return
+                  const n = nodes.find((x) => x.id === id || (x.data?.urn as string) === id)
+                  edgeConnect.cancel()
+                  useCreateLinkStore.getState().open({
+                    sourceUrn: (n?.data?.urn as string) || id,
+                    anchor: { x: Math.round(window.innerWidth / 2) - 150, y: 140 },
+                  })
+                }}
+              />
+            )}
+          </>}
+        >
         {/* Connections-still-catching-up banner — THE EXPLANATION THAT WAS
             MISSING. When a source's read cache trails its published history,
             main reads fall back to the version log and the connections
@@ -7444,7 +8996,7 @@ export function ContextViewCanvas({
             data-canvas-interactive
             data-testid="lineage-catching-up"
             role="status"
-            className="mx-4 mt-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/40 text-amber-700 dark:text-amber-400 text-xs flex items-start gap-2 z-20"
+            className="mx-4 mt-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/40 text-amber-700 dark:text-amber-400 text-xs flex items-start gap-2"
           >
             <span className="font-medium shrink-0">Connections are still catching up.</span>
             <span>{catchUpMessage(projectionCatchUp.commitsBehind)}</span>
@@ -7460,7 +9012,7 @@ export function ContextViewCanvas({
             data-canvas-interactive
             data-testid="canvas-summaries-banner"
             role="status"
-            className="mx-4 mt-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/40 text-amber-700 dark:text-amber-400 text-xs flex items-center gap-2 z-20"
+            className="mx-4 mt-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/40 text-amber-700 dark:text-amber-400 text-xs flex items-center gap-2"
           >
             {summariesGap === 'missing'
               ? 'Connections between collapsed items haven’t been summarised for this source yet — open an item to see the connections inside it.'
@@ -7477,7 +9029,7 @@ export function ContextViewCanvas({
         {((aggregationTruncated && !projectionCatchUp.catchingUp && !readPressure && !summariesGap) || edgesTruncated) && (
           <div
             data-canvas-interactive
-            className="mx-4 mt-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/40 text-amber-700 text-xs flex items-center gap-2 z-20"
+            className="mx-4 mt-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/40 text-amber-700 text-xs flex items-center gap-2"
           >
             <span className="font-medium">Showing the largest relationships — narrow the selection to see more.</span>
           </div>
@@ -7491,7 +9043,7 @@ export function ContextViewCanvas({
           <div
             data-canvas-interactive
             data-testid="canvas-read-pressure-banner"
-            className="mx-4 mt-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/40 text-amber-700 text-xs flex items-center gap-2 z-20"
+            className="mx-4 mt-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/40 text-amber-700 text-xs flex items-center gap-2"
           >
             <span className="font-medium">
               {readPressure === 'query_memory'
@@ -7522,7 +9074,7 @@ export function ContextViewCanvas({
           <div
             data-canvas-interactive
             data-testid="canvas-provider-reconnecting-banner"
-            className="mx-4 mt-2 px-3 py-2 rounded-md bg-blue-500/10 border border-blue-500/40 text-blue-700 text-xs flex items-center gap-2 z-20"
+            className="mx-4 mt-2 px-3 py-2 rounded-md bg-blue-500/10 border border-blue-500/40 text-blue-700 text-xs flex items-center gap-2"
           >
             <span className="font-medium">
               Reconnecting to the graph store — the node holding this graph is restarting.
@@ -7541,7 +9093,7 @@ export function ContextViewCanvas({
             workspaceId={scopeWsId ?? undefined}
             dataSourceId={dataSourceId ?? undefined}
             subject="this canvas"
-            className="mx-4 mt-2 z-20"
+            className="mx-4 mt-2"
           />
         )}
         {/* Stale-source banner — a source-data change queued/ran a rebuild; the
@@ -7550,7 +9102,7 @@ export function ContextViewCanvas({
         {aggregationStaleReason === 'source_changed' && (
           <div
             data-canvas-interactive
-            className="mx-4 mt-2 px-3 py-2 rounded-md bg-blue-500/10 border border-blue-500/40 text-blue-700 text-xs flex items-center gap-2 z-20"
+            className="mx-4 mt-2 px-3 py-2 rounded-md bg-blue-500/10 border border-blue-500/40 text-blue-700 text-xs flex items-center gap-2"
           >
             <span className="font-medium">Source data changed — lineage is being recomputed. Showing the previous rollup.</span>
           </div>
@@ -7565,7 +9117,7 @@ export function ContextViewCanvas({
         {(edgeFetchFailures > 0 || aggregationError) && (
           <div
             data-canvas-interactive
-            className="mx-4 mt-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/40 text-amber-700 text-xs flex items-center gap-2 z-20"
+            className="mx-4 mt-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/40 text-amber-700 text-xs flex items-center gap-2"
           >
             <span className="font-medium">Some relationships could not be loaded — the canvas may be incomplete.</span>
             <button
@@ -7581,11 +9133,17 @@ export function ContextViewCanvas({
         )}
         {/* Warning: missing ontology configuration */}
         {schema && containmentEdgeTypes.length === 0 && edges.length > 0 && (
-          <div className="mx-4 mt-2 px-3 py-2 rounded-md bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-400 text-xs flex items-center gap-2 z-20">
+          <div className="mx-4 mt-2 px-3 py-2 rounded-md bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-400 text-xs flex items-center gap-2">
             <span className="font-medium">No containment types configured.</span>
             <span className="text-amber-600 dark:text-amber-500">Hierarchy is disabled — all nodes appear flat. Configure your ontology to enable parent-child nesting.</span>
           </div>
         )}
+        {/* A subset view whose matches can't be listed says why, above its columns. */}
+        <SubsetIssueBanner issue={subsetView ? (searchViewsOn ? subsetIssue : 'off')
+          // A view that follows another shows that view's layers: none at all means it is gone.
+          : followsBase && sortedLayers.length === 0 ? 'base_missing' : null} />
+        </CanvasStatusStack>
+
         {/* Bulk import — uploads a file onto the current draft (server-side), then
              hands off to the Changes tab where the added/updated/deleted entities are
              reviewed and published just like manual edits. */}
@@ -7595,10 +9153,11 @@ export function ContextViewCanvas({
             graphId={graphId}
             branchId={useBranchStore.getState().currentBranchId ?? undefined}
             viewId={activeView?.id}
+            types={importTypes}
             onClose={() => { setShowImportDialog(false); void refreshAfterImport() }}
-            onReviewChanges={() => {
+            onReviewChanges={(draftId) => {
               setShowImportDialog(false)
-              useVersioningPanelStore.getState().openPanel('changes')
+              reviewImportedChanges(draftId, activeView?.id)
               void refreshAfterImport(false)
             }}
             onImported={(summary) => {
@@ -7657,7 +9216,7 @@ export function ContextViewCanvas({
              and confirming a batch of staged edits before they hit the backend. */}
         {/* Steps through changed entities on the canvas, when something starts it. */}
         <ChangeNavigator reveal={revealOnCanvas} />
-        <StagedChangesPanel describe={describeStagedChange}
+        <StagedChangesPanel describe={describeStagedChange} reach={dataReach}
           wsId={scopeWsId} graphId={graphId} dataSourceId={dataSourceId} viewId={activeView?.id ?? null}
           onReveal={(id) => {
             useCanvasStore.getState().openNodeDrawer(id)
@@ -7665,141 +9224,7 @@ export function ContextViewCanvas({
           }}
           // True once the changes are written: the panel then closes (Save to draft) or goes on to
           // Publish. Every other way out leaves it open.
-          onConfirm={async () => {
-          if (!scopeWsId) return false
-          const stagedChangeList = useStagedChangesStore.getState().changes
-          // Draft mode: persist EVERY change type — creates, edges, updates/deletes, and layer
-          // moves — to the draft branch as ONE atomic, server-merged /graph/changes commit. One
-          // Review & Save is exactly one commit (the backend mints urns + resolves temp refs).
-          const bs = useBranchStore.getState()
-          if (bs.currentBranchId && bs.graphId && bs.dataSourceId) {
-            try {
-              const { commitId, unsaved } = await saveStagedChangesToDraft(stagedChangeList, {
-                wsId: bs.workspaceId ?? scopeWsId,
-                dataSourceId: bs.dataSourceId,
-                branchId: bs.currentBranchId,
-                provider,
-                // Re-key every new entity's layer assignment temp→real, so a node created in a
-                // layer keeps its layer column after Save. Re-keys BOTH the canonical view-config
-                // entry (assignEntities/onEntityStaged wrote it at create time, keyed by the temp
-                // urn) and the session store mirror — all of a save's creates at once: one layout
-                // write, which also drops a placement still on a temp urn (a create staged, then
-                // discarded before this Save — see assignmentMutations).
-                remapEntityIds: (ids) => {
-                  remapEntityIds(ids)
-                  persistReferenceLayout(assignmentOps.pruneTempAssignments(
-                    assignmentOps.remapAssignmentUrns(currentLayout(), ids)))
-                  // An entity open before the save stays open after it: its expanded state was
-                  // keyed by the temp urn, so a saved parent came back collapsed ("my children
-                  // vanished").
-                  setExpandedNodes(prev => {
-                    if (![...ids.keys()].some(oldId => prev.has(oldId))) return prev
-                    return new Set([...prev].map(id => ids.get(id) ?? id))
-                  })
-                },
-                // A save that created nothing still drops any placement keyed by a temp urn — a create
-                // that was staged (writing its placement) then discarded before this Save.
-                pruneTempAssignments: () => {
-                  persistReferenceLayout(assignmentOps.pruneTempAssignments(currentLayout()))
-                },
-                message: `Canvas edits (${stagedChangeList.length})`,
-              })
-              // Clear only what this save carried (a change staged while it ran stays); no discard
-              // hooks run, so the optimistic canvas is kept.
-              useStagedChangesStore.getState().clearSaved(stagedChangeList.map(c => c.id))
-              // A save creates a new draft commit that every versioning surface must reflect — the
-              // cumulative branch diff (Changes tab), the commit log (Commits tab), and per-entity
-              // history. Invalidate the whole versioning namespace so saved changes appear at once
-              // (a save is user-initiated and infrequent, so the broad refetch is fine).
-              queryClient.invalidateQueries({ queryKey: VERSIONING_KEYS.all })
-              await flushLayoutSave()   // durably persist the view's referenceLayout (layers + assignments)
-              // Only claim what was written. `unsaved` names node fields the op mapper cannot carry
-              // (the entity drawer's schema-property inputs, a raw-JSON edit) — an edit made only of
-              // those sends no ops at all, and a zero-op save resolves exactly like a commit. A green
-              // "Saved to draft." over that is the lie this reports instead.
-              // A zero-OP batch is not a zero-WORK batch: layer moves produce no graph ops (so no
-              // commitId) and were just persisted durably by the flushLayoutSave above. Telling that
-              // user nothing was saved sends them to redo work that already landed.
-              const carriedSomething = !!commitId || stagedChangeList.some(
-                c => c.type !== 'update_entity' && c.type !== 'rename_entity')
-              if (unsaved.length > 0) {
-                notify('warning', carriedSomething
-                  ? `Saved, except ${unsaved.join(', ')} — the app can't store ${unsaved.length === 1 ? 'that field' : 'those fields'} on an entity yet.`
-                  : `Nothing was saved — the app can't store ${unsaved.join(', ')} on an entity yet.`)
-              } else {
-                notify('success', 'Saved to draft.')
-              }
-              useSaveProblemsStore.getState().clear()
-              // What was carried is cleared either way; the notification above says what landed.
-              return true
-            } catch (e) {
-              if (e instanceof OntologyViolationError) {
-                // Refused as a whole — nothing was written. Say exactly what and why, on the changes
-                // that caused it, and keep Review & Save open on them.
-                const problems = mapSaveProblems(e.violations, stagedChangeList)
-                useSaveProblemsStore.getState().report(problems)
-                const failing = new Map(problems.flatMap(p => p.changeIds.map(id => [id, p.reason] as const)))
-                useStagedChangesStore.setState(st => ({
-                  changes: st.changes.map(c => (failing.has(c.id) || c.error
-                    ? { ...c, error: failing.get(c.id) } : c)),
-                }))
-                useStagedChangesStore.getState().openReviewPanel()
-                notify('error', problems.length === 1
-                  ? `Nothing was saved. ${problems[0].reason}`
-                  : `Nothing was saved. ${problems.length} changes need attention.`,
-                  { label: 'Review', onClick: () => useStagedChangesStore.getState().openReviewPanel() })
-              } else if (e instanceof MergeConflictError && Object.keys(e.current).length > 0) {
-                // Refused as a whole: someone else changed fields these edits change. Put each
-                // conflict on its change — with the current value — for the user to settle there.
-                const n = markConflicts(e) || e.conflicts.length
-                useStagedChangesStore.getState().openReviewPanel()
-                notify('error', `Nothing was saved — ${n === 1 ? 'a change conflicts' : `${n} changes conflict`} with edits made since you opened ${n === 1 ? 'it' : 'them'}.`,
-                  { label: 'Review', onClick: () => useStagedChangesStore.getState().openReviewPanel() })
-              } else if (e instanceof IntegrityError) {
-                notify('error', `Nothing was saved. ${e.message}`)
-              } else if (e instanceof BranchClosedError || e instanceof NotDraftOwnerError || e instanceof DraftRoleRequiredError) {
-                // The draft closed under the save, is someone else's private draft, or is a shared
-                // draft the user no longer edits. Keep the staged edits; they can go to a new draft.
-                const fromBranchId = bs.currentBranchId
-                const ownerName = e instanceof NotDraftOwnerError && e.owner
-                  ? queryClient.getQueriesData<Branch[]>({ queryKey: [...VERSIONING_KEYS.all, 'branches'] })
-                      .flatMap(([, branches]) => branches ?? [])
-                      .find(b => b.branchId === fromBranchId)?.userNames?.[e.owner]
-                  : undefined
-                const why = e instanceof NotDraftOwnerError
-                  ? `This draft belongs to ${ownerName ?? 'someone else'} — copy your edits to a new draft.`
-                  : e instanceof DraftRoleRequiredError
-                  ? 'You’re no longer an editor of this shared draft.'
-                  : e.message
-                notify('error', `Nothing was saved. ${why} Your changes are still here.`, {
-                  label: 'Copy to a new draft',
-                  onClick: () => {
-                    void copyStagedToNewDraft(fromBranchId, activeView?.id ?? null)
-                      .catch(err => notify('error', (err as Error).message))
-                  },
-                })
-              } else {
-                notify('error', (e as Error).message)
-              }
-              return false
-            }
-          }
-          // Main mode: the view's layout changes persist with the view; graph edits never write to
-          // the published graph — they stay staged, marked, for the user to take to a draft.
-          const result = stagedChangeList.length > 0
-            ? await applyStagedChanges(provider, scopeWsId, { graphWrites: false })
-            : { ok: 0, failed: 0 }
-          if (result.failed === 0) {
-            await flushLayoutSave()
-            return true
-          } else {
-            if (result.ok > 0) await flushLayoutSave()
-            notify('warning', `${result.failed} ${result.failed === 1 ? 'change edits' : 'changes edit'} the published graph — open a draft to save ${result.failed === 1 ? 'it' : 'them'}.`,
-              canManage && versioningEnabled && canEnterEdit && editModeEnabled
-                ? { label: 'Open a draft', onClick: handleEnterEdit } : undefined)
-            return false
-          }
-        }} />
+          onConfirm={saveToDraft} />
 
         {/* The bottom-right dock — Data loads above Connections, one stack. Docked
             in the reserved band, never over rows: it publishes its collapsed
@@ -7834,20 +9259,31 @@ export function ContextViewCanvas({
             onOpenShared={bulkSelection.length > 1 ? openShared : undefined}
             sharedEditable={canvasWritable && !traceActive}
             onExport={exportWithChildren ? () => exportWithChildren(bulkSelection) : undefined}
+            expand={selectionExpand}
           />
         )}
-        {/* During a trace the selection's one action is Export…: it only reads, so the trace's
-            write lock doesn't apply, and a trace's cards have no context menu to offer it. Only
-            once the reader selects something other than what is traced: the selection a trace
-            starts from is the trace's own, and the dock already reads it. */}
-        {traceActive && exportWithChildren && !selectionIsTraced(bulkSelection) && (
+        {/* During a trace the selection is something to trace FROM: start again from it, or add
+            it to the trace on screen — and read it (Details) or export it, which only read, so the
+            trace's write lock doesn't apply. Only once the reader selects something other than
+            what is traced: the selection a trace starts from is the trace's own, and the dock
+            already reads it, its focus chip opening the details — a bar repeating that would
+            only take height from the columns. The same actions lead a trace card's context menu. */}
+        {traceActive && bulkSelection.length > 0 && !selectionIsTraced(bulkSelection) && (
           <SelectionBar
             nodeIds={bulkSelection}
             labelFor={(id) => displayMap.get(id)?.name
               || (traceNodeIndex?.get(id)?.data as { label?: string } | undefined)?.label || id}
             onRemove={(id) => selectNode(id, true)}
             onClear={clearSelection}
-            onExport={() => exportWithChildren(bulkSelection)}
+            onTraceFrom={() => startCanvasTrace(bulkSelection)}
+            onAddToTrace={selectionTraceAddition && selectionTraceAddition.urns.length > 0
+              ? () => addTraceSeeds(selectionTraceAddition.urns)
+              : undefined}
+            addToTraceBlocked={selectionTraceAddition?.blocked}
+            onOpenDetails={offerDetails ? () => useCanvasStore.getState().openNodeDrawer(bulkSelection[0]) : undefined}
+            onExport={exportWithChildren ? () => exportWithChildren(bulkSelection) : undefined}
+            expand={selectionExpand}
+            hint={<><Kbd shortcut="shift" /> double-click a card to trace from it</>}
             offerForOne
           />
         )}
@@ -7902,6 +9338,8 @@ export function ContextViewCanvas({
           {canvasDockMinimized ? (
             <button
               type="button"
+              // The whole dock's footprint while minimized: the band reserves it.
+              data-dock-header
               onClick={() => setCanvasDockMinimized(false)}
               className="self-end flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-canvas-elevated border border-glass-border shadow-lg text-[11.5px] text-ink-muted hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-lineage/40"
               title="Show Data loads and Flows"
@@ -7962,6 +9400,13 @@ export function ContextViewCanvas({
           unresolvedEdgeCount={!overlay.active && showMissingConnectionIndicators ? unresolvedEdgeCount : 0}
           unassignedEntities={unassignedEntities}
           notFoundPlacements={notFoundPlacements}
+          // A repair is a layout change: offered in a draft, and outside one the way into a draft.
+          onCleanUpNotFound={layerEditsAllowed && !subsetFollows ? cleanUpNotFound : undefined}
+          onOpenDraft={openDraftOffer}
+          goneColumns={goneColumns}
+          onShowColumn={showColumn}
+          unplacedRoots={unplacedRoots}
+          keepComplete={keepComplete}
           onOpenEntity={openNodeDrawer}
           aggDetailShown={aggDetailStatus.shown}
           aggDetailTotal={aggDetailStatus.total}
@@ -7978,6 +9423,15 @@ export function ContextViewCanvas({
           }}
         />
 
+        {/* The bottom-centre slot: the frame pill, and the framed chrome it
+            morphs into. It floats over the columns' foot, so it reserves its
+            band as the chrome under it does, and a column's last rows — and
+            its "↓ N more" — stay clear of it. */}
+        <div
+          ref={frameSlotRef}
+          className="absolute left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-2 pointer-events-none"
+          style={{ bottom: FRAME_SLOT_BOTTOM }}
+        >
         {/* Frame pill — selection has off-screen neighbors; offer to frame
             them (never auto-scroll) or open the lens. */}
         <AnimatePresence>
@@ -7988,8 +9442,7 @@ export function ContextViewCanvas({
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 8 }}
               transition={{ duration: 0.18 }}
-              className="absolute left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-3 py-1.5 rounded-full backdrop-blur-md border border-white/10 shadow-lg bg-canvas-elevated/90 text-[11px] text-ink-muted pointer-events-auto"
-              style={{ bottom: 'calc(3.25rem + var(--trace-dock-height, 0px))' }}
+              className="flex items-center gap-2 px-3 py-1.5 rounded-full backdrop-blur-md border border-white/10 shadow-lg bg-canvas-elevated/90 text-[11px] text-ink-muted pointer-events-auto"
               data-canvas-interactive
             >
               <span className="tabular-nums font-medium text-ink">{framePill.offCount}</span>
@@ -8023,15 +9476,14 @@ export function ContextViewCanvas({
             pill (above) morphs into, and teaches the Esc shortcut. Same
             bottom-center slot as the offer for spatial continuity. */}
         <AnimatePresence>
-          {framedContext && selectedNodeId === framedContext.nodeId && (
+          {framedShown && framedContext && (
             <motion.div
               key="framed-chrome"
               initial={{ opacity: 0, y: 8, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 8, scale: 0.98 }}
               transition={{ duration: 0.18 }}
-              className="absolute left-1/2 -translate-x-1/2 z-40 flex items-center gap-2.5 pl-3 pr-1.5 py-1.5 rounded-full backdrop-blur-md border border-accent-lineage/25 shadow-lg shadow-accent-lineage/10 bg-canvas-elevated/95 text-[11px] text-ink-muted pointer-events-auto"
-              style={{ bottom: 'calc(3.25rem + var(--trace-dock-height, 0px))' }}
+              className="flex items-center gap-2.5 pl-3 pr-1.5 py-1.5 rounded-full backdrop-blur-md border border-accent-lineage/25 shadow-lg shadow-accent-lineage/10 bg-canvas-elevated/95 text-[11px] text-ink-muted pointer-events-auto"
               data-canvas-interactive
             >
               <Crosshair className="w-3.5 h-3.5 flex-shrink-0 text-accent-lineage" />
@@ -8057,6 +9509,7 @@ export function ContextViewCanvas({
             </motion.div>
           )}
         </AnimatePresence>
+        </div>
 
         {/* Layer Strip — docked horizontal navigator: you-are-here chips
             per layer, click-to-jump, add-layer (draft) and Fit. Frame-
@@ -8070,7 +9523,7 @@ export function ContextViewCanvas({
             // "+" routes to the existing AddLayerColumn at the canvas end —
             // one deliberate creation flow (name input there), not a
             // second create path.
-            onAddLayer={isDraft ? () => {
+            onAddLayer={layoutDraft ? () => {
               const el = horizontalScrollRef.current
               el?.scrollTo({ left: el.scrollWidth, behavior: 'smooth' })
             } : undefined}
@@ -8163,9 +9616,7 @@ export function ContextViewCanvas({
             modelName={activeView?.name ?? null}
             isDraft={isDraft}
             canManage={canManage}
-            onAddEntity={() => {
-              useHierarchyBuilderStore.getState().open({ layerId: sortedLayers[0]?.id })
-            }}
+            onAddEntity={() => openCreation(sortedLayers[0]?.id ?? null)}
             onStartBuilding={() => { void ensureDraftOpen() }}
           />
         )}
@@ -8173,11 +9624,6 @@ export function ContextViewCanvas({
           <FirstStepsChecklist graphId={graphId} mainHeadSeq={mainHeadSeq} />
         )}
 
-
-        {/* A subset view whose matches can't be listed says why, above its columns. */}
-        <SubsetIssueBanner issue={subsetView ? (searchViewsOn ? subsetIssue : 'off')
-          // A view that follows another shows that view's layers: none at all means it is gone.
-          : followsBase && sortedLayers.length === 0 ? 'base_missing' : null} />
 
         {/* Layer Columns. The wrapper exists so the edge fades can be
             anchored to the SCROLLER's box rather than to canvas-body,
@@ -8199,10 +9645,13 @@ export function ContextViewCanvas({
           data-frosted-cards={frostedCards || undefined}
           onClick={handleBackgroundClick}
           // Reserve the bottom band the floating chrome occupies (trace
-          // dock, layer strip, edge legend) so a column's last row can always scroll
-          // clear of it — and be clicked. Both variables are published by
-          // the chrome itself and are 0 when it is not rendered.
-          style={{ paddingBottom: 'calc(var(--trace-dock-height, 0px) + max(var(--layer-strip-height, 0px), var(--edge-legend-height, 0px), var(--selection-bar-height, 0px)))' }}
+          // dock, layer strip, edge legend, selection bar) so a column's last
+          // row can always scroll clear of it — and be clicked. The variables
+          // are published by the chrome itself and are 0 when it is not
+          // rendered. The selection bar floats ABOVE the layer strip, and the
+          // frame slot above both, so the three stack; the legend sits beside
+          // them, on the dock.
+          style={{ paddingBottom: 'calc(var(--trace-dock-height, 0px) + max(var(--edge-legend-height, 0px), var(--layer-strip-height, 0px) + var(--selection-bar-height, 0px) + var(--frame-slot-height, 0px)))' }}
         >
           {/* Lineage Flow Overlay - Render BEFORE columns to be behind them
               (z-index managed in component to 0, cols should be higher).
@@ -8222,6 +9671,7 @@ export function ContextViewCanvas({
               highlightedEdges={overlayHighlightEdges}
               isHighlightActive={connectionHighlight !== null || isHighlightActive || searchLit}
               countLabels={searchCountLabels}
+              ruleLooks={ruleLooks}
               resolveEdgeColor={resolveEdgeColor}
               resolveEdgeStrokeStyle={resolveEdgeStrokeStyle}
               onEdgeDoubleClick={handleEdgeDoubleClick}
@@ -8238,8 +9688,12 @@ export function ContextViewCanvas({
               railLineId={selectedNodeId ? null : openLine?.id ?? null}
               childMap={childMap}
               // On Hover / Adaptive draw a hovered entity's lines from here.
-              hoverPool={isStubsMode && !overlay.active ? visibleLineageEdges : undefined}
+              // On Click draws nothing for a hover: only the selection's
+              // lines, which the focus path above already holds.
+              hoverPool={isStubsMode && !overlay.active && lineageRenderMode !== 'click' ? visibleLineageEdges : undefined}
               hoverBudget={autoStubThreshold}
+              // A trace bypasses the density, this included.
+              hoverLines={overlay.active || lineageRenderMode !== 'click'}
               // A stub is a missing-link alert: lineage that leaves the view.
               // It follows the alerts switch, as the chip and the cue do.
               offCanvasLineage={overlay.active || !showMissingConnectionIndicators ? undefined : offCanvasByNode}
@@ -8290,8 +9744,8 @@ export function ContextViewCanvas({
 
 
           {/*
-            z-30 + pointer-events-none on the columns wrapper:
-            - z-30 puts the columns ABOVE the hit-test layer (z-20 in
+            z-canvas (30) + pointer-events-none on the columns wrapper:
+            - z-canvas puts the columns ABOVE the hit-test layer (z-20 in
               LineageFlowOverlay), so node cards win pointer events when the
               cursor is over them — even when an edge stroke passes
               geometrically over the same pixel.
@@ -8312,7 +9766,7 @@ export function ContextViewCanvas({
               not a column gap: no line runs between them, so the room a
               line needs to curve would only push layers off screen. */}
           <div
-            className="flex h-full min-h-0 relative z-30 gap-12 pointer-events-none [&>[data-folded]+[data-folded]]:-ml-[42px]"
+            className="flex h-full min-h-0 relative z-canvas gap-12 pointer-events-none [&>[data-folded]+[data-folded]]:-ml-[42px]"
             style={{
               paddingLeft: EXTREMITY_EDGE_GUTTER_PX,
               paddingRight: EXTREMITY_EDGE_GUTTER_PX,
@@ -8347,13 +9801,17 @@ export function ContextViewCanvas({
               height: zoomScalesPercentages() ? `calc(100% / ${canvasZoom})` : '100%',
             }}
           >
-            {sortedLayers.map((layer) => (
+            {shownLayers.map((layer) => (
               <LayerColumn
                 key={layer.id}
                 layer={layer}
                 nodes={renderByLayer.get(layer.id) ?? EMPTY_LAYER_NODES}
                 anchorMore={anchorMoreByLayer.get(layer.id)}
                 anchorIssue={anchorIssueByLayer.get(layer.id)}
+                handPlaced={handPlacedByLayer.get(layer.id)}
+                mapOffer={mapOffers.get(layer.id)}
+                onMapLayer={setMapDialogFor}
+                onUnmapLayer={unmapColumn}
                 schema={schema}
                 // An empty column means something different in each: in a Context View the
                 // entities exist and just aren't assigned here; in a blank model nothing has
@@ -8364,14 +9822,18 @@ export function ContextViewCanvas({
                 searchResults={advancedMatchUrns}
                 onSelect={bulkLinkPickingOnCanvas ? handleRowSelect : selectNode}
                 onSelectRange={setSelection}
+                onSelectAllInLayer={selectAllInLayer}
                 selectedNodeIds={selectedNodeIdSet}
                 onToggle={toggleNode}
+                onExpandBelow={expandOffered ? expandRowBelow : undefined}
+                onCollapseInside={expandOffered ? collapseRowInside : undefined}
                 onContextMenu={handleContextMenu}
                 onDoubleClick={handleDoubleClick}
                 // Create affordances render only in draft (edit) mode —
                 // Published shows zero mutation entry points for anyone.
                 onAddChild={canvasWritable && !serverPlaced ? handleAddChildEntity : undefined}
                 onAddToLayer={canEditGraph && !serverPlaced ? openBuilderForLayer : undefined}
+                addInsideName={addInsideNameByLayer.get(layer.id)}
                 onBuildToLayer={canEditGraph && !serverPlaced ? openBuildForLayer : undefined}
                 onBeginConnect={canvasWritable ? edgeConnect.beginDrag : undefined}
                 onLayerContextMenu={handleLayerContextMenuOpen}
@@ -8398,14 +9860,14 @@ export function ContextViewCanvas({
                 placedOut={placedOut}
                 onRevealPlacement={revealPlacementParent}
                 onReturnPlacement={returnToParent}
-                onCreateGroup={isDraft && !traceActive && !serverPlaced ? createGroup : undefined}
-                onRenameGroup={isDraft && !traceActive && !serverPlaced ? renameGroupInLayer : undefined}
-                onDeleteGroup={isDraft && !traceActive && !serverPlaced ? deleteGroupInLayer : undefined}
-                onPlaceInGroup={isDraft && !traceActive && !serverPlaced ? placeInGroup : undefined}
-                onMoveGroup={isDraft && !traceActive && !serverPlaced ? moveGroupInLayer : undefined}
+                onCreateGroup={layoutDraft && !traceActive && !serverPlaced ? createGroup : undefined}
+                onRenameGroup={layoutDraft && !traceActive && !serverPlaced ? renameGroupInLayer : undefined}
+                onDeleteGroup={layoutDraft && !traceActive && !serverPlaced ? deleteGroupInLayer : undefined}
+                onPlaceInGroup={layoutDraft && !traceActive && !serverPlaced ? placeInGroup : undefined}
+                onMoveGroup={layoutDraft && !traceActive && !serverPlaced ? moveGroupInLayer : undefined}
                 groupDestinations={groupDestinations}
-                onMoveGroupContents={isDraft && !traceActive && !serverPlaced ? moveGroupContentsInLayer : undefined}
-                onUngroup={isDraft && !traceActive && !serverPlaced ? ungroupInLayer : undefined}
+                onMoveGroupContents={layoutDraft && !traceActive && !serverPlaced ? moveGroupContentsInLayer : undefined}
+                onUngroup={layoutDraft && !traceActive && !serverPlaced ? ungroupInLayer : undefined}
                 feedMore={feedMoreByLayer.get(layer.id)}
                 onFeedMore={onFeedMore}
                 subsetFeed={subsetFeedByLayer.get(layer.id)}
@@ -8415,14 +9877,16 @@ export function ContextViewCanvas({
                 // A subset of a search's matches is placed by the search alone; in a view that
                 // follows another, people may put a member in another of its layers — on the
                 // published view: a draft's layout of one keeps no placements yet.
-                onAssignToLayer={subsetView || (followsBase && isDraft) ? undefined : handleAssignToLayer}
+                onAssignToLayer={subsetView || (followsBase && isDraft) || !layoutWritable ? undefined : handleAssignToLayer}
                 // Draft-only layer management (create lives in AddLayerColumn; these are per-column).
                 // A subset that follows its base takes its layers from there.
-                onRenameLayer={isDraft && !subsetFollows ? renameLayer : undefined}
-                onDeleteLayer={isDraft && !subsetFollows ? deleteLayer : undefined}
-                onReorderLayer={isDraft && !subsetFollows ? reorderLayer : undefined}
+                onRenameLayer={layoutDraft && !subsetFollows ? renameLayer : undefined}
+                onDeleteLayer={layoutDraft && !subsetFollows ? setDeleteColumnFor : undefined}
+                onDeleteWithUndo={layoutDraft && !subsetFollows ? setDeleteColumnFor : undefined}
+                onReorderLayer={layoutDraft && !subsetFollows ? reorderLayer : undefined}
                 // The layer menu (right-click the header), and inserting a layer right here.
                 onHeaderContextMenu={openLayerMenu}
+                layerMenuOpen={interactions.state.contextMenu.isOpen && menuLayerId === layer.id}
                 onInsertLayerBefore={layerEditsAllowed && !subsetFollows ? insertLayerBefore : undefined}
                 renameNonce={renameRequest?.layerId === layer.id ? renameRequest.nonce : 0}
                 newGroupNonce={newGroupRequest?.layerId === layer.id ? newGroupRequest.nonce : 0}
@@ -8434,7 +9898,7 @@ export function ContextViewCanvas({
                 sortMode={sortOverrides.get(layer.id) ?? layer.nodeSortMode ?? viewDefaultSortMode}
                 sortIsOverride={sortOverrides.has(layer.id) || layer.nodeSortMode != null}
                 viewDefaultSortMode={viewDefaultSortMode}
-                canPersistSort={isDraft}
+                canPersistSort={layoutDraft}
                 onSetSortMode={nodeSortingEnabled ? handleSetLayerSortMode : undefined}
                 onApplySortToView={nodeSortingEnabled ? handleApplySortToView : undefined}
                 onResetCustomOrder={nodeSortingEnabled && layer.nodeSortMode === 'custom' ? handleResetCustomOrder : undefined}
@@ -8442,9 +9906,12 @@ export function ContextViewCanvas({
                 // auto-adopts custom order, so the user never has to switch
                 // sort mode first. Off during trace (the tree is filtered there,
                 // so neighbor keys wouldn't match what's shown).
-                reorderEnabled={nodeSortingEnabled && isDraft && !traceActive && !serverPlaced}
+                reorderEnabled={nodeSortingEnabled && layoutDraft && !traceActive && !serverPlaced}
                 onReorderDrop={handleReorderNode}
+                reorderAccepts={reorderAccepts}
                 onReorderNudge={nudgeReorder}
+                // A move is a data change: the same gates as the menus that change the data.
+                moveEnabled={canvasWritable && !serverPlaced}
                 isHydratingInitial={isHydratingInitial}
                 revealTarget={revealTarget}
                 geometryRegistry={columnGeometryRegistry}
@@ -8464,7 +9931,7 @@ export function ContextViewCanvas({
                 resolveNode={resolveTraceNode}
                 onProxyMore={handleProxyMore}
                 onEndReached={rootsHaveMore ? loadMoreRootsGuarded : undefined}
-                onResizeLayer={isDraft ? resizeLayer : undefined}
+                onResizeLayer={layoutDraft ? resizeLayer : undefined}
                 isFolded={layerFold.folded.has(layer.id)}
                 spineWidth={layerFold.spineWidth}
                 foldEpoch={foldEpoch}
@@ -8474,7 +9941,7 @@ export function ContextViewCanvas({
               />
             ))}
             {/* Draft-only: create your own layers (columns) to organise nodes into. */}
-            {isDraft && !subsetFollows && <AddLayerColumn onAdd={addLayer} />}
+            {layoutDraft && !subsetFollows && <AddLayerColumn onAdd={addLayer} />}
           </div>
 
 
@@ -8511,7 +9978,17 @@ export function ContextViewCanvas({
               // canonical view-config entry (keyed by the temp urn, remapped on save) plus the
               // optimistic session assignment.
               // Flag-on: pinned only when the view is curated or the contract would place it elsewhere.
-              const layer = parentUrn ? undefined : placementSpec
+              // One exception for a child: added from a column that holds its type (an App from the
+              // Apps column) under a parent drawn in another column, it is that column's by its own
+              // rule — pinned there, it lands where the reader added it rather than in the parent's.
+              const created = useCanvasStore.getState().nodes.find(n => n.id === tempUrn)
+              const createdType = typeof created?.data?.type === 'string' ? created.data.type : ''
+              const fromLayer = builderLayerId ? sortedLayers.find(l => l.id === builderLayerId) : undefined
+              const parentLayer = parentUrn ? renderedLayerRef.current.get(urnToIdMap.get(parentUrn) ?? parentUrn) : undefined
+              const holdsItsType = !!fromLayer && !!createdType && (fromLayer.entityTypes ?? []).includes(createdType)
+              const layer = parentUrn
+                ? (holdsItsType && parentLayer !== fromLayer!.id ? fromLayer!.id : undefined)
+                : placementSpec
                 ? contractPin(placementSpec,
                   factsFromCanvasData(useCanvasStore.getState().nodes.find(n => n.id === tempUrn)?.data, tempUrn),
                   builderLayerId, sortedLayers[0]?.id)
@@ -8519,6 +9996,8 @@ export function ContextViewCanvas({
               if (layer) {
                 assignEntityToLayer(tempUrn, layer)
                 persistReferenceLayout(assignmentOps.assignEntities(currentLayout(), [tempUrn], layer))
+                // The first entity in an empty hand-picked column may be the column itself: asked.
+                if (!parentUrn && layer === builderLayerId) offerColumnFor(tempUrn, layer)
               }
               if (parentUrn) {
                 setExpandedNodes(prev => new Set([...prev, parentUrn]))
@@ -8552,7 +10031,7 @@ export function ContextViewCanvas({
             }}
           />
         )}
-        {!builderOpen && !buildOpen && drawerNodeId && (
+        {!builderOpen && !buildOpen && entityDrawerOpen && (
           <EntityDrawer
             key="entity-drawer"
             // Edits are draft-only, and a trace is read-only for its whole life.
@@ -8569,7 +10048,7 @@ export function ContextViewCanvas({
             onLocateMany={drawerLocateMany}
           />
         )}
-        {!builderOpen && !buildOpen && !drawerNodeId && drawerEdge && (
+        {!builderOpen && !buildOpen && !entityDrawerOpen && drawerEdge && (
           <RelationshipDrawer
             key="relationship-drawer"
             // Edits are draft-only, and a trace is read-only for its whole life.
@@ -8583,7 +10062,7 @@ export function ContextViewCanvas({
             onStartEditing={drawerStartEditing}
           />
         )}
-        {!builderOpen && !buildOpen && !drawerNodeId && !drawerEdge && !bulkEditFor && layerSettingsFor
+        {!builderOpen && !buildOpen && !entityDrawerOpen && !drawerEdge && layerSettingsFor
           && sortedLayers.some((l) => l.id === layerSettingsFor) && (
           <LayerSettingsPanel
             // Afresh when a draft starts or ends: its fields are that layout's.
@@ -8591,23 +10070,14 @@ export function ContextViewCanvas({
             layer={sortedLayers.find((l) => l.id === layerSettingsFor)!}
             // A layer's settings are the view's layout: a draft's, never during a trace.
             canEdit={layerEditsAllowed && !subsetFollows}
+            lockedReason={layoutLockedReason}
             onSave={(patch) => editLayer(layerSettingsFor, patch)}
-            onDelete={isDraft && !subsetFollows ? () => { setLayerSettingsFor(null); deleteLayerWithUndo(layerSettingsFor) } : undefined}
+            onDelete={layoutDraft && !subsetFollows ? () => { setLayerSettingsFor(null); setDeleteColumnFor(layerSettingsFor) } : undefined}
             onStartEditing={!isDraft && canEnterEdit ? handleEnterEdit : undefined}
             onClose={() => setLayerSettingsFor(null)}
           />
         )}
-        {!builderOpen && !buildOpen && !drawerNodeId && !drawerEdge && bulkEditFor && (
-          <BulkEditPanel
-            key="bulk-edit-panel"
-            nodeIds={bulkEditFor}
-            // Edits are draft-only, and a trace is read-only for its whole life.
-            canEdit={canvasWritable && !traceActive}
-            onStartEditing={drawerStartEditing}
-            onClose={() => setBulkEditFor(null)}
-          />
-        )}
-        {!builderOpen && !buildOpen && !drawerNodeId && !drawerEdge && !bulkEditFor && !layerSettingsFor && isEdgePanelOpen && (
+        {!builderOpen && !buildOpen && !entityDrawerOpen && !drawerEdge && !layerSettingsFor && isEdgePanelOpen && (
           <EdgeDetailPanel
             key="edge-detail-panel"
             isOpen={isEdgePanelOpen}
@@ -8640,6 +10110,13 @@ export function ContextViewCanvas({
           search.openPanel()
         }}
       />
+      <PropertyOpHost
+        viewId={activeView?.id ?? ''}
+        graphWrite={propertyGraphWrite}
+        knownEntityTypes={activeView?.content.visibleEntityTypes ?? []}
+        layers={propertyLayers}
+        onOpenManager={() => setPropertyManagerOpen(true)}
+      />
       {/* Orphaned entities — independent like the Property Manager; fetches nothing while closed. */}
       <OrphansDrawer
         open={orphansOpen}
@@ -8656,18 +10133,26 @@ export function ContextViewCanvas({
 
       {/* === UX-FIRST INTERACTION COMPONENTS === */}
 
-      {/* Modern Context Menu - Full CRUD operations. Every mutation affordance is draft-gated:
-          Published is strictly read-only, so on it the menu offers only the read affordances
-          (trace, copy URN, select all). */}
+      {/* Modern Context Menu - Full CRUD operations. Every mutation affordance is gated on
+          `canvasWritable` — a draft being edited, and no trace: Published is strictly read-only,
+          and a trace is for its whole life — so there the menu offers only the read affordances
+          (details, trace, focus, copy URN, select), and during a trace leads with the trace's own
+          and says why nothing else is offered. */}
       <CanvasContextMenu
         isOpen={interactions.state.contextMenu.isOpen}
         position={interactions.state.contextMenu.position}
         target={interactions.state.contextMenu.target}
         onClose={interactions.closeContextMenu}
-        onEditNode={canvasWritable ? interactions.editNode : undefined}
+        onEditNode={interactions.editNode}
+        viewOnly={!canvasWritable}
+        expandActions={expandMenuActions}
+        trace={traceActive
+          ? { actions: traceMenuActions, editingPaused: canEditGraph, onExit: exitCanvasTrace }
+          : undefined}
         onDuplicateNode={canvasWritable ? interactions.duplicateNode : undefined}
         onDuplicateWithOptions={canvasWritable ? (id) => setDuplicateFor(id) : undefined}
-        onDeleteNode={canvasWritable ? interactions.deleteNode : undefined}
+        removeFromView={removeFromView}
+        deleteFromData={deleteFromData}
         onCreateChild={canvasWritable ? interactions.createChild : undefined}
         onConnect={canvasWritable ? (id) => armConnectGuarded(id, interactions.state.contextMenu.position) : undefined}
         onLinkNode={canvasWritable ? (id) => {
@@ -8677,25 +10162,41 @@ export function ContextViewCanvas({
             anchor: interactions.state.contextMenu.position,
           })
         } : undefined}
-        onTraceNode={(id) => startCanvasTrace(id)}
+        // During a trace, "Trace from here" leads the menu instead (`trace`).
+        onTraceNode={traceActive ? undefined : (id) => startCanvasTrace(id)}
         onFocusConnections={openLens}
+        onAskAboutNode={useAskAboutNode(resolveTraceNode)}
         onExportNode={exportWithChildren ? (id) => {
           // The selection it is part of, or the entity right-clicked alone.
           const selection = selectedNodeIds.filter(isSelectableNode)
           exportWithChildren(selection.length > 1 && selection.includes(id) ? selection : [id])
         } : undefined}
-        onCopyUrn={interactions.copyUrn}
-        onEditEdge={canEditGraph ? interactions.editEdge : undefined}
-        onDeleteEdge={canEditGraph ? interactions.deleteEdge : undefined}
-        onReverseEdge={canEditGraph ? interactions.reverseEdge : undefined}
-        onCreateNode={canEditGraph ? (_pos, layerId) => {
+        // A card the walk found is not in the store `copyUrn` reads: it is on the board.
+        onCopyUrn={(id) => {
+          const urn = resolveTraceNode(id)?.data?.urn
+          if (urn) void navigator.clipboard.writeText(urn)
+          else void interactions.copyUrn(id)
+        }}
+        onEditEdge={canvasWritable ? interactions.editEdge : undefined}
+        onDeleteEdge={canvasWritable ? interactions.deleteEdge : undefined}
+        onReverseEdge={canvasWritable ? interactions.reverseEdge : undefined}
+        onCreateNode={canvasWritable ? (_pos, layerId) => {
           // Right-clicked an empty layer column → scope the new node to that
           // layer so it lands there (and is assigned on stage, see onEntityStaged).
-          useHierarchyBuilderStore.getState().open({ layerId })
+          openCreation(layerId ?? null)
         } : undefined}
+        createNodeInside={contextTarget?.type === 'canvas' && contextTarget.layerId
+          ? addInsideNameByLayer.get(contextTarget.layerId) : undefined}
         onSelectAll={interactions.selectAll}
-        layers={sortedLayers}
-        onMoveToLayer={isDraft ? (nodeId, layerId) => moveToLayer(nodeId, layerId) : undefined}
+        selectLayer={canvasMenuSelectLayer}
+        moveChoices={sortedLayers.length > 0 ? moveChoices : undefined}
+        onMoveToLayer={layerEditsAllowed ? (nodeId, layerId) => moveToLayer(nodeId, layerId) : undefined}
+        onMoveInside={(nodeId, parentId) => reparent(nodeId, parentId)}
+        ownColumnFor={ownColumnFor}
+        // A data edit: offered where the canvas takes them (as a drop's move is), for an entity.
+        onMoveToParent={canvasWritable && !serverPlaced && contextTarget?.type === 'node' && !contextTarget.id.startsWith('logical:')
+          ? setMoveParentFor : undefined}
+        moveToParentHint={dataTagText(dataReach)}
         customActions={nodeCustomActions}
         queryActions={queryMenuActions}
         narrowActions={narrowMenuActions}
@@ -8721,7 +10222,9 @@ export function ContextViewCanvas({
         commands={searchCommands}
         onCreateEntity={canEditGraph ? (typeId) => {
           interactions.closeCommandPalette()
-          useHierarchyBuilderStore.getState().open({ initialTypeId: typeId })
+          // A top-level type at the top level, as before; any other inside the selection when it
+          // can hold one, else wherever the user picks.
+          openCreation(null, { typeId })
         } : undefined}
         onSelectEntity={(entityId) => selectNode(entityId)}
       />
@@ -8741,6 +10244,26 @@ export function ContextViewCanvas({
           onCancel={edgeConnect.cancel}
         />
       )}
+
+      {/* Move to another parent… — what a move changes, said before a parent is picked. */}
+      <MoveParentDialog nodeId={moveParentFor} reach={dataReach} onClose={() => setMoveParentFor(null)} />
+
+      {/* Map this column to… — what mapping means, said before an entity is picked. */}
+      <MapColumnDialog
+        column={mapDialogColumn}
+        candidates={mapCandidates}
+        onPick={(urn) => { if (mapDialogFor) mapColumn(mapDialogFor, urn) }}
+        onClose={() => setMapDialogFor(null)}
+      />
+
+      {/* Delete layer… — what happens to what the column shows, said before anything does. */}
+      <DeleteColumnDialog
+        plan={deleteColumnPlan}
+        reach={dataReach}
+        onRemove={confirmRemoveColumn}
+        onDeleteData={confirmDeleteColumnData}
+        onClose={() => setDeleteColumnFor(null)}
+      />
 
       {/* Duplicate… — what comes with the copy, counted before anything is staged. */}
       {duplicateFor && canvasWritable && (

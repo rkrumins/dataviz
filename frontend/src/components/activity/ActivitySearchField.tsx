@@ -17,6 +17,7 @@ import { useRecentSearches } from '@/hooks/useRecentSearches'
 import { useTypewriter } from '@/hooks/useTypewriter'
 
 import { useDebouncedCommit, useSuggestions } from './useSuggestions'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 export const ACTIVITY_RECENTS_KEY = 'nexus.activity.recentSearches'
 
@@ -173,10 +174,12 @@ export function ActivitySearchField({ value, onCommit, suggestions, disabled, ma
             </div>
 
             {open && (
-                <div
+                <AnchoredPanel
                     {...list.listProps}
                     aria-label="Search suggestions"
-                    className="absolute left-0 right-0 top-full z-30 mt-2 overflow-hidden rounded-xl border border-glass-border bg-canvas-elevated p-1.5 shadow-xl"
+                    matchWidth="exact"
+                    offset={8}
+                    className="overflow-hidden rounded-xl border border-glass-border bg-canvas-elevated p-1.5 shadow-xl"
                 >
                     {group('recent').length > 0 && (
                         <div role="presentation">
@@ -232,7 +235,7 @@ export function ActivitySearchField({ value, onCommit, suggestions, disabled, ma
                             </div>
                         </div>
                     )}
-                </div>
+                </AnchoredPanel>
             )}
         </div>
     )

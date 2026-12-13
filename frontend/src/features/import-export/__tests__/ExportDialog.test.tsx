@@ -17,7 +17,12 @@
  *   - entities selected on the canvas export alone, with everything inside them, named for the
  *     selection, and the dialog says how to bring the edited file back; none of them there says so;
  *   - new property columns are offered only for the spreadsheet formats;
- *   - a failure says why and can be retried.
+ *   - each entity says where it sits (its parent and path) only once that is switched on, in the
+ *     terms of the persona reading, and the choice is remembered for the next export;
+ *   - an export of the data source or a view can hold only some of its entity types, the tray
+ *     naming them; one of nothing of those types says so;
+ *   - a failure says why and can be retried: a retry of an export that failed to start sends the
+ *     same key, so the server answers with any job it started; one that started gets a new key.
  */
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -35,6 +40,11 @@ vi.mock('@/services/importExportApiService', async (importOriginal) => ({
 vi.mock('@/services/telemetryService', () => ({ recordEvent: vi.fn() }))
 
 import { cancelExport, createExport, getExport, planExport, triggerBrowserDownload } from '@/services/importExportApiService'
+import { recordEvent } from '@/services/telemetryService'
+import { usePersonaStore } from '@/store/persona'
+import { usePreferencesStore } from '@/store/preferences'
+import { useSchemaStore } from '@/store/schema'
+import type { WorkspaceSchema } from '@/types/schema'
 import { dismissExport, exportStage, trackExport, useBackgroundExports } from '../backgroundExports'
 import { ExportDialog, type ExportDialogProps } from '../ExportDialog'
 
@@ -68,8 +78,16 @@ function startedEarlier() {
 
 const tracked = (jobId: string) => useBackgroundExports.getState().exports.find((e) => e.jobId === jobId)
 
+/** The entity types of a data source, as the canvas loaded its schema (`ws1/ds1`: the dialog's). */
+function schemaOf(scope = 'ws1/ds1') {
+  useSchemaStore.setState({ lastLoadedScopeKey: scope, schema: { entityTypes: [
+    { id: 'domain', name: 'Domain' }, { id: 'table', name: 'Table' }, { id: 'column', name: 'Column' },
+  ] } as unknown as WorkspaceSchema })
+}
+
 beforeEach(() => {
   localStorage.clear()
+  usePreferencesStore.setState({ exportWithPath: false })
   vi.mocked(planExport).mockReset()
   vi.mocked(createExport).mockReset().mockResolvedValue({ jobId: 'j1', resultUri: 'r', status: 'pending' })
   vi.mocked(getExport).mockReset().mockResolvedValue(exportJob())
@@ -80,6 +98,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const e of useBackgroundExports.getState().exports) dismissExport(e.jobId)
   useBackgroundExports.setState({ exports: [], shown: [] })
+  useSchemaStore.setState({ schema: null, lastLoadedScopeKey: null })
 })
 
 describe('ExportDialog', () => {
@@ -91,7 +110,8 @@ describe('ExportDialog', () => {
     await screen.findByText('Your download has started')
     const target = { wsId: 'ws1', dataSourceId: 'ds1', graphId: 'g1', viewId: 'v1', branchId: 'br1' }
     expect(planExport).toHaveBeenCalledWith(target, 'csv')
-    expect(createExport).toHaveBeenCalledWith(target, 'csv', { props: [], filename: 'Finance-DWH-Revenue-lineage-draft' })
+    expect(createExport).toHaveBeenCalledWith(target, 'csv',
+      { props: [], filename: 'Finance-DWH-Revenue-lineage-draft', withPath: false }, expect.any(String))
     expect(getExport).toHaveBeenCalledWith('ws1', 'g1', 'j1')
     const [url, name] = downloaded()
     expect(url.pathname).toBe('/api/v1/ws1/versioning/graphs/g1/exports/j1/download')
@@ -124,7 +144,8 @@ describe('ExportDialog', () => {
     await screen.findByText('Your download has started')
     const target = { wsId: 'ws1', dataSourceId: 'ds1', graphId: 'g1', viewId: undefined, branchId: undefined }
     expect(planExport).toHaveBeenCalledWith(target, 'ndjson')
-    expect(createExport).toHaveBeenCalledWith(target, 'ndjson', { props: [], filename: 'Finance-DWH' })
+    expect(createExport).toHaveBeenCalledWith(target, 'ndjson', { props: [], filename: 'Finance-DWH', withPath: false },
+      expect.any(String))
   })
 
   it('says where a prepared export waits, and how far it has got, when the dialog opens on it again', async () => {
@@ -235,6 +256,24 @@ describe('ExportDialog', () => {
     await userEvent.click(screen.getByRole('button', { name: /Try again/ }))
     await screen.findByText('Your download has started')
     expect(createExport).toHaveBeenCalledTimes(2)
+    // It started, then failed: the server would answer the same key with that failed job.
+    const [first, second] = vi.mocked(createExport).mock.calls.map((call) => call[3])
+    expect(second).not.toBe(first)
+  })
+
+  it('sends a retry of an export that failed to start with the same key', async () => {
+    // The answer was lost, but the server may have started the export: the same key finds it.
+    vi.mocked(planExport).mockResolvedValue(plan())
+    vi.mocked(createExport).mockRejectedValueOnce(new Error('Failed to fetch'))
+    open()
+    await userEvent.click(screen.getByRole('button', { name: /Export CSV/ }))
+
+    await screen.findByText("The export didn't start")
+    await userEvent.click(screen.getByRole('button', { name: /Try again/ }))
+    await screen.findByText('Your download has started')
+    const [failed, retried] = vi.mocked(createExport).mock.calls.map((call) => call[3])
+    expect(failed).toEqual(expect.any(String))
+    expect(retried).toBe(failed)
   })
 
   it('checks again on an export it lost touch with, rather than starting another', async () => {
@@ -316,7 +355,8 @@ describe('ExportDialog', () => {
     const target = { wsId: 'ws1', dataSourceId: 'ds1', graphId: 'g1', viewId: undefined, branchId: 'br1',
                      ids: ['urn:a', 'gv:e2'], withChildren: true }
     expect(planExport).toHaveBeenCalledWith(target, 'csv')
-    expect(createExport).toHaveBeenCalledWith(target, 'csv', { props: [], filename: 'Finance-DWH-selection-draft' })
+    expect(createExport).toHaveBeenCalledWith(target, 'csv',
+      { props: [], filename: 'Finance-DWH-selection-draft', withPath: false }, expect.any(String))
     expect(screen.getByText(/use Import in Edit mode to bring your changes back/)).toBeInTheDocument()
   })
 
@@ -342,6 +382,98 @@ describe('ExportDialog', () => {
 
     await screen.findByText('Your download has started')
     expect(vi.mocked(createExport).mock.calls[0][2]).toMatchObject({ props: ['Owner', 'PII'] })
+  })
+
+  it('says where each entity sits only once switched on, and remembers it for the next export', async () => {
+    usePersonaStore.setState({ mode: 'business' })
+    vi.mocked(planExport).mockResolvedValue(plan({ format: 'ndjson' }))
+    const { unmount } = open()
+    const option = screen.getByRole('switch', { name: /Include where each entity sits \(parent and path\)/ })
+    expect(option).toHaveAttribute('aria-checked', 'false')
+    expect(screen.queryByText('Where each entity sits')).not.toBeInTheDocument()
+    expect(within(option).getByText(/all the way to the top\. Skipped when you import the file back/))
+      .toBeInTheDocument()
+    expect(within(option).queryByText(/parentUrn/)).not.toBeInTheDocument()     // plain words for Business
+    await userEvent.click(option)
+    expect(option).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByText('Where each entity sits')).toBeInTheDocument()      // what you'll get
+    await userEvent.click(screen.getByText('NDJSON'))
+    await userEvent.click(screen.getByRole('button', { name: /Export NDJSON/ }))
+
+    await screen.findByText('Your download has started')
+    expect(vi.mocked(createExport).mock.calls[0][2]).toMatchObject({ withPath: true })
+    expect(JSON.parse(localStorage.getItem('nexus-preferences')!).state.exportWithPath).toBe(true)
+
+    unmount()
+    open()
+    expect(screen.getByRole('switch', { name: /Include where each entity sits/ })).toHaveAttribute('aria-checked', 'true')
+    await userEvent.click(screen.getByRole('switch', { name: /Include where each entity sits/ }))
+    expect(usePreferencesStore.getState().exportWithPath).toBe(false)
+  })
+
+  it('names the columns for the technical persona, and asks the live graph without them while off', async () => {
+    vi.mocked(planExport).mockResolvedValue(plan({ exact: false }))
+    open({ graphId: null, branchId: undefined })
+    expect(screen.getByText('parentUrn, parentName, parentType, path, pathUrns')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Export CSV/ }))
+    await screen.findByText('Your download has started')
+    expect(downloaded()[0].searchParams.has('withPath')).toBe(false)
+  })
+
+  it('asks the live graph for where each entity sits when the switch was left on', async () => {
+    usePreferencesStore.setState({ exportWithPath: true })
+    vi.mocked(planExport).mockResolvedValue(plan({ exact: false }))
+    open({ graphId: null, branchId: undefined })
+    await userEvent.click(screen.getByRole('button', { name: /Export CSV/ }))
+
+    await screen.findByText('Your download has started')
+    expect(downloaded()[0].searchParams.get('withPath')).toBe('true')
+  })
+
+  it('exports only the entity types chosen, and names them for the tray', async () => {
+    schemaOf()
+    vi.mocked(planExport).mockResolvedValue(plan())
+    open()
+    expect(screen.getByText(/None chosen: every type/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Table' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Column' }))
+    expect(screen.getByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText(/A relationship comes too when both its ends are of these types/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Export CSV/ }))
+
+    await screen.findByText('Your download has started')
+    const target = { wsId: 'ws1', dataSourceId: 'ds1', graphId: 'g1', viewId: 'v1', types: ['table', 'column'] }
+    expect(planExport).toHaveBeenCalledWith(target, 'csv')
+    expect(vi.mocked(createExport).mock.calls[0][0]).toEqual(target)
+    expect(tracked('j1')?.label).toBe('Finance DWH · Revenue lineage · Table, Column · CSV')
+    // How many types, never which: they are the person's own names.
+    expect(recordEvent).toHaveBeenCalledWith('graph.export', expect.objectContaining({ types: 2 }))
+  })
+
+  it('offers the types only for the data source or a view, from its own schema', async () => {
+    schemaOf('ws1/another')
+    const other = open()
+    expect(screen.queryByText(/Only these types/)).not.toBeInTheDocument()
+    other.unmount()
+    schemaOf()
+    const selection = open({ selected: ['urn:a'] })
+    expect(screen.queryByText(/Only these types/)).not.toBeInTheDocument()
+    selection.unmount()
+    open({ graphId: null })
+    expect(screen.queryByText(/Only these types/)).not.toBeInTheDocument()
+  })
+
+  it('says when nothing is of the types chosen', async () => {
+    schemaOf()
+    vi.mocked(planExport).mockResolvedValue(plan({ nodes: 0, edges: 0, empty: true }))
+    open({ viewId: undefined, branchId: 'br1' })
+    await userEvent.click(screen.getByRole('button', { name: 'Domain' }))
+    await userEvent.click(screen.getByRole('button', { name: /Export CSV/ }))
+
+    await screen.findByText('Nothing to export')
+    expect(screen.getByText('Nothing in your draft is of the type you chose, so there is nothing to export.'))
+      .toBeInTheDocument()
+    expect(createExport).not.toHaveBeenCalled()
   })
 
   it('says why an export could not start, and retries', async () => {

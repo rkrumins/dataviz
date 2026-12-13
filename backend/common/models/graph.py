@@ -456,6 +456,22 @@ class ChildrenWithEdgesResult(BaseModel):
         populate_by_name = True
 
 
+class ChildrenBatchParent(BaseModel):
+    """One parent in a children batch, and where its page starts: ``offset``, or a
+    ``cursor`` from that parent's previous page (it takes precedence, as on
+    ``/children-with-edges``)."""
+    urn: str
+    offset: int = Field(0, ge=0)
+    cursor: Optional[str] = None
+
+
+class ChildrenBatchResult(BaseModel):
+    """A page of children per parent, each exactly what ``/children-with-edges``
+    answers for it: a parent that is unknown, or not visible here, has an empty
+    page."""
+    results: Dict[str, ChildrenWithEdgesResult]
+
+
 class NodePage(BaseModel):
     """One page of a node query, with where the next page starts (see
     ChildrenWithEdgesResult.next_offset) and whether there is one."""
@@ -491,6 +507,20 @@ class TopLevelNodesResult(BaseModel):
     next_cursor: Optional[str] = Field(None, alias="nextCursor")
     root_type_count: int = Field(0, alias="rootTypeCount")
     orphan_count: int = Field(0, alias="orphanCount")
+
+    class Config:
+        populate_by_name = True
+
+
+class UnplacedTopLevelResult(BaseModel):
+    """The top-level entities of some types that a view does not place
+    (``POST /nodes/top-level/unplaced``): how many, by type, and the first of
+    them by name. ``complete`` is False when the read stopped at its ceiling,
+    so the counts are a lower bound."""
+    nodes: List[GraphNode]
+    by_type: Dict[str, int] = Field(default_factory=dict, alias="byType")
+    total_count: int = Field(0, alias="totalCount")
+    complete: bool = True
 
     class Config:
         populate_by_name = True
@@ -579,6 +609,12 @@ class FieldSchema(BaseModel):
     # no two nodes of the type share it (checked on import and at publish).
     reconciliation_key: bool = Field(default=False, alias="reconciliationKey")
     unique: bool = False
+    # How the value is shown (prefix, suffix, status colours …), as the ontology keeps it.
+    format: Optional[Dict[str, Any]] = None
+    # The values it may hold (empty: any) — any other is refused at publish, unless ``allowOther``
+    # makes them suggestions.
+    allowed_values: List[str] = Field(default_factory=list, alias="allowedValues")
+    allow_other: bool = Field(default=False, alias="allowOther")
 
     class Config:
         populate_by_name = True
@@ -651,6 +687,8 @@ class RelationshipTypeDefinition(BaseModel):
     is_containment: bool = Field(default=False, alias="isContainment")
     is_lineage: bool = Field(default=False, alias="isLineage")
     category: str = Field(default="association", alias="category")
+    # The properties its relationships carry that a publish judges, as an entity type's fields.
+    fields: List[FieldSchema] = Field(default_factory=list)
 
     class Config:
         populate_by_name = True

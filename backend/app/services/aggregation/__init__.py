@@ -15,7 +15,6 @@ Forbidden imports:
     ✗ app/auth/         (authentication)
     ✗ app/middleware/    (HTTP middleware)
     ✗ app/main.py       (FastAPI app instance)
-    ✗ app/graphql/      (GraphQL layer)
 """
 from .dispatcher import (
     AggregationDispatcher,

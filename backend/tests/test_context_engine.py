@@ -11,7 +11,6 @@ from backend.common.models.graph import (
     GraphEdge,
     GraphNode,
     GraphSchemaStats,
-    LineageResult,
     NodeQuery,
     EdgeQuery,
     OntologyMetadata,
@@ -70,32 +69,8 @@ class _StubProvider(GraphDataProvider):
                 return self._nodes.get(e.source_urn)
         return None
 
-    async def get_upstream(self, urn, depth, include_column_lineage=False, descendant_types=None) -> LineageResult:
-        return LineageResult(
-            nodes=list(self._nodes.values()), edges=self._edges,
-            totalCount=len(self._nodes), hasMore=False,
-        )
-
-    async def get_downstream(self, urn, depth, include_column_lineage=False, descendant_types=None) -> LineageResult:
-        return LineageResult(
-            nodes=list(self._nodes.values()), edges=self._edges,
-            totalCount=len(self._nodes), hasMore=False,
-        )
-
-    async def get_full_lineage(self, urn, upstream_depth, downstream_depth, include_column_lineage=False, descendant_types=None) -> LineageResult:
-        return LineageResult(
-            nodes=list(self._nodes.values()), edges=self._edges,
-            totalCount=len(self._nodes), hasMore=False,
-        )
-
     async def get_aggregated_edges_between(self, source_urns, target_urns, granularity, containment_edges, lineage_edges, *, timeout=None) -> Any:
         return []
-
-    async def get_trace_lineage(self, urn, direction, depth, containment_edges, lineage_edges) -> LineageResult:
-        return LineageResult(
-            nodes=list(self._nodes.values()), edges=self._edges,
-            totalCount=len(self._nodes), hasMore=False,
-        )
 
     async def get_stats(self) -> Dict[str, Any]:
         return {"node_count": len(self._nodes), "edge_count": len(self._edges)}
@@ -453,49 +428,6 @@ class TestContextEngineOntology:
         engine.invalidate_ontology_cache()
         await engine._resolve_ontology()
         assert svc.resolve_call_count == 2
-
-
-class TestContextEngineLineage:
-    async def test_get_lineage_returns_lineage_result(self):
-        n1 = _node("urn:a", "A")
-        n2 = _node("urn:b", "B")
-        e = _edge("urn:a", "urn:b", "TRANSFORMS")
-        resolved = ResolvedOntology(
-            containment_edge_types=["CONTAINS"],
-            lineage_edge_types=["TRANSFORMS"],
-        )
-        svc = _StubOntologyService(resolved=resolved)
-        engine = ContextEngine(provider=_StubProvider(nodes=[n1, n2], edges=[e]), ontology_service=svc)
-        engine._workspace_id = "ws_test"
-
-        result = await engine.get_lineage("urn:a", upstream_depth=1, downstream_depth=1)
-        assert isinstance(result, LineageResult)
-        assert len(result.nodes) >= 1
-
-
-class TestContextEngineStaticHelpers:
-    def test_normalize_edge_type_lowercase(self):
-        assert ContextEngine._normalize_edge_type("flows_to") == "FLOWS_TO"
-
-    def test_normalize_edge_type_mixed_case(self):
-        assert ContextEngine._normalize_edge_type("Contains") == "CONTAINS"
-
-    def test_normalize_edge_type_already_upper(self):
-        assert ContextEngine._normalize_edge_type("TRANSFORMS") == "TRANSFORMS"
-
-    def test_filter_containment_edges(self):
-        n1 = _node("urn:a", "A")
-        edges = [
-            _edge("urn:a", "urn:b", "CONTAINS"),
-            _edge("urn:a", "urn:c", "TRANSFORMS"),
-        ]
-        result = LineageResult(
-            nodes=[n1], edges=edges, totalCount=1, hasMore=False,
-        )
-        engine = ContextEngine(provider=_StubProvider())
-        filtered = engine._filter_containment_edges(result, {"CONTAINS"})
-        assert len(filtered.edges) == 1
-        assert filtered.edges[0].edge_type == "TRANSFORMS"
 
 
 class TestContextEngineOrphanEntityTypes:

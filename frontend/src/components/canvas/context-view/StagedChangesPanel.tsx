@@ -7,12 +7,14 @@
  *      virtualized list moved through with the keyboard, and the selected change beside it, saying
  *      what it does ("Renamed orders to Orders v2") with only the fields the save sends, shown as
  *      the values they are. Undo / Redo, discard one, the N shown, or all. What the draft already
- *      holds from earlier saves and imports is listed beneath, a page at a time.
+ *      holds from earlier saves and imports is listed beneath, a page at a time — the same list
+ *      as Changes & Reviews. With nothing staged, that list is what opens, with **Publish this
+ *      draft…** as the next step.
  *   2. **Save** — to the draft (and keep editing; save as often as you like), or save and go
  *      straight on to publishing or to a review.
  *   3. **Publish** — the shared publish flow (`PublishForm`), its title taken from what was saved,
  *      over the whole draft, not just this batch. Offered only when there is something to publish;
- *      opened straight onto when nothing is staged but the draft has changes.
+ *      its Back returns to the list.
  *
  * Theme-aware (light and dark). A save or publish in flight holds the dialog: nothing in it is
  * closed, discarded or undone until it settles.
@@ -46,6 +48,7 @@ import { useActiveDraftAccess } from '@/features/versioning/hooks/useActiveDraft
 import { ChangesPanel, ChangeCountChips } from '@/features/versioning/components/ChangesPanel'
 import { ChangeList } from '@/features/versioning/components/ChangeList'
 import { useChangeListLayout } from '@/features/versioning/hooks/useChangeListLayout'
+import { useViewRelationshipTypes } from '@/hooks/useViewSchema'
 import { STATUS_META } from '@/features/versioning/components/NodeDiffBadge'
 import { PublishActions, PublishBody, usePublishFlow } from '@/features/versioning/components/PublishForm'
 import { ReviewExplorer, ReviewFilterBar } from './review/ReviewExplorer'
@@ -53,6 +56,7 @@ import { canvasLookup } from './review/canvasLookup'
 import { stagedCsvLines } from '@/features/versioning/model/reviewCsv'
 import { downloadCsv } from '@/lib/csv'
 import { stopsFromGroups, useChangeNavigatorStore } from '@/store/changeNavigatorStore'
+import { NO_REACH, dataReachDetail, type DataReach } from './changeKind'
 
 // Drawn only when the Map is opened: React Flow and the layout engine stay out of the first paint.
 const ChangeMap = lazy(() => import('@/features/versioning/components/ChangeMap'))
@@ -83,9 +87,11 @@ export interface SaveConfirmationModalProps {
   viewId?: string | null
   /** Show an entity on the canvas (the dialog closes first). */
   onReveal?: (nodeId: string) => void
+  /** Who a data change reaches beyond this view (the other views on its data source). */
+  reach?: DataReach
 }
 
-export function StagedChangesPanel({ onConfirm, describe, wsId, graphId, dataSourceId, viewId, onReveal }: SaveConfirmationModalProps) {
+export function StagedChangesPanel({ onConfirm, describe, wsId, graphId, dataSourceId, viewId, onReveal, reach = NO_REACH }: SaveConfirmationModalProps) {
   const isOpen = useStagedChangesStore(s => s.isReviewPanelOpen)
   const close = useStagedChangesStore(s => s.closeReviewPanel)
   const intent = useStagedChangesStore(s => s.reviewIntent)
@@ -129,16 +135,16 @@ export function StagedChangesPanel({ onConfirm, describe, wsId, graphId, dataSou
   const [savedTitle, setSavedTitle] = useState('')
   const filterInputRef = useRef<HTMLInputElement>(null)
 
-  // Each opening starts afresh: on the review — or, with nothing staged and a draft that has
-  // changes, on Publish.
+  // Each opening starts afresh, on the review — with nothing staged, on what the draft already
+  // holds, so its changes are seen before Publish this draft… is chosen.
   const wasOpen = useRef(false)
   useEffect(() => {
     if (isOpen && !wasOpen.current) {
       const s = useStagedChangesStore.getState()
-      // Opened to look at what the draft holds (an import just landed): that list, not Publish —
-      // a page at a time, never 100,000 entities drawn.
+      // Opened to look at what the draft holds (an import just landed): that list, open even
+      // beside staged edits — a page at a time, never 100,000 entities drawn.
       const toLook = s.reviewIntent === 'saved' && draftCount > 0
-      setStep(s.changes.length === 0 && draftCount > 0 && canPublishHere && !toLook ? 'publish' : 'review')
+      setStep('review')
       setDestination(s.reviewIntent === 'publish' && canPublishHere ? 'publish' : 'draft')
       setView('list')
       setFilter(NO_FILTER)
@@ -165,7 +171,8 @@ export function StagedChangesPanel({ onConfirm, describe, wsId, graphId, dataSou
     return () => window.removeEventListener('keydown', onKey)
   }, [isOpen, closeUnlessSaving])
 
-  const lookup = useMemo(() => canvasLookup(), [isOpen, changes]) // eslint-disable-line react-hooks/exhaustive-deps
+  const relationshipTypes = useViewRelationshipTypes()
+  const lookup = useMemo(() => canvasLookup(relationshipTypes), [isOpen, changes, relationshipTypes]) // eslint-disable-line react-hooks/exhaustive-deps
   const index = useMemo(() => (isOpen ? buildReviewIndex(changes, lookup) : EMPTY_INDEX), [isOpen, changes, lookup])
   const groups = index.groups
   const layoutCount = index.facets.kind.layout
@@ -301,8 +308,10 @@ export function StagedChangesPanel({ onConfirm, describe, wsId, graphId, dataSou
                         ? 'Nothing new to save — publish what’s on this draft, or send it for review.'
                         : 'Saved to your draft. Publish it now, send it for review — or keep editing.')
                       : total === 0
-                        ? 'Nothing pending. Make some edits and they’ll show up here for review.'
-                        : <>You’re changing <span className="font-semibold text-ink">{describeScope(groups)}</span>. Nothing is saved until you choose below.</>}
+                        ? (draftCount > 0
+                          ? 'Nothing new to save — here’s what this draft already holds.'
+                          : 'Nothing pending. Make some edits and they’ll show up here for review.')
+                        : <>You’re making <span className="font-semibold text-ink">{describeScope(groups, dataReachDetail(reach))}</span>. Nothing is saved until you choose below.</>}
                     {failedCount > 0 && problems.length === 0 && step === 'review' && (
                       <span className="ml-1.5 inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 font-semibold">
                         <AlertTriangle className="w-3 h-3" />
@@ -313,7 +322,7 @@ export function StagedChangesPanel({ onConfirm, describe, wsId, graphId, dataSou
                 </div>
               </div>
 
-              <StepTrail step={step} destination={destination} canPublish={canPublishHere} />
+              <StepTrail step={step} destination={destination} canPublish={canPublishHere} nothingToSave={total === 0 && !savedTitle} />
 
               {step === 'review' && problems.length > 0 && (
                 <SaveProblemsBanner problems={problems} onDiscard={discardUnlessSaving} />
@@ -331,7 +340,8 @@ export function StagedChangesPanel({ onConfirm, describe, wsId, graphId, dataSou
                       </span>
                     )}
                   </div>
-                  <Segmented
+                  {/* The staged changes' own views — with nothing staged, the draft's list below has its own. */}
+                  {total > 0 && <Segmented
                     label="Show the changes as"
                     value={view === 'map' ? 'map' : layout}
                     onChange={(v) => { if (v === 'map') setView('map'); else { setView('list'); setLayout(v) } }}
@@ -340,15 +350,15 @@ export function StagedChangesPanel({ onConfirm, describe, wsId, graphId, dataSou
                       { value: 'list', label: 'List', icon: List },
                       { value: 'map', label: 'Map', icon: MapIcon },
                     ]}
-                  />
-                  <UndoRedoCluster
+                  />}
+                  {(total > 0 || past.length > 0 || redoStack.length > 0) && <UndoRedoCluster
                     canUndo={(changes.length > 0 || past.length > 0) && applyStatus !== 'applying'}
                     canRedo={redoStack.length > 0 && applyStatus !== 'applying'}
                     onUndo={undo}
                     onRedo={redo}
                     undoShortcut={undoLabel}
                     redoShortcut={redoLabel}
-                  />
+                  />}
                 </div>
               )}
 
@@ -405,6 +415,7 @@ export function StagedChangesPanel({ onConfirm, describe, wsId, graphId, dataSou
                   ) : groups.length === 0 && draftCount > 0 ? null : (
                     <ReviewExplorer
                       index={index}
+                      reach={reach}
                       rows={rows}
                       narrowed={isNarrowed(filter)}
                       selected={selectedKey}
@@ -529,16 +540,23 @@ export function StagedChangesPanel({ onConfirm, describe, wsId, graphId, dataSou
 // ─────────────────────────────────────────────────────────────────────────────
 // Subcomponents
 
-/** Review → Save → Publish, with where this review is in it. */
-function StepTrail({ step, destination, canPublish }: { step: 'review' | 'publish'; destination: ReviewDestination; canPublish: boolean }) {
+/** Review → Save → Publish, with where this review is in it. With nothing to save, Review →
+ *  Publish: the draft's changes, then publishing them. */
+function StepTrail({ step, destination, canPublish, nothingToSave }: {
+  step: 'review' | 'publish'
+  destination: ReviewDestination
+  canPublish: boolean
+  nothingToSave: boolean
+}) {
   const steps: { label: string; state: 'done' | 'current' | 'next' | 'optional' }[] = [
     { label: 'Review', state: step === 'review' ? 'current' : 'done' },
     { label: 'Save to draft', state: step === 'publish' ? 'done' : 'next' },
     {
       label: destination === 'review' ? 'Send for review' : 'Publish',
-      state: step === 'publish' ? 'current' : destination === 'draft' ? 'optional' : 'next',
+      state: step === 'publish' ? 'current' : destination === 'draft' && !nothingToSave ? 'optional' : 'next',
     },
   ]
+  if (nothingToSave) steps.splice(1, 1)
   if (!canPublish) steps.pop()
   return (
     <ol className="flex items-center gap-1.5 mt-3.5" aria-label="Steps">
@@ -665,9 +683,11 @@ function DestinationCards({ value, onChange, ctx, disabled }: {
   disabled: boolean
 }) {
   const canManage = usePermission('workspace:datasource:manage', ctx.wsId)
-  const canPublish = usePermission('workspace:datasource:publish', ctx.wsId)
+  const holdsPublish = usePermission('workspace:datasource:publish', ctx.wsId)
   const reviewOnly = useDataSourceDraftsPolicy(ctx.wsId, ctx.dataSourceId).data?.effective.selfMerge === false
   const access = useActiveDraftAccess(ctx.wsId, ctx.graphId, ctx.viewId, ctx.branchId)
+  // The server's word where it gives one: in the Playground, a graph's maker publishes it.
+  const canPublish = access.canPublish ?? holdsPublish
   const publishBlocked = !canManage || !canPublish ? 'Publishing straight away needs the publish permission'
     : !access.canManage ? 'Only the draft’s owner or a maintainer publishes it directly'
     : reviewOnly ? 'This data source publishes through a review someone else merges'
@@ -738,7 +758,7 @@ function PublishStep({ wsId, graphId, branchId, dataSourceId, viewId, destinatio
   const access = useActiveDraftAccess(wsId, graphId, viewId, branchId)
   const flow = usePublishFlow({
     workspaceId: wsId, graphId, branchId, changeSet, onClose, dataSourceId,
-    canPublishDraft: access.canManage, initialTitle,
+    canPublishDraft: access.canManage, canPublish: access.canPublish, initialTitle,
     changesLoading: summaryQ.isLoading || summaryQ.isFetching,
   })
   // A publish in flight holds the dialog, as a save does.

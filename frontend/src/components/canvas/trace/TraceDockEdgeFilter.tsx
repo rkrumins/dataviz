@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
 import { Filter, Check, ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import { edgeTypeCopy } from '@/lib/relationshipLabel'
 
 export interface TraceDockEdgeFilterProps {
@@ -134,86 +134,84 @@ function PopoverFilter({
         />
       </button>
 
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            initial={{ opacity: 0, y: 4, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 4, scale: 0.98 }}
-            transition={{ duration: 0.15, ease: 'easeOut' }}
-            role="dialog"
-            aria-label="Edge type filter"
-            className={cn(
-              'absolute bottom-full mb-2 right-0 z-50 min-w-[280px] max-w-[400px]',
-              'rounded-xl bg-canvas-elevated/98 backdrop-blur-2xl',
-              'border border-accent-lineage/25 shadow-glass-lg',
-              'overflow-hidden',
-            )}
-          >
-            <div className="px-3 py-2 flex items-center justify-between border-b border-white/[0.06] bg-gradient-to-r from-accent-lineage/[0.04] to-transparent">
-              <span className="text-[10px] uppercase tracking-[0.14em] font-bold text-ink-muted">
-                Edge types
-              </span>
-              <button
-                type="button"
-                disabled={allOn}
-                onClick={() => onSelectAll?.()}
-                className={cn(
-                  'inline-flex items-center gap-1 px-2 h-6 rounded-md text-[10px] font-bold uppercase tracking-wider transition-colors',
-                  allOn
-                    ? 'text-ink-muted/30 cursor-not-allowed'
-                    : 'text-accent-lineage hover:bg-accent-lineage/15',
-                )}
-              >
-                Show all
-              </button>
-            </div>
-            <div className="max-h-[280px] overflow-y-auto custom-scrollbar p-2 grid grid-cols-1 gap-1">
-              {availableEdgeTypes.map(edgeType => {
-                const visible = effectiveSet.has(edgeType)
-                const color = resolveEdgeColor(edgeType)
-                return (
-                  <button
-                    key={edgeType}
-                    type="button"
-                    onClick={() => onToggle(edgeType)}
+      {open && (
+        <AnchoredPanel
+          side="top"
+          align="end"
+          offset={8}
+          role="dialog"
+          aria-label="Edge type filter"
+          className={cn(
+            'min-w-[280px] max-w-[400px]',
+            'rounded-xl bg-canvas-elevated/98 backdrop-blur-2xl',
+            'border border-accent-lineage/25 shadow-glass-lg',
+            'overflow-hidden',
+            'animate-in fade-in zoom-in-95 slide-in-from-bottom-1 duration-150 ease-out',
+          )}
+        >
+          <div className="px-3 py-2 flex items-center justify-between border-b border-white/[0.06] bg-gradient-to-r from-accent-lineage/[0.04] to-transparent">
+            <span className="text-[10px] uppercase tracking-[0.14em] font-bold text-ink-muted">
+              Edge types
+            </span>
+            <button
+              type="button"
+              disabled={allOn}
+              onClick={() => onSelectAll?.()}
+              className={cn(
+                'inline-flex items-center gap-1 px-2 h-6 rounded-md text-[10px] font-bold uppercase tracking-wider transition-colors',
+                allOn
+                  ? 'text-ink-muted/30 cursor-not-allowed'
+                  : 'text-accent-lineage hover:bg-accent-lineage/15',
+              )}
+            >
+              Show all
+            </button>
+          </div>
+          <div className="max-h-[280px] overflow-y-auto custom-scrollbar p-2 grid grid-cols-1 gap-1">
+            {availableEdgeTypes.map(edgeType => {
+              const visible = effectiveSet.has(edgeType)
+              const color = resolveEdgeColor(edgeType)
+              return (
+                <button
+                  key={edgeType}
+                  type="button"
+                  onClick={() => onToggle(edgeType)}
+                  className={cn(
+                    'group flex items-center gap-2.5 px-2.5 h-9 rounded-lg',
+                    'text-xs transition-all duration-150',
+                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-lineage/40',
+                    visible
+                      ? 'bg-white/[0.04] text-ink hover:bg-white/[0.08]'
+                      : 'text-ink-muted/60 hover:bg-white/[0.03] hover:text-ink-muted',
+                  )}
+                  aria-pressed={visible}
+                >
+                  <span
                     className={cn(
-                      'group flex items-center gap-2.5 px-2.5 h-9 rounded-lg',
-                      'text-xs transition-all duration-150',
-                      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-lineage/40',
+                      'shrink-0 inline-flex items-center justify-center w-4 h-4 rounded border transition-all duration-150',
                       visible
-                        ? 'bg-white/[0.04] text-ink hover:bg-white/[0.08]'
-                        : 'text-ink-muted/60 hover:bg-white/[0.03] hover:text-ink-muted',
+                        ? 'border-transparent shadow-sm'
+                        : 'border-white/[0.15] group-hover:border-white/[0.25]',
                     )}
-                    aria-pressed={visible}
+                    style={visible ? { backgroundColor: color, boxShadow: `0 0 0 1px ${color}40` } : undefined}
+                    aria-hidden
                   >
-                    <span
-                      className={cn(
-                        'shrink-0 inline-flex items-center justify-center w-4 h-4 rounded border transition-all duration-150',
-                        visible
-                          ? 'border-transparent shadow-sm'
-                          : 'border-white/[0.15] group-hover:border-white/[0.25]',
-                      )}
-                      style={visible ? { backgroundColor: color, boxShadow: `0 0 0 1px ${color}40` } : undefined}
-                      aria-hidden
-                    >
-                      {visible && <Check className="w-3 h-3 text-canvas" strokeWidth={3.5} />}
-                    </span>
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0 transition-opacity"
-                      style={{ backgroundColor: color, opacity: visible ? 1 : 0.4 }}
-                      aria-hidden
-                    />
-                    <span className="flex-1 truncate uppercase tracking-wide font-semibold text-[11px]">
-                      {edgeTypeCopy(edgeType)?.label ?? edgeType}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+                    {visible && <Check className="w-3 h-3 text-canvas" strokeWidth={3.5} />}
+                  </span>
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0 transition-opacity"
+                    style={{ backgroundColor: color, opacity: visible ? 1 : 0.4 }}
+                    aria-hidden
+                  />
+                  <span className="flex-1 truncate uppercase tracking-wide font-semibold text-[11px]">
+                    {edgeTypeCopy(edgeType)?.label ?? edgeType}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </AnchoredPanel>
+      )}
     </div>
   )
 }

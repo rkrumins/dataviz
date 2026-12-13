@@ -114,13 +114,18 @@ stopped 4 times…"), so it can't take a fifth worker down with it.
 
 - **Import** resumes from its cursor (`last_cursor`): `parse:<n>` (n rows staged), `node:<row>` /
   `edge:<row>` (windows applied up to that staged row), `replace` (the replace's deletes, run
-  again whole). It redoes at most one window, `IMPORT_COMMIT_WINDOW` (10,000) rows
-  (`import_worker.py`).
+  again whole), `held:<row>` (the retry of the rows held back, §3g, up to that row). It redoes at
+  most one window, `IMPORT_COMMIT_WINDOW` (10,000) rows (`import_worker.py`).
 - **Export** starts over and writes to a key of its own attempt (`…/export-e<epoch>.<ext>`), so an
   old owner still writing cannot interleave with it; the finish points `result_uri` at the file of
   the attempt that finished (`export_worker.py`).
 - **Publish** is safe to run again: a draft an earlier attempt already merged is not published
-  twice, and only what follows a publish runs again (`run_publish`).
+  twice, and only what follows a publish runs again (`run_publish`). A publish turned away because
+  the graph is busy (a refusal its hook marks `retryable`, such as **503 `lock_busy`** while
+  another publish, revert or repair holds main) is asked again, after 1 s doubling to
+  `GRAPHVER_BOOTSTRAP_RETRY_MAX_DELAY_SECS` (30), for up to `GRAPHVER_BOOTSTRAP_RETRY_BUDGET_SECS`
+  (600) and with its lease checked between tries (`_publish_once`), rather than failing and handing
+  the draft back: several imports into one graph publish one after another.
 - An import staged by a worker from before leases (rows in `import_rows` but no cursor) fails with
   "The job stopped before it finished… Start it again." instead: nothing records how far it got.
 
@@ -148,7 +153,9 @@ superseded worker's failure changes nothing.
 The service is wired as a singleton (`get_import_export_service`, `versioning.py:1964-1972`) with two
 injected resolvers so the worker stays decoupled from the management DB: a **scope resolver**
 (view-scope for scoped export/replace) and an **ontology resolver** (live valid types for the
-per-row gate).
+per-row gate). An import reads the ontology as it reads the node identity: a fault is waited out
+(`Lease.retry_transient`), then fails the job, resumably, rather than run it without the gate. The
+import template and record schema go without it instead, saying less.
 
 ### 2a. Where the jobs run: the worker lanes
 
@@ -195,11 +202,19 @@ store and database as the web tier, because the web tier stores an upload and a 
 ### 3a. Parse
 
 `_parse` streams the file through the format adapter's `parse`, calls `normalize(raw, kind)` per
-record, and stages the rows in `import_rows`, 2,000 at a time (`_PARSE_BATCH`, multi-row INSERTs):
+record, and stages the rows in `import_rows`, each with its payload beside it in
+`import_row_payloads`, 2,000 at a time (`_PARSE_BATCH`, one statement for both tables):
 **the whole file is never buffered** (except the formats read whole; see §7). The file is one object,
 or a resumable upload's parts read in order as one stream (`uploads.open_source`, §3d). Records whose
 `kind` is neither `node` nor `edge` are skipped, never fatal. A JSON array or an Excel workbook larger
 than `IMPORT_WHOLE_FILE_MAX_BYTES` (100 MB) is refused, whatever the file was declared as.
+
+> **Upgrading and rolling back.** `import_rows.raw` stays NULL for every row staged this way, and a
+> row staged already resolved (§3f) has no payload at all, so its readers take NULL as `{}`. A
+> worker from a release before `20261206_1000_gv_import_payloads` can't read these rows: don't run
+> one beside this release while imports run. To go back to it, stop this release's versioning
+> workers, then downgrade to `20261205_1000_gv_heads_identity`, which copies the payloads back into
+> `raw` ([Migrations](/docs/migrations#the-heads-identity-and-the-staged-import-rows)).
 
 Before parsing a non-xlsx file, `_reject_binary` sniffs the first chunk for a ZIP (`PK\x03\x04`) or
 OLE (`\xd0\xcf\x11\xe0`) magic and fails fast with a friendly *"this is an Excel workbook — Save As
@@ -217,23 +232,35 @@ already applied, so it sees them too. Nothing loads the whole graph or the whole
 stays flat: 200,000 rows into a draft of a 200,000-node graph peak at about 490 MB, where the
 whole-state importer (~4.4 KB per entity) reached 1.4 GB.
 
+**Each lookup costs what its window names, not what the graph's history holds.** The draft's state,
+and main's at the draft's base, are read from their branch's `entity_heads` by primary key, then the
+version rows by id; only an entity changed after the seq a layer is pinned at is probed in the log,
+one backward index probe each (`VersionLayer.lookup`). Nodes are found by urn and `qualifiedName`,
+and an edge row by the exact pair of ends it names (`edges_by_pairs`, one probe per pair), through
+the heads' identity indexes ([02 · Data model](02-data-model.md), `entity_heads`). These lookups
+used to read every version ever written of each id, urn or source, on every branch, and every
+round trip (export, edit every row, import, publish) adds two versions of each entity it changes,
+so each import of a graph took longer than the one before. A layer pinned behind its branch's head
+(main moved on since the draft's base) corrects what the heads say by what the branch changed since
+(`Snapshot._correction`); past `GRAPHVER_HEADS_CORRECTION_MAX` (50,000) changed entities, and on a
+graph whose heads are not yet backfilled, its keys are sought in the log as before.
+
 Each window goes through `resolve_rows` (`resolve.py`) — a **pure, deterministic** function (the id
 minter is injected) that returns `(ops, resolutions)`:
 
 - **What a row may name its entity by** is the import's **`identifier`** (`?identifier=` on
   `POST …/imports`, `…/imports/uploads/{id}/complete` and `…/imports/validate`; kept on the job as
   `jobs.identity_strategy`, and so by a resumed job; `identifier.py`). Unnamed, it is the graph's
-  default, which a workspace admin sets on the data source's Versioning tab (see [Import
-  settings](#import-settings)), else the platform's `GRAPHVER_IMPORT_IDENTIFIER`, `entity_id` by
-  default. Whichever it is, an entity's id never changes: the identifier only says how a row finds
+  default, [Match rows by](/guide/versioned-graph-settings#imports-identifier) as it resolves for the graph (see [Import
+  settings](#import-settings)). Whichever it is, an entity's id never changes: the identifier only says how a row finds
   it.
 
   | `identifier` | A node row finds its entity by | An edge's end, by |
   |---|---|---|
   | `entity_id` (default) | its `entity_id` (this graph's) → its pointers → a field its type matches imports by → `qualifiedName` (a row with no urn) | `source_entity_id` → `sourceUrn` and `source.<identifier>` → `source.<key>` → `sourceQualifiedName` |
   | `urn` | its `entity_id` (this graph's) → its `urn`; nothing else | `source_entity_id` → `sourceUrn` |
-  | `prop.<name>` | its `entity_id` (this graph's) → its value of the property `<name>`, such as `prop.external_id`; nothing else | `source_entity_id` → `source.<name>` |
-  | `prop.<name>,urn` | as `prop.<name>`; a row without the property → its urn, as `urn` finds it (its own urn, the id derived from it, a second name this job gave it; a new node takes the id its urn derives); a row whose value no node holds yet → its urn too, and the node takes the value, so the next import finds it by it. Its urn naming another node than its value refuses it (`two_entities`); a value several nodes hold is settled by its urn when the urn's node is one of them | `source_entity_id` → `source.<name>`, else (no value, or one no node holds) `sourceUrn` |
+  | `prop.<name>` | its `entity_id` (this graph's) → its value of the property `<name>`, such as `prop.external_id`; nothing else | `source_entity_id` → `source.<name>`; without it, a `source_entity_id` that names no node of the graph or the file, read as the value (an edges-only file names its ends so) |
+  | `prop.<name>,urn` | as `prop.<name>`; a row without the property → its urn, as `urn` finds it (its own urn, the id derived from it, a second name this job gave it; a new node takes the id its urn derives); a row whose value no node holds yet → its urn too, and the node takes the value, so the next import finds it by it. Its urn naming another node than its value refuses it (`two_entities`); a value several nodes hold is settled by its urn when the urn's node is one of them | `source_entity_id` → `source.<name>` (or `source_entity_id` read as the value, as `prop.<name>` reads it), else (no value, or one no node holds) `sourceUrn` |
 
   Any other `entity_id` is the file's own: it links the file's rows (an edge to a node) and nothing
   more. A 422 (`invalid_identifier`) says what a request may name. `prop.<the data source's
@@ -248,7 +275,9 @@ minter is injected) that returns `(ops, resolutions)`:
     (`duplicate_value`, naming them), and never guesses. A row matched by its `entity_id` whose
     value is another node's is refused (`two_entities`).
   - **A changed value is a new key**: a row with the old value creates a node. To keep the node, send
-    its `entity_id` with the new value once.
+    its `entity_id` with the new value once. By `prop.<name>,urn`, a row whose value no node holds
+    yet, with a urn a node has, finds that node by its urn instead: the node keeps its id and takes
+    the value, so the next import finds it by the value.
   - **A deleted node keeps its last value**, so a row naming it again brings it back under its id.
   - A new node's id is `urn:uuid:` v5 of the identity scope, the property and its value
     (`key_pointer_id`), or a v7 when a live node holds that id; it keeps the value, and its row's
@@ -260,7 +289,8 @@ minter is injected) that returns `(ops, resolutions)`:
     draft's base — read from main's version log since the base, as many as main's changes — is
     read as the draft sees it, main at its base: one main deleted since is still the draft's, and
     one main gave another value keeps its old one. A dry run against main reads main's index alone.
-  - At most `GRAPHVER_MAX_MATCHING_PROPERTIES` (10) a graph (`too_many_matching_properties`). Not on
+  - At most [Matching properties per graph](/guide/versioned-graph-settings#imports-maxmatchingproperties) a graph
+    (`too_many_matching_properties`). Not on
     a fork yet (`matching_property_on_fork`): its main is its parent's and its own, and a property
     default it takes from its parent is `entity_id` there, all but `prop.<identifier>`, which is
     `urn` ([Import settings](#import-settings)).
@@ -291,9 +321,13 @@ minter is injected) that returns `(ops, resolutions)`:
   the file's `entity_id` it came with and any second name, whether it matched or made its node, so a
   later window's rows and edges (and those of the same file imported again) find it.
 - **Edges** resolve each endpoint as the table says (`_resolve_endpoint`) and key on the
-  `(source_eid, target_eid, edge_type)` triple — the same keying `sync_ingest` uses. A new edge's id
-  is `urn:uuid:` v5 of the identity scope, its ends' ids and its type (`edge_pointer_id`), so the
-  same edge sent again, from any file or draft, is the same edge.
+  `(source_eid, target_eid, edge_type)` triple — the same keying `sync_ingest` uses: one edge per
+  triple, and a containment row places its child (§3g). A new edge whose row gives a `urn:uuid:`
+  entity_id no entity of the branch holds, live or deleted (`indexes["edge_taken"]`, read by
+  `identities_taken`), keeps it, as a node keeps its own — so an edge exported from one
+  environment has the same id in the next. Any other new edge's id is `urn:uuid:` v5 of the
+  identity scope, its ends' ids and its type (`edge_pointer_id`), so the same edge sent again, from
+  any file or draft, is the same edge.
 - **Team keys and unique fields** are flags on an entity type's fields in the ontology ("Match
   imports by this", "Must be unique"). The worker reads the values the file uses once a run and
   finds their holders in one pass over the draft's live nodes of those types (`KeyIndex`), so memory
@@ -318,28 +352,38 @@ indexes (migration `20260927_1000_import_indexes`).
 > | `changed_since_export` | its entity changed since the file was exported, in the same field |
 > | `invalid_type` / `missing_type` | its type isn't one the ontology defines / a new one has none |
 > | `end_not_found` | an end of the edge names no node |
+> | `end_refused` | an end of the edge is a node whose own row was refused (fixing that row fixes the edge) |
 > | `edge_moved` | its ends or type differ from the edge its `entity_id` names |
-> | `write_refused` | the graph's write gate refused it |
+> | `placed_already` | an earlier row of the file puts the same child in another place (§3g) |
+> | `write_refused` | the graph's write gate refused it (a containment loop or a second parent: still, once the rest of the file was in, §3g) |
 > | `invalid_row` | the record can't be read as a node or an edge |
 >
-> `already_gone` marks a delete of what the graph doesn't hold: it changes nothing and is not
-> refused. `resolve.FIXES` says what to do about each code (and about `not_node_or_edge`, a record
+> `already_gone` marks a delete of what the graph doesn't hold, named by a key the identifier
+> reads: it changes nothing and is not refused. A delete row that names nothing the identifier
+> reads (by `prop.<name>` alone, one with only a urn) is `no_key`: what it would delete can't be
+> told. `resolve.FIXES` says what to do about each code (and about `not_node_or_edge`, a record
 > that is neither): the report, the preview and a held import's message carry it.
 >
 > **The report.** Each window adds its refusals to `job.summary.refused` in the transaction that
-> checkpoints it (`import_worker.tally_refused`): how many for each code, the first 20 rows, and
-> the fixes. A resumed import counts every row once, and nothing reads the job's rows again to
-> report them. Where a row is in its file comes from its reader (`formats.AT`, asked for by
+> checkpoints it (`import_worker.tally_refused`): how many for each code (`byCode`) and of each
+> kind (`byKind`), the first 20 rows, the fixes, and `hints`. `hints.by_urn` counts the node rows,
+> refused by a property alone, that `prop.<name>,urn` would find by their urn: `no_key` rows with a
+> urn, and `two_entities` rows whose urn is a node's that holds no value yet. A held replace's
+> message names that fix (`refused_digest`). A resumed import counts every row once, and nothing
+> reads the job's rows again to report them. Where a row is in its file comes from its reader
+> (`formats.AT`, asked for by
 > `_record_pages`): a line for NDJSON and for where a CSV/TSV record starts, a sheet and row for
 > Excel, an item for a JSON array. `_normalize_page` takes it off the record before it is read as
 > data and keeps it on the staged row as `_at`, which no payload reads.
 >
 > **Hold or go on.** A replace with refused rows deletes nothing, and an `autoPublish` import with
 > them leaves its draft for review, unless the job's `maxRefusedRows` (`import_worker.refused_budget`;
-> the request's, else `IMPORT_MAX_REFUSED_ROWS`, kept on `jobs.import_settings`) allows them: a
-> count, a share of the file's rows, or `-1`. Within it, a replace deletes what no row matched —
-> a refused row that found its entity still matched it, so what it names is kept — and the publish
-> goes ahead, noting `refusedRows`.
+> the request's, else [Refused rows allowed](/guide/versioned-graph-settings#imports-maxrefusedrows) as it resolves for the
+> graph, kept on `jobs.import_settings`) allows them: a
+> count, a share of the file's rows, or `-1`. Within it, a replace deletes what no row matched or
+> names: a refused row keeps every live entity it names by any key it carries (a refused delete row
+> keeps nothing so), and an edge row its ends (`import_mentions`, §6). The publish goes ahead,
+> noting `refusedRows`.
 
 ### 3c. Apply
 
@@ -347,20 +391,42 @@ Each window's ops are applied to the draft before the next window is resolved, v
 `apply_ops(graph_id, ops, actor, branch_id=draft, message="import")`. Each window is one `edit` commit
 on the draft, with the message `import` — so a huge import becomes a sequence of ordinary commits, and the engine's
 referential-integrity, edge-integrity, cascade-delete, and ontology gates all apply. The resolutions
-are recorded on `import_rows` (`_persist_resolutions`, one `UPDATE … FROM unnest()` per 5,000 rows),
-and `job.summary` tallies `{new, updated, unchanged, deleted, invalid}`. A commit's entity heads are
-written in bulk too (`_write_deltas`: multi-row INSERTs for the versions, an `unnest()` UPDATE then
-INSERT for the heads, keeping the per-entity compare-and-swap), so an import writes about 1,500–2,500
-rows a second: six times the row-at-a-time rate.
+are recorded on `import_rows` (`_persist_resolutions`, one upsert per 5,000 rows), and `job.summary`
+tallies `{new, updated, unchanged, deleted, invalid}` (and `held`, while rows wait for the retry),
+with what the edge rows did to the graph's structure (§3g). A commit's versions and entity heads are
+written in bulk too (`_write_deltas`: an `unnest()` INSERT per 5,000 versions, and one upsert per
+5,000 heads that keeps the per-entity compare-and-swap, `_CAS_HEADS`), so an import writes about
+2,300–2,800 rows a second on the scale harness's 4-CPU machine, at 200,000 rows or 1,000,000
+([09](09-scale-limits-and-roadmap.md) §2).
+
+**Plans that hold whatever the statistics say.** A window's statements carry their batch as arrays.
+Postgres plans a prepared statement for its values only five times, then may keep a generic plan
+that takes every array for 10 elements; and the statistics a job starts with take its staged rows,
+and its new draft's heads, for a handful. So each statement reads its batch and no more under any
+plan:
+- the resolutions and the heads' compare-and-swap are upserts on the primary key
+  (`INSERT … SELECT FROM unnest() ON CONFLICT … DO UPDATE`), driven by the batch: each row finds
+  its own in the executor, and no plan joins the batch to the job's or the draft's rows. As an
+  `UPDATE … FROM unnest()`, the generic plan rescanned the batch for each row it named, and the
+  resolutions took 180 s of a 100k import, against 2.5 s now;
+- a batch's payloads and edge pairs are read with one key probe each (`LATERAL … OFFSET 0`);
+- the first earlier row of each entity a window names (`_earlier`) is planned for its ids at each
+  run (`force_custom_plan`);
+- `import_rows` is analyzed once a job's rows are staged, before its first window
+  (`_analyze_staged`), so those plans see the job as it is.
+
+`test_batch_statements_bounded.py` runs each statement under its generic plan, and with nested
+loops off, and bounds the rows it handles.
 
 The versioning worker's hourly sweep (`GRAPHVER_DRAFT_SWEEP_SECS`) deletes the staged rows of
 imports that ended more than `IMPORT_STAGING_GC_DAYS` (3; `1` keeps them a day) ago, a batch at a
 time — completed, failed or cancelled alike — so they go within the hour after they are due. Until then a large import's rows take their
-space in Postgres: about 3.4 times the file's size, since each is a JSONB row too small for Postgres
-to compress, with two indexes. Measured with `bench_versioning` (100k nodes and 100k edges, a
-97.5 MB file): 335 MB of `import_rows`, 348 MB of versions and heads on the draft, and 1.06 GB of
-WAL for the one import. Deleted staged rows leave space that autovacuum reuses; the table doesn't
-give it back to the disk.
+space in Postgres: about 2.5 times the file's size, since each row's payload is a JSONB value too
+small for Postgres to compress. Measured with `bench_versioning` (a full update of 100k nodes and
+100k edges, a 106 MB file): 163 MB of `import_row_payloads`, 102 MB of `import_rows` and its
+indexes, 348 MB of versions and heads on the draft, and 2.2 GB of WAL for the import, 440 MB of it
+for the staged rows. Deleted staged rows leave space that autovacuum reuses; the tables don't give
+it back to the disk.
 
 ### 3d. Resumable uploads
 
@@ -395,11 +461,11 @@ two parts is whole again when it is parsed.
    an upload started with it is never written, and an import's job is failed unqueued. A form
    (`multipart/form-data`) is refused on all three (415): its own lines would be read as the
    file's.
-4. `POST …/imports/uploads/{uploadId}/complete?reconcileMode&branchId&viewId&autoPublish` → 202, the
-   import job (409 while a part is missing). It reads the parts in order as one file. An upload is
-   imported once: its job's idempotency key is `upload:{uploadId}`, so asking again — after a lost
-   answer, or two completions at once — answers with the same job, and a job whose completion broke
-   off before it was queued is taken back (`reclaim_import`) and queued then.
+4. `POST …/imports/uploads/{uploadId}/complete?reconcileMode&identifier&branchId&viewId&autoPublish&allowMassDelete&maxRefusedRows&replaceScope`
+   → 202, the import job (409 while a part is missing). It reads the parts in order as one file. An
+   upload is imported once: its job's idempotency key is `upload:{uploadId}`, so asking again —
+   after a lost answer, or two completions at once — answers with the same job, and a job whose
+   completion broke off before it was queued is taken back (`reclaim_import`) and queued then.
 
 The Import dialog sends three parts at a time, retries a part the server failed on (not one it
 refused), shows how much is up, and resumes: the same file chosen again (name, size and modification
@@ -416,7 +482,12 @@ write to the view — so the view must be in the workspace, not deleted, and edi
 **the import's draft's copy of the view** (its layout overlay, made from Published when the draft
 has none — `_write_view_import_assignments` → `view_repo.update_overlay_layout`): a curated view
 shows the new roots on the draft at once, and publishing promotes them with the draft's other
-layout edits. Published is never written before review. A view package's data for an update
+layout edits. Published is never written before review. In an open view (`entityScope: 'all'`), an
+`upsert` import pins only a root that neither the root's own `layerAssignment` stamp nor a layer's
+rule places (`compute_import_root_assignments(spec=…)` → `suggest_placement`): the canvas shows the
+rest already, and each pin is an entry in the layout every open of the draft reads. A `replace`
+import pins every root, since a view's pins are the scope its next replace deletes in (and its
+export takes). A view package's data for an update
 (`/packages/{uploadId}/data` with `viewId`) is such an import too, and the view staged into the
 same draft after it (`importing.stage_update`, the file's design) keeps the placements an import
 made there (`assignedBy: 'import'`) that the file does not place itself, on a layer it has. A new
@@ -529,9 +600,10 @@ before. Tallies, the preview (which lists the rows that change something), a rep
 and the draft are the same either way.
 
 **When a row may be decided early.** Only when nothing it names was named by a row before it in the
-file (`_Seen`: file ids, urn and identifier-value pointers, qualified names, matched entities): a
-second row for an entity, or a name a new node takes, changes what a later row resolves to, and only
-its window sees that. `_Seen` is a Bloom filter — a false positive only sends a row the usual way.
+file (`_Seen`: file ids, urn and identifier-value pointers, qualified names, matched entities, the
+child a containment row places): a second row for an entity, or a name a new node takes, or a row
+placing a child an earlier row moved, changes what a later row resolves to, and only its window
+sees that. `_Seen` is a Bloom filter — a false positive only sends a row the usual way.
 
 **When it applies.** To a job that starts with the switch on, into a draft that holds nodes (a first
 load into an empty graph is all new), whose types match imports by no team key (those match across
@@ -561,6 +633,83 @@ as a replace with 1% of nodes renamed and 0.1% of edges left out, one local Post
 again, rows naming an entity twice either way round, a new node taking an existing node's qualified
 name, an edge whose end the file deletes, edges before their nodes, a view-scoped replace, a worker
 dying in either pass — and requires the same draft, tallies, progress and row resolutions.
+
+### 3g. How an import matches edges
+
+An edge row needs its type and its two ends, nothing more: a file of rows like
+`{"kind": "edge", "edgeType": "CONTAINS", "source_entity_id": "…", "target_entity_id": "…"}`,
+containment and lineage alike, is matched and reconciled whether or not its rows or the graph's
+edges carry properties or ids. The ends are found as the identifier table says (§3b): the file's
+own node ids, a live node's id, the matching property's values, `source.<name>`, or the urn.
+
+**One edge per (source, target, type).** A row matches the live edge of its ends and type (the type
+compared case-insensitively, as the write gate compares it) and never makes a second one. Of the
+parallel copies a graph may hold (an external graph enabled for version control keeps the
+relationships its source held twice), it matches the lowest id, the same every run
+(`Snapshot.edge_ids_by_pairs`); a row carrying an edge's own id (an export's) matches that edge. An
+edge's properties never decide a match. A row's properties update those it gives and no others, so
+a row without any leaves the matched edge's as they are, in add/update and replace alike: a replace
+deletes what the file leaves out, never the properties of an edge it keeps. A lineage edge whose
+ends changed is a new edge: a replace deletes the old one, an add/update keeps it.
+
+**A containment row places its child.** Each of the ontology's containment types has a direction
+(`containment_directions`: `CONTAINS` points parent → child and `BELONGS_TO` child → parent, unless
+the type's `direction` says otherwise), and the write gate allows one parent per child and no loop.
+A row of one puts its child in its parent, by its type, and nowhere else. `resolve_rows` reads the
+window's children's live links (`Snapshot.containment_links`, one indexed read a side) and where the
+file's earlier windows placed them (`_earlier`):
+
+- the child there already, by that type, and nowhere else: matched — unchanged, or updated with the
+  properties the row gives;
+- the child elsewhere, there and elsewhere too (two links an enable kept), or there by another
+  containment type: **moved**, with the `move` op the canvas's "Move to" makes — the link the row
+  names is kept, or made with what the row gives, and the child's other containment links go. A move
+  the ontology forbids is refused with its reason, and the child stays where it was;
+- the child placed elsewhere by an earlier row of the file: refused, naming that row
+  (`placed_already`). The same row twice is one placement.
+
+**Rows that wait for the rest of the file.** The gate judges each window as it lands, and a
+restructure can pass through a loop on its way: the row putting `s1` in `t1` before the row that
+takes `t1` out of `s1`, or, in a replace that inverts two levels, a link that closes the loop and
+that the file leaves out. A containment row the gate refuses for a loop or a second parent is
+**held back** (`_quarantine`: `import_rows.status = held`, its ends kept in its mentions) and
+resolved again once every other row is in: an add/update's after its edge windows, a replace's
+after its deletes. The cursor `held:<row>` lets a stopped job resume in that retry. A row the gate
+refuses again is refused (`write_refused`, the gate's reason naming the loop). Before it deletes, a
+replace refuses at once the held rows whose loop the file closes itself (`_refuse_own_loops`: a
+climb from the row's parent through the links the file's rows matched, one read a level), so its
+refused-rows budget (§3b) counts them while nothing is deleted yet; one whose loop only the
+replace's deletes break waits for the retry.
+
+| The file and the graph | The import |
+|---|---|
+| The same file again (either mode) | writes nothing |
+| Bare edge rows; the graph's edges with or without properties and ids | matched by ends and type; their properties kept |
+| A child under another parent than the graph's | moved; the next run writes nothing |
+| The same parent, by another containment type | one link, of the file's type |
+| A child holding two links | the one the file names kept, the other removed |
+| Two rows placing one child in two places | the later refused (`placed_already`), naming the earlier |
+| A restructure that passes through a loop | lands on the retry |
+| A loop the whole file makes | refused, naming the loop; a replace deletes nothing |
+| `BELONGS_TO` (child → parent) | judged by its direction |
+| Parallel lineage copies | the lowest id every run; a replace keeps only it |
+| An edges-only file, its ends given as the property's values in `source_entity_id` | found |
+| A move the ontology forbids | refused with its reason; the child stays |
+
+Not changed: a file that deletes a container (`_op=delete`) and places its children elsewhere loses
+the children with it, since node rows run before edge rows.
+
+**What the summary counts**, each only when it isn't 0: `moved`, the containment rows that moved
+their child (among `updated`), and `linksRemoved`, the other links those moves removed;
+`parallelCopies`, the copies of matched edges that no row names (an add/update leaves them, a
+replace deletes them, among `deleted`); `heldBack`, the rows held back, and `landedOnRetry`, those
+the retry applied (the rest are refused). A dry run counts the first three; it doesn't run the gate.
+
+`tests/integration/test_import_edge_structure.py` runs each case on an external FalkorDB graph
+enabled for version control, as add/update and replace imports by `prop.Internal/my_identifier`
+and by `urn`, with bare edge rows, the graph's relationships with ids and properties or with
+nothing, and ends given as file ids, values and `source.<name>`. It requires each outcome, that the
+same file again writes nothing, and that after a publish FalkorDB holds what history holds.
 
 ---
 
@@ -632,6 +781,28 @@ Import/export uses **one shared flat schema across every format** (`rowmodel.py:
 | **Edge core** | `edgeType`, `sourceQualifiedName`, `targetQualifiedName`, `source_entity_id`, `target_entity_id`, `confidence` |
 | **Properties** | one dynamic **`prop.<name>`** column per property + a `properties_json` **overflow** column |
 | **Op** | `_op` — blank/`upsert` (default) or `delete` |
+| **Informational** | `parentUrn`, `parentName`, `parentType`, `path`, `pathUrns` — where a node sits, written only by an export asked `withPath` (after the node core, only when present); **ignored on import** |
+
+> **Decision — where a node sits travels with it when asked, read by nothing.** Every file of
+> entities (a data export in each format, a view package's data, a view file's manifest, a member
+> set, a search's matches, the trace and the Lens walk) can carry the same five columns
+> (`backend/common/ancestry_columns.py`, `frontend/src/lib/ancestryColumns.ts`), so a spreadsheet
+> reader sees each row's container and path as the canvas nests it. **Opt-in**: a data export, a
+> search's export, a view file and a view package write them only when asked (`withPath`, default
+> false), so an integration reading those files sees no new columns; the UI's switch is off until
+> the person turns it on, then remembered for their next export (one preference for all of them,
+> `exportWithPath`). A member set's download has always carried them and still does unless asked
+> `withPath=false` (its own remembered switch, `traceExportWithPath`, on by default); the trace
+> dock's own CSV and JSON always do. They are informational:
+> `rowmodel.INFORMATIONAL_COLUMNS` is never read by `normalize`, the record contract declares them
+> (so the published schema accepts an exported file and the dry run's `unknownColumns` never lists
+> them), and the browser's simple files never make them properties nor offer them as an identifier column
+> (`ownData.propertyColumns`, `identifierCheck`, case- and underscore-insensitive, in a file with
+> the export markers `parentUrn`/`pathUrns`; someone's own `path` column stays theirs). A file with
+> them imports exactly as the same file without them — every format, dry run and applied, an edge
+> file carrying them too (`tests/integration/test_import_ancestry_matrix.py`,
+> `tests/test_export_placement.py`, `fileRows.test.ts`). Containment edges stay the only thing that
+> places a node.
 
 > **Decision — properties are tabular, not a JSON blob.** Every property is its **own `prop.<name>`
 > column** (`column_order`, `export_worker.py:51-80`) — like a spreadsheet — so 10–50 properties are
@@ -663,7 +834,7 @@ which Postgres JSONB rejects) and is stripped from `create` payloads, where it i
 | Mode | Absent-entity behavior | Default? |
 |------|------------------------|----------|
 | **`upsert`** | Never deletes on absence — only creates/updates the rows in the file. | Yes (safe) |
-| **`replace`** | The file is the **authoritative snapshot for its scope**: every existing in-scope entity that no file row matched is **deleted**. | Opt-in |
+| **`replace`** | The file is the **authoritative snapshot for its scope**: every existing in-scope entity that no file row matched or names (with `replaceScope=keyed`, only what holds the property) is **deleted**. | Opt-in |
 
 Replace deletes are computed after the file's rows are applied (`_delete_absent`): the draft is
 walked a page at a time, and every entity in scope that no row matched (`import_rows.matched_entity_id`)
@@ -676,12 +847,14 @@ snapshot before the delete, `Snapshot.incident_edges`).
 **What the file names is kept.** A resolution carries ``mentions``: the live entities the row names
 besides what it matched — what a refused row names by any key it carries (its entity_id, its urn
 through the urn lookup, its value of the identifier's property, an edge row's own id and ends), and
-an edge row's resolved ends. Each window writes those no row of the job matched into
-`import_mentions(job_id, entity_id)` (`_persist_mentions`), in its transaction, so a file that lists
+an edge row's resolved ends. A refused delete row carries none: it meant to delete what it names.
+Each window writes those no row of the job matched into `import_mentions(job_id, entity_id)`
+(`_persist_mentions`), in its transaction, so a file that lists
 every node it links writes none; the in-memory path writes the decided rows' with them. The
 absence check (`_unmatched`) excludes both. So a refused row sent on with `maxRefusedRows` never makes
 the replace delete what it was about, and an edge row never loses its ends. The table is transient
-by job and deleted with `import_rows` (the staged-rows sweep, a restart, a graph purge).
+by job and deleted with `import_rows` and `import_row_payloads` (the staged-rows sweep, a restart,
+a graph purge).
 
 **`replaceScope=keyed`.** With a property identifier, `_scope_pages` filters each page of the
 scope to what holds the property, as the draft holds it: a node that does (the draft's own values,
@@ -709,9 +882,10 @@ draft would publish. A whole graph's scope is every entity main holds. A view's 
 view's entities main holds, and its draft makes every entity the draft holds that main doesn't: a
 file naming the view's entities by another key makes them again outside the view, where its
 placements don't reach, so it is refused like a whole graph's, and so is the same file sent again
-into its draft. In a scope of at least `IMPORT_REPLACE_GUARD_MIN_LIVE` (1,000) entities, one that
-would delete at least `IMPORT_REPLACE_GUARD_DELETE_FRACTION` (0.5) of them **and** create at least
-`IMPORT_REPLACE_GUARD_CREATE_FRACTION` (0.5) as many is refused. A scope that really shrank creates
+into its draft. In a scope of at least the job's `minLive` entities, one that would delete at least
+`deleteFraction` of them **and** create at least `createFraction` as many is refused ([Guard graphs
+of at least](/guide/versioned-graph-settings#imports-guardminlive), [Stop a replace that deletes](/guide/versioned-graph-settings#imports-guarddeleteshare),
+[And makes again](/guide/versioned-graph-settings#imports-guardcreateshare)). A scope that really shrank creates
 little, and a file that really dropped rows deletes little, so neither is refused.
 
 - **Refused:** nothing is deleted, and the file's rows stay on the draft for review. The job fails
@@ -727,14 +901,14 @@ little, and a file that really dropped rows deletes little, so neither is refuse
   the job keeps the allowance (`jobs.allow_mass_delete`, `allowMassDelete` on the job), its
   `replaceGuard.state` is `overridden`, and the worker logs it. It never stops early (below).
 - **Earlier, fail fast:** a whole graph's replace whose first node window (full, or all of a
-  smaller file's node rows) finds an entity for fewer than `IMPORT_REPLACE_MIN_MATCH_FRACTION`
-  (0.05) of the rows decided so far, in a graph whose main (a fork's with its parent's) holds at
-  least `IMPORT_REPLACE_GUARD_MIN_LIVE`, stops there (`identifier_matched_nothing`, action
-  `identifier`), naming its identifier, rather than read the rest of the file first. A small file is
-  checked too: the guard measures what a file makes against its whole scope, so a few hundred rows
-  by the wrong key would pass it and delete a large graph. Nothing is deleted; the rows read so far
-  are on the draft. One sent with `allowMassDelete=true` reads the whole file, as the guard would
-  let it through.
+  smaller file's node rows) finds an entity for fewer than the job's `minMatchFraction`
+  ([Stop early below a match share of](/guide/versioned-graph-settings#imports-minmatchshare)) of the rows
+  decided so far, in a graph whose main (a fork's with its parent's) holds at least `minLive`,
+  stops there (`identifier_matched_nothing`, action `identifier`), naming its identifier, rather
+  than read the rest of the file first. A small file is checked too: the guard measures what a file
+  makes against its whole scope, so a few hundred rows by the wrong key would pass it and delete a
+  large graph. Nothing is deleted; the rows read so far are on the draft. One sent with
+  `allowMassDelete=true` reads the whole file, as the guard would let it through.
 - **Refused rows count as unmatched.** The guard adds the job's refused rows that matched nothing
   (`_refused_unmatched`, `replaceGuard.refusedUnmatched`) to what it made: a file whose rows can't be
   matched is refused whatever `maxRefusedRows` let through, rather than delete its scope while making
@@ -743,31 +917,38 @@ little, and a file that really dropped rows deletes little, so neither is refuse
   fix most of them (`hints.by_urn`: rows `prop.<name>,urn` would find by their urn — without the
   property, or whose urn is a node's that has none yet).
 
-The limits are the operator's (env, or Helm `config.imports`), and a workspace admin may set a data
-source's own over them (below); `IMPORT_REPLACE_GUARD=0` turns the guard off everywhere and a
-minimum match fraction of 0 the early stop.
+The guard and its limits are versioned-graph settings, set for the platform, a workspace or a graph
+(below); the environment (or Helm `config.imports`) gives their defaults. With [Replace
+guard](/guide/versioned-graph-settings#imports-replaceguard) off, nothing is refused; a minimum match share of 0 turns off the
+early stop.
 
 ### Import settings
 
-A graph's imports run under its data source's own settings, field by field, over the platform's
-(`services/import_settings.py`; `workspace_data_sources.import_*`, NULL where it sets none):
+A graph's imports run under the import settings in force for it, each resolved on its own, graph →
+workspace → platform (`services/import_settings.py`, from the settings store): [Match rows
+by](/guide/versioned-graph-settings#imports-identifier), the [Replace guard](/guide/versioned-graph-settings#imports-replaceguard) and its limits, [Refused
+rows allowed](/guide/versioned-graph-settings#imports-maxrefusedrows) and, for the platform alone, [Matching properties per
+graph](/guide/versioned-graph-settings#imports-maxmatchingproperties). What each means, its default and when to change it are
+in [Imports](/guide/versioned-graph-settings#imports). A fork follows its root's. The old route names them by API field:
 
-| Setting (API field) | Platform's | What it does |
-|---|---|---|
-| `identifier` | `GRAPHVER_IMPORT_IDENTIFIER` (`entity_id`) | What an import's rows find their entities by when the import names none |
-| `replaceMinLive` | `IMPORT_REPLACE_GUARD_MIN_LIVE` (1,000) | The replace guard judges a scope of at least this many |
-| `replaceDeleteFraction` | `IMPORT_REPLACE_GUARD_DELETE_FRACTION` (0.5) | …refusing a replace that deletes at least this share of it |
-| `replaceCreateFraction` | `IMPORT_REPLACE_GUARD_CREATE_FRACTION` (0.5) | …and creates at least this share as many |
-| `replaceMinMatchFraction` | `IMPORT_REPLACE_MIN_MATCH_FRACTION` (0.05) | A replace whose first node window matches less stops there |
+| API field | Setting |
+|---|---|
+| `identifier` | [Match rows by](/guide/versioned-graph-settings#imports-identifier) |
+| `replaceMinLive` | [Guard graphs of at least](/guide/versioned-graph-settings#imports-guardminlive) |
+| `replaceDeleteFraction` | [Stop a replace that deletes](/guide/versioned-graph-settings#imports-guarddeleteshare) |
+| `replaceCreateFraction` | [And makes again](/guide/versioned-graph-settings#imports-guardcreateshare) |
+| `replaceMinMatchFraction` | [Stop early below a match share of](/guide/versioned-graph-settings#imports-minmatchshare) |
 
-- **Read:** `GET …/graphs/{gid}/import-settings` (anyone who reads the graph, an API key too)
-  answers `overrides` (the graph's own; null where it sets none), `platform`, `effective` (what
-  holds, with `sources`: `data_source`, `platform`, or `fork`, below), `replaceGuard` (the
-  platform's switch), `followsParent`, and `matchingProperties` — each property its imports match
-  by, with its index's `status` (`building`, `ready`), the main commit it describes (`seq`) and
-  whether that is main's head (`current`) — out of `maxMatchingProperties`.
-- **Set:** `PUT` the same path (workspace admins), field by field; `"inherit"` goes back to the
-  platform's, and a field left out stays. A real change is recorded once in the activity log
+- **Read:** `GET …/graphs/{gid}/import-settings` (deprecated; anyone who reads the graph, an API key
+  too) answers `overrides` (the graph's own; null where it sets none), `platform`, `effective` (what
+  holds, with `sources`: `data_source`, `workspace`, `platform`, or `fork`, below), `replaceGuard`
+  (the guard in force for the graph), `followsParent`, and `matchingProperties` — each property its
+  imports match by, with its index's `status` (`building`, `ready`), the main commit it describes
+  (`seq`) and whether that is main's head (`current`) — out of `maxMatchingProperties`.
+- **Set:** through the graph's settings (`PATCH …/graphs/{gid}/settings`), or the deprecated `PUT`
+  of the same path (workspace admins), field by field; `"inherit"` goes back to the workspace's or
+  the platform's, and a field left out stays. Each deprecated answer carries `Deprecation: true` and
+  a `Link` to the graph's settings route. A real change is recorded once in the activity log
   (`workspace.versioning.import_settings_updated`, with what it was and became). An identifier
   follows the request grammar (422 `invalid_identifier`); a fraction is between 0 and 1. A fork's
   settings are its parent's (409 `fork_settings_follow_parent`): set there, they follow to its
@@ -779,15 +960,25 @@ A graph's imports run under its data source's own settings, field by field, over
   data source's, its provider's, its workspace's or the platform's): it is `urn`, on a fork too,
   whether it is the default or the import names it.
 - **Kept on the job.** An import resolves them once, when it is made — its identifier (the
-  request's, else the graph's, else the platform's) and the guard's limits — and keeps them
-  (`jobs.import_settings`: `{identifierSource, replaceLimits: {minLive, deleteFraction,
-  createFraction, minMatchFraction, sources}}`, `importSettings` on the job), so a resumed job runs
-  under what it started with, and a change made meanwhile applies from the next import. A dry run
-  says where its identifier came from (`identifierSource`).
-- **In the app:** the data source's Versioning tab shows them under **Imports**, and the import
+  request's, else the one in force for the graph), the guard and its limits, the refused rows it
+  allows and the properties it may match by — and keeps them (`jobs.import_settings`:
+  `{identifierSource, replaceGuard, replaceLimits: {minLive, deleteFraction, createFraction,
+  minMatchFraction, sources}, maxRefusedRows, maxMatchingProperties, replaceScope?}`,
+  `importSettings` on the job; `replaceScope` only when `keyed`), so a resumed job runs under what
+  it started with, and a change made meanwhile applies from the next import. A dry run says where
+  its identifier came from (`identifierSource`).
+- **In the app:** the data source's Versioning tab shows what imports match by and whether the
+  replace guard is on, in its **Settings** card; **Open settings** opens the graph's settings, where
+  they are set under **Imports**, and a workspace's are set on its **Versioned graphs** tab. The import
   dialog's **Match existing items by** starts at the graph's default, marked, and says when a
   property no import has matched by yet is indexed first. On a fork whose parent's default is a
-  property other than its identifier property, both say its imports match by Entity ID.
+  property other than its identifier property, both say its imports match by Entity ID. With
+  **A property**, both offer **Rows without it: find them by their urn** (`prop.<name>,urn`). The
+  dialog's replace adds **Delete only items that have this property** (`replaceScope=keyed`). A
+  failed import by the property alone whose refused rows the urn would find (`hints.by_urn`)
+  offers **Find them by their urn**, which imports the file again into its draft by
+  `prop.<name>,urn`; a replace held for its rows offers **Import the rest anyway**
+  (`maxRefusedRows=-1`).
 
 ---
 
@@ -816,6 +1007,12 @@ separate **Nodes** and **Edges** sheets (kind comes from the *sheet*, not a colu
 can't shift into `_op`, `:34-40`), greyed **locked identity** columns (`_LOCKED`, `:17, 116-117`),
 an `_op` dropdown data-validation (`:124-128`), and an **Instructions** sheet (`:139-161`). Adding a
 property is typing under a new `prop.<name>` header — nothing shifts.
+
+An import reads a workbook's bytes whole (a zip is read from its end; capped at
+`IMPORT_WHOLE_FILE_MAX_BYTES`), then its rows 2,000 at a time, each page read in a worker thread
+(`XlsxAdapter.parse_pages`): the sheet is never held as records, and the job's event loop (its lease
+renewals, the other jobs on the worker) never waits on openpyxl. openpyxl's cost per cell remains:
+200,000 rows parse in about 27 s, where NDJSON takes about 3 s and CSV about 5 s.
 
 ---
 
@@ -912,6 +1109,17 @@ fails.
   (`{"ids": [...]}`) on `POST …/exports` and `POST …/exports/plan`, unioned with the query's, so a
   canvas selection is never too long for a URL.
 - **Add-property columns.** `props` emits extra empty `prop.<name>` columns to fill (`:219-222`).
+- **Where each node sits.** `withPath=true` adds the five informational columns. A versioned
+  export reads them up its own pinned snapshot (`stream.Placer`, `Snapshot.containment_ancestors`:
+  a level at a time, fork-aware, a draft's chains the draft's, inside `pinned_reads` when the draft
+  is read as it stands), the containers named from their versions (`gv:<entity id>` for one
+  without a URN); the ontology's containment is captured into the job's `options` (`withPath`)
+  when it is created, as `withChildren`'s is. A live export reads `provider.get_ancestor_chains`
+  (`live.placer`). Either way one chain read per thousand nodes, on the pass that writes the file
+  only: the spreadsheets' column pass adds the columns without reading a chain. NDJSON and JSON
+  keep lists; CSV, TSV and Excel cells read `A / B` and `a; b`; the Edges sheet stays clean. A view
+  package's data carries them when the package is asked `withPath`. The ExportDialog asks for it
+  only while its switch is on (off until the person turns it on, then remembered).
 
 **The options plumbing is consistent end to end** (verified against the current tree): the
 `create_export` endpoint declares `props`/`ids`/`types` and passes
@@ -920,17 +1128,25 @@ them into an `options` dict stored in `field_scope` (`service.py:208-221`) → `
 `options=` to `ExportWorker` (`service.py:239`) → the worker reads `options.get("props"/"ids"/"types")`
 (`export_worker.py:191-196`).
 
-> **What the UI sends.** The **ExportDialog** sends `format`, `viewId`, `branchId`, `asOfSeq` and
-> `props`; opened on a canvas selection (the selection bar's **Export…**, or **Export with
+> **What the UI sends.** The **ExportDialog** sends `format`, `viewId`, `branchId`, `asOfSeq`,
+> `props` and `withPath` (its "Include where each entity sits" switch: off until the person turns it on, then remembered for their next export); opened on a canvas selection (the selection bar's **Export…**, or **Export with
 > children…** on an entity's context menu), it sends the selected ids in the body with
 > `withChildren=true` instead of `viewId`, so the file holds them and everything inside them, to
-> edit offline and import back. Row-scope by `types` remains API-only.
+> edit offline and import back. An export of the data source or a view also sends `types`, the
+> entity types picked under "Only these types" (none picked: every type). Each export it starts
+> carries an `idempotencyKey`: tried again after it failed to start, the same one, so a start whose
+> answer was lost doesn't start a second export (§3e); once one has started, the next gets a new key.
 
 **Lossless round-trip.** `denormalize_node`/`denormalize_edge`
 (`rowmodel.py:132-168`) spill scalar props to `prop.*` and nested to `properties_json`, mirroring the
 projector's native-vs-`propertiesRaw` split, so an unchanged export re-imports to a zero diff. A
 whole-data-source export is therefore a faithful **backup**; the identity columns let a re-import
-restore or clone the graph.
+restore or clone the graph. A value has its own `prop.<name>` column only when a flat cell gives it
+back exactly (`rowmodel._cell_gives_back`): a blank, a padded string, a `\N`/`\NULL` token, text that
+reads as a JSON list, a control character, or a padded name travel in `properties_json` instead, so
+they re-import as they were into a new graph too. CSV/TSV carry numbers and booleans as text (an
+import into the same graph compares them type-tolerantly; NDJSON, JSON and Excel keep the type), and
+no flat file carries a null-valued property (blank means unchanged, null means remove).
 
 ---
 
@@ -1114,7 +1330,8 @@ tests/integration/test_s3_store_minio.py tests/test_object_store.py`.
   service `importExportApiService.ts`): the ImportDialog drag-drops a file, content-detects its
   format, offers upsert/replace (replace warns, and when view-scoped notes only the view's entities
   can be deleted), uploads, polls the job (`pollJob`, `:215-228`), and shows a
-  New/Updated/Deleted/Needs-fixing summary + changed-row preview with a "Review changes" handoff to
+  New/Updated/Deleted/Needs-fixing summary, notes on what the edge rows did to the structure (moves,
+  duplicate relationships, rows that waited; §3g), and a changed-row preview with a "Review changes" handoff to
   the draft's Changes panel. The ExportDialog offers format, branch-vs-published (when on a draft),
   view-vs-whole-DS (when in a view), and "add property columns"; it asks for the plan, then for a
   data source with version control has the server prepare the file (`createExport`, then `getExport`
@@ -1132,6 +1349,28 @@ tests/integration/test_s3_store_minio.py tests/test_object_store.py`.
   again, and other tabs hear of it through the `storage` event. Every tab follows it (a hidden tab
   waits until it is shown); the first to see it finish downloads it, in a Web Lock, and marks it
   downloaded for the others.
+- **Imports in the background** (`features/import-export/backgroundImports.ts`, `ImportTray.tsx`,
+  `ImportingChip.tsx`). An import runs on the server whether or not its dialog stays open, so the
+  dialog may close once the file is up (while it uploads it stays: the upload runs in the browser).
+  - **The server's list is the source.** Each tab reads `GET /imports` for the workspace it shows
+    (the active one, and an open view's own): every 5 s while an import runs, every minute while
+    none does, and not while the tab is hidden. So a running import shows after a reload, in every
+    tab and on another device, for whoever may see its draft, not only for who started it.
+  - **The imports tray**, bottom right above the exports, lists them by graph, then by draft: who
+    started each and how far it has got. Clicking one opens the Import dialog on it. One the person
+    started stays once it ends, saying what it changed or why it failed, with Review changes (its
+    draft on its view, its Changes open) until dismissed, and a toast says so too.
+  - **On the canvas**, the versioning bar says when an import is writing into the graph it shows:
+    "Importing into this draft… 42%" on that draft, with how many more run into the graph's other
+    drafts; on Published, how many run into the graph. When one into the canvas's own draft ends,
+    the canvas reads the draft again.
+  - **Opened again**, the Import dialog shows the import running into its draft instead of the form
+    (a draft takes one import at a time); on Published, it lists the imports running into the graph
+    to follow, above the form.
+  - **Notices.** Whoever started an import is told in their Inbox when it completed a minute or more
+    after it was asked for (`import_completed`) or failed (`import_failed`). The transfer lane's
+    notices sweep (`job_notices.py`, every minute) finds them through `ix_jobs_ingest_unnotified`.
+    Imports started by a service account, and imports a purge cancelled, tell nobody.
 
 ---
 
@@ -1141,7 +1380,8 @@ tests/integration/test_s3_store_minio.py tests/test_object_store.py`.
   applied — or name something that was never there — finds nothing to delete: the row is
   `unchanged`, with the note "nothing to delete", and the dry run counts such rows in a hint. So a
   delta sent again is safe, and publishes itself; a mistyped name in a delete row only gets that
-  note.
+  note. That holds for a row named by a key the identifier reads: one that names nothing it reads
+  is refused (`no_key`).
 - **A taken-over export starts over.** An import resumes from its last window and a publish runs
   again safely, but an export rewrites its file from the start under a new key (§2). A job whose
   worker keeps dying fails once it has been taken over more than 3 times.
@@ -1153,7 +1393,7 @@ tests/integration/test_s3_store_minio.py tests/test_object_store.py`.
   is read, so one request moves at the slower of the client's link and the bucket's.
 - **Nothing checks an upload's bytes beyond their count**: no checksum is taken. TLS carries them
   intact; a client resuming an upload must send the same file (the connector keys it by sha256).
-- **A 10 GB import takes hours**: about 1,500–2,500 rows a second (a 10 GB NDJSON file holds ~40M
+- **A 10 GB import takes hours**: about 2,300–2,800 rows a second (a 10 GB NDJSON file holds ~40M
   rows). It runs on the transfer lane; `get_job` reports its phase and the rows processed.
 - **A large import's staged rows take their space in Postgres** until they are swept (§3c).
 - **A 50 GB export takes hours to prepare**: one job writes about 10 MB a second as NDJSON, 3.5 as
@@ -1164,8 +1404,6 @@ tests/integration/test_s3_store_minio.py tests/test_object_store.py`.
 - **The S3/GCS store is optional and off by default** (§9): boto3 isn't in the default image.
   Presigned URLs serve package uploads and stored downloads, but not yet a data source's own import
   uploads (`…/imports/uploads`), whose parts still go through the API.
-- **Export by entity type is API-only** — the UI exports a view, the whole data source, or a
-  canvas selection with what is inside it, never `types`.
 - **An import that publishes itself (`autoPublish`) pulls main when main moved under it**:
   when its publish is queued (`_publish_own_draft`), a draft behind main is brought up to date
   (`rebase_draft`, the field-level three-way merge) and queued once it pulls clean; when the queued

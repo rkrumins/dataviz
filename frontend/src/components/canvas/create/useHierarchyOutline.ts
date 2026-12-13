@@ -39,6 +39,8 @@ import { toBuildRows } from './buildmode/BuildPaste'
 import type { ParsedOutlineRow } from './outlineParser'
 import type { EntityTypeSchema } from '@/types/schema'
 import { splitNodeFields } from '@/lib/nodeFields'
+import { useGraphProviderIfAvailable } from '@/providers/GraphProviderContext'
+import { IDENTITY_PROPERTY, urnOf } from '@/features/import-export/fileRows'
 
 export interface OutlineRow {
   changeId: string
@@ -60,7 +62,12 @@ export interface ActiveRow {
   edgeType: string | null
   /** tags = raw comma-string; the panel parses on commit. */
   details: { description: string; tags: string; fieldValues: Record<string, unknown> }
+  /** Its identifier, as typed (a Playground graph's `id`); blank: the server mints its urn. */
+  identifier: string
 }
+
+/** Why an identifier can't be the new entity's: another holds it. */
+export const IDENTIFIER_TAKEN = 'Another entity already has this identifier.'
 
 /** Lowest hierarchy.level first, then name — matches outlineParser's tie-break. */
 function sortByLevelThenName(types: EntityTypeSchema[]): EntityTypeSchema[] {
@@ -72,10 +79,15 @@ function sortByLevelThenName(types: EntityTypeSchema[]): EntityTypeSchema[] {
 
 export function useHierarchyOutline(opts: {
   scopeParentUrn: string | null
+  /** The type to start each batch with, where the parent allows it (a palette's type, or the one a
+   *  layer's scope prefers) — and the one to prefer once a parent is picked for it. */
   initialTypeId: string | null
+  /** The type needs a parent and none was obvious: nothing is added until one is picked (or the top
+   *  level is, by `placeAtTopLevel`). */
+  askParent?: boolean
   onEntityStaged?: (tempUrn: string, parentUrn?: string) => void
 }) {
-  const { scopeParentUrn, initialTypeId, onEntityStaged } = opts
+  const { scopeParentUrn, initialTypeId, askParent = false, onEntityStaged } = opts
 
   const entityTypes = useViewEntityTypes()
   const rootEntityTypes = useViewRootEntityTypes()
@@ -95,6 +107,7 @@ export function useHierarchyOutline(opts: {
   const batchId = useHierarchyBuilderStore((s) => s.batchId)
   const batchUrns = useHierarchyBuilderStore((s) => s.batchUrns)
   const registerBatchUrn = useHierarchyBuilderStore((s) => s.registerBatchUrn)
+  const rememberType = useHierarchyBuilderStore((s) => s.rememberType)
 
   const [active, setActive] = useState<ActiveRow>(() => ({
     name: '',
@@ -102,10 +115,17 @@ export function useHierarchyOutline(opts: {
     parentUrn: scopeParentUrn,
     edgeType: null,
     details: { description: '', tags: '', fieldValues: {} },
+    identifier: '',
   }))
   const [indentBlockedReason, setIndentBlockedReason] = useState<string | null>(null)
+  /** Asked where the entity goes, and not answered yet. */
+  const [awaitingParent, setAwaitingParent] = useState(askParent)
 
-  const firstOpenConsumed = useRef(false)
+  /** The batch whose starting type has been applied — once its parent is the scope's. Keyed on the
+   *  batch, not set by the batch-reset effect below, which runs after the inference effect. */
+  const seededBatch = useRef<number | null>(null)
+  /** A type asked for outright (`placeAtTopLevel`), taken by the next inference. */
+  const typeHint = useRef<string | null>(null)
   const lastUsedTypeAtDepth = useRef(new Map<number, string>())
   const lastCommittedTempUrn = useRef<string | null>(null)
 
@@ -199,28 +219,43 @@ export function useHierarchyOutline(opts: {
     [entityTypes, rootEntityTypes, hierarchyMap, relationshipTypes, containmentEdgeTypes, parentTypeOf],
   )
 
-  const allowedTypes = useMemo(() => allowedTypesFor(active.parentUrn), [allowedTypesFor, active.parentUrn])
-
-  // --- Type inference (rule 3): recompute only when the PARENT changes — a
-  // user's manual `setType` pick persists across renders until then.
-  useEffect(() => {
-    const allowed = allowedTypesFor(active.parentUrn)
-    const depth = depthForParent(active.parentUrn)
-    let nextType: string | null
-    if (!firstOpenConsumed.current && initialTypeId && allowed.some((t) => t.id === initialTypeId)) {
-      nextType = initialTypeId
-    } else if (allowed.length === 1) {
-      nextType = allowed[0].id
-    } else {
-      const lastUsed = lastUsedTypeAtDepth.current.get(depth)
-      nextType = lastUsed && allowed.some((t) => t.id === lastUsed) ? lastUsed : (allowed[0]?.id ?? null)
+  // Waiting for a parent: only the type asked for is on offer — nothing can be added until it has
+  // somewhere to go.
+  const waiting = awaitingParent && !active.parentUrn
+  const allowedTypes = useMemo(() => {
+    if (waiting) {
+      const asked = initialTypeId ? entityTypes.find((et) => et.id === initialTypeId) : undefined
+      return asked ? [asked] : []
     }
-    firstOpenConsumed.current = true
+    return allowedTypesFor(active.parentUrn)
+  }, [waiting, initialTypeId, entityTypes, allowedTypesFor, active.parentUrn])
+
+  // --- Type inference (rule 3): recompute only when the PARENT changes, or a batch starts — a
+  // user's manual `setType` pick persists across renders until then. A row starts as: the type
+  // asked for outright (placeAtTopLevel); at the batch's scope, its starting type; else the only one
+  // allowed; else the last used at that depth; else the starting type; else the first allowed.
+  // While waiting for a parent it is the starting type.
+  useEffect(() => {
+    let nextType: string | null = initialTypeId
+    if (!waiting) {
+      const allowed = allowedTypesFor(active.parentUrn)
+      const has = (id: string | null) => !!id && allowed.some((t) => t.id === id)
+      const hint = typeHint.current
+      typeHint.current = null
+      const atScope = active.parentUrn === scopeParentUrn && seededBatch.current !== batchId
+      if (atScope) seededBatch.current = batchId
+      const lastUsed = lastUsedTypeAtDepth.current.get(depthForParent(active.parentUrn)) ?? null
+      if (has(hint)) nextType = hint
+      else if (atScope && has(initialTypeId)) nextType = initialTypeId
+      else if (allowed.length === 1) nextType = allowed[0].id
+      else if (has(lastUsed)) nextType = lastUsed
+      else if (!has(initialTypeId)) nextType = allowed[0]?.id ?? null
+    }
     setActive((prev) => (prev.typeId === nextType ? prev : { ...prev, typeId: nextType }))
-    // Intentionally keyed on parentUrn only (rule 3): a manual setType() pick
+    // Intentionally keyed on parentUrn/batch only (rule 3): a manual setType() pick
     // must persist across unrelated re-renders until the parent itself changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active.parentUrn])
+  }, [active.parentUrn, batchId, waiting])
 
   // --- Edge options + auto-pick (rule 4). No parent = nothing to nest into,
   // so no containment edge is relevant (mirrors UnifiedCreatePanel).
@@ -252,8 +287,30 @@ export function useHierarchyOutline(opts: {
     return `A ${parentLabel} can't contain a ${typeLabel}.`
   }, [active.parentUrn, active.typeId, edgeOptions, parentTypeOf, entityTypes])
 
+  // --- Its identifier: the urn a file's key of the same value names (`urnOf`), which no other
+  // entity may hold — on the canvas, being added, or (asked after a pause in typing) in the graph.
+  const identifierUrn = active.identifier.trim() ? urnOf(active.identifier.trim()) : null
+  const provider = useGraphProviderIfAvailable()
+  const [heldInGraph, setHeldInGraph] = useState<ReadonlySet<string>>(() => new Set())
+  const heldHere = useMemo(() => !!identifierUrn && (
+    canvasNodes.some((n) => n.id === identifierUrn || n.data?.urn === identifierUrn
+      || (n.data?.properties as Record<string, unknown> | undefined)?.[IDENTITY_PROPERTY] === identifierUrn)
+    || allStaged.some((c) => c.type === 'create_entity' && (c.after as { urn?: unknown } | undefined)?.urn === identifierUrn)
+  ), [identifierUrn, canvasNodes, allStaged])
+  useEffect(() => {
+    if (!identifierUrn || heldHere || !provider || heldInGraph.has(identifierUrn)) return
+    let live = true
+    const wait = setTimeout(() => {
+      provider.getNode(identifierUrn)
+        .then((node) => { if (live && node) setHeldInGraph((s) => new Set(s).add(identifierUrn)) })
+        .catch(() => {})                   // unanswered: the save says so, if it is taken
+    }, 300)
+    return () => { live = false; clearTimeout(wait) }
+  }, [identifierUrn, heldHere, provider, heldInGraph])
+  const identifierProblem = identifierUrn && (heldHere || heldInGraph.has(identifierUrn)) ? IDENTIFIER_TAKEN : null
+
   const blockedReason = indentBlockedReason ?? edgeBlockedReason
-  const canCommit = Boolean(active.name.trim() && active.typeId && !blockedReason)
+  const canCommit = Boolean(active.name.trim() && active.typeId && !blockedReason && !identifierProblem && !waiting)
 
   // --- Vanished parent fallback (rule 7): mirrors UnifiedCreatePanel ~:244.
   useEffect(() => {
@@ -273,6 +330,7 @@ export function useHierarchyOutline(opts: {
   // seeds parentUrn from scopeParentUrn.
   useEffect(() => {
     setIndentBlockedReason(null)
+    setAwaitingParent(askParent)
     setActive((prev) => (prev.parentUrn === scopeParentUrn ? prev : { ...prev, parentUrn: scopeParentUrn }))
     lastCommittedTempUrn.current = null
     // Intentionally keyed on batchId only: scopeParentUrn is read fresh from
@@ -293,11 +351,28 @@ export function useHierarchyOutline(opts: {
   }, [])
   const setEdgeType = useCallback((edgeType: string | null) => setActive((prev) => ({ ...prev, edgeType })), [])
   const setDetails = useCallback((details: ActiveRow['details']) => setActive((prev) => ({ ...prev, details })), [])
+  const setIdentifier = useCallback((identifier: string) => setActive((prev) => ({ ...prev, identifier })), [])
 
+  /** Add inside `parentUrn` from now on (null: the top level) — which answers "where does it go?". */
   const retarget = useCallback((parentUrn: string | null) => {
     setIndentBlockedReason(null)
+    setAwaitingParent(false)
     setActive((prev) => ({ ...prev, parentUrn }))
   }, [])
+
+  /** Add at the top level from now on, as `typeId` when it is a top-level type (else as inferred). */
+  const placeAtTopLevel = useCallback((typeId?: string | null) => {
+    setIndentBlockedReason(null)
+    setAwaitingParent(false)
+    // Set here for when nothing re-infers (already at the top level), and hinted for when the
+    // move does (the parent or the wait changes).
+    typeHint.current = typeId ?? null
+    const allowed = allowedTypesFor(null)
+    const has = (id: string | null | undefined): id is string => !!id && allowed.some((t) => t.id === id)
+    setActive((prev) => ({
+      ...prev, parentUrn: null, typeId: has(typeId) ? typeId : has(prev.typeId) ? prev.typeId : (allowed[0]?.id ?? null),
+    }))
+  }, [allowedTypesFor])
 
   const commitSibling = useCallback((): string | null => {
     if (!canCommit || !active.typeId) return null
@@ -313,14 +388,16 @@ export function useHierarchyOutline(opts: {
       ...(topLevel as Pick<StageEntityInput, 'qualifiedName' | 'sourceSystem'>),
       description: active.details.description.trim() || undefined,
       properties,
+      ...(identifierUrn ? { urn: identifierUrn } : {}),
     })
     registerBatchUrn(tempUrn)
     lastUsedTypeAtDepth.current.set(depthForParent(active.parentUrn), active.typeId)
+    rememberType(active.parentUrn, active.typeId)
     lastCommittedTempUrn.current = tempUrn
     onEntityStaged?.(tempUrn, active.parentUrn ?? undefined)
-    setActive((prev) => ({ ...prev, name: '', details: { description: '', tags: '', fieldValues: {} } }))
+    setActive((prev) => ({ ...prev, name: '', details: { description: '', tags: '', fieldValues: {} }, identifier: '' }))
     return tempUrn
-  }, [canCommit, active, stageEntity, depthForParent, onEntityStaged, registerBatchUrn])
+  }, [canCommit, active, identifierUrn, stageEntity, depthForParent, onEntityStaged, registerBatchUrn, rememberType])
 
   const commitAndNest = useCallback((): string | null => {
     const tempUrn = commitSibling()
@@ -447,7 +524,12 @@ export function useHierarchyOutline(opts: {
     setType,
     setEdgeType,
     setDetails,
+    setIdentifier,
+    identifierUrn,
+    identifierProblem,
+    awaitingParent: waiting,
     retarget,
+    placeAtTopLevel,
     commitSibling,
     commitAndNest,
     indent,

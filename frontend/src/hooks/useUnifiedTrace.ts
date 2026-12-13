@@ -16,7 +16,7 @@
 import { create } from 'zustand'
 import { useCallback, useMemo, useEffect, useRef } from 'react'
 import type {
-    GraphDataProvider, GraphEdge, LineageResult, TraceOptions,
+    GraphDataProvider, GraphEdge, LineageResult,
     TraceV2Result, TraceV2Request,
 } from '@/providers/GraphDataProvider'
 import type { TraceMeta } from '@/services/traceApi'
@@ -356,33 +356,22 @@ export const useTraceStore = create<TraceState>((set, get) => ({
                 upDepth > 0 && downDepth === 0 ? 'upstream' :
                 downDepth > 0 && upDepth === 0 ? 'downstream' : 'both'
 
-            // Prefer /trace/v2 — Cypher-native, ontology-aware peer-level rollup.
-            let traceResult: TraceResult
-            if (typeof provider.traceAtLevel === 'function') {
-                const req: TraceV2Request = {
-                    urn,
-                    direction,
-                    upstreamDepth: upDepth,
-                    downstreamDepth: downDepth,
-                    level: config.level,
-                    lineageEdgeTypes: config.lineageEdgeTypes.length > 0 ? config.lineageEdgeTypes : null,
-                    includeContainmentEdges: config.includeContainmentEdges,
-                    includeInheritedLineage: config.includeInheritedLineage,
-                }
-                const v2 = await provider.traceAtLevel(req)
-                traceResult = traceResultFromV2(nodeId, urn, v2)
-            } else {
-                // Legacy /trace path — only providers that don't implement v2.
-                const traceOptions: TraceOptions = {
-                    includeColumnLineage: config.includeColumnLineage,
-                    excludeContainmentEdges: config.excludeContainmentEdges,
-                    includeInheritedLineage: config.includeInheritedLineage,
-                    ...(config.lineageEdgeTypes.length > 0 ? { lineageEdgeTypes: config.lineageEdgeTypes } : {}),
-                    granularity: config.granularity ?? 'column',
-                }
-                const lineage = await provider.getFullLineage(urn, upDepth, downDepth, traceOptions)
-                traceResult = traceResultFromLegacy(nodeId, urn, lineage)
+            // /trace/v2 — Cypher-native, ontology-aware peer-level rollup.
+            if (typeof provider.traceAtLevel !== 'function') {
+                throw new Error('This data source cannot trace lineage')
             }
+            const req: TraceV2Request = {
+                urn,
+                direction,
+                upstreamDepth: upDepth,
+                downstreamDepth: downDepth,
+                level: config.level,
+                lineageEdgeTypes: config.lineageEdgeTypes.length > 0 ? config.lineageEdgeTypes : null,
+                includeContainmentEdges: config.includeContainmentEdges,
+                includeInheritedLineage: config.includeInheritedLineage,
+            }
+            const v2 = await provider.traceAtLevel(req)
+            const traceResult: TraceResult = traceResultFromV2(nodeId, urn, v2)
 
             // Push the new focus into the history breadcrumb. Skip the push
             // when the user re-traces the same focus (e.g. config tweak +
@@ -696,27 +685,6 @@ function traceResultFromV2(focusId: string, focusUrn: string, v2: TraceV2Result)
         containmentEdges: v2.containmentEdges,
         ancestorUrns,
         meta: v2.meta,
-    }
-}
-
-function traceResultFromLegacy(focusId: string, focusUrn: string, lineage: LineageResult): TraceResult {
-    const traceNodes = new Set<string>([focusId, focusUrn])
-    const upstreamNodes = new Set<string>()
-    const downstreamNodes = new Set<string>()
-    const traceEdges = new Set<string>()
-
-    lineage.nodes.forEach(n => traceNodes.add(n.urn))
-    lineage.upstreamUrns.forEach(u => { traceNodes.add(u); upstreamNodes.add(u) })
-    lineage.downstreamUrns.forEach(u => { traceNodes.add(u); downstreamNodes.add(u) })
-    lineage.edges.forEach(e => traceEdges.add(e.id))
-
-    return {
-        focusId,
-        traceNodes,
-        upstreamNodes,
-        downstreamNodes,
-        traceEdges,
-        lineageResult: lineage,
     }
 }
 

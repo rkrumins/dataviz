@@ -12,6 +12,7 @@ import { ScanSearch } from 'lucide-react'
 import { useEffect } from 'react'
 
 import { cn } from '@/lib/utils'
+import { HoverTip } from '@/components/ui/HoverTip'
 import { CoverageRing, coverageColor } from '@/components/admin/AssetOnboardingWizard/steps/CoverageVisuals'
 
 import { entityTypeStyle } from './entityTypeStyles'
@@ -28,19 +29,26 @@ export function AnimatedNumber({ value, className }: { value: number; className?
         const controls = animate(mv, value, { duration: 0.8, ease: EASE })
         return () => controls.stop()
     }, [value, mv])
-    return <motion.span className={className} title={value.toLocaleString()}>{display}</motion.span>
+    // The figure it counts up to, while it is still counting.
+    return (
+        <HoverTip label={value.toLocaleString()} className="inline-flex">
+            <motion.span className={className}>{display}</motion.span>
+        </HoverTip>
+    )
 }
 
 
-export interface RankedItem { label: string; count: number }
+/** ``color``: the fill's own colour (a hex), as a relationship type is drawn on the canvas. */
+export interface RankedItem { label: string; count: number; color?: string }
 
 /**
  * Animated ranked horizontal bars: label · gradient fill (width ∝ count) ·
- * count · optional %. When ``colorByEntityType`` the fill is tinted by the
- * label's entity-type identity; otherwise the accent gradient.
+ * count · optional %. The fill is an item's own ``color`` when it has one;
+ * else, when ``colorByEntityType``, tinted by the label's entity-type
+ * identity; otherwise the accent gradient.
  */
 export function RankedValueBars({
-    items, total, limit = 6, colorByEntityType = false, showPct = true, onItemClick,
+    items, total, limit = 6, colorByEntityType = false, showPct = true, onItemClick, selectable,
 }: {
     items: RankedItem[]
     total: number
@@ -49,6 +57,8 @@ export function RankedValueBars({
     showPct?: boolean
     /** When set, each row becomes a button that searches for the item. */
     onItemClick?: (item: RankedItem) => void
+    /** When set, each row can be picked — a checkbox beside it — by its index in ``items``. */
+    selectable?: { selected: ReadonlySet<number>; onToggle: (index: number) => void }
 }) {
     const shown = items.slice(0, limit)
     const max = Math.max(...shown.map((i) => i.count), 1)
@@ -62,7 +72,7 @@ export function RankedValueBars({
                 const pct = total > 0 ? Math.round((it.count / total) * 100) : 0
                 const clickable = !!onItemClick
                 const RowTag = clickable ? 'button' : 'div'
-                return (
+                const row = (
                     <RowTag
                         key={`${it.label}-${idx}`}
                         {...(clickable
@@ -88,7 +98,8 @@ export function RankedValueBars({
                                 initial={{ width: 0 }}
                                 animate={{ width: `${w}%` }}
                                 transition={{ duration: 0.6, delay: Math.min(idx * 0.05, 0.3), ease: EASE }}
-                                className={cn('h-full rounded-full bg-gradient-to-r shadow-sm', grad)}
+                                className={cn('h-full rounded-full shadow-sm', !it.color && cn('bg-gradient-to-r', grad))}
+                                style={it.color ? { backgroundImage: `linear-gradient(to right, ${it.color}b3, ${it.color})` } : undefined}
                             />
                         </div>
                         {clickable && (
@@ -102,6 +113,19 @@ export function RankedValueBars({
                         )}
                     </RowTag>
                 )
+                if (!selectable) return row
+                return (
+                    <div key={`${it.label}-${idx}`} className="flex items-center gap-1.5">
+                        <input
+                            type="checkbox"
+                            className="shrink-0 accent-indigo-500"
+                            checked={selectable.selected.has(idx)}
+                            onChange={() => selectable.onToggle(idx)}
+                            aria-label={`Pick ${it.label || '∅'}`}
+                        />
+                        <div className="flex-1 min-w-0">{row}</div>
+                    </div>
+                )
             })}
         </div>
     )
@@ -110,17 +134,22 @@ export function RankedValueBars({
 
 /**
  * Coverage gauge for a property: a ring (share of the view that carries
- * the key) + an animated headline count + a per-entity-type ranked bar set.
+ * the key) + an animated headline count + a per-entity-type ranked bar set —
+ * or, for a relationship's property (``noun``), per relationship type, each
+ * named and coloured as it is drawn (``label``, ``color``).
  */
 export function UsageGauge({
-    total, viewTotal, byEntityType, onTypeClick,
+    total, viewTotal, byEntityType, onTypeClick, noun = { one: 'entity', many: 'entities' },
 }: {
     total: number
     viewTotal: number
-    byEntityType: { type: string; count: number }[]
+    byEntityType: { type: string; count: number; label?: string; color?: string }[]
     /** When set, clicking a per-type bar searches that type. */
     onTypeClick?: (type: string) => void
+    /** What carries it. */
+    noun?: { one: string; many: string }
 }) {
+    const items = byEntityType.map((b): RankedItem => ({ label: b.label ?? b.type, count: b.count, color: b.color }))
     const pct = viewTotal > 0 ? Math.min(100, Math.round((total / viewTotal) * 100)) : 100
     return (
         <div className="flex flex-col gap-3">
@@ -130,7 +159,7 @@ export function UsageGauge({
                     <div className="flex items-baseline gap-1.5">
                         <AnimatedNumber value={total} className="text-[20px] font-bold text-ink tabular-nums leading-none" />
                         <span className="text-[11px] text-ink-muted">
-                            {total === 1 ? 'entity uses this' : 'entities use this'}
+                            {total === 1 ? `${noun.one} uses this` : `${noun.many} use this`}
                         </span>
                     </div>
                     {viewTotal > 0 && (
@@ -142,11 +171,11 @@ export function UsageGauge({
             </div>
             {byEntityType.length > 0 && (
                 <RankedValueBars
-                    items={byEntityType.map((b) => ({ label: b.type, count: b.count }))}
+                    items={items}
                     total={total}
                     colorByEntityType
                     showPct={false}
-                    onItemClick={onTypeClick ? (it) => onTypeClick(it.label) : undefined}
+                    onItemClick={onTypeClick ? (it) => onTypeClick(byEntityType[items.indexOf(it)]!.type) : undefined}
                 />
             )}
         </div>

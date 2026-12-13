@@ -80,3 +80,39 @@ describe('PreferencesPage — Lineage trace', () => {
         usePreferencesStore.setState({ defaultTraceDepth: { up: 1, down: 1 } })
     })
 })
+
+describe('PreferencesPage — relationships', () => {
+    beforeEach(() => usePreferencesStore.setState({ showEndPaths: true, showEndPathsOnHover: true }))
+
+    it('turns where each end sits off and on, and the hover tip with it', () => {
+        renderPage()
+        const shown = screen.getByRole('switch', { name: 'Show where each end of a relationship sits' })
+        const onHover = screen.getByRole('switch', { name: 'Show where each end sits in the tip on a hovered line' })
+        expect(shown).toHaveAttribute('aria-checked', 'true')
+        expect(onHover).toHaveAttribute('aria-checked', 'true')
+
+        fireEvent.click(onHover)
+        expect(usePreferencesStore.getState().showEndPathsOnHover).toBe(false)
+
+        fireEvent.click(shown)
+        expect(usePreferencesStore.getState().showEndPaths).toBe(false)
+        expect(onHover).toBeDisabled()
+        expect(screen.getByText('Turn on Show where each end sits first.')).toBeInTheDocument()
+    })
+})
+
+describe('PreferencesPage — entity IDs', () => {
+    beforeEach(() => usePreferencesStore.setState({ showCanvasEntityIds: true }))
+
+    it('turns the Technical view’s entity IDs off and on — the canvas Display menu’s switch', () => {
+        renderPage()
+        const ids = screen.getByRole('switch', { name: 'Show entity IDs, for the Technical view' })
+        expect(ids).toHaveAttribute('aria-checked', 'true')
+        expect(screen.getByText(/The Business view never shows them/)).toBeInTheDocument()
+
+        fireEvent.click(ids)
+        expect(usePreferencesStore.getState().showCanvasEntityIds).toBe(false)
+        fireEvent.click(ids)
+        expect(usePreferencesStore.getState().showCanvasEntityIds).toBe(true)
+    })
+})

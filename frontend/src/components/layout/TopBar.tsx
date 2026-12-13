@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Search, Settings, User, Moon, Sun, Monitor, LogOut, Pencil, Shield, Sparkles, Check, HelpCircle, UserCog, Link2, KeySquare, SlidersHorizontal, Bot } from 'lucide-react'
+import { Search, Settings, User, Moon, Sun, Monitor, LogOut, Pencil, Shield, Sparkles, Check, HelpCircle, UserCog, Link2, KeySquare, SlidersHorizontal, Bot, UserRound, MessagesSquare, Activity } from 'lucide-react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { PersonaToggle } from '@/components/persona/PersonaToggle'
 import { PersonaIntroTip } from '@/components/persona/PersonaIntroTip'
@@ -23,12 +23,13 @@ import {
   type SystemRole,
 } from '@/store/auth'
 import { useHelpPanelStore } from '@/store/helpPanel'
-import { useFeature } from '@/store/features'
 import { useAssistantStore } from '@/features/ai-assistant/store/assistantStore'
 import { ASSISTANT_SHORTCUT } from '@/features/ai-assistant/lib/useAssistantShortcut'
 import { formatShortcut } from '@/lib/platform'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { cn } from '@/lib/utils'
+import { useFeature } from '@/store/features'
+import { useMySummary } from '@/features/discussions/useDiscussions'
 
 interface TopBarProps {
   onOpenCommandPalette: () => void
@@ -58,6 +59,7 @@ export function TopBar({ onOpenCommandPalette }: TopBarProps) {
   const canInvite = useAnyWorkspacePermission('workspace:admin')
   const location = useLocation()
   const navigate = useNavigate()
+  const conversations = useFeature('conversationsEnabled')
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false)
   // The persona toggle — where the Business view's first-run tip points.
   const [personaEl, setPersonaEl] = useState<HTMLSpanElement | null>(null)
@@ -286,8 +288,9 @@ export function TopBar({ onOpenCommandPalette }: TopBarProps) {
 
             <DropdownMenu.Portal>
               <DropdownMenu.Content
-                className="min-w-[240px] bg-canvas-elevated border border-glass-border rounded-xl shadow-xl p-2 z-50 animate-in fade-in zoom-in-95 data-[side=bottom]:slide-in-from-top-2"
+                className="min-w-[240px] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto bg-canvas-elevated border border-glass-border rounded-xl shadow-xl p-2 z-50 animate-in fade-in zoom-in-95 data-[side=bottom]:slide-in-from-top-2"
                 sideOffset={8}
+                collisionPadding={8}
                 align="end"
               >
                 {/* Profile header */}
@@ -331,7 +334,11 @@ export function TopBar({ onOpenCommandPalette }: TopBarProps) {
                   </div>
                 </div>
 
-                {/* Account settings — first, because it edits the name and
+                {/* Your profile and conversations — what others see of you, and the
+                    questions asked of you. They come with the conversations switch. */}
+                {conversations && <ProfileMenuItems onGo={navigate} />}
+
+                {/* Account settings — first of the settings, because it edits the name and
                     email printed directly above it. UserCog rather than
                     Settings: Settings is already the admin cog in this bar. */}
                 <DropdownMenu.Item
@@ -376,6 +383,15 @@ export function TopBar({ onOpenCommandPalette }: TopBarProps) {
                 >
                   <SlidersHorizontal className="w-4 h-4" />
                   <span>Preferences</span>
+                </DropdownMenu.Item>
+
+                {/* Your own activity — open to everyone, about themselves. */}
+                <DropdownMenu.Item
+                  className="flex items-center gap-2 px-3 py-2 text-sm text-ink-secondary rounded-lg hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer outline-none focus:bg-accent-lineage/10 focus:text-accent-lineage transition-colors"
+                  onSelect={() => navigate('/me/activity')}
+                >
+                  <Activity className="w-4 h-4" />
+                  <span>Your activity</span>
                 </DropdownMenu.Item>
 
                 {/* "Change Avatar" used to sit here. The picker is still two
@@ -452,5 +468,30 @@ function ThemeSwitcher({ theme, onChange }: ThemeSwitcherProps) {
     >
       <Icon className="w-5 h-5 text-ink-secondary group-hover:text-ink transition-colors" />
     </button>
+  )
+}
+
+const MENU_ITEM = 'flex items-center gap-2 px-3 py-2 text-sm text-ink-secondary rounded-lg hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer outline-none focus:bg-accent-lineage/10 focus:text-accent-lineage transition-colors'
+
+/** Your profile, and your conversations with how many are unread — only while conversations are on. */
+function ProfileMenuItems({ onGo }: { onGo: (to: string) => void }) {
+  const unread = useMySummary().data?.totalUnread ?? 0
+  return (
+    <>
+      <DropdownMenu.Item className={MENU_ITEM} onSelect={() => onGo('/me/profile')}>
+        <UserRound className="w-4 h-4" />
+        <span>Your profile</span>
+      </DropdownMenu.Item>
+      <DropdownMenu.Item className={MENU_ITEM} onSelect={() => onGo('/me/profile?tab=conversations')}>
+        <MessagesSquare className="w-4 h-4" />
+        <span className="flex-1">Conversations</span>
+        {unread > 0 && (
+          <span className="rounded-full bg-accent-lineage px-1.5 py-px text-[10px] font-bold text-white tabular-nums" aria-label={`${unread} unread`}>
+            {unread > 99 ? '99+' : unread}
+          </span>
+        )}
+      </DropdownMenu.Item>
+      <DropdownMenu.Separator className="my-1 h-px bg-glass-border" />
+    </>
   )
 }

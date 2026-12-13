@@ -166,3 +166,60 @@ def test_a_package_format_2_line_reads_its_stored_payload_whole():
     plain = normalize({"kind": "node", "urn": "urn:y", "entityType": "Table",
                        "payload": {"urn": "urn:other"}}, "node")
     assert (plain["urn"], plain["entityType"]) == ("urn:y", "Table")
+
+
+def test_where_a_node_sits_is_never_read_on_import():
+    """An export may say where each node sits (``INFORMATIONAL_COLUMNS``): its parent and its path,
+    as lists or as text cells. Importing the file back reads none of them: not a field, never a
+    property, whatever the cell holds; a view package's flat lines likewise."""
+    from backend.app.services.versioning.import_export.rowmodel import INFORMATIONAL_COLUMNS
+
+    assert INFORMATIONAL_COLUMNS == ("parentUrn", "parentName", "parentType", "path", "pathUrns")
+    place = {"parentUrn": "urn:db", "parentName": "Warehouse", "parentType": "Database",
+             "path": ["Warehouse"], "pathUrns": ["urn:db"]}
+    base = {"urn": "urn:t", "entityType": "Table", "prop.owner": "team"}
+    assert normalize({**base, **place}, "node") == normalize(base, "node")
+    as_text = {**place, "path": "Warehouse / gold", "pathUrns": "urn:db; urn:gold", "parentName": "\\N"}
+    assert normalize({**base, **as_text}, "node") == normalize(base, "node"), \
+        "a removal token there refuses nothing: the column is not the node's"
+    edge = {"edgeType": "FLOWS", "sourceUrn": "a", "targetUrn": "b"}
+    assert normalize({**edge, **dict.fromkeys(place, "")}, "edge") == normalize(edge, "edge")
+    package_line = {"kind": "node", "entity_id": "n1", **base, **place}
+    assert normalize(package_line, "node", native=True)["properties"] == {"owner": "team"}
+
+
+def test_an_export_places_its_columns_after_the_node_core_only_when_it_carries_them():
+    from backend.app.services.versioning.import_export.rowmodel import column_order
+
+    plain = [{"kind": "node", "urn": "u", "prop.owner": "x"}, {"kind": "edge", "edgeType": "E"}]
+    assert "parentUrn" not in column_order(plain), "a template, and an export without them"
+    placed = [{**plain[0], "parentUrn": None, "parentName": None, "parentType": None, "path": [],
+               "pathUrns": []}, plain[1]]
+    cols = column_order(placed)
+    at = cols.index("baseVersion") + 1
+    assert cols[at:at + 5] == ["parentUrn", "parentName", "parentType", "path", "pathUrns"]
+    assert cols.index("pathUrns") < cols.index("edgeType") < cols.index("prop.owner")
+
+
+def test_every_property_an_export_writes_comes_back_as_it_was():
+    """Export → import of the same record, as a flat file reads it: a value a cell can't give back
+    as it was (a blank, padding, a removal token, text that looks like a list, a control
+    character) travels in ``properties_json`` instead of its own column."""
+    from backend.app.services.versioning.import_export.rowmodel import cell_text, parse_list_cells
+
+    props = {"empty": "", "spaces": "  ", "padded": " x ", "token": "\\N", "null token": "\\NULL",
+             "listy": "[1,2]", "cr": "a\rb", "ctl": "a\x01b", " padded key ": "v",
+             "plain": "x", "n": 5, "flag": True, "list": ["a", "b"], "draft": "[draft]"}
+    for kind, rec in (("node", denormalize_node("n1", "h1", {"urn": "urn:x", "properties": props})),
+                      ("edge", denormalize_edge("e1", "h1", {"edgeType": "T", "properties": props}))):
+        # as ndjson carries it: values typed
+        assert normalize(dict(rec), kind)["properties"] == props, kind
+        # as csv carries it: every cell text, read back the way the csv reader does
+        text = parse_list_cells({k: cell_text(v) for k, v in rec.items()})
+        got = normalize(text, kind)["properties"]
+        assert {k: v for k, v in got.items() if k not in ("n", "flag")} == \
+            {k: v for k, v in props.items() if k not in ("n", "flag")}, kind
+        assert (got["n"], got["flag"]) == ("5", "True"), "csv carries numbers and booleans as text"
+
+    for ordinary in ("plain", "n", "flag", "list", "draft"):
+        assert f"prop.{ordinary}" in rec, f"{ordinary} keeps its own editable column"

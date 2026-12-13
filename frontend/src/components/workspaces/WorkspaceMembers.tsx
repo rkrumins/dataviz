@@ -20,7 +20,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import * as Popover from '@radix-ui/react-popover'
 import {
-    Users, Shield, UserCog, Eye, UserPlus, Trash2, RefreshCw,
+    Users, Shield, UserCog, UserPlus, Trash2, RefreshCw,
     Search, Loader2, X, AlertCircle, AlertTriangle, Mail, Users2,
     ChevronDown, ChevronUp, ChevronRight, Clock, CalendarClock,
     UserCheck, Bot,
@@ -28,20 +28,17 @@ import {
 import {
     workspaceMembersService,
     type ServiceAccountCandidate,
+    type WorkspaceAccessUser,
     type WorkspaceMemberResponse,
 } from '@/services/workspaceMembersService'
 import { WorkspaceAccessList } from './WorkspaceAccessList'
-import {
-    groupsService,
-    type GroupResponse,
-    type GroupMemberResponse,
-} from '@/services/groupsService'
 import { adminUserService, type AdminUserResponse } from '@/services/adminUserService'
 import type { ImpactPreviewResponse } from '@/services/permissionsService'
-import { searchDirectory } from '@/services/userDirectoryService'
+import { searchDirectory, type DirectoryGroup } from '@/services/userDirectoryService'
 import { ReviewRequestsPanel } from '@/components/access/ReviewRequestsPanel'
 import { WorkspaceReachNote } from '@/components/access/WorkspaceReachNote'
 import { WorkspaceAccessSettings } from './WorkspaceAccessSettings'
+import { WorkspaceGroupsPanel } from './WorkspaceGroupsPanel'
 import { AccessReviewPanel } from './AccessReviewPanel'
 import { useGrantOptions } from '@/hooks/useWorkspaceAccess'
 import { useAuthStore } from '@/store/auth'
@@ -79,40 +76,8 @@ type ModalType =
     | { kind: 'add' }
     | null
 
-const KPI_CARDS = [
-    {
-        key: 'total',
-        label: 'Members',
-        icon: Users,
-        gradient: 'from-indigo-500/20 to-indigo-500/0',
-        accent: 'text-indigo-600 dark:text-indigo-400',
-        iconBg: 'bg-indigo-500/10 text-indigo-500 border-indigo-500/20',
-    },
-    {
-        key: ROLE_NAMES.WORKSPACE_ADMIN,
-        label: 'Admins',
-        icon: Shield,
-        gradient: 'from-amber-500/20 to-amber-500/0',
-        accent: 'text-amber-600 dark:text-amber-400',
-        iconBg: 'bg-amber-500/10 text-amber-500 border-amber-500/20',
-    },
-    {
-        key: ROLE_NAMES.WORKSPACE_MEMBER,
-        label: 'Members',
-        icon: UserCog,
-        gradient: 'from-sky-500/20 to-sky-500/0',
-        accent: 'text-sky-600 dark:text-sky-400',
-        iconBg: 'bg-sky-500/10 text-sky-500 border-sky-500/20',
-    },
-    {
-        key: ROLE_NAMES.WORKSPACE_VIEWER,
-        label: 'Viewers',
-        icon: Eye,
-        gradient: 'from-slate-500/20 to-slate-500/0',
-        accent: 'text-slate-600 dark:text-slate-400',
-        iconBg: 'bg-slate-500/10 text-slate-500 border-slate-500/20',
-    },
-] as const
+/** The three roles every workspace has; any other role gets a counter once someone holds it. */
+const KPI_ROLES = [ROLE_NAMES.WORKSPACE_ADMIN, ROLE_NAMES.WORKSPACE_MEMBER, ROLE_NAMES.WORKSPACE_VIEWER] as const
 
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -204,8 +169,9 @@ function ChangeEndMenu({ name, busy, exception, onChange }: {
             <Popover.Portal>
                 <Popover.Content
                     sideOffset={6}
+                    collisionPadding={8}
                     align="start"
-                    className="z-50 w-44 rounded-xl border border-glass-border bg-canvas-elevated p-1 shadow-lg animate-in fade-in zoom-in-95"
+                    className="z-50 w-44 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-xl border border-glass-border bg-canvas-elevated p-1 shadow-lg animate-in fade-in zoom-in-95"
                 >
                     {exception && (
                         <p className="px-2.5 pt-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
@@ -301,7 +267,7 @@ function SubjectAvatar({ type, displayName, userId, size = 'md' }: {
 /** A compact, read-only member row for a group revealed inside the
  *  bindings table. Mirrors the /admin/groups drawer's member row: the id
  *  stays visible when it resolves to nobody, deleted/SSO are flagged. */
-function GroupMemberLine({ member: m }: { member: GroupMemberResponse }) {
+function GroupMemberLine({ member: m, sso }: { member: WorkspaceAccessUser; sso: boolean }) {
     const resolved = !!m.displayName
     const name = m.displayName ?? m.userId
     return (
@@ -327,7 +293,7 @@ function GroupMemberLine({ member: m }: { member: GroupMemberResponse }) {
                     )}>
                         {name}
                     </p>
-                    {m.source === 'sso' && (
+                    {sso && (
                         <span className="shrink-0 px-1 py-0.5 rounded text-[8px] font-bold uppercase tracking-wide bg-violet-500/15 text-violet-600 dark:text-violet-400">
                             SSO
                         </span>
@@ -378,11 +344,12 @@ export function WorkspaceMembers({ workspaceId, canManage = true }: {
     // aware list of everyone who can actually get in).
     const [viewMode, setViewMode] = useState<'bindings' | 'people'>('bindings')
     // Group binding rows expand in place to reveal their members — the
-    // same list the /admin/groups drawer shows, fetched lazily and cached
+    // people the workspace's access list says the group lets in (the Groups
+    // admin API would need system:groups:manage), fetched lazily and cached
     // by group id so re-expanding is instant.
     const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
     const [groupMembers, setGroupMembers] = useState<
-        Record<string, GroupMemberResponse[] | 'loading' | 'error'>
+        Record<string, WorkspaceAccessUser[] | 'loading' | 'error'>
     >({})
     const { notify } = useAppNotifications()
 
@@ -392,10 +359,13 @@ export function WorkspaceMembers({ workspaceId, canManage = true }: {
                 ? prev
                 : { ...prev, [groupId]: 'loading' },
         )
-        groupsService.listMembers(groupId)
-            .then(ms => setGroupMembers(prev => ({ ...prev, [groupId]: ms })))
+        workspaceMembersService.listEffective(workspaceId)
+            .then(({ users }) => setGroupMembers(prev => ({
+                ...prev,
+                [groupId]: users.filter(u => u.grants.some(g => g.via === 'group' && g.groupId === groupId)),
+            })))
             .catch(() => setGroupMembers(prev => ({ ...prev, [groupId]: 'error' })))
-    }, [])
+    }, [workspaceId])
 
     const toggleGroupRow = (bindingId: string, groupId: string) => {
         const willOpen = !expandedGroups.has(bindingId)
@@ -439,12 +409,13 @@ export function WorkspaceMembers({ workspaceId, canManage = true }: {
 
     // ── KPIs + filtering + sort ─────────────────────────────────────
 
-    const kpis = useMemo(() => ({
-        total: members.length,
-        [ROLE_NAMES.WORKSPACE_ADMIN]: members.filter(m => m.role === ROLE_NAMES.WORKSPACE_ADMIN).length,
-        [ROLE_NAMES.WORKSPACE_MEMBER]: members.filter(m => m.role === ROLE_NAMES.WORKSPACE_MEMBER).length,
-        [ROLE_NAMES.WORKSPACE_VIEWER]: members.filter(m => m.role === ROLE_NAMES.WORKSPACE_VIEWER).length,
-    }), [members])
+    // One counter per role: the three every workspace has, then any other role someone holds
+    // (a steward, a Playground member…), each named by the role's own label.
+    const kpis = useMemo(() => {
+        const byRole = new Map<string, number>(KPI_ROLES.map(r => [r, 0]))
+        for (const m of members) byRole.set(m.role, (byRole.get(m.role) ?? 0) + 1)
+        return [...byRole].map(([role, count]) => ({ role, count, visual: roleVisualFor(role) }))
+    }, [members])
 
     const processedMembers = useMemo(() => {
         let list = [...members]
@@ -593,18 +564,18 @@ export function WorkspaceMembers({ workspaceId, canManage = true }: {
     return (
         <div className="space-y-6 py-4">
             {/* Section intro */}
-            <div className="flex items-start gap-3">
+            <div className="flex flex-wrap items-start gap-3">
                 <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500/20 to-violet-500/20 border border-indigo-500/20 flex items-center justify-center shrink-0">
                     <Users className="w-4 h-4 text-indigo-500" />
                 </div>
-                <div className="flex-1">
+                <div className="min-w-[14rem] flex-1">
                     <h3 className="text-base font-bold text-ink">Members</h3>
                     {canManage ? (
                         <p className="text-sm text-ink-secondary leading-relaxed mt-0.5">
-                            Bind users or groups to this workspace. Each binding grants a role —
-                            <span className="font-semibold"> Admin</span>,
-                            <span className="font-semibold"> User</span>, or
-                            <span className="font-semibold"> Viewer</span>.
+                            Bind users or groups to this workspace. Each binding grants one role, such as
+                            <span className="font-semibold"> Workspace admin</span>,
+                            <span className="font-semibold"> member</span> or
+                            <span className="font-semibold"> viewer</span>.
                             Group bindings cascade to every member of the group.
                         </p>
                     ) : (
@@ -615,7 +586,7 @@ export function WorkspaceMembers({ workspaceId, canManage = true }: {
                         </p>
                     )}
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="ml-auto flex items-center gap-2 shrink-0">
                     <button
                         onClick={() => setModal({ kind: 'add' })}
                         className="px-4 py-2 rounded-xl font-medium text-sm text-white bg-accent-lineage hover:brightness-110 transition-colors duration-150 flex items-center gap-2 shadow-sm shadow-accent-lineage/20"
@@ -662,27 +633,30 @@ export function WorkspaceMembers({ workspaceId, canManage = true }: {
 
             {/* KPI strip */}
             {viewMode === 'bindings' && (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                {KPI_CARDS.map(kpi => {
+            <ul aria-label="Bindings by role" className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-3">
+                {[
+                    { role: 'total', count: members.length, label: 'Bindings', icon: Users,
+                      gradient: 'from-indigo-500/20 to-indigo-500/0', iconBg: 'bg-indigo-500/10 text-indigo-500 border-indigo-500/20' },
+                    ...kpis.map(k => ({ role: k.role, count: k.count, ...k.visual })),
+                ].map(kpi => {
                     const Icon = kpi.icon
-                    const value = kpis[kpi.key as keyof typeof kpis]
                     return (
-                        <div
-                            key={kpi.key}
+                        <li
+                            key={kpi.role}
                             className="relative overflow-hidden border border-glass-border rounded-xl p-4 bg-canvas-elevated"
                         >
                             <div className={cn('absolute inset-0 bg-gradient-to-br pointer-events-none', kpi.gradient)} />
-                            <div className="relative">
+                            <div className="relative min-w-0">
                                 <div className={cn('w-8 h-8 rounded-lg border flex items-center justify-center mb-2', kpi.iconBg)}>
-                                    <Icon className="w-4 h-4" />
+                                    <Icon className="w-4 h-4 shrink-0" aria-hidden />
                                 </div>
-                                <p className={cn('text-xl font-bold', kpi.accent)}>{value}</p>
-                                <p className="text-[11px] text-ink-muted mt-0.5">{kpi.label}</p>
+                                <p className="text-xl font-bold text-ink tabular-nums">{kpi.count}</p>
+                                <p className="text-[11px] text-ink-muted mt-0.5 truncate" title={kpi.label}>{kpi.label}</p>
                             </div>
-                        </div>
+                        </li>
                     )
                 })}
-            </div>
+            </ul>
             )}
 
             {/* Error banner */}
@@ -875,8 +849,7 @@ export function WorkspaceMembers({ workspaceId, canManage = true }: {
                                         </td>
                                     </motion.tr>
 
-                                    {/* Group members, revealed in place — the same list the
-                                        /admin/groups drawer shows, and who this binding lets in. */}
+                                    {/* Group members, revealed in place — who this binding lets in. */}
                                     {isExpanded && (
                                         <tr className="border-b last:border-b-0 border-glass-border bg-black/[0.015] dark:bg-white/[0.015]">
                                             <td colSpan={4} className="px-5 pb-4 pt-0">
@@ -908,7 +881,11 @@ export function WorkspaceMembers({ workspaceId, canManage = true }: {
                                                     ) : (
                                                         <div className="max-h-72 overflow-y-auto custom-scrollbar">
                                                             {membersState.map(gm => (
-                                                                <GroupMemberLine key={gm.userId} member={gm} />
+                                                                <GroupMemberLine
+                                                                    key={gm.userId}
+                                                                    member={gm}
+                                                                    sso={gm.grants.some(g => g.groupId === m.subject.id && g.provenance?.origin === 'idp')}
+                                                                />
                                                             ))}
                                                         </div>
                                                     )}
@@ -935,6 +912,9 @@ export function WorkspaceMembers({ workspaceId, canManage = true }: {
             )}
             </>
             )}
+
+            {/* The teams that get access together, and their links to the identity provider */}
+            <WorkspaceGroupsPanel workspaceId={workspaceId} canManage={canManage} onChanged={() => void fetchMembers()} />
 
             {/* How people get in — listed, who decides, how people ask, the note for people asking */}
             {canManage && <WorkspaceAccessSettings workspaceId={workspaceId} />}
@@ -1058,7 +1038,7 @@ function AddMemberModal({
     /** Active users matching the search across every page. */
     const [userTotal, setUserTotal] = useState(0)
     const [userPage, setUserPage] = useState(0)
-    const [groups, setGroups] = useState<GroupResponse[] | null>(null)
+    const [groups, setGroups] = useState<DirectoryGroup[] | null>(null)
     // A service account holds only roles that neither administer the
     // workspace nor let people in.
     const availableRoles = options
@@ -1087,7 +1067,7 @@ function AddMemberModal({
 
     // Users are searched and paged by the server, so every active account is
     // reachable — the picker used to offer only the first page the user list
-    // returned (fifty people). Groups are still one local list.
+    // returned (fifty people). Groups are searched in the directory too.
     const debouncedSearch = useDebouncedValue(search.trim(), 300)
     useEffect(() => {
         if (kind !== 'user') return
@@ -1126,18 +1106,19 @@ function AddMemberModal({
         return () => { cancelled = true }
     }, [kind, debouncedSearch, workspaceId, notify])
 
+    // Every live group, searched in the directory any signed-in user may —
+    // what a workspace admin may bind. The Groups admin list needs
+    // system:groups:manage, so an admin without it was offered none.
     useEffect(() => {
-        ;(async () => {
-            try {
-                if (subjectType === 'group' && groups === null) {
-                    const data = await groupsService.list({ limit: 500 })
-                    setGroups(data)
-                }
-            } catch (err) {
-                notify('error', err instanceof Error ? err.message : 'Failed to load')
-            }
-        })()
-    }, [subjectType, groups, notify])
+        if (kind !== 'group') return
+        let cancelled = false
+        searchDirectory(debouncedSearch, { types: ['group'], limit: 50 })
+            .then(({ groups: found }) => { if (!cancelled) setGroups(found) })
+            .catch(err => {
+                if (!cancelled) notify('error', err instanceof Error ? err.message : 'Failed to load')
+            })
+        return () => { cancelled = true }
+    }, [kind, debouncedSearch, notify])
 
     // Reset selection when toggling subject type
     useEffect(() => { setSelected(null) }, [kind])
@@ -1154,11 +1135,8 @@ function AddMemberModal({
         // Already active-only, searched and name-sorted by the server.
         if (kind === 'service') return accounts ?? []
         if (subjectType === 'user') return users ?? []
-        const q = search.trim().toLowerCase()
-        return (groups ?? [])
-            .filter(g => !q || g.name.toLowerCase().includes(q) || (g.description ?? '').toLowerCase().includes(q))
-            .sort((a, b) => a.name.localeCompare(b.name))
-    }, [kind, subjectType, accounts, users, groups, search])
+        return groups ?? []
+    }, [kind, subjectType, accounts, users, groups])
 
     // A service account is never an exception: the provider doesn't know it.
     const needsException = idpRun && kind === 'user'
@@ -1240,7 +1218,7 @@ function AddMemberModal({
                                 const a = kind === 'service' ? (c as ServiceAccountCandidate) : null
                                 const isUser = subjectType === 'user' && !a
                                 const u = isUser ? (c as Pick<AdminUserResponse, 'id' | 'displayName' | 'email'>) : null
-                                const g = !isUser && !a ? (c as GroupResponse) : null
+                                const g = !isUser && !a ? (c as DirectoryGroup) : null
                                 const id = a ? a.id : isUser ? u!.id : g!.id
                                 const label = a ? a.name : isUser ? u!.displayName : g!.name
                                 // Whose integration it is: its managers, and
@@ -1252,7 +1230,7 @@ function AddMemberModal({
                                             ? `Managed by ${a.managers.map(m => m.fromIdp ? `${m.name} (from your identity provider)` : m.name).join(', ')}`
                                             : 'Nobody manages it',
                                     ].filter(Boolean).join(' · ')
-                                    : isUser ? u!.email : (g!.description ?? `${g!.memberCount} member${g!.memberCount === 1 ? '' : 's'}`)
+                                    : isUser ? u!.email : `${g!.memberCount} member${g!.memberCount === 1 ? '' : 's'}`
                                 const isSelected = selected?.id === id
                                 return (
                                     <button

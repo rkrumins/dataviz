@@ -113,8 +113,9 @@ async def test_dayN_uppercase_graph_nests_with_same_ontology():
 
 @skip_if_down
 async def test_dayN_trace_lineage_reads_nonempty_with_alignment():
-    """FIX 1: the trace/lineage read path also honours alignment. A `TO`-graph traced under
-    an ontology declaring `to` returns the lineage edge only once aligned."""
+    """FIX 1: the trace read path honours the observed spelling. A `TO`-graph traced under an
+    ontology declaring `to` returns the lineage edge — the closure trace matches a declared type
+    whatever its case, so with the alignment or without it."""
     host, port = _host_port()
     name = f"gvt_align_trace_{uuid.uuid4().hex[:6]}"
     p = FalkorDBProvider(host=host, port=port, graph_name=name)
@@ -126,15 +127,15 @@ async def test_dayN_trace_lineage_reads_nonempty_with_alignment():
             "CREATE (a)-[:TO]->(b)")                    # observed lineage spelling = TO
         alias = _alias_for(["has", "to"], ["HAS", "TO"])   # declared has/to; observed HAS/TO
 
-        # Unaligned: declared `to` renders :to and misses :TO → empty trace.
-        p.set_source_type_aliases({})
-        base = await p.get_trace_lineage("te_b", "upstream", 3, ["has"], ["to"])
-        assert len(base.edges) == 0
+        async def trace():
+            return await p.trace_closure(
+                urn="te_b", upstream_depth=3, downstream_depth=0,
+                lineage_edge_types=["to"], containment_edge_types=["has"],
+                max_nodes=100, timeout_ms=15000)
 
-        # Aligned: `to` → observed `TO` → the lineage edge is found.
-        p.set_source_type_aliases(alias)
-        traced = await p.get_trace_lineage("te_b", "upstream", 3, ["has"], ["to"])
-        assert len(traced.edges) >= 1
+        for aliases in ({}, alias):
+            p.set_source_type_aliases(aliases)
+            assert [(e.source_urn, e.target_urn) for e in (await trace()).edges] == [("te_a", "te_b")]
     finally:
         await p._graph.delete()
 

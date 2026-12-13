@@ -39,7 +39,9 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from backend.app.providers.falkordb_provider import _RESERVED_NODE_KEYS
+from backend.app.providers.falkordb_provider import (
+    _RESERVED_NODE_KEYS, _ident_cmp, _ident_of, _pinned_identity,
+)
 from backend.app.providers.falkordb_typed_ops import Bind, compile_comparison
 from backend.app.services.deep_search import CompileError
 from backend.app.services.native_query.parse_cost import MAX_PARSE_COST, operand, parse_cost
@@ -80,13 +82,14 @@ def layer_test(target: LayerTarget, var: str, *, name: Callable[[], str], bind: 
         if inheriting and rel:
             def handed(a: str) -> str:
                 # Every route here is topped by an entity placed by hand.
-                whens = [f"WHEN {a}.urn IN {bind(urns)} THEN {code}" for code, urns in (
+                whens = [f"WHEN {_ident_cmp(_pinned_identity(), a, 'IN', bind(urns))} THEN {code}"
+                         for code, urns in (
                     ("'y'", sorted(u for layer, _, us in inheriting if hit(layer) for u in us)),
                     ("'n'", sorted(u for layer, _, us in inheriting if not hit(layer) for u in us)),
                 ) if urns]
                 return f"CASE {' '.join(whens)} ELSE 'x' END"
             tiers.append(_cascade(var, f"_xh{k}", rel, decides=handed,
-                                  tops=lambda a: f"{a}.urn IN {bind(hand_placed)}"))
+                                  tops=lambda a: _ident_cmp(_pinned_identity(), a, "IN", bind(hand_placed))))
     if not curated:
         layers = bind(sorted(spec.layer_ids))
         here = "true" if goal is None else f"{var}.layerAssignment = {bind(goal)}"
@@ -97,7 +100,8 @@ def layer_test(target: LayerTarget, var: str, *, name: Callable[[], str], bind: 
             tiers.append(f"CASE {' '.join(whens)} END")
         if rel:
             def soft(a: str) -> str:
-                whens = ([f"WHEN {a}.urn IN {bind(hand_placed)} THEN 'x'"] if hand_placed else [])
+                whens = ([f"WHEN {_ident_cmp(_pinned_identity(), a, 'IN', bind(hand_placed))} THEN 'x'"]
+                         if hand_placed else [])
                 whens += ([f"WHEN {a}.layerAssignment IN {layers} THEN 'y'"] if goal is None else
                           [f"WHEN {a}.layerAssignment = {bind(goal)} THEN 'y'",
                            f"WHEN {a}.layerAssignment IN {layers} THEN 'n'"])
@@ -160,7 +164,8 @@ def _cascade(var: str, v: str, rel: str, *, decides: Callable[[str], str],
     q, a, x, r, c, e, o, b = (f"{v}{s}" for s in "qaxrceob")
     where = f"ID({a}) <> ID({var})" + (f" AND {tops(a)}" if tops else "")
     routes = (f"[{q} = ({a})-[:{rel}*1..{ANCESTOR_DEPTH}]->({var}) WHERE {where} "
-              f"| [[{x} IN reverse(nodes({q}))[1..] | {x}.urn], {decides(a)} + ''] + []]")
+              f"| [[{x} IN reverse(nodes({q}))[1..] | {_ident_of(_pinned_identity(), x)}], "
+              f"{decides(a)} + ''] + []]")
     decided = f"[{c} IN {routes} WHERE {c}[1] IS NOT NULL]"
     qualifying = (f"[{c} IN {r} WHERE {c}[1] <> 'x' AND NONE({o} IN {r} WHERE "
                   f"size({o}[0]) < size({c}[0]) AND {c}[0][..size({o}[0])] = {o}[0])]")
@@ -174,8 +179,9 @@ def _explicit(x: str, groups: List[Tuple[str, bool, List[str]]], hit: Callable[[
     """Whether ``x``'s explicit entry is a target layer (``hit``); null for no entry."""
     here = sorted(u for layer, _, urns in groups if hit(layer) for u in urns)
     elsewhere = sorted(u for layer, _, urns in groups if not hit(layer) for u in urns)
-    whens = ([f"WHEN {x}.urn IN {bind(here)} THEN true"] if here else []) + (
-        [f"WHEN {x}.urn IN {bind(elsewhere)} THEN false"] if elsewhere else [])
+    ident = _pinned_identity()
+    whens = ([f"WHEN {_ident_cmp(ident, x, 'IN', bind(here))} THEN true"] if here else []) + (
+        [f"WHEN {_ident_cmp(ident, x, 'IN', bind(elsewhere))} THEN false"] if elsewhere else [])
     return f"CASE {' '.join(whens)} END"
 
 
@@ -243,7 +249,8 @@ def _rule_test(x: str, rule: CompiledRule, bind: Bind, k: str) -> str:
         tests.append("(" + " OR ".join(f"{tags} CONTAINS {bind(json.dumps(t))}"
                                        for t in sorted(rule.tags)) + ")")
     if rule.urn_pattern is not None:
-        tests.append(glob_test(f"toStringOrNull({x}.urn)", rule.urn_pattern, bind, k))
+        tests.append(glob_test(f"toStringOrNull({_ident_of(_pinned_identity(), x)})",
+                               rule.urn_pattern, bind, k))
     for field, cmp in rule.comparisons:
         tests.append(compile_comparison(_value(x, field), cmp, bind))
     return "(" + " AND ".join(tests) + ")"
@@ -264,7 +271,7 @@ def _value(x: str, field: str) -> str:
     if field == "type":
         return f"coalesce({x}.type, {_entity_type(x)})"
     if field == "urn":
-        return f"{x}.urn"
+        return _ident_of(_pinned_identity(), x)
     if field in _RESERVED_NODE_KEYS:
         return "null"
     return f"{x}.`{field.replace('`', '``')}`"

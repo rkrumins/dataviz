@@ -33,6 +33,9 @@ import { ContributorTrail } from '@/features/view-filters/components/Contributor
 import { HeartBurstButton } from '@/components/explorer/HeartBurstButton'
 import { SourceKindBadge } from '@/features/view-filters/components/SourceKindBadge'
 import { layersOfViewConfig } from '@/components/templates/fromView'
+import type { SubjectCount } from '@/services/discussionsService'
+import { QuestionCountChip } from '@/features/discussions/QuestionCountChip'
+import { useDiscussionsDrawer } from '@/features/discussions/drawerStore'
 
 // View type theme (label + colours) comes from the SHARED resolver in
 // lib/viewUtils — see viewTypeMeta(). Do not reintroduce a local map: a
@@ -202,6 +205,8 @@ export interface ExplorerViewCardProps {
   onPickPerson?: (userId: string) => void
   /** New or changed since the reader's last visit (see SinceLastVisitBanner). */
   visitMark?: 'new' | 'updated' | null
+  /** Its questions, counted by the list (`useSubjectCounts`); none while the switch is off. */
+  questions?: SubjectCount
 }
 
 // ─── Component ───────────────────────────────────────────────────
@@ -228,6 +233,7 @@ export function ExplorerViewCard({
   hideWorkspaceInScope,
   onPickPerson,
   visitMark,
+  questions,
 }: ExplorerViewCardProps) {
   // Density-derived classes. Compact noticeably reduces vertical rhythm
   // (padding, section margins, suppressed mini preview) so a dense grid
@@ -274,6 +280,9 @@ export function ExplorerViewCard({
           'will-change-transform',
           // Deeper lift + stronger, colored shadow for a more tactile hover.
           'hover:-translate-y-1.5 hover:shadow-xl hover:shadow-black/5 dark:hover:shadow-black/30',
+          // Its "..." menu is portaled out of the card, so the pointer leaving for the
+          // menu ends the hover: hold the lift, or the button would drop away from it.
+          'has-[[aria-expanded=true]]:-translate-y-1.5',
           'hover:bg-black/[0.02] dark:hover:bg-white/[0.02]',
           'transition-[transform,box-shadow,border-color,background-color] duration-200 ease-out',
           isSelected
@@ -357,6 +366,8 @@ export function ExplorerViewCard({
           >
             <button
               type="button"
+              aria-label={`${isSelected ? 'Deselect' : 'Select'} ${view.name}`}
+              aria-pressed={!!isSelected}
               onClick={e => { e.stopPropagation(); onToggleSelect() }}
               className={cn(
                 'w-5 h-5 rounded-md border-2 flex items-center justify-center',
@@ -372,7 +383,7 @@ export function ExplorerViewCard({
         )}
 
         {/* ── Top-right actions (hover reveal) ── */}
-        <div className="absolute top-3 right-3 flex items-center gap-0.5 rounded-lg bg-canvas-elevated/90 border border-glass-border/50 p-0.5 shadow-sm invisible group-hover:visible z-10">
+        <div className="absolute top-3 right-3 flex items-center gap-0.5 rounded-lg bg-canvas-elevated/90 border border-glass-border/50 p-0.5 shadow-sm invisible group-hover:visible has-[[aria-expanded=true]]:visible z-10">
           {isDeleted ? (
             <>
               {onRestore && (
@@ -663,6 +674,9 @@ export function ExplorerViewCard({
               opened it, and how many times. As a sentence on its own line this
               was the loudest text on a shelf of quiet views. */}
           <ViewUsageCounters usage={usage} />
+
+          <QuestionCountChip count={questions}
+            onOpen={() => useDiscussionsDrawer.getState().open({ subject: { type: 'view', id: view.id, name: view.name } })} />
 
           {/* Who shaped it — creator, last editor, last data publisher, each
               once. Hover says what they did and when; a click filters to them. */}

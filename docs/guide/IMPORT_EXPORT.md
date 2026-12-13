@@ -37,8 +37,7 @@ All of these switches are in **Administration → Features**.
 
 Importing and exporting data happens on a **Context View**: open the **Import
 / Export** menu in its header (two arrows — the words show only on very wide
-screens). In the Business view, the same items are under **More** (`⋯`) →
-**File**.
+screens). It is the same menu in the Business and Technical views.
 
 - **Export…** is there whenever **Export graph data** is on — on Published and
   in a draft, with or without version control.
@@ -89,7 +88,8 @@ editing dozens of nodes on the canvas.
    says how many are ahead of it. A multi-GB import takes a while: allow about
    an hour for every 5 million rows.
 8. When it's done, you get a breakdown — how many items are new, updated,
-   deleted, or need fixing — and a preview of the actual rows. Nothing has
+   deleted, or need fixing — and a preview of the actual rows, with each
+   relationship named by its two ends and its type. Nothing has
    touched Published. Choose **Review changes**: the **Changes & Reviews**
    panel opens on **Changes**, listing everything the import put in your draft.
    Up to 20,000 changes are laid out by container. A larger import is counted
@@ -103,10 +103,41 @@ editing dozens of nodes on the canvas.
 **Import another** brings in a second file; each import adds to the same draft.
 If an import fails, **Try again** takes you back to choose the file.
 
+### The simple files
+
+Besides the standard import file, **Import** takes the simpler files the
+Playground starts from — handy when your data is a plain list of things and how
+they connect:
+
+* **things.csv** — `key`, `type`, `name`, and optionally `description` and `tags`
+  (separated by `;`); any other column is a property;
+* **connections.csv** — `from` and `to` (keys of things) and `type`;
+* or one JSON file with `things` and `connections`.
+
+Drop both CSV files at once, or the JSON file. Before anything is sent, the dialog
+says what it found — how many things and connections — and names any type the
+data source's semantic layer doesn't have; those rows would be refused. Types are
+matched by the semantic layer's type names or ids, whatever their case. Each
+thing's `key` becomes its URN (`urn:playground:<key>`, unless the key is already a
+URN), so the next file with the same keys updates the same things.
+
+Both kinds of file become the same rows on the server and are checked the same
+way: one standard, two ways in. **Add more data** in the Playground opens this
+dialog on a graph's Context View, in a draft.
+
 New top-level entities that an import creates are placed in the View's layers,
 so you see them on the canvas straight away. A View that lists its own entities
 draws the first 200 of them; the draft bar's **+N new** chip says how many more
 there are and opens **Changes**, which lists every one.
+
+In a View that shows entities by type, **Add more data** places only what no
+layer's rule already shows. **Replace** places everything it adds, because what
+a View has placed is what its next Replace may delete and what its export takes.
+So a Replace from the View doesn't remove what an earlier Add more added there,
+and is refused while the View has nothing placed.
+
+A View opens with 2,000 of what it places. The rest load from each column's
+**Load more**, and each column's total counts them.
 
 ### Editing an export offline
 
@@ -171,7 +202,8 @@ stored as `2026-11-18`, and a date with a time in UTC as
 A `urn` you give a new item is kept on it, and finds it again on the next
 import. A new row needs one: a row with only an `entity_id` you made up for the
 file is refused, because the next import couldn't find what it made and would
-make it again.
+make it again. An edge to a new row that was refused is refused too, saying
+which row (`end_refused`): fix that row, and the edge imports with it.
 
 ### Matching rows to existing items
 
@@ -187,6 +219,7 @@ file from any language.
 | **Entity ID** | its `entity_id`, else its `urn`, else a field its type matches imports by, else a unique qualified name | The file is an export of this data, edited (the default) |
 | **URN** | its `urn` alone (or an `entity_id` of this graph) | Another system names its items by urn, as DataHub does |
 | **A property** | its value of a property you name, such as `external_id` | Another system gives each item an id of its own, kept in a property |
+| **A property**, with **Rows without it: find them by their urn** | its value of the property; a row without it, or whose value no item holds yet, by its `urn` | As above, but some rows have no such id (a top-level container), or the data was first loaded by urn |
 
 **Entity ID — an export, edited.** The example above. Each exported row's
 `entity_id` finds its item, and a new row is found by its `urn`.
@@ -223,8 +256,26 @@ just `prop.external_id` and the column that changed — `E-1001` with a new
 `prop.owner` — changes that column and nothing else, and a table someone added
 in the app with its own `external_id` is found by it, not made twice.
 
-The choice marked **default** is the data source's. A workspace admin sets it on
-the data source's **Versioning** tab, under **Imports**. A fork can't match by a
+**Rows without the property.** Some rows don't carry it. Here the ERP's file
+starts with the domain that holds its tables, which has a urn but no
+`external_id`:
+
+| kind | urn | prop.external_id | entityType | displayName |
+| --- | --- | --- | --- | --- |
+| node | `urn:erp:sales` | | Domain | Sales |
+| node | | E-1001 | Table | orders |
+
+By **A property** alone, the `Sales` row is refused, and so is every edge to it.
+Tick **Rows without it: find them by their urn**: `Sales` is then found by its
+urn, and `orders` by its `external_id`. The same goes for items first loaded by
+urn, or made in the app, which never had the property: a row whose value no item
+holds yet is found by its urn too. An item found by its urn keeps its id and
+takes the row's value, so the next import finds it by the property.
+
+The choice marked **default** is the one in force for the data source: [Match
+rows by](/guide/versioned-graph-settings#imports-identifier). A workspace admin sets it in the data source's
+settings (**Open settings** on its **Versioning** tab, under **Imports**), or for
+the whole workspace on its **Versioned graphs** tab. A fork can't match by a
 property yet, so where its parent's default is a property, a fork's is
 **Entity ID**, and the dialog says so. The property the data source identifies
 its items by is the exception: it holds their urn, so a fork matches by it as
@@ -233,8 +284,10 @@ its parent does.
 - **A row nothing matches** becomes a new item. Its id is made from the key that
   should have found it, so importing the file again finds it rather than making
   it twice.
-- **A row with no key at all** (no urn, and no value of the property) is refused,
-  saying so: give it one.
+- **A row with no key the choice reads** is refused, saying so: by **URN**, a
+  row with no urn; by **A property**, a row with no value of it, even with a
+  urn. Tick **Rows without it: find them by their urn** to find those by their
+  urn instead.
 - **Only the columns a row carries change.** A file of `external_id` and one
   changed column updates that column on those items and leaves everything else
   as it is. A row that changes nothing writes nothing.
@@ -251,7 +304,7 @@ its parent does.
 | Mode | What it does | Use it when |
 | --- | --- | --- |
 | **Add & update** | Creates new items and updates the ones that match. Never deletes anything. | The safe default — you're adding or correcting data. |
-| **Replace (authoritative)** | Treats the file as the *complete* picture of the View you're importing from: its entities missing from the file are deleted. The rest of the data source is untouched. A replace that would delete most of what it covers and create most of it again (a file whose rows don't match the graph's items) is stopped before it deletes anything. | You're re-uploading a full, canonical export of the View and want it to match exactly. |
+| **Replace (authoritative)** | Treats the file as the *complete* picture of the View you're importing from: its entities missing from the file are deleted, with their edges. The rest of the data source is untouched. It never deletes what the file names. A replace that would delete most of what it covers and create most of it again (a file whose rows don't match the graph's items) is stopped before it deletes anything. | You're re-uploading a full, canonical export of the View and want it to match exactly. |
 
 > **Warning:** Replace mode can delete data. {brand} always shows you the exact
 > count before you publish, but double-check your file is complete before
@@ -263,8 +316,31 @@ Most often the file names its items another way: try again with another **Match
 existing items by**. If the file really replaces most of what's there, choose
 **Replace anyway**: the file is imported again into the same draft, its
 deletions included, for you to review before you publish. The
-data source's **Versioning** tab shows the limits the guard uses, and a workspace
-admin can change them there.
+data source's settings (**Open settings** on its **Versioning** tab, under
+**Imports**) show the limits the guard uses, and a workspace admin can change
+them there.
+
+**What a replace never deletes.** An item a row of the file names stays, even
+when that row is refused, and so does every item an edge row names as an end. A
+refused delete row keeps only the item it matched: it meant to delete what it names. An item
+the replace does delete takes its edges with it, in the same change.
+
+**Delete only items that have this property.** With **A property**, a replace
+deletes anything the file leaves out, including items made in the app or by
+another source, which never had the property. Tick **Delete only items that have
+this property** to delete only the items that hold it. The others stay, with
+their edges, except an edge to an item the replace deletes, which goes with that
+item.
+
+**When rows are refused,** a replace deletes nothing, and the file's other rows
+wait on your draft. The dialog lists the refused rows grouped by reason, each
+reason with what to do. Fix them and choose **Try again**, or choose **Import
+the rest anyway**: the replace goes on without them, and its deletions are
+staged on your draft. When the refused rows have a urn but not the property you
+match by, the dialog also offers **Find them by their urn**: the file is
+imported again into the same draft, with **Rows without it: find them by their
+urn** ticked. In a graph of 1,000 items or more, such a replace stops sooner,
+once its first rows find almost nothing, and offers the same button.
 
 ### Working beside other drafts
 
@@ -273,8 +349,12 @@ each in a draft of their own. When one publishes, the others' drafts are behind
 the published graph: **Pull latest** brings its changes into yours, merging them
 field by field, and asks you to choose only where you both changed the same
 field. A connector whose import publishes itself does the same on its own: it
-pulls the latest and publishes, and waits for a person only on such a conflict.
-What others published meanwhile is kept, however large the import.
+pulls the latest and publishes. Its draft waits for a person on such a conflict,
+on rows it refused (unless it was told to go on without them), when the
+published graph kept moving through three pulls, or on any other reason the
+publish was refused. An import that changed nothing has nothing to publish: it
+says *unchanged*, and that is a success. What others published meanwhile is
+kept, however large the import.
 
 Because an import lands on a draft, nothing is final until you publish or it's
 merged through review — you can inspect, adjust, or abandon it like any other
@@ -347,6 +427,7 @@ not be in it.
 | --- | --- |
 | **Excel**: 1,048,575 rows per sheet (Nodes and Edges) | Excel's own limit. A larger export offers CSV instead, before anything downloads. |
 | **Import**: 10 GB per CSV, TSV or NDJSON file; 100 MB per JSON or Excel file | A JSON or Excel file is read whole. A larger file can be split and imported in parts, each adding to the same draft. |
+| **Rows per import**: none by default; 200,000 in the Playground unless its administrator chose otherwise | The Playground is shared by everyone. A file with more rows stops before anything is published, and the dialog says the limit. |
 | **Export**: 50 GB per file | Preparing one that size takes hours. |
 | **Several exports at once** | Exports take turns on the server. One being prepared waits in the queue, and the dialog shows how many are ahead of it. A data source without version control runs two exports at a time on each server: another waits for up to 15 minutes, then fails; try again later. |
 
@@ -479,6 +560,29 @@ on, and the data source's panel offers **Finish importing views**. Going back
 to **Target**, or choosing the same file again, even in another browser, shows
 the data source the package made: **Next** follows its copy, and **Make another
 copy** makes a further one of your own, independent of it.
+
+#### Promoting from dev to UAT to prod
+
+A package keeps what you built: every entity and relationship keeps its id from
+one environment to the next, with its urn, name and properties, and the View
+keeps its own id, so importing it again updates it rather than making a copy.
+To promote:
+
+1. In dev, export the View with its data.
+2. In UAT, import the package into the data source with **Update**. Review the
+   draft it makes, then publish it.
+3. Export from UAT and import into prod the same way.
+
+Importing the same package again changes only what changed. Some things don't
+travel:
+
+- **Deletions.** A package only adds and updates. Delete in UAT or prod what
+  you deleted in dev.
+- **What sits above a View's entities.** A package of one View carries what the
+  View places. The containers above them come only with a package of the whole
+  data source.
+- **References to other Views.** A View that reads another View's entities
+  needs that View imported too.
 
 To bring in just the View — for example where the data is already there —
 choose **View only** on the File step. Into a data source here, a package of

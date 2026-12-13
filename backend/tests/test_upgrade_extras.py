@@ -17,7 +17,6 @@ import sys
 import uuid
 
 import pytest
-from alembic.util import to_tuple
 
 from backend.app.db import schema_plan
 from backend.app.db.engine import _alembic_config
@@ -26,6 +25,12 @@ from backend.app.db.engine import _alembic_config
 def _script():
     from alembic.script import ScriptDirectory
     return ScriptDirectory.from_config(_alembic_config())
+
+
+def _below(script, head):
+    """The revisions just below ``head``: its one parent, or a merge's several."""
+    down = script.get_revision(head).down_revision
+    return [down] if isinstance(down, str) else list(down)
 
 
 def _plan(stamped, **kw):
@@ -41,13 +46,14 @@ def test_the_plan_says_what_an_upgrade_would_do():
     assert _plan([head])["verdict"] == "up_to_date"
     assert _plan([], virgin=True)["verdict"] == "fresh_install"
 
-    behind = _plan(list(to_tuple(script.get_revision(head).down_revision)))
+    behind = _plan(_below(script, head))
     assert behind["verdict"] == "upgrade" and behind["wouldRun"] == [head]
 
-    # #670's stamp: placed exactly, then everything the heads need that it doesn't have.
-    placed = _plan(["20261116_1200_graph_watch"])
-    assert placed["placement"]["stamps"] == ["20261113_1400_gv_ps_candidate"]
-    have = schema_plan.ancestors(script, ["20261113_1400_gv_ps_candidate"])
+    # Dev's stamp: placed exactly, at what both ways it can have come about ran, then everything the
+    # heads need that it doesn't have.
+    placed = _plan(["20261119_1200_merge_members_set"])
+    assert placed["placement"]["stamps"] == ["20261118_1000_member_sets", "20261119_1100_gv_change_sets"]
+    have = schema_plan.ancestors(script, ["20261118_1000_member_sets", "20261119_1100_gv_change_sets"])
     assert set(placed["wouldRun"]) == {r.revision for r in script.walk_revisions()} - have
     assert placed["wouldRun"][-1] == head                   # ancestors first
 
@@ -58,7 +64,7 @@ def test_the_plan_says_what_an_upgrade_would_do():
 
 def test_the_plan_holds_a_shared_database_to_main():
     script = _script()
-    behind = list(to_tuple(script.get_revision(script.get_current_head()).down_revision))
+    behind = _below(script, script.get_current_head())
     branch = ("claude/x at abc", False)
     assert _plan(behind, shared=True, built=branch)["verdict"] == "refused"
     assert _plan([script.get_current_head()], shared=True, built=branch)["verdict"] == "up_to_date"
@@ -114,6 +120,7 @@ def test_the_plan_is_what_the_job_then_does(scratch_db):
     assert _job(scratch_db, "upgrade").returncode == 0
     assert json.loads(_job(scratch_db, "plan", "--json").stdout)["verdict"] == "up_to_date"
 
+    # Behind head, with several lines to run: the last of #670's own.
     _sql(scratch_db, "UPDATE alembic_version SET version_num = '20261116_1200_graph_watch'")
     plan = json.loads(_job(scratch_db, "plan", "--json").stdout)
     out = _job(scratch_db, "upgrade")
@@ -187,8 +194,10 @@ def test_a_backup_is_made_only_when_an_upgrade_would_change_something(scratch_db
     assert list(tmp_path.iterdir()) == []
 
     # Behind its head: dumped, readable, named for where the upgrade takes it.
-    _sql(scratch_db, f"UPDATE alembic_version SET version_num = '{min(script.get_revision(head).down_revision)}'")
-    _sql(scratch_db, "INSERT INTO alembic_version VALUES ('20261119_1300_merge_member_sets')")
+    below = _below(script, head)
+    _sql(scratch_db, f"UPDATE alembic_version SET version_num = '{below[0]}'")
+    for revision in below[1:]:
+        _sql(scratch_db, f"INSERT INTO alembic_version VALUES ('{revision}')")
     out = _job(scratch_db, "backup", "--dir", str(tmp_path), "--keep", "2")
     assert out.returncode == 0, out.stderr[-2000:]
     [dump] = list(tmp_path.glob("*.dump"))
@@ -250,7 +259,7 @@ def test_the_admin_schema_status_reads_the_database_live(scratch_db, monkeypatch
     assert {"stamped", "ran"} & {h["kind"] for h in status["history"]}
 
     # Another build's stamp: shown, with where the upgrade would place it and what it would run.
-    _sql(scratch_db, "UPDATE alembic_version SET version_num = '20261116_1200_graph_watch'")
+    _sql(scratch_db, "UPDATE alembic_version SET version_num = '20261119_1200_merge_members_set'")
     status = schema_status()
-    assert not status["atHead"] and status["plan"]["placement"]["stamps"] == ["20261113_1400_gv_ps_candidate"]
+    assert not status["atHead"] and status["plan"]["placement"]["stamps"] == ["20261118_1000_member_sets", "20261119_1100_gv_change_sets"]
     assert status["plan"]["wouldRun"][-1] == head

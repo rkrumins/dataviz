@@ -153,7 +153,7 @@ function WhatIKnow({ brief, onAsk, children }: {
                                  data-floating-layer="" {...keyboardScopeProps('ai-chat')} tabIndex={-1}
                                  // Focus the card itself, not its first link: it is read before anything in it is used.
                                  onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement | null)?.focus() }}
-                                 className="z-[70] flex max-h-[min(36rem,75vh)] w-[min(26rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-xl border border-glass-border bg-canvas-elevated shadow-2xl shadow-black/25 focus:outline-none">
+                                 className="z-[70] flex max-h-[min(36rem,75vh,var(--radix-popover-content-available-height))] w-[min(26rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-xl border border-glass-border bg-canvas-elevated shadow-2xl shadow-black/25 focus:outline-none">
                     {brief.data ? (
                         <ContextCard variant="popover" brief={brief.data} onAsk={(q) => { setOpen(false); onAsk(q) }} />
                     ) : brief.isError ? (
@@ -199,7 +199,7 @@ function HistoryMenu({ dataSourceId }: { dataSourceId?: string }) {
             <Popover.Portal>
                 <Popover.Content align="end" sideOffset={6} collisionPadding={12} aria-label="Your conversations"
                                  data-floating-layer="" {...keyboardScopeProps('ai-chat')}
-                                 className="z-[70] flex max-h-[min(28rem,70vh)] w-[min(20rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-xl border border-glass-border bg-canvas-elevated shadow-2xl shadow-black/25">
+                                 className="z-[70] flex max-h-[min(28rem,70vh,var(--radix-popover-content-available-height))] w-[min(20rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-xl border border-glass-border bg-canvas-elevated shadow-2xl shadow-black/25">
                     <div className="border-b border-glass-border px-3 py-2 text-2xs font-semibold uppercase tracking-wider text-ink-muted">
                         Your conversations
                     </div>

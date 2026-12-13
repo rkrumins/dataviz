@@ -250,14 +250,29 @@ class ContentionExhausted(LockBusy):
 
 class ChangeListBusy(_HttpMapped, RuntimeError):
     """A statement building a change list (or the history calendar) ran past
-    ``GRAPHVER_CHANGE_INDEX_STATEMENT_TIMEOUT_MS`` and Postgres cancelled it. Answered as a busy
-    store the reader may retry, not as the database being down (the generic 503)."""
+    ``GRAPHVER_CHANGE_INDEX_STATEMENT_TIMEOUT_MS`` and Postgres cancelled it — or a reader waited
+    ``GRAPHVER_CHANGE_LIST_ANSWER_SECS`` for a list still being built, which goes on. Answered as
+    a busy store the reader may retry, not as the database being down (the generic 503)."""
 
     status_code = 503
 
     def __init__(self, retry_after: int = 5):
         super().__init__("this list is taking too long to prepare; try again in a moment",
                          {"type": "change_list_busy", "retryable": True},
+                         {"Retry-After": str(retry_after)})
+
+
+class GraphReadBusy(_HttpMapped, RuntimeError):
+    """A read of a graph from Postgres (while FalkorDB holds no version of it) ran past the
+    New-version builds' statement limit, and Postgres cancelled it: answered as a busy store the
+    reader may retry, so one large graph's reads never hold the connection pool from everyone's."""
+
+    status_code = 503
+
+    def __init__(self, retry_after: int = 2):
+        super().__init__("this graph is taking too long to read while it is being prepared; try "
+                         "again in a moment",
+                         {"type": "graph_read_busy", "retryable": True},
                          {"Retry-After": str(retry_after)})
 
 
@@ -268,6 +283,16 @@ class JobActive(_HttpMapped, RuntimeError):
     def __init__(self, job_id: str, message: str = "a job is already running on this branch"):
         self.job_id = job_id
         super().__init__(message, {"type": "job_active", "jobId": job_id})
+
+
+class UndoRefused(_HttpMapped, RuntimeError):
+    """A bulk property job that can't be undone, and why (``type``): it is published
+    (``job_published``, 409), undone already (``already_undone``, 409, the undo's ``jobId``), wrote
+    nothing (``nothing_to_undo``, 422), or is an undo itself (``undo_of_undo``, 422)."""
+
+    def __init__(self, code: str, message: str, status_code: int = 409, job_id: Optional[str] = None):
+        self.code, self.status_code = code, status_code
+        super().__init__(message, {"type": code, **({"jobId": job_id} if job_id else {})})
 
 
 class CurationAtRisk(_HttpMapped, RuntimeError):
@@ -508,6 +533,25 @@ class UniqueViolation(_HttpMapped, RuntimeError):
              "total": len(self.violations)})
 
 
+class FieldViolation(_HttpMapped, RuntimeError):
+    """A publish would give entities or relationships property values their type's fields refuse
+    — not of the field's type, not one of its allowed values — or leave a required field without
+    one: refused, naming each entity or relationship, field and value (the first 100), how many in
+    all (``total``), and per entity or relationship type (``entityKind``), field and rule how many
+    and which (``byField``: ``count``, and ``ids`` as a bulk property job names them, up to 20,000,
+    ``idsComplete`` when that is all). ``found``: the publish's :class:`~.ontology.FieldFindings`."""
+
+    def __init__(self, found):
+        self.violations = list(found.examples)
+        first = self.violations[0] if self.violations else {}
+        n = found.total
+        super().__init__(
+            f"{n} {'value breaks' if n == 1 else 'values break'} the fields their types define — "
+            f"{first.get('name') or first.get('entity_id')}: {first.get('reason')}",
+            {"type": "field_violation", "violations": self.violations[:100], "total": n,
+             "byField": found.by_field()})
+
+
 class EdgeEndsMissing(_HttpMapped, ValueError):
     """An edge create named no source or no target: stored, it would read as a node."""
 
@@ -579,7 +623,8 @@ class ReviewRequired(_HttpMapped, RuntimeError):
 
 class DraftPruned(_HttpMapped, RuntimeError):
     """A read of a closed draft's changes after they were removed. A merged or abandoned draft keeps
-    them for the retention window (Admin → Infrastructure → Versioned graphs → Draft retention);
+    them for the retention window (Keep closed drafts' changes for, ``drafts.keepClosedDays``: Admin →
+    Versioned graphs → Settings → Drafts & history);
     after it, only the draft's record stays: its name, owner, commits and review. A merged draft's
     changes are in ``main``, in the commit it landed as."""
 
@@ -663,13 +708,13 @@ class PartialMergeUnsupported(_HttpMapped, RuntimeError):
 
 HTTP_MAPPED = (BranchNotOpen, MainWriteForbidden, NotDraftOwner, DraftRoleRequired, SelfReview,
                PersonRequired, GroupsUnavailable, IneligibleMember, ServiceAccountMember, HeadMoved,
-               LockBusy, ChangeListBusy, RevisionUnsupported, RevisionTooFar, RevisionReadOnly,
-               JobActive, CurationAtRisk, MassDeleteBlocked, ForkLimit, NotAFork, LiveForks,
+               LockBusy, ChangeListBusy, GraphReadBusy, RevisionUnsupported, RevisionTooFar, RevisionReadOnly,
+               JobActive, UndoRefused, CurationAtRisk, MassDeleteBlocked, ForkLimit, NotAFork, LiveForks,
                ForkNotRestorable, GraphMoved, ProjectionNotAdopted, ProjectionAlreadyAdopted,
                ProjectionPassInFlight, ProjectionKeyInUse,
                ProjectionKeyInvalid, PublishRequired, GraphNotWritable, VersionConflict,
                AmbiguousSpelling, NotAnEdge, StagedChangesUnsaved, SelfMerge, ReviewRequired,
                IneligibleOwner, ForkUpdateConflicts, ResolutionsWithoutConflict, ForkNotUpToDate,
                CrossesUpdate, AmbiguousUrn, EntityExists, EdgeEndsMissing, UniqueViolation,
-               DraftPruned, DecisionConflict, ReviewIncomplete, ChangesRejected, NothingAccepted,
+               FieldViolation, DraftPruned, DecisionConflict, ReviewIncomplete, ChangesRejected, NothingAccepted,
                PartialMergeUnsupported, ChangesRequested)

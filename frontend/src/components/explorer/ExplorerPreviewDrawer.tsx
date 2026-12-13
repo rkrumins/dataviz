@@ -20,6 +20,10 @@ import { ViewActivityDrawer } from '@/components/views/ViewActivityDrawer'
 import { EditDetailsPanel } from '@/components/views/EditDetailsPanel'
 import { ViewUsageDetails } from './ViewUsage'
 import { ViewBuiltOn } from '@/components/views/ViewBuiltOn'
+import { WhoToAsk } from '@/features/discussions/WhoToAsk'
+import { QuestionsButton } from '@/features/discussions/QuestionsButton'
+import { useFeature } from '@/store/features'
+import { useDiscussionsDrawer } from '@/features/discussions/drawerStore'
 import { useViewUsage } from '@/hooks/useContentInsights'
 import { Link } from 'react-router-dom'
 import { createPortal } from 'react-dom'
@@ -338,6 +342,8 @@ export function ExplorerPreviewDrawer({
 }: ExplorerPreviewDrawerProps) {
   const [activityOpen, setActivityOpen] = useState(false)
   const [editMode, setEditMode] = useState(!!initialEditMode)
+  const conversations = useFeature('conversationsEnabled')
+  const openQuestions = useDiscussionsDrawer((s) => s.open)
   // Reset edit mode when the drawer opens for a (possibly different) view or the
   // caller's intent changes — pencil opens in edit mode, a click opens in view mode.
   useEffect(() => {
@@ -600,6 +606,9 @@ export function ExplorerPreviewDrawer({
                       displayName={view.createdByName ?? null}
                       email={view.createdByEmail ?? null}
                       avatarId={view.createdByAvatarId}
+                      onAsk={conversations && view.createdBy ? () => openQuestions({
+                        subject: { type: 'view', id: view.id, name: view.name }, compose: true, recipients: [view.createdBy!],
+                      }) : undefined}
                     >
                       <div
                         tabIndex={0}
@@ -636,6 +645,10 @@ export function ExplorerPreviewDrawer({
                     </PersonHoverCard>
                   )}
 
+                  {/* Who to ask about it — its owners and the people behind its data. Nothing
+                      while conversations are off. */}
+                  {conversations && <WhoToAsk subject={{ type: 'view', id: view.id, name: view.name }} variant="strip" />}
+
                   {/* Everyone else who shaped it — last editor, last data
                       publisher — at a glance, without opening the dates. Only
                       when there is someone besides the creator shown above. */}
@@ -661,12 +674,21 @@ export function ExplorerPreviewDrawer({
                         className="h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform group-open/dates:rotate-90"
                       />
                       See all details
-                      {/* The gist, so the fold costs nothing at a glance. */}
-                      {view.updatedAt && (
-                        <span className="ml-1 truncate font-normal text-ink-muted/70 group-open/dates:hidden">
-                          updated {timeAgo(view.updatedAt)}
-                        </span>
-                      )}
+                      {/* The gist, so the fold costs nothing at a glance: the last
+                          change of either kind, as the cards, the sorts and the
+                          stale badge read it; the tip tells the two apart. */}
+                      {view.updatedAt && (() => {
+                        const dataAt = view.dataUpdatedAt ?? null
+                        const changedAt = dataAt && dataAt > view.updatedAt ? dataAt : view.updatedAt
+                        return (
+                          <HoverTip
+                            className="ml-1 min-w-0 truncate group-open/dates:hidden"
+                            label={`Settings edited ${timeAgo(view.updatedAt)} · ${dataAt ? `Data updated ${timeAgo(dataAt)}` : 'No published data changes yet'}`}
+                          >
+                            <span className="truncate font-normal text-ink-muted/70">updated {timeAgo(changedAt)}</span>
+                          </HoverTip>
+                        )
+                      })()}
                     </summary>
                     <div className="space-y-3 pt-3">
                   {/* THE TYPE IS ALREADY THE PILL BESIDE THE TITLE, and the
@@ -832,6 +854,12 @@ export function ExplorerPreviewDrawer({
                 >
                   <History className="h-4 w-4" /> Activity
                 </button>
+                {conversations && (
+                  <QuestionsButton
+                    subject={{ type: 'view', id: view.id, name: view.name }}
+                    className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 border border-glass-border text-sm font-medium text-ink-muted hover:text-ink hover:border-indigo-500/30 transition-colors"
+                  />
+                )}
               </div>
               {/* Secondary actions row */}
               <div className="flex items-center gap-2">

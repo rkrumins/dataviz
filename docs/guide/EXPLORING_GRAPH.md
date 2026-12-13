@@ -189,7 +189,7 @@ trace shows — N rows, open or not*, or, while the trace is still landing,
 | --- | --- |
 | **CSV** | One row per entity the trace shows — seed, upstream, downstream or both, its hops each way, the layer it is drawn in, where it sits, and which of your seeds reach it. Where it sits is its parent (`parentUrn`, `parentName`, `parentType`) and every container from the top down to it (`path` as names, `A / B`; `pathUrns` as URNs, `a; b`); both are empty for an entity at the top of the graph. Closed cards are included; the containers are each row's path, not rows of their own. Opens in any spreadsheet. |
 | **JSON** | The same entities and the flows between them, with the question that found them (the seeds and how far each way), so a script can ask it again. |
-| **Everything it reaches…** | The complete trace, worked out on the server: your starting entities and what is inside them (two levels down), every source and consumer, inside this view or not, however many, each with its parent and path as in the CSV above (not its layer: it may not be in this view). Choose CSV, NDJSON or JSON, and **Include the flows between them** if you want the lineage itself as well (a second file, or part of the JSON). The panel shows how far it has got; close it and ask again later, and it carries on where it was. |
+| **Everything it reaches…** | The complete trace, worked out on the server: your starting entities and what is inside them (two levels down), every source and consumer, inside this view or not, however many, each with its parent and path as in the CSV above (not its layer: it may not be in this view), unless you clear **Parent and path columns** (remembered for the next one). Choose CSV, NDJSON or JSON, and **Include the flows between them** if you want the lineage itself as well (a second file, or part of the JSON). The panel shows how far it has got; close it and ask again later, and it carries on where it was. |
 | **Save as view…** | A view of its own of what the trace shows — your starting entities with everything inside them, and everything they reach on the sides you're reading — as a subset of the view you traced in: its layers, each entity where that view places it, including what someone placed there by hand. See [Keep a narrowing as a view](#keep-a-narrowing-as-a-view). |
 | **Save trace** | Keeps the trace in this browser, with what it found. |
 
@@ -398,14 +398,16 @@ the view itself.
 | Stop the off-screen partner lists opening | **Appearance → Off-screen partners** off (a small hint shows instead) |
 | Hide alerts about links to entities outside the view | **Missing Connections → Missing-link alerts** off |
 | Make rows, icons and badges smaller | **Canvas → Density** (**Minimal**, **Compact**, **Comfortable** or **Spacious**) and **Display options**. **Minimal** puts each entity on one line — its identifier after the name in the Technical view, display-rule chips as coloured dots — so about three times as many rows fit |
+| Name a relationship's ends without where they sit | **Relationships → Where ends sit → Show where each end sits** off: drawers, the Edge Explorer, linking, Review & Save, change lists and reviews show each end's name only. **In the tip on a hovered line** turns the containers off in the hover tip alone. Both are on by default, and **Preferences → Relationships** has the same switches |
 
 The lineage settings work only while **Lineage** in the header is on; when it's
-off, the menu says *Turn on Lineage to adjust edge appearance*. A trace draws
+off, the menu says *Turn on Lineage to adjust edge appearance*. **Relationships**
+works with Lineage on or off. A trace draws
 every line it walks, whatever **Edge Density** is set to. In the Business view,
 **Display** keeps the canvas settings, **How many lines** (Edge Density, in plain
 words: **On hover**, **Adaptive** or **All lines**), **Line weight**, **Lineage colours**,
-**Missing-link alerts** and **Highlight lines that point back**; the rest are
-the Technical view's.
+**Missing-link alerts**, **Highlight lines that point back** and **Relationships**;
+the rest are the Technical view's.
 
 Lines that point back follow each relationship's stored direction, the same one
 the arrowheads show. A trace keeps its own colours, and a line standing for

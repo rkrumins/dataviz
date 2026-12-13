@@ -9,10 +9,9 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowRight, Gauge, MessageSquareText, Plus, ShieldCheck, Workflow, X } from 'lucide-react'
-import { Button, IconButton, Skeleton } from '@/components/ui/primitives'
+import { Button, ConfirmDialog, IconButton, Skeleton } from '@/components/ui/primitives'
 import { DateTime } from '@/components/ui/DateTime'
 import { useAppNotifications } from '@/components/ui/notifications'
-import { ConfirmDialog } from '@/components/admin/AdminInfrastructure/ConfirmDialog'
 import { Field, FieldGrid, SelectField, TextField } from '@/components/admin/sso/settings/ui'
 import { SsoCard } from '@/components/admin/sso/ui/SsoCard'
 import { ErrorBanner } from '@/components/admin/sso/tabs/ErrorBanner'
@@ -187,11 +186,12 @@ function AssistantForm({ settings, connections }: { settings: AiSettings; connec
 
             {confirming && (
                 <ConfirmDialog
+                    open
+                    onOpenChange={(open) => { if (!open) setConfirming(false) }}
                     title="Save the assistant settings"
                     confirmLabel="Save"
                     pending={save.isPending}
                     error={save.error ? (save.error as Error).message : null}
-                    onClose={() => setConfirming(false)}
                     onConfirm={() => save.mutate(undefined, { onSuccess: () => setConfirming(false) })}
                 >
                     {widening.length > 0 && (

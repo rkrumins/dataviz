@@ -19,7 +19,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
-  AlertTriangle, ArrowUpRight, CheckCircle2, ChevronsDownUp, ChevronsUpDown, CircleAlert, Code2, Layers,
+  AlertTriangle, ArrowRight, ArrowUpRight, CheckCircle2, ChevronsDownUp, ChevronsUpDown, CircleAlert, Code2, Layers,
   ListFilter, ListTree, Navigation, Search, SearchX, Trash2, X,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -48,10 +48,14 @@ import { useExpandableRows, type RowLevel } from '@/hooks/useExpandableRows'
 import { ExportMenu, type ExportDetail } from '@/features/versioning/components/ExportMenu'
 import { TreeView, type TreeRowFrame } from '@/features/versioning/components/TreeView'
 import { useChangeListLayout } from '@/features/versioning/hooks/useChangeListLayout'
+import { ChangeKindTag } from '../DropHint'
+import { NO_REACH, ONLY_THIS_VIEW, dataTagText, type DataReach } from '../changeKind'
 import { useReviewTree } from '@/features/versioning/hooks/useReviewTree'
 import { pathOf, treeIdOf } from '@/features/versioning/model/reviewTree'
 import type { ChangeTreeItem } from '@/services/versioningApiService'
 import { canvasPlacement } from './canvasLookup'
+import { useEndpointPaths } from '@/components/panels/relationship/useEndpointPaths'
+import { RelationshipEnds, RelationshipIcon, RelationshipSub } from '@/components/panels/shell/RelationshipEnds'
 
 /** A row closed: its name, and under it what it does. */
 const ROW_HEIGHT = 58
@@ -205,7 +209,7 @@ export function ReviewFilterBar({ index, filter, onChange, shown, attention, onD
 
 const domId = (key: string) => `review-row-${key}`
 
-export function ReviewExplorer({ index, rows, narrowed = false, selected, onSelect, problemIds, onDiscard, onReveal, onStepThrough, onClearFilter, searchRef, disabled }: {
+export function ReviewExplorer({ index, rows, narrowed = false, selected, onSelect, problemIds, onDiscard, onReveal, onStepThrough, onClearFilter, searchRef, disabled, reach = NO_REACH }: {
   index: ReviewIndex
   /** The groups shown, as indices into `index.groups`. */
   rows: number[]
@@ -222,6 +226,8 @@ export function ReviewExplorer({ index, rows, narrowed = false, selected, onSele
   onClearFilter: () => void
   searchRef?: RefObject<HTMLInputElement | null>
   disabled?: boolean
+  /** Who a data change reaches beyond this view. */
+  reach?: DataReach
 }) {
   const { groups } = index
   // Top-down (unless filtered): each change under its container, as the canvas places it.
@@ -357,7 +363,7 @@ export function ReviewExplorer({ index, rows, narrowed = false, selected, onSele
               return (
                 <ReviewRow id={f.domId} group={g} level={f.level} current={f.current}
                   onToggle={f.onToggle} onLevel={f.onLevel} onFocus={f.onFocus}
-                  setsize={f.setsize} posinset={f.posinset} heading={headingLabel(headingOf(g))}
+                  setsize={f.setsize} posinset={f.posinset} heading={headingLabel(headingOf(g))} reach={reach}
                   depth={f.depth} lead={f.lead} inside={f.inside}
                   attention={needsAttention(g, problemIds)} problemIds={problemIds}
                   onReveal={onReveal} onDiscard={() => { if (!disabled) onDiscard(g.changes.map((c) => c.id)) }} disabled={disabled} />
@@ -377,6 +383,8 @@ export function ReviewExplorer({ index, rows, narrowed = false, selected, onSele
                   style={{ height: HEADING_HEIGHT, transform: `translateY(${v.start}px)` }}>
                   <span className="text-[10.5px] font-semibold uppercase tracking-wider text-ink-muted/80 truncate">{item.heading}</span>
                   <span className="text-[10.5px] text-ink-muted/70 tabular-nums">{item.count.toLocaleString()}</span>
+                  {/* What a run of changes changes: the data, or only this view. */}
+                  <ChangeKindTag kind={item.view ? 'view' : 'data'} reach={reach} className="ml-auto min-w-0 mb-px" />
                 </div>
               )
             }
@@ -389,7 +397,7 @@ export function ReviewExplorer({ index, rows, narrowed = false, selected, onSele
                   onToggle={() => { onSelect(key); expand.toggle(key) }}
                   onLevel={(l) => expand.setLevel(key, l)}
                   onFocus={() => onSelect(key)}
-                  setsize={rows.length} posinset={item.row + 1} heading={headingLabel(headingOf(g))}
+                  setsize={rows.length} posinset={item.row + 1} heading={headingLabel(headingOf(g))} reach={reach}
                   attention={needsAttention(g, problemIds)} problemIds={problemIds}
                   path={pathNames(g)} onShowInTree={topDown ? () => showInTree(g) : undefined}
                   onReveal={onReveal} onDiscard={() => discard(key)} disabled={disabled} />
@@ -403,7 +411,7 @@ export function ReviewExplorer({ index, rows, narrowed = false, selected, onSele
   )
 }
 
-type ListItem = { key: string; heading: string; count: number; row: -1 } | { key: string; heading: null; count: 0; row: number }
+type ListItem = { key: string; heading: string; count: number; row: -1; view: boolean } | { key: string; heading: null; count: 0; row: number }
 
 /** Headings and rows, in order — a heading before each run of one type — and each row's item. */
 function listItems(rows: readonly number[], groups: readonly ReviewGroup[]): { items: ListItem[]; itemOf: number[] } {
@@ -416,7 +424,7 @@ function listItems(rows: readonly number[], groups: readonly ReviewGroup[]): { i
     const h = headingOf(g)
     if (h !== last) {
       headingAt = items.length
-      items.push({ key: `heading:${h}`, heading: headingLabel(h), count: 0, row: -1 })
+      items.push({ key: `heading:${h}`, heading: headingLabel(h), count: 0, row: -1, view: g.kind === 'layout' })
       last = h
     }
     ;(items[headingAt] as { count: number }).count++
@@ -447,9 +455,57 @@ function groupFields(group: ReviewGroup): FieldChange[] {
   return out
 }
 
+/** A relationship's two ends, by id — stable while its group is, for asking where each sits. */
+function useEndIds(group: ReviewGroup): readonly string[] {
+  const { source, target } = group.ends ?? {}
+  return useMemo(() => (source && target ? [source, target] : []), [source, target])
+}
+
+/** Under a relationship's name: its type, and where its two ends sit. Asked for the rows drawn
+ *  alone; every row drawn is asked together. */
+function EdgeSub({ group }: { group: ReviewGroup }) {
+  const ids = useEndIds(group)
+  const paths = useEndpointPaths(ids)
+  const ends = group.ends
+  return <RelationshipSub type={group.edgeType} from={ends && paths.get(ends.source)} to={ends && paths.get(ends.target)} />
+}
+
+/** An opened relationship: its two ends, named, typed and placed, joined by what it is. */
+function EdgeEnds({ group }: { group: ReviewGroup }) {
+  const ids = useEndIds(group)
+  const paths = useEndpointPaths(ids)
+  const ends = group.ends
+  if (!ends) return null
+  const source = { name: ends.sourceName ?? ends.source, type: ends.sourceType, path: paths.get(ends.source), id: ends.source }
+  const target = { name: ends.targetName ?? ends.target, type: ends.targetType, path: paths.get(ends.target), id: ends.target }
+  // A reverse is shown as it will be saved: running the other way.
+  const reversed = group.changes.some((c) => c.type === 'reverse_edge')
+  return reversed
+    ? <RelationshipEnds edgeType={group.edgeType ?? ''} from={target} to={source} note={`Reversed — it ran from ${source.name} to ${target.name}`} />
+    : <RelationshipEnds edgeType={group.edgeType ?? ''} from={source} to={target} />
+}
+
+/** A relationship's name: "Orders → Revenue", the arrow drawn. */
+function EdgeTitle({ group }: { group: ReviewGroup }) {
+  const ends = group.ends
+  return (
+    <>
+      <RelationshipIcon type={group.edgeType} />
+      {ends?.sourceName && ends.targetName ? (
+        <span className="truncate">
+          {ends.sourceName}
+          <ArrowRight className="inline w-3 h-3 mx-1 -mt-px text-ink-muted" aria-hidden />
+          <span className="sr-only"> to </span>
+          {ends.targetName}
+        </span>
+      ) : <span className="truncate">{group.name}</span>}
+    </>
+  )
+}
+
 function ReviewRow({
   id, group, level, current, onToggle, onLevel, onFocus, setsize, posinset, heading, attention, problemIds, onReveal, onDiscard,
-  disabled, depth, lead, inside, path, onShowInTree,
+  disabled, depth, lead, inside, path, onShowInTree, reach,
 }: {
   id: string
   group: ReviewGroup
@@ -474,6 +530,8 @@ function ReviewRow({
   /** Filtered, top-down: its containers, named — and opening the way down to it. */
   path?: string[]
   onShowInTree?: () => void
+  /** Who a data change reaches — what an entity's row says it changes. */
+  reach: DataReach
 }) {
   const colors = useEntityColorSet(group.typeId ?? '')
   const layout = group.kind === 'layout'
@@ -490,16 +548,22 @@ function ReviewRow({
       setsize={setsize} posinset={posinset} depth={depth} lead={lead} chevron={lead === undefined}
       title={(
         <span className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
-          {layout
-            ? <Layers className="w-3.5 h-3.5 text-indigo-500 shrink-0" aria-hidden />
-            : group.kind === 'node' && group.typeId && <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: colors.hex }} aria-hidden />}
-          <span className="truncate">{layout ? 'View layout' : group.name}</span>
+          {group.kind === 'edge' ? <EdgeTitle group={group} /> : (
+            <>
+              {layout
+                ? <Layers className="w-3.5 h-3.5 text-indigo-500 shrink-0" aria-hidden />
+                : group.typeId && <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: colors.hex }} aria-hidden />}
+              <span className="truncate">{layout ? 'View layout' : group.name}</span>
+            </>
+          )}
           <span className="sr-only">{`, ${heading}`}</span>
         </span>
       )}
-      sub={path?.length
-        ? <span aria-label={`in ${path.join(', ')}`}>{path.join(' › ')}</span>
-        : group.kind === 'edge' ? group.edgeType : layout ? 'This view only' : undefined}
+      // A relationship says where BOTH its ends sit — filtered top-down too, where an entity says
+      // where it sits.
+      sub={group.kind === 'edge' ? <EdgeSub group={group} />
+        : path?.length ? <span aria-label={`in ${path.join(', ')}`}>{path.join(' › ')}</span>
+        : layout ? ONLY_THIS_VIEW : dataTagText(reach)}
       summary={summary
         ? <ChangeSummary summary={summary} status="modified" kind={group.kind === 'edge' ? 'edge' : 'node'} />
         : <span className="block text-[11.5px] text-ink-secondary truncate"><SentenceView sentence={group.sentence} /></span>}
@@ -560,6 +624,7 @@ function ReviewRow({
             </p>
           )}
           {group.changes.map((c) => c.conflict && <ConflictChoices key={c.id} change={c} />)}
+          {group.kind === 'edge' && <EdgeEnds group={group} />}
           {layout ? (
             <p className="text-[11.5px] text-ink-muted">Saved with the view — it never changes the data source.</p>
           ) : lvl === 1 && edits ? (
@@ -662,7 +727,7 @@ function ChangeDetail({ change, several, depth = 'all', onShowAll }: {
 }
 
 /** A move, in words: where the entity sits now and where the save puts it. (Its raw `before` holds
- *  the undo state — the whole view layout — which is no reading matter.) */
+ *  the undo state — the links it replaced and its own placement — which is no reading matter.) */
 function MoveDetail({ change }: { change: StagedChange }) {
   const label = (id: string | null | undefined) => {
     if (!id) return null

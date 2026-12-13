@@ -96,6 +96,21 @@ REFUSAL_MESSAGES: dict[str, str] = {
     "workspaceDirectoryEnabled":
         "Find a workspace is turned off for this deployment. Ask a colleague for a link to the "
         "workspace, or an administrator can enable it under Admin → Features.",
+    "playgroundEnabled":
+        "The Playground is turned off for this deployment. "
+        "An administrator can enable it under Admin → Features.",
+    "workspaceRequestsEnabled":
+        "Requesting a workspace is turned off for this deployment. Requests already sent are kept. "
+        "An administrator can enable it under Admin → Features.",
+    "dataRequestsEnabled":
+        "Asking for data is turned off for this deployment. Requests already sent are kept. "
+        "An administrator can enable it under Admin → Features.",
+    "conversationsEnabled":
+        "Questions and conversations are turned off for this deployment; those already started are kept. "
+        "An administrator can enable them under Admin → Features.",
+    "dataSourceMetadataEnabled":
+        "Data source details are turned off for this deployment, so they can't be changed. "
+        "An administrator can enable them under Admin → Features.",
     "allowedViewModes":
         "That view type is not available in this deployment. "
         "An administrator chooses the available types under Admin → Features.",
@@ -123,6 +138,9 @@ REFUSAL_MESSAGES: dict[str, str] = {
     "semanticLayerNonAdminEditing":
         "Only administrators can change semantic layers in this deployment. "
         "An administrator can widen this under Admin → Features.",
+    "semanticLayerCreation":
+        "Creating new semantic layers is turned off for this deployment. Existing layers can "
+        "still be changed and published. An administrator can enable it under Admin → Features.",
     "semanticLayerImportEnabled":
         "Importing semantic layers is turned off for this deployment. "
         "An administrator can enable it under Admin → Features.",
@@ -614,6 +632,87 @@ SEED_DEFINITIONS: list[dict[str, Any]] = [
         "sort_order": 6,
         "deprecated": False,
     },
+    {
+        "key": "playgroundEnabled",
+        "name": "Playground",
+        "description": (
+            "One shared sandbox workspace that anyone who can sign in may join, to build their "
+            "own graphs from blank and try views out — without access to any team's workspace "
+            "or its data."
+        ),
+        "impact_when_off": (
+            "Try the Playground disappears and the server refuses joining it and starting new "
+            "graphs in it. People already in it keep their graphs and views, which stay in the "
+            "workspace; nothing is deleted."
+        ),
+        "category_id": "auth",
+        "type": "boolean",
+        "default_value": json.dumps(False),
+        "options": None,
+        "help_url": None,
+        "admin_hint": (
+            "On, everyone who can sign in may join the Playground and create graphs on its "
+            "sandbox provider, up to the quota you set. Give it a provider of its own, kept apart "
+            "from production, before turning this on. It needs Version control and Build lineage "
+            "from scratch, which turning it on here turns on too."
+        ),
+        "sort_order": 8,
+        "deprecated": False,
+    },
+    {
+        "key": "workspaceRequestsEnabled",
+        "name": "Workspace requests",
+        "description": (
+            "Let anyone who can sign in ask for a workspace of their own — its name, what it is "
+            "for, the teammates to add and the Playground graphs to bring along — for Org and "
+            "Super Admins to approve, send back with a question, or decline."
+        ),
+        "impact_when_off": (
+            "Request a workspace and the requests screens disappear, the server refuses new and "
+            "resubmitted requests, and nobody is reminded of waiting ones. Requests already sent "
+            "are kept and come back when it is turned on again (the API still reads, withdraws "
+            "and answers them); workspaces made from them keep everything. Nothing is deleted."
+        ),
+        "category_id": "auth",
+        "type": "boolean",
+        "default_value": json.dumps(False),
+        "options": None,
+        "help_url": None,
+        "admin_hint": (
+            "Approving creates the workspace, makes the requester its Workspace Admin and their "
+            "teammates its Members, and moves the Playground graphs they chose into it with their "
+            "views."
+        ),
+        "sort_order": 9,
+        "deprecated": False,
+    },
+    {
+        "key": "dataRequestsEnabled",
+        "name": "Data requests",
+        "description": (
+            "Let anyone who can read a workspace ask for data to be connected to it — where it "
+            "lives (Snowflake, Databricks, a dbt project, a file…), what of it, why, by when and "
+            "who knows it — for the platform team to take on, connect, or decline."
+        ),
+        "impact_when_off": (
+            "Ask for data and the data requests screens disappear, the server refuses new "
+            "requests, and nobody is reminded of waiting ones. Requests already sent are kept and "
+            "come back when it is turned on again (the API still reads, withdraws and answers "
+            "them); data sources connected for them are kept. Nothing is deleted."
+        ),
+        "category_id": "auth",
+        "type": "boolean",
+        "default_value": json.dumps(False),
+        "options": None,
+        "help_url": None,
+        "admin_hint": (
+            "Org and Super Admins answer every workspace's requests under Workspaces → Requests. "
+            "A workspace's admins may start and connect that workspace's requests, and a source's "
+            "named Owner or Stewards may connect a request as that source. Nobody answers their own."
+        ),
+        "sort_order": 10,
+        "deprecated": False,
+    },
     # ── Lineage ────────────────────────────────────────────────────────────────
     {
         "key": "versioningEnabled",
@@ -689,8 +788,8 @@ SEED_DEFINITIONS: list[dict[str, Any]] = [
             "evicted graph reads from Postgres, more slowly, until it is loaded again when it is "
             "needed, and loads wait for room on their master. Every FalkorDB master needs a "
             "maxmemory, and every pod must run this release first. The values are under Admin → "
-            "Infrastructure → Versioned graphs → Residency & eviction. Turning it off brings "
-            "graphs back as memory allows."
+            "Versioned graphs → Settings → Memory & residency. Turning it off brings graphs back "
+            "as memory allows."
         ),
         "category_id": "lineage",
         "type": "boolean",
@@ -702,10 +801,48 @@ SEED_DEFINITIONS: list[dict[str, Any]] = [
         "admin_hint": (
             "Graph residency needs Version control on. Before turning it on, give every FalkorDB "
             "master a maxmemory and run this release on every pod, and set the classes and values "
-            "you want under Admin → Infrastructure → Versioned graphs. Each change of this switch, "
-            "the grace period, and every eviction and load are recorded in the activity log."
+            "you want under Admin → Versioned graphs → Settings → Memory & residency. Each change "
+            "of this switch, the grace period, and every eviction and load are recorded in the "
+            "activity log."
         ),
         "sort_order": 2,
+        "deprecated": False,
+    },
+    {
+        "key": "candidateKeysEnabled",
+        "name": "New-version builds",
+        "description": (
+            "A large publish, rebuild or move builds the graph's next version in a second FalkorDB "
+            "key while the current one keeps serving, then switches readers to it. Needs Version "
+            "control."
+        ),
+        "impact_when_off": (
+            "Every change is written into the key that serves reads, as before: during a large "
+            "import, readers may see the graph partly updated. Builds that haven't started copying "
+            "are cancelled and their changes are written in place; builds already copying finish."
+        ),
+        "impact_when_on": (
+            "A publish that changes more rows than the threshold, and rebuilds and moves of "
+            "platform-owned keys, are built in a second key: readers keep the current version, "
+            "complete, until the new one is checked and switched to. A copy needs room on its node "
+            "for a second copy of the graph; with no room the build waits, or is seeded from "
+            "Postgres elsewhere. The settings are under Admin → Versioned graphs → Settings → "
+            "New-version builds."
+        ),
+        "category_id": "lineage",
+        "type": "boolean",
+        # OFF by default: a build doubles a graph's memory on its node while it runs, so a
+        # deployment opts in once its FalkorDB has the room and every pod runs this release.
+        "default_value": json.dumps(False),
+        "options": None,
+        "help_url": "/docs/versioning-projection-and-cache",
+        "admin_hint": (
+            "New-version builds needs Version control on. Check that FalkorDB has room for a "
+            "second copy of your largest graphs, and set the threshold and room under Admin → "
+            "Versioned graphs → Settings → New-version builds, and the pacing under Updates & "
+            "loading. Each build's steps, switches and failures are recorded in the activity log."
+        ),
+        "sort_order": 5,
         "deprecated": False,
     },
     {
@@ -986,6 +1123,34 @@ SEED_DEFINITIONS: list[dict[str, Any]] = [
         "sort_order": 4,
         "deprecated": False,
     },
+    {
+        "key": "dataSourceMetadataEnabled",
+        "name": "Data source details",
+        "description": (
+            "Let people describe each data source — what it is, links to read more, and tags — and "
+            "say whether to trust it: how sensitive it is (Public, Internal, Confidential or "
+            "Restricted) and whether it is Certified, In review or Deprecated. Each source also "
+            "shows how it was connected and its history."
+        ),
+        "impact_when_off": (
+            "Details can no longer be changed, and the About card, the trust badges, the tags "
+            "filter and a source's Activity tab disappear. Everything already written is kept and "
+            "comes back when it is turned on again. Nothing is deleted."
+        ),
+        "category_id": "governance",
+        "type": "boolean",
+        "default_value": json.dumps(False),
+        "options": None,
+        "help_url": None,
+        "admin_hint": (
+            "A preview. Anyone who manages a source edits its description, links and tags; its "
+            "sensitivity and status are set by the workspace's admins and the source's named Owner "
+            "and Stewards. Turning this on also lets people name a source's data contacts, as "
+            "Questions and conversations does."
+        ),
+        "sort_order": 5,
+        "deprecated": False,
+    },
     # ── Display & UI ──────────────────────────────────────────────────────────
     {
         "key": "nodeSortingEnabled",
@@ -1167,6 +1332,33 @@ SEED_DEFINITIONS: list[dict[str, Any]] = [
         "sort_order": 5,
         "deprecated": False,
     },
+    {
+        "key": "semanticLayerCreation",
+        "name": "Create semantic layers",
+        "description": (
+            "Start new semantic layers — a blank draft, one built from a graph, a clone of an "
+            "existing layer, or a file imported as a new layer."
+        ),
+        "impact_when_off": (
+            "Nobody can start a new semantic layer, admins included: New semantic layer, Clone and "
+            "Import as new are switched off and the server refuses them. Existing layers can still "
+            "be changed, versioned, published and exported, and data sources can still be given "
+            "any of them. Playground members still make layers of their own there."
+        ),
+        "category_id": "semantic_layers",
+        "type": "boolean",
+        "default_value": json.dumps(True),
+        "options": None,
+        "help_url": None,
+        "admin_hint": (
+            "Turn this off to keep the set of layers fixed — while you consolidate near-duplicates, "
+            "say — without freezing the ones in use. Who may create layers when it is on is the "
+            "workspace:ontology:create permission, which every role that manages layers holds by "
+            "default."
+        ),
+        "sort_order": 6,
+        "deprecated": False,
+    },
     # ── Notifications ──────────────────────────────────────────────────────────
     {
         "key": "announcementsEnabled",
@@ -1186,6 +1378,35 @@ SEED_DEFINITIONS: list[dict[str, Any]] = [
             "The fastest way to silence every banner at once without going through them one by one."
         ),
         "sort_order": 0,
+        "deprecated": False,
+    },
+    {
+        "key": "conversationsEnabled",
+        "name": "Questions and conversations",
+        "description": (
+            "Let anyone who can open a view or a data source ask the people behind it about it — "
+            "its owners and the people named as its data contacts — openly or privately, mention "
+            "colleagues who can open it too, answer and accept answers, and watch a view or a "
+            "source for new questions. Workspace admins name each source's Owner and Stewards."
+        ),
+        "impact_when_off": (
+            "Questions, profiles and question counts disappear, and nobody can ask, reply, edit, "
+            "watch or (unless Data source details is on) change a source's data contacts; "
+            "reminders and watcher notices stop. Everything already said is kept and comes back "
+            "when it is turned on again (the API still reads, closes and deletes it), and deleted "
+            "messages are still blanked after 30 days. Nothing else is deleted."
+        ),
+        "category_id": "notifications",
+        "type": "boolean",
+        "default_value": json.dumps(False),
+        "options": None,
+        "help_url": None,
+        "admin_hint": (
+            "A preview. A question reaches only people who can open what it is about; private "
+            "questions are seen by the people in them, the view's owners or the source's data "
+            "contacts, and the workspace's admins."
+        ),
+        "sort_order": 1,
         "deprecated": False,
     },
     # ── Experimental ───────────────────────────────────────────────────────────

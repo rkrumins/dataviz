@@ -269,10 +269,10 @@ def plan_upgrade(script, *, stamped: list[str], virgin: bool, own: dict, lines: 
     if place is not None:
         now = place.stamps
         out["placement"] = {"foreign": place.foreign, "stamps": place.stamps, "how": place.how}
-    # Everything the heads need that the stamps don't already have, ancestors first: what Alembic
-    # runs. (A path above the stamps alone would miss the other side of a merge.)
-    have = ancestors(script, now)
-    pending = [r.revision for r in reversed(list(script.walk_revisions())) if r.revision not in have]
+    # Everything the heads need that the stamps don't already have, both sides of a merge, in
+    # Alembic's own order for `upgrade heads`: branches side by side may sort either way.
+    walk = script.iterate_revisions("heads", tuple(now), implicit_base=True)
+    pending = [r.revision for r in reversed(list(walk))]
     out["wouldRun"] = pending
     if pending or place is not None:
         out["verdict"] = "upgrade"

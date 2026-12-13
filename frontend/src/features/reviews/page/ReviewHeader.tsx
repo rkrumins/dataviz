@@ -12,7 +12,7 @@ import { HoverTip } from '@/components/ui/HoverTip'
 import { UserAvatar } from '@/components/ui/UserAvatar'
 import { useFeature } from '@/store/features'
 import { RevertDialog } from '@/features/versioning/components/RollbackDialogs'
-import { PrKindIcon, PrStatusBadge, derivePrTitle } from '../components/PrMeta'
+import { PrKindIcon, PrStatusBadge, derivePrTitle, mergedAs } from '../components/PrMeta'
 import type { ReviewActions } from '../hooks/useReviewActions'
 import { approvalProgress, reviewerName, reviewerStates } from './readiness'
 
@@ -39,13 +39,14 @@ export function ReviewHeader({ wsId, actions, primaryAction, shortcuts }: {
   const canDismiss = canManage && !terminal && !merging
   const canWithdraw = !!sentBack && sentBack.by === user?.id
   const canDiscard = (isAuthor || isOwner) && rejected > 0 && !terminal
-  const canRevert = pr.status === 'merged' && canManage && canPublish && versioningEnabled && !!pr.resultingCommitId
+  const landedAs = mergedAs(pr)
+  const canRevert = pr.status === 'merged' && canManage && canPublish && versioningEnabled && !!landedAs
 
   return (
     <header aria-label="This review" className="shrink-0 border-b border-glass-border/60 bg-canvas">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 sm:px-6 py-3">
         <div className="min-w-0 flex-1">
-          <Link to={`/workspaces/${wsId}/reviews`} className="inline-flex items-center gap-1.5 text-xs text-ink-muted hover:text-ink">
+          <Link to={`/reviews?workspace=${encodeURIComponent(wsId)}`} className="inline-flex items-center gap-1.5 text-xs text-ink-muted hover:text-ink">
             <ArrowLeft className="w-3.5 h-3.5" aria-hidden /> Reviews
           </Link>
           <div className="flex items-center gap-2 mt-1 min-w-0">
@@ -108,8 +109,8 @@ export function ReviewHeader({ wsId, actions, primaryAction, shortcuts }: {
                 </button>
               </DropdownMenu.Trigger>
               <DropdownMenu.Portal>
-                <DropdownMenu.Content align="end" sideOffset={6}
-                  className="z-50 w-56 p-1 bg-canvas-elevated border border-glass-border rounded-xl shadow-lg animate-in fade-in slide-in-from-top-1 duration-100">
+                <DropdownMenu.Content align="end" sideOffset={6} collisionPadding={8}
+                  className="z-50 w-56 max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto p-1 bg-canvas-elevated border border-glass-border rounded-xl shadow-lg animate-in fade-in slide-in-from-top-1 duration-100">
                   {canWithdraw && (
                     <DropdownMenu.Item onSelect={actions.withdraw} className={cn(MENU_ITEM, 'text-ink')}>
                       <CornerUpLeft className="w-3.5 h-3.5 text-ink-muted" aria-hidden /> Withdraw sending it back
@@ -156,11 +157,11 @@ export function ReviewHeader({ wsId, actions, primaryAction, shortcuts }: {
         </div>
       )}
 
-      {pr.resultingCommitId && (
+      {landedAs && (
         <RevertDialog
           open={reverting}
           commit={{
-            commit_id: pr.resultingCommitId, message: `Merge: ${derivePrTitle(pr)}`, kind: 'squash_publish',
+            commit_id: landedAs, message: `Merge: ${derivePrTitle(pr)}`, kind: 'squash_publish',
             actor: pr.mergedBy ?? pr.actor, created_at: pr.mergedAt ?? pr.updatedAt, stats: {},
           }}
           wsId={wsId}

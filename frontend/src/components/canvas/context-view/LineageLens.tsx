@@ -2027,6 +2027,7 @@ export function LineageLens({
                         <Popover.Content
                           align="start"
                           sideOffset={6}
+                          collisionPadding={8}
                           className="z-[9999] rounded-xl border border-black/10 dark:border-white/10 bg-canvas-elevated shadow-xl shadow-black/10 p-2 animate-in fade-in zoom-in-95 data-[side=bottom]:slide-in-from-top-1"
                         >
                           <div className="flex flex-col items-start gap-1.5">

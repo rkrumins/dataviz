@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import asyncio
 import io
+import itertools
 import math
 import re
 import zipfile
-from typing import Any, AsyncIterator, Dict, List, Optional, Sequence
+from typing import Any, AsyncIterator, Dict, Iterator, List, Optional, Sequence
 
 from backend.common.moments import from_cell, is_temporal
 
@@ -34,21 +35,30 @@ class XlsxAdapter:
     fmt = "xlsx"
 
     async def parse(self, chunks: AsyncIterator[bytes], *, at: bool = False) -> AsyncIterator[Dict[str, Any]]:
-        import openpyxl  # lazy — only when xlsx is actually used
+        async for page in self.parse_pages(chunks, at=at):
+            for rec in page:
+                yield rec
 
+    async def parse_pages(self, chunks: AsyncIterator[bytes], size: int = 2000, *,
+                          at: bool = False) -> AsyncIterator[List[Dict[str, Any]]]:
+        """:meth:`parse`, ``size`` records at a time, each page read off the event loop: openpyxl
+        reads a cell in pure Python (about 25 s for 200,000 rows of an export), so a sheet read on
+        the loop stalled every other job of the worker for as long, and held all its rows at once."""
         buf = bytearray()   # amortized appends; `bytes +=` re-copied the whole buffer per chunk
         async for chunk in chunks:
             buf += chunk
-        wb = openpyxl.load_workbook(io.BytesIO(buf), read_only=True, data_only=True)
+        wb = await asyncio.to_thread(_open_workbook, buf)
         del buf   # BytesIO copied it (only exact bytes are shared): don't hold the upload twice
         try:
             for sheet_name, kind in ((_NODE_SHEET, "node"), (_EDGE_SHEET, "edge")):
                 ws = _find_sheet(wb, sheet_name)
                 if ws is None:
                     continue
-                for rec in _read_sheet(ws, at=at):
-                    rec["kind"] = kind          # kind is the SHEET, not a column
-                    yield rec
+                records = _read_sheet(ws, at=at)
+                while page := await asyncio.to_thread(_take, records, size):
+                    for rec in page:
+                        rec["kind"] = kind      # kind is the SHEET, not a column
+                    yield page
         finally:
             wb.close()
 
@@ -112,18 +122,26 @@ def _find_sheet(wb, name: str):
     return None
 
 
-def _read_sheet(ws, *, at: bool = False) -> List[Dict[str, Any]]:
-    """The sheet's records, read under its first row's column names. ``at``: each with the sheet
-    row it is on (``formats.AT``), counting as the spreadsheet does."""
+def _open_workbook(data: bytearray):
+    import openpyxl  # lazy — only when xlsx is actually used
+    return openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+
+
+def _take(records: Iterator[Dict[str, Any]], size: int) -> List[Dict[str, Any]]:
+    return list(itertools.islice(records, size))
+
+
+def _read_sheet(ws, *, at: bool = False) -> Iterator[Dict[str, Any]]:
+    """The sheet's records, read under its first row's column names, as the sheet is read. ``at``:
+    each with the sheet row it is on (``formats.AT``), counting as the spreadsheet does."""
     from .formats import AT
     rows = ws.iter_rows(values_only=True)
     try:
         header_row = next(rows)
     except StopIteration:
-        return []
+        return
     header = [str(h).strip() if h is not None else "" for h in header_row]
     first = getattr(ws, "min_row", None) or 1          # the header's row: data starts below it
-    out: List[Dict[str, Any]] = []
     for number, row in enumerate(rows, start=first + 1):
         if row is None or all(c is None or str(c).strip() == "" for c in row):
             continue                             # blank row
@@ -136,8 +154,7 @@ def _read_sheet(ws, *, at: bool = False) -> List[Dict[str, Any]]:
             parsed = parse_list_cells(rec)
             if at:
                 parsed[AT] = {"sheet": ws.title, "row": number}
-            out.append(parsed)
-    return out
+            yield parsed
 
 
 def sheet_columns(records: List[Dict[str, Any]], columns: Sequence[str]) -> List[str]:

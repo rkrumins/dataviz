@@ -73,7 +73,10 @@ from backend.app.providers.falkordb_search.engine import (
     statement_s,
     unit_budget,
 )
-from backend.app.providers.falkordb_search.keys import SortKey, SortSpec, name_text
+from backend.app.providers.falkordb_provider import (
+    _ident_match, _ident_of, _identity_str, _pinned_identity,
+)
+from backend.app.providers.falkordb_search.keys import SortKey, SortSpec, identity_key, name_text
 from backend.app.providers.falkordb_search.plan import (
     Context,
     Plan,
@@ -443,15 +446,17 @@ def _far_scope_checks(compiler, query: SearchQuery, state: Dict[str, Any], depth
         checks.append(f"ANY(_xl{k} IN labels(m) WHERE toLower(_xl{k}) IN $_farLabels)")
         params["_farLabels"] = sorted({str(lbl).lower() for lbl in state["far_labels"]})
     scope = query.scope
+    ident = _pinned_identity()
     if scope.scope_mode == "visible" and scope.visible_urns:
-        checks.append("m.urn IN $_farUrns")
+        checks.append(_ident_match(ident, "m", "_farUrns"))
         params["_farUrns"] = list(scope.visible_urns)
     stages: List[str] = []
-    for key, read in (("far_roots", "ID({})"), ("far_root_urns", "{}.urn")):
+    for key, read in (("far_roots", lambda v: f"ID({v})"),
+                      ("far_root_urns", lambda v: _ident_of(ident, v))):
         if state.get(key) is not None:
             k = compiler._name()
             stages.append(f"ANY(_xs{k} IN [(m)<-[:{_rel(containment)}*0..{depth}]-(_xq{k}) "
-                          f"| {read.format(f'_xq{k}')}] WHERE _xs{k} IN $_farRoots)")
+                          f"| {read(f'_xq{k}')}] WHERE _xs{k} IN $_farRoots)")
             params["_farRoots"] = list(state[key])
     return checks, stages, params
 
@@ -487,7 +492,7 @@ def _edge_part(head: str, params: Dict[str, Any], unit: Unit, ectx: EdgeContext
         carry += ", _xa"
     else:
         parts.append("WITH n")
-    conds = ["m.urn IS NOT NULL"]
+    conds = [f"{_ident_of(_pinned_identity(), 'm')} IS NOT NULL"]
     if unit.elo is not None:
         conds.append("ID(e) >= $_elo")
         params["_elo"] = unit.elo
@@ -527,11 +532,12 @@ def explain_edges(provider, query: SearchQuery) -> Dict[str, Any]:
         "far_root_urns": list(scope.root_urns) if rooted else None})
     anchor = ectx.anchor
     params = dict(anchor.params)
-    conds = ["n.urn IS NOT NULL"]
+    ident = _pinned_identity()
+    conds = [f"{_ident_of(ident, 'n')} IS NOT NULL"]
     if anchor.where not in ("", "true"):
         conds.append(grouped(anchor.where))
     if visible:
-        conds.append("n.urn IN $_visible")
+        conds.append(_ident_match(ident, "n", "_visible"))
         params["_visible"] = list(scope.visible_urns)
     if types:
         conds.append("ANY(_l IN labels(n) WHERE toLower(_l) IN $_types)")
@@ -539,7 +545,7 @@ def explain_edges(provider, query: SearchQuery) -> Dict[str, Any]:
     parts = ["MATCH (n) WHERE " + " AND ".join(conds)]
     for i, (urns, depth) in enumerate(ectx.anchor_sets):
         parts.append(f"WITH n MATCH (n)<-[:{_rel(containment)}*0..{depth}]-(_r{i}) "
-                     f"WHERE _r{i}.urn IN $_roots{i} WITH DISTINCT n")
+                     f"WHERE {_ident_match(ident, f'_r{i}', f'_roots{i}')} WITH DISTINCT n")
         params[f"_roots{i}"] = list(urns)
     if anchor.within_hops:
         parts.append(anchor.within_hops)
@@ -550,8 +556,8 @@ def explain_edges(provider, query: SearchQuery) -> Dict[str, Any]:
     statements = []
     for reverse in passes:
         cypher, src, tgt = _edge_part(head, params, Unit("ids", reverse=reverse), ectx)
-        statements.append(f"{cypher} RETURN {src}.urn AS source, type(e) AS edgeType, "
-                          f"{tgt}.urn AS target, ID(e) AS edgeId")
+        statements.append(f"{cypher} RETURN {_ident_of(ident, src)} AS source, type(e) AS edgeType, "
+                          f"{_ident_of(ident, tgt)} AS target, ID(e) AS edgeId")
     end = "From (the source)" if side == "source" else "To (the target)"
     notes = [
         f"Reads {end} as entities and tests the other end on each of their edges. The "
@@ -574,8 +580,8 @@ def edge_sort(src: str, tgt: str, name_key: Optional[str]) -> SortSpec:
     """The order: the source's name, the target's, the edge type (each
     without case), the source's urn, the target's, the edge's ID."""
     return SortSpec((SortKey(name_text(name_key, src)), SortKey(name_text(name_key, tgt)),
-                     SortKey("toUpper(type(e))"), SortKey(f"{src}.urn"),
-                     SortKey(f"{tgt}.urn"), SortKey("ID(e)")))
+                     SortKey("toUpper(type(e))"), identity_key(src),
+                     identity_key(tgt), SortKey("ID(e)")))
 
 
 def unit_statement(unit: Unit, ectx: EdgeContext, clamps: List[List[int]], k: int
@@ -735,17 +741,21 @@ async def _hydrate(provider, rows: List[List[Any]], deadline: float
         return [], []
     name_key = getattr(provider, "_name_property", None)
     a, b = display_name_expr(name_key, "a"), display_name_expr(name_key, "b")
+    ident = _pinned_identity()
+    a_of, b_of = _ident_of(ident, "a"), _ident_of(ident, "b")
     res = await provider._ro_query(
         "UNWIND $_rows AS _r "
         "WITH _r[0] AS _si, _r[1] AS _ti, _r[2] AS _ei, _r[3] AS _su, _r[4] AS _tu "
-        "MATCH (a) WHERE ID(a) = _si WITH a, _ti, _ei, _su, _tu WHERE a.urn = _su "
-        "MATCH (b) WHERE ID(b) = _ti WITH a, b, _ei, _tu WHERE b.urn = _tu "
+        f"MATCH (a) WHERE ID(a) = _si WITH a, _ti, _ei, _su, _tu WHERE {a_of} = _su "
+        f"MATCH (b) WHERE ID(b) = _ti WITH a, b, _ei, _tu WHERE {b_of} = _tu "
         "MATCH (a)-[e]->(b) WHERE ID(e) = _ei "
-        f"RETURN _ei, a.urn, {a}, labels(a)[0], b.urn, {b}, labels(b)[0], type(e), properties(e)",
+        f"RETURN _ei, {a_of}, {a}, labels(a)[0], {b_of}, {b}, labels(b)[0], type(e), properties(e)",
         params={"_rows": [[r[6], r[7], r[5], r[3], r[4]] for r in rows]},
         timeout=max(_HYDRATE_FLOOR_S, deadline - time.monotonic()),
     )
-    found = {int(r[0]): r for r in res.result_set or []}
+    # Each end's identity as the client holds it: text.
+    found = {int(r[0]): [r[0], _identity_str(r[1]), r[2], r[3], _identity_str(r[4]), *r[5:]]
+             for r in res.result_set or []}
     notes: List[str] = []
     urns = list(dict.fromkeys(u for r in found.values() for u in (r[1], r[4])))
     try:

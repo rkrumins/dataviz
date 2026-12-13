@@ -124,7 +124,7 @@ def test_a_window_that_retypes_or_reparents_is_structural():
     from backend.app.services.versioning.projection import FalkorProjector
 
     class _Svc:
-        async def _values_at(self, s, gid, branch, ids, seq):
+        async def _skeletons_at(self, s, gid, branch, ids, seq):
             return {"n1": {"entityType": "domain", "urn": "u1"}, "b": {"entityType": "dataset"}}
 
     async def _types(_svc, _gid):

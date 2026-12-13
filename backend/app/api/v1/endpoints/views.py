@@ -54,7 +54,7 @@ from backend.app.db.repositories import notification_repo, view_activity_repo
 from backend.app.providers.manager import provider_manager as provider_registry  # alias during migration
 from backend.app.services.context_engine import ContextEngine
 from backend.app.services.permission_service import PermissionClaims, has_permission
-from backend.app.services import template_access, view_access, view_library, view_source_kinds
+from backend.app.services import playground_policy, template_access, view_access, view_library, view_source_kinds
 from backend.app.services.versioning.db import graphver_session
 from backend.app.services.versioning.models import BranchORM
 from backend.app.services.versioning.service import GraphVersioningService
@@ -66,6 +66,9 @@ from backend.common.models.view_library import (
     LibraryOrder,
     LibraryPack,
     OtherViewQuery,
+    OtherViewReusableChange,
+    ReusableChange,
+    ReusableChangeInput,
     SavedQuery,
     SavedQueryInput,
     ViewLibrary,
@@ -83,6 +86,7 @@ from backend.common.models.management import (
     ViewFacetsResponse,
     ViewCatalogStats,
     ViewCountResponse,
+    ViewScopeCountsResponse,
     ViewHistogramBucket,
     ViewHistogramResponse,
 )
@@ -190,6 +194,18 @@ _ = os
 _ANONYMOUS_USER = "anonymous"
 
 
+async def _playground_owner_only(session: AsyncSession, view_id: str, user, claims: PermissionClaims) -> None:
+    """In the Playground a view is changed or deleted only by the person who made it (or an
+    admin) — whatever RBAC_ENFORCE_VIEWS says, since its members all hold view:edit."""
+    row = (await session.execute(
+        select(ViewORM.workspace_id, ViewORM.created_by).where(ViewORM.id == view_id)
+    )).first()
+    if row is not None:
+        await playground_policy.assert_owner(
+            session, row.workspace_id, row.created_by, getattr(user, "id", None), claims,
+        )
+
+
 def _user_id(user) -> str:
     """Extract user_id from the optional user dependency, or fall back to anonymous."""
     return user.id if user else _ANONYMOUS_USER
@@ -272,10 +288,15 @@ async def _compute_ontology_digest(
 
 
 def _clear_publish_request(view_orm: ViewORM) -> None:
-    """Drop a pending publication request (approved, denied, or withdrawn)."""
+    """Drop a pending publication request (approved, denied, or withdrawn).
+
+    Not an edit of the view, so ``updated_at`` stays as it was (assigned its own
+    column, the column's ``onupdate`` does not fire): the Explorer sorts and
+    filters on it, and answering a request is not a change to what the view shows."""
     view_orm.publish_requested_by = None
     view_orm.publish_requested_at = None
     view_orm.publish_request_note = None
+    view_orm.updated_at = ViewORM.updated_at
 
 
 async def _enriched_or_404(
@@ -505,6 +526,15 @@ async def get_view_facets(
 @router.get("/stats", response_model=ViewCatalogStats)
 async def get_view_stats(
     f: ViewFilterQuery = Depends(view_filter_query),
+    recent_since: Optional[str] = Query(
+        None,
+        alias="recentSince",
+        description=(
+            "Where ``recentlyAdded`` starts counting: an ISO date or date-time. "
+            "Seven days ago when absent. The Explorer sends the cutoff its Recent "
+            "list uses, so the tile counts exactly that list."
+        ),
+    ),
     user: User = Depends(get_current_user),
     claims: PermissionClaims = Depends(get_permission_claims),
     session: AsyncSession = Depends(get_db_session),
@@ -525,6 +555,7 @@ async def get_view_stats(
         ids_in=ids_in,
         user_id=_user_id(user),
         readable=clause,
+        recent_since=_instant(recent_since, "recentSince"),
     )
 
 
@@ -550,6 +581,30 @@ async def count_views(
         readable=clause,
     )
     return ViewCountResponse(total=total)
+
+
+# Declared before ``/{view_id}``, like ``/count``.
+@router.get("/counts", response_model=ViewScopeCountsResponse)
+async def count_views_by_scope(
+    workspace_ids: Optional[List[str]] = Query(
+        None, alias="workspaceIds", description="Count only the views in these workspaces (repeatable).",
+    ),
+    data_source_ids: Optional[List[str]] = Query(
+        None, alias="dataSourceIds", description="Count only the views on these data sources (repeatable).",
+    ),
+    user: User = Depends(get_current_user),
+    claims: PermissionClaims = Depends(get_permission_claims),
+    session: AsyncSession = Depends(get_db_session),
+) -> ViewScopeCountsResponse:
+    """How many views the caller can read — in all, per workspace and per data
+    source — for the "N views" pills, which counted a page of the list and so
+    stopped at its size. Counted as the Explorer counts, through the same read
+    rule, in one statement."""
+    clause, _scope = await _readable_clause(session, user, claims)
+    total, by_ws, by_ds = await view_repo.count_views_by_scope(
+        session, readable=clause, workspace_ids=workspace_ids, data_source_ids=data_source_ids,
+    )
+    return ViewScopeCountsResponse(total=total, byWorkspace=by_ws, byDataSource=by_ds)
 
 
 _HISTOGRAM_FIELDS = ("created", "updated")
@@ -634,13 +689,16 @@ async def list_views(
     sort: Optional[str] = Query(
         None,
         description=(
-            "Server-side ordering key: recently-modified (default), data-newest, "
-            "data-oldest, newest, oldest, updated, popular, az, za. Ordering runs "
-            "across the whole result set so it stays correct with infinite scroll."
+            "Server-side ordering key: recently-modified (default; the later of a "
+            "settings edit and a data publish), modified-asc, updated, updated-asc "
+            "(settings edits alone), data-newest, data-oldest, newest, oldest, az, za "
+            "(ignoring case), popular, likes-asc, type-az, type-za, owner-az, "
+            "owner-za, most-opened. Ordering runs across the whole result set so it "
+            "stays correct with infinite scroll."
         ),
     ),
     limit: int = Query(50, le=200),
-    offset: int = Query(0),
+    offset: int = Query(0, ge=0),
     include: List[str] = Query(
         default_factory=list,
         description=(
@@ -749,6 +807,7 @@ async def authorize_view_create(
             status_code=422,
             detail="visibility must be one of: private, workspace, enterprise",
         )
+    await playground_policy.assert_visibility(session, workspace_id, visibility)
 
     key = claims.key_scope
     if key is not None:
@@ -940,6 +999,8 @@ async def get_view(
         if ds is not None:
             view.data_source_id = ds.id
             view.data_source_name = ds.label or view.data_source_name
+            view.data_source_classification = ds.classification
+            view.data_source_trust_status = ds.trust_status
     if ds is not None:
         view.provider_id = ds.provider_id
     # Classified by the source just resolved (its own, else the workspace default).
@@ -960,7 +1021,9 @@ async def get_view(
         source_restricted=await _source_is_restricted(
             session, view_orm.workspace_id, view_orm.data_source_id,
         ),
-        platform_policy=await resolve_enterprise_view_policy(session),
+        # Nothing in the Playground goes out to everyone: for its views the tier isn't there.
+        platform_policy=("off" if await playground_policy.playground_of(session, view_orm.workspace_id)
+                         else await resolve_enterprise_view_policy(session)),
     ))
     if view.access.can_query_data_source and ds is not None:
         view.access.native_query_engine = await _native_query_engine(session, ds.provider_id)
@@ -995,6 +1058,7 @@ async def update_view(
     Rejecting loudly beats silently ignoring — an old client must never
     believe it changed sharing state when it didn't.
     """
+    await _playground_owner_only(session, view_id, user, claims)
     if req.visibility is not None:
         raise HTTPException(
             status_code=422,
@@ -1120,6 +1184,7 @@ async def update_view_layout(
     other branches) until the draft is promoted. Omitted (base/published edit)
     → the published row is updated in place, exactly as before.
     """
+    await _playground_owner_only(session, view_id, user, claims)
     existing = await view_repo.get_view(session, view_id)
     if not existing:
         raise HTTPException(status_code=404, detail=f"View '{view_id}' not found")
@@ -1175,6 +1240,7 @@ async def delete_view(
     Soft-delete: creator OR ``workspace:view:delete``.
     Hard-delete: ``workspace:admin`` only (per the action matrix).
     """
+    await _playground_owner_only(session, view_id, user, claims)
     if rbac_flag("RBAC_ENFORCE_VIEWS"):
         # "Delete forever" targets views that are ALREADY in the trash —
         # the live-only default would 404 before the authz check runs.
@@ -1193,6 +1259,16 @@ async def delete_view(
 
     existing = await view_repo.get_view(session, view_id)
     if permanent:
+        # Destroying is the trash's button, never a shortcut past it: a view still
+        # live (one left selected from another list, say) is refused, not destroyed.
+        row = (await session.execute(
+            select(ViewORM.deleted_at).where(ViewORM.id == view_id)
+        )).first()
+        if row is not None and row.deleted_at is None:
+            raise HTTPException(
+                status_code=409,
+                detail="This view isn't in the trash. Move it to the trash first, then delete it forever.",
+            )
         deleted = await view_repo.permanently_delete_view(session, view_id)
     else:
         deleted = await view_repo.delete_view(session, view_id)
@@ -1269,6 +1345,8 @@ async def update_view_visibility(
     if visibility not in ("private", "workspace", "enterprise"):
         raise HTTPException(status_code=422, detail="visibility must be one of: private, workspace, enterprise")
     await _refuse_while_in_draft(session, view_id)
+    target = (await session.execute(select(ViewORM.workspace_id).where(ViewORM.id == view_id))).scalar_one_or_none()
+    await playground_policy.assert_visibility(session, target, visibility)
 
     if rbac_flag("RBAC_ENFORCE_VIEWS"):
         view_orm = await _load_view_orm(session, view_id)
@@ -1386,10 +1464,12 @@ async def request_publication(
         raise HTTPException(status_code=409, detail="This view is already published")
     if view_orm.draft_branch_id:
         raise HTTPException(status_code=409, detail=_WAITING_IN_DRAFT)
+    await playground_policy.assert_visibility(session, view_orm.workspace_id, "enterprise")
 
     view_orm.publish_requested_by = user.id
     view_orm.publish_requested_at = datetime.now(timezone.utc).isoformat()
     view_orm.publish_request_note = (note or "").strip() or None
+    view_orm.updated_at = ViewORM.updated_at      # asking is not an edit (_clear_publish_request)
     await session.flush()
     await view_activity_repo.record_view_activity(
         session, view_id=view_id, workspace_id=view_orm.workspace_id,
@@ -1461,12 +1541,15 @@ async def approve_publication(
         # The queue can outlive the setting: a request filed while the
         # tier was available must not become a way around its withdrawal.
         raise feature_disabled("enterpriseViewPolicy")
+    await playground_policy.assert_visibility(session, view_orm.workspace_id, "enterprise")
 
     previous = view_orm.visibility
     requester = view_orm.publish_requested_by
     _clear_publish_request(view_orm)
     view_orm.visibility = "enterprise"
     view_orm.updated_by = user.id
+    # The visibility change is a settings edit, stamped as update_visibility stamps one.
+    view_orm.updated_at = datetime.now(timezone.utc).isoformat()
     await session.flush()
     await view_activity_repo.record_view_activity(
         session, view_id=view_id, workspace_id=view_orm.workspace_id,
@@ -1801,7 +1884,7 @@ async def record_visit(
 
 
 # ---------------------------------------------------------------------------
-# The view's library: display rules and saved queries, and their pack
+# The view's library: display rules, saved queries and reusable changes, and the pack
 # ---------------------------------------------------------------------------
 
 async def _library_view(
@@ -1977,6 +2060,71 @@ async def order_view_queries(
     await _library_view(session, view_id, user, claims, edit=True)
     await view_library.order_queries(session, view_id, order.ids)
     return await view_library.read_queries(session, view_id)
+
+
+@router.get("/{view_id}/library/reusable-changes/from-other-views", response_model=List[OtherViewReusableChange])
+async def list_reusable_changes_from_other_views(
+    view_id: str = Path(...),
+    user=Depends(get_optional_user),
+    claims: PermissionClaims = Depends(get_permission_claims),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """The reusable changes saved on the workspace's other views the caller
+    may open — those over this view's data source first — to run in this
+    view. Not open to API keys: it reaches past the one view a key names."""
+    view_orm, _ = await _library_view(session, view_id, user, claims, edit=False)
+    clause, _scope = await _readable_clause(session, user, claims)
+    return await view_library.read_reusable_changes_elsewhere(session, view_orm, clause)
+
+
+@router.put("/{view_id}/library/reusable-changes/{change_id}", response_model=ReusableChange)
+async def put_view_reusable_change(
+    view_id: str = Path(...),
+    change_id: str = Path(..., min_length=1, max_length=128),
+    body: ReusableChangeInput = Body(...),
+    user=Depends(get_optional_user),
+    claims: PermissionClaims = Depends(get_permission_claims),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """Save a reusable change in the view's library under this id — a new
+    one, or a new name, description, operation or target for one it has. Its
+    target is the whole view, a key, a layer by name or a predicate, never
+    ids. Reusable changes belong to the view, whichever branch is open."""
+    await _library_view(session, view_id, user, claims, edit=True)
+    try:
+        return await view_library.put_reusable_change(
+            session, view_id, change_id, body, actor=_user_id(user),
+        )
+    except view_library.LibraryError as exc:
+        raise _library_refusal(exc)
+
+
+@router.delete("/{view_id}/library/reusable-changes/{change_id}", status_code=204)
+async def delete_view_reusable_change(
+    view_id: str = Path(...),
+    change_id: str = Path(...),
+    user=Depends(get_optional_user),
+    claims: PermissionClaims = Depends(get_permission_claims),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """Remove a reusable change (no error when it is already gone)."""
+    await _library_view(session, view_id, user, claims, edit=True)
+    await view_library.delete_reusable_change(session, view_id, change_id)
+
+
+@router.put("/{view_id}/library/reusable-changes", response_model=List[ReusableChange])
+async def order_view_reusable_changes(
+    view_id: str = Path(...),
+    order: LibraryOrder = Body(...),
+    user=Depends(get_optional_user),
+    claims: PermissionClaims = Depends(get_permission_claims),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """Put the view's reusable changes in the order ``ids`` names them; any
+    it leaves out follow. Returns the view's reusable changes."""
+    await _library_view(session, view_id, user, claims, edit=True)
+    await view_library.order_reusable_changes(session, view_id, order.ids)
+    return await view_library.read_reusable_changes(session, view_id)
 
 
 @router.get("/{view_id}/library/export")

@@ -93,6 +93,8 @@ class TestStats:
         d = s.describe("k", True)
         assert len(d["values"]) == VALUES_SHOWN and d["values"][0]["value"] == 0
         assert d["distinct"] == 50
+        # Every value kept, for the one key a request names (merging near-duplicates).
+        assert [v["value"] for v in s.describe("k", True, shown=VALUES_MAX)["values"]] == list(range(50))
 
     def test_past_the_cap_a_key_is_high_cardinality_and_its_distinct_a_floor(self):
         s = CatalogStats()
@@ -183,7 +185,8 @@ class _Graph:
                 for k, v in r.items():
                     kind = catalog_mod._kind_of(v)
                     tally[(k, kind)] = tally.get((k, kind), 0) + 1
-            return _Result([[label, k, t, n] for (k, t), n in tally.items()])
+            # One row, however many keys: a wide graph's would be more than a reply holds.
+            return _Result([[[[label, k, t, n] for (k, t), n in tally.items()]]])
         if "n.tags AS _t" in cypher:
             sets = {}
             for r in rows:
@@ -191,8 +194,11 @@ class _Graph:
                     sets[r["tags"]] = sets.get(r["tags"], 0) + 1
             return _Result([[t, n] for t, n in sets.items()][:params["_tagcap"]])
         if "propertiesRaw" in cypher:
-            return _Result([[label, r["propertiesRaw"]] for r in rows
-                            if r.get("propertiesRaw") not in (None, "{}")])
+            # A page in ID order after ``_after`` — the position in the label stands for the ID.
+            held = [[i, label, r["propertiesRaw"]] for i, r in enumerate(self.entities[label])
+                    if r in rows and r.get("propertiesRaw") not in (None, "{}")
+                    and i > params["_after"]]
+            return _Result(held[:params["_page"]])
         if "LIMIT $_probe" in cypher:
             head = rows[:params["_probe"]]
             return _Result([[k, len({json.dumps(r[k]) for r in head if k in r})]
@@ -342,6 +348,13 @@ class TestSessions:
                                               context=context, wait_ms=0)
         assert again["sessionId"] == first["sessionId"] and again["status"] == "complete"
         assert len(graph.statements) == seen and not again["stale"]
+        # Asked for every value of one key, it answers from the same catalog, with no scan.
+        monkeypatch.setattr(catalog_mod, "VALUES_SHOWN", 1)
+        every = await execute_catalog_session(_Provider(graph), SearchScope(view_id="v"),
+                                              context=context, wait_ms=0, values_for="owner")
+        props = {p["key"]: p for p in every["properties"]}
+        assert [v["value"] for v in props["owner"]["values"]] == ["ann", "bob"]
+        assert len(props["code"]["values"]) == 1 and len(graph.statements) == seen
 
     async def test_after_the_data_changes_a_recent_catalog_is_served_as_of(self, monkeypatch):
         monkeypatch.setattr(catalog_mod, "make_plan", _plan(UNITS))
@@ -382,6 +395,29 @@ class TestSessions:
             context=SearchRunContext(data_version="1", scope_hash="other"), wait_ms=0,
             session_id=first["sessionId"])
         assert other["sessionId"] != first["sessionId"]
+
+
+    async def test_rows_past_a_reply_are_read_a_page_at_a_time(self, monkeypatch):
+        """FalkorDB cuts a reply at its ``RESULTSET_SIZE`` rows without saying so: every
+        ``propertiesRaw`` row is read in pages, and keys are asked about a few at a time, so
+        none is dropped however many a unit holds."""
+        monkeypatch.setattr(catalog_mod, "make_plan", _plan(UNITS))
+        monkeypatch.setattr(catalog_mod, "PAGE", 1)
+        monkeypatch.setattr(catalog_mod, "KEYS_PER_STATEMENT", 1)
+        graph = _Graph(ENTITIES)
+        out, _ = await _follow(_Provider(graph), SearchRunContext(data_version="1", scope_hash="h"))
+        props = {p["key"]: p for p in out["properties"]}
+        assert props["legacy"]["residual"] == 3 and props["legacy"]["count"] == 3
+        assert {v["value"]: v["count"] for v in props["owner"]["values"]} == {"ann": 7, "bob": 3}
+        assert (props["rows"]["min"], props["rows"]["max"]) == (0, 5000)
+        paged = [c for c in graph.statements if "propertiesRaw" in c]
+        assert len(paged) > 3                      # more than one page per unit that holds any
+        assert all("LIMIT $_page" in c for c in paged)
+
+    def test_too_many_tag_sets_show_inside_one_reply(self):
+        # The row past the cap is how a unit shows it has more: it must fit in the reply.
+        from backend.app.providers.falkordb_search.plan import REPLY_ROWS_MAX
+        assert catalog_mod.TAG_SETS_MAX + 1 <= REPLY_ROWS_MAX
 
 
 # ---------------------------------------------------------------------------
@@ -431,6 +467,59 @@ class TestService:
         assert seen == {"types": ["dataset"], "scope_hash": "scope-1", "wait": 500,
                         "sid": "prev", "refresh": True}
         assert out.properties[0].values[0].value == "ann"
+
+    async def test_every_value_of_one_key_is_asked_for_by_name(self):
+        seen = {}
+
+        class _Catalog:
+            async def deep_search_catalog(self, scope, *, context, wait_ms, session_id=None,
+                                          refresh=False, values_for=None):
+                seen["values_for"] = values_for
+                return {"sessionId": "s", "status": "complete"}
+
+        request = SearchCatalogRequest.model_validate({"scope": {"viewId": "v"}, "valuesFor": "dept"})
+        await _service(_Catalog()).catalog(request)
+        assert seen == {"values_for": "dept"}
+
+    async def test_a_relationship_catalog_is_asked_for_by_its_subject(self):
+        seen = {}
+
+        class _Catalog:
+            async def deep_search_catalog(self, scope, *, context, wait_ms, session_id=None,
+                                          refresh=False, subject="entities"):
+                seen.update(subject=subject, scope_hash=context.scope_hash)
+                return {"sessionId": "s", "subject": subject, "status": "complete",
+                        "entities": 4, "entityTypes": [{"type": "FEEDS", "count": 4}]}
+
+        request = SearchCatalogRequest.model_validate({"scope": {"viewId": "v"},
+                                                       "subject": "relationships"})
+        out = await _service(_Catalog()).catalog(request)
+        assert seen == {"subject": "relationships", "scope_hash": "scope-1"}
+        assert out.subject == "relationships" and out.entity_types[0].type == "FEEDS"
+        # An entity catalog asks as it always did: a provider that knows no subject still answers.
+        plain = await _service(_Catalog()).catalog(
+            SearchCatalogRequest.model_validate({"scope": {"viewId": "v"}}))
+        assert seen["subject"] == "entities" and plain.subject == "entities"
+
+    def test_only_entities_or_relationships_are_a_subject(self):
+        from pydantic import ValidationError
+        with pytest.raises(ValidationError):
+            SearchCatalogRequest.model_validate({"scope": {"viewId": "v"}, "subject": "tags"})
+
+    async def test_a_lagging_projection_is_a_501_whatever_is_asked(self):
+        """A graph served from Postgres while its projection catches up has no catalog: every
+        way of asking for one is the 501 the route has for it, never a 500."""
+        from backend.app.providers.versioned_branch_provider import VersionedBranchProvider
+        provider = VersionedBranchProvider.__new__(VersionedBranchProvider)
+        provider._deep_search_gap = "the projection is catching up"
+        provider._search_base = None        # main's own reader: no published graph to search
+        for extra in ({}, {"values_for": "owner"}, {"subject": "relationships"}):
+            request = SearchCatalogRequest.model_validate({
+                "scope": {"viewId": "v"},
+                **({"valuesFor": extra["values_for"]} if "values_for" in extra else {}),
+                **({"subject": extra["subject"]} if "subject" in extra else {})})
+            with pytest.raises(NotImplementedError):
+                await _service(provider).catalog(request)
 
     async def test_roots_all_outside_the_view_read_nothing(self):
         request = SearchCatalogRequest.model_validate({

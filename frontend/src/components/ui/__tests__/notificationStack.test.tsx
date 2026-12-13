@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { NotificationStack, useLoadingNotification, useNotificationStore } from '../notifications'
+import { NotificationStack, useAppNotifications, useLoadingNotification, useNotificationStore } from '../notifications'
 
 afterEach(() => {
   cleanup()
@@ -26,10 +26,10 @@ afterEach(() => {
 const container = () => screen.getByTestId('notification-stack')
 
 describe('the notification stack clears the canvas dock', () => {
-  it('offsets its bottom by the reserved dock height, and the trace, the assistant bubble and the export tray above it', () => {
+  it('offsets its bottom by the reserved dock height, and the trace, the assistant bubble and the export and import trays above it', () => {
     render(<NotificationStack />)
     expect(container().style.bottom).toBe(
-      'calc(1.5rem + var(--canvas-dock-height, 0px) + var(--canvas-trace-height, 0px) + var(--assistant-launcher-height, 0px) + var(--export-tray-height, 0px))',
+      'calc(1.5rem + var(--canvas-dock-height, 0px) + var(--canvas-trace-height, 0px) + var(--assistant-launcher-height, 0px) + var(--export-tray-height, 0px) + var(--import-tray-height, 0px))',
     )
   })
 
@@ -200,5 +200,48 @@ describe('a notification is said out loud', () => {
     useNotificationStore.getState().add({ type: 'success', message: 'Lineage trace — turned off' })
     render(<NotificationStack />)
     expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument()
+  })
+})
+
+describe('a notification may offer two ways on', () => {
+  // A sample just made: take the tour of its view, or see the example review waiting on it.
+  it('offers both, and either one closes it', () => {
+    const tour = vi.fn()
+    const review = vi.fn()
+    const { result } = renderHook(() => useAppNotifications())
+    act(() => {
+      result.current.notify('success', 'Retail is ready', [
+        { label: 'Take the tour', onClick: tour },
+        { label: 'See the example review', onClick: review },
+      ])
+    })
+    render(<NotificationStack />)
+    expect(screen.getByRole('button', { name: 'Take the tour' })).toBeInTheDocument()
+    act(() => { screen.getByRole('button', { name: 'See the example review' }).click() })
+    expect(review).toHaveBeenCalled()
+    expect(tour).not.toHaveBeenCalled()
+    expect(useNotificationStore.getState().notifications).toEqual([])
+  })
+})
+
+describe('a paused loading notification waits on the reader', () => {
+  // A run at a checkpoint: Load 2,000 more, Load everything, or Stop here.
+  it('is not busy, says what its choices rest on, offers three, and may be closed', () => {
+    const more = vi.fn()
+    useNotificationStore.getState().add({
+      type: 'loading', paused: true, key: 'run', message: 'Paused opening “Warehouse” · 2,032 loaded so far',
+      detail: '312 containers still to open at level 4',
+      action: { label: 'Load 2,000 more', onClick: more },
+      secondaryAction: { label: 'Load everything', onClick: () => {} },
+      tertiaryAction: { label: 'Stop here', onClick: () => {} },
+    })
+    render(<NotificationStack />)
+    const card = screen.getByText('312 containers still to open at level 4').closest('.w-96') as HTMLElement
+    expect(card.querySelector('.animate-spin')).toBeNull()
+    expect(card.querySelector('[style*="toast-indeterminate"]')).toBeNull()
+    expect(screen.getAllByRole('button').map(b => b.textContent || b.getAttribute('aria-label')))
+      .toEqual(['Dismiss', 'Load 2,000 more', 'Load everything', 'Stop here'])
+    act(() => { screen.getByRole('button', { name: 'Load 2,000 more' }).click() })
+    expect(more).toHaveBeenCalled()
   })
 })

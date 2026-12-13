@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 from array import array
 import contextlib
+import json
 import logging
 import random
 import sys
@@ -36,25 +37,25 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import (Any, Awaitable, Callable, Collection, Dict, Iterable, List, Mapping, NamedTuple,
                     Optional, Sequence, Set, Tuple)
 
-from sqlalchemy import (TIMESTAMP, Boolean, Text, TextClause, any_, bindparam, cast, insert, select, func,
-                        delete, null, literal, text, true, update, or_, tuple_, and_, case)
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy import (TIMESTAMP, Boolean, Text, TextClause, any_, bindparam, cast, select, func,
+                        delete, null, literal, text, true, update, or_, tuple_, and_, case, union)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, JSONPATH
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import aliased
 
-from . import config, db, keymigrate
+from . import build_policy, candidates, config, db, draft_heads, keymigrate
 from .changeset import Delta, fold_batch_ops, materialize, net_delta, diff_states
 from backend.common.property_patch import apply_patch, compose_patches, strip_deletes
 from backend.common.service_accounts import is_service_account
 from .entity_serde import edge_payload_from_parts
 from . import change_sets
-from .change_index import (ROOT, ChangeIndex, ChangeIndexBuilder, ChangeOrigin, ChangeTree, IndexCache,
+from .change_index import (ROOT, ChangeEntry, ChangeIndex, ChangeIndexBuilder, ChangeOrigin, ChangeTree, IndexCache,
                            TreeHierarchy, classify, compact_entries, entry_dict, restore_closure, review_closure,
                            review_requirements, stat_changes)
 from .errors import (ChangesRequested, DraftMoved, AccessDenied, AmbiguousSpelling, AmbiguousUrn, BranchNotOpen, ChangeListBusy,
                      ContentionExhausted, CrossesUpdate, CurationAtRisk, DraftNotReadable, DraftPruned,
-                     EdgeEndsMissing, EntityExists, StagedChangesUnsaved, UniqueViolation,
+                     EdgeEndsMissing, EntityExists, FieldViolation, StagedChangesUnsaved, UniqueViolation,
                      DraftRoleRequired, ForkLimit, ForkNotRestorable, ForkNotUpToDate,
                      ForkUpdateConflicts, GraphMoved, GraphNotWritable,
                      GroupsUnavailable, HeadMoved, IneligibleMember, JobActive, LiveForks, LockBusy,
@@ -72,10 +73,11 @@ from . import main_activity, provenance, review_state
 from .review_state import ReviewRule
 from .provenance import commit_provenance
 from .ontology import (
-    Ontology, OntologyRules, canonicalize_payload_types,
+    FieldFindings, Ontology, OntologyRules, canonicalize_payload_types, field_violations,
     validate_entities, validate_entities_rich,
 )
 from .models import (
+    HEADS_IDENTITY_COLUMNS,
     BranchORM,
     BranchMemberORM,
     CommitORM,
@@ -101,6 +103,7 @@ from .purge_worker import PURGE_JOB_TYPE, MoveBlocked
 # flood the projector with reserved-key-drop warnings). The provider owns the canonical key set.
 from backend.app.providers.falkordb_provider import _sanitize_node_properties
 from backend.app.services.node_identity import ResolvedNodeIdentity, bind_node_writes
+from backend.app.services.view_placement import containment_directions
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +163,34 @@ def _heads_of(heads, rows: Dict[str, tuple]) -> Dict[str, _Head]:
                          not tomb and chash not in (_HASH_EMPTY, _HASH_NONE), urn,
                          sys.intern(typ) if typ else typ, name, qname, src, tgt, table)
     return out
+
+
+def _stage_values(edges: Mapping[str, _Head], at_base: Mapping[str, tuple]) -> Dict[str, list]:
+    """``_STAGE_EDGES``' arrays: a page's edge heads (one or more), and their version rows on
+    ``main`` at the base (:meth:`GraphVersioningService._skeleton_rows_at`'s)."""
+    hs, prev = list(edges.values()), [at_base.get(eid) for eid in edges]
+    cols = zip(*(p or (None,) * 7 for p in prev))
+    return {"news": [p is None or _planned_stored(*p) is None for p in prev], "eids": list(edges),
+            "kinds": [h.kind for h in hs], "vids": [h.version_id for h in hs],
+            "hashes": [h.content_hash for h in hs], "types": [h.type for h in hs],
+            "srcs": [h.src for h in hs], "tgts": [h.tgt for h in hs],
+            **dict(zip(("prev_kinds", "prev_ops", "prev_hashes", "prev_urns", "prev_types", "prev_srcs",
+                        "prev_tgts"), map(list, cols)))}
+
+
+def _staged_heads(page) -> Tuple[Dict[str, _Head], Dict[str, _Stored], Dict[str, Optional[dict]]]:
+    """A page of the paged squash's staged edges (``_STAGED_EDGES``) as its node pass resolved them:
+    each one's :class:`_Head`, as :func:`_heads_of` built it (a live head in the edge table), and
+    its version row on ``main`` at the base, where it had one, as the plan and the gates read it
+    (:func:`_plan_and_prior`)."""
+    heads: Dict[str, _Head] = {}
+    at_base: Dict[str, tuple] = {}
+    for eid, kind, vid, chash, typ, src, tgt, *prev in page:
+        heads[eid] = _Head(sys.intern(kind), vid, chash, True, None,
+                           sys.intern(typ) if typ else typ, None, None, src, tgt, "edge")
+        if prev[0] is not None:
+            at_base[eid] = tuple(prev)
+    return (heads, *_plan_and_prior(at_base))
 
 
 def _ends(values: Mapping[str, Any]) -> set:
@@ -327,34 +358,98 @@ class _SquashRow(NamedTuple):
 _HEAD_BATCH = 5000
 
 
+#: The arrays a batch of heads is written from: the pointer, then what its version says the entity
+#: is (``models.HEADS_IDENTITY_COLUMNS``: a node's urn, qualified name and type; an edge's ends and
+#: type), so the heads' identity indexes answer reads of current state (``heads_identity.py``).
+_HEAD_ARRAYS = ("eids", "vids", "hashes", "tombs", "kinds", "urns", "qnames", "etypes", "srcs", "tgts",
+                "rtypes")
+
+
 def _head_arrays():
-    return [bindparam(name, type_=ARRAY(Boolean if name == "tombs" else Text))
-            for name in ("eids", "vids", "hashes", "tombs", "kinds")]
+    return [bindparam(name, type_=ARRAY(Boolean if name == "tombs" else Text)) for name in _HEAD_ARRAYS]
 
 
-_INSERT_HEADS = (
+_INTO_HEADS = (
     f"INSERT INTO {EntityHeadORM.__table__.fullname} (graph_id, branch_id, entity_id, entity_kind, "
-    "head_version_id, content_hash, is_tombstone, updated_at) "
-    "SELECT :graph_id, :branch_id, v.entity_id, v.kind, v.vid, v.hash, v.tomb, :now "
-    "FROM unnest(:eids, :vids, :hashes, :tombs, :kinds) AS v(entity_id, vid, hash, tomb, kind) "
+    "head_version_id, content_hash, is_tombstone, updated_at, urn, qualified_name, entity_type, "
+    "source_entity_id, target_entity_id, edge_type) ")
+_INSERT_HEADS = (
+    _INTO_HEADS
+    + "SELECT :graph_id, :branch_id, v.entity_id, v.kind, v.vid, v.hash, v.tomb, :now, v.urn, v.qname, "
+    "v.etype, v.src, v.tgt, v.rtype "
+    "FROM unnest(:eids, :vids, :hashes, :tombs, :kinds, :urns, :qnames, :etypes, :srcs, :tgts, :rtypes) "
+    "AS v(entity_id, vid, hash, tomb, kind, urn, qname, etype, src, tgt, rtype) "
     "ON CONFLICT (graph_id, branch_id, entity_id) ")
-# Point every head at its new version, whatever it was.
-_UPSERT_HEADS = text(
-    _INSERT_HEADS + "DO UPDATE SET head_version_id = EXCLUDED.head_version_id, "
+_SET_IDENTITY = ("urn = EXCLUDED.urn, qualified_name = EXCLUDED.qualified_name, "
+                 "entity_type = EXCLUDED.entity_type, source_entity_id = EXCLUDED.source_entity_id, "
+                 "target_entity_id = EXCLUDED.target_entity_id, edge_type = EXCLUDED.edge_type")
+_ADVANCE_TO_EXCLUDED = (
+    "DO UPDATE SET head_version_id = EXCLUDED.head_version_id, "
     "content_hash = EXCLUDED.content_hash, is_tombstone = EXCLUDED.is_tombstone, "
-    "entity_kind = EXCLUDED.entity_kind, updated_at = EXCLUDED.updated_at").bindparams(*_head_arrays())
-# Add the heads of entities that have none on the branch yet; returns the ones added.
-_ADD_HEADS = text(_INSERT_HEADS + "DO NOTHING RETURNING entity_id").bindparams(*_head_arrays())
-# Advance the heads still at their pre-image (the CAS); returns the ones advanced. A head whose
-# payload is {} reads as absent, so the pre-image of "absent" (:absent) matches it too.
-_ADVANCE_HEADS = text(
-    f"UPDATE {EntityHeadORM.__table__.fullname} AS h SET head_version_id = v.vid, "
-    "content_hash = v.hash, is_tombstone = v.tomb, entity_kind = v.kind, updated_at = :now "
-    "FROM unnest(:eids, :vids, :hashes, :tombs, :kinds, :pres) AS v(entity_id, vid, hash, tomb, kind, pre) "
-    "WHERE h.graph_id = :graph_id AND h.branch_id = :branch_id AND h.entity_id = v.entity_id "
-    "AND (h.content_hash = v.pre OR (v.pre = :absent AND h.content_hash = :empty)) "
-    "RETURNING h.entity_id",
-).bindparams(*_head_arrays(), bindparam("pres", type_=ARRAY(Text)))
+    "entity_kind = EXCLUDED.entity_kind, updated_at = EXCLUDED.updated_at, " + _SET_IDENTITY)
+# Point every head at its new version, whatever it was.
+_UPSERT_HEADS = text(_INSERT_HEADS + _ADVANCE_TO_EXCLUDED).bindparams(*_head_arrays())
+# The compare-and-swap of a batch of heads, one upsert: a head still at its pre-image (``:pres``,
+# each entity's, one JSON object) advances, an entity with no head on the branch gets one, and one
+# whose head moved gets neither; returns the ones written. A head whose payload is {} reads as
+# absent, so the pre-image of "absent" (:absent) matches it too. Driven by the batch, each row
+# finding its head by the primary key in the executor, it reads the batch's heads and no others,
+# whatever the planner believes the branch holds. As an UPDATE joined to the unnest, then an
+# INSERT for the rest, it was planned: for a draft whose statistics (taken as the job began) said
+# it held nothing, a custom plan read the draft's every head for each batch, and the generic plan a
+# prepared statement comes to after five runs rescanned the batch for each head it named.
+_CAS_HEADS = text(
+    _INSERT_HEADS + _ADVANCE_TO_EXCLUDED
+    + f" WHERE {EntityHeadORM.__tablename__}.content_hash = (:pres ->> EXCLUDED.entity_id) "
+    f"OR ((:pres ->> EXCLUDED.entity_id) = :absent AND {EntityHeadORM.__tablename__}.content_hash "
+    "= :empty) RETURNING entity_id",
+).bindparams(*_head_arrays(), bindparam("pres", type_=JSONB))
+# Every head this transaction writes carries its identity, set by the statement that writes it:
+# ``trg_heads_identity`` need not read each one's version row (models.ensure_heads_identity).
+_VOUCH_HEADS = text("SELECT set_config('graphver.heads_vouched', 'on', true)")
+
+
+#: The columns a commit's version rows go as, an array each (unnest), ``_HEAD_BATCH`` rows a
+#: statement, as the bootstrap writes its windows: an executemany sent a statement a row, and
+#: encoding each row's parameters cost more than Postgres spent inserting it. Payloads go as JSON
+#: text, cast by the statement (a delete's as JSON ``null``, as the JSONB column stored it).
+_VERSION_ARRAYS = {
+    "node": ("id", "entity_id", "op", "content_hash", "prev_content_hash", "payload", "actor", "urn",
+             "entity_type", "display_name", "qualified_name"),
+    "edge": ("id", "entity_id", "op", "content_hash", "prev_content_hash", "payload", "actor",
+             "source_entity_id", "target_entity_id", "edge_type", "confidence", "discriminator"),
+}
+
+
+def _insert_versions_sql(kind: str) -> TextClause:
+    names = _VERSION_ARRAYS[kind]
+    table = (NodeVersionORM if kind == "node" else EdgeVersionORM).__table__.fullname
+    picked = ", ".join(f"CAST(v.{c} AS jsonb)" if c == "payload" else f"v.{c}" for c in names)
+    arrays = ", ".join(f"CAST(:{c} AS {'float8' if c == 'confidence' else 'text'}[])" for c in names)
+    return text(f"INSERT INTO {table} (graph_id, commit_id, commit_seq, branch_id, created_at, "
+                f"{', '.join(names)}) SELECT :graph_id, :commit_id, :commit_seq, :branch_id, "
+                f":created_at, {picked} FROM unnest({arrays}) AS v({', '.join(names)})")
+
+
+_INSERT_VERSIONS = {kind: _insert_versions_sql(kind) for kind in _VERSION_ARRAYS}
+
+
+def _version_arrays(kind: str, rows: Sequence[dict]) -> Dict[str, list]:
+    return {c: [json.dumps(r[c]) if c == "payload" else r[c] for r in rows] for c in _VERSION_ARRAYS[kind]}
+
+
+def _head_identity(kind: str, payload: Optional[Mapping]) -> Tuple[Optional[str], ...]:
+    """What a head pointer carries of its version (``_HEAD_ARRAYS``' last six): the columns the
+    version row is written with, from its payload — a node's urn, qualified name and type, an
+    edge's ends (``''`` read as none) and type (its payload's ``edge_type`` when it spells it so,
+    as ``_skeletons_at`` reads it). None everywhere for a delete."""
+    p = payload or {}
+    if kind == "edge":
+        return (None, None, None,
+                p.get("sourceEntityId") or p.get("source_entity_id") or None,
+                p.get("targetEntityId") or p.get("target_entity_id") or None,
+                p.get("edgeType") if p.get("edgeType") is not None else p.get("edge_type"))
+    return p.get("urn"), p.get("qualifiedName"), p.get("entityType"), None, None, None
 
 
 def _live_heads_sql(model, kind: str, join: str = "") -> str:
@@ -386,22 +481,60 @@ def _copy_versions_sql(model, columns: str) -> "TextClause":
     taken in Postgres, never read out — under the new ids ``:ids`` with ``:ops`` and ``:prevs`` (the
     narrow squash; a fork's merge copies from the fork). Each copy keeps its row's own ``actor`` —
     who made that change, not who published it (the commit names the publisher); ``:actor`` only
-    for a row that names nobody."""
+    for a row that names nobody. In the same statement each copy's entity's head on the branch is
+    pointed at it, with the copy's hash and the identity a head carries (:func:`_head_identity`'s,
+    as the copy holds it) — :data:`_UPSERT_HEADS`, without the copies read out and sent back.
+    Returns how many heads it wrote: one a copy, so fewer than ``:src`` names only where a source
+    row is missing."""
     table = model.__table__.fullname
+    kind = "node" if model is NodeVersionORM else "edge"
+    identity = ("urn, qualified_name, entity_type, NULL::text, NULL::text, NULL::text" if kind == "node"
+                else "NULL::text, NULL::text, NULL::text, NULLIF(source_entity_id, ''), "
+                     "NULLIF(target_entity_id, ''), coalesce(edge_type, payload ->> 'edge_type')")
     return text(
-        f"INSERT INTO {table} (graph_id, id, entity_id, commit_id, commit_seq, branch_id, op, "
-        f"content_hash, prev_content_hash, payload, actor, change_reason, created_at, {columns}) "
+        f"WITH copied AS (INSERT INTO {table} (graph_id, id, entity_id, commit_id, commit_seq, "
+        f"branch_id, op, content_hash, prev_content_hash, payload, actor, change_reason, created_at, "
+        f"{columns}) "
         "SELECT :graph_id, v.id, s.entity_id, :commit_id, :commit_seq, :branch_id, v.op, "
         f"s.content_hash, v.prev, s.payload, COALESCE(s.actor, :actor), NULL, :now, "
         f"{', '.join('s.' + c.strip() for c in columns.split(','))} "
         "FROM unnest(:src, :ids, :ops, :prevs) AS v(src, id, op, prev) "
-        f"JOIN {table} AS s ON s.graph_id = :src_graph AND s.id = v.src",
+        f"JOIN {table} AS s ON s.graph_id = :src_graph AND s.id = v.src "
+        f"RETURNING entity_id, id, content_hash, {identity}), "
+        f"headed AS ({_INTO_HEADS}SELECT :graph_id, :branch_id, c.entity_id, '{kind}', c.id, "
+        "c.content_hash, false, :now, c.urn, c.qname, c.etype, c.src, c.tgt, c.rtype "
+        "FROM copied AS c(entity_id, id, content_hash, urn, qname, etype, src, tgt, rtype) "
+        f"ON CONFLICT (graph_id, branch_id, entity_id) {_ADVANCE_TO_EXCLUDED} RETURNING 1) "
+        "SELECT count(*) FROM headed",
     ).bindparams(*(bindparam(name, type_=ARRAY(Text)) for name in ("src", "ids", "ops", "prevs")))
 
 
 _COPY_NODE_VERSIONS = _copy_versions_sql(NodeVersionORM, "urn, entity_type, display_name, qualified_name")
 _COPY_EDGE_VERSIONS = _copy_versions_sql(
     EdgeVersionORM, "source_entity_id, target_entity_id, edge_type, confidence, discriminator")
+#: The paged squash's edges, staged by its node pass for its two edge passes
+#: (:meth:`GraphVersioningService._squash_paged`): each live edge head of the draft as its version
+#: row resolved it, with its version row on ``main`` at the base as
+#: :meth:`GraphVersioningService._skeleton_rows_at` read it (``prev_*``; NULL where ``main`` had
+#: none), and ``is_new`` where ``main`` held no live value. Temporary, so it goes with the
+#: transaction, committed or not.
+_STAGED_COLUMNS = ("entity_id, kind, version_id, content_hash, edge_type, source_id, target_id, "
+                   "prev_kind, prev_op, prev_hash, prev_urn, prev_type, prev_src, prev_tgt")
+_STAGE_EDGES_TABLE = text(
+    "CREATE TEMP TABLE squash_edges (is_new boolean NOT NULL, entity_id text NOT NULL, kind text, "
+    "version_id text, content_hash text, edge_type text, source_id text, target_id text, "
+    "prev_kind text, prev_op text, prev_hash text, prev_urn text, prev_type text, prev_src text, "
+    "prev_tgt text, PRIMARY KEY (is_new, entity_id)) ON COMMIT DROP")
+_STAGE_EDGES = text(
+    f"INSERT INTO pg_temp.squash_edges (is_new, {_STAGED_COLUMNS}) SELECT * FROM unnest(:news, :eids, "
+    ":kinds, :vids, :hashes, :types, :srcs, :tgts, :prev_kinds, :prev_ops, :prev_hashes, :prev_urns, "
+    ":prev_types, :prev_srcs, :prev_tgts)",
+).bindparams(bindparam("news", type_=ARRAY(Boolean)), *(bindparam(name, type_=ARRAY(Text)) for name in (
+    "eids", "kinds", "vids", "hashes", "types", "srcs", "tgts", "prev_kinds", "prev_ops", "prev_hashes",
+    "prev_urns", "prev_types", "prev_srcs", "prev_tgts")))
+_STAGED_EDGES = text(
+    f"SELECT {_STAGED_COLUMNS} FROM pg_temp.squash_edges WHERE is_new = :new AND entity_id > :after "
+    "ORDER BY entity_id LIMIT :rows")
 # SET LOCAL lock_timeout with a bound value (set_config's third argument, is_local).
 _SET_LOCK_TIMEOUT = text("SELECT set_config('lock_timeout', :ms, true)")
 # SET LOCAL plan_cache_mode, the same way.
@@ -465,6 +598,21 @@ class ApplyResult:
     #: entity_id → the name the batch called it by, for each op a urn was resolved for
     #: (``from_client``): what the caller answers and refers to it as.
     names: Dict[str, str] = field(default_factory=dict)
+
+
+class KnownState(NamedTuple):
+    """What a writer of a draft read of it for a batch, for :meth:`GraphVersioningService.apply_ops`
+    to take instead of reading the same rows again (an import window's lookups). ``token``: the
+    draft's ``(head_commit_id, base_commit_seq)`` as it was BEFORE those reads. ``values``: each
+    live entity's payload, as JSON text (parsed afresh by every attempt, so none shares a value).
+    ``skeletons``: entities as :meth:`GraphVersioningService._current_skeletons` gives them.
+
+    Taken on a batch's first attempt only, and only while the draft, under its lock, still has
+    that head and base: every write to a draft's heads is a commit that moves its head, and main
+    at the draft's base never changes, so nothing has changed what was read."""
+    token: Tuple[Optional[str], int]
+    values: Mapping[str, str]
+    skeletons: Mapping[str, Optional[dict]]
 
 
 class OntologyViolation(RuntimeError):
@@ -632,6 +780,18 @@ _DRAFT_ROWS: Tuple[Tuple[str, str], ...] = (
     ("node_versions", "graph_id, branch_id, commit_seq"),
 )
 
+
+def _of_workspaces(graph_id, workspace_ids: Optional[Collection[str]],
+                   except_ids: Collection[str]) -> List[Any]:
+    """What keeps a sweep to the graphs (``graph_id``, a column) of ``workspace_ids`` (None: any)
+    and of none of ``except_ids``: the graph store can't join the workspaces whose settings decide."""
+    where: List[Any] = []
+    if workspace_ids is not None:
+        where.append(graph_id.in_(select(GraphORM.id).where(GraphORM.workspace_id.in_(workspace_ids))))
+    if except_ids:
+        where.append(graph_id.not_in(select(GraphORM.id).where(GraphORM.workspace_id.in_(except_ids))))
+    return where
+
 # Commit kinds a machine writes; every other kind on main is a person's work. The same split
 # lifecycle.py uses. The sync curation guard reads it (see _human_commit_in_sync_base).
 _MACHINE_COMMIT_KINDS = ("genesis", "import", "sync")
@@ -648,8 +808,9 @@ _FRESHNESS_OVERLAP_MAX = 10_000
 _FORK_DISTANCE = ("ahead", "behind", "update_recommended", "reads_from", "counts_capped")
 
 # A fork's candidate count (_fork_candidates) per version of the fork and ceiling, as each engine a
-# request builds for a fork asks for it (fork_reads_from): at 145,000 candidates it costs 70 ms.
-_FORK_COUNTS: "OrderedDict[tuple, int]" = OrderedDict()
+# request builds for a fork asks for it (fork_reads_from): at 145,000 candidates it costs 70 ms. And
+# where a draft's reads go (draft_reads_from), per version of the draft and limits.
+_FORK_COUNTS: "OrderedDict[tuple, int | str]" = OrderedDict()
 _FORK_COUNTS_KEPT = 4096
 
 # An "enable version control" job in one of these states means its graph isn't a graph yet: the
@@ -678,14 +839,16 @@ _SERVES_NOTHING = ("rehydrating", "evicted", "waiting_capacity", "reseeding")
 
 
 def serving_seq(projected: int, committed: int, status: Optional[str],
-                served: Optional[int]) -> Optional[int]:
+                served: Optional[int], max_lag: Optional[int] = None) -> Optional[int]:
     """The version of main a projection's key serves reads of main at; None sends them to Postgres.
 
     The head while the key holds it (:func:`serves_head`). Behind it, while the projection catches
     up or rebuilds in place: the version the key last published (its watermark, or during a
     rebuild, which resets that, ``served_commit_seq``) — complete with its lineage summaries, with
-    part of the next window or of the rebuild's repairs over it. ``GRAPHVER_READ_MAX_LAG`` caps how
-    many versions behind (0: the head only). None while the key is out of FalkorDB, being loaded
+    part of the next window or of the rebuild's repairs over it. ``max_lag`` caps how many versions
+    behind: the graph's, as its read mode resolves (``build_policy.read_mode_for``: 0, the head
+    only, for a graph read ``latest``; else ``reads.maxVersionsBehind``, -1 for any); None, the
+    deployment's ``GRAPHVER_READ_MAX_LAG``. None while the key is out of FalkorDB, being loaded
     or reset, or holds no published version (a first seed, a move, an Adopt, a lost key). Seq 1 is
     a graph's genesis, its empty first commit: a key at it holds nothing anyone published — a new
     graph's key is empty, and an enabled source's own graph is not yet a version history holds."""
@@ -694,9 +857,24 @@ def serving_seq(projected: int, committed: int, status: Optional[str],
     if status in _SERVES_NOTHING:
         return None
     held = projected or served or 0
-    if held <= 1 or (config.READ_MAX_LAG >= 0 and committed - held > config.READ_MAX_LAG):
+    lag = config.READ_MAX_LAG if max_lag is None else max_lag
+    if held <= 1 or (lag >= 0 and committed - held > lag):
         return None
     return held
+
+
+def fork_serving_seq(serving: Optional[int], fresh: bool, status: Optional[str],
+                     window_rows: Optional[int], last_error: Optional[str]) -> Optional[int]:
+    """The version of its root's main a fork lays its patch set over in the root's key: the one the
+    key serves main's readers (``serving``, :func:`serving_seq`) while the key holds exactly that —
+    its head, or behind it, idle since it published, with no window in flight (``window_rows``) and
+    no failed pass (``last_error``) that may have written part of one. Main's readers take a key
+    part-way through a window as it is; a fork never shows a change its root made after the fork's
+    base, and a key part-way through one would show some. None: the fork reads its root's main
+    from Postgres."""
+    if fresh or (status == "idle" and window_rows is None and not last_error):
+        return serving
+    return None
 
 
 def residency_state_of(status: str, projected: int, key: Optional[str],
@@ -710,6 +888,17 @@ def residency_state_of(status: str, projected: int, key: Optional[str],
     if key in (None, f"gv_{graph_id}"):
         return None
     return "rehydrating" if projected == 0 else "resident"
+
+
+def residency_state_sql(status, projected, key, graph_id):
+    """:func:`residency_state_of` as a SQL expression over the columns that decide it (``status``
+    already coalesced to ``idle``): the same answer, row for row, so a filter lists the graphs a
+    figure counts and a row says."""
+    return case(
+        (status.in_(("evicted", "rehydrating", "waiting_capacity")), status),
+        (or_(key.is_(None), key == literal("gv_") + graph_id), null()),
+        (func.coalesce(projected, 0) == 0, "rehydrating"),
+        else_="resident")
 
 
 def bootstrap_unfinished(graph_id) -> tuple:
@@ -777,6 +966,185 @@ async def _load_actor_groups(actor: str) -> Tuple[str, ...]:
         raise GroupsUnavailable() from exc
 
 
+def _forget_build(ps, *, keep: Optional[Tuple[str, str]] = None) -> None:
+    """Drop the build a graph has, if any, inside the caller's transaction: its key is retired at
+    once (the next retire run drops it) and the build columns are cleared. For a change that makes
+    a build pointless, a rebuild or a move: the serving key it was built beside no longer holds
+    what it is copied from. ``keep`` (``(provider, key)``): the key the change goes on with, when
+    it is the build's — that one is not retired. A move's build onto a key that was waiting out
+    its grace (``target.retired``) gives that key back its own entry, as it was: readers finishing
+    on it keep it, and a move back onto it stays cheap, until its grace ends."""
+    state = getattr(ps, "candidate_state", None)
+    if not isinstance(state, dict):
+        return
+    default = config.DEFAULT_FALKOR_PROVIDER
+    if ps.candidate_graph_name and (ps.candidate_provider or default,
+                                    ps.candidate_graph_name) != keep:
+        target = state.get("target") if isinstance(state.get("target"), dict) else {}
+        was = [e for e in target.get("retired") or [] if isinstance(e, dict)]
+        ps.retired_keys = [*(ps.retired_keys or []), *(was or [{
+            "name": ps.candidate_graph_name, "provider": ps.candidate_provider,
+            "retireAfter": datetime.now(timezone.utc).isoformat(), "afterSeq": 0,
+            "build": state.get("id")}])]
+    ps.candidate_graph_name = ps.candidate_provider = None
+    ps.candidate_seq = None
+    ps.candidate_state = None
+
+
+def _read_mode(ps, graph) -> "build_policy.ReadMode":
+    """A graph's read mode from its rows (``build_policy.read_mode_for``): its workspace and data
+    source, whether its copy is the platform's, and the mode its projection state holds. A graph
+    with no projection state has no copy of its own."""
+    return build_policy.read_mode_for(
+        workspace_id=graph.workspace_id if graph is not None else None,
+        data_source_id=graph.data_source_id if graph is not None else None,
+        platform_copy=bool(getattr(ps, "owns_falkor_graph", False)),
+        own=getattr(ps, "read_mode", None))
+
+
+def _beside_ok(ps, graph, *, reason: str) -> bool:
+    """Whether a graph's row lets a rebuild or a move (``reason``) be built beside its key, as
+    ``candidates.beside_wanted`` lets the policy: a live graph and no fork; a key the platform owns
+    and has pinned; idle (no pass in flight, no rebuild or reset in place, not out of FalkorDB);
+    and serving reads of main a version it published (``serving_seq``, within the graph's
+    ``reads.maxVersionsBehind``), past genesis — so its readers keep that version until the switch,
+    and a build only ever exists beside a key that serves. A move also needs the key to hold that
+    version whole as far as the row tells, with no window part-written into it: beside would keep
+    its readers on a key part way between versions, where a move in place sends them to Postgres,
+    which is exact. A rebuild takes the key as it is: in place would serve it partly written too.
+    Read under the graph's lock, with the row locked."""
+    if graph is None or graph.deleted_at is not None or graph.fork_parent_graph_id is not None:
+        return False
+    if not ps.owns_falkor_graph or ps.falkor_graph_name in (None, f"gv_{ps.graph_id}"):
+        return False
+    if ps.status != "idle" or (ps.projected_commit_seq or 0) <= 1:
+        return False
+    if serving_seq(ps.projected_commit_seq, graph.main_head_commit_seq, ps.status,
+                   ps.served_commit_seq, _read_mode(ps, graph).max_behind) is None:
+        return False
+    if reason == "move":
+        return ps.served_commit_seq == ps.projected_commit_seq and ps.window_rows is None
+    return True
+
+
+#: :func:`_record_build`'s ``last_error`` when the build leaves it as it is.
+_KEEP = object()
+
+
+def _record_build(ps, *, state: Dict[str, object], name: Optional[str],
+                  provider: Optional[str], last_error: object = _KEEP) -> None:
+    """Ask for a build of ``ps``'s graph inside the caller's transaction, which holds the graph's
+    lock and the row: ``state`` (``candidates.new_state``) in key ``name`` on ``provider``, holding
+    no version yet. The poll's backoff is cleared, so it takes the build up at once, and the epoch
+    is bumped: a pass that read the row before this transaction loses its claim, writing nothing.
+    The serving key keeps everything it serves from: its watermark, its served version, its status,
+    a window in flight, its pin and shard map — and its last error, which describes it, not the
+    build (``last_error`` replaces it: a rebuild the projector started on its own says why)."""
+    ps.candidate_graph_name, ps.candidate_provider = name, provider
+    ps.candidate_seq = None
+    ps.candidate_state = state
+    ps.failed_attempts = 0
+    ps.next_retry_at = None
+    if last_error is not _KEEP:
+        ps.last_error = last_error
+    ps.epoch = ProjectionStateORM.epoch + 1
+
+
+def _rebuild_in_place(ps, head: int, *, cause: str, why: Optional[str] = None) -> None:
+    """A rebuild in place, inside the caller's transaction: the watermark goes to 0 and the target
+    to ``head``, so the next pass reconciles the serving key with committed main from Postgres,
+    and the epoch is bumped so a pass in flight cannot publish over it. An operator's rebuild
+    (``cause`` operator) clears the last error, as a request always has; one the projector started
+    on its own (``drift``, ``failures``) says why (``why``) until it publishes, and starts the
+    count of failures under pressure again (``FalkorProjector._escalate``)."""
+    ps.projected_commit_seq = 0
+    ps.target_commit_seq = head
+    ps.epoch = ProjectionStateORM.epoch + 1
+    ps.failed_attempts = 0
+    ps.next_retry_at = None
+    if cause == "operator":
+        ps.status = "rebuilding"
+        ps.last_error = None
+        return
+    ps.status = "rehydrating" if ps.status == "rehydrating" else "rebuilding"
+    ps.pressure_failures = 0
+    ps.last_error = f"rebuilding on its own: {why}"[:500]
+
+
+def _move_in_place(ps, graph, *, key: str, provider: str, actor: Optional[str],
+                   shard_map: Optional[dict], grace_secs: int) -> Tuple[Dict[str, object], bool]:
+    """A move in place, inside the caller's transaction (doc 14 §6 KeyMigration, phase 1: a reseed
+    move): the pin swaps to ``key`` on ``provider``, the platform owning it; the watermark goes to
+    0 (``reseeding``), so the next pass reconciles all of committed main into the new key while
+    reads fall back to Postgres; the epoch is bumped so a pass in flight cannot publish over it.
+    The old key joins ``retired_keys``, due once the new key has caught up and ``grace_secs`` have
+    passed, and ``key`` leaves them (a move back). A graph out of FalkorDB only changes its pin: a
+    load in flight is fenced off and the graph evicted again, to wait its turn. Returns the retired
+    entry, and whether the graph is out of FalkorDB (its load is the caller's to ask for)."""
+    default = config.DEFAULT_FALKOR_PROVIDER
+    retired = list(ps.retired_keys or [])
+    own = [e for e in retired if ((e.get("provider") or default), e["name"]) == (provider, key)]
+    entry = {"name": ps.falkor_graph_name, "provider": ps.falkor_provider,
+             "retireAfter": (datetime.now(timezone.utc)
+                             + timedelta(seconds=grace_secs)).isoformat(),
+             "afterSeq": graph.main_head_commit_seq, "movedBy": actor}
+    ps.falkor_graph_name, ps.falkor_provider, ps.owns_falkor_graph = key, provider, True
+    ps.projected_commit_seq = 0
+    ps.served_commit_seq = None        # the new key is written from nothing
+    ps.target_commit_seq = graph.main_head_commit_seq
+    out = ps.status in ("evicted", "waiting_capacity", "rehydrating")
+    if not out:
+        ps.status = "reseeding"
+    elif ps.status == "rehydrating":
+        ps.status, ps.rehydrating_since = "evicted", None
+    ps.last_error = None
+    ps.failed_attempts = 0
+    ps.next_retry_at = None
+    ps.progress_done = ps.progress_total = None
+    ps.epoch = ProjectionStateORM.epoch + 1     # a pass in flight must not write over it
+    ps.retired_keys = [e for e in retired if e not in own] + [entry]
+    ps.shard_map = shard_map
+    return entry, out
+
+
+def _rebuild_after_move(ps, graph, rebuild: Dict[str, object], *, beside: bool) -> str:
+    """What becomes of the rebuild a cancelled move carried (``rebuild``: ``{cause, why}``), inside
+    the caller's transaction, which holds the graph's lock and the row: built beside the key the
+    graph is on when ``beside`` (the policy's and :func:`_beside_ok`'s answer), else made in place
+    as its request or the escalation would have made it (:func:`_rebuild_in_place`). Returns
+    ``beside``, ``in_place``, ``load`` (an operator's rebuild of a graph out of FalkorDB: its load
+    is the caller's to ask for, after the commit) or ``dropped`` (one the projector started, of a
+    graph out of FalkorDB: its next read loads it), as
+    :meth:`GraphVersioningService.drop_candidate` does for a rebuild's dropped build."""
+    cause, why = str(rebuild.get("cause") or "operator"), rebuild.get("why")
+    if beside:
+        serving = ps.falkor_graph_name
+        _record_build(
+            ps, state=candidates.new_state("rebuild", now=_now(),
+                                           rebuild={"cause": cause, "why": why}),
+            name=keymigrate.build_key(serving, {serving, *(
+                e.get("name") for e in ps.retired_keys or [])}),
+            provider=ps.falkor_provider,
+            **({} if cause == "operator" else
+               {"last_error": f"rebuilding beside on its own: {why}"[:500]}))
+        return "beside"
+    if ps.status == "idle":
+        _rebuild_in_place(ps, graph.main_head_commit_seq, cause=cause, why=why)
+        return "in_place"
+    if ps.status in ("evicted", "waiting_capacity") and cause == "operator":
+        return "load"
+    return "dropped"
+
+
+def _move_not_made(ps) -> None:
+    """A move's build dropped without the move, inside the caller's transaction: another graph
+    projects into its key, so the graph stays on the key it serves from. The key is retired at
+    once (the retire run leaves another graph's pin alone), and the last error says why."""
+    key = ps.candidate_graph_name
+    _forget_build(ps)
+    ps.last_error = f"the move to '{key}' was not made: another graph projects into it"
+
+
 class GraphVersioningService:
     """Service over the ``graphver`` store.  Each public method is one
     transaction (via :func:`db.graphver_session`) unless a session is passed."""
@@ -821,7 +1189,7 @@ class GraphVersioningService:
         session=None,
     ) -> Dict[str, str]:
         """Create a blank versioned graph: graph row + ``main`` branch + empty
-        genesis commit + projection state, in the residency class the policy gives a new graph
+        genesis commit + projection state, in the residency class in force for it
         (``residency_policy.default_class``).  Returns ids and the genesis seq.
 
         ``provider_aliases``: the providers on ``falkor_provider``'s server, through any of which
@@ -871,12 +1239,12 @@ class GraphVersioningService:
             # full-seed into it, so it starts parked and its first projection is the first
             # commit's window.
             parked = bool(falkor_graph_name) and not owns_falkor_graph
-            from .residency_policy import default_class, enabled
+            from .residency_policy import default_class
             s.add(
                 ProjectionStateORM(
                     graph_id=graph.id, projected_commit_seq=1 if parked else 0, target_commit_seq=1,
-                    # The policy's class for a new graph; with residency off, no policy is read.
-                    residency=await default_class() if await enabled() else "standard",
+                    # The class in force for it, which every graph's row keeps, residency on or off.
+                    residency=await default_class(workspace_id, data_source_id),
                     falkor_graph_name=falkor_graph_name,   # the data source's real graph
                     falkor_provider=falkor_provider,       # FalkorDB instance (per-provider eviction)
                     # THE GUARDRAIL, recorded at birth from a fact we actually know: we own the
@@ -1020,11 +1388,14 @@ class GraphVersioningService:
                ProjectionStateORM.falkor_graph_name == name]
         if exclude_graph_id is not None:
             key.append(ProjectionStateORM.graph_id != exclude_graph_id)
+        # Returning the graphs it clears names them to every process's route cache, which would
+        # otherwise read every graph's route again (route_cache).
         await s.execute(update(ProjectionStateORM).where(
             *key, ProjectionStateORM.owns_falkor_graph.is_(False),
             ProjectionStateORM.graph_id.in_(
                 select(GraphORM.id).where(GraphORM.deleted_at.isnot(None))),
-        ).values(falkor_graph_name=None).execution_options(synchronize_session=False))
+        ).values(falkor_graph_name=None).returning(ProjectionStateORM.graph_id)
+            .execution_options(synchronize_session=False))
         if data_source_id is not None:
             key.append(ProjectionStateORM.graph_id.not_in(
                 select(GraphORM.id).where(GraphORM.data_source_id == data_source_id)))
@@ -1879,6 +2250,10 @@ class GraphVersioningService:
             s, graph.id, main_id, {d.entity_id: d.payload for d in deltas}, ontology_rules)
         if unique:
             raise UniqueViolation(unique)
+        fields = await self._field_violations(
+            s, graph.id, main_id, {d.entity_id: d.payload for d in deltas}, ontology_rules)
+        if fields:
+            raise FieldViolation(fields)
         # Re-gated at merge time against CURRENT main, with rules resolved from the CURRENT
         # published ontology by the caller — the same gate as every other write path, on what the
         # publish writes: a draft opened before an ontology tightening cannot merge violating
@@ -1977,6 +2352,7 @@ class GraphVersioningService:
         draft.updated_at = graph.updated_at = _now()
         if squash is None:
             return ""
+        await self._note_property_jobs(s, graph.id, draft.id, squash, only=only)
         ps = await s.get(ProjectionStateORM, graph.id)
         if ps is not None:
             ps.target_commit_seq = squash.commit_seq
@@ -1995,11 +2371,83 @@ class GraphVersioningService:
         # unmergeable (`_require_open` rejects it) yet still rendered as actionable, with an empty
         # diff. Resolve them all here, in the shared body, so no squash path can skip it.
         await self._resolve_live_prs(s, draft.id, squash.id, actor, merged_via)
+        await self._note_property_jobs(s, graph.id, draft.id, squash)
 
         ps = await s.get(ProjectionStateORM, graph.id)
         if ps is not None:
             ps.target_commit_seq = new_seq
         return squash.id
+
+    async def _note_property_jobs(self, s, graph_id: str, draft_id: str, squash, *, only=None) -> None:
+        """The bulk property jobs a squash of ``draft_id`` takes to ``main``, listed in its commit —
+        ``stats.propertyJobs = {total, jobs: [...]}``, the first ``AUDIT_LISTED`` of them oldest first
+        (``property_job.audit_entry``), which its activity event carries — and each stamped with it
+        (``summary.publishedCommitId``), so no later squash lists it again. A job is one that ended
+        having written to the draft (``commits``) and no squash has stamped yet; none can be running
+        (``_require_no_import``, under the draft's lock, as this is).
+
+        ``only``: a review merged in part (:meth:`_landed_in_part`) — the entities that landed. A job
+        none of whose changes landed is not listed; one some of whose did is listed ``partial`` and
+        not stamped, so the squash that lands the rest lists it again — but the squash is added to its
+        ``summary.landedCommitIds``, so what reads the job (an undo) knows part of it is on ``main``;
+        one all of whose did is listed and stamped. What a job changed is what its window commits
+        wrote (found by their messages)."""
+        from .import_export import property_job
+        rows = (await s.execute(select(JobORM).where(
+            JobORM.graph_id == graph_id, JobORM.status.in_(("completed", "failed", "cancelled")),
+            JobORM.branch_id == draft_id, JobORM.job_type == "property",
+        ).order_by(JobORM.created_at, JobORM.id))).scalars().all()
+        entries: List[dict] = []
+        for row in rows:
+            summary = row.summary if isinstance(row.summary, dict) else {}
+            if int(summary.get("commits") or 0) <= 0 or summary.get("publishedCommitId"):
+                continue
+            partial = False
+            if only is not None:
+                wrote, landed = await self._property_job_entities(s, graph_id, draft_id, row, only)
+                if not landed:
+                    continue
+                partial = landed < wrote
+            entries.append(property_job.audit_entry(row, partial=partial))
+            if partial:
+                row.summary = {**summary, "landedCommitIds": [
+                    *(summary.get("landedCommitIds") or []), squash.id]}
+            else:
+                row.summary = {**summary, "publishedCommitId": squash.id}
+        if entries:
+            squash.stats = {**dict(squash.stats or {}), "propertyJobs": {
+                "total": len(entries), "jobs": entries[:property_job.AUDIT_LISTED]}}
+
+    @staticmethod
+    async def _property_job_entities(s, graph_id: str, draft_id: str, job,
+                                     landed: Collection[str]) -> Tuple[int, int]:
+        """How many entities a bulk property job's window commits wrote on its draft, and how many
+        of those are among ``landed`` — counted in SQL, never loaded: the version rows of the draft
+        within the job's seqs (its changeset index), of the job's commits."""
+        from .import_export import property_job
+        fields = job.field_scope if isinstance(job.field_scope, dict) else {}
+        summary = job.summary if isinstance(job.summary, dict) else {}
+        ends = [summary.get("firstCommitId"), summary.get("lastCommitId")]
+        seqs = dict((await s.execute(select(CommitORM.id, CommitORM.commit_seq).where(
+            CommitORM.graph_id == graph_id, CommitORM.id.in_([e for e in ends if e])))).all())
+        if not all(e in seqs for e in ends) or not isinstance(fields.get("op"), dict):
+            return 0, 0
+        lo, hi = seqs[ends[0]], seqs[ends[1]]
+        commits = select(CommitORM.id).where(
+            CommitORM.graph_id == graph_id, CommitORM.branch_id == draft_id,
+            CommitORM.commit_seq.between(lo, hi),
+            CommitORM.actor == fields.get("actor"),
+            CommitORM.message.in_(property_job.window_messages(
+                fields["op"], fields.get("message"), int(summary.get("chunks") or 0))))
+        wrote = union(*(select(table.entity_id).where(
+            table.graph_id == graph_id, table.branch_id == draft_id,
+            table.commit_seq.between(lo, hi), table.commit_id.in_(commits))
+            for table in (NodeVersionORM, EdgeVersionORM))).subquery()
+        row = (await s.execute(
+            select(func.count(), func.count().filter(
+                wrote.c.entity_id == any_(bindparam("landed", type_=ARRAY(Text))))).select_from(wrote),
+            {"landed": sorted(landed)})).one()
+        return int(row[0]), int(row[1])
 
     @staticmethod
     def _narrow_squash(graph, draft, resolutions) -> bool:
@@ -2047,7 +2495,9 @@ class GraphVersioningService:
         if only is not None:
             kept = set(heads) - only
             heads = {eid: h for eid, h in heads.items() if eid in only}
-        main = await self._hashes_at(s, gid, main_id, list(heads), head_seq)
+        # What the plan reads of main (hashes) and the gates judge against (skeletons): one read.
+        main, prior_of = await asyncio.to_thread(_plan_and_prior, await self._skeleton_rows_at(
+            s, gid, main_id, list(heads), head_seq))
         live = {eid for eid, h in heads.items() if h.live and h.table}
         dead = {eid for eid in heads if eid not in live}          # the merged state's tombstones
 
@@ -2107,7 +2557,10 @@ class GraphVersioningService:
                 elif p and content_hash(p) != b.content_hash:
                     deltas.append(Delta(eid, "update", p, b.content_hash, content_hash(p)))
         if cascaded:
-            for eid, b in (await self._hashes_at(s, gid, main_id, cascaded, head_seq)).items():
+            held, cascaded_prior = _plan_and_prior(await self._skeleton_rows_at(
+                s, gid, main_id, cascaded, head_seq))
+            prior_of.update(cascaded_prior)
+            for eid, b in held.items():
                 deltas.append(Delta(eid, "delete", None, b.content_hash, _HASH_NONE))
         deltas += [Delta(r.entity_id, "delete", None, r.prev_content_hash, r.content_hash)
                    for r in rows if r.op == "delete"]
@@ -2122,7 +2575,7 @@ class GraphVersioningService:
         kind_by_entity.update({eid: heads[eid].table for eid in lane})
         kind_by_entity.update({eid: "edge" for eid in cascaded})
         written = await asyncio.to_thread(_written_values, copies, heads, deltas)
-        prior = await self._skeletons_at(s, gid, main_id, list(written), head_seq)
+        prior = {eid: prior_of[eid] for eid in written if eid in prior_of}
         strict = graph.ontology_enforcement == "strict"
         known: Optional[Dict[str, Optional[dict]]] = None
         if strict and ontology_rules is not None:     # the only gate that types the edges' ends
@@ -2147,7 +2600,11 @@ class GraphVersioningService:
                                                source=(gid, draft.id))
         if unique:
             raise UniqueViolation(unique)
-        del written, prior, known, heads, main, live, ends, standing   # per change: not into the writes
+        fields = await self._field_violations(s, gid, main_id, written, ontology_rules,
+                                              source=(gid, draft.id))
+        if fields:
+            raise FieldViolation(fields)
+        del written, prior, prior_of, known, heads, main, live, ends, standing   # per change: not into the writes
 
         await self._copy_versions(s, gid, main_id, squash, copies, actor)
         await self._write_deltas(s, gid, main_id, squash, deltas, kind_by_entity, actor,
@@ -2175,7 +2632,17 @@ class GraphVersioningService:
         own view of them — ``main`` at its base, which is the head, where it left them alone — and
         whether a node is left outside every parent is asked last, of everything the squash wrote.
         Above ``BOOTSTRAP_MERKLE_INLINE_MAX`` changes the commit's Merkle root is left unset, as an
-        enable of that size leaves its own."""
+        enable of that size leaves its own.
+
+        A page whose values break their fields' rules stops the writing, but not the reading: the
+        pages after it, the nodes' and the edges', are judged by their fields alone (an edge's ends
+        still checked first), so the refusal counts every value to change (``FieldViolation``'s
+        total and per-field counts), not only the first page's — and, raised once every page is
+        judged, it lands nothing of the pages written before it, which share its transaction.
+
+        Each of the draft's heads is resolved once, and its hash on ``main`` read once: the node
+        pass stages the edges it resolves, with their hashes on ``main``, for the edge passes
+        (``_STAGE_EDGES_TABLE``)."""
         gid, base = graph.id, graph.main_head_commit_seq
         strict = graph.ontology_enforcement == "strict"
         ontology = Ontology.from_spec(graph.ontology_spec) if strict else None
@@ -2183,10 +2650,11 @@ class GraphVersioningService:
         stats = _delta_stats([])
         merkle: Optional[Dict[str, Optional[str]]] = {}
         squash: Optional[CommitORM] = None
+        fields = FieldFindings()                      # what the field rules refuse, every page's
 
         async def write(copies: List["_SquashRow"], deltas: List[Delta], kinds: Dict[str, str]):
             nonlocal squash, merkle
-            if not copies and not deltas:
+            if fields or (not copies and not deltas):  # refused: nothing more is written
                 return
             if squash is None:
                 squash = await self._squash_commit(s, graph, draft, main_id, actor, message)
@@ -2234,27 +2702,32 @@ class GraphVersioningService:
 
         unique_seen: Dict[Tuple[str, str, str], set] = {}    # unique values the pages wrote
 
-        async def judge(heads, copies, deltas, kinds):
+        async def judge(heads, copies, deltas, kinds, prior_of: Mapping[str, Optional[dict]]):
             """The gates on what a page writes (:meth:`_squash_up_to_date`'s), against ``main`` as
-            the pages before it left it."""
+            the pages before it left it; ``prior_of``: the page's values on ``main`` at the base, as
+            :meth:`_skeletons_at` gives them (:func:`_plan_and_prior`)."""
             written = await asyncio.to_thread(_written_values, copies, heads, deltas)
             if not written:
                 return
-            prior = await self._skeletons_at(s, gid, main_id, list(written), base)
-            if ontology is not None:
-                viol = validate_entities(
-                    [(eid, kinds.get(eid, "node"), v) for eid, v in written.items() if v is not None],
-                    ontology)
-                if viol:
-                    raise OntologyViolation(viol)
-            await self._enforce_written(
-                s, gid, main_id, written, prior, kinds, containment_edge_types=cset,
-                ontology_rules=ontology_rules, strict=strict, also_writing=draft.id,
-                parentless=False)
-            unique = await self._unique_violations(s, gid, main_id, written, ontology_rules,
-                                                   seen=unique_seen, source=(gid, draft.id))
-            if unique:
-                raise UniqueViolation(unique)
+            if not fields:
+                prior = {eid: prior_of[eid] for eid in written if eid in prior_of}
+                if ontology is not None:
+                    viol = validate_entities(
+                        [(eid, kinds.get(eid, "node"), v) for eid, v in written.items() if v is not None],
+                        ontology)
+                    if viol:
+                        raise OntologyViolation(viol)
+                await self._enforce_written(
+                    s, gid, main_id, written, prior, kinds, containment_edge_types=cset,
+                    ontology_rules=ontology_rules, strict=strict, also_writing=draft.id,
+                    parentless=False)
+                unique = await self._unique_violations(s, gid, main_id, written, ontology_rules,
+                                                       seen=unique_seen, source=(gid, draft.id))
+                if unique:
+                    raise UniqueViolation(unique)
+            # Refused already, a page is judged by its fields alone: how many break them in all.
+            await self._field_violations(s, gid, main_id, written, ontology_rules,
+                                         source=(gid, draft.id), into=fields)
 
         # 1. What the draft deleted, and the edges on it that the draft left alone.
         async for heads in self._head_pages(s, gid, draft.id, live=False):
@@ -2264,17 +2737,26 @@ class GraphVersioningService:
             kinds = {eid: heads[eid].kind for eid in heads}
             incident = await self._incident_live_edge_skeletons(s, gid, main_id, sorted(heads))
             mine = await self._heads_present(s, gid, draft.id, list(incident))
+            # An edge that once touched a deleted node but points elsewhere now stays.
             cascaded = sorted(eid for eid, v in incident.items()
-                              if eid not in mine and v.get("sourceEntityId"))
+                              if eid not in mine and v.get("sourceEntityId")
+                              and (v["sourceEntityId"] in heads or v.get("targetEntityId") in heads))
             for eid, b in (await self._hashes_at(s, gid, main_id, cascaded, base)).items():
                 deltas.append(Delta(eid, "delete", None, b.content_hash, _HASH_NONE))
                 kinds[eid] = "edge"
             await write([], deltas, kinds)
 
         # 2. The nodes it created or changed (and a head whose version row is missing: a delete).
+        # The page's edges are staged for 3 and 4, each with its version row on ``main`` at the base.
+        await s.execute(_STAGE_EDGES_TABLE)
         async for heads in self._head_pages(s, gid, draft.id, live=True):
+            at_base = await self._skeleton_rows_at(s, gid, main_id, list(heads), base)
+            edges = {eid: h for eid, h in heads.items() if h.table == "edge"}
+            if edges:
+                await s.execute(_STAGE_EDGES, _stage_values(edges, at_base))
             heads = {eid: h for eid, h in heads.items() if h.table != "edge"}
-            main = await self._hashes_at(s, gid, main_id, list(heads), base)
+            main, prior_of = await asyncio.to_thread(
+                _plan_and_prior, {eid: row for eid, row in at_base.items() if eid in heads})
             rows, slow = await asyncio.to_thread(_plan_squash, heads, main, (), reread)
             deltas = (await lane(heads, slow, main) if slow else []) + [
                 Delta(r.entity_id, "delete", None, r.prev_content_hash, r.content_hash)
@@ -2282,18 +2764,15 @@ class GraphVersioningService:
             copies = [r for r in rows if r.op != "delete"]
             kinds = {r.entity_id: r.kind for r in rows}
             kinds.update({eid: heads[eid].table for eid in slow})
-            await judge(heads, copies, deltas, kinds)
+            await judge(heads, copies, deltas, kinds, prior_of)
             await write(copies, deltas, kinds)
 
         # 3 and 4. Its edges: re-pointed or changed ones (and those on a node it deleted, which go),
-        # then new ones — so a new edge is judged against where the changed ones now point.
+        # then new ones — so a new edge is judged against where the changed ones now point. Read
+        # and judged by their fields too once a page is refused (relationship types have fields),
+        # their ends still checked first, as the other squashes check them before any gate.
         for new in (False, True):
-            async for heads in self._head_pages(s, gid, draft.id, live=True):
-                heads = {eid: h for eid, h in heads.items() if h.table == "edge"}
-                main = await self._hashes_at(s, gid, main_id, list(heads), base)
-                heads = {eid: h for eid, h in heads.items() if (eid not in main) == new}
-                if not heads:
-                    continue
+            async for heads, main, prior_of in self._staged_edge_pages(s, new=new):
                 # Its ends as the squash leaves them: the draft's where it changed them, else main's.
                 ends = sorted({e for h in heads.values() for e in (h.src, h.tgt) if e})
                 drafted = await self._heads_live(s, gid, draft.id, ends)
@@ -2315,8 +2794,10 @@ class GraphVersioningService:
                 copies = [r for r in rows if r.op != "delete"]
                 kinds = {r.entity_id: r.kind for r in rows}
                 kinds.update({eid: heads[eid].table for eid in slow})
-                await judge(heads, copies, deltas, kinds)
+                await judge(heads, copies, deltas, kinds, prior_of)
                 await write(copies, deltas, kinds)
+        if fields:                                    # every page judged, nodes' and edges'
+            raise FieldViolation(fields)
 
         if squash is None:
             return await self._merged_unchanged(s, graph, draft, actor, merged_via)
@@ -2362,6 +2843,22 @@ class GraphVersioningService:
                 return
             after = page[-1][0]
 
+    async def _staged_edge_pages(self, s, *, new: bool):
+        """The edges :meth:`_squash_paged`'s node pass staged (``_STAGE_EDGES_TABLE``) that ``main``
+        held at the base, or (``new``) those it did not, ``SQUASH_PAGE`` at a time in id order: each
+        page as their heads and their values on ``main`` at the base, as the plan and the gates
+        read them (:func:`_staged_heads`)."""
+        conn = await s.connection()
+        after = ""
+        while True:
+            page = (await conn.execute(_STAGED_EDGES, {"new": new, "after": after,
+                                                       "rows": config.SQUASH_PAGE})).all()
+            if page:
+                yield await asyncio.to_thread(_staged_heads, page)
+            if len(page) < config.SQUASH_PAGE:
+                return
+            after = page[-1][0]
+
     async def _commit_entity_pages(self, s, graph_id: str, branch_id: str, seq: int):
         """The ids of the entities a commit wrote, ``SQUASH_PAGE`` at a time in id order."""
         conn = await s.connection()
@@ -2401,28 +2898,27 @@ class GraphVersioningService:
                              actor, src_graph_id: Optional[str] = None) -> None:
         """Write ``rows`` onto ``branch_id`` as copies of the version rows they name — payload,
         identity columns and content hash taken inside Postgres (``INSERT … SELECT``), a chunk of
-        ``_IN_LIST_MAX`` per statement — and point their heads at the copies. The rows are
-        ``src_graph_id``'s (a fork a merge copies from), else ``graph_id``'s."""
+        ``_IN_LIST_MAX`` per statement — and point their heads at the copies, in the same statement
+        (:func:`_copy_versions_sql`). The rows are ``src_graph_id``'s (a fork a merge copies from),
+        else ``graph_id``'s."""
+        if not rows:
+            return
         now = _now()
+        await s.execute(_VOUCH_HEADS)          # each head carries its identity: no trigger reads it
         for kind, stmt in (("node", _COPY_NODE_VERSIONS), ("edge", _COPY_EDGE_VERSIONS)):
             todo = [r for r in rows if r.kind == kind]
             for chunk in _chunks(todo, _IN_LIST_MAX):
-                new_ids = [prefixed_id("nv" if kind == "node" else "ev") for _ in chunk]
-                done = (await s.execute(stmt, {
+                headed = (await s.execute(stmt, {
                     "graph_id": graph_id, "src_graph": src_graph_id or graph_id,
                     "branch_id": branch_id, "commit_id": commit.id,
                     "commit_seq": commit.commit_seq, "actor": actor, "now": now,
-                    "src": [r.version_id for r in chunk], "ids": new_ids,
+                    "src": [r.version_id for r in chunk],
+                    "ids": [prefixed_id("nv" if kind == "node" else "ev") for _ in chunk],
                     "ops": [r.op for r in chunk], "prevs": [r.prev_content_hash for r in chunk],
-                })).rowcount
-                if done != len(chunk):
-                    raise RuntimeError(f"squash copied {done} of {len(chunk)} {kind} versions: a "
+                })).scalar_one()
+                if headed != len(chunk):
+                    raise RuntimeError(f"squash copied {headed} of {len(chunk)} {kind} versions: a "
                                        "source version row is missing")
-                heads = [{"entity_id": r.entity_id, "entity_kind": kind, "head_version_id": vid,
-                          "content_hash": r.content_hash, "is_tombstone": False}
-                         for r, vid in zip(chunk, new_ids)]
-                for i in range(0, len(heads), _HEAD_BATCH):
-                    await self._upsert_heads(s, graph_id, branch_id, heads[i:i + _HEAD_BATCH], False)
 
     async def _squash_fork(
         self, s, parent: GraphORM, fork: GraphORM, took: int, actor: str, message: str, *,
@@ -2547,6 +3043,10 @@ class GraphVersioningService:
                                                    source=(fork.id, fork_main))
             if unique:
                 raise UniqueViolation(unique)
+            fields = await self._field_violations(s, gid, parent_main, written, ontology_rules,
+                                                  source=(fork.id, fork_main))
+            if fields:
+                raise FieldViolation(fields)
 
         async def planned(heads, held, gone=()):
             rows, slow = await asyncio.to_thread(_plan_squash, heads, held, gone, reread)
@@ -2967,18 +3467,20 @@ class GraphVersioningService:
             return self._branch_meta(branch)
 
     async def sweep_idle_drafts(
-        self, *, now: Optional[datetime] = None, ttl_days: Optional[int] = None,
+        self, *, ttl_days: int, now: Optional[datetime] = None,
+        workspace_ids: Optional[Collection[str]] = None, except_workspace_ids: Collection[str] = (),
     ) -> List[str]:
-        """Auto-abandon open drafts idle past the TTL (plan §17 #8) and return the
-        ids swept. One ``UPDATE … RETURNING`` — O(stale), atomic. Only ``open``
-        drafts/fork-drafts are touched; ``main`` and terminal branches are left be.
+        """Auto-abandon open drafts idle past the TTL, ``ttl_days`` (``drafts.idleCloseDays``;
+        plan §17 #8), and return the ids swept. One ``UPDATE … RETURNING`` — O(stale), atomic.
+        Only ``open`` drafts/fork-drafts are touched; ``main`` and terminal branches are left be.
         ``updated_at`` is the idle clock (bumped by checkpoint/publish/abandon).
         An idle draft still in use is kept: one with a live PR, staged (uncheckpointed)
         work, or on a deleted graph (its purge owns it). A ``publishing`` draft is not open.
         Nor is a frozen graph's draft touched — nobody can edit it — and its clock restarts at
-        the unfreeze (``lifecycle_changed_at``), so a freeze never costs a draft."""
-        ttl = config.DRAFT_TTL_DAYS if ttl_days is None else ttl_days
-        cutoff = ((now or datetime.now(timezone.utc)) - timedelta(days=ttl)).isoformat()
+        the unfreeze (``lifecycle_changed_at``), so a freeze never costs a draft. Only the drafts
+        of graphs in ``workspace_ids`` (None: any) and in none of ``except_workspace_ids``: the
+        worker's sweep runs once per window (``settings.effective.by_workspace``)."""
+        cutoff = ((now or datetime.now(timezone.utc)) - timedelta(days=ttl_days)).isoformat()
         live_pr = select(1).where(MergeRequestORM.source_branch_id == BranchORM.id,
                                   MergeRequestORM.status.not_in(_TERMINAL_PR_STATUS))
         staged = select(1).where(WorkingChangeORM.graph_id == BranchORM.graph_id,
@@ -2995,11 +3497,15 @@ class GraphVersioningService:
                     BranchORM.status == "open",
                     BranchORM.updated_at < cutoff,
                     ~live_pr.exists(), ~staged.exists(), ~held.exists(),
+                    *_of_workspaces(BranchORM.graph_id, workspace_ids, except_workspace_ids),
                 )
                 .values(status="abandoned", updated_at=_now())
-                .returning(BranchORM.id)
-            )).scalars().all()
-            return list(swept)
+                .returning(BranchORM.id, BranchORM.graph_id)
+            )).all()
+        from backend.app.services.settings import signals
+        for _branch_id, graph_id in swept:                   # once the sweep has committed
+            signals.bump("drafts.idle_closed", graph_id=graph_id)
+        return [branch_id for branch_id, _graph_id in swept]
 
     async def release_publishing(
         self, *, graph_id: Optional[str] = None, branch_id: Optional[str] = None,
@@ -3031,6 +3537,7 @@ class GraphVersioningService:
     async def prune_closed_drafts(
         self, *, older_than_days: int, budget_secs: Optional[float] = None,
         now: Optional[datetime] = None, graph_id: Optional[str] = None,
+        workspace_ids: Optional[Collection[str]] = None, except_workspace_ids: Collection[str] = (),
     ) -> List[str]:
         """Remove the changes of drafts merged or abandoned more than ``older_than_days`` ago, and
         return the ids of those whose removal finished. A merged draft's changes are in ``main`` —
@@ -3049,7 +3556,10 @@ class GraphVersioningService:
         Spends at most ``budget_secs`` (``DRAFT_PRUNE_PASS_SECS``): a removal cut off is carried on
         first by the next pass, wherever it runs. Two workers on one draft only repeat each
         other's deletes; it is called finished only once none of its rows is found. ``graph_id``
-        keeps the pass to one graph's drafts."""
+        keeps the pass to one graph's drafts. ``workspace_ids`` (None: any) and
+        ``except_workspace_ids`` keep the drafts it newly takes to some workspaces' graphs, for the
+        worker's sweep, which runs once per window (``settings.effective.by_workspace``); a
+        removal already under way is finished whoever's it is."""
         from .purge_worker import delete_window
 
         deadline = time.monotonic() + (config.DRAFT_PRUNE_PASS_SECS if budget_secs is None
@@ -3068,6 +3578,7 @@ class GraphVersioningService:
             b.kind.in_(("draft", "fork_draft")), b.status.in_(("merged", "abandoned")),
             b.pruned_at.is_(None), b.updated_at < cutoff,
             ~live_pr.exists(), ~live_job.exists(), ~held.exists(),
+            *_of_workspaces(b.graph_id, workspace_ids, except_workspace_ids),
         ).order_by(b.updated_at).limit(1).with_for_update(skip_locked=True))
         under_way = select(BranchORM.id, BranchORM.graph_id).where(
             BranchORM.pruned_at.isnot(None), BranchORM.prune_finished_at.is_(None),
@@ -3112,7 +3623,7 @@ class GraphVersioningService:
                             gone = False
                             break
                     if gone:
-                        await s.execute(
+                        marked = await s.execute(
                             update(BranchORM).where(BranchORM.id == branch_id,
                                                     BranchORM.prune_finished_at.is_(None))
                             .values(prune_finished_at=_now(), updated_at=BranchORM.updated_at)
@@ -3120,6 +3631,9 @@ class GraphVersioningService:
                         finished.append(branch_id)
             logger.info("removed %d rows of closed draft %s on graph %s%s", removed, branch_id,
                         gid, "" if gone else "; carried on next pass")
+            if gone and marked.rowcount:      # finished here (not by another worker), committed
+                from backend.app.services.settings import signals
+                signals.bump("drafts.changes_removed", graph_id=gid)
         return finished
 
     @staticmethod
@@ -3450,10 +3964,26 @@ class GraphVersioningService:
     # ------------------------------------------------------------------ #
     # Forking + pull requests (copy-on-write — plan §8, §12.5)            #
     # ------------------------------------------------------------------ #
+    @staticmethod
+    async def _forks_allowed(s, parent: GraphORM) -> int:
+        """How many live forks ``parent`` may have (``forks.maxPerGraph``): its graph's value (a
+        fork's, its root's), else its workspace's, else the platform's, as this process last read
+        them. Its callers refresh them before they lock."""
+        from backend.app.services.settings import effective
+
+        root = parent
+        while root.fork_parent_graph_id:
+            above = await s.get(GraphORM, root.fork_parent_graph_id)
+            if above is None:
+                break
+            root = above
+        return effective.value("forks.maxPerGraph", workspace_id=parent.workspace_id,
+                               graph_id=root.data_source_id)
+
     async def _fork_slot(self, s, parent_graph_id: str) -> Optional[GraphORM]:
         """The live parent a new fork may read, or None when it is missing or trashed. Its row
         is read FOR KEY SHARE, so a purge being queued (FOR UPDATE) finishes first and is seen,
-        or waits and counts the fork. At most ``config.MAX_FORKS_PER_GRAPH`` live forks
+        or waits and counts the fork. At most :meth:`_forks_allowed` live forks
         (:class:`ForkLimit`); the caller holds the parent's graph lock, so the count and the
         insert are one step."""
         parent = (await self._bounded_lock(s, select(GraphORM).where(
@@ -3464,8 +3994,9 @@ class GraphVersioningService:
             return None
         live_forks = await s.scalar(select(func.count()).select_from(GraphORM).where(
             GraphORM.fork_parent_graph_id == parent_graph_id, GraphORM.deleted_at.is_(None)))
-        if live_forks >= config.MAX_FORKS_PER_GRAPH:
-            raise ForkLimit(config.MAX_FORKS_PER_GRAPH)
+        limit = await self._forks_allowed(s, parent)
+        if live_forks >= limit:
+            raise ForkLimit(limit)
         return parent
 
     async def fork_preflight(self, *, parent_graph_id: str, workspace_id: str) -> None:
@@ -3473,6 +4004,9 @@ class GraphVersioningService:
         it writes anything of its own: a parent that is missing, trashed or in another workspace
         (``ValueError``), one whose editing is paused (:class:`GraphNotWritable`), or one at its
         fork cap (:class:`ForkLimit`). fork_graph checks all of it again under the parent's lock."""
+        from backend.app.services.settings import effective
+
+        await effective.refresh()
         async with self._session() as s:
             parent = await s.get(GraphORM, parent_graph_id)
             if parent is None or parent.deleted_at is not None or parent.workspace_id != workspace_id:
@@ -3481,8 +4015,9 @@ class GraphVersioningService:
                 raise GraphNotWritable(parent.lifecycle_state)
             live_forks = await s.scalar(select(func.count()).select_from(GraphORM).where(
                 GraphORM.fork_parent_graph_id == parent_graph_id, GraphORM.deleted_at.is_(None)))
-            if live_forks >= config.MAX_FORKS_PER_GRAPH:
-                raise ForkLimit(config.MAX_FORKS_PER_GRAPH)
+            limit = await self._forks_allowed(s, parent)
+            if live_forks >= limit:
+                raise ForkLimit(limit)
 
     async def fork_graph(
         self,
@@ -3501,10 +4036,13 @@ class GraphVersioningService:
         ``data_source_id`` is the fork's data source, the ``dsfork_…`` id of the row the route
         made for it; one is minted when it is left out.
 
-        At most ``config.MAX_FORKS_PER_GRAPH`` live forks per parent (:class:`ForkLimit`), and
-        none of a trashed parent (:meth:`_fork_slot`)."""
+        At most ``forks.maxPerGraph`` live forks per parent (:class:`ForkLimit`), and none of a
+        trashed parent (:meth:`_fork_slot`)."""
+        from backend.app.services.settings import effective
+
         if data_source_id is not None and not data_source_id.startswith("dsfork_"):
             raise ValueError(f"a fork's data source id starts with dsfork_, not {data_source_id!r}")
+        await effective.refresh()                   # before the lock: the fork cap is read under it
         async with self._session() as s:
             await self._lock_graph(s, parent_graph_id)
             parent = await self._fork_slot(s, parent_graph_id)
@@ -3612,7 +4150,7 @@ class GraphVersioningService:
     async def delete_fork(self, *, graph_id: str, workspace_id: str, actor: str) -> str:
         """Move a fork to the trash; returns its parent's id. Its drafts and pull requests are
         kept, and it can be restored (:meth:`restore_fork`) until a purge of it is queued: by
-        the reaper once ``config.PURGE_GRACE_DAYS`` have passed, or by its parent's purge, which
+        the reaper once ``trash.restoreDays`` have passed, or by its parent's purge, which
         takes it along. Refused while its pull request into the parent is live
         (:class:`PullRequestExists`) or forks of its own are (:class:`LiveForks`). The row is
         held FOR UPDATE, so an open_pr or fork_graph on it (FOR KEY SHARE) is seen or sees us."""
@@ -3636,6 +4174,9 @@ class GraphVersioningService:
         Refused once a purge of it exists (:class:`ForkNotRestorable` ``purging``), while its
         parent is missing or trashed (``parent_deleted``), and at the parent's fork cap
         (:class:`ForkLimit`), counted under the parent's graph lock as fork_graph counts."""
+        from backend.app.services.settings import effective
+
+        await effective.refresh()                   # before the lock: the fork cap is read under it
         async with self._session() as s:
             f = await s.get(GraphORM, graph_id)
             if f is None or f.workspace_id != workspace_id:
@@ -3663,8 +4204,11 @@ class GraphVersioningService:
     async def list_forks(self, *, graph_id: str, workspace_id: str, limit: int) -> List[dict]:
         """A graph's direct forks, newest first, live and trashed: when a trashed one was
         deleted and by whom, whether its purge is queued (no undo then), and when its undo
-        window (``config.PURGE_GRACE_DAYS``) ends. A live one says how far it is from this graph
-        (:meth:`_fork_distance`)."""
+        window (``trash.restoreDays``, its workspace's) ends. A live one says how far it is from
+        this graph (:meth:`_fork_distance`)."""
+        from backend.app.services.settings import effective
+
+        restore_days = await effective.value_of("trash.restoreDays", workspace_id=workspace_id)
         purging = select(JobORM.id).where(JobORM.job_type == PURGE_JOB_TYPE,
                                           JobORM.graph_id == GraphORM.id).exists()
         async with self._session() as s:
@@ -3679,7 +4223,7 @@ class GraphVersioningService:
             **self._graph_meta(g), "deleted_at": g.deleted_at, "deleted_by": g.deleted_by,
             "purging": bool(p),
             "purge_after": (datetime.fromisoformat(g.deleted_at)
-                            + timedelta(days=config.PURGE_GRACE_DAYS)).isoformat()
+                            + timedelta(days=restore_days)).isoformat()
             if g.deleted_at else None,
             **distance.get(g.id, dict.fromkeys(_FORK_DISTANCE)),
         } for g, p in rows]
@@ -4098,7 +4642,7 @@ class GraphVersioningService:
         edges = await self._ids_of(s, self._cascade_queries(fork_id, fork_main, window))
         tomb = [eid for eid, p in view.items() if p is None]
         if tomb:
-            edges |= await self._incident_edge_ids(s, fork_id, fork_main, tomb)
+            edges |= await self._incident_edge_ids(s, fork_id, fork_main, tomb, as_of_seq=at)
         edges -= view.keys()
         if edges:
             view.update({eid: p for eid, p in (
@@ -5430,16 +5974,8 @@ class GraphVersioningService:
                 st = review_state.standing(requests[pr.id], events[pr.id], last[pr.id])
                 rule = await rule_for(ds_of[pr.id])
                 verdict = review_state.apply_rule(st.reviewers, len(st.standing), rule)
-                asked = [r for r in requests[pr.id] if (r["subject_type"], r["subject_id"]) == ("user", me)
-                         or (r["subject_type"] == "group" and r["subject_id"] in groups)]
+                asked = review_state.asked_of(me, groups, requests[pr.id])
                 mine = st.reviewed.get(me)
-                # A group's request waits on its members until one of them approves it, since it was asked.
-                by_subject = {(x["type"], x["id"]): x for x in st.reviewers}
-                waiting = [r for r in asked if r["subject_type"] == "user" or not (
-                    (g := by_subject.get(("group", r["subject_id"]))) and g["state"] == "approved"
-                    and (g["at"] or "") >= (r["requested_at"] or ""))]
-                answered = not waiting or (mine is not None and st.current(me) and all(
-                    (mine["at"] or "") >= (r["requested_at"] or "") for r in waiting))
                 others = [e["created_at"] for e in events[pr.id] if e["actor"] != me]
                 if pr.actor != me:
                     others.append(pr.created_at)
@@ -5454,7 +5990,7 @@ class GraphVersioningService:
                 }
                 held = bool(st.holding) or bool(rule.threads_hold and threads.get(pr.id))
                 inn = ["open"]
-                if asked and pr.actor != me and not answered:
+                if review_state.waits_on(me, pr.actor, asked, st):
                     inn.append("needs_review")
                 if pr.actor == me:
                     inn.append("sent_back" if st.holding else "ready" if verdict["satisfied"] and not held
@@ -5534,7 +6070,8 @@ class GraphVersioningService:
         parent_id = fork.fork_parent_graph_id
         parent_main = await self._main_branch_id(s, parent_id)
         tomb = [eid for eid, p in merged.items() if p is None]
-        need = set(await self._incident_edge_ids(s, parent_id, parent_main, tomb)) if tomb else set()
+        need = set(await self._incident_edge_ids(s, parent_id, parent_main, tomb,
+                                                 as_of_seq=base)) if tomb else set()
         for _round in range(2):              # the incident edges, then the ends of every live edge
             need -= merged.keys()
             if need:
@@ -5762,16 +6299,19 @@ class GraphVersioningService:
         if root is not None and root.id != graph_id:
             wm = await self.projection_watermark(root.id)
             reads_from = await self.fork_reads_from(graph_id)
-            # A fork lays its patch set over its root's store at the root's head only
-            # (ContextEngine._fork_main_reader): behind it, the fork reads Postgres.
-            on_store = bool(wm["fresh"]) and reads_from != "postgres"
-            wm["served"] = wm["committed"] if on_store else None
-            wm["served_revision"] = wm["committed_revision"] if on_store else None
+            # A fork lays its patch set over its root's store at the version the root's key serves,
+            # while the key holds exactly that (ContextEngine._fork_main_reader, fork_serving_seq);
+            # else the fork reads its root from Postgres.
+            on_store = reads_from != "postgres" and fork_serving_seq(
+                wm["served"], wm["fresh"], wm["status"], wm["window_rows"],
+                wm["last_error"]) is not None
+            if not on_store:
+                wm["served"] = wm["served_revision"] = None
             wm["read_route"] = {**wm["read_route"], "main": "falkordb" if on_store else "postgres"}
             return {**wm, "reads_through": root.id, "reads_from": reads_from,
                     "falkor_graph_name": None, "falkor_provider": None,
                     "owns_falkor_graph": False, "retired_keys": [], "external_drift": None,
-                    "residency": None}
+                    "residency": None, "candidate": None}
         async with self._session() as s:
             graph = await s.get(GraphORM, graph_id)
             ps = await s.get(ProjectionStateORM, graph_id)
@@ -5785,7 +6325,12 @@ class GraphVersioningService:
             projected = ps.projected_commit_seq if ps else 0
             status = ps.status if ps else "idle"
             fresh = serves_head(projected, committed, status)
-            served = serving_seq(projected, committed, status, ps.served_commit_seq if ps else None)
+            # The graph's read mode, graph → workspace → platform: ``latest`` serves the key only
+            # at the head.
+            await build_policy.resolve()
+            mode = _read_mode(ps, graph)
+            served = serving_seq(projected, committed, status, ps.served_commit_seq if ps else None,
+                                 mode.max_lag)
             # The revision each side is at — the main commit with that seq (one indexed read). The
             # sync indicators show it, so "version #12" can be matched to a commit in History.
             revisions: Dict[int, CommitORM] = {}
@@ -5825,12 +6370,27 @@ class GraphVersioningService:
                 # overlays whatever serves main.
                 "read_route": {"main": "falkordb" if served is not None else "postgres",
                                "drafts": "overlay"},
+                # What its readers get while a newer version lands (``config.READ_MODES``): the
+                # mode in force; the one chosen, and where (graph, workspace, platform, env or
+                # default); and why they differ (``{code, text, fix}``: Keep serving, switch when
+                # ready updates in place while New-version builds are off, ``builds_off``, or on a
+                # connected graph, ``connected_graph``).
+                "read_mode": mode.effective,
+                "read_mode_declared": mode.declared,
+                "read_mode_source": mode.source,
+                "read_mode_why": list(mode.why),
                 # Failure reason + last success + live full-reseed progress — the Data
                 # health UI needs these to converge to an honest done/failed state.
                 "last_error": ps.last_error if ps else None,
                 "last_projected_at": ps.last_projected_at if ps else None,
                 "progress_done": ps.progress_done if ps else None,
                 "progress_total": ps.progress_total if ps else None,
+                # The version rows of a window written a page at a time, in flight: eviction leaves
+                # the graph alone until it lands, and a fork reads its root from Postgres meanwhile.
+                "window_rows": ps.window_rows if ps else None,
+                # A new version built beside the serving key, while one is (``candidates.block``):
+                # the serving key keeps serving ``served`` whole meanwhile.
+                "candidate": candidates.block(ps) if ps else None,
                 # Whose key it is, the fencing epoch, and the poll's backoff — so a graph backing
                 # off can be told from a wedged one. A liveness reset records its reason in
                 # last_error with this prefix (FalkorProjector.check_liveness).
@@ -5844,6 +6404,8 @@ class GraphVersioningService:
                 "retired_keys": list(ps.retired_keys or []) if ps else [],
                 # What a customer's key holds that history doesn't, kept and flagged.
                 "external_drift": ps.external_drift if ps else None,
+                # Its property names as its last update left them (``projection_state``).
+                "property_names": ps.property_names if ps else None,
                 # Entities a pass could not write on their own, held so the rest published.
                 "quarantine": quarantine,
                 # Residency (doc 17): the class a system admin set, whether the key is in
@@ -5860,23 +6422,95 @@ class GraphVersioningService:
                                       else None),
             }
 
+    async def set_read_mode(self, graph_id: str, mode: Optional[str], *,
+                            actor: Optional[str] = None, reason: Optional[str] = None,
+                            source: str = "api", session=None,
+                            on_change: Optional[Callable[[Any, Optional[str]],
+                                                         Awaitable[None]]] = None,
+                            check: Optional[Callable[..., Awaitable[None]]] = None,
+                            ) -> Tuple[bool, Optional[str]]:
+        """Set what a graph's readers get while a newer version lands (``config.READ_MODES``), or
+        None for its workspace's or the platform's: ``(found, the graph's own mode before)``;
+        nothing is saved for a graph with no projection state (not found). Saved as the graph's
+        value in the settings store (``reads.mode`` at its data source, by ``actor`` for
+        ``reason``, ``source`` as the store records it), in ``session`` (the management
+        database's; else one of its own), under the store's writer lock, so saves go one at a time
+        and the last one wins. In the same transaction it is written through to
+        ``projection_state.read_mode``, for the previous image, and ``on_change(session, before)``
+        runs when the graph's own mode changed (the route's activity record). ``check(session,
+        scope, scope_id, changes)`` runs under the lock before anything is saved, and refuses by
+        raising (``settings.service.checker``: the platform's lock among the rest). Then the
+        graph's route is announced and this process reads the settings again: the next read in
+        any process goes by it."""
+        if mode is not None and mode not in config.READ_MODES:
+            raise ValueError(f"unknown read mode {mode!r}")
+        async with self._session() as s:
+            graph = await s.get(GraphORM, graph_id)
+            ps = await s.get(ProjectionStateORM, graph_id)
+            if graph is None or ps is None:
+                return False, None
+            data_source_id, held = graph.data_source_id, ps.read_mode
+        from backend.app.db.engine import get_async_session
+        from backend.app.services.settings import effective, effects, legacy, registry, store
+
+        domain = registry().DOMAIN
+        async with (contextlib.nullcontext(session) if session is not None
+                    else get_async_session()) as ms:
+            await store.lock(ms, domain)
+            row = next((r for r in await store.read_scope(ms, domain, "graph", data_source_id)
+                        if r.key == "reads.mode"), None)
+            # Until the graphs' own values are in the store, a graph's own mode is the one its
+            # projection state holds (``legacy.graph_values_imported``).
+            before = (row.value if row is not None
+                      else None if legacy.graph_values_imported() else held)
+
+            async def through(sess, change_set) -> None:
+                await legacy.write_through(sess, change_set)
+                if not change_set.applied and held != mode:
+                    # The store holds it already, but the graph store doesn't (a mode only the
+                    # graph store held, cleared before the graphs' values were copied): there too.
+                    async with self._session() as gs:
+                        (await gs.get(ProjectionStateORM, graph_id)).read_mode = mode
+                if on_change is not None and before != mode:
+                    await on_change(sess, before)
+
+            changes = [store.Change("reads.mode", "graph", data_source_id,
+                                    row.version if row is not None else 0, value=mode)]
+            if check is not None:
+                await check(ms, "graph", data_source_id, changes)
+            change_set = await store.apply(ms, domain, changes, actor=actor, reason=reason,
+                                           source=source, before_commit=through)
+        await effects.after_save(change_set)
+        await effective.refresh(strict=True)
+        return True, before
+
     async def residency_state(self, graph_id: str) -> Optional[Dict[str, object]]:
         """What a read needs to know of a graph's residency (doc 17), in one small read: its
         projection ``status``, its class (``residency``), its measured ``size_bytes``, the head it
-        is at (``committed``), and its store — ``projected``, ``fresh`` (:func:`serves_head`) and
+        is at (``committed``), and its store — ``projected``, ``fresh`` (:func:`serves_head`), the
+        version it serves reads of main at (``serving``, :func:`serving_seq`), whether a window is
+        in flight or a pass failed (``window_rows``, ``last_error``: :func:`fork_serving_seq`) and
         its pin. None for a graph with no projection row."""
         async with self._session() as s:
             row = (await s.execute(
                 select(ProjectionStateORM.status, ProjectionStateORM.residency,
                        ProjectionStateORM.size_bytes, GraphORM.main_head_commit_seq,
                        ProjectionStateORM.projected_commit_seq, ProjectionStateORM.falkor_provider,
-                       ProjectionStateORM.falkor_graph_name)
+                       ProjectionStateORM.falkor_graph_name, ProjectionStateORM.served_commit_seq,
+                       ProjectionStateORM.window_rows, ProjectionStateORM.last_error,
+                       ProjectionStateORM.read_mode, GraphORM.workspace_id,
+                       GraphORM.data_source_id, ProjectionStateORM.owns_falkor_graph)
                 .join(GraphORM, GraphORM.id == ProjectionStateORM.graph_id)
                 .where(ProjectionStateORM.graph_id == graph_id))).first()
         if row is None:
             return None
+        await build_policy.resolve()
+        mode = build_policy.read_mode_for(workspace_id=row[11], data_source_id=row[12],
+                                          platform_copy=bool(row[13]), own=row[10])
         return {"status": row[0], "residency": row[1], "size_bytes": row[2], "committed": row[3],
                 "projected": row[4], "fresh": serves_head(row[4], row[3], row[0]),
+                "serving": serving_seq(row[4], row[3], row[0], row[7], mode.max_lag),
+                "window_rows": row[8], "last_error": row[9],
                 "falkor_provider": row[5], "falkor_graph_name": row[6]}
 
     async def clear_external_changes(self, graph_id: str, seen_at: Optional[str] = None) -> None:
@@ -5954,11 +6588,24 @@ class GraphVersioningService:
         An evicted graph (or one waiting for room) is left as it is and its load asked for instead,
         for the capacity loop to admit (``residency.request_load``) — whatever the Graph residency
         switch says: off, the loop brings such graphs back through admission too. A load in flight
-        is a rebuild already running."""
+        is a rebuild already running.
+
+        A graph that reads ``beside`` (New-version builds on, ``buildForRebuilds`` on) on a key the
+        platform owns, idle and serving a version (:func:`_beside_ok`), has its rebuild built beside
+        that key instead (``candidates``): a new key seeded from Postgres while its readers keep
+        exactly the version they have, then switched to; dropped, the rebuild is made in place, as
+        here (``drop_candidate``). A build in flight: a window's is replaced (its key retired at
+        once), a rebuild's is already running (False), and a move's rebuilds too, its raw layer
+        coming from Postgres anyway (False when it already does)."""
+        policy = await build_policy.resolve()
+        switch_on = await build_policy.switch_state()
         async with self._session() as s:
             await self._lock_graph(s, graph_id)
             await self._assert_not_bootstrapping(s, graph_id)
-            ps = await s.get(ProjectionStateORM, graph_id)
+            ps = (await s.execute(
+                select(ProjectionStateORM).where(ProjectionStateORM.graph_id == graph_id)
+                .with_for_update().execution_options(populate_existing=True)
+            )).scalar_one_or_none()
             graph = await s.get(GraphORM, graph_id)
             if ps is None or graph is None or graph.fork_parent_graph_id:
                 return False
@@ -5968,26 +6615,95 @@ class GraphVersioningService:
                 from .residency import request_load
                 await request_load(graph_id)
                 return True
+            build = ps.candidate_state if isinstance(ps.candidate_state, dict) else None
+            decided = candidates.on_request(build, reason="rebuild")
+            if decided == "keep":
+                return False
+            if decided == "upgrade":
+                ps.candidate_state = {**build, "rebuild": {"cause": "operator", "why": None},
+                                      "rollupsStale": True}
+                return True
             if ps.status in ("projecting", "rebuilding") and ps.projected_commit_seq < ps.target_commit_seq:
                 return False
-            ps.projected_commit_seq = 0
-            ps.target_commit_seq = graph.main_head_commit_seq
-            ps.status = "rebuilding"
-            ps.last_error = None
-            ps.epoch = ProjectionStateORM.epoch + 1     # a pass in flight must not write over it
-            ps.failed_attempts = 0
-            ps.next_retry_at = None
-            return True
+            beside = candidates.beside_wanted(
+                read_mode=_read_mode(ps, graph).effective, switch_on=switch_on,
+                for_rebuilds=policy["buildForRebuilds"]) and _beside_ok(ps, graph,
+                                                                        reason="rebuild")
+            _forget_build(ps)          # a window's build: the rebuild supersedes it
+            if not beside:
+                _rebuild_in_place(ps, graph.main_head_commit_seq, cause="operator")
+                return True
+            serving = ps.falkor_graph_name
+            _record_build(
+                ps, state=candidates.new_state("rebuild", now=_now(),
+                                               rebuild={"cause": "operator"}),
+                name=keymigrate.build_key(serving, {serving, *(
+                    e.get("name") for e in ps.retired_keys or [])}),
+                provider=ps.falkor_provider)
+        from backend.app.jobs.metrics import increment
+        increment("graphver_builds_total", step="queued")
+        return True
+
+    async def record_rebuild(self, graph_id: str, *, epoch: int, policy, switch_on: Optional[bool],
+                             cause: str, why: str, summaries_moved: bool = False) -> bool:
+        """Build beside the serving key the rebuild the pass at ``epoch`` escalated to on its own
+        (``FalkorProjector._escalate``: ``cause`` drift or failures, ``why``), when the policy
+        (``candidates.beside_wanted``, from ``policy`` and ``switch_on``, read by the caller) and
+        the row (:func:`_beside_ok`) want it: readers keep the version the key serves, and forks
+        read their root from Postgres (the last error says why) until the switch. The summaries a
+        window that escalated moved are owed the batch job (``rollup_state.moved``), as the
+        rebuild in place would owe them, so that one keeps them if the build is dropped. False,
+        nothing written, when the epoch moved, a build exists, or either says in place. The policy
+        is asked first, without the graph's lock: a graph that does not read ``beside`` answers at
+        once, so its rebuild in place never waits on that lock."""
+        async with self._session() as s:
+            row = (await s.execute(
+                select(GraphORM.workspace_id, GraphORM.data_source_id,
+                       ProjectionStateORM.owns_falkor_graph, ProjectionStateORM.read_mode)
+                .join(ProjectionStateORM, ProjectionStateORM.graph_id == GraphORM.id)
+                .where(GraphORM.id == graph_id))).first()
+        if row is None or not candidates.beside_wanted(
+                read_mode=build_policy.read_mode_for(
+                    workspace_id=row.workspace_id, data_source_id=row.data_source_id,
+                    platform_copy=bool(row.owns_falkor_graph), own=row.read_mode).effective,
+                switch_on=switch_on, for_rebuilds=policy["buildForRebuilds"]):
+            return False
+        async with self._session() as s:
+            await self._lock_graph(s, graph_id)
+            graph = await s.get(GraphORM, graph_id)
+            ps = (await s.execute(
+                select(ProjectionStateORM).where(ProjectionStateORM.graph_id == graph_id)
+                .with_for_update().execution_options(populate_existing=True)
+            )).scalar_one_or_none()
+            if (ps is None or ps.epoch != epoch or ps.candidate_state is not None
+                    or not candidates.beside_wanted(
+                        read_mode=_read_mode(ps, graph).effective,
+                        switch_on=switch_on, for_rebuilds=policy["buildForRebuilds"])
+                    or not _beside_ok(ps, graph, reason="rebuild")):
+                return False
+            serving = ps.falkor_graph_name
+            _record_build(
+                ps, state=candidates.new_state("rebuild", now=_now(),
+                                               rebuild={"cause": cause, "why": why}),
+                name=keymigrate.build_key(serving, {serving, *(
+                    e.get("name") for e in ps.retired_keys or [])}),
+                provider=ps.falkor_provider,
+                last_error=f"rebuilding beside on its own: {why}"[:500])
+            ps.pressure_failures = 0
+            if summaries_moved:
+                state = ps.rollup_state if isinstance(ps.rollup_state, dict) else {}
+                ps.rollup_state = {**state, "moved": _now()}
+        return True
 
     async def move_projection(self, *, graph_id: str, provider: str, key: str, actor: str,
-                              shard_map: dict) -> Dict[str, object]:
+                              shard_map: dict, admitted: bool = False) -> Dict[str, object]:
         """Move a graph's projection to FalkorDB key ``key`` on ``provider`` (doc 14 §6
         KeyMigration, phase 1: a reseed move). Swaps the pin, bumps the epoch so a pass in flight
         cannot publish over it, and lowers the watermark to 0 (``reseeding``), so the next pass
         reconciles all of committed main into the new key while reads fall back to Postgres. The
         old key is appended to ``retired_keys``, to be dropped once the new key has caught up and
-        ``RETIRE_GRACE_SECS`` have passed; until then a move back onto it is allowed, and takes it
-        off that list.
+        ``retireGraceSecs`` (New-version builds) have passed; until then a move back onto it is
+        allowed, and takes it off that list.
 
         Only keys the platform owns move: an unpinned graph and a graph still projecting into the
         customer's own key are refused (:class:`ProjectionNotAdopted`), and nothing is written. The
@@ -5998,9 +6714,27 @@ class GraphVersioningService:
         No FalkorDB I/O: the caller checks the key is free there and schedules the reseed. A graph
         that is not in FalkorDB — whatever the Graph residency switch says — only changes its pin,
         and its load is asked for again (``residency.request_load``) to seed the new key once
-        admitted; a load in flight is fenced off and the graph is evicted again, to wait its turn."""
+        admitted; a load in flight is fenced off and the graph is evicted again, to wait its turn.
+
+        A graph that reads ``beside`` (New-version builds on, ``buildForRebuilds`` on), idle and
+        serving a version it holds whole with no window part-written (:func:`_beside_ok`), has the
+        move built beside instead (``candidates``, ``beside``): the new key is seeded from Postgres
+        while readers keep the version they have, then switched to; nothing retires until the
+        switch (``retiring`` None). ``admitted``: the caller admitted the seed's room with the
+        request, under the capacity lock, so the build starts seeding; otherwise it is admitted on
+        its first step. Dropped, the move is made in place, as here (``drop_candidate``). A build
+        in flight: the same move answers ``changed: False`` with it (``building``); a move back to
+        the pin cancels it (``cancelled``), and a rebuild the move carried goes on, built beside
+        (``building``) or made in place (:func:`_rebuild_after_move`); any other move replaces it,
+        its key retired at once (a rebuild's carried on by the move that replaces it). A move's
+        build onto a key waiting out its grace takes that key off ``retired_keys`` and keeps its
+        entry, which goes back as it was should the build be cancelled or replaced
+        (:func:`_forget_build`)."""
+        policy = await build_policy.resolve()
+        switch_on = await build_policy.switch_state()
         default = config.DEFAULT_FALKOR_PROVIDER
         out = False                      # not in FalkorDB under residency: its load is asked for
+        entry, building, cancelled = None, None, None
         try:
             async with self._session() as s:
                 await self._lock_graph(s, graph_id)
@@ -6016,50 +6750,295 @@ class GraphVersioningService:
                     raise ValueError(f"unknown graph {graph_id}")
                 cur = {"providerId": ps.falkor_provider or default, "key": ps.falkor_graph_name}
                 tgt = {"providerId": provider, "key": key}
-                if cur == tgt:
-                    return {"changed": False, "from": cur, "to": tgt, "retiring": None}
-                if ps.falkor_graph_name in (None, f"gv_{graph_id}"):
-                    raise ProjectionNotAdopted(
-                        "unpinned", "this graph has no FalkorDB key yet; nothing to move")
-                if not ps.owns_falkor_graph:
-                    raise ProjectionNotAdopted(
-                        "customer_key", "this graph projects into the customer's own FalkorDB "
-                        "graph; only platform keys can be moved")
-                retired = list(ps.retired_keys or [])
-                own = [e for e in retired
-                       if ((e.get("provider") or default), e["name"]) == (provider, key)]
-                if not (own or keymigrate.is_owned_key(graph_id, key)):
-                    raise ProjectionKeyInvalid(key)
-                try:
-                    await self._claim_projection_key(s, key, provider, exclude_graph_id=graph_id)
-                except ConcurrencyError:
-                    raise ProjectionKeyInUse(provider, key) from None
-                entry = {"name": ps.falkor_graph_name, "provider": ps.falkor_provider,
-                         "retireAfter": (datetime.now(timezone.utc)
-                                         + timedelta(seconds=config.RETIRE_GRACE_SECS)).isoformat(),
-                         "afterSeq": graph.main_head_commit_seq, "movedBy": actor}
-                ps.falkor_graph_name, ps.falkor_provider, ps.owns_falkor_graph = key, provider, True
-                ps.projected_commit_seq = 0
-                ps.served_commit_seq = None        # the new key is written from nothing
-                ps.target_commit_seq = graph.main_head_commit_seq
-                out = ps.status in ("evicted", "waiting_capacity", "rehydrating")
-                if not out:
-                    ps.status = "reseeding"
-                elif ps.status == "rehydrating":
-                    ps.status, ps.rehydrating_since = "evicted", None
-                ps.last_error = None
-                ps.failed_attempts = 0
-                ps.next_retry_at = None
-                ps.progress_done = ps.progress_total = None
-                ps.epoch = ProjectionStateORM.epoch + 1     # a pass in flight must not write over it
-                ps.retired_keys = [e for e in retired if e not in own] + [entry]
-                ps.shard_map = shard_map
+                build = ps.candidate_state if isinstance(ps.candidate_state, dict) else None
+                decided = candidates.on_request(build, reason="move", target=tgt, pin=cur)
+                if cur == tgt and decided == "cancel":
+                    cancelled = build["id"]
+                    _forget_build(ps)      # its key is retired at once, or as it was before
+                    if build.get("rebuild"):
+                        # The move goes; a rebuild it carried does not.
+                        kept = _rebuild_after_move(
+                            ps, graph, build["rebuild"], beside=candidates.beside_wanted(
+                                read_mode=_read_mode(ps, graph).effective,
+                                switch_on=switch_on, for_rebuilds=policy["buildForRebuilds"]
+                            ) and _beside_ok(ps, graph, reason="rebuild"))
+                        building = candidates.block(ps) if kept == "beside" else None
+                        out = kept == "load"
+                elif cur != tgt:
+                    if ps.falkor_graph_name in (None, f"gv_{graph_id}"):
+                        raise ProjectionNotAdopted(
+                            "unpinned", "this graph has no FalkorDB key yet; nothing to move")
+                    if not ps.owns_falkor_graph:
+                        raise ProjectionNotAdopted(
+                            "customer_key", "this graph projects into the customer's own FalkorDB "
+                            "graph; only platform keys can be moved")
+                    retired = list(ps.retired_keys or [])
+                    own = [e for e in retired
+                           if ((e.get("provider") or default), e["name"]) == (provider, key)]
+                    if not (own or keymigrate.is_owned_key(graph_id, key) or decided == "keep"):
+                        raise ProjectionKeyInvalid(key)
+                    try:
+                        await self._claim_projection_key(s, key, provider,
+                                                         exclude_graph_id=graph_id)
+                    except ConcurrencyError:
+                        raise ProjectionKeyInUse(provider, key) from None
+                    if decided == "keep":          # this move is already under way
+                        return {"changed": False, "from": cur, "to": tgt, "retiring": None,
+                                "beside": True, "building": candidates.block(ps), "cancelled": None}
+                    beside = candidates.beside_wanted(
+                        read_mode=_read_mode(ps, graph).effective,
+                        switch_on=switch_on, for_rebuilds=policy["buildForRebuilds"]
+                    ) and _beside_ok(ps, graph, reason="move")
+                    if beside:
+                        # A rebuild in flight: the move replacing it makes it too.
+                        rebuild = (build or {}).get("rebuild") if decided == "replace" else None
+                        _forget_build(ps, keep=(provider, key))
+                        if own:                    # a move back: the key is no longer to retire
+                            ps.retired_keys = [e for e in ps.retired_keys or [] if e not in own]
+                        _record_build(ps, state=candidates.new_state(
+                            "move", now=_now(), rebuild=rebuild,
+                            step="seeding" if admitted else "queued",
+                            target={"providerId": provider, "key": key, "shardMap": shard_map,
+                                    "movedBy": actor, "retired": own or None}),
+                            name=key, provider=provider)
+                        building = candidates.block(ps)
+                    else:
+                        entry, out = _move_in_place(
+                            ps, graph, key=key, provider=provider, actor=actor,
+                            shard_map=shard_map, grace_secs=int(policy["retireGraceSecs"]))
+                        # A build beside the old key has nothing to switch from: its key goes,
+                        # unless it is the one moved to.
+                        _forget_build(ps, keep=(provider, key))
         except IntegrityError:
             raise ProjectionKeyInUse(provider, key) from None     # uq_ps_key: a concurrent claim won
         if out:
             from .residency import request_load
             await request_load(graph_id)
-        return {"changed": True, "from": cur, "to": tgt, "retiring": entry}
+        if building is not None:
+            from backend.app.jobs.metrics import increment
+            increment("graphver_builds_total", step="queued")
+        return {"changed": cur != tgt, "from": cur, "to": tgt, "retiring": entry,
+                "beside": building is not None, "building": building, "cancelled": cancelled}
+
+    # ── a new version built beside the serving key (read mode ``beside``; see ``candidates``) ──
+
+    async def record_candidate(self, graph_id: str, *, epoch: int, name: str,
+                               provider: Optional[str], state: Dict[str, object]) -> bool:
+        """Ask for a new version of ``graph_id`` to be built beside its serving key, in ``name`` on
+        ``provider`` (``candidates.new_state``). Fenced on the pass's ``epoch`` and on the graph
+        having no build yet, so two passes never record two: False, nothing written, when either
+        moved."""
+        async with self._session() as s:
+            row = (await s.execute(
+                update(ProjectionStateORM)
+                .where(ProjectionStateORM.graph_id == graph_id,
+                       ProjectionStateORM.epoch == epoch,
+                       ProjectionStateORM.candidate_state.is_(None))
+                .values(candidate_graph_name=name, candidate_provider=provider,
+                        candidate_seq=None, candidate_state=state)
+                .returning(ProjectionStateORM.graph_id)
+                .execution_options(synchronize_session=False))).first()
+        return row is not None
+
+    async def _locked_build(self, s, graph_id: str, build_id: str):
+        """``graph_id``'s projection row, locked, while build ``build_id`` is its build; else
+        None."""
+        ps = (await s.execute(
+            select(ProjectionStateORM).where(ProjectionStateORM.graph_id == graph_id)
+            .with_for_update().execution_options(populate_existing=True)
+        )).scalar_one_or_none()
+        state = getattr(ps, "candidate_state", None)
+        if ps is None or not isinstance(state, dict) or state.get("id") != build_id:
+            return None
+        return ps
+
+    async def update_candidate(self, graph_id: str, build_id: str, *,
+                               seq: Optional[int] = None, name: Optional[str] = None,
+                               **changes: object) -> bool:
+        """Move build ``build_id`` of ``graph_id`` on: merge ``changes`` into its state (its step,
+        attempts, error, retryAt, waiting, progress) and, given ``seq``, record the version its
+        key now holds whole; given ``name``, the key it is built in (one placed for a seed from
+        Postgres). Fenced on the build: False, nothing written, when it is no longer the
+        graph's."""
+        async with self._session() as s:
+            ps = await self._locked_build(s, graph_id, build_id)
+            if ps is None:
+                return False
+            ps.candidate_state = {**ps.candidate_state, **changes}
+            if seq is not None:
+                ps.candidate_seq = seq
+            if name is not None:
+                ps.candidate_graph_name = name
+        return True
+
+    async def switch_to_candidate(self, graph_id: str, *, build_id: str, seq: int,
+                                  grace_secs: int, rollups_stale: bool = False) -> Optional[bool]:
+        """Switch ``graph_id``'s readers to the key build ``build_id`` holds ``seq`` whole in, in
+        one transaction. The build's key becomes the pin, serving ``seq``: projected and served at
+        ``seq``, idle, and the epoch bumped so nothing in flight publishes over it. The key that
+        served until now joins ``retired_keys``, to be dropped once ``grace_secs`` have passed, so
+        reads already under way on it finish there. Whatever main gained past ``seq`` is written
+        into the new key by the next ordinary pass, in place. A move's build (``target``) also
+        takes the move's ``shard_map``, and the retired key says who moved it.
+
+        Returns whether the lineage summaries are owed the batch job: ``rollups_stale`` (the
+        build could not keep them exact), the build's own state as locked here says so (a rebuild
+        asked while the switching pass ran: ``rollupsStale``, ``rebuild``), or a full seed owed
+        them (``rollup_state.moved``, which no later window publish would hand over once the key
+        serves a version). Owed, the ask is recorded in the same transaction
+        (``rollup_state.pending``), so the liveness loop makes it again should the caller's
+        hand-off never run.
+
+        Refused (None, nothing written) when the build is no longer the graph's, the graph is in
+        the trash or not idle (out of FalkorDB, or a pass that does not build has the row), or
+        another graph projects into the build's key."""
+        async with self._session() as s:
+            await self._lock_graph(s, graph_id)
+            graph = await s.get(GraphORM, graph_id)
+            ps = await self._locked_build(s, graph_id, build_id)
+            if graph is None or graph.deleted_at is not None or ps is None or ps.status != "idle":
+                return None
+            name, provider = ps.candidate_graph_name, ps.candidate_provider
+            try:
+                await self._claim_projection_key(s, name, provider, exclude_graph_id=graph_id)
+            except ConcurrencyError:
+                return None
+            now = datetime.now(timezone.utc)
+            target = ps.candidate_state.get("target")
+            entry = {"name": ps.falkor_graph_name, "provider": ps.falkor_provider,
+                     "retireAfter": (now + timedelta(seconds=max(grace_secs, 0))).isoformat(),
+                     "afterSeq": seq, "build": build_id,
+                     **({"movedBy": target.get("movedBy")} if target else {})}
+            ps.retired_keys = [*(ps.retired_keys or []), entry]
+            if target:
+                ps.shard_map = target.get("shardMap")
+            build = ps.candidate_state
+            state = dict(ps.rollup_state) if isinstance(ps.rollup_state, dict) else {}
+            moved = state.pop("moved", None)
+            owed = bool(rollups_stale or moved or build.get("rollupsStale") or build.get("rebuild"))
+            if owed:
+                state = {**state, "pending": "switched", "asked": now.isoformat(),
+                         "since": state.get("since") or now.isoformat()}
+            ps.rollup_state = state or None
+            ps.falkor_graph_name, ps.falkor_provider = name, provider
+            ps.projected_commit_seq = ps.served_commit_seq = seq
+            ps.target_commit_seq = max(ps.target_commit_seq or 0, graph.main_head_commit_seq)
+            ps.status = "idle"
+            ps.last_error = None
+            ps.failed_attempts = ps.pressure_failures = 0
+            ps.next_retry_at = None
+            ps.window_rows = None
+            ps.progress_done = ps.progress_total = None
+            ps.last_projected_at = now.isoformat()
+            ps.candidate_graph_name = ps.candidate_provider = None
+            ps.candidate_seq = None
+            ps.candidate_state = None
+            ps.epoch = ProjectionStateORM.epoch + 1
+        return owed
+
+    async def drop_candidate(self, graph_id: str, *, build_id: str,
+                             grace_secs: int = config.RETIRE_GRACE_SECS) -> Optional[str]:
+        """Forget build ``build_id`` of ``graph_id``, and make what it was for in place, as the
+        graph would without builds: its key joins ``retired_keys`` due at once (the next retire run
+        drops it), and the graph has no build again. Returns what became of it:
+
+        * ``window`` — the window is written into the serving key, in place: it is marked in flight
+          (``window_rows``), so the next pass writes it rather than ask for another build of it, and
+          its publish clears the mark;
+        * ``rebuild`` — the rebuild is made in place, as its request or the escalation would have
+          made it (:func:`_rebuild_in_place`): the next pass reconciles the serving key from
+          Postgres;
+        * ``load`` — an operator's rebuild of a graph out of FalkorDB: its load is asked for, as
+          the request would have;
+        * ``move`` — the move is made in place to the key it was built in, which becomes the pin,
+          as the request would have made it (:func:`_move_in_place`, retiring the old key after
+          ``grace_secs``): the next pass reconciles it from Postgres, keeping what the build wrote
+          that is right. Its summaries are owed the batch job once the build wrote any there. A
+          graph out of FalkorDB has that key retired at once (the load writes its own) and its load
+          asked for;
+        * ``stayed`` — the move is not made: another graph projects into its key. The key is
+          retired at once (the retire run leaves another's pin), and the last error says so;
+        * ``dropped`` — nothing more to do: the graph is in the trash, where nothing may reseed it,
+          or its key is already being written from Postgres (a reset, a load), or out of FalkorDB
+          after a rebuild the projector started on its own (its next read loads it).
+
+        None, nothing written, when the build is no longer the graph's. Under the graph's lock, as
+        a rebuild's or a move's request takes it."""
+        load = moving = False
+        try:
+            async with self._session() as s:
+                await self._lock_graph(s, graph_id)
+                ps = await self._locked_build(s, graph_id, build_id)
+                if ps is None:
+                    return None
+                graph = await s.get(GraphORM, graph_id)
+                state = dict(ps.candidate_state)
+                if state.get("reason") == "window":
+                    ps.window_rows = int(state.get("rows") or 1)
+                    _forget_build(ps)
+                    return "window"
+                if graph is None or graph.deleted_at is not None:
+                    _forget_build(ps)
+                    return "dropped"
+                if state.get("reason") == "move":
+                    moving = True
+                    took, load = await self._move_after_build(s, ps, graph, state, grace_secs)
+                else:
+                    _forget_build(ps)
+                    rebuild = state.get("rebuild") or {}
+                    if ps.status == "idle":
+                        _rebuild_in_place(ps, graph.main_head_commit_seq,
+                                          cause=rebuild.get("cause") or "operator",
+                                          why=rebuild.get("why"))
+                        took = "rebuild"
+                    elif (ps.status in ("evicted", "waiting_capacity")
+                          and rebuild.get("cause") == "operator"):
+                        load, took = True, "load"
+                    else:
+                        took = "dropped"
+        except IntegrityError:
+            if not moving:
+                raise
+            # uq_ps_key: another graph took the move's key as the move committed.
+            async with self._session() as s:
+                await self._lock_graph(s, graph_id)
+                ps = await self._locked_build(s, graph_id, build_id)
+                if ps is None:
+                    return None
+                _move_not_made(ps)
+            return "stayed"
+        if load:
+            from .residency import request_load
+            await request_load(graph_id)
+        return took
+
+    async def _move_after_build(self, s, ps, graph, state: Dict[str, object],
+                                grace_secs: int) -> Tuple[str, bool]:
+        """:meth:`drop_candidate` for a move's build, in its transaction: ``("move", out of
+        FalkorDB)`` once made in place, or ``("stayed", False)``."""
+        key, provider = ps.candidate_graph_name, ps.candidate_provider
+        try:
+            await self._claim_projection_key(s, key, provider, exclude_graph_id=ps.graph_id)
+        except ConcurrencyError:
+            _move_not_made(ps)
+            return "stayed", False
+        target = state.get("target") or {}
+        _entry, out = _move_in_place(
+            ps, graph, key=key, provider=provider or config.DEFAULT_FALKOR_PROVIDER,
+            actor=target.get("movedBy"), shard_map=target.get("shardMap"), grace_secs=grace_secs)
+        ps.candidate_graph_name = ps.candidate_provider = None   # the key is the pin now
+        ps.candidate_seq = None
+        ps.candidate_state = None
+        if out:
+            ps.retired_keys = [*ps.retired_keys, {
+                "name": key, "provider": provider, "afterSeq": 0, "build": state.get("id"),
+                "retireAfter": datetime.now(timezone.utc).isoformat()}]
+        if state.get("rollupsStale") or state.get("step") != "queued":
+            # The build carried summaries over leniently or not at all yet, or wrote raw content
+            # its summaries were not moved by: the reseed in place hands them to the batch job.
+            rollup = ps.rollup_state if isinstance(ps.rollup_state, dict) else {}
+            ps.rollup_state = {**rollup, "moved": _now()}
+        return "move", out
 
     async def adopt_projection(self, *, graph_id: str, key: str, actor: str,
                                shard_map: dict) -> Dict[str, object]:
@@ -6368,7 +7347,7 @@ class GraphVersioningService:
         read from the branch's own state (a draft's moves included). An urn that is not a live node
         here is absent (UNKNOWN), never a root. Bounded by hierarchy depth; batched per level. A
         fork finds a node it inherited by its urn among its layers' rows (:meth:`_layer_graph_ids`)."""
-        cset = {t.upper() for t in (containment_edge_types or [])}
+        cset = containment_directions(containment_edge_types)
         if not urns or not cset:
             return {}
         async with self._session() as s:
@@ -6401,7 +7380,7 @@ class GraphVersioningService:
                 s, graph_id, branch_id, set(eid_of.values()), cset, as_of_seq)
             parent: Dict[str, str] = {}
             for p in edges.values():
-                a, b = _edge_src_tgt(p)
+                a, b = _parent_child(p, cset)
                 if a and b:
                     parent.setdefault(b, a)
             node_vals = await self._current_values(s, graph_id, branch_id, list(seen), as_of_seq)
@@ -6446,7 +7425,10 @@ class GraphVersioningService:
         there are no containment children), matching FalkorDB's ``0 as childCount``."""
         ids = {nd["entityId"] for nd in node_dicts}
         counts: Dict[str, int] = {}
-        if cset and ids:
+        d = await self._draft_heads(s, graph_id, branch_id, as_of_seq) if cset and ids else None
+        if d is not None:
+            counts = await draft_heads.child_counts(s, d, ids, cset)
+        elif cset and ids:
             inc = await self._incident_live_edges(s, graph_id, branch_id, ids, as_of_seq)
             for _eid, p in inc.items():
                 if (p.get("edgeType") or "").upper() not in cset:
@@ -6509,6 +7491,18 @@ class GraphVersioningService:
             if branch_id is None:
                 branch_id = await self._main_branch_id(s, graph_id)
             main_id = await self._main_branch_id(s, graph_id)
+            d = await draft_heads.draft_of(s, graph_id, branch_id, main_id, as_of_seq)
+            if d is not None:
+                # A draft's page, found through its head pointers: the values of that page only.
+                ids = await draft_heads.node_page(s, d, types=type_set, urns=urn_set, q=q,
+                                                  offset=offset, limit=limit)
+                vals = await self._current_values(s, graph_id, branch_id, ids)
+                page = [_graphnode_dict(eid, p.get("urn") or f"gv:{eid}", p)
+                        for eid in ids if (p := vals.get(eid)) is not None]
+                if include_child_count:
+                    cset = {t.upper() for t in (containment_edge_types or [])}
+                    await self._attach_child_counts(s, graph_id, branch_id, page, cset, as_of_seq)
+                return page
             base_seq, overlay_seq = await self._branch_read_seqs(
                 s, graph_id, branch_id, main_id, as_of_seq)
             overlay_ids: List[str] = []
@@ -6569,6 +7563,11 @@ class GraphVersioningService:
             if branch_id is None:
                 branch_id = await self._main_branch_id(s, graph_id)
             main_id = await self._main_branch_id(s, graph_id)
+            d = await draft_heads.draft_of(s, graph_id, branch_id, main_id, as_of_seq)
+            if d is not None:
+                return await self._draft_edge_page(
+                    s, d, source_urns=source_urns, target_urns=target_urns, any_urns=any_urns,
+                    edge_types=edge_types, min_confidence=min_confidence, offset=offset, limit=limit)
 
             src_ids = await self._eids_for_urns(s, graph_id, branch_id, source_urns, as_of_seq) if source_urns else None
             tgt_ids = await self._eids_for_urns(s, graph_id, branch_id, target_urns, as_of_seq) if target_urns else None
@@ -6660,6 +7659,12 @@ class GraphVersioningService:
             parent = await self._eid_for_urn(s, graph_id, branch_id, parent_urn, as_of_seq)
             if parent is None:
                 return empty
+            d = await self._draft_heads(s, graph_id, branch_id, as_of_seq)
+            if d is not None:
+                return await self._draft_children(
+                    s, d, parent, cset, lset, include_lineage_edges=include_lineage_edges,
+                    include_child_count=include_child_count, limit=limit, offset=offset,
+                    lineage_scope=lineage_scope)
             # parent's live incident edges → OUT containment edges name the children
             inc = await self._incident_live_edges(s, graph_id, branch_id, {parent}, as_of_seq)
             cont_edge: Dict[str, Tuple[str, dict]] = {}   # child_eid -> (edge_id, payload)
@@ -6766,6 +7771,11 @@ class GraphVersioningService:
             if branch_id is None:
                 branch_id = await self._main_branch_id(s, graph_id)
             main_id = await self._main_branch_id(s, graph_id)
+            d = await draft_heads.draft_of(s, graph_id, branch_id, main_id, as_of_seq)
+            if d is not None:
+                return await self._draft_top_level(
+                    s, d, cset=cset, rset=rset, type_set=type_set, q=q, cursor=cursor, limit=limit,
+                    include_child_count=include_child_count)
             base_seq, overlay_seq = await self._branch_read_seqs(
                 s, graph_id, branch_id, main_id, as_of_seq)
             overlay_ids: List[str] = []
@@ -6843,6 +7853,119 @@ class GraphVersioningService:
             "orphanCount": orphan_count,
         }
 
+    async def _draft_heads(self, s, graph_id: str, branch_id: str,
+                           as_of_seq: Optional[int]) -> Optional[draft_heads.Draft]:
+        """The draft ``branch_id`` when its head pointers answer its reads a page at a time
+        (:mod:`.draft_heads`); ``None``: the log answers them."""
+        return await draft_heads.draft_of(s, graph_id, branch_id,
+                                          await self._main_branch_id(s, graph_id), as_of_seq)
+
+    @staticmethod
+    def _urns_of(values: Mapping[str, Optional[dict]]) -> Dict[str, str]:
+        """The urn each node of ``values`` is read by; ``gv:<id>`` for one with none, or none live."""
+        return {eid: ((p.get("urn") if (p is not None and not _is_edge_payload(p)) else None)
+                      or f"gv:{eid}") for eid, p in values.items()}
+
+    async def _draft_edge_page(self, s, d: draft_heads.Draft, *, source_urns, target_urns,
+                               any_urns, edge_types, min_confidence, offset: int,
+                               limit: int) -> List[dict]:
+        """:meth:`get_edges_from_state` of a draft its heads answer: the page found through them,
+        then the values of its edges and their ends only."""
+        ends: Dict[str, set] = {}
+        for key, urns in (("src", source_urns), ("tgt", target_urns), ("any_", any_urns)):
+            if urns:
+                ends[key] = await draft_heads.node_ids(s, d, urns)
+                if not ends[key]:
+                    return []
+        ids = await draft_heads.edge_page(s, d, **ends, types=edge_types or None,
+                                          min_confidence=min_confidence, offset=offset, limit=limit)
+        vals = await self._current_values(s, d.graph_id, d.draft_id, ids)
+        edges = [(eid, p) for eid in ids if (p := vals.get(eid)) is not None]
+        node_vals = await self._current_values(
+            s, d.graph_id, d.draft_id, {e for _eid, p in edges for e in _edge_src_tgt(p)})
+        urn_of = self._urns_of(node_vals)
+        return [_graphedge_dict(eid, p, urn_of) for eid, p in edges]
+
+    async def _draft_children(self, s, d: draft_heads.Draft, parent: str, cset: set,
+                              lset: Optional[set], *, include_lineage_edges: bool,
+                              include_child_count: bool, limit: int, offset: int,
+                              lineage_scope: str) -> Dict[str, object]:
+        """:meth:`get_children_with_edges_from_state` of a draft its heads answer: a page of the
+        children found through them, then the values of the page, its containment edges, the
+        lineage among it and those edges' ends only."""
+        gid, bid = d.graph_id, d.draft_id
+        rows, total = (await draft_heads.children_page(s, d, parent, cset, offset=offset, limit=limit)
+                       if cset else ([], 0))
+        vals = await self._current_values(s, gid, bid, [c for _e, c in rows] + [parent])
+        cont = await self._current_values(s, gid, bid, [e for e, _c in rows])
+        page = [(e, c) for e, c in rows if vals.get(c) is not None and cont.get(e) is not None]
+        page_ids = [c for _e, c in page]
+        lineage: List[Tuple[str, dict]] = []
+        child_cc: Dict[str, int] = {}
+        if page_ids and include_child_count:
+            child_cc = await draft_heads.child_counts(s, d, page_ids, cset)
+        if page_ids and include_lineage_edges:
+            near = await draft_heads.edges_near(s, d, page_ids, cset, lset)
+            scope = set(page_ids) | {parent}
+            far = {x for _e, a, b in near for x in (a, b)} - scope
+            if lineage_scope == "siblings" and far:
+                scope |= await draft_heads.contained_in(s, d, parent, far, cset)
+            keep = [e for e, a, b in near if a in scope and b in scope]
+            lineage = [(e, p) for e, p in (await self._current_values(s, gid, bid, keep)).items()
+                       if p is not None]
+            vals.update(await self._current_values(
+                s, gid, bid, {x for _e, p in lineage for x in _edge_src_tgt(p)} - set(vals)))
+        urn_of = self._urns_of(vals)
+        children_out = [_graphnode_dict(c, urn_of.get(c, f"gv:{c}"), vals[c]) for c in page_ids]
+        if include_child_count:
+            for nd in children_out:
+                _set_child_count(nd, child_cc.get(nd["entityId"], 0))
+        has_more = offset + len(page) < total
+        return {
+            "children": children_out,
+            "containmentEdges": [_graphedge_dict(e, cont[e], urn_of) for e, _c in page],
+            "lineageEdges": [_graphedge_dict(e, p, urn_of) for e, p in lineage],
+            "totalChildren": total,
+            "hasMore": has_more,
+            "nextCursor": (children_out[-1]["displayName"] if (children_out and has_more) else None),
+            "nextOffset": offset + len(page),
+        }
+
+    async def _draft_top_level(self, s, d: draft_heads.Draft, *, cset: set, rset: set,
+                               type_set: Optional[set], q: str, cursor: Optional[str], limit: int,
+                               include_child_count: bool) -> Dict[str, object]:
+        """:meth:`top_level_from_state` of a draft its heads answer: the page found through them,
+        then the values of that page only. Paged by (name, id), so a run of equal names is never
+        cut short; a name alone, as the log's reader pages, is still read as a cursor."""
+        rows = await draft_heads.top_level_page(s, d, cset=cset, types=type_set, q=q, cursor=cursor,
+                                                limit=limit)
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        vals = await self._current_values(s, d.graph_id, d.draft_id, [e for e, _n in rows])
+        page = [(e, p) for e, _n in rows if (p := vals.get(e)) is not None]
+        counts = (await draft_heads.child_counts(s, d, [e for e, _p in page], cset)
+                  if include_child_count and cset and page else {})
+        out_nodes: List[dict] = []
+        root_count = orphan_count = 0
+        for eid, p in page:
+            nd = _graphnode_dict(eid, p.get("urn") or f"gv:{eid}", p)
+            if include_child_count:
+                _set_child_count(nd, counts.get(eid, 0))
+            out_nodes.append(nd)
+            if rset and p.get("entityType") in rset:
+                root_count += 1
+            else:
+                orphan_count += 1
+        return {
+            "nodes": out_nodes,
+            # Counting them all is a pass over the whole draft: only a first page that holds them.
+            "totalCount": len(out_nodes) if cursor is None and not has_more else None,
+            "hasMore": has_more,
+            "nextCursor": draft_heads.cursor_after(rows[-1][1], rows[-1][0]) if (rows and has_more) else None,
+            "rootTypeCount": root_count,
+            "orphanCount": orphan_count,
+        }
+
     async def _containment_ancestors(
         self, s, graph_id: str, branch_id: str, node_ids: set,
         cset: set, as_of_seq: Optional[int], max_climb: int = 64,
@@ -6855,7 +7978,8 @@ class GraphVersioningService:
         for _ in range(max_climb):
             if not frontier:
                 break
-            inc = await self._incident_live_edges(s, graph_id, branch_id, frontier, as_of_seq)
+            inc = await self._incident_live_edges(s, graph_id, branch_id, frontier, as_of_seq,
+                                                  sides=("target",), edge_types=cset)
             nxt: set = set()
             for eid, p in inc.items():
                 if (p.get("edgeType") or "").upper() not in cset:
@@ -6874,27 +7998,35 @@ class GraphVersioningService:
         cset: set, as_of_seq: Optional[int], max_climb: int = 64, *, skeleton: bool = False,
     ) -> Tuple[set, Dict[str, dict]]:
         """:meth:`_containment_ancestors`, reading only what a climb needs: per level, the
-        edges whose TARGET is on the frontier and whose type is containment
-        (``ix_ev_target``), then their values as-of. The general helper reads every edge
-        touching the frontier in both directions, lineage included — for a batch of
+        containment edges that hold the frontier as their CHILD — into it for a parent -> child
+        type (``ix_ev_target``), out of it for a child -> parent one such as ``BELONGS_TO``
+        (``ix_ev_source``) — then their values as-of. ``cset``: the containment types, each
+        read in its direction (:func:`containment_directions`). The general helper reads every
+        edge touching the frontier in both directions, lineage included — for a batch of
         endpoints under wide containers that is millions of rows to find a few parents.
         ``skeleton`` returns the edges as :meth:`_skeletons_at` (no payload read)."""
+        dirs = containment_directions(cset)
+        sides = [(side, types) for side, types in (
+            ("target", {t for t, up in dirs.items() if not up}),
+            ("source", {t for t, up in dirs.items() if up})) if types]
         seen = set(node_ids)
         edges: Dict[str, dict] = {}
         frontier = set(node_ids)
-        cupper = {c.upper() for c in cset}
         read = self._current_skeletons if skeleton else self._current_values
         for _ in range(max_climb):
             if not frontier:
                 break
-            cand = await self._incident_edge_ids(s, graph_id, branch_id, frontier,
-                                                 sides=("target",), edge_types=cupper)
+            cand: set = set()
+            for side, types in sides:
+                cand |= await self._incident_edge_ids(s, graph_id, branch_id, frontier,
+                                                      sides=(side,), edge_types=types,
+                                                      as_of_seq=as_of_seq)
             vals = await read(s, graph_id, branch_id, cand, as_of_seq)
             nxt: set = set()
             for eid, p in vals.items():
-                if p is None or (p.get("edgeType") or "").upper() not in cset:
+                if p is None or (p.get("edgeType") or "").upper() not in dirs:
                     continue
-                a, b = _edge_src_tgt(p)   # a = parent (source), b = child (target)
+                a, b = _parent_child(p, dirs)
                 if b in frontier and a:
                     edges[eid] = p
                     if a not in seen:
@@ -6913,7 +8045,8 @@ class GraphVersioningService:
         for _ in range(max_depth):
             if not frontier or len(seen) >= cap:
                 break
-            inc = await self._incident_live_edges(s, graph_id, branch_id, frontier, as_of_seq)
+            inc = await self._incident_live_edges(s, graph_id, branch_id, frontier, as_of_seq,
+                                                  sides=("source",), edge_types=cset, skeleton=True)
             nxt: set = set()
             for eid, p in inc.items():
                 if (p.get("edgeType") or "").upper() not in cset:
@@ -7040,15 +8173,16 @@ class GraphVersioningService:
         """An entity whose type the ontology does not allow at the top level must sit inside a
         parent. Judged only for what this write can leave parentless — a node it creates, and the
         child of every containment link it deletes or re-points (an un-nest, a move to the top
-        level) — so legacy data that predates the rule stays editable."""
+        level) — so legacy data that predates the rule stays editable. A link's child is read by
+        its type's direction (``BELONGS_TO`` points child -> parent)."""
         if not rules.root_entity_types:
             return []
-        cset = set(rules.containment_edge_types) | {k for k, r in rules.edge_types.items() if r.is_containment}
-        if not cset:
+        dirs = rules.containment_directions()
+        if not dirs:
             return []
 
         def _cont(v: Optional[Mapping]) -> bool:
-            return bool(v) and str(v.get("edgeType") or v.get("edge_type") or "").upper() in cset
+            return bool(v) and str(v.get("edgeType") or v.get("edge_type") or "").upper() in dirs
 
         candidates: set = set()
         for eid, v in written.items():
@@ -7056,8 +8190,8 @@ class GraphVersioningService:
             if kind == "node" and v is not None and prior.get(eid) is None:
                 candidates.add(eid)
             elif kind == "edge" and _cont(prior.get(eid)):
-                old_child = _edge_src_tgt(prior[eid])[1]
-                if v is None or _edge_src_tgt(v)[1] != old_child:
+                old_child = _parent_child(prior[eid], dirs)[1]
+                if v is None or _parent_child(v, dirs)[1] != old_child:
                     candidates.add(old_child)
         candidates = {c for c in candidates if c and written.get(c, True) is not None}
         if not candidates:
@@ -7065,15 +8199,19 @@ class GraphVersioningService:
         unknown = [c for c in candidates if c not in written]
         values = dict(await self._current_skeletons(s, graph_id, branch_id, unknown)) if unknown else {}
         values.update({c: written[c] for c in candidates if c in written})
-        stored = await self._incident_live_edge_skeletons(s, graph_id, branch_id, list(candidates),
-                                                          sides=("target",))
+        stored: Dict[str, dict] = {}
+        for side, types in (("target", {t for t, up in dirs.items() if not up}),
+                            ("source", {t for t, up in dirs.items() if up})):
+            if types:
+                stored.update(await self._incident_live_edge_skeletons(
+                    s, graph_id, branch_id, list(candidates), sides=(side,), edge_types=types))
         has_parent: set = set()
         for eid, v in stored.items():
-            if eid not in written and _cont(v) and _edge_src_tgt(v)[1] in candidates:
-                has_parent.add(_edge_src_tgt(v)[1])      # an untouched stored parent link
+            if eid not in written and _cont(v) and _parent_child(v, dirs)[1] in candidates:
+                has_parent.add(_parent_child(v, dirs)[1])      # an untouched stored parent link
         for eid, v in written.items():
             if v is not None and kind_by_entity.get(eid) == "edge" and _cont(v):
-                has_parent.add(_edge_src_tgt(v)[1])      # a parent link this write keeps / adds
+                has_parent.add(_parent_child(v, dirs)[1])      # a parent link this write keeps / adds
         out: List[dict] = []
         for c in sorted(candidates - has_parent):
             v = values.get(c)
@@ -7102,8 +8240,14 @@ class GraphVersioningService:
         Linear in the batch and the live edges it touches: the live edges into the batch's
         targets are read once (without payloads) and indexed, and cycles are found with one
         batched ancestor climb and one strongly-connected-components pass — never a scan of
-        every live edge per created edge, which held an import window's CPU for minutes."""
-        cset = {t.upper() for t in (containment_edge_types or [])}
+        every live edge per created edge, which held an import window's CPU for minutes.
+
+        A containment edge's parent and child are read by its type's direction
+        (:func:`containment_directions`: a ``BELONGS_TO`` points child -> parent), so a child's
+        links are the ones into it of a parent -> child type and out of it of a child -> parent
+        one, whichever way each was drawn."""
+        dirs = containment_directions(containment_edge_types)
+        cset = set(dirs)
 
         def _etype(p: Mapping) -> str:
             return str(p.get("edgeType") or p.get("edge_type") or "").upper()
@@ -7111,10 +8255,23 @@ class GraphVersioningService:
         create_targets = {t for _e, v in edge_creates for _s2, t in [_edge_src_tgt(v)] if t}
         existing_incident = (await self._incident_live_edge_skeletons(
             s, graph_id, branch_id, create_targets, sides=("target",)) if create_targets else {})
+        # The links a new containment edge's child already has, on its own side of each: into it
+        # for a parent -> child type (read above when it is a target), out of it for a
+        # child -> parent one.
+        children = {c for _e, v in edge_creates if _etype(v) in cset
+                    for _p, c in [_parent_child(v, dirs)] if c}
+        down = {t for t, up in dirs.items() if not up}
+        up = {t for t, v in dirs.items() if v}
+        if down and children - create_targets:
+            existing_incident.update(await self._incident_live_edge_skeletons(
+                s, graph_id, branch_id, children - create_targets, sides=("target",), edge_types=down))
+        if up and children:
+            existing_incident.update(await self._incident_live_edge_skeletons(
+                s, graph_id, branch_id, children, sides=("source",), edge_types=up))
         # An edge this batch re-points is judged where it now points, never where it was.
         rewritten = {eid for eid, _v in edge_creates}
-        # Index the live edges into the batch's targets once: (source, target, type) → their ids,
-        # and child → {containment edge id: parent}.
+        # Index the live edges read once: (source, target, type) → their ids, and child →
+        # {containment edge id: parent}.
         by_triple: Dict[Tuple[str, str, str], set] = {}
         parents_of: Dict[str, Dict[str, str]] = {}
         for oeid, op_ in existing_incident.items():
@@ -7123,10 +8280,12 @@ class GraphVersioningService:
             osrc, otgt = _edge_src_tgt(op_)
             oet = _etype(op_)
             by_triple.setdefault((osrc, otgt, oet), set()).add(oeid)
-            if oet in cset and osrc:
-                parents_of.setdefault(otgt, {})[oeid] = osrc
+            if oet in cset:
+                parent, child = _parent_child(op_, dirs)
+                if parent and child:
+                    parents_of.setdefault(child, {})[oeid] = parent
         viol: List[dict] = []
-        batch_parent: Dict[str, set] = {}     # target → containment sources added in THIS batch
+        batch_parent: Dict[str, set] = {}     # child → containment parents added in THIS batch
         batch_seen: set = set()               # (src,tgt,type) created in THIS batch
         for eid, v in edge_creates:
             src, tgt = _edge_src_tgt(v)
@@ -7141,13 +8300,14 @@ class GraphVersioningService:
             batch_seen.add(key)
             # (b) second containment parent.
             if etype in cset:
-                parents = {osrc for oeid, osrc in parents_of.get(tgt, {}).items() if oeid != eid}
-                parents |= batch_parent.get(tgt, set())
-                if parents - {src}:
-                    viol.append({"entity_id": eid, "kind": "edge",
+                parent, child = _parent_child(v, dirs)
+                parents = {par for oeid, par in parents_of.get(child, {}).items() if oeid != eid}
+                parents |= batch_parent.get(child, set())
+                if parents - {parent}:
+                    viol.append({"entity_id": eid, "kind": "edge", "rule": "second_parent",
                                  "reason": "This entity already has a parent — use “Move to” to change it, "
                                            "rather than adding a second parent."})
-                batch_parent.setdefault(tgt, set()).add(src)
+                batch_parent.setdefault(child, set()).add(parent)
         # (c) containment cycle — a new parent→child edge cycles if the child is an ancestor
         #     of the parent in the EFFECTIVE post-batch graph: live edges MINUS this batch's
         #     deletes PLUS its other creates. Overlaying the batch both admits a legitimate
@@ -7155,7 +8315,7 @@ class GraphVersioningService:
         #     entirely inside one batch (create A→B + create B→A).
         if cset:
             batch_cont = {eid: v for eid, v in edge_creates if _etype(v) in cset}
-            checks = [(eid, *_edge_src_tgt(v)) for eid, v in batch_cont.items()]
+            checks = [(eid, *_parent_child(v, dirs)) for eid, v in batch_cont.items()]
             checks = [(eid, a, b) for eid, a, b in checks if a and b]
             looped: set = set()
             if any(a != b for _e, a, b in checks):
@@ -7163,8 +8323,8 @@ class GraphVersioningService:
                 # for the whole batch, a query per hierarchy LEVEL.
                 ends = {x for _e, a, b in checks for x in (a, b)}
                 _seen, live = await self._containment_parents_climb(
-                    s, graph_id, branch_id, ends, cset, None, skeleton=True)
-                graph_edges = [(oeid, *_edge_src_tgt(p)) for oeid, p in live.items()
+                    s, graph_id, branch_id, ends, dirs, None, skeleton=True)
+                graph_edges = [(oeid, *_parent_child(p, dirs)) for oeid, p in live.items()
                                if oeid not in deleted_edge_ids and oeid not in rewritten]
                 graph_edges += checks
                 if len(graph_edges) > _CYCLE_THREAD_MIN:
@@ -7176,8 +8336,8 @@ class GraphVersioningService:
                     viol.append({"entity_id": eid, "kind": "edge",
                                  "reason": "An entity can’t contain itself."})
                 elif eid in looped:
-                    viol.append({"entity_id": eid, "kind": "edge",
-                                 "reason": "This move would create a containment loop."})
+                    viol.append({"entity_id": eid, "kind": "edge", "rule": "containment_loop",
+                                 "reason": CONTAINMENT_LOOP})
         return viol
 
     async def trace_from_state(
@@ -7219,7 +8379,9 @@ class GraphVersioningService:
                     if not frontier or len(seen_nodes) >= max_nodes:
                         truncated = truncated or len(seen_nodes) >= max_nodes
                         break
-                    inc = await self._incident_live_edges(s, graph_id, branch_id, frontier, as_of_seq)
+                    inc = await self._incident_live_edges(
+                        s, graph_id, branch_id, frontier, as_of_seq,
+                        sides=("target",) if direction == "up" else ("source",), edge_types=lset)
                     nxt: set = set()
                     for eid, p in inc.items():
                         et = (p.get("edgeType") or "").upper()
@@ -7301,7 +8463,8 @@ class GraphVersioningService:
             lineage_edges: Dict[str, dict] = {}
             result_nodes: set = set()
             for eid, p in (await self._incident_live_edges(
-                    s, graph_id, branch_id, src_sub, as_of_seq)).items():
+                    s, graph_id, branch_id, src_sub, as_of_seq, sides=("source",),
+                    edge_types=lset)).items():
                 et = (p.get("edgeType") or "").upper()
                 if et in cset or (lset is not None and et not in lset):
                     continue
@@ -7652,7 +8815,8 @@ class GraphVersioningService:
         }
 
     async def branch_overlay_delta(self, *, graph_id: str, branch_id: str,
-                                   extend: Optional[Mapping[str, object]] = None) -> Dict[str, object]:
+                                   extend: Optional[Mapping[str, object]] = None,
+                                   root_at: Optional[int] = None) -> Dict[str, object]:
         """The draft's patch set vs **main at the draft's fork point**, **reader-shaped** for a
         read-overlay (:class:`DraftOverlayProvider`): the draft's effective nodes/edges to upsert
         and the before-values of those it removed, PLUS a rewind of any change main took after the
@@ -7683,7 +8847,8 @@ class GraphVersioningService:
         reads no payload, whatever the draft's size or main's advance since it branched.
 
         A fork's ``main`` is read the same way over its root's store: its patch set is
-        :meth:`_fork_overlay_delta`'s, and ``extend`` is one an earlier call returned for it."""
+        :meth:`_fork_overlay_delta`'s, against the root at ``root_at`` (the version the root's key
+        serves; its head when None), and ``extend`` is one an earlier call returned for it."""
         empty = {"nodesUpsert": [], "nodesModified": [], "nodesRemove": [], "edgesUpsert": [],
                  "edgesRemove": [], "nodesNew": []}
         async with self._session() as s:
@@ -7691,7 +8856,7 @@ class GraphVersioningService:
             if branch.kind == "main":
                 graph = await s.get(GraphORM, graph_id)
                 if graph is not None and graph.fork_parent_graph_id:
-                    return await self._fork_overlay_delta(s, graph, branch, extend)
+                    return await self._fork_overlay_delta(s, graph, branch, extend, root_at)
             if getattr(branch, "status", None) == "merged":
                 # Everything the draft changed is IN main now: reading it as main ⊕ its edits
                 # applied them twice — each added child counted again in its parent's count (a
@@ -7751,7 +8916,8 @@ class GraphVersioningService:
                 "edgesUpsert": edges_upsert, "edgesRemove": edges_remove, "nodesNew": nodes_new}
 
     async def _fork_overlay_delta(self, s, fork: GraphORM, main: BranchORM,
-                                  extend: Optional[Mapping[str, object]]) -> Dict[str, object]:
+                                  extend: Optional[Mapping[str, object]],
+                                  root_at: Optional[int] = None) -> Dict[str, object]:
         """A fork's ``main`` as a patch set over its root's store (the graph up its
         ``fork_parent_graph_id`` that is no fork): the fork's value at its head against the root's
         at the root's head (:func:`_fork_patch`), for every entity the two may differ on — the
@@ -7761,12 +8927,17 @@ class GraphVersioningService:
         the fork's value of what it serves (:meth:`overlay_payloads`, through :meth:`_layers` —
         its own, or its parent's at the base).
 
+        ``root_at``: the root's seq its store holds, when not its head — the version the root's key
+        serves while its projection catches up or rebuilds. The patch set is then against the root
+        there, and holds the root's changes between it and the outermost base, either way.
+
         ``since`` says what it is of: the fork's head, the seq each of its layers reads, the root's
-        head. ``extend`` — one an earlier call returned, of the same fork head and bases — is
-        extended by the root's changes since its root head instead of built again."""
+        seq. ``extend`` — one an earlier call returned, of the same fork head and bases — is
+        extended by the root's changes since its root seq instead of built again."""
         layers = await self._layers(s, fork.id, main.id, fork.main_head_commit_seq)
         root_id, root_main, base = layers[-1]
-        root_head = (await s.get(GraphORM, root_id)).main_head_commit_seq
+        root_head = ((await s.get(GraphORM, root_id)).main_head_commit_seq if root_at is None
+                     else root_at)
         since = {"head": main.head_commit_id, "layers": [at for _g, _b, at in layers],
                  "rootHead": root_head}
         prev = (extend or {}).get("since")
@@ -7779,8 +8950,8 @@ class GraphVersioningService:
         ids = set(heads)
         for gid, bid, at in layers[1:-1]:              # each fork between: its own, to its base
             ids |= await self._own_changes(s, gid, bid, at)
-        if root_head > base:
-            ids |= await self._changed_in_window(s, root_id, root_main, base, root_head)
+        if root_head != base:                          # the root's, between its store and the base
+            ids |= await self._changed_in_window(s, root_id, root_main, *sorted((base, root_head)))
         return {**await self._fork_classified(s, layers, ids, root_head, heads), "since": since}
 
     async def _fork_classified(self, s, layers, ids, root_head: int,
@@ -7848,7 +9019,7 @@ class GraphVersioningService:
         total = int(await s.scalar(select(func.count()).select_from(own.subquery())) or 0)
         for gid, bid, at in layers[1:-1]:
             total += await self._own_change_count(s, gid, bid, -1, at, cap)
-        total += await self._own_change_count(s, root_id, root_main, base, root_head, cap)
+        total += await self._own_change_count(s, root_id, root_main, *sorted((base, root_head)), cap)
         _FORK_COUNTS[key] = total
         while len(_FORK_COUNTS) > _FORK_COUNTS_KEPT:
             _FORK_COUNTS.popitem(last=False)
@@ -7860,9 +9031,13 @@ class GraphVersioningService:
         compute it again); how it is read (``reads_from``, :meth:`fork_reads_from`'s answer from
         the count kept per version); its root (graph, ``main``, data source, in the trash or not);
         and the root's store as its ``projection_state`` row says it is now: its committed and
-        projected seqs, its status (``fresh`` by :func:`serves_head`), its pin, and its class and
-        size (what marks a read of it while it is out of FalkorDB, ``residency.mark``). That row is
-        read every time: an eviction moves the store without moving any seq the version holds.
+        projected seqs, its status (``fresh`` by :func:`serves_head`), the version of the root's
+        main its key serves (``serving``, :func:`serving_seq`), whether a window is in flight or a
+        pass failed (``window_rows``, ``last_error``), its pin, and its class and size (what marks
+        a read of it while it is out of FalkorDB, ``residency.mark``). The version and the count
+        are of the fork against its root at the version a fork reads in that key
+        (:func:`fork_serving_seq`), else at the root's head. That row is read every time: an
+        eviction moves the store without moving any seq the version holds.
         With residency on, a person's read holds the root's read lease after this, and its store as
         then read decides instead (``ContextEngine._fork_main_reader``)."""
         async with self._session() as s:
@@ -7874,21 +9049,31 @@ class GraphVersioningService:
             layers = await self._layers(s, graph_id, main_id, graph.main_head_commit_seq)
             root_id, root_main, _base = layers[-1]
             root = await s.get(GraphORM, root_id)
-            n = await self._fork_candidates(s, graph, main_id, config.FORK_REWIND_MAX,
-                                            layers=layers, root_head=root.main_head_commit_seq)
             ps = await s.get(ProjectionStateORM, root_id)
             committed = root.main_head_commit_seq
             projected = ps.projected_commit_seq if ps is not None else 0
             status = ps.status if ps is not None else "idle"
+            await build_policy.resolve()
+            serving = serving_seq(projected, committed, status,
+                                  ps.served_commit_seq if ps is not None else None,
+                                  _read_mode(ps, root).max_lag)
+            window_rows = ps.window_rows if ps is not None else None
+            last_error = ps.last_error if ps is not None else None
+            on_key = fork_serving_seq(serving, serves_head(projected, committed, status), status,
+                                      window_rows, last_error)
+            root_at = committed if on_key is None else on_key
+            n = await self._fork_candidates(s, graph, main_id, config.FORK_REWIND_MAX,
+                                            layers=layers, root_head=root_at)
             return {
                 "main_id": main_id,
-                "version": (branch.head_commit_id, tuple(at for _g, _b, at in layers), committed,
+                "version": (branch.head_commit_id, tuple(at for _g, _b, at in layers), root_at,
                             getattr(branch, "status", None)),
                 "reads_from": "postgres" if n > config.FORK_REWIND_MAX else "overlay",
                 "root_id": root_id, "root_main": root_main,
                 "root_data_source_id": root.data_source_id, "root_trashed": root.deleted_at is not None,
                 "committed": committed, "projected": projected, "status": status,
-                "fresh": serves_head(projected, committed, status),
+                "fresh": serves_head(projected, committed, status), "serving": serving,
+                "window_rows": window_rows, "last_error": last_error,
                 "falkor_provider": ps.falkor_provider if ps is not None else None,
                 "falkor_graph_name": ps.falkor_graph_name if ps is not None else None,
                 "residency": ps.residency if ps is not None else None,
@@ -7997,11 +9182,54 @@ class GraphVersioningService:
                                               known=theirs)
         return await asyncio.to_thread(_fork_patch, ids, ours, theirs, our_urns, their_urns)
 
-    async def overlay_version(self, *, graph_id: str, branch_id: str) -> tuple:
+    async def draft_reads_from(self, *, graph_id: str, branch_id: str, version: tuple) -> str:
+        """Where a draft's canvas reads go: ``"overlay"`` (main's reader with the draft's patch set
+        over it, built whole in each process) while the draft and what main changed since it
+        branched add up to at most ``DRAFT_OVERLAY_MAX`` entities, and ``"postgres"`` (a page at a
+        time through its head pointers, :mod:`.draft_heads`) past that, while main holds at most
+        ``DRAFT_PG_MAIN_MAX``: read from Postgres, the top level, type lists and search go through
+        main's nodes too. A merged draft's patch set is empty, and a draft its heads can't answer
+        (on a fork, or before they carry identity) has no page-at-a-time reads: those are overlaid
+        at any size. Counted no further than each limit, and kept per ``version``
+        (:meth:`overlay_version`): while it holds, nothing it counts moves."""
+        cap, main_cap = config.DRAFT_OVERLAY_MAX, config.DRAFT_PG_MAIN_MAX
+        key = ("draft_reads_from", graph_id, branch_id, version, cap, main_cap)
+        route = _FORK_COUNTS.get(key)
+        if route is not None:
+            _FORK_COUNTS.move_to_end(key)
+            return route
+        route = "overlay"
+        async with self._session() as s:
+
+            async def heads(branch: str, most: int) -> int:
+                """How many head pointers ``branch`` holds, counted no further than past ``most``."""
+                ids = select(EntityHeadORM.entity_id).where(
+                    EntityHeadORM.graph_id == graph_id,
+                    EntityHeadORM.branch_id == branch).limit(most + 1)
+                return int(await s.scalar(select(func.count()).select_from(ids.subquery())) or 0)
+
+            branch = await self._get_branch(s, graph_id, branch_id)
+            main_id = await self._main_branch_id(s, graph_id)
+            d = await draft_heads.draft_of(s, graph_id, branch_id, main_id, None)
+            if d is not None and getattr(branch, "status", None) != "merged":
+                total = await heads(branch_id, cap)
+                if total <= cap and d.moved:
+                    head = (await s.get(GraphORM, graph_id)).main_head_commit_seq
+                    total += await self._own_change_count(s, graph_id, main_id, d.base, head, cap)
+                if total > cap and await heads(main_id, main_cap) <= main_cap:
+                    route = "postgres"
+        _FORK_COUNTS[key] = route
+        while len(_FORK_COUNTS) > _FORK_COUNTS_KEPT:
+            _FORK_COUNTS.popitem(last=False)
+        return route
+
+    async def overlay_version(self, *, graph_id: str, branch_id: str,
+                              root_at: Optional[int] = None) -> tuple:
         """What a draft's :meth:`branch_overlay_delta` depends on: the draft's head and branch point,
         main's head, and the draft's status. Equal versions give equal deltas, so a reader may
         reuse one across requests instead of recomputing it for each. A fork's ``main``'s: its
-        head, the seq each of its layers reads (its bases), its root's head and its status."""
+        head, the seq each of its layers reads (its bases), the root's seq its store is read at
+        (``root_at``: what the root's key serves; else the root's head) and its status."""
         async with self._session() as s:
             branch = await self._get_branch(s, graph_id, branch_id)
             graph = await s.get(GraphORM, graph_id)
@@ -8009,7 +9237,8 @@ class GraphVersioningService:
                 layers = await self._layers(s, graph_id, branch_id, graph.main_head_commit_seq)
                 root = await s.get(GraphORM, layers[-1][0])
                 return (branch.head_commit_id, tuple(at for _g, _b, at in layers),
-                        root.main_head_commit_seq, getattr(branch, "status", None))
+                        root.main_head_commit_seq if root_at is None else root_at,
+                        getattr(branch, "status", None))
             return (branch.head_commit_id, branch.base_commit_seq,
                     getattr(graph, "main_head_commit_seq", None), getattr(branch, "status", None))
 
@@ -8028,6 +9257,165 @@ class GraphVersioningService:
         if kind == "edge":
             return [_graphedge_dict(eid, v, urns) for eid, v in values.items() if v]
         return [_graphnode_dict(eid, v.get("urn") or f"gv:{eid}", v) for eid, v in values.items() if v]
+
+    async def draft_search_window(self, *, graph_id: str, branch_id: str,
+                                  commit_id: Optional[str], since_seq: Optional[int] = None,
+                                  limit: int = 0,
+                                  containment_types: Optional[Sequence[str]] = None,
+                                  edge_ids: bool = False) -> Dict[str, object]:
+        """What a draft's search answers fold in one step (``providers.draft_search``): the seq of
+        the draft's commit ``commit_id`` — its head, as :meth:`overlay_version` read it — and,
+        given ``since_seq``, the nodes the draft's commits after that seq wrote, by entity id
+        (``None`` past ``limit``), and whether those commits wrote an edge that may move a node
+        (``edges``): one of ``containment_types`` (any case), one whose row names no type (a
+        delete), or one that was of such a type, or of none, before them (retyped out of the
+        hierarchy) — any edge, without them. An edge of another type moves nothing a fold reads;
+        past ``limit`` edges, what they were before isn't read, and they may.
+
+        With ``containment_types``, ``renamed``: a node they wrote holds a urn there that it held
+        in no row before them (one they created aside) — where it sits, and the ends its edges
+        are named by, move with it. ``edge_ids``: the edges they wrote too, by entity id
+        (``edgeIds``; ``None`` past ``limit``) — what a fold of relationship counts reads.
+        "Before them" is as the draft read it at ``since_seq``: its own rows, else main at its
+        branch point. Index-backed, as :meth:`_changed_in_window` is: a commit writes rows only
+        for what it changed."""
+        out: Dict[str, object] = {"seq": None, "nodes": None, "edges": False, "renamed": False}
+        if edge_ids:
+            out["edgeIds"] = None
+        async with self._session() as s:
+            if commit_id:
+                out["seq"] = await s.scalar(select(CommitORM.commit_seq).where(
+                    CommitORM.graph_id == graph_id, CommitORM.branch_id == branch_id,
+                    CommitORM.id == commit_id))
+            seq = out["seq"]
+            if seq is None or since_seq is None:
+                return out
+
+            def window(model):
+                return (model.graph_id == graph_id, model.branch_id == branch_id,
+                        model.commit_seq > since_seq, model.commit_seq <= seq)
+
+            nodes = (await s.execute(select(NodeVersionORM.entity_id).where(
+                *window(NodeVersionORM)).distinct().limit(limit + 1))).scalars().all()
+            out["nodes"] = sorted(nodes) if len(nodes) <= limit else None
+            written: Sequence[str] = ()
+            if edge_ids or containment_types is not None:
+                written = (await s.execute(select(EdgeVersionORM.entity_id).where(
+                    *window(EdgeVersionORM)).distinct().limit(limit + 1))).scalars().all()
+                if edge_ids:
+                    out["edgeIds"] = sorted(written) if len(written) <= limit else None
+            moves = () if containment_types is None else (or_(
+                EdgeVersionORM.edge_type.is_(None),
+                func.upper(EdgeVersionORM.edge_type).in_([t.upper() for t in containment_types])),)
+            out["edges"] = await s.scalar(select(EdgeVersionORM.entity_id).where(
+                *window(EdgeVersionORM), *moves).limit(1)) is not None
+            if containment_types is None or out["edges"]:
+                return out
+            branch = await self._get_branch(s, graph_id, branch_id)
+            main_id = await self._main_branch_id(s, graph_id)
+            base_seq = branch.base_commit_seq or 0
+
+            async def before(ids: Sequence[str]) -> Dict[str, Optional[dict]]:
+                held = await self._skeletons_at(s, graph_id, branch_id, ids, since_seq)
+                rest = [i for i in ids if i not in held]
+                if rest:
+                    held.update(await self._skeletons_at(s, graph_id, main_id, rest, base_seq))
+                return held
+
+            if len(written) > limit:
+                out["edges"] = True
+                return out
+            kinds = {t.upper() for t in containment_types}
+            out["edges"] = any(v is not None and (not v.get("edgeType")
+                                                  or str(v["edgeType"]).upper() in kinds)
+                               for v in (await before(written)).values())
+            if out["edges"] or not out["nodes"]:
+                return out
+            was = {eid: v.get("urn") or f"gv:{eid}"
+                   for eid, v in (await before(out["nodes"])).items() if v is not None}
+            held = (await s.execute(select(NodeVersionORM.entity_id, NodeVersionORM.urn).where(
+                *window(NodeVersionORM), NodeVersionORM.op != "delete").distinct())).all()
+            out["renamed"] = any(eid in was and (urn or f"gv:{eid}") != was[eid]
+                                 for eid, urn in held)
+        return out
+
+    async def draft_edges_as_of(self, *, graph_id: str, branch_id: str,
+                                entity_ids: Sequence[str], seq: int) -> Dict[str, Optional[dict]]:
+        """Each of ``entity_ids`` (edges) the draft held apart from main as of its commit ``seq``,
+        as :meth:`draft_nodes_as_of` gives nodes: what the draft had written of it by then, or —
+        main changed it after the draft's branch point and the draft had not — main's value at the
+        branch point, which the draft reads instead (None when main didn't hold it then).
+        ``{edge id: reader-shaped edge, or None when not a live edge}``, its ends named as the
+        draft names them (main's at the branch point, for main's); an id the draft read as main
+        does is absent. What a fold of relationship counts subtracts (``providers.draft_search``)."""
+        ids = list(dict.fromkeys(entity_ids))
+        if not ids:
+            return {}
+        async with self._session() as s:
+            branch = await self._get_branch(s, graph_id, branch_id)
+            main_id = await self._main_branch_id(s, graph_id)
+            graph = await s.get(GraphORM, graph_id)
+            base_seq = branch.base_commit_seq or 0
+            head_seq = graph.main_head_commit_seq if graph is not None else base_seq
+            own = await self._values_at(s, graph_id, branch_id, ids, seq)
+            mains: Dict[str, Optional[dict]] = {}
+            rest = [i for i in ids if i not in own]
+            if rest and head_seq > base_seq:
+                advanced: set = set()
+                for chunk in _chunks(rest, _IN_LIST_MAX):
+                    advanced.update((await s.execute(select(EdgeVersionORM.entity_id).where(
+                        EdgeVersionORM.graph_id == graph_id, EdgeVersionORM.branch_id == main_id,
+                        EdgeVersionORM.entity_id.in_(chunk), EdgeVersionORM.commit_seq > base_seq,
+                        EdgeVersionORM.commit_seq <= head_seq).distinct())).scalars().all())
+                if advanced:
+                    at_base = await self._values_at(s, graph_id, main_id, sorted(advanced), base_seq)
+                    mains = {i: at_base.get(i) for i in advanced}
+            urns = await self._current_urns(s, graph_id, branch_id, _payload_ends(own))
+            base_urns = (await self._current_urns(s, graph_id, main_id, _payload_ends(mains),
+                                                  as_of_seq=base_seq) if mains else {})
+        out: Dict[str, Optional[dict]] = {}
+        for held, named in ((own, urns), (mains, base_urns)):
+            for eid, v in held.items():
+                out[eid] = (_graphedge_dict(eid, v, named)
+                            if isinstance(v, dict) and _is_edge_payload(v) else None)
+        return out
+
+    async def draft_nodes_as_of(self, *, graph_id: str, branch_id: str,
+                                entity_ids: Sequence[str], seq: int) -> Dict[str, dict]:
+        """Each of ``entity_ids`` the draft held apart from main as of its commit ``seq``: what the
+        draft had written of it by then, or — main changed it after the draft's branch point and
+        the draft had not — main's value at the branch point, which the draft reads instead.
+        ``{entity id: {"urn", "node": reader-shaped node, or None when not a live node}}``; an id
+        the draft read as main does is absent. What a draft's search answers subtract when they
+        fold the commits after ``seq`` in (``providers.draft_search``)."""
+        ids = list(dict.fromkeys(entity_ids))
+        if not ids:
+            return {}
+        async with self._session() as s:
+            branch = await self._get_branch(s, graph_id, branch_id)
+            main_id = await self._main_branch_id(s, graph_id)
+            graph = await s.get(GraphORM, graph_id)
+            base_seq = branch.base_commit_seq or 0
+            head_seq = graph.main_head_commit_seq if graph is not None else base_seq
+            values = await self._values_at(s, graph_id, branch_id, ids, seq)
+            rest = [i for i in ids if i not in values]
+            if rest and head_seq > base_seq:
+                advanced: set = set()
+                for chunk in _chunks(rest, _IN_LIST_MAX):
+                    advanced.update((await s.execute(select(NodeVersionORM.entity_id).where(
+                        NodeVersionORM.graph_id == graph_id, NodeVersionORM.branch_id == main_id,
+                        NodeVersionORM.entity_id.in_(chunk), NodeVersionORM.commit_seq > base_seq,
+                        NodeVersionORM.commit_seq <= head_seq).distinct())).scalars().all())
+                if advanced:
+                    at_base = await self._values_at(s, graph_id, main_id, sorted(advanced), base_seq)
+                    values.update({i: at_base.get(i) for i in advanced})
+            urns = await self._current_urns(s, graph_id, branch_id, list(values))
+        out: Dict[str, dict] = {}
+        for eid, v in values.items():
+            urn = (v or {}).get("urn") or urns.get(eid) or f"gv:{eid}"
+            live = isinstance(v, dict) and bool(v) and not v.get("edgeType")
+            out[eid] = {"urn": urn, "node": _graphnode_dict(eid, urn, v) if live else None}
+        return out
 
     async def diff_branch_summary(
         self, *, graph_id: str, branch_id: str, containment_edge_types, limit: int = 200,
@@ -8114,7 +9502,8 @@ class GraphVersioningService:
         between two revisions — counted by kind, status and type, from the same index its list
         pages through, so the two always agree. Payload-free at any size; past
         ``CHANGE_LIST_MAX`` the origin is counted, not listed (``tooLarge``)."""
-        index = await self._change_index(graph_id, origin, containment_edge_types, viewer)
+        index = await self._change_index(graph_id, origin, containment_edge_types, viewer,
+                                         answer_within=config.CHANGE_LIST_ANSWER_SECS)
         return index.summary(origin)
 
     async def change_entries(
@@ -8122,13 +9511,34 @@ class GraphVersioningService:
         viewer: Optional[Viewer] = None, kind: Optional[str] = None,
         statuses: Sequence[str] = (), type_: Optional[str] = None, q: Optional[str] = None,
         offset: int = 0, limit: int = 100, summary: bool = False, paths: bool = False,
+        cursor: Optional[str] = None,
     ) -> Dict[str, object]:
         """A page of an origin's changes in the index's fixed order (entities, then
         relationships, then structure; by type, then name), narrowed by kind, status, type and
         text. No payload: what a row shows comes from version-row columns, and an edge's ends are
         named for the page it is on. ``summary``: each row also says what it changed
-        (:meth:`_with_field_summaries`)."""
-        index = await self._change_index(graph_id, origin, containment_edge_types, viewer)
+        (:meth:`_with_field_summaries`).
+
+        A draft past ``CHANGE_LIST_MAX`` is counted, not held: its pages are read from its heads
+        in the order they are kept (``order: "saved"``, by entity id), from ``cursor`` on
+        (:meth:`_flat_entries`), each with the ``cursor`` of the next; ``total`` is the counted
+        number the filter keeps, None when it narrows by text. Such a list has no positions: a
+        request for a later page by ``offset`` alone gets no rows, never the first page again."""
+        index = await self._change_index(graph_id, origin, containment_edge_types, viewer,
+                                         answer_within=config.CHANGE_LIST_ANSWER_SECS)
+        if index.too_large is not None and origin.branch_id is not None:
+            page, after = [], None
+            if offset == 0 or cursor:
+                page, after = await self._flat_entries(
+                    graph_id, origin.branch_id, containment_edge_types, kind=kind, statuses=statuses,
+                    type_=type_, q=q, after=cursor or "", limit=limit, scan=_FLAT_SCAN)
+            names = await self._end_names(graph_id, origin, index, page)
+            entries = [entry_dict(e, names) for e in page]
+            if summary:
+                await self._with_field_summaries(graph_id, origin, entries, viewer)
+            return {"entries": entries, "total": _filtered_total(index, kind, statuses, type_, q),
+                    "offset": 0, "limit": limit, "cursor": after, "hasMore": after is not None,
+                    "order": "saved", "tooLarge": index.too_large}
         positions = await asyncio.to_thread(index.view, kind=kind, statuses=statuses,
                                             type_=type_, q=q)
         page = index.page(positions, offset, limit)
@@ -8141,6 +9551,46 @@ class GraphVersioningService:
         return {"entries": entries, "total": len(positions),
                 "offset": offset, "limit": limit,
                 "hasMore": offset + len(page) < len(positions), "tooLarge": index.too_large}
+
+    async def _flat_entries(self, graph_id: str, branch_id: str, containment_edge_types, *,
+                            kind: Optional[str], statuses: Sequence[str], type_: Optional[str],
+                            q: Optional[str], after: str, limit: int,
+                            scan: Optional[int]) -> Tuple[List[ChangeEntry], Optional[str]]:
+        """Up to ``limit`` of a draft's changes the filter keeps, from its heads past entity id
+        ``after``, in entity-id order: each page of heads classified as the count pass classifies
+        it (against ``main`` at the branch point, from content hashes), with no list held. Reads
+        heads until it has ``limit``, or has read ``scan`` of them (None: no bound), and returns
+        where to go on from (None at the end) — so a filter few changes match answers each request
+        in bounded time, however far it has to look."""
+        cset = tuple(sorted({(t or "").upper() for t in (containment_edge_types or [])}))
+        heads_kind = None if kind is None else ("node" if kind == "node" else "edge")
+        out: List[ChangeEntry] = []
+        read = 0
+        async with self._bounded_session() as s:
+            branch = await self._get_branch(s, graph_id, branch_id)
+            main_id = await self._main_branch_id(s, graph_id)
+            base = branch.base_commit_seq or 0
+            conn = await s.connection()
+            async for rows in self._head_row_pages(conn, graph_id, branch_id, after=after, kind=heads_kind):
+                heads = await self._heads_from_rows(conn, graph_id, rows)
+                before = await self._hashes_at(s, graph_id, main_id, list(heads), base)
+                builder = ChangeIndexBuilder(cset)
+                await asyncio.to_thread(_add_draft_page, builder, heads, before)
+                page = await asyncio.to_thread(builder.finish)
+                # In the heads' own order — the database's, which the cursor goes on from.
+                rank = {row[0]: i for i, row in enumerate(rows)}
+                kept = sorted((page.entries[i] for i in page.view(
+                    kind=kind, statuses=statuses, type_=type_, q=q)), key=lambda e: rank[e.entity_id])
+                if len(out) + len(kept) >= limit:
+                    out.extend(kept[:limit - len(out)])
+                    return out, out[-1].entity_id
+                out.extend(kept)
+                read += len(rows)
+                if len(rows) < _HEAD_PAGE:
+                    return out, None
+                if scan is not None and read >= scan:
+                    return out, rows[-1][0]
+        return out, None
 
     async def _with_field_summaries(self, graph_id: str, origin: ChangeOrigin, entries: List[dict],
                                     viewer: Optional[Viewer]) -> None:
@@ -8171,7 +9621,8 @@ class GraphVersioningService:
     async def _with_paths(self, graph_id: str, origin: ChangeOrigin, containment_edge_types,
                           entries: List[dict], viewer: Optional[Viewer]) -> None:
         """Each row's ``path``: its containers' names, top down (from the change tree, built once
-        per version of the list). A failed build leaves the rows without one (logged)."""
+        per version of the list) — and a relationship's, where each of its ends sits
+        (``sourcePath``, ``targetPath``). A failed build leaves the rows without them (logged)."""
         try:
             tree = await self._change_tree(graph_id, origin, containment_edge_types, viewer)
         except (DraftNotReadable, AccessDenied):
@@ -8179,8 +9630,13 @@ class GraphVersioningService:
         except Exception:  # noqa: BLE001 — the page stands without its paths
             logger.warning("change paths for %s unavailable", graph_id, exc_info=True)
             return
+        named = lambda ids: [tree.name_of(p) or p for p in ids]  # noqa: E731
         for e in entries:
-            e["path"] = [tree.name_of(p) or p for p in tree.path(e["entityId"])]
+            e["path"] = named(tree.path(e["entityId"]))
+            src, tgt = e.get("sourceEntityId"), e.get("targetEntityId")
+            if src and tgt:
+                e["sourcePath"] = named(tree.ancestors_of(src))
+                e["targetPath"] = named(tree.ancestors_of(tgt))
 
     async def _change_tree(self, graph_id: str, origin: ChangeOrigin, containment_edge_types,
                            viewer: Optional[Viewer]) -> ChangeTree:
@@ -8237,6 +9693,10 @@ class GraphVersioningService:
             todo = {e.entity_id for e in index.entries if e.kind == "node"}
             todo |= {e.src for e in index.entries if e.kind == "edge" and e.src}
             todo |= {p for p in parent_of.values() if p}
+            # What the tree is laid out from; a relationship's target is climbed too, but only to
+            # say where it sits (``path_parent_of``) — never a row of the tree.
+            seeds = set(todo) | set(parent_of)
+            todo |= {e.tgt for e in index.entries if e.kind == "edge" and e.tgt}
             for _depth in range(32):
                 frontier = sorted(x for x in todo if x not in parent_of)
                 if not frontier or not cset:
@@ -8254,22 +9714,39 @@ class GraphVersioningService:
                 todo = {p for p in found.values() if p and p not in parent_of}
             for x in todo:
                 parent_of.setdefault(x, None)
+            laid_out: Set[str] = set()
+            stack = [x for x in seeds if x]
+            while stack:
+                x = stack.pop()
+                if x in laid_out:
+                    continue
+                laid_out.add(x)
+                up = parent_of.get(x)
+                if up:
+                    stack.append(up)
+            path_parent_of = {x: p for x, p in parent_of.items() if x not in laid_out}
+            for x in path_parent_of:
+                del parent_of[x]
             changed = {e.entity_id for e in index.entries}
             ancestors = sorted({x for x in parent_of if x not in changed} | {p for p in parent_of.values() if p and p not in changed})
+            path_only = sorted({p for p in path_parent_of.values() if p and p not in changed and p not in parent_of})
             names: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
-            if ancestors:
+            if ancestors or path_only:
                 # Untouched by the origin: as main has them — at the draft's base, or the window's end.
                 seq = after_seq if after_seq is not None else before_seq
-                for eid, st in (await self._hashes_at(s, graph_id, main_id, ancestors, seq)).items():
+                for eid, st in (await self._hashes_at(s, graph_id, main_id, ancestors + path_only, seq)).items():
                     names[eid] = (st.name or st.urn, st.type)
                 for eid in ancestors:
                     parent_of.setdefault(eid, None)
-        return await asyncio.to_thread(ChangeTree, index, parent_of, names)
+                for eid in path_only:
+                    path_parent_of.setdefault(eid, None)
+        return await asyncio.to_thread(ChangeTree, index, parent_of, names, path_parent_of)
 
     async def _parents_at(self, s, graph_id: str, branch_id: str, child_ids, cset, seq: Optional[int]) -> Dict[str, str]:
         """Each child's container at a state, from its live containment link's version-row
         columns: ``{child: parent}``. A child with none is left out."""
-        edges = await self._incident_edge_ids(s, graph_id, branch_id, child_ids, sides=("target",), edge_types=cset)
+        edges = await self._incident_edge_ids(s, graph_id, branch_id, child_ids, sides=("target",),
+                                              edge_types=cset, as_of_seq=seq)
         if not edges:
             return {}
         skel = await self._current_skeletons(s, graph_id, branch_id, edges, as_of_seq=seq)
@@ -8481,16 +9958,29 @@ class GraphVersioningService:
     ):
         """A change list as CSV rows (``change_csv``), a page of ``chunk`` changes at a time, in
         the list's order and with its filters: one row per change, or — ``detail="properties"`` —
-        one per changed field and property, each page's values read in one batch. Raises
-        ``ChangeListTooLarge`` for an origin counted and not listed."""
+        one per changed field and property, each page's values read in one batch. A draft past
+        ``CHANGE_LIST_MAX`` comes in the order its changes are kept (:meth:`_flat_entries`), a
+        page at a time; ``main`` between two revisions past it raises ``ChangeListTooLarge``."""
         from backend.app.services.versioning import change_csv
 
         index = await self._change_index(graph_id, origin, containment_edge_types, viewer)
-        if index.too_large is not None:
+        if index.too_large is not None and origin.branch_id is None:
             raise ChangeListTooLarge(index.too_large)
-        positions = await asyncio.to_thread(index.view, kind=kind, statuses=statuses, type_=type_, q=q)
-        for offset in range(0, len(positions), chunk):
-            page = index.page(positions, offset, chunk)
+        flat = index.too_large is not None
+        positions = (None if flat else
+                     await asyncio.to_thread(index.view, kind=kind, statuses=statuses, type_=type_, q=q))
+        offset, cursor = 0, ""
+        while cursor is not None:
+            if flat:
+                page, cursor = await self._flat_entries(
+                    graph_id, origin.branch_id, containment_edge_types, kind=kind, statuses=statuses,
+                    type_=type_, q=q, after=cursor, limit=chunk, scan=None)
+            else:
+                page = index.page(positions, offset, chunk)
+                offset += chunk
+                cursor = "" if offset < len(positions) else None
+            if not page:
+                continue
             names = await self._end_names(graph_id, origin, index, page)
             entries = [entry_dict(e, names) for e in page]
             if detail != "properties":
@@ -8551,15 +10041,64 @@ class GraphVersioningService:
         """Every change of an origin as a short array (:func:`compact_entries`) — what the canvas
         decorates entities by, and finds a draft's created entities and their parents from — at
         about 70 bytes an entity. Past ``CHANGE_LIST_MAX``, ``truncated`` and no entries."""
-        index = await self._change_index(graph_id, origin, containment_edge_types, viewer)
+        index = await self._change_index(graph_id, origin, containment_edge_types, viewer,
+                                         answer_within=config.CHANGE_LIST_ANSWER_SECS)
         return {"origin": origin.as_dict(), "entries": await asyncio.to_thread(compact_entries, index),
                 "total": sum(index.counts.values()), "truncated": index.too_large is not None}
 
+    async def change_statuses(
+        self, *, graph_id: str, branch_id: str, urns: Sequence[str], containment_edge_types,
+        viewer: Optional[Viewer] = None,
+    ) -> Dict[str, object]:
+        """What a draft did to the nodes the canvas names ``urns`` (an urn, or ``gv:<id>`` for a
+        node with none), as :meth:`change_index_compact` entries: what rings the nodes a canvas
+        has loaded of a draft whose index lists none (past ``CHANGE_LIST_MAX``). Their heads by
+        urn and by id, each classified against ``main`` at the branch point: O(urns), whatever the
+        draft's size. A node it left as it was has no entry."""
+        names = [u for u in dict.fromkeys(urns) if u]
+        ids = [u[3:] if u.startswith("gv:") else u for u in names]
+        cset = tuple(sorted({(t or "").upper() for t in (containment_edge_types or [])}))
+        heads_of = select(EntityHeadORM.entity_id, EntityHeadORM.entity_kind,
+                          EntityHeadORM.head_version_id, EntityHeadORM.content_hash,
+                          EntityHeadORM.is_tombstone).where(
+            EntityHeadORM.graph_id == graph_id, EntityHeadORM.entity_kind == "node")
+        async with self._bounded_session() as s:
+            branch = await self._draft_of(s, graph_id, branch_id, viewer)
+            main_id = await self._main_branch_id(s, graph_id)
+            conn = await s.connection()
+            rows: Dict[str, tuple] = {}
+            for chunk in _chunks(names, _IN_LIST_MAX):
+                # ``NOT is_tombstone`` (not ``IS false``) is what lets Postgres use the
+                # partial ``ix_heads_urn``; a deleted node's head has no urn anyway.
+                for row in (await conn.execute(heads_of.where(
+                        EntityHeadORM.branch_id == branch.id, ~EntityHeadORM.is_tombstone,
+                        EntityHeadORM.urn == any_(bindparam("urns", type_=ARRAY(Text)))),
+                        {"urns": list(chunk)})).all():
+                    rows[row[0]] = tuple(row)
+            for chunk in _chunks(ids, _IN_LIST_MAX):
+                for row in (await conn.execute(heads_of.where(
+                        EntityHeadORM.branch_id == branch.id,
+                        EntityHeadORM.entity_id == any_(bindparam("ids", type_=ARRAY(Text)))),
+                        {"ids": list(chunk)})).all():
+                    rows[row[0]] = tuple(row)
+            heads = await self._heads_from_rows(conn, graph_id, list(rows.values()))
+            before = await self._hashes_at(s, graph_id, main_id, list(heads), branch.base_commit_seq or 0)
+        builder = ChangeIndexBuilder(cset)
+        await asyncio.to_thread(_add_draft_page, builder, heads, before)
+        index = await asyncio.to_thread(builder.finish)
+        return {"origin": {"branchId": branch.id}, "entries": compact_entries(index),
+                "total": len(index.entries), "truncated": True}
+
     async def _change_index(self, graph_id: str, origin: ChangeOrigin, containment_edge_types,
-                            viewer: Optional[Viewer]) -> ChangeIndex:
+                            viewer: Optional[Viewer], *,
+                            answer_within: Optional[float] = None) -> ChangeIndex:
         """The origin's index from this process's cache, built once per version of it: a draft's
         by its head, branch point and status; a window by its two seqs, which never change. The
-        viewer's access is checked on every request, before the cache is."""
+        viewer's access is checked on every request, before the cache is.
+
+        ``answer_within``: seconds a reader waits for a build before it is told the list is still
+        being prepared (:class:`ChangeListBusy`) — the build goes on, and a later ask finds it.
+        None waits for it: what builds it ahead, or merges a review by it."""
         cset = tuple(sorted({(t or "").upper() for t in (containment_edge_types or [])}))
         async with self._session() as s:
             if origin.branch_id is not None:
@@ -8590,7 +10129,12 @@ class GraphVersioningService:
                 size_of=lambda i: len(i.entries), keep_prefix=skey if kept_as != "window" else None)
             index.kept_as = (skey, kept_as)
             return index
-        return await _CHANGE_INDEXES.get(key, build_once)
+        if answer_within is None:
+            return await _CHANGE_INDEXES.get(key, build_once)
+        try:
+            return await asyncio.wait_for(_CHANGE_INDEXES.get(key, build_once), answer_within)
+        except asyncio.TimeoutError:
+            raise ChangeListBusy(retry_after=3) from None
 
     async def _draft_of(self, s, graph_id: str, branch_id: str, viewer: Optional[Viewer]) -> BranchORM:
         """The draft a change list of a branch is of, once the viewer may read it. ``main``'s
@@ -8807,6 +10351,9 @@ class GraphVersioningService:
             index = await self._change_index(graph_id, origin, containment_edge_types, None)
             if index.too_large is None:
                 await self._change_tree(graph_id, origin, containment_edge_types, None)
+            # Kept for every process now; this one, the worker that made the change, opens none.
+            # Held here, a draft's list of 200k changes took over 100 MB from its next jobs.
+            _CHANGE_INDEXES.discard(index)
         except Exception:  # noqa: BLE001 — built when first opened instead
             logger.warning("keeping the change list of %s (%s) failed", graph_id,
                            branch_id or f"revision {seq}", exc_info=True)
@@ -8875,6 +10422,13 @@ class GraphVersioningService:
                 names[eid] = index.entries[i].name or index.entries[i].urn
             else:
                 rest.append(eid)
+        if rest and origin.branch_id is not None and index.too_large is not None:
+            # A draft too large to hold lists no node to name its ends from: the ends it created
+            # or renamed are named from its own rows, as they are now.
+            async with self._session() as s:
+                stored = await self._hashes_at(s, graph_id, origin.branch_id, rest, 1 << 62)
+            names.update({eid: v.name or v.urn for eid, v in stored.items() if v.kind == "node"})
+            rest = [eid for eid in rest if eid not in names]
         if rest:
             async with self._session() as s:
                 main_id = await self._main_branch_id(s, graph_id)
@@ -9086,8 +10640,22 @@ class GraphVersioningService:
         (containment is stable); mutates ``theirs``/``merged`` in place; no-op when ``cset`` empty."""
         if not cset:
             return
+        # A changed relationship's ends, named and placed: their own values where the states lack
+        # them, and the containers above them — for saying where each end sits, not as rows.
+        ends: set = set()
+        for eid in changed:
+            for p in (after.get(eid), theirs.get(eid)):
+                if p and _is_edge_payload(p) and (p.get("edgeType") or "").upper() not in cset:
+                    ends |= {x for x in (p.get("sourceEntityId") or p.get("source_entity_id"),
+                                         p.get("targetEntityId") or p.get("target_entity_id")) if x}
+        absent = {x for x in ends if x not in changed and merged.get(x) is None and theirs.get(x) is None}
+        if absent:
+            for eid, p in (await self._current_values(s, graph_id, branch_id, absent)).items():
+                if p is not None:
+                    theirs[eid] = p
+                    merged[eid] = p
         skel_nodes, skel_edges = await self._containment_skeleton(
-            s, graph_id, branch_id, changed, after, cset)
+            s, graph_id, branch_id, changed, after, cset, also=ends - changed)
         for eid, p in {**skel_edges, **skel_nodes}.items():
             if eid not in changed:                 # add only the unchanged structure
                 theirs[eid] = p
@@ -9144,8 +10712,9 @@ class GraphVersioningService:
             s, graph_id, branch_id, changed, after, theirs, merged, cset)
         return merged, theirs
 
-    async def _containment_skeleton(self, s, graph_id, branch_id, changed, changed_after, cset):
-        """Walk UP from the changed *live* nodes to their roots via incoming containment edges,
+    async def _containment_skeleton(self, s, graph_id, branch_id, changed, changed_after, cset, also=()):
+        """Walk UP from the changed *live* nodes (and ``also``: unchanged entities, such as the
+        ends of a changed relationship) to their roots via incoming containment edges,
         returning ``({node_eid: payload}, {edge_eid: payload})`` for the unchanged structure
         linking changes to their containers. Bounded by (changed nodes × containment depth)."""
         skel_nodes: Dict[str, dict] = {}
@@ -9153,7 +10722,7 @@ class GraphVersioningService:
         frontier = {
             eid for eid in changed
             if changed_after.get(eid) is not None and not _is_edge_payload(changed_after.get(eid) or {})
-        }
+        } | set(also)
         seen = set(frontier)
         depth = 0
         while frontier and depth < 64:
@@ -9679,7 +11248,7 @@ class GraphVersioningService:
         ``saved_since`` {commits, changes, by (most commits first, then the latest), capped} —
         ``viewer``'s own commits aside, and of others' only the newest ``_SAVED_SINCE_SCAN``. With
         ``viewer``, what they may do with it (``access``), so a write lost to a change of level
-        shows on the next poll."""
+        shows on the next poll. For a draft, where its canvas reads go (``reads_from``)."""
         async with self._session() as s:
             graph = await s.get(GraphORM, graph_id)
             branch = await s.get(BranchORM, branch_id)
@@ -9735,7 +11304,14 @@ class GraphVersioningService:
                 groups = await self._viewer_groups(s, viewer, graph_id=graph_id)
                 role = (await self._my_roles(s, [branch], viewer.actor, groups)).get(branch.id)
                 out["access"] = self._access(branch, role, viewer)
-            return out
+            draft = branch.kind != "main"
+        # Where the draft's canvas reads go, as its reads decide it (:meth:`draft_reads_from`). Kept
+        # per the draft's version: a poll counts again only once the draft or main has moved.
+        out["reads_from"] = await self.draft_reads_from(
+            graph_id=graph_id, branch_id=branch_id,
+            version=await self.overlay_version(graph_id=graph_id, branch_id=branch_id),
+        ) if draft else None
+        return out
 
     async def draft_people(self, *, graph_id: str, branch_id: str, limit: int = 200) -> dict:
         """Who to tell what became of a draft: its ``people`` — its owner, its members (people; a
@@ -9899,19 +11475,26 @@ class GraphVersioningService:
             raise BranchNotOpen(branch.id, branch.status)
 
     @staticmethod
-    async def _require_no_import(s, branch_id: str) -> None:
-        """A draft is not published while an import is pending or running on it
-        (:class:`JobActive`): main would get the windows it has written so far, and the import
-        fail on the closed draft. Under the draft's lock, so no import window lands in between.
-        A pending one the transfer lane's reaper will fail (:func:`never_runs`) does not count."""
-        active = await s.scalar(select(JobORM.id).where(
-            JobORM.branch_id == branch_id, JobORM.job_type == "ingest",
+    async def _active_draft_job(s, branch_id: str):
+        """The import or bulk property job pending or running on draft ``branch_id``, as a row of
+        ``(id, job_type)``, or None. A pending one the transfer lane's reaper will fail
+        (:func:`never_runs`) does not count."""
+        return (await s.execute(select(JobORM.id, JobORM.job_type).where(
+            JobORM.branch_id == branch_id, JobORM.job_type.in_(("ingest", "property")),
             JobORM.status.in_(("pending", "running")),
             # IS NOT TRUE: a phase that is NULL makes the queued rule NULL, not false.
-            and_(JobORM.status == "pending", or_(*never_runs())).is_not(True)).limit(1))
+            and_(JobORM.status == "pending", or_(*never_runs())).is_not(True)).limit(1))).first()
+
+    @staticmethod
+    async def _require_no_import(s, branch_id: str) -> None:
+        """A draft is not published while an import or a bulk property job is pending or running
+        on it (:class:`JobActive`): main would get the windows it has written so far, and the job
+        fail on the closed draft. Under the draft's lock, so no window lands in between."""
+        active = await GraphVersioningService._active_draft_job(s, branch_id)
         if active is not None:
-            raise JobActive(active, f"An import is still running on this draft (job {active}). "
-                                    "Publish once it has finished.")
+            what = "A bulk property edit" if active.job_type == "property" else "An import"
+            raise JobActive(active.id, f"{what} is still running on this draft (job {active.id}). "
+                                       "Publish once it has finished.")
 
     async def _require_edit(self, s, branch: BranchORM, actor: str, groups: Sequence[str], *,
                             can_manage: bool = True) -> None:
@@ -11584,14 +13167,19 @@ class GraphVersioningService:
         for attempt in range(config.COMMIT_MAX_RETRIES):
             try:
                 return await fn()
-            except (IntegrityError, _StaleHead, LockBusy) as exc:
+            except (DBAPIError, _StaleHead, LockBusy) as exc:
                 if isinstance(exc, ContentionExhausted):   # an inner retry gave up: not again
                     raise
                 # Only a unique-key race is "the branch moved": any other integrity error (a
                 # check or a not-null) fails the same way every time, and re-running a large
-                # import window or publish for it only multiplies the work.
+                # import window or publish for it only multiplies the work. Of the other database
+                # errors, a deadlock, a serialization failure and a lock wait that ran out of its
+                # lock_timeout outside _bounded_lock (55P03) lost to a concurrent writer too.
                 state = getattr(getattr(exc, "orig", None), "sqlstate", None)
                 if isinstance(exc, IntegrityError) and state not in (None, "23505"):
+                    raise
+                if (isinstance(exc, DBAPIError) and not isinstance(exc, IntegrityError)
+                        and state not in _RETRYABLE_SQLSTATES):
                     raise
                 # IntegrityError = commit_seq collision; _StaleHead = per-entity head CAS miss;
                 # LockBusy = another writer still holds the lock. All mean "the branch moved (or is
@@ -11679,6 +13267,8 @@ class GraphVersioningService:
         allow_main: bool = False,
         node_identity: Optional[ResolvedNodeIdentity] = None,
         from_client: bool = False,
+        exact_types: bool = False,
+        known: Optional[KnownState] = None,
     ) -> Optional[str]:
         """Apply create/update/delete ops as ONE audited commit (default on ``main``) —
         the 'versioned write' primitive behind provider write-through, so an ordinary
@@ -11718,12 +13308,19 @@ class GraphVersioningService:
         restore); a urn several live nodes carry is refused (:class:`AmbiguousUrn`). A create
         never replaces a live entity (:class:`EntityExists`), and an edge create needs both ends
         (:class:`EdgeEndsMissing`). An import and the system's own writes leave it off.
+
+        ``exact_types``: each property an update sends is written as sent, kind and all, where a
+        save keeps a stored value sent back in a lossier form (``property_patch``) — a bulk
+        property job's writes, which the server computed and whose kind is the one asked for.
+
+        ``known``: what the caller read of the draft for these ops (:class:`KnownState`), taken
+        instead of reading it again while the draft has not moved since.
         """
         result = await self.apply_ops_detailed(
             graph_id=graph_id, ops=ops, actor=actor, message=message, branch_id=branch_id,
             containment_edge_types=containment_edge_types, ontology_rules=ontology_rules,
             on_commit=on_commit, allow_main=allow_main, node_identity=node_identity,
-            from_client=from_client)
+            from_client=from_client, exact_types=exact_types, known=known)
         return result.commit_id
 
     async def apply_ops_detailed(
@@ -11737,6 +13334,8 @@ class GraphVersioningService:
         aim_edges: bool = False,
         node_identity: Optional[ResolvedNodeIdentity] = None,
         from_client: bool = False,
+        exact_types: bool = False,
+        known: Optional[KnownState] = None,
     ) -> ApplyResult:
         """:meth:`apply_ops`, answering with every addressed entity's value after the batch.
 
@@ -11748,15 +13347,18 @@ class GraphVersioningService:
         (:meth:`resolve_edges`), once the branch has been found writable by ``actor`` and a
         retry answered; an id that names only an item is refused (:class:`NotAnEdge`)."""
         assert not (idempotency_key and on_commit), "a replay would skip on_commit"
-        return await self._retry_seq(
-            f"apply_ops on {graph_id}/{branch_id or 'main'}",
-            lambda: self._apply_ops_once(
+        first = [known]                         # the first attempt's: a retry reads afresh
+
+        def attempt():
+            taken, first[0] = first[0], None
+            return self._apply_ops_once(
                 graph_id=graph_id, ops=ops, actor=actor, message=message,
                 branch_id=branch_id, containment_edge_types=containment_edge_types,
                 ontology_rules=ontology_rules, on_commit=on_commit, allow_main=allow_main,
                 idempotency_key=idempotency_key, aim_edges=aim_edges,
-                node_identity=node_identity, from_client=from_client),
-        )
+                node_identity=node_identity, from_client=from_client, exact_types=exact_types,
+                known=taken)
+        return await self._retry_seq(f"apply_ops on {graph_id}/{branch_id or 'main'}", attempt)
 
     async def _apply_ops_once(
         self, *, graph_id: str, ops: Sequence[Mapping], actor: str,
@@ -11769,6 +13371,8 @@ class GraphVersioningService:
         aim_edges: bool = False,
         node_identity: Optional[ResolvedNodeIdentity] = None,
         from_client: bool = False,
+        exact_types: bool = False,
+        known: Optional[KnownState] = None,
     ) -> ApplyResult:
         async with self._session() as s:
             await self._assert_not_bootstrapping(s, graph_id)
@@ -11829,6 +13433,9 @@ class GraphVersioningService:
             if bid != main_id:
                 self._require_open(branch)
                 await self._require_edit(s, branch, actor, ())
+            if known is not None and (bid == main_id or known.token != (
+                    branch.head_commit_id, branch.base_commit_seq or 0)):
+                known = None                    # the draft moved since it was read: read it again
             if aim_edges:
                 ops = await self._aimed(s, graph_id, bid, ops)
             names = {}
@@ -11848,14 +13455,15 @@ class GraphVersioningService:
             # second dropped the first's removal). Replacing instead stored a renamed new node
             # as {displayName} alone — no type, no urn — which then failed every read of the draft.
             fold = fold_batch_ops(
-                ops, is_edge_payload=_is_edge_payload, sanitize_node=_sanitize_node_properties)
+                ops, is_edge_payload=_is_edge_payload, sanitize_node=_sanitize_node_properties,
+                exact=exact_types)
             new_vals: Dict[str, Optional[dict]] = fold.new_vals
             kind_by_entity: Dict[str, str] = fold.kind_by_entity
             update_ids: set = fold.update_ids
             base_versions: Dict[str, str] = fold.base_versions   # entity_id → client's OCC token
 
             # Prior values of just the affected entities (bounded; base+overlay for a draft).
-            cur_vals = await self._current_values(s, graph_id, bid, list(new_vals))
+            cur_vals = await self._known_values(s, graph_id, bid, list(new_vals), known)
             if from_client:
                 # A create that holds a live entity's id would replace it whole (the fold reads a
                 # create as a full replace) or turn an edge into a node. A deleted one's is a
@@ -11886,7 +13494,8 @@ class GraphVersioningService:
                 cur = cur_vals.get(eid)
                 base = base_payloads.get(eid)
                 if base is not None and cur is not None:
-                    out = three_way_merge(base, self._patch_payload(base, patch), cur, occ_set_fields)
+                    out = three_way_merge(base, self._patch_payload(base, patch, exact=exact_types),
+                                          cur, occ_set_fields)
                     new_vals[eid] = out.merged
                     for cf in out.conflicts:
                         occ_conflicts.append({
@@ -11894,7 +13503,7 @@ class GraphVersioningService:
                             "path": list(cf.path), "base": cf.base,
                             "ours": cf.ours, "theirs": cf.theirs, "kind": cf.kind})
                 else:
-                    new_vals[eid] = self._patch_payload(cur, patch)
+                    new_vals[eid] = self._patch_payload(cur, patch, exact=exact_types)
             if occ_conflicts:
                 # Each conflicting entity's CURRENT value rides along, so the client can rebase the
                 # user's edit onto it without another read.
@@ -11950,7 +13559,11 @@ class GraphVersioningService:
             if unknown:
                 # Liveness, urn and type are all the endpoints are read for — never their payloads
                 # (an import edge window's endpoints are ~100k nodes).
-                cur_vals.update(await self._current_skeletons(s, graph_id, bid, unknown))
+                held = known.skeletons if known is not None else {}
+                cur_vals.update({e: None if held[e] is None else dict(held[e])
+                                 for e in unknown if e in held})
+                cur_vals.update(await self._current_skeletons(
+                    s, graph_id, bid, [e for e in unknown if e not in held]))
 
             def _live(eid) -> bool:
                 return (new_vals[eid] if eid in new_vals else cur_vals.get(eid)) is not None
@@ -12027,8 +13640,12 @@ class GraphVersioningService:
             branch.head_commit_id = commit.id
             commit.merkle_root = await self._commit_merkle(s, graph_id, bid, commit, deltas)
             commit.stats = _delta_stats(deltas)
-            graph.updated_at = _now()
             if branch.kind == "main":
+                # Only a write that moves main touches the graph's row (it holds the graph's lock).
+                # A draft's window never did need it, and updating that one row from every draft's
+                # transaction made concurrent imports into one graph's drafts wait on each other
+                # from the write to the commit; the draft's own row says when it changed.
+                graph.updated_at = _now()
                 graph.main_head_commit_seq = new_seq
                 main_activity.note(s, graph, commit)
                 ps = await s.get(ProjectionStateORM, graph_id)
@@ -12058,7 +13675,8 @@ class GraphVersioningService:
             ))
             head_rows.append(dict(graph_id=graph_id, branch_id=branch_id, entity_id=d.entity_id,
                                   entity_kind="node", head_version_id=vid, content_hash=d.content_hash,
-                                  is_tombstone=False, updated_at=now))
+                                  is_tombstone=False, updated_at=now,
+                                  **dict(zip(HEADS_IDENTITY_COLUMNS, _head_identity("node", p)))))
         edge_dicts: List[dict] = []
         for d in edge_deltas:
             vid = prefixed_id("ev"); p = d.payload or {}
@@ -12072,7 +13690,8 @@ class GraphVersioningService:
             ))
             head_rows.append(dict(graph_id=graph_id, branch_id=branch_id, entity_id=d.entity_id,
                                   entity_kind="edge", head_version_id=vid, content_hash=d.content_hash,
-                                  is_tombstone=False, updated_at=now))
+                                  is_tombstone=False, updated_at=now,
+                                  **dict(zip(HEADS_IDENTITY_COLUMNS, _head_identity("edge", p)))))
         # PostgreSQL caps bind parameters at 65535 PER statement. A multi-row INSERT
         # uses rows × columns params, so chunking purely by row count (e.g. 5000 rows ×
         # 17 edge columns = 85k) overflows it. Size each batch by the column count so a
@@ -12081,6 +13700,8 @@ class GraphVersioningService:
             await s.execute(pg_insert(NodeVersionORM).values(batch))
         for batch in _chunks(edge_dicts, _rows_per_insert(edge_dicts)):
             await s.execute(pg_insert(EdgeVersionORM).values(batch))
+        if head_rows:
+            await s.execute(_VOUCH_HEADS)         # every head below carries its identity
         for batch in _chunks(head_rows, _rows_per_insert(head_rows)):
             stmt = pg_insert(EntityHeadORM).values(batch)
             await s.execute(stmt.on_conflict_do_update(
@@ -12089,15 +13710,17 @@ class GraphVersioningService:
                       "content_hash": stmt.excluded.content_hash,
                       "is_tombstone": stmt.excluded.is_tombstone,
                       "entity_kind": stmt.excluded.entity_kind,
-                      "updated_at": stmt.excluded.updated_at},
+                      "updated_at": stmt.excluded.updated_at,
+                      **{c: getattr(stmt.excluded, c) for c in HEADS_IDENTITY_COLUMNS}},
             ))
 
     @staticmethod
-    def _patch_payload(base: Optional[dict], patch: dict) -> dict:
+    def _patch_payload(base: Optional[dict], patch: dict, *, exact: bool = False) -> dict:
         """Apply a partial update `patch` onto `base` (see ``backend.common.property_patch``):
         top-level fields override, ``properties`` is merged key by key, and a property marked
-        for removal (``unsetProperties`` on the wire, or an import's ``\\N``) is removed."""
-        return apply_patch(base, patch)
+        for removal (``unsetProperties`` on the wire, or an import's ``\\N``) is removed.
+        ``exact``: each value is written as sent (``apply_ops``' ``exact_types``)."""
+        return apply_patch(base, patch, exact=exact)
 
     @staticmethod
     def _compose_patches(first: dict, second: dict) -> dict:
@@ -12153,21 +13776,18 @@ class GraphVersioningService:
             if kind == "node":
                 vid = prefixed_id("nv")
                 node_rows.append(dict(
-                    graph_id=graph_id, id=vid, entity_id=d.entity_id, commit_id=commit.id,
-                    commit_seq=commit.commit_seq, branch_id=branch_id, op=d.op,
+                    id=vid, entity_id=d.entity_id, op=d.op,
                     content_hash=d.content_hash, prev_content_hash=d.prev_content_hash,
-                    payload=d.payload, actor=editors.get(d.entity_id) or actor, change_reason=None,
-                    created_at=now, urn=p.get("urn"), entity_type=p.get("entityType"),
+                    payload=d.payload, actor=editors.get(d.entity_id) or actor,
+                    urn=p.get("urn"), entity_type=p.get("entityType"),
                     display_name=p.get("displayName"), qualified_name=p.get("qualifiedName"),
                 ))
             else:
                 vid = prefixed_id("ev")
                 edge_rows.append(dict(
-                    graph_id=graph_id, id=vid, entity_id=d.entity_id, commit_id=commit.id,
-                    commit_seq=commit.commit_seq, branch_id=branch_id, op=d.op,
+                    id=vid, entity_id=d.entity_id, op=d.op,
                     content_hash=d.content_hash, prev_content_hash=d.prev_content_hash,
-                    payload=d.payload, actor=editors.get(d.entity_id) or actor, change_reason=None,
-                    created_at=now,
+                    payload=d.payload, actor=editors.get(d.entity_id) or actor,
                     source_entity_id=p.get("sourceEntityId") or p.get("source_entity_id") or "",
                     target_entity_id=p.get("targetEntityId") or p.get("target_entity_id") or "",
                     edge_type=p.get("edgeType"), confidence=p.get("confidence"),
@@ -12175,18 +13795,21 @@ class GraphVersioningService:
                 ))
             heads.append({"entity_id": d.entity_id, "entity_kind": kind, "head_version_id": vid,
                           "content_hash": d.content_hash, "is_tombstone": d.op == "delete",
-                          "pre_image": d.prev_content_hash or _HASH_NONE})
-        # The version rows, as batched multi-row INSERTs (executemany) rather than an ORM object
-        # each: a large commit (an import window) spent most of its time building them.
-        if node_rows:
-            await s.execute(insert(NodeVersionORM.__table__), node_rows)
-        if edge_rows:
-            await s.execute(insert(EdgeVersionORM.__table__), edge_rows)
+                          "pre_image": d.prev_content_hash or _HASH_NONE,
+                          "identity": _head_identity(kind, d.payload)})
+        # The version rows, an array a column and a statement a batch (``_VERSION_ARRAYS``).
+        for kind, rows in (("node", node_rows), ("edge", edge_rows)):
+            for chunk in _chunks(rows, _HEAD_BATCH):
+                await s.execute(_INSERT_VERSIONS[kind], {
+                    "graph_id": graph_id, "commit_id": commit.id, "commit_seq": commit.commit_seq,
+                    "branch_id": branch_id, "created_at": now, **_version_arrays(kind, chunk)})
         # Upsert the head pointers (keeps version tables append-only), a batch per statement.
         for i in range(0, len(heads), _HEAD_BATCH):
-            await self._upsert_heads(s, graph_id, branch_id, heads[i:i + _HEAD_BATCH], occ_guard)
+            await self._upsert_heads(s, graph_id, branch_id, heads[i:i + _HEAD_BATCH], occ_guard,
+                                     commit.commit_seq)
 
-    async def _upsert_heads(self, s, graph_id, branch_id, heads: List[dict], occ_guard: bool) -> None:
+    async def _upsert_heads(self, s, graph_id, branch_id, heads: List[dict], occ_guard: bool,
+                            seq: int) -> None:
         """Point each entity's head at its new version. ``deltas`` hold one change per entity
         (``net_delta``), so no statement names an entity twice.
 
@@ -12197,25 +13820,47 @@ class GraphVersioningService:
         contended resource, and this is its CAS. A create reads the entity as absent, so its
         pre-image is the empty-state hash (content_hash(None)) — which is exactly what a tombstone
         head stores, so a legit delete→re-create (resurrect) MATCHES, while a concurrent LIVE
-        create (different hash) correctly misses. Two statements a batch, not one per entity: an
-        UPDATE advances the heads still at their pre-image, then an INSERT adds the entities with
-        no head yet. An entity advanced by neither lost the race."""
-        arrays = {"eids": [h["entity_id"] for h in heads], "vids": [h["head_version_id"] for h in heads],
-                  "hashes": [h["content_hash"] for h in heads], "tombs": [h["is_tombstone"] for h in heads],
-                  "kinds": [h["entity_kind"] for h in heads]}
+        create (different hash) correctly misses. One statement a batch, not one per entity
+        (``_CAS_HEADS``): an upsert that advances the heads still at their pre-image and adds the
+        entities with no head yet.
+
+        A head it missed whose version (the newest on the branch before this commit, ``seq``)
+        hashes, as read back, to the pre-image still holds what this commit read: jsonb gives some
+        numbers back spelled differently from how they were written (``1e16`` as
+        ``10000000000000000``, ``-0.0`` as ``0.0``), so the hash of what a commit read can differ
+        from the one its head stores. Such a head is swapped again at the hash it stores; the
+        first swap locked it, so nothing moved it meanwhile. An entity written no way lost the
+        race."""
+        def arrays(hs: List[dict]) -> dict:
+            idents = [h.get("identity") or (None,) * 6 for h in hs]
+            return {"eids": [h["entity_id"] for h in hs], "vids": [h["head_version_id"] for h in hs],
+                    "hashes": [h["content_hash"] for h in hs], "tombs": [h["is_tombstone"] for h in hs],
+                    "kinds": [h["entity_kind"] for h in hs],
+                    **{name: [i[n] for i in idents] for n, name in enumerate(_HEAD_ARRAYS[5:])}}
         scalars = {"graph_id": graph_id, "branch_id": branch_id, "now": _now()}
+        await s.execute(_VOUCH_HEADS)
         if not occ_guard:
-            await s.execute(_UPSERT_HEADS, {**arrays, **scalars})
+            await s.execute(_UPSERT_HEADS, {**arrays(heads), **scalars})
             return
-        advanced = set((await s.execute(
-            _ADVANCE_HEADS, {**arrays, **scalars, "pres": [h["pre_image"] for h in heads],
-                             "absent": _HASH_NONE, "empty": _HASH_EMPTY})).scalars())
-        fresh = [i for i, h in enumerate(heads) if h["entity_id"] not in advanced]
-        if fresh:
-            rest = {k: [v[i] for i in fresh] for k, v in arrays.items()}
-            advanced.update((await s.execute(_ADD_HEADS, {**rest, **scalars})).scalars())
+        cas = {**scalars, "absent": _HASH_NONE, "empty": _HASH_EMPTY}
+        written = set((await s.execute(_CAS_HEADS, {
+            **arrays(heads), **cas, "pres": {h["entity_id"]: h["pre_image"] for h in heads}})).scalars())
+        missed = [h for h in heads if h["entity_id"] not in written]
+        if missed:
+            rows = await self._newest_rows(s.execute, graph_id, branch_id, [h["entity_id"] for h in missed],
+                                           seq - 1, lambda model, _kind: (model.op, model.payload,
+                                                                          model.content_hash))
+            stored = {}
+            for h in missed:
+                _kind, (op, payload, chash) = rows.get(h["entity_id"]) or (None, (None, None, None))
+                if chash and content_hash(None if op == "delete" else payload) == h["pre_image"]:
+                    stored[h["entity_id"]] = chash
+            again = [h for h in missed if h["entity_id"] in stored]
+            if again:
+                written |= set((await s.execute(_CAS_HEADS, {
+                    **arrays(again), **cas, "pres": stored})).scalars())
         for h in heads:
-            if h["entity_id"] not in advanced:
+            if h["entity_id"] not in written:
                 raise _StaleHead(h["entity_id"])
 
     async def _branch_contributors(self, s, graph_id, branch_id) -> List[str]:
@@ -12313,20 +13958,24 @@ class GraphVersioningService:
                 heads[eid] = None if op == "delete" else (kind, graph_id, vid, chash, *rest)
         return heads
 
-    async def _payloads_by_version(self, s, refs) -> Dict[str, dict]:
+    async def _payloads_by_version(self, s, refs,
+                                   hashes: Optional[Dict[str, str]] = None) -> Dict[str, dict]:
         """``version_id -> payload`` for ``refs`` = iterable of ``(kind, graph_id, version_id)``
-        — the second phase: only for what a reconcile must actually write."""
+        — the second phase: only for what a reconcile must actually write. ``hashes``, when
+        given, is filled with each version's stored ``content_hash``."""
         grouped: Dict[Tuple[str, str], List[str]] = {}
         for kind, gid, vid in refs:
             grouped.setdefault((kind, gid), []).append(vid)
         out: Dict[str, dict] = {}
         for (kind, gid), vids in grouped.items():
             model = NodeVersionORM if kind == "node" else EdgeVersionORM
+            stmt = select(model.id, model.payload, model.content_hash).where(
+                model.graph_id == gid, model.id == any_(bindparam("vids", type_=ARRAY(Text))))
             for chunk in _chunks(vids, _IN_LIST_MAX):
-                for vid, payload in (await s.execute(
-                    select(model.id, model.payload).where(model.graph_id == gid, model.id.in_(chunk))
-                )).all():
+                for vid, payload, chash in (await s.execute(stmt, {"vids": list(chunk)})).all():
                     out[vid] = payload
+                    if hashes is not None:
+                        hashes[vid] = chash
         return out
 
     async def _changed_in_window(self, s, graph_id, branch_id, from_seq, to_seq) -> set:
@@ -12387,22 +14036,123 @@ class GraphVersioningService:
             graph = await s.get(GraphORM, graph.fork_parent_graph_id)
         return layers
 
+    async def _newest_rows(self, execute, graph_id: str, branch_id: str, ids: Sequence[str], seq: int,
+                           columns: Callable[[Any, str], Sequence[Any]]) -> Dict[str, Tuple[str, tuple]]:
+        """Each of ``ids`` with a version row on ``branch_id`` at ``commit_seq <= seq``: its newest
+        such row's ``columns(model, kind)``, as ``{entity_id: (kind, row)}`` — what
+        :func:`_latest_versions` reads, at any depth of history.
+
+        A branch's head pointer names its newest version of every entity it ever wrote (a commit
+        moves the heads in the transaction that writes its versions). So an entity with no head on
+        the branch has no row there, and one whose head version is at or before ``seq`` is decided
+        by that version: a primary-key read of the heads, then of their version rows by id — never
+        a walk of the entity's history, which every earlier version of it and every other branch's
+        rows lengthen. Only an entity the branch changed after ``seq``, or a head whose version row
+        is not there, is probed in the log (:func:`_latest_versions`). The heads read is of a pointer
+        a later commit only moves past ``seq``, and the rest of rows that never change, so the answer
+        holds under READ COMMITTED whatever commits meanwhile.
+
+        Two statements, never one join of heads to versions: on a partition a large import has just
+        filled, the planner takes its stale estimate literally and loops over the graph's versions
+        once per head (:meth:`_head_index`). ``execute`` is the caller's (``s.execute``, or a plain
+        connection's). With ``GRAPHVER_HEADS_INDEX_READS`` off, the log decides every id."""
+        from . import heads_identity
+
+        out: Dict[str, Tuple[str, tuple]] = {}
+        id_list = list(dict.fromkeys(i for i in ids if i))
+        if not id_list:
+            return out
+        models = (("node", NodeVersionORM), ("edge", EdgeVersionORM))
+        if not heads_identity.reads_enabled():
+            for chunk in _chunks(id_list, _IN_LIST_MAX):
+                for kind, model in models:
+                    ids_ = [e for e in chunk if e not in out]
+                    if not ids_:
+                        break
+                    stmt = _latest_versions(model, columns(model, kind), graph_id, branch_id, seq)
+                    for eid, *row in (await execute(stmt, {"ids": ids_})).all():
+                        out[eid] = (kind, tuple(row))
+            return out
+        by_vid = {kind: select(model.id, model.commit_seq, *columns(model, kind)).where(
+                      model.graph_id == graph_id, model.id == any_(bindparam("vids", type_=ARRAY(Text))))
+                  for kind, model in models}
+        for chunk in _chunks(id_list, _IN_LIST_MAX):
+            heads = (await execute(_HEADS_BY_ID, {"graph_id": graph_id, "branch_id": branch_id,
+                                                   "ids": list(chunk)})).all()
+            if not heads:
+                continue
+            # Each head's version in its kind's table, then the other's (a head whose kind went stale).
+            pending = {vid: (eid, kind) for eid, kind, vid in heads}
+            found: Dict[str, Tuple[str, int, tuple]] = {}
+            for own in (True, False):
+                for kind, _model in models:
+                    vids = [vid for vid, (_e, k) in pending.items() if (k == kind) == own]
+                    if not vids:
+                        continue
+                    for vid, commit_seq, *row in (await execute(by_vid[kind], {"vids": vids})).all():
+                        eid, _k = pending.pop(vid)
+                        found[eid] = (kind, commit_seq, tuple(row))
+            probe: Dict[str, str] = {}
+            for eid, kind, _vid in heads:
+                got = found.get(eid)
+                if got is not None and got[1] <= seq:
+                    out[eid] = (got[0], got[2])
+                else:
+                    probe[eid] = kind
+            # Changed after ``seq`` (or a head without its row): the log decides, as it always did —
+            # in the head's kind's table, and in the other's only for what that one lacks.
+            for own in (True, False):
+                for kind, model in models:
+                    ids_ = [e for e, k in probe.items() if (k == kind) == own and e not in out]
+                    if not ids_:
+                        continue
+                    stmt = _latest_versions(model, columns(model, kind), graph_id, branch_id, seq)
+                    for eid, *row in (await execute(stmt, {"ids": ids_})).all():
+                        out[eid] = (kind, tuple(row))
+        return out
+
+    async def _window_starts(self, s, graph_id: str, branch_id: str, ids_by_kind: Dict[str, Sequence[str]],
+                             seq: int, columns: Callable[[Any, str], Sequence[Any]]
+                             ) -> Dict[Tuple[str, str], tuple]:
+        """:meth:`_newest_rows` of entities each known to have changed on ``branch_id`` after ``seq``
+        — a window's, as they were at its start — by kind (``ids_by_kind``), as ``{(kind,
+        entity_id): row}``. Their heads could only send them to the log, so it is probed straight
+        away, in their own kind's table only. A fork's ``main`` reads its parent's for what it has
+        no row of (:meth:`_layers`)."""
+        out: Dict[Tuple[str, str], tuple] = {}
+        if not any(ids_by_kind.values()):
+            return out
+        layers = await self._layers(s, graph_id, branch_id, seq)
+        gid, bid, at = layers[0]
+        for kind, model in (("node", NodeVersionORM), ("edge", EdgeVersionORM)):
+            stmt = _latest_versions(model, columns(model, kind), gid, bid, at)
+            for chunk in _chunks(list(dict.fromkeys(ids_by_kind.get(kind) or ())), _IN_LIST_MAX):
+                for eid, *row in (await s.execute(stmt, {"ids": list(chunk)})).all():
+                    out[(kind, eid)] = tuple(row)
+        rest = {(k, e) for k, ids in ids_by_kind.items() for e in ids if (k, e) not in out}
+        for gid, bid, at in layers[1:]:
+            if not rest:
+                break
+            rows = await self._newest_rows(s.execute, gid, bid, sorted({e for _k, e in rest}), at, columns)
+            for eid, (kind, row) in rows.items():
+                if (kind, eid) in rest:
+                    out[(kind, eid)] = row
+                    rest.discard((kind, eid))
+        return out
+
     async def _values_at(self, s, graph_id, branch_id, ids, seq) -> Dict[str, Optional[dict]]:
-        """Latest value (``commit_seq <= seq``) per entity in *ids* — O(ids), one index probe each
-        (:func:`_latest_versions`). Deleted → ``None``; absent ids omitted. A fork's
-        ``main`` reads its parent's for what it has no row of (:meth:`_layers`)."""
+        """Latest value (``commit_seq <= seq``) per entity in *ids* — O(ids), from the branch's
+        heads (:meth:`_newest_rows`). Deleted → ``None``; absent ids omitted. A fork's ``main``
+        reads its parent's for what it has no row of (:meth:`_layers`)."""
         out: Dict[str, Optional[dict]] = {}
         id_list = list(dict.fromkeys(ids))
         if not id_list:
             return out
         for gid, bid, at in await self._layers(s, graph_id, branch_id, seq):
-            for model in (NodeVersionORM, EdgeVersionORM):
-                # The ids go as one array, a chunk at a time: an IN list of thousands is compiled
-                # one bind at a time, and a cascade delete can touch tens of thousands.
-                stmt = _latest_versions(model, (model.op, model.payload), gid, bid, at)
-                for chunk in _chunks(id_list, _IN_LIST_MAX):
-                    for eid, op, payload in (await s.execute(stmt, {"ids": list(chunk)})).all():
-                        out[eid] = None if op == "delete" else payload
+            rows = await self._newest_rows(s.execute, gid, bid, id_list, at,
+                                           lambda model, _kind: (model.op, model.payload))
+            for eid, (_kind, (op, payload)) in rows.items():
+                out[eid] = None if op == "delete" else payload
             id_list = [i for i in id_list if i not in out]
             if not id_list:
                 break
@@ -12420,21 +14170,39 @@ class GraphVersioningService:
         # loop: the ids go as one array, not an IN list compiled one bind at a time, and the rows
         # come back plain, without the ORM's loading.
         conn = await s.connection()
+
+        def named(model, kind):
+            return (model.op, model.content_hash,
+                    *((model.urn, model.entity_type, null(), null(), model.display_name,
+                       model.qualified_name) if kind == "node"
+                      else (null(), model.edge_type, model.source_entity_id, model.target_entity_id,
+                            null(), null())))
+
         for gid, bid, at in await self._layers(s, graph_id, branch_id, seq):
-            seen: set = set()
-            for kind, model in (("node", NodeVersionORM), ("edge", EdgeVersionORM)):
-                named = ((model.urn, model.entity_type, null(), null(), model.display_name,
-                          model.qualified_name) if kind == "node"
-                         else (null(), model.edge_type, model.source_entity_id,
-                               model.target_entity_id, null(), null()))
-                stmt = _latest_versions(model, (model.op, model.content_hash, *named), gid, bid, at)
-                for chunk in _chunks(id_list, _IN_LIST_MAX):
-                    for eid, op, chash, urn, typ, src, tgt, name, qname in (
-                            await conn.execute(stmt, {"ids": list(chunk)})).all():
-                        seen.add(eid)
-                        if op != "delete" and chash not in (_HASH_EMPTY, _HASH_NONE):
-                            out[eid] = _Stored(kind, chash, urn, typ, src, tgt, name, qname)
-            id_list = [i for i in id_list if i not in seen]     # a fork's: on to its parent's
+            rows = await self._newest_rows(conn.execute, gid, bid, id_list, at, named)
+            for eid, (kind, (op, chash, urn, typ, src, tgt, name, qname)) in rows.items():
+                if op != "delete" and chash not in (_HASH_EMPTY, _HASH_NONE):
+                    out[eid] = _Stored(kind, chash, urn, typ, src, tgt, name, qname)
+            id_list = [i for i in id_list if i not in rows]     # a fork's: on to its parent's
+            if not id_list:
+                break
+        return out
+
+    async def _skeleton_rows_at(self, s, graph_id, branch_id, ids, seq) -> Dict[str, tuple]:
+        """Each of ``ids`` with a version row at ``seq``, as :meth:`_skeletons_at` reads it: the table
+        it is in and its :func:`_skeleton_columns` — ``(kind, op, hash, urn, type, source,
+        target)``. One read for what :meth:`_hashes_at` and :meth:`_skeletons_at` would each give
+        of the same ids (:func:`_plan_and_prior`). The rows come back plain, as ``_hashes_at``'s."""
+        out: Dict[str, tuple] = {}
+        id_list = list(dict.fromkeys(ids))
+        if not id_list:
+            return out
+        conn = await s.connection()
+        for gid, bid, at in await self._layers(s, graph_id, branch_id, seq):
+            rows = await self._newest_rows(conn.execute, gid, bid, id_list, at, _skeleton_columns)
+            for eid, (kind, row) in rows.items():
+                out[eid] = (kind, *row)
+            id_list = [i for i in id_list if i not in rows]     # a fork's: on to its parent's
             if not id_list:
                 break
         return out
@@ -12450,27 +14218,62 @@ class GraphVersioningService:
         if not id_list:
             return out
         for gid, bid, at in await self._layers(s, graph_id, branch_id, seq):
-            for kind, model in (("node", NodeVersionORM), ("edge", EdgeVersionORM)):
-                named = ((model.urn, model.entity_type, null(), null()) if kind == "node" else
-                         (null(), func.coalesce(model.edge_type, model.payload["edge_type"].astext),
-                          model.source_entity_id, model.target_entity_id))
-                stmt = _latest_versions(model, (model.op, model.content_hash, *named), gid, bid, at)
-                for chunk in _chunks(id_list, _IN_LIST_MAX):
-                    for eid, op, chash, urn, typ, src, tgt in (
-                            await s.execute(stmt, {"ids": list(chunk)})).all():
-                        if op == "delete" or chash == _HASH_NONE:    # a null payload reads as None too
-                            out[eid] = None
-                        elif chash == _HASH_EMPTY:
-                            out[eid] = {}
-                        elif kind == "node":
-                            out[eid] = {k: v for k, v in (("urn", urn), ("entityType", typ)) if v is not None}
-                        else:
-                            out[eid] = {k: v for k, v in (("edgeType", typ), ("sourceEntityId", src),
-                                                          ("targetEntityId", tgt)) if v}
+            rows = await self._newest_rows(s.execute, gid, bid, id_list, at, _skeleton_columns)
+            for eid, (kind, row) in rows.items():
+                out[eid] = _skeleton_of(kind, *row)
             id_list = [i for i in id_list if i not in out]      # a fork's: on to its parent's
             if not id_list:
                 break
         return out
+
+    async def _property_names_at(self, s, graph_id, branch_id, ids, seq, *, native: bool = False,
+                                 through: Optional[int] = None) -> Dict[str, Optional[Set[str]]]:
+        """Each of ``ids``' user property names — its payload's ``properties`` keys — at ``seq``, as
+        :meth:`_values_at` would give them, but read in SQL (``_PROPERTY_NAMES_PATH``): the names,
+        never the payload. Deleted → None; absent ids omitted. What a projection that rewrites an
+        entity may have to strip from what it held.
+
+        ``native``: only the names whose value FalkorDB stores as a property (a scalar, or a flat
+        list of scalars: ``_NATIVE_NAMES_PATH``, as ``_is_native_value`` has it). ``through``: also
+        the names of every version the branch itself wrote after ``seq`` up to ``through``."""
+        out: Dict[str, Optional[Set[str]]] = {}
+        id_list = list(dict.fromkeys(ids))
+        if not id_list:
+            return out
+
+        def named(model, _kind):
+            return (model.op, _property_names_column(model, native))
+
+        later = (await self._property_names_after(s, graph_id, branch_id, id_list, seq, through,
+                                                  native=native)
+                 if through is not None and through > seq else {})
+        for gid, bid, at in await self._layers(s, graph_id, branch_id, seq):
+            rows = await self._newest_rows(s.execute, gid, bid, id_list, at, named)
+            for eid, (_kind, (op, names)) in rows.items():
+                out[eid] = None if op == "delete" else set(names or ())
+            id_list = [i for i in id_list if i not in out]      # a fork's: on to its parent's
+            if not id_list:
+                break
+        for eid, names in later.items():
+            out[eid] = (out.get(eid) or set()) | names
+        return out
+
+    async def _property_names_after(self, s, graph_id, branch_id, ids, seq: int, through: int, *,
+                                    native: bool, kind: Optional[str] = None) -> Dict[str, Set[str]]:
+        """The property names (``native``: only those FalkorDB stores natively) of every version
+        ``branch_id`` wrote of each of ``ids`` after ``seq`` up to ``through``; an id with none is
+        left out. ``kind``: the ids are all of it, so only its table is read."""
+        later: Dict[str, Set[str]] = {}
+        for model in ((NodeVersionORM, EdgeVersionORM) if kind is None else
+                      (NodeVersionORM if kind == "node" else EdgeVersionORM,)):
+            stmt = select(model.entity_id, _property_names_column(model, native)).where(
+                model.graph_id == graph_id, model.branch_id == branch_id,
+                model.entity_id == any_(bindparam("ids", type_=ARRAY(Text))),
+                model.commit_seq > seq, model.commit_seq <= through)
+            for chunk in _chunks(list(ids), _IN_LIST_MAX):
+                for eid, names in (await s.execute(stmt, {"ids": list(chunk)})).all():
+                    later.setdefault(eid, set()).update(names or ())
+        return later
 
     async def _head_index(self, s, graph_id: str, branch_id: str) -> Dict[str, "_Head"]:
         """A branch's own heads without their payloads: a :class:`_Head` per entity it changed —
@@ -12494,18 +14297,20 @@ class GraphVersioningService:
         return await self._heads_from_rows(conn, graph_id, heads)
 
     @staticmethod
-    async def _head_row_pages(conn, graph_id: str, branch_id: str):
+    async def _head_row_pages(conn, graph_id: str, branch_id: str, after: str = "",
+                              kind: Optional[str] = None):
         """A branch's head-pointer rows (entity id, kind, version id, content hash, tombstone),
         ``_HEAD_PAGE`` at a time in entity-id order — a keyset on the primary key — for readers
-        that classify a large draft a page at a time (:meth:`_head_index`, the change index)."""
-        after = ""
+        that classify a large draft a page at a time (:meth:`_head_index`, the change index).
+        ``after``: from past this entity id on; ``kind``: ``node`` or ``edge`` heads alone."""
         while True:
             page = (await conn.execute(
                 select(EntityHeadORM.entity_id, EntityHeadORM.entity_kind,
                        EntityHeadORM.head_version_id, EntityHeadORM.content_hash,
                        EntityHeadORM.is_tombstone)
                 .where(EntityHeadORM.graph_id == graph_id, EntityHeadORM.branch_id == branch_id,
-                       EntityHeadORM.entity_id > after)
+                       EntityHeadORM.entity_id > after,
+                       *([EntityHeadORM.entity_kind == kind] if kind else []))
                 .order_by(EntityHeadORM.entity_id).limit(_HEAD_PAGE)
             )).all()
             if page:
@@ -12576,9 +14381,19 @@ class GraphVersioningService:
         base_seq = branch.base_commit_seq or 0
         if as_of_seq is not None:
             base_seq = min(base_seq, as_of_seq)
-        out = await self._values_at(s, graph_id, main_id, ids, base_seq)
+        # The draft's own rows first, then main only for the ids the draft never wrote: an import's
+        # edge window names ends its node windows rewrote, and read them all from main too.
         overlay_seq = (1 << 62) if as_of_seq is None else as_of_seq
-        out.update(await self._values_at(s, graph_id, branch_id, ids, overlay_seq))
+        out = await self._values_at(s, graph_id, branch_id, ids, overlay_seq)
+        out.update(await self._values_at(s, graph_id, main_id, [i for i in ids if i not in out], base_seq))
+        return out
+
+    async def _known_values(self, s, graph_id: str, branch_id: str, ids,
+                            known: Optional[KnownState]) -> Dict[str, Optional[dict]]:
+        """:meth:`_current_values` of ``ids``, taking each ``known`` holds as it was read."""
+        held = known.values if known is not None else {}
+        out = {e: json.loads(held[e]) for e in ids if e in held}
+        out.update(await self._current_values(s, graph_id, branch_id, [e for e in ids if e not in out]))
         return out
 
     async def _current_skeletons(
@@ -12598,9 +14413,9 @@ class GraphVersioningService:
         base_seq = branch.base_commit_seq or 0
         if as_of_seq is not None:
             base_seq = min(base_seq, as_of_seq)
-        out = await self._skeletons_at(s, graph_id, main_id, ids, base_seq)
         overlay_seq = (1 << 62) if as_of_seq is None else as_of_seq
-        out.update(await self._skeletons_at(s, graph_id, branch_id, ids, overlay_seq))
+        out = await self._skeletons_at(s, graph_id, branch_id, ids, overlay_seq)
+        out.update(await self._skeletons_at(s, graph_id, main_id, [i for i in ids if i not in out], base_seq))
         return out
 
     async def _current_urns(
@@ -12665,16 +14480,25 @@ class GraphVersioningService:
 
     async def _incident_edge_ids(
         self, s, graph_id: str, branch_id: str, node_ids, *, sides=("source", "target"),
-        edge_types: Optional[Collection[str]] = None,
+        edge_types: Optional[Collection[str]] = None, as_of_seq: Optional[int] = None,
     ) -> set:
         """Ids of every edge that ever touched *node_ids* on the branch's own layers — ``main`` and,
         for a draft, the draft, and for a fork's ``main`` its parent's (the rows
         :meth:`_current_values` composes) — via ix_ev_source/ix_ev_target. ``edge_types``
         (upper-case) narrows to those types, keeping rows whose type column is unset so a
-        payload-only spelling is still judged."""
+        payload-only spelling is still judged.
+
+        ``as_of_seq``: the state the caller reads the candidates at. Every caller that reads them
+        anywhere but at the branch's head must pass it: at the head, the edges whose head touches
+        *node_ids* answer (:meth:`_incident_from_heads`), and an edge that touched them only
+        earlier is not among those."""
         ids = list(node_ids)
         if not ids:
             return set()
+        heads = await self._incident_from_heads(s, graph_id, branch_id, ids, sides, edge_types,
+                                                as_of_seq)
+        if heads is not None:
+            return heads
         main_id = await self._main_branch_id(s, graph_id)
         layers = [(graph_id, [main_id] if branch_id == main_id else [main_id, branch_id])]
         layers += [(gid, [bid]) for gid, bid, _at in (await self._layers(s, graph_id, main_id, 0))[1:]]
@@ -12692,13 +14516,100 @@ class GraphVersioningService:
                     cand.update((await s.execute(stmt.distinct(), {"ids": list(chunk)})).scalars().all())
         return cand
 
+    async def _incident_from_heads(self, s, graph_id: str, branch_id: str, ids: List[str],
+                                   sides: Sequence[str], edge_types: Optional[Collection[str]],
+                                   as_of_seq: Optional[int] = None) -> Optional[set]:
+        """:meth:`_incident_edge_ids` through the heads' identity (heads_identity.py): the edges
+        whose head on ``main`` — and on the draft, for one — has an end among ``ids``, whatever
+        their history. Only when every layer read is at its head: ``main`` of a graph that is no
+        fork, or a draft based on ``main``'s head — read again after the heads, so a commit landing
+        meanwhile sends the read to the log instead. None otherwise (the log answers)."""
+        from . import heads_identity
+
+        graph = await s.get(GraphORM, graph_id)
+        if graph is None or graph.fork_parent_graph_id:
+            return None
+        main_id = await self._main_branch_id(s, graph_id)
+        head = graph.main_head_commit_seq
+        if as_of_seq is not None and (as_of_seq < head or branch_id != main_id):
+            return None                                  # read as of an earlier commit: the log
+        branches = [main_id]
+        if branch_id != main_id:
+            draft = await s.get(BranchORM, branch_id)
+            if draft is None or (draft.base_commit_seq or 0) != head:
+                return None
+            branches.append(branch_id)
+        if not await heads_identity.usable(s, [graph_id]):
+            return None
+        conn = await s.connection()
+        typed = edge_types is not None
+        cand: set = set()
+        for side in sides:
+            col = "source_entity_id" if side == "source" else "target_entity_id"
+            stmt = text(
+                f"SELECT entity_id FROM {EntityHeadORM.__table__.fullname} WHERE graph_id = :g "
+                f"AND branch_id = ANY(:bids) AND {col} = ANY(:ids) AND {col} IS NOT NULL "
+                "AND NOT is_tombstone"
+                + (" AND (upper(edge_type) = ANY(:types) OR edge_type IS NULL)" if typed else "")
+            ).bindparams(bindparam("bids", type_=ARRAY(Text)), bindparam("ids", type_=ARRAY(Text)),
+                         *([bindparam("types", type_=ARRAY(Text))] if typed else []))
+            for chunk in _chunks(ids, _IN_LIST_MAX):
+                cand.update((await conn.execute(stmt, {
+                    "g": graph_id, "bids": branches, "ids": list(chunk),
+                    **({"types": list(edge_types)} if typed else {})})).scalars())
+        now = (await conn.execute(select(GraphORM.main_head_commit_seq).where(GraphORM.id == graph_id))).scalar()
+        return cand if now == head else None
+
+    async def _some_incident_edge_ids(
+        self, s, graph_id: str, branch_id: str, node_ids, *, side: str = "source",
+        edge_types: Optional[Collection[str]] = None, per_node: int = 256,
+    ) -> Dict[str, List[str]]:
+        """At most ``per_node`` edge version rows for each of *node_ids* on ``side``, in each
+        layer :meth:`_incident_edge_ids` reads. They come through the same index, one LIMIT per
+        node (a LATERAL join). Returns each node's rows as their edge ids, one per row, so an edge
+        with several versions appears several times. A node with fewer than ``per_node`` rows has
+        every edge it ever had here; one with as many may have more.
+
+        This is for a question one live edge answers, such as whether a node holds a child. A
+        container with 500,000 children then costs ``per_node`` rows, not all of its edges'."""
+        ids = list(node_ids)
+        out: Dict[str, List[str]] = {}
+        if not ids:
+            return out
+        main_id = await self._main_branch_id(s, graph_id)
+        layers = [(graph_id, [main_id] if branch_id == main_id else [main_id, branch_id])]
+        layers += [(gid, [bid]) for gid, bid, _at in (await self._layers(s, graph_id, main_id, 0))[1:]]
+        col = {"source": EdgeVersionORM.source_entity_id,
+               "target": EdgeVersionORM.target_entity_id}[side]
+        node = func.unnest(bindparam("ids", type_=ARRAY(Text))).table_valued("id").render_derived()
+        for gid, branches in layers:
+            some = select(EdgeVersionORM.entity_id).where(
+                EdgeVersionORM.graph_id == gid, EdgeVersionORM.branch_id.in_(branches),
+                col == node.c.id)
+            if edge_types is not None:
+                some = some.where(or_(func.upper(EdgeVersionORM.edge_type).in_(list(edge_types)),
+                                      EdgeVersionORM.edge_type.is_(None)))
+            some = some.limit(per_node).lateral()
+            stmt = select(node.c.id, some.c.entity_id).select_from(node).join(some, true())
+            for chunk in _chunks(ids, _IN_LIST_MAX):
+                for nid, eid in (await s.execute(stmt, {"ids": list(chunk)})).all():
+                    out.setdefault(nid, []).append(eid)
+        return out
+
     async def _incident_live_edges(
-        self, s, graph_id: str, branch_id: str, node_ids, as_of_seq: Optional[int] = None,
+        self, s, graph_id: str, branch_id: str, node_ids, as_of_seq: Optional[int] = None, *,
+        sides=("source", "target"), edge_types: Optional[Collection[str]] = None,
+        skeleton: bool = False,
     ) -> Dict[str, dict]:
         """Currently-live edges on a branch incident to any of *node_ids* — bounded by
-        node degree via ix_ev_source/ix_ev_target. Returns {edge_entity_id: payload}."""
-        cand = await self._incident_edge_ids(s, graph_id, branch_id, node_ids)
-        vals = await self._current_values(s, graph_id, branch_id, cand, as_of_seq)
+        node degree via ix_ev_source/ix_ev_target. Returns {edge_entity_id: payload}. ``sides``
+        and ``edge_types`` (upper case) narrow the candidates as :meth:`_incident_edge_ids` does,
+        the caller still judging each value; ``skeleton`` reads them as :meth:`_current_skeletons`
+        (no payload)."""
+        cand = await self._incident_edge_ids(s, graph_id, branch_id, node_ids, sides=sides,
+                                             edge_types=edge_types, as_of_seq=as_of_seq)
+        read = self._current_skeletons if skeleton else self._current_values
+        vals = await read(s, graph_id, branch_id, cand, as_of_seq)
         return {eid: p for eid, p in vals.items() if p is not None}
 
     async def _incident_live_edge_skeletons(
@@ -12719,22 +14630,36 @@ class GraphVersioningService:
         """Expand each ``move`` op — ``{op: "move", entity_id: child, payload: {parentEntityId,
         edgeType, edgeId}}`` — into the edits it means, resolved against what is STORED: delete
         every containment link the child has (on this branch, plus any this batch created before
-        the move), then, unless the move is to the top level (no parent), create the new one.
+        the move), then, unless the move is to the top level (no parent), create the new one. A
+        link that already holds the child where the move puts it — that parent, by that type — is
+        kept as it is (no new version), and only the child's other links go. A link's parent and
+        child are read by its type's direction (a ``BELONGS_TO`` points child -> parent), and the
+        new link is drawn in its type's, with the ``properties`` and ``confidence`` the move gives
+        (an import's row).
 
         A move used to be expressed by the client as "delete the old link I can see + create the
         new one"; a link the canvas had not loaded was never deleted, and the node kept two
-        parents. Here the server finds the links, so a move is exact whatever the client loaded."""
+        parents. Here the server finds the links, so a move is exact whatever the client loaded.
+        They are read as skeletons, on the child's own side of each link: never its other edges."""
         if not any(o.get("op") == "move" for o in ops):
             return list(ops)
-        cset = {t.upper() for t in (containment_edge_types or [])}
-        if not cset:
+        dirs = containment_directions(containment_edge_types)
+        if not dirs:
             raise ValueError("a move needs the ontology's containment relationship types")
 
+        def _etype(p: Mapping) -> str:
+            return str(p.get("edgeType") or p.get("edge_type") or "").upper()
+
         def _is_cont(p: Optional[Mapping]) -> bool:
-            return bool(p) and str(p.get("edgeType") or p.get("edge_type") or "").upper() in cset
+            return bool(p) and _etype(p) in dirs
 
         children = [o["entity_id"] for o in ops if o.get("op") == "move"]
-        stored = await self._incident_live_edges(s, graph_id, branch_id, children)
+        stored: Dict[str, dict] = {}
+        for side, types in (("target", {t for t, up in dirs.items() if not up}),
+                            ("source", {t for t, up in dirs.items() if up})):
+            if types:
+                stored.update(await self._incident_live_edge_skeletons(
+                    s, graph_id, branch_id, children, sides=(side,), edge_types=types))
         out: List[Mapping] = []
         for o in ops:
             if o.get("op") != "move":
@@ -12742,20 +14667,26 @@ class GraphVersioningService:
                 continue
             child = o["entity_id"]
             p = o.get("payload") or {}
-            links = {eid for eid, v in stored.items()
-                     if _is_cont(v) and _edge_src_tgt(v)[1] == child}
-            links |= {x["entity_id"] for x in out            # created earlier in this batch
-                      if x.get("op") == "create" and x.get("entity_kind") == "edge"
-                      and _is_cont(x.get("payload")) and _edge_src_tgt(x["payload"])[1] == child}
+            parent, etype = p.get("parentEntityId"), str(p.get("edgeType") or "").upper()
+            gone = {x["entity_id"] for x in out if x.get("op") == "delete"}
+            links = {eid: v for eid, v in stored.items()
+                     if eid not in gone and _is_cont(v) and _parent_child(v, dirs)[1] == child}
+            links.update({x["entity_id"]: x["payload"] for x in out   # created earlier in this batch
+                          if x.get("op") == "create" and x.get("entity_kind") == "edge"
+                          and _is_cont(x.get("payload")) and _parent_child(x["payload"], dirs)[1] == child})
+            keep = next((eid for eid in sorted(links) if parent and _etype(links[eid]) == etype
+                         and _parent_child(links[eid], dirs)[0] == parent), None)
             for eid in sorted(links):
-                out.append({"op": "delete", "entity_kind": "edge", "entity_id": eid, "payload": None})
-            parent = p.get("parentEntityId")
-            if parent:
+                if eid != keep:
+                    out.append({"op": "delete", "entity_kind": "edge", "entity_id": eid, "payload": None})
+            if parent and keep is None:
                 if not p.get("edgeType") or not p.get("edgeId"):
                     raise ValueError("a move under a parent needs edgeType and edgeId")
+                src, tgt = (child, parent) if dirs.get(etype) else (parent, child)
                 out.append({"op": "create", "entity_kind": "edge", "entity_id": p["edgeId"],
-                            "payload": {"sourceEntityId": parent, "targetEntityId": child,
-                                        "edgeType": p["edgeType"]}})
+                            "payload": {"sourceEntityId": src, "targetEntityId": tgt,
+                                        "edgeType": p["edgeType"],
+                                        **{k: p[k] for k in ("properties", "confidence") if k in p}}})
         return out
 
     async def _effective_incident_edges(
@@ -12789,7 +14720,9 @@ class GraphVersioningService:
         children: a descendant is included only when ALL of its containment parents are in
         the delete set — a child that still has a surviving parent is re-parented, not
         deleted. BFS from the roots; a child is (re)considered whenever any of its parents is
-        newly deleted, so multi-parent (DAG) containment converges correctly."""
+        newly deleted, so multi-parent (DAG) containment converges correctly. A link's parent and
+        child are read by its type's direction (``cset``: :func:`containment_directions`)."""
+        dirs = containment_directions(cset)
         deleted = set(root_ids)
         frontier = set(root_ids)
         for _ in range(max_depth):
@@ -12800,9 +14733,9 @@ class GraphVersioningService:
                 s, graph_id, branch_id, frontier, as_of_seq, overlay)
             candidates: set = set()
             for p in inc.values():
-                if (p.get("edgeType") or "").upper() not in cset:
+                if (p.get("edgeType") or "").upper() not in dirs:
                     continue
-                a, b = _edge_src_tgt(p)              # a = parent (source), b = child (target)
+                a, b = _parent_child(p, dirs)
                 if a in frontier and b and b not in deleted:
                     candidates.add(b)
             if not candidates:
@@ -12813,9 +14746,9 @@ class GraphVersioningService:
                 s, graph_id, branch_id, candidates, as_of_seq, overlay)
             parents_of: Dict[str, set] = {}
             for p in cand_inc.values():
-                if (p.get("edgeType") or "").upper() not in cset:
+                if (p.get("edgeType") or "").upper() not in dirs:
                     continue
-                a, b = _edge_src_tgt(p)
+                a, b = _parent_child(p, dirs)
                 if b in candidates and a:
                     parents_of.setdefault(b, set()).add(a)
             nxt: set = set()
@@ -12850,7 +14783,7 @@ class GraphVersioningService:
         roots = {r for r in root_node_ids if r}
         if not roots:
             return set(), {}
-        cset = {t.upper() for t in (containment_edge_types or [])}
+        cset = containment_directions(containment_edge_types)
         subtree = await self._cascade_subtree(
             s, graph_id, branch_id, set(roots), cset, as_of_seq, _CASCADE_MAX_NODES, overlay=overlay,
         ) if cset else set(roots)
@@ -12934,6 +14867,31 @@ class GraphVersioningService:
         async with self._session() as s:
             bid = branch_id or await self._main_branch_id(s, graph_id)
             return (await self._current_values(s, graph_id, bid, [entity_id])).get(entity_id)
+
+    async def values_before(self, graph_id: str, branch_id: str, ids, seq: int) -> Dict[str, Optional[dict]]:
+        """Each of ``ids`` as ``branch_id`` held it just before its commit ``seq`` — what undoing
+        that commit puts back. Deleted → ``None``; never held → omitted. A draft's own rows first
+        (:meth:`_values_at`), then ``main`` at the base the draft read then: a pull since moved the
+        base, so it is the ``to_seq`` of the last pull before ``seq``, else the ``from_seq`` of the
+        first one after it. A fork's ``main`` reads its parent's (:meth:`_layers`)."""
+        async with self._session() as s:
+            out = await self._values_at(s, graph_id, branch_id, ids, seq - 1)
+            rest = [i for i in dict.fromkeys(ids) if i not in out]
+            main_id = await self._main_branch_id(s, graph_id)
+            if not rest or branch_id == main_id:
+                return out
+            base = (await s.get(BranchORM, branch_id)).base_commit_seq or 0
+            pulls = (await s.execute(select(CommitORM.commit_seq, CommitORM.stats).where(
+                CommitORM.graph_id == graph_id, CommitORM.branch_id == branch_id, CommitORM.kind == "pull",
+            ).order_by(CommitORM.commit_seq))).all()
+            earlier = [p.stats for p in pulls if p.commit_seq < seq]
+            later = [p.stats for p in pulls if p.commit_seq >= seq]
+            if earlier and (earlier[-1] or {}).get("to_seq") is not None:
+                base = earlier[-1]["to_seq"]
+            elif later and (later[0] or {}).get("from_seq") is not None:
+                base = later[0]["from_seq"]
+            out.update(await self._values_at(s, graph_id, main_id, rest, base))
+            return out
 
     async def resolve_edges(
         self, *, graph_id: str, edge_ids: Collection[str], branch_id: Optional[str] = None,
@@ -13115,6 +15073,50 @@ class GraphVersioningService:
                     holders[key].add(eid)
         return [{"type": t, "field": f, "value": val, "entities": sorted(ids)}
                 for (t, f, val), ids in sorted(holders.items()) if len(ids) > 1]
+
+    async def _field_violations(self, s, graph_id: str, main_id: str,
+                                written: Mapping[str, Optional[dict]],
+                                ontology_rules: Optional[OntologyRules],
+                                source: Optional[Tuple[str, str]] = None,
+                                into: Optional[FieldFindings] = None) -> FieldFindings:
+        """The property values a publish would write that their type's fields refuse
+        (``EntityRule.fields``, ``EdgeRule.fields``; :func:`~.ontology.field_violations`), judged
+        against each entity's value on ``main`` before the publish, so only what it changes is
+        judged. Read for the nodes and relationships of a type that has field rules only: nothing
+        when none has. ``source``: as :meth:`_unique_violations` takes it — the ``(graph, branch)``
+        whose values ``written`` holds only as identity columns, read in full here.
+
+        ``FIELD_CHECK_PAGE`` entities at a time, judged off the event loop, kept in ``into`` (else
+        a new :class:`~.ontology.FieldFindings`): a hundred examples and the counts, never every
+        violation, and never every value at once."""
+        found = into if into is not None else FieldFindings()
+        if ontology_rules is None or not any(
+                r.fields for r in (*ontology_rules.entity_types.values(), *ontology_rules.edge_types.values())):
+            return found
+
+        def governed(v: Optional[dict]) -> bool:
+            if not v:
+                return False
+            if _is_edge_payload(v):
+                canon = ontology_rules.canonical_edge_type(v.get("edgeType") or v.get("edge_type"))
+                rule = ontology_rules.edge_types.get(canon.upper()) if canon else None
+            else:
+                rule = ontology_rules.entity_types.get(
+                    ontology_rules.canonical_entity_type(v.get("entityType")) or "")
+            return bool(rule and rule.fields)
+
+        ids = [eid for eid, v in written.items() if governed(v)]
+        for page in _chunks(ids, config.FIELD_CHECK_PAGE):
+            after = {eid: written[eid] for eid in page}
+            if source is not None:
+                need = [eid for eid in page if "properties" not in written[eid]]
+                if need:
+                    full = await self._current_values(s, source[0], source[1], need)
+                    after.update({e: full[e] for e in need if full.get(e) is not None})
+            before = await self._current_values(s, graph_id, main_id, page)
+            found.add(await asyncio.to_thread(
+                field_violations, [(eid, after[eid], before.get(eid)) for eid in page], ontology_rules))
+        return found
 
     async def identities_taken(self, *, graph_id: str, branch_id: str,
                                names: Collection[str]) -> Tuple[set, Dict[str, str]]:
@@ -13490,6 +15492,15 @@ def _edge_src_tgt(p: Mapping) -> Tuple[str, str]:
             p.get("targetEntityId") or p.get("target_entity_id") or "")
 
 
+def _parent_child(p: Mapping, dirs: Mapping[str, bool]) -> Tuple[str, str]:
+    """A containment edge's ``(parent, child)``, by its type's direction: ``dirs`` is
+    ``{TYPE: child is source}`` (:func:`containment_directions`) — a ``BELONGS_TO`` points child
+    -> parent, a ``CONTAINS`` parent -> child."""
+    src, tgt = _edge_src_tgt(p)
+    etype = str(p.get("edgeType") or p.get("edge_type") or "").upper()
+    return (tgt, src) if dirs.get(etype) else (src, tgt)
+
+
 def _graphnode_dict(entity_id: str, urn: str, payload: dict) -> dict:
     """Reader-compatible GraphNode shape (by alias) from a version payload. Surfaces the same
     top-level denormalised fields FalkorDB returns (``_node_from_props``) so a draft node is
@@ -13589,6 +15600,8 @@ def _id_to_take(derived: Optional[str], back: Set[str], held: Collection[str]) -
 
 # Above this many edges the containment-loop pass runs in a thread, off the event loop.
 _CYCLE_THREAD_MIN = 5000
+# Why a containment edge that would close a loop is refused.
+CONTAINMENT_LOOP = "This move would create a containment loop."
 
 
 def _containment_cycle_edges(edges: Sequence[Tuple[str, str, str]],
@@ -13685,6 +15698,82 @@ _PG_MAX_BIND_PARAMS = 32000
 # Max ids in a single ``... IN (:ids)`` predicate (the list dominates the param count;
 # a handful of fixed predicates add the rest) — keeps a cascade's bounded reads safe.
 _IN_LIST_MAX = 20000
+#: Database errors a write lost to a concurrent writer, which re-running it settles
+#: (:meth:`GraphVersioningService._retry_seq`): a deadlock, a serialization failure, a lock wait past
+#: its lock_timeout.
+_RETRYABLE_SQLSTATES = frozenset({"40P01", "40001", "55P03"})
+
+
+#: A branch's head pointers for the ids bound as ``ids`` (:meth:`GraphVersioningService._newest_rows`).
+_HEADS_BY_ID = select(EntityHeadORM.entity_id, EntityHeadORM.entity_kind, EntityHeadORM.head_version_id).where(
+    EntityHeadORM.graph_id == bindparam("graph_id"), EntityHeadORM.branch_id == bindparam("branch_id"),
+    EntityHeadORM.entity_id == any_(bindparam("ids", type_=ARRAY(Text))))
+
+
+#: A payload's user property names, as a JSON array: its ``properties`` keys, none when they are
+#: not an object, NULL when it holds none (:meth:`GraphVersioningService._property_names_at`).
+_PROPERTY_NAMES_PATH = 'strict $ ? (@.type() == "object").keyvalue().key'
+#: The names of those whose value is native to FalkorDB: a string, number or boolean, or an array
+#: of only those (empty included) — ``falkordb_provider._is_native_value``.
+_NATIVE_NAMES_PATH = (
+    'strict $ ? (@.type() == "object").keyvalue() ? (@.value.type() == "string" '
+    '|| @.value.type() == "number" || @.value.type() == "boolean" || (@.value.type() == "array" '
+    '&& !exists(@.value[*] ? (!(@.type() == "string" || @.type() == "number" '
+    '|| @.type() == "boolean"))))).key')
+
+
+def _skeleton_columns(model, kind: str) -> tuple:
+    """The columns :func:`_skeleton_of` reads of a version row: its op and stored hash, a node's
+    urn and type, an edge's type and ends — never its payload, but for an edge's type that only
+    its payload has."""
+    return (model.op, model.content_hash,
+            *((model.urn, model.entity_type, null(), null()) if kind == "node" else
+              (null(), func.coalesce(model.edge_type, model.payload["edge_type"].astext),
+               model.source_entity_id, model.target_entity_id)))
+
+
+def _skeleton_of(kind: str, op, chash, urn, typ, src, tgt) -> Optional[dict]:
+    """An entity as :meth:`GraphVersioningService._skeletons_at` gives it, from its version row's
+    :func:`_skeleton_columns`: a node as ``{urn, entityType}``, an edge as ``{edgeType,
+    sourceEntityId, targetEntityId}``, an empty payload as ``{}``; None for a delete or a null
+    payload."""
+    if op == "delete" or chash == _HASH_NONE:
+        return None
+    if chash == _HASH_EMPTY:
+        return {}
+    if kind == "node":
+        return {k: v for k, v in (("urn", urn), ("entityType", typ)) if v is not None}
+    return {k: v for k, v in (("edgeType", typ), ("sourceEntityId", src), ("targetEntityId", tgt)) if v}
+
+
+def _planned_stored(kind: str, op, chash, *_identity) -> Optional[_Stored]:
+    """An entity's :class:`_Stored` as far as a squash's plan reads it (:func:`_plan_squash`: its
+    kind and hash), from its version row's :func:`_skeleton_columns`; None where
+    :meth:`GraphVersioningService._hashes_at` gives none (a delete, an empty or a null payload)."""
+    if op == "delete" or chash in (_HASH_EMPTY, _HASH_NONE):
+        return None
+    return _Stored(kind, chash, None, None)
+
+
+def _plan_and_prior(rows: Mapping[str, tuple]) -> Tuple[Dict[str, _Stored], Dict[str, Optional[dict]]]:
+    """Entities' version rows at a seq (:meth:`GraphVersioningService._skeleton_rows_at`) as the
+    two reads a squash makes of them: what ``_hashes_at`` gives as far as its plan reads it
+    (:func:`_planned_stored`), and what ``_skeletons_at`` gives, the values its gates judge against
+    (:func:`_skeleton_of`) — pure CPU, run in a thread."""
+    plan = {}
+    for eid, row in rows.items():
+        st = _planned_stored(*row)
+        if st is not None:
+            plan[eid] = st
+    return plan, {eid: _skeleton_of(*row) for eid, row in rows.items()}
+
+
+def _property_names_column(model, native: bool):
+    """A version row's user property names, as a JSON array, read in SQL
+    (:meth:`GraphVersioningService._property_names_at`): with ``native``, only those whose value
+    FalkorDB stores as a property."""
+    path = cast(literal(_NATIVE_NAMES_PATH if native else _PROPERTY_NAMES_PATH), JSONPATH)
+    return func.jsonb_path_query_array(model.payload["properties"], path, type_=JSONB)
 
 
 def _latest_versions(model, columns: Sequence[Any], graph_id: str, branch_id: str, seq: int):
@@ -13715,6 +15804,10 @@ _HEADS_PER_READ = _PG_MAX_BIND_PARAMS // 5
 # on the web process's event loop, and each statement's rows are turned into Python objects there
 # in one uninterrupted step — 20k at a time was a few hundred milliseconds of nothing else served.
 _HEAD_PAGE = 5000
+
+# Heads a page of a draft too large to list reads before it answers with what it found (maybe
+# nothing) and where to go on from: a filter few changes match is answered a stretch at a time.
+_FLAT_SCAN = 50_000
 
 #: This process's change indexes (change_index.py), bounded by the entries they hold together.
 _CHANGE_INDEXES = IndexCache(lambda: config.CHANGE_INDEX_CACHE_ENTRIES)
@@ -13769,6 +15862,21 @@ _STATEMENT_TIMEOUT = text("SELECT set_config('statement_timeout', :ms, true)")
 _QUERY_CANCELED = "57014"
 #: Contributors a window's summary names; past this it counts them.
 _WINDOW_CONTRIBUTORS_LISTED = 50
+
+
+def _filtered_total(index: ChangeIndex, kind: Optional[str], statuses: Sequence[str],
+                    type_: Optional[str], q: Optional[str]) -> Optional[int]:
+    """How many of a counted index's changes a filter keeps, from its counts: by kind, status and
+    type. None for a filter by text, which only reading the changes answers."""
+    if (q or "").strip():
+        return None
+    wanted = tuple(statuses or ()) or ("added", "modified", "removed")
+    if type_ is not None:
+        return sum(row[st] for row in index.by_type for st in wanted
+                   if row["type"] == type_ and (kind is None or row["kind"] == kind))
+    counts = {None: index.counts, "node": index.entity_counts, "edge": index.edge_counts,
+              "structure": index.structure_counts}.get(kind) or {}
+    return sum(counts.get(st, 0) for st in wanted)
 
 
 def _add_draft_page(builder: ChangeIndexBuilder, heads: Mapping[str, "_Head"],
@@ -14013,15 +16121,21 @@ def _build_diff_hierarchy(
         single = {"added": 0, "modified": 0, "removed": 0}
         if d is not None:
             single[_OP_STATUS[d.op]] += 1
+        ends: dict = {}
         if is_edge(eid):                                  # edge change → "source → target" + edgeType
             src = p.get("sourceEntityId") or p.get("source_entity_id") or "?"
             tgt = p.get("targetEntityId") or p.get("target_entity_id") or "?"
             label = f"{payload_of(src).get('displayName') or src} → {payload_of(tgt).get('displayName') or tgt}"
             entity_type = p.get("edgeType")
+            # Where each end sits: its containers' names, top down.
+            named = lambda ids: [payload_of(a).get("displayName") or payload_of(a).get("urn") or a  # noqa: E731
+                                 for a in reversed(ids)]
+            ends = {"sourcePath": named(ancestors(src)), "targetPath": named(ancestors(tgt))}
         else:
             label = p.get("displayName") or p.get("urn") or eid
             entity_type = p.get("entityType")
         return {
+            **ends,
             "key": eid,
             "kind": "container" if child else "leaf",
             "entityKind": "edge" if is_edge(eid) else "node",

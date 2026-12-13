@@ -35,6 +35,7 @@ from typing import Annotated, Any, Dict, List, Literal, NamedTuple, Optional, Tu
 
 from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
+from ..ancestry_columns import ANCESTRY_COLUMNS
 from ..derived_artifacts import is_derived_edge_type
 from ..search_semantics import KEY_OPERATORS
 from .graph import GraphNode
@@ -1699,19 +1700,40 @@ class SearchResolveResult(_Base):
     elapsed_ms: int = Field(0, alias="elapsedMs")
 
 
+SEARCH_MEMBERSHIP_EDGES_MAX = 1000
+
+
+class SearchMembershipEdge(_Base):
+    """A relationship on screen: its id — the canvas's, the one an edge read answers with — and
+    its ends, which it is found through (by their urns), never by a scan of every edge."""
+    id: str = Field(min_length=1)
+    source: str = Field(min_length=1)
+    target: str = Field(min_length=1)
+
+
 class SearchMembershipRequest(_Base):
     """``POST /search/membership``: which of these entities — the ones on
-    screen — match which rules. Answers only for entities inside the view's
-    scope; one outside it never matches, whatever it holds."""
+    screen — match which rules, and which of these relationships match which
+    rules that style relationships (a rule whose predicate is a Connections
+    search). Answers only inside the view's scope; an entity outside it never
+    matches, whatever it holds, nor a relationship with an end outside it."""
     scope: SearchScope
     items: List[SearchRuleItem] = Field(min_length=1, max_length=SEARCH_RULE_ITEMS_MAX)
-    urns: List[str] = Field(max_length=SEARCH_MEMBERSHIP_URNS_MAX)
+    urns: List[str] = Field(default_factory=list, max_length=SEARCH_MEMBERSHIP_URNS_MAX)
+    edges: List[SearchMembershipEdge] = Field(
+        default_factory=list, max_length=SEARCH_MEMBERSHIP_EDGES_MAX,
+        description="The relationships on screen the Connections rules are asked about.")
 
 
 class SearchMembershipResult(_Base):
     matches: Dict[str, List[str]] = Field(
         default_factory=dict,
         description="Rule id → the requested urns it matches (in scope).",
+    )
+    edge_matches: Dict[str, List[str]] = Field(
+        default_factory=dict, alias="edgeMatches",
+        description="Connections rule id → the ids of the requested relationships it matches "
+                    "(both ends in scope).",
     )
     errors: Dict[str, str] = Field(
         default_factory=dict,
@@ -1720,6 +1742,10 @@ class SearchMembershipResult(_Base):
     )
     data_version: Optional[str] = Field(None, alias="dataVersion")
     elapsed_ms: int = Field(0, alias="elapsedMs")
+    notes: List[str] = Field(
+        default_factory=list,
+        description="On a draft: the rules whose matches among the entities the draft "
+                    "changed are the published graph's, and why.")
 
 
 class SearchCountsRequest(_Base):
@@ -1756,6 +1782,11 @@ class SearchRuleCount(_Base):
         False, alias="lowerBound",
         description="Complete, but a floor: part of the view couldn't be read in time and "
                     "was left out, so there may be more matches.")
+    approximate: bool = Field(
+        False,
+        description="On a draft: the published graph's count, not corrected for what the "
+                    "draft changed — ``note`` says why.")
+    note: Optional[str] = Field(None, description="Why the count is approximate.")
 
 
 class SearchCountsResult(_Base):
@@ -1803,17 +1834,33 @@ class SearchAncestorCountsResult(_Base):
 # The view's properties, exactly
 # ---------------------------------------------------------------------------
 
+#: Whose properties a catalog lists.
+CatalogSubject = Literal["entities", "relationships"]
+
+
 class SearchCatalogRequest(_Base):
     """``POST /search/catalog``: every property the view's entities carry —
     on how many, stored as which kinds, with which values — read from every
     entity in its scope, not a sample. A large view takes more than one
     request: send it again with the returned ``sessionId`` until ``status``
-    is ``complete``."""
+    is ``complete``.
+
+    ``subject`` ``relationships`` lists the properties of the relationships
+    between the entities in its scope instead (never a rollup): the answer
+    has the same shape — ``entities`` counts relationships, ``entityTypes``
+    and ``byEntityType`` are relationship types, ``residual`` counts those
+    held in a relationship's JSON — and no tags."""
     scope: SearchScope
+    subject: CatalogSubject = Field(
+        "entities", description="``entities`` (the default) or ``relationships``.")
     wait_ms: int = Field(800, alias="waitMs", ge=0, le=60000)
     session_id: Optional[str] = Field(None, alias="sessionId", max_length=64)
     refresh: bool = Field(
         False, description="Read the view again, even when a recent catalog of it is at hand.")
+    values_for: Optional[str] = Field(
+        None, alias="valuesFor", min_length=1, max_length=512,
+        description="A key whose every value the catalog keeps (up to 1,000) is listed, not "
+                    "only the 20 most held — for merging near-duplicate values.")
 
 
 class SearchCatalogValue(_Base):
@@ -1840,6 +1887,10 @@ class SearchCatalogProperty(_Base):
                     "are listed.")
     residual: int = Field(
         0, description="Entities holding it in propertiesRaw, past the native-key budget.")
+    range_exact: bool = Field(
+        True, alias="rangeExact",
+        description="False on a draft that changed a value at either end of the range: "
+                    "``min`` and ``max`` still bound every value, but may be wider than they are.")
 
 
 class SearchCatalogEntityType(_Base):
@@ -1854,6 +1905,7 @@ class SearchCatalogTag(_Base):
 
 class SearchCatalogResult(_Base):
     session_id: str = Field(alias="sessionId")
+    subject: CatalogSubject = "entities"
     status: Literal["running", "complete"]
     progress: Optional[SearchProgress] = None
     data_version: Optional[str] = Field(None, alias="dataVersion")
@@ -1884,12 +1936,15 @@ SEARCH_EXPORT_EDGE_COLUMNS = (
 SEARCH_EXPORT_COLUMNS_MAX = 200
 
 
-def export_columns(columns: List[str], *, edges: bool = False) -> List[str]:
+def export_columns(columns: List[str], *, edges: bool = False,
+                   with_path: bool = False) -> List[str]:
     """Every column of an export: the base ones — an entity's, or ``edges``,
-    a Connections search's — then the properties asked for (an entity's, or
-    the edge's own), each once."""
+    a Connections search's — then, ``with_path``, where an entity sits
+    (``ancestry_columns``; an edge's ends name their parents already), then
+    the properties asked for (an entity's, or the edge's own), each once."""
     base = SEARCH_EXPORT_EDGE_COLUMNS if edges else SEARCH_EXPORT_BASE_COLUMNS
-    return list(dict.fromkeys([*base, *(c for c in columns if c)]))
+    place = ANCESTRY_COLUMNS if with_path and not edges else ()
+    return list(dict.fromkeys([*base, *place, *(c for c in columns if c)]))
 
 
 class SearchExportRequest(_Base):
@@ -1906,6 +1961,12 @@ class SearchExportRequest(_Base):
         description="Properties to add to each row, after its urn, name, type and "
                     "qualified name — ``description`` and ``tags`` included. A "
                     "Connections search's: the edge's own, after its fixed columns.")
+    with_path: bool = Field(
+        False, alias="withPath",
+        description="Each entity's parent and path (parentUrn, parentName, parentType, "
+                    "path, pathUrns), after its qualified name: informational columns, "
+                    "which an import ignores. One containment read for every thousand "
+                    "matches. Not for a Connections search, whose ends name their parents.")
     wait_ms: int = Field(2000, alias="waitMs", ge=0, le=60000)
     session_id: Optional[str] = Field(None, alias="sessionId", max_length=64)
 

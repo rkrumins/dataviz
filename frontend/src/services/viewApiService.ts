@@ -9,6 +9,7 @@
 import type { ViewVisibility } from '@/lib/viewVisibility'
 import type { LayerAssignmentEntry, ViewConfiguration, ViewLayerConfig } from '@/types/schema'
 import { authFetch } from './apiClient'
+import type { Classification, TrustStatus } from './dataSourceMetadataService'
 import { queryClient } from '@/lib/queryClient'
 import { VIEW_VERSIONS_QUERY_KEY, VIEW_VERSION_STATUS_QUERY_KEY } from './viewVersionsApiService'
 
@@ -151,6 +152,9 @@ export interface View {
      *  server couldn't tell — the version store was unreachable, or the view has
      *  no data source and its workspace no default. */
     sourceKind?: 'versioned' | 'external' | null
+    /** Its data source's sensitivity and trust status, when it has them. */
+    dataSourceClassification?: Classification | null
+    dataSourceTrustStatus?: TrustStatus | null
     tags?: string[]
     isPinned: boolean
     favouriteCount: number
@@ -209,6 +213,9 @@ export interface ViewUpdateRequest {
     // change it only through `updateViewVisibility`.
     tags?: string[]
     isPinned?: boolean
+    /** Whether the view is meant to show everything in its source (`config.coverage`),
+     *  written on its own: no config need be sent with it. */
+    coverage?: 'complete' | 'specialised'
 }
 
 export interface ViewListParams {
@@ -245,9 +252,9 @@ export interface ViewListParams {
     search?: string
     /** OR semantics: match views whose tags array contains ANY of these. */
     tags?: string[]
-    /** Server-side ordering key (recently-modified | data-newest | data-oldest |
-     *  newest | oldest | updated | popular | az | za). Ordered across the whole
-     *  result so it stays correct with infinite scroll. */
+    /** Server-side ordering key (``SortOption``; recently-modified when absent —
+     *  the endpoint's ``sort`` parameter lists every key). Ordered across the
+     *  whole result so it stays correct with infinite scroll. */
     sort?: string
     limit?: number
     offset?: number
@@ -506,8 +513,11 @@ export async function getViewFacets(
     return apiFetch<ViewFacetsResponse>(`/api/v1/views/facets${qs ? `?${qs}` : ''}`)
 }
 
-/** Subset of ``ViewListParams`` that applies to the stats endpoint. */
-export type ViewStatsParams = Omit<ViewListParams, 'limit' | 'offset' | 'contextModelId'>
+/** Subset of ``ViewListParams`` that applies to the stats endpoint, and where its
+ *  ``recentlyAdded`` starts counting (seven days ago when absent). */
+export type ViewStatsParams = Omit<ViewListParams, 'limit' | 'offset' | 'contextModelId'> & {
+    recentSince?: string
+}
 
 /**
  * Fetch the Explorer stats-bar numbers for a given filter set.
@@ -517,9 +527,34 @@ export type ViewStatsParams = Omit<ViewListParams, 'limit' | 'offset' | 'context
  */
 export async function getViewStats(params?: ViewStatsParams): Promise<ViewCatalogStats> {
     const sp = new URLSearchParams()
-    appendViewQuery(sp, params)
+    const { recentSince, ...filters } = params ?? {}
+    appendViewQuery(sp, filters)
+    if (recentSince) sp.set('recentSince', recentSince)
     const qs = sp.toString()
     return apiFetch<ViewCatalogStats>(`/api/v1/views/stats${qs ? `?${qs}` : ''}`)
+}
+
+/** Exact counts of the views the caller can read (``GET /views/counts``). A view
+ *  with no data source is in ``total`` and its workspace's count, in no source's. */
+export interface ViewScopeCounts {
+    total: number
+    byWorkspace: Record<string, number>
+    byDataSource: Record<string, number>
+}
+
+/**
+ * How many views the caller can read — in all, per workspace and per data source.
+ * Use it for any "N views" figure: counting a ``listViews`` page stops at the
+ * page size. The filters narrow all three numbers.
+ */
+export async function getViewCounts(
+    params?: { workspaceIds?: string[]; dataSourceIds?: string[] },
+): Promise<ViewScopeCounts> {
+    const sp = new URLSearchParams()
+    params?.workspaceIds?.forEach(id => sp.append('workspaceIds', id))
+    params?.dataSourceIds?.forEach(id => sp.append('dataSourceIds', id))
+    const qs = sp.toString()
+    return apiFetch<ViewScopeCounts>(`/api/v1/views/counts${qs ? `?${qs}` : ''}`)
 }
 
 /** Create a new view (workspaceId required) */
@@ -619,10 +654,13 @@ export async function getMyActivityFeed(limit = 15): Promise<ViewActivityEntry[]
 /** Recent activity across all of a workspace's views (each entry has viewName). */
 export async function getWorkspaceViewActivity(
     workspaceId: string,
-    opts?: { limit?: number },
+    opts?: { limit?: number; offset?: number },
 ): Promise<ViewActivityEntry[]> {
-    const qs = opts?.limit ? `?limit=${opts.limit}` : ''
-    return apiFetch<ViewActivityEntry[]>(`/api/v1/views/workspace/${workspaceId}/activity${qs}`)
+    const qs = new URLSearchParams()
+    if (opts?.limit) qs.set('limit', String(opts.limit))
+    if (opts?.offset) qs.set('offset', String(opts.offset))
+    const q = qs.toString()
+    return apiFetch<ViewActivityEntry[]>(`/api/v1/views/workspace/${workspaceId}/activity${q ? `?${q}` : ''}`)
 }
 
 /** Update an existing view */
@@ -900,6 +938,7 @@ export function viewToViewConfig(view: View): ViewConfiguration {
         grouping: cfg.grouping,
         ...(cfg.membership ? { membership: cfg.membership } : {}),
         ...(cfg.search ? { search: cfg.search } : {}),
+        ...(cfg.coverage ? { coverage: cfg.coverage } : {}),
         isDefault: false,
         // The full tier — carried so the canvas can seed the Share dialog
         // without a re-fetch. `isPublic` survives as a deprecated

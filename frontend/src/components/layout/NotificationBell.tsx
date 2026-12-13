@@ -110,8 +110,9 @@ export function NotificationBell() {
 
       <Popover.Portal>
         <Popover.Content
-          className="w-80 bg-canvas-elevated border border-glass-border rounded-xl shadow-lg z-50 animate-in fade-in zoom-in-95 data-[side=bottom]:slide-in-from-top-2 overflow-hidden"
+          className="w-80 flex flex-col max-h-[var(--radix-popover-content-available-height)] bg-canvas-elevated border border-glass-border rounded-xl shadow-lg z-50 animate-in fade-in zoom-in-95 data-[side=bottom]:slide-in-from-top-2 overflow-hidden"
           sideOffset={8}
+          collisionPadding={8}
           align="end"
         >
           <div className="px-4 py-3 border-b border-glass-border">
@@ -127,7 +128,7 @@ export function NotificationBell() {
               </p>
             </div>
           ) : (
-            <ul className="max-h-80 overflow-y-auto divide-y divide-glass-border">
+            <ul className="max-h-80 min-h-0 flex-1 overflow-y-auto divide-y divide-glass-border">
               {items.map(item => (
                 <li key={item.id} className="flex items-start gap-2.5 px-4 py-3">
                   <div className="w-7 h-7 rounded-lg bg-emerald-500/10 flex items-center justify-center shrink-0 mt-0.5">

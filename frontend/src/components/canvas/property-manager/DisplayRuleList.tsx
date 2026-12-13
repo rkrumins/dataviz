@@ -12,13 +12,16 @@
  */
 import { motion } from 'framer-motion'
 import {
-    AlertTriangle, ArrowDown, ArrowUp, Crosshair, Pencil, Plus, Tags, Trash2,
+    AlertTriangle, ArrowDown, ArrowUp, Crosshair, Info, Pencil, Plus, Tags, Trash2,
 } from 'lucide-react'
 
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
+import { HoverTip } from '@/components/ui/HoverTip'
 import { cn } from '@/lib/utils'
 import type { DisplayRuleConfig } from '@/types/schema'
 import { useDisplayRuleMatchStore, useRuleCount } from '@/store/displayRuleMatchStore'
+
+import { dashArrayOf, RULE_LINE_WIDTH } from '../ruleLines'
 
 
 export interface DisplayRuleListProps {
@@ -55,6 +58,20 @@ function CheckFailure() {
             >
                 Retry
             </button>
+        </div>
+    )
+}
+
+
+/** On a draft, why some rules' tags on what the draft changed are the
+ *  published graph's — so a missing tag reads as that, not as no match. */
+function DraftNote() {
+    const note = useDisplayRuleMatchStore((s) => s.membershipNote)
+    if (!note) return null
+    return (
+        <div className="flex items-start gap-2 rounded-xl border border-glass-border/70 bg-glass/20 px-3 py-2">
+            <Info className="w-3.5 h-3.5 mt-0.5 shrink-0 text-ink-muted" />
+            <p className="flex-1 min-w-0 text-[11.5px] leading-snug text-ink-muted">{note}</p>
         </div>
     )
 }
@@ -98,12 +115,12 @@ export function DisplayRuleList({
                         <Tags className="w-5 h-5 text-accent-lineage" strokeWidth={1.8} />
                     </div>
                     <div className="text-base font-display font-semibold text-ink leading-tight">
-                        Tag entities by criteria
+                        Tag entities and style relationships by criteria
                     </div>
                     <p className="mt-1.5 text-xs text-ink-muted leading-snug max-w-[34ch] mx-auto">
                         Create a display rule to decorate matching entities with a colored
                         tag on the canvas — e.g. everything classified PII, or every dataset
-                        missing an owner.
+                        missing an owner — or to colour the relationships between them.
                     </p>
                     <button
                         type="button"
@@ -125,13 +142,14 @@ export function DisplayRuleList({
         <div className="flex flex-col gap-3">
             {readOnly ? (
                 <p className="text-[11px] text-ink-muted leading-snug">
-                    Rules tag matched entities on the canvas. Only people who can edit this
-                    view can change them.
+                    Rules tag matched entities, and style matched relationships, on the canvas.
+                    Only people who can edit this view can change them.
                 </p>
             ) : (
             <div className="flex items-center justify-between">
                 <p className="text-[11px] text-ink-muted leading-snug max-w-[70%]">
-                    Rules tag matched entities on the canvas. Drag order sets chip stacking.
+                    Rules tag matched entities, and style matched relationships, on the canvas.
+                    Drag order sets chip stacking.
                 </p>
                 <button
                     type="button"
@@ -144,6 +162,7 @@ export function DisplayRuleList({
             )}
 
             <CheckFailure />
+            <DraftNote />
 
             <div className="flex flex-col gap-2">
                 {rules.map((rule, index) => (
@@ -176,18 +195,35 @@ function RuleCountLine({ enabled, count }: {
     if (!enabled) return <>Disabled</>
     if (!count) return <>Counting…</>
     if (count.error && count.complete) {
-        return <span className="text-rose-400" title={count.error}>Can't be counted</span>
+        return (
+            <HoverTip label={count.error} className="inline-flex">
+                <span className="text-rose-400">Can't be counted</span>
+            </HoverTip>
+        )
     }
     const n = <span className="text-ink font-semibold">{count.count.toLocaleString()}</span>
     if (count.error) {
-        return <span title={count.error}>At least {n} · <span className="text-rose-400">count stopped</span></span>
+        return (
+            <HoverTip label={count.error} className="inline-flex">
+                <span>At least {n} · <span className="text-rose-400">count stopped</span></span>
+            </HoverTip>
+        )
     }
     if (!count.complete) return <>{n} so far · counting {count.percent}%</>
+    if (count.approximate) {
+        return (
+            <HoverTip label="Counted on the published graph"
+                detail={count.note ?? 'Your draft’s changes aren’t in this count'}
+                className="inline-flex">
+                <span>About {n} {count.count === 1 ? 'match' : 'matches'} in this view</span>
+            </HoverTip>
+        )
+    }
     if (count.lowerBound) {
         return (
-            <span title="Part of the view couldn’t be checked in time and was left out">
-                At least {n} {count.count === 1 ? 'match' : 'matches'} in this view
-            </span>
+            <HoverTip label="Part of the view couldn’t be checked in time and was left out" className="inline-flex">
+                <span>At least {n} {count.count === 1 ? 'match' : 'matches'} in this view</span>
+            </HoverTip>
         )
     }
     return <>{n} {count.count === 1 ? 'match' : 'matches'} in this view</>
@@ -203,6 +239,28 @@ function lookSummary(style: NonNullable<DisplayRuleConfig['style']>): string {
     ].filter(Boolean) as string[]
     const text = parts.join(' · ')
     return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+/** A relationship rule's line, in words: "Relationships · dashed, bold line · no chip". */
+function lineSummary(style: DisplayRuleConfig['style']): string {
+    const width = style?.width ?? RULE_LINE_WIDTH
+    const look = [style?.dash ?? 'solid', width < 2 ? 'thin' : width > 3.25 ? 'bold' : null]
+        .filter(Boolean).join(', ')
+    return ['Relationships', `${look} line`, style?.chip === false && 'no chip'].filter(Boolean).join(' · ')
+}
+
+/** A relationship rule's line as a swatch: its colour, dash and (a capped) width —
+ *  its dash drawn small enough that a few fit. */
+function LineSwatch({ rule }: { rule: DisplayRuleConfig }) {
+    const width = Math.min(3, rule.style?.width ?? RULE_LINE_WIDTH)
+    const dash = rule.style?.dash === 'solid' ? undefined : rule.style?.dash
+    return (
+        <svg aria-hidden className="inline-block h-3 w-6">
+            <line x1="2" y1="50%" x2="22" y2="50%" stroke={rule.color} strokeWidth={width}
+                  strokeDasharray={dashArrayOf(dash, 1.5)}
+                  strokeLinecap={dash === 'dotted' ? 'round' : undefined} />
+        </svg>
+    )
 }
 
 function RuleCard({
@@ -236,61 +294,75 @@ function RuleCard({
                 {/* Reorder handles */}
                 {!readOnly && (
                 <div className="flex flex-col -my-1 shrink-0">
-                    <button
-                        type="button"
-                        onClick={onMoveUp}
-                        disabled={isFirst}
-                        title="Move up"
-                        className={cn('p-0.5 rounded text-ink-muted/60 transition-colors',
-                            isFirst ? 'opacity-25 cursor-not-allowed' : 'hover:text-ink hover:bg-glass/40')}
-                    >
-                        <ArrowUp className="w-3 h-3" />
-                    </button>
-                    <button
-                        type="button"
-                        onClick={onMoveDown}
-                        disabled={isLast}
-                        title="Move down"
-                        className={cn('p-0.5 rounded text-ink-muted/60 transition-colors',
-                            isLast ? 'opacity-25 cursor-not-allowed' : 'hover:text-ink hover:bg-glass/40')}
-                    >
-                        <ArrowDown className="w-3 h-3" />
-                    </button>
+                    <HoverTip label="Move this rule up" detail="Chips stack on the canvas in the order of this list" className="flex">
+                        <button
+                            type="button"
+                            onClick={onMoveUp}
+                            disabled={isFirst}
+                            aria-label="Move up"
+                            className={cn('p-0.5 rounded text-ink-muted/60 transition-colors',
+                                isFirst ? 'opacity-25 cursor-not-allowed' : 'hover:text-ink hover:bg-glass/40')}
+                        >
+                            <ArrowUp className="w-3 h-3" />
+                        </button>
+                    </HoverTip>
+                    <HoverTip label="Move this rule down" detail="Chips stack on the canvas in the order of this list" className="flex">
+                        <button
+                            type="button"
+                            onClick={onMoveDown}
+                            disabled={isLast}
+                            aria-label="Move down"
+                            className={cn('p-0.5 rounded text-ink-muted/60 transition-colors',
+                                isLast ? 'opacity-25 cursor-not-allowed' : 'hover:text-ink hover:bg-glass/40')}
+                        >
+                            <ArrowDown className="w-3 h-3" />
+                        </button>
+                    </HoverTip>
                 </div>
                 )}
 
                 {/* Enable toggle */}
-                <button
-                    type="button"
-                    onClick={onToggle}
-                    role="switch"
-                    aria-checked={rule.enabled}
-                    disabled={readOnly}
-                    title={readOnly ? (rule.enabled ? 'On' : 'Off')
-                        : rule.enabled ? 'Disable rule' : 'Enable rule'}
-                    className={cn(
-                        'relative w-9 h-5 rounded-full transition-colors shrink-0',
-                        rule.enabled ? 'bg-accent-lineage/80' : 'bg-glass/60',
-                        readOnly && 'cursor-default opacity-70',
-                    )}
+                <HoverTip
+                    label={readOnly ? (rule.enabled ? 'This rule is on' : 'This rule is off')
+                        : rule.enabled ? 'Turn this rule off' : 'Turn this rule on'}
+                    detail={readOnly ? 'Only people who can edit this view can change it' : undefined}
+                    className="inline-flex shrink-0"
                 >
-                    <span className={cn(
-                        'absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all',
-                        rule.enabled ? 'left-[18px]' : 'left-0.5',
-                    )} />
-                </button>
+                    <button
+                        type="button"
+                        onClick={onToggle}
+                        role="switch"
+                        aria-checked={rule.enabled}
+                        aria-label="Use this rule"
+                        disabled={readOnly}
+                        className={cn(
+                            'relative w-9 h-5 rounded-full transition-colors shrink-0',
+                            rule.enabled ? 'bg-accent-lineage/80' : 'bg-glass/60',
+                            readOnly && 'cursor-default opacity-70',
+                        )}
+                    >
+                        <span className={cn(
+                            'absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all',
+                            rule.enabled ? 'left-[18px]' : 'left-0.5',
+                        )} />
+                    </button>
+                </HoverTip>
 
                 {/* Tag chip + match count */}
                 <div className="min-w-0 flex-1">
                     <span
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium max-w-full align-middle"
                         style={{ backgroundColor: `${rule.color}26`, color: rule.color }}
-                        title={rule.name}
                     >
                         {rule.icon && <DynamicIcon name={rule.icon} className="w-3 h-3 shrink-0" />}
-                        <span className="truncate">{rule.name}</span>
+                        <span className="truncate" title={rule.name}>{rule.name}</span>
                     </span>
-                    {rule.style && (rule.style.fill || rule.style.frame || rule.style.chip === false) && (
+                    {rule.target === 'relationships' ? (
+                        <span className="ml-1.5 inline-flex items-center gap-1 align-middle text-[10.5px] text-ink-muted">
+                            <LineSwatch rule={rule} />
+                            {lineSummary(rule.style)}
+                        </span>
+                    ) : rule.style && (rule.style.fill || rule.style.frame || rule.style.chip === false) && (
                         <span className="ml-1.5 inline-flex items-center gap-1 align-middle text-[10.5px] text-ink-muted">
                             <span
                                 aria-hidden
@@ -310,35 +382,45 @@ function RuleCard({
 
                 {/* Actions */}
                 <div className="flex items-center gap-1 shrink-0">
-                    <button
-                        type="button"
-                        onClick={onReveal}
-                        title="Show every match in search"
-                        disabled={nothingToReveal}
-                        className={cn('p-1.5 rounded-lg transition-colors',
-                            nothingToReveal
-                                ? 'text-ink-muted/30 cursor-not-allowed'
-                                : 'text-ink-muted hover:text-accent-lineage hover:bg-accent-lineage/10')}
+                    <HoverTip
+                        label="Show every match in search"
+                        detail={!rule.enabled ? 'Turn the rule on first' : nothingToReveal ? 'Nothing in this view matches it' : 'Runs its criteria in Advanced Search'}
+                        className="inline-flex"
                     >
-                        <Crosshair className="w-3.5 h-3.5" />
-                    </button>
+                        <button
+                            type="button"
+                            onClick={onReveal}
+                            aria-label="Show every match in search"
+                            disabled={nothingToReveal}
+                            className={cn('p-1.5 rounded-lg transition-colors',
+                                nothingToReveal
+                                    ? 'text-ink-muted/30 cursor-not-allowed'
+                                    : 'text-ink-muted hover:text-accent-lineage hover:bg-accent-lineage/10')}
+                        >
+                            <Crosshair className="w-3.5 h-3.5" />
+                        </button>
+                    </HoverTip>
                     {!readOnly && (<>
-                    <button
-                        type="button"
-                        onClick={onEdit}
-                        title="Edit rule"
-                        className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-glass/40 transition-colors"
-                    >
-                        <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                        type="button"
-                        onClick={onDelete}
-                        title="Delete rule"
-                        className="p-1.5 rounded-lg text-ink-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
-                    >
-                        <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <HoverTip label="Edit rule" detail="Its criteria, tag and look" className="inline-flex">
+                        <button
+                            type="button"
+                            onClick={onEdit}
+                            aria-label="Edit rule"
+                            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-glass/40 transition-colors"
+                        >
+                            <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                    </HoverTip>
+                    <HoverTip label="Delete rule" detail="Takes it off this view, and its tag off the canvas" className="inline-flex">
+                        <button
+                            type="button"
+                            onClick={onDelete}
+                            aria-label="Delete rule"
+                            className="p-1.5 rounded-lg text-ink-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                        >
+                            <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                    </HoverTip>
                     </>)}
                 </div>
             </div>

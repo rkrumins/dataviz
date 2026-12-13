@@ -144,11 +144,14 @@ export function changeListSource(
     if (pages.has(n) || reading.has(n) || (src.total >= 0 && n * NAV_PAGE >= src.total)) return
     reading.add(n)
     failedPages.delete(n)
-    getChangeEntries(wsId, graphId, origin, { ...filter, kind: 'node', statuses: [...statuses] }, n * NAV_PAGE, NAV_PAGE)
+    getChangeEntries(wsId, graphId, origin, { ...filter, kind: 'node', statuses: [...statuses] }, { offset: n * NAV_PAGE }, NAV_PAGE)
       .then((page) => {
-        src.total = page.total
-        src.tooLarge = !!page.tooLarge && page.total === 0
-        pages.set(n, page.entries.map((r) => stopOf(r, saved)))
+        // Past the server's cap a draft's list comes in saved order, a page at a time from a
+        // cursor, with no positions to step to: too many to step through, as before it was listed.
+        const flat = page.order === 'saved'
+        src.total = flat ? 0 : (page.total ?? 0)
+        src.tooLarge = !!page.tooLarge && (flat || page.total === 0)
+        if (!flat) pages.set(n, page.entries.map((r) => stopOf(r, saved)))
       })
       .catch(() => { failedPages.add(n) })
       .finally(() => { reading.delete(n); src.onChange?.() })

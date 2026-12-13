@@ -937,7 +937,8 @@ function RowActions({
                 <Popover.Content
                     align="end"
                     sideOffset={6}
-                    className="w-64 bg-canvas-elevated border border-glass-border rounded-xl shadow-lg z-50 overflow-hidden animate-in fade-in zoom-in-95"
+                    collisionPadding={8}
+                    className="w-64 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto bg-canvas-elevated border border-glass-border rounded-xl shadow-lg z-50 animate-in fade-in zoom-in-95"
                 >
                     {/* Each action says what it does to the URL already shared —
                         that is the only difference that matters between them. */}

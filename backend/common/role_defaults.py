@@ -73,6 +73,7 @@ SYSTEM_ROLE_DEFAULTS: dict[str, SystemRoleDefault] = {
             "workspace:datasource:read",
             "workspace:native-query:read",
             "workspace:members:add",
+            "workspace:ontology:create",
             "workspace:ontology:manage",
             "workspace:ontology:read",
             "workspace:provider:read",
@@ -105,6 +106,7 @@ SYSTEM_ROLE_DEFAULTS: dict[str, SystemRoleDefault] = {
             "workspace:datasource:read",
             "workspace:native-query:read",
             "workspace:members:add",
+            "workspace:ontology:create",
             "workspace:ontology:manage",
             "workspace:ontology:read",
             "workspace:provider:read",
@@ -165,6 +167,7 @@ SYSTEM_ROLE_DEFAULTS: dict[str, SystemRoleDefault] = {
             "workspace:datasource:publish",
             "workspace:datasource:read",
             "workspace:native-query:read",
+            "workspace:ontology:create",
             "workspace:ontology:manage",
             "workspace:ontology:read",
             "workspace:provider:read",
@@ -248,6 +251,26 @@ SYSTEM_ROLE_DEFAULTS: dict[str, SystemRoleDefault] = {
             "workspace:native-query:read",
             "workspace:ontology:read",
             "workspace:provider:read",
+            "workspace:view:read",
+        }),
+    ),
+    # The Playground's own role (``playground_policy.PLAYGROUND_ROLE``), given on joining it.
+    "workspace_playground_member": SystemRoleDefault(
+        description=(
+            "Build your own graphs and views in the Playground, and change only what you made. "
+            "No people, no publishing to everyone, no production data."
+        ),
+        scope_type="global",
+        permissions=frozenset({
+            "workspace:ai:use",
+            "workspace:datasource:manage",
+            "workspace:datasource:read",
+            "workspace:native-query:read",
+            "workspace:ontology:read",
+            "workspace:provider:read",
+            "workspace:view:create",
+            "workspace:view:delete",
+            "workspace:view:edit",
             "workspace:view:read",
         }),
     ),

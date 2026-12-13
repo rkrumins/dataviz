@@ -97,7 +97,7 @@ async def _old_gate(svc, edge_creates, deleted_edge_ids, containment_edge_types)
                        for osrc, otgt in [_edge_src_tgt(op_)] if otgt == tgt and osrc}
             parents |= batch_parent.get(tgt, set())
             if parents - {src}:
-                viol.append({"entity_id": eid, "kind": "edge",
+                viol.append({"entity_id": eid, "kind": "edge", "rule": "second_parent",
                              "reason": "This entity already has a parent — use “Move to” to change it, "
                                        "rather than adding a second parent."})
             batch_parent.setdefault(tgt, set()).add(src)
@@ -132,7 +132,7 @@ async def _old_gate(svc, edge_creates, deleted_edge_ids, containment_edge_types)
                 viol.append({"entity_id": eid, "kind": "edge", "reason": "An entity can’t contain itself."})
                 continue
             if tgt in await _ancestors_effective(src, eid):
-                viol.append({"entity_id": eid, "kind": "edge",
+                viol.append({"entity_id": eid, "kind": "edge", "rule": "containment_loop",
                              "reason": "This move would create a containment loop."})
     return viol
 

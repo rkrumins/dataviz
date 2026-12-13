@@ -16,6 +16,9 @@ import { cn } from '@/lib/utils'
 import { LAYER_COLORS } from '@/components/views/ViewWizard/layerColors'
 import { placeMenu } from './menuPlacement'
 import { usePersonaMode } from '@/store/persona'
+import { ChangeKindTag } from './context-view/DropHint'
+import { COLUMN_KIND_ICON } from './context-view/columnKind'
+import type { ColumnChoice, DataReach } from './context-view/changeKind'
 
 // ============================================
 // Types
@@ -48,16 +51,59 @@ export interface LayerMenuModel {
     onDelete: () => void
     /** Outside a draft: open one, to change the layers. */
     onStartEditing?: () => void
+    /** In a draft this person can't change the layout in: why, said instead of the way into a draft. */
+    lockedReason?: string
     /** Narrow the canvas to what is in this layer (and what that reaches). */
     onNarrow?: () => void
+    /** Change a property on every entity in this layer (on the draft). */
+    onEditProperties?: () => void
     /** The layer's settings — its essentials and its own properties; its
      *  details, read-only, outside a draft. */
     onOpenSettings?: () => void
-    /** The header's own actions, where the header keeps to the essentials (the
-     *  Business view's): add an entity, start a group, build many at once. */
+    /** The header's own actions — add an entity, start a group, build many at
+     *  once — for wherever its actions tray does not show them: the Business
+     *  view's, and a column too narrow for the tray's icons (its ⋯ opens this). */
     onAddEntity?: () => void
+    /** The entity the layer is mapped to, which Add entity adds inside — named in its label. */
+    addInside?: string
     onNewGroup?: () => void
     onBuild?: () => void
+    /** Select everything the layer shows (layerSelection.ts) — in both views, and
+     *  during a trace too: selecting writes nothing. */
+    selectAll?: { count: number; onSelect: () => void }
+    /** Mapping the column to an entity — a view change (columnKind.ts `mapOffer`): map it (or map
+     *  it to another, `mapped`), show the entity it is mapped to as a row, or why it can't be. */
+    mapping?: {
+        onMap?: () => void
+        mapped?: boolean
+        unmap?: { name: string; onUnmap: () => void }
+        refused?: string
+    }
+}
+
+/** Move to Layer, guided: where the entity could go, and what each choice changes. */
+export interface MoveChoices {
+    /** The entity, by the name the reader sees. */
+    name: string
+    choices: ColumnChoice[]
+    /** Who a data choice reaches. */
+    reach: DataReach
+    /** The two kinds, side by side (changeKind.ts `moveFooter`). */
+    footer: string
+}
+
+/**
+ * One of an entity's two ways out (Context View), for the entity right-clicked or the selection it
+ * is part of: "Remove from this view" (a view change) or "Delete from data" (a data change). Offered
+ * disabled, saying why, where it can't be done — never a removal it would not make.
+ */
+export interface EntityExit {
+    label: string
+    /** Why it can't be done here: the item is disabled, and says this. */
+    blocked?: string
+    /** Who a data change reaches. */
+    reach?: DataReach
+    onSelect: () => void
 }
 
 export interface ContextMenuAction {
@@ -66,6 +112,15 @@ export interface ContextMenuAction {
     icon: keyof typeof LucideIcons
     shortcut?: string
     disabled?: boolean
+    /** A quieter second line — for a disabled item, why. */
+    hint?: string
+    /** The kind of change it makes, as a tag under its label (changeKind.ts). */
+    change?: 'data' | 'view'
+    /** Who a data change reaches, said in its tag. */
+    reach?: DataReach
+    /** A switch on the item's own row, changing what the item does (its label
+     *  says what it does now). Flipping it keeps the menu open. */
+    toggle?: { label: string; checked: boolean; onChange: (checked: boolean) => void }
     danger?: boolean
     dividerAfter?: boolean
     onClick: () => void
@@ -91,6 +146,9 @@ export interface CanvasContextMenuProps {
     /** Open the Lineage Lens on this node — its immediate connections,
      *  grouped and searchable. */
     onFocusConnections?: (id: string) => void
+    /** Ask the view's owners about this node — opens the questions drawer with the
+     *  question about it. Absent where questions are off or there is no saved view. */
+    onAskAboutNode?: (nodeId: string) => void
     /** Export… — this node (or the selection it is part of) with everything inside it, to edit
      *  offline and import back. */
     onExportNode?: (id: string) => void
@@ -105,6 +163,8 @@ export interface CanvasContextMenuProps {
     onReverseEdge?: (id: string) => void
     /** Canvas actions */
     onCreateNode?: (position: { x: number; y: number }, layerId?: string) => void
+    /** The entity Create Entity Here adds inside (a column mapped to it) — named in its label. */
+    createNodeInside?: string
     onPaste?: (position: { x: number; y: number }) => void
     onSelectAll?: () => void
     /** Additional custom actions */
@@ -112,14 +172,47 @@ export interface CanvasContextMenuProps {
     /** Questions about the node right-clicked, answered by the search
      *  panel — shown together after its read affordances. */
     queryActions?: ContextMenuAction[]
-    /** Layer options for moving nodes */
-    layers?: Array<{ id: string; name: string; color: string }>
+    /** Move to Layer's choices for an entity — none where it can't be moved between columns. */
+    moveChoices?: (nodeId: string) => MoveChoices | null
+    /** A view choice: show the entity in this column. */
     onMoveToLayer?: (nodeId: string, layerId: string) => void
+    /** A data choice: move the entity inside the one a column is mapped to. */
+    onMoveInside?: (nodeId: string, parentId: string) => void
+    /** "Give ‹it› its own column": a top-level entity's own column, mapped to it, right after the
+     *  one it is in — none where it can't have one. */
+    ownColumnFor?: (nodeId: string) => { name: string; onGive: () => void } | null
+    /** Move to another parent… — a data change, chosen in a dialog. */
+    onMoveToParent?: (nodeId: string) => void
+    /** "Remove from this view" — none where it isn't offered at all. */
+    removeFromView?: (nodeId: string) => EntityExit | null
+    /** "Delete from data", in place of `onDeleteNode`'s plain Delete — none where it isn't offered. */
+    deleteFromData?: (nodeId: string) => EntityExit | null
+    /** What it changes, under its label. */
+    moveToParentHint?: string
     /** The right-clicked layer's menu (target type `layer`). */
     layerMenu?: LayerMenuModel | null
     /** Narrow the canvas to the right-clicked entity (or the selection it is
      *  part of): one entry per reach, shown in a "Narrow to this" submenu. */
     narrowActions?: ContextMenuAction[]
+    /** Nothing here can be edited (Published, or a trace holding the canvas):
+     *  View & Edit reads as View details — the panel it opens reads only. */
+    viewOnly?: boolean
+    /** Open what is inside the entity (or the selection it is part of) — a
+     *  level at a time, or every level — and close it all again. Right after
+     *  View: opening an entity is the first thing after looking at it. */
+    expandActions?: ContextMenuAction[]
+    /** An empty column right-clicked: select everything in ITS layer, beside
+     *  `onSelectAll`'s everything the canvas shows. */
+    selectLayer?: { name: string; count: number; onSelect: () => void } | null
+    /** A trace holds the canvas. Its own actions lead the entity's menu (start
+     *  it again from here, add this, take this out), and every menu ends by
+     *  saying why there is nothing to edit, with the way out. */
+    trace?: {
+        actions: ContextMenuAction[]
+        /** Editing would otherwise be on — the trace is what pauses it. */
+        editingPaused: boolean
+        onExit: () => void
+    }
 }
 
 // ============================================
@@ -138,6 +231,7 @@ export function CanvasContextMenu({
     onCreateChild,
     onTraceNode,
     onFocusConnections,
+    onAskAboutNode,
     onExportNode,
     onCopyUrn,
     onConnect,
@@ -146,14 +240,25 @@ export function CanvasContextMenu({
     onDeleteEdge,
     onReverseEdge,
     onCreateNode,
+    createNodeInside,
     onPaste,
     onSelectAll,
     customActions = [],
     queryActions = [],
-    layers = [],
+    moveChoices,
     onMoveToLayer,
+    onMoveInside,
+    ownColumnFor,
+    onMoveToParent,
+    moveToParentHint,
+    removeFromView,
+    deleteFromData,
     layerMenu = null,
     narrowActions = [],
+    viewOnly = false,
+    expandActions = [],
+    selectLayer = null,
+    trace,
 }: CanvasContextMenuProps) {
     const menuRef = useRef<HTMLDivElement>(null)
     const listRef = useRef<HTMLDivElement>(null)
@@ -194,7 +299,7 @@ export function CanvasContextMenu({
         if (!isOpen) setSubmenu(null)
     }, [isOpen])
 
-    // Opened from a button (the Business layer header's ⋯), not a right-click:
+    // Opened from a button (a layer header's ⋯), not a right-click:
     // the keyboard follows into the menu, and back to the button when it closes,
     // unless what was chosen took the focus somewhere of its own.
     useEffect(() => {
@@ -211,6 +316,22 @@ export function CanvasContextMenu({
     // and narrowing the canvas are the Technical view's.
     const technical = usePersonaMode() === 'technical'
 
+    // What Move to Layer would offer the entity right-clicked — asked once per opening.
+    const guide = React.useMemo(
+        () => (isOpen && target?.type === 'node' && onMoveToLayer && moveChoices ? moveChoices(target.id) : null),
+        [isOpen, target, onMoveToLayer, moveChoices],
+    )
+
+    /** "Select all in <Layer> (N)" — offered with nothing to select too, saying why. */
+    const selectAllIn = useCallback((name: string, count: number, onSelect: () => void): ContextMenuAction => ({
+        id: 'select-layer',
+        label: `Select all in ${name}${count > 0 ? ` (${count.toLocaleString()})` : ''}`,
+        icon: 'CheckSquare',
+        disabled: count === 0,
+        hint: count === 0 ? 'Nothing in this layer is on the canvas yet' : undefined,
+        onClick: () => { if (count > 0) { onSelect(); onClose() } },
+    }), [onClose])
+
     // Build actions based on target type
     const actions = useCallback((): ContextMenuAction[] => {
         if (!target) return []
@@ -218,15 +339,32 @@ export function CanvasContextMenu({
         const result: ContextMenuAction[] = []
 
         if (target.type === 'node') {
+            // A trace's own actions first: on a trace card they are what the
+            // reader came for.
+            if (trace && trace.actions.length > 0) {
+                const own = trace.actions.map((a) => ({ ...a, onClick: () => { a.onClick(); onClose() } }))
+                own[own.length - 1] = { ...own[own.length - 1], dividerAfter: true }
+                result.push(...own)
+            }
+
             // Node actions
             if (onEditNode) {
                 result.push({
                     id: 'edit',
-                    label: 'View & Edit',
+                    label: viewOnly ? 'View details' : 'View & Edit',
                     icon: 'PanelRight',
                     shortcut: 'Enter',
                     onClick: () => { onEditNode(target.id); onClose() }
                 })
+            }
+
+            if (expandActions.length > 0) {
+                if (result.length > 0) result[result.length - 1] = { ...result[result.length - 1], dividerAfter: true }
+                result.push(...expandActions.map((a, i) => ({
+                    ...a,
+                    dividerAfter: i === expandActions.length - 1,
+                    onClick: () => { a.onClick(); onClose() },
+                })))
             }
 
             if (onTraceNode) {
@@ -246,6 +384,15 @@ export function CanvasContextMenu({
                     icon: 'Focus',
                     shortcut: 'F',
                     onClick: () => { onFocusConnections(target.id); onClose() }
+                })
+            }
+
+            if (onAskAboutNode) {
+                result.push({
+                    id: 'ask-about',
+                    label: 'Ask about this',
+                    icon: 'MessageCircleQuestion',
+                    onClick: () => { onAskAboutNode(target.id); onClose() }
                 })
             }
 
@@ -334,17 +481,54 @@ export function CanvasContextMenu({
                 })
             }
 
-            if (layers.length > 0 && onMoveToLayer) {
+            // Where this view shows it (a view change) — then where it is in the data (a data change).
+            if (guide && guide.choices.length > 0) {
                 result.push({
                     id: 'move-to-layer',
                     label: 'Move to Layer',
                     icon: 'Layers',
-                    dividerAfter: true,
+                    hint: 'Where this view shows it',
                     onClick: () => setSubmenu('layer')
                 })
             }
+            const own = ownColumnFor?.(target.id)
+            if (own) {
+                result.push({
+                    id: 'own-column',
+                    label: `Give ${own.name} its own column`,
+                    icon: 'Columns3',
+                    change: 'view',
+                    onClick: () => { own.onGive(); onClose() }
+                })
+            }
+            if (onMoveToParent) {
+                result.push({
+                    id: 'move-to-parent',
+                    label: 'Move to another parent…',
+                    icon: 'FolderInput',
+                    hint: moveToParentHint,
+                    onClick: () => { onMoveToParent(target.id); onClose() }
+                })
+            }
+            const last = result[result.length - 1]
+            if (last && (last.id === 'move-to-layer' || last.id === 'own-column' || last.id === 'move-to-parent')) result[result.length - 1] = { ...last, dividerAfter: true }
 
-            if (onDeleteNode) {
+            // Out of this view (a view change), or out of the data (a data change) — side by side.
+            const exit = (id: string, kind: 'view' | 'data', icon: ContextMenuAction['icon'], e: EntityExit): ContextMenuAction => ({
+                id, label: e.label, icon, change: kind, reach: e.reach, danger: kind === 'data',
+                disabled: !!e.blocked, hint: e.blocked,
+                ...(kind === 'data' ? { shortcut: '⌫' } : {}),
+                onClick: () => { if (!e.blocked) { e.onSelect(); onClose() } },
+            })
+            const remove = removeFromView?.(target.id)
+            const del = deleteFromData?.(target.id)
+            const before = result[result.length - 1]
+            if ((remove || del) && before && !before.dividerAfter) result[result.length - 1] = { ...before, dividerAfter: true }
+            if (remove) result.push(exit('remove-from-view', 'view', 'EyeOff', remove))
+            if (del) {
+                // A group of their own, whatever the canvas adds after them.
+                result.push({ ...exit('delete', 'data', 'Trash2', del), dividerAfter: true })
+            } else if (onDeleteNode && !deleteFromData) {
                 result.push({
                     id: 'delete',
                     label: 'Delete',
@@ -389,7 +573,7 @@ export function CanvasContextMenu({
             if (onCreateNode) {
                 result.push({
                     id: 'create-node',
-                    label: 'Create Entity Here',
+                    label: createNodeInside ? `Add inside ${createNodeInside}` : 'Create Entity Here',
                     icon: 'Plus',
                     shortcut: 'N',
                     onClick: () => { onCreateNode(target.position, target.layerId); onClose() }
@@ -407,11 +591,15 @@ export function CanvasContextMenu({
                 })
             }
 
+            if (selectLayer) {
+                result.push(selectAllIn(selectLayer.name, selectLayer.count, selectLayer.onSelect))
+            }
             if (onSelectAll) {
                 result.push({
                     id: 'select-all',
-                    label: 'Select All',
-                    icon: 'CheckSquare',
+                    // Beside a layer's own, "all" needs saying: the whole canvas.
+                    label: selectLayer ? 'Select everything' : 'Select All',
+                    icon: selectLayer ? 'ListChecks' : 'CheckSquare',
                     shortcut: '⌘A',
                     onClick: () => { onSelectAll(); onClose() }
                 })
@@ -423,17 +611,34 @@ export function CanvasContextMenu({
                     id: 'layer-settings',
                     label: m.canEdit ? 'Layer settings…' : 'Layer details…',
                     icon: 'SlidersHorizontal',
-                    dividerAfter: true,
+                    dividerAfter: !m.selectAll,
                     onClick: () => { m.onOpenSettings?.(); onClose() },
                 })
             }
+            if (m.selectAll) {
+                result.push({ ...selectAllIn(m.name, m.selectAll.count, m.selectAll.onSelect), dividerAfter: true })
+            }
             if (m.canEdit) {
                 const adds: ContextMenuAction[] = []
-                if (m.onAddEntity) adds.push({ id: 'layer-add-entity', label: 'Add entity', icon: 'Plus', onClick: () => { m.onAddEntity?.(); onClose() } })
+                if (m.onAddEntity) adds.push({ id: 'layer-add-entity', label: m.addInside ? `Add inside ${m.addInside}` : 'Add entity', icon: 'Plus', onClick: () => { m.onAddEntity?.(); onClose() } })
                 if (m.onNewGroup) adds.push({ id: 'layer-new-group', label: 'New group', icon: 'FolderPlus', onClick: () => { m.onNewGroup?.(); onClose() } })
                 if (m.onBuild) adds.push({ id: 'layer-build', label: 'Build a lot at once', icon: 'LayoutGrid', onClick: () => { m.onBuild?.(); onClose() } })
                 if (adds.length > 0) adds[adds.length - 1] = { ...adds[adds.length - 1], dividerAfter: true }
                 result.push(...adds)
+                const map = m.mapping
+                const maps: ContextMenuAction[] = []
+                if (map?.unmap) {
+                    const { onUnmap } = map.unmap
+                    maps.push({ id: 'unmap-layer', label: `Show ${map.unmap.name} as a row`, icon: 'Rows3', change: 'view', onClick: () => { onUnmap(); onClose() } })
+                }
+                if (map?.onMap) {
+                    const { onMap } = map
+                    maps.push({ id: 'map-layer', label: map.mapped ? 'Map to another entity…' : 'Map this column to…', icon: 'Link2', change: 'view', onClick: () => { onMap(); onClose() } })
+                } else if (map?.refused) {
+                    maps.push({ id: 'map-layer', label: 'Map this column to…', icon: 'Link2', disabled: true, hint: map.refused, onClick: () => {} })
+                }
+                if (maps.length > 0) maps[maps.length - 1] = { ...maps[maps.length - 1], dividerAfter: true }
+                result.push(...maps)
             }
             if (m.onNarrow) {
                 result.push({
@@ -442,6 +647,15 @@ export function CanvasContextMenu({
                     icon: 'ScanSearch',
                     dividerAfter: true,
                     onClick: () => { m.onNarrow?.(); onClose() },
+                })
+            }
+            if (m.onEditProperties) {
+                result.push({
+                    id: 'layer-edit-properties',
+                    label: 'Change properties in this layer…',
+                    icon: 'PencilLine',
+                    dividerAfter: true,
+                    onClick: () => { m.onEditProperties?.(); onClose() },
                 })
             }
             if (m.canEdit) {
@@ -494,7 +708,7 @@ export function CanvasContextMenu({
             if (m.canEdit) {
                 result.push({
                     id: 'delete-layer',
-                    label: 'Delete layer',
+                    label: 'Delete layer…',
                     icon: 'Trash2',
                     danger: true,
                     onClick: () => { m.onDelete(); onClose() },
@@ -513,9 +727,10 @@ export function CanvasContextMenu({
         result.push(...customActions)
 
         return result
-    }, [target, onEditNode, onDuplicateNode, onDuplicateWithOptions, onDeleteNode, onCreateChild, onTraceNode, onFocusConnections, onExportNode,
-        onCopyUrn, onConnect, onLinkNode, onEditEdge, onDeleteEdge, onReverseEdge, onCreateNode, onPaste,
-        onSelectAll, customActions, queryActions, layers, onMoveToLayer, layerMenu, onClose, narrowActions.length, technical])
+    }, [target, onEditNode, onDuplicateNode, onDuplicateWithOptions, onDeleteNode, onCreateChild, onTraceNode, onFocusConnections, onAskAboutNode, onExportNode,
+        onCopyUrn, onConnect, onLinkNode, onEditEdge, onDeleteEdge, onReverseEdge, onCreateNode, createNodeInside, onPaste,
+        onSelectAll, customActions, queryActions, guide, ownColumnFor, onMoveToParent, moveToParentHint, removeFromView, deleteFromData, layerMenu, onClose, narrowActions.length, technical,
+        viewOnly, trace, selectLayer, selectAllIn, expandActions])
 
     // Get icon component
     const getIcon = (iconName: keyof typeof LucideIcons) => {
@@ -563,6 +778,9 @@ export function CanvasContextMenu({
             {isOpen && target && (
                 <motion.div
                     ref={menuRef}
+                    // Esc closes the menu first — and only the menu (a trace's own
+                    // Esc, which leaves the trace, waits for it to be gone).
+                    data-canvas-context-menu
                     initial={{ opacity: 0, scale: 0.95, y: -5 }}
                     animate={{ opacity: 1, scale: 1, y: 0 }}
                     transition={{ duration: 0.1 }}
@@ -610,9 +828,9 @@ export function CanvasContextMenu({
                                     })}
                                 </div>
                             )}
-                            {!layerMenu.canEdit && (
+                            {!layerMenu.canEdit && !trace && (
                                 <p className="mt-1 text-[11px] leading-snug text-ink-muted">
-                                    Layers change in a draft — start editing to insert, rename, recolour or move them.
+                                    {layerMenu.lockedReason ?? 'Layers change in a draft — start editing to insert, rename, recolour or move them.'}
                                 </p>
                             )}
                         </div>
@@ -620,6 +838,7 @@ export function CanvasContextMenu({
                         <div className="flex-none px-3 py-1.5 border-b border-glass-border bg-black/5 dark:bg-white/5">
                             <span className="text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
                                 {showNarrowSubmenu && target.type === 'node' ? 'Narrow to this — how far?' :
+                                    showLayerSubmenu && target.type === 'node' ? 'Move to Layer' :
                                     target.type === 'node' ? 'Node Actions' :
                                     target.type === 'edge' ? 'Edge Actions' : 'Canvas Actions'}
                             </span>
@@ -666,8 +885,10 @@ export function CanvasContextMenu({
                                 </React.Fragment>
                             ))}
                         </div>
-                    ) : showLayerSubmenu && target.type === 'node' ? (
-                        <div className="py-1">
+                    ) : showLayerSubmenu && target.type === 'node' && guide ? (
+                        // Guided: each column, with what choosing it changes — the view (a column to
+                        // show it in) or the data (inside the entity a column is mapped to).
+                        <div className="py-1 w-[300px] max-w-[calc(100vw-24px)]" role="menu" aria-label={`Where should ${guide.name} go?`}>
                             <button
                                 onClick={() => setSubmenu(null)}
                                 className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-ink-muted hover:bg-black/5 dark:hover:bg-white/5"
@@ -676,42 +897,70 @@ export function CanvasContextMenu({
                                 Back
                             </button>
                             <div className="border-t border-glass-border my-1" />
-                            {layers.map(layer => (
-                                <button
-                                    key={layer.id}
-                                    onClick={() => {
-                                        onMoveToLayer?.(target.id, layer.id)
-                                        onClose()
-                                    }}
-                                    className="w-full flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-accent-lineage/10 hover:text-accent-lineage transition-colors"
-                                >
-                                    <div
-                                        className="w-3 h-3 rounded-full border border-white/20"
-                                        style={{ backgroundColor: layer.color }}
-                                    />
-                                    {layer.name}
-                                </button>
-                            ))}
+                            <p className="px-3 pt-1 pb-1.5 text-[13px] font-semibold text-ink truncate">Where should {guide.name} go?</p>
+                            {guide.choices.map((choice) => {
+                                const KindIcon = COLUMN_KIND_ICON[choice.column]
+                                const off = !!choice.hint
+                                return (
+                                    <button
+                                        key={`${choice.layerId}:${choice.change}`}
+                                        role="menuitem"
+                                        disabled={off}
+                                        data-move-choice={choice.change}
+                                        onClick={() => {
+                                            if (choice.change === 'data' && choice.parentId) onMoveInside?.(target.id, choice.parentId)
+                                            else onMoveToLayer?.(target.id, choice.layerId)
+                                            onClose()
+                                        }}
+                                        className={cn(
+                                            "w-full flex items-start gap-2.5 px-3 py-1.5 text-left text-sm transition-colors",
+                                            off ? "cursor-not-allowed" : "text-ink hover:bg-accent-lineage/10",
+                                        )}
+                                    >
+                                        <span className={cn("mt-0.5 flex-none flex items-center gap-1", off && "opacity-50")} aria-hidden>
+                                            <span className="w-2.5 h-2.5 rounded-full border border-white/20" style={{ backgroundColor: choice.color }} />
+                                            <KindIcon className="w-3.5 h-3.5 text-ink-muted" />
+                                        </span>
+                                        <span className="min-w-0 flex-1">
+                                            <span className={cn("block truncate", off ? "text-ink-muted" : "text-ink")}>{choice.label}</span>
+                                            <span className="mt-1 flex items-center gap-1.5 min-w-0">
+                                                <ChangeKindTag kind={choice.change} reach={guide.reach} className={cn("min-w-0", off && "opacity-60")} />
+                                                {/* Kept readable on a disabled choice: it is the reason. */}
+                                                {choice.hint && <span className="text-[11px] text-ink-muted truncate">{choice.hint}</span>}
+                                            </span>
+                                        </span>
+                                    </button>
+                                )
+                            })}
+                            <p className="px-3 pt-2 pb-1 mt-1 border-t border-glass-border text-[11px] leading-snug text-ink-muted">{guide.footer}</p>
                         </div>
                     ) : (
                         <div className="py-1">
                             {actions().map((action, index) => (
                                 <React.Fragment key={action.id}>
+                                    <div className="flex items-center">
                                     <button
                                         onClick={action.onClick}
                                         disabled={action.disabled}
                                         className={cn(
-                                            "w-full flex items-center justify-between gap-3 px-3 py-2 text-sm transition-colors",
+                                            "flex-1 min-w-0 flex items-center justify-between gap-3 px-3 py-2 text-sm transition-colors",
                                             action.disabled
-                                                ? "text-ink-muted cursor-not-allowed opacity-50"
+                                                ? "text-ink-muted cursor-not-allowed"
                                                 : action.danger
                                                     ? "text-red-500 hover:bg-red-500/10"
                                                     : "text-ink hover:bg-accent-lineage/10 hover:text-accent-lineage"
                                         )}
                                     >
-                                        <span className="flex items-center gap-2.5">
-                                            {getIcon(action.icon)}
-                                            {action.label}
+                                        <span className="flex items-start gap-2.5 text-left">
+                                            <span className={cn("mt-0.5 flex-none", action.disabled && "opacity-50")}>{getIcon(action.icon)}</span>
+                                            <span className="min-w-0">
+                                                <span className={cn("block", action.disabled && "opacity-50")}>{action.label}</span>
+                                                {/* Kept readable on a disabled item: it is the reason. */}
+                                                {action.hint && (
+                                                    <span className="block max-w-[15rem] text-[11px] leading-snug text-ink-muted">{action.hint}</span>
+                                                )}
+                                                {action.change && <ChangeKindTag kind={action.change} reach={action.reach} className={cn("mt-1", action.disabled && "opacity-60")} />}
+                                            </span>
                                         </span>
                                         {action.shortcut && (
                                             <span className="text-[10px] text-ink-muted bg-black/5 dark:bg-white/10 px-1.5 py-0.5 rounded font-mono">
@@ -719,6 +968,32 @@ export function CanvasContextMenu({
                                             </span>
                                         )}
                                     </button>
+                                    {action.toggle && (
+                                        <button
+                                            type="button"
+                                            role="switch"
+                                            aria-checked={action.toggle.checked}
+                                            aria-label={action.toggle.label}
+                                            onClick={() => action.toggle!.onChange(!action.toggle!.checked)}
+                                            className={cn(
+                                                "shrink-0 mr-2 flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[10.5px] font-medium transition-colors",
+                                                "text-ink-muted hover:text-ink hover:bg-black/5 dark:hover:bg-white/5",
+                                                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-lineage/40",
+                                            )}
+                                        >
+                                            {action.toggle.label}
+                                            <span className={cn(
+                                                "relative inline-flex h-3.5 w-6 rounded-full transition-colors",
+                                                action.toggle.checked ? "bg-accent-lineage" : "bg-black/15 dark:bg-white/20",
+                                            )}>
+                                                <span className={cn(
+                                                    "absolute top-0.5 h-2.5 w-2.5 rounded-full bg-white shadow transition-transform",
+                                                    action.toggle.checked ? "translate-x-3" : "translate-x-0.5",
+                                                )} />
+                                            </span>
+                                        </button>
+                                    )}
+                                    </div>
                                     {action.dividerAfter && index < actions().length - 1 && (
                                         <div className="border-t border-glass-border my-1" />
                                     )}
@@ -727,6 +1002,23 @@ export function CanvasContextMenu({
                         </div>
                     )}
                     </div>
+                    {/* Why there is nothing to edit while a trace is on, and the way
+                        out — instead of the menu simply going quiet about it. */}
+                    {trace && (
+                        <div className="flex-none flex items-center justify-between gap-3 px-3 pt-2 pb-1 mt-1 border-t border-glass-border">
+                            <span className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                                <LucideIcons.Lock className="w-3 h-3 flex-none" aria-hidden="true" />
+                                {trace.editingPaused ? 'Editing is paused while tracing' : 'Viewing a trace'}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => { trace.onExit(); onClose() }}
+                                className="shrink-0 rounded-md px-2 py-0.5 text-[11.5px] font-semibold text-accent-lineage hover:bg-accent-lineage/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-lineage/40"
+                            >
+                                Exit trace
+                            </button>
+                        </div>
+                    )}
                 </motion.div>
             )}
         </>,

@@ -7,12 +7,23 @@
  *     never as a finished import;
  *   - an import queued for the server's workers says it is waiting, and how many are ahead of it;
  *   - a running import says how far it has got, and that it resumed when a server took it over;
- *   - closing the dialog stops following the import (it carries on on the server);
+ *   - while the file uploads the dialog stays open, saying closing would stop the upload; once it
+ *     is up the dialog may close, which stops following the import (it carries on on the server);
+ *   - opened on a draft an import is running into, it shows that import instead of the form; on
+ *     Published, it lists those running into the graph, each to follow; opened on one (from the
+ *     imports tray), it follows it to its end and offers no other import; one followed to a good
+ *     end is reported as imported;
  *   - the preview says why a row was refused, and shows a note on a row that applied;
  *   - it matches existing items by the graph's default (sending none: the server applies it) unless
  *     you choose another; a property must be named, and one no import matched by yet says it is
  *     indexed first; a fork whose parent's default is a property says it matches by Entity ID;
- *   - a replace the replace guard refused can be replaced anyway, into the draft its rows are on.
+ *     choosing the chosen one again changes nothing, so a default of a property, then the urn,
+ *     still finds rows without the property by their urn;
+ *   - a replace the replace guard refused, or one stopped because its first rows found almost
+ *     nothing, can be replaced anyway, into the draft its rows are on;
+ *   - rows a property alone refused that their urn would find are offered "Find them by their urn",
+ *     whether the import was held or completed, which imports again into its draft;
+ *   - a replace that deletes only what holds its property says so, before and after.
  */
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -25,13 +36,16 @@ vi.mock('@/services/importExportApiService', async (importOriginal) => ({
   getImport: vi.fn(),
   getImportSettings: vi.fn(),
   getImportPreview: vi.fn(),
+  listRunningImports: vi.fn(),
   pollJob: vi.fn(),
   triggerBrowserDownload: vi.fn(),
 }))
 
 import {
-  getImportPreview, getImportSettings, importInParts, pollJob, triggerBrowserDownload, type ImportSettings,
+  getImportPreview, getImportSettings, importInParts, listRunningImports, pollJob, triggerBrowserDownload,
+  type ImportSettings, type RunningImport,
 } from '@/services/importExportApiService'
+import { followImports, useBackgroundImports } from '../backgroundImports'
 import { ImportDialog } from '../ImportDialog'
 
 let unmount = () => {}
@@ -54,6 +68,7 @@ const values = { identifier: 'urn', replaceMinLive: 1000, replaceDeleteFraction:
 beforeEach(() => {
   vi.mocked(importInParts).mockReset()
   vi.mocked(pollJob).mockReset()
+  vi.mocked(listRunningImports).mockReset().mockResolvedValue([])
   vi.mocked(getImportSettings).mockReset().mockResolvedValue({
     dataSourceId: 'ds1', overrides: { ...values, replaceMinLive: null, replaceDeleteFraction: null,
       replaceCreateFraction: null, replaceMinMatchFraction: null },
@@ -144,9 +159,9 @@ describe('ImportDialog', () => {
 
     expect(await screen.findByText('Applying the changes… 4,000 of 10,000 rows')).toBeInTheDocument()
     expect(screen.getByText('Resumed where it left off (attempt 2).')).toBeInTheDocument()
-    // It cannot be closed while it runs, so it never says to carry on working elsewhere.
-    expect(screen.queryByText(/keep working/i)).not.toBeInTheDocument()
-    expect(screen.getByText(/Keep this open until it finishes/)).toBeInTheDocument()
+    // Its file is up: it runs on the server without the dialog, which may close, and says so.
+    expect(screen.getByText(/You can close this\. The import carries on on the server/)).toBeInTheDocument()
+    for (const close of screen.getAllByRole('button', { name: 'Close' })) expect(close).toBeEnabled()
     const signal = vi.mocked(pollJob).mock.calls[0][1]!.signal!
     unmount()
     await waitFor(() => expect(signal.aborted).toBe(true))
@@ -164,6 +179,38 @@ describe('ImportDialog', () => {
     expect(screen.queryByText(/already visible/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/Matched existing items by/)).not.toBeInTheDocument()   // an older server
     expect(screen.getByText(/when this closes/i)).toBeInTheDocument()
+  })
+
+  it('says which items moved to another parent, the duplicate relationships a replace deletes, and the rows that waited', async () => {
+    vi.mocked(importInParts).mockResolvedValue({ jobId: 'j1', branchId: 'br1', sourceUri: 's', status: 'pending' })
+    vi.mocked(pollJob).mockResolvedValue({ jobId: 'j1', jobType: 'ingest', graphId: 'g1', status: 'completed',
+      reconcileMode: 'replace', summary: { new: 0, updated: 3, unchanged: 5, deleted: 2, invalid: 1,
+        moved: 3, linksRemoved: 4, parallelCopies: 2, heldBack: 2, landedOnRetry: 1 } } as Job)
+    vi.mocked(getImportPreview).mockResolvedValue({ sample: [] } as never)
+    await userEvent.upload(open(), file('graph.csv', 2048))
+    await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
+
+    expect(await screen.findByText(
+      '3 items were moved under the parent your file gives them, and 4 links to another parent removed.')).toBeInTheDocument()
+    expect(screen.getByText(
+      '2 duplicate relationships, with the same ends and type as one your file matched, are among those deleted.')).toBeInTheDocument()
+    expect(screen.getByText('2 containment rows waited for the rest of the file: on their own they would have closed '
+      + 'a loop or given an item a second parent. 1 of them applied then.')).toBeInTheDocument()
+  })
+
+  it('says an add or update leaves the duplicate relationships it didn’t match, and says nothing of moves it didn’t make', async () => {
+    vi.mocked(importInParts).mockResolvedValue({ jobId: 'j1', branchId: 'br1', sourceUri: 's', status: 'pending' })
+    vi.mocked(pollJob).mockResolvedValue({ jobId: 'j1', jobType: 'ingest', graphId: 'g1', status: 'completed',
+      reconcileMode: 'upsert', summary: { new: 1, updated: 0, unchanged: 5, deleted: 0, invalid: 0,
+        parallelCopies: 1 } } as Job)
+    vi.mocked(getImportPreview).mockResolvedValue({ sample: [] } as never)
+    await userEvent.upload(open(), file('graph.csv', 2048))
+    await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
+
+    expect(await screen.findByText(
+      '1 duplicate relationship, with the same ends and type as one your file matched, was left as it was.')).toBeInTheDocument()
+    expect(screen.queryByText(/moved under the parent/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/waited for the rest of the file/)).not.toBeInTheDocument()
   })
 
   it('says why a row was refused, and shows a note on a row that applied', async () => {
@@ -210,6 +257,25 @@ describe('ImportDialog', () => {
     expect(vi.mocked(importInParts).mock.calls[0][3]).toMatchObject({ identifier: undefined })
   })
 
+  it('keeps a default of a property, then the urn, whole when “A property” is chosen again', async () => {
+    const base = await vi.mocked(getImportSettings)('ws1', 'g1')
+    vi.mocked(getImportSettings).mockResolvedValue({
+      ...base, effective: { ...values, identifier: 'prop.external_id,urn', sources: {} },
+    } as unknown as ImportSettings)
+    vi.mocked(importInParts).mockResolvedValue({ jobId: 'j1', branchId: 'br1', sourceUri: 's', status: 'pending' })
+    vi.mocked(pollJob).mockReturnValue(new Promise<Job>(() => {}))
+    await userEvent.upload(open(), file('graph.csv', 2048))
+    const prop = await screen.findByRole('radio', { name: /A property · default/ })
+    const byUrn = screen.getByRole('checkbox', { name: /Rows without it: find them by their urn/ })
+    expect(byUrn).toBeChecked()
+    await userEvent.click(prop)
+    expect(byUrn).toBeChecked()
+    expect(screen.getByLabelText('Property name')).toHaveValue('external_id')
+    await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
+    // Nothing else chosen: the graph's default, prop.external_id,urn, applies.
+    expect(vi.mocked(importInParts).mock.calls[0][3]).toMatchObject({ identifier: undefined })
+  })
+
   it('matches by a property once it is named, and says one no import matched by yet is indexed first', async () => {
     vi.mocked(importInParts).mockResolvedValue({ jobId: 'j1', branchId: 'br1', sourceUri: 's', status: 'pending' })
     vi.mocked(pollJob).mockReturnValue(new Promise<Job>(() => {}))
@@ -238,6 +304,31 @@ describe('ImportDialog', () => {
     await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
     expect(vi.mocked(importInParts).mock.calls[0][3]).toMatchObject({
       identifier: 'prop.external_id,urn', reconcileMode: 'replace', replaceScope: 'keyed' })
+  })
+
+  it('says a replace that deletes only what holds its property leaves the rest alone, before and after', async () => {
+    vi.mocked(importInParts).mockResolvedValue({ jobId: 'j1', branchId: 'br1', sourceUri: 's', status: 'pending' })
+    vi.mocked(pollJob).mockResolvedValue({ jobId: 'j1', jobType: 'ingest', graphId: 'g1', status: 'completed',
+      branchId: 'br1', identifier: 'prop.external_id', summary: { new: 0, updated: 0, unchanged: 8, deleted: 2,
+        invalid: 0, replaceGuard: { state: 'passed', live: 10, deletes: 2, creates: 0, scope: 'keyed',
+          limits: { minLive: 1000, deleteFraction: 0.5, createFraction: 0.5 },
+          sources: { minLive: 'platform', deleteFraction: 'platform', createFraction: 'platform' } } } } as Job)
+    vi.mocked(getImportPreview).mockResolvedValue({ sample: [] } as never)
+    await userEvent.upload(open(), file('graph.csv', 2048))
+    await userEvent.click(await screen.findByRole('button', { name: /Replace \(authoritative\)/ }))
+    expect(screen.getByText(/items missing from it are deleted/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('radio', { name: /A property/ }))
+    await userEvent.click(screen.getByRole('checkbox', { name: /Delete only items that have this property/ }))
+    expect(screen.getByText(/Removes the items that have this property and aren't in your file/)).toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText('Property name'), 'external_id')
+    expect(screen.getByText("Removes the items that have external_id and aren't in your file; items without it are left alone."))
+      .toBeInTheDocument()
+    expect(screen.queryByText(/items missing from it are deleted/)).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
+    expect(await screen.findByText(/Replace removes the items that have external_id and aren't in your file; items without it are left alone\./))
+      .toBeInTheDocument()
+    expect(screen.queryByText(/Replace removes items not in your file/)).not.toBeInTheDocument()
   })
 
   it('replaces anyway, into the draft its rows are on, once the replace guard refused it', async () => {
@@ -271,6 +362,24 @@ describe('ImportDialog', () => {
     await userEvent.click(screen.getByRole('button', { name: /Find them by their urn/ }))
     expect(vi.mocked(importInParts).mock.calls[1][3]).toMatchObject({
       reconcileMode: 'replace', branchId: 'br_9', identifier: 'prop.MY_UNIQUE_ID,urn', allowMassDelete: false })
+    expect(vi.mocked(importInParts).mock.calls[1][3]?.maxRefusedRows).toBeUndefined()
+  })
+
+  it('offers the same once an import by a property alone completed without those rows', async () => {
+    const refused = { total: 2, byCode: { no_key: 2 }, hints: { by_urn: 2 }, fixes: {}, rows: [] }
+    vi.mocked(importInParts).mockResolvedValue({ jobId: 'j1', branchId: 'br_9', sourceUri: 's', status: 'pending' })
+    vi.mocked(pollJob).mockResolvedValueOnce({ jobId: 'j1', jobType: 'ingest', graphId: 'g1', status: 'completed',
+      branchId: 'br_9', identifier: 'prop.MY_UNIQUE_ID',
+      summary: { new: 5, updated: 0, unchanged: 0, deleted: 0, invalid: 2, refused } } as unknown as Job)
+      .mockReturnValue(new Promise<Job>(() => {}))
+    vi.mocked(getImportPreview).mockResolvedValue({ sample: [] } as never)
+    await userEvent.upload(open(), file('graph.csv', 2048))
+    await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
+    expect(await screen.findByText('5 changes ready to review')).toBeInTheDocument()
+    expect(screen.getByText(/2 of these rows\s+would be found by their urn/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Find them by their urn/ }))
+    expect(vi.mocked(importInParts).mock.calls[1][3]).toMatchObject({
+      reconcileMode: 'upsert', branchId: 'br_9', identifier: 'prop.MY_UNIQUE_ID,urn', allowMassDelete: false })
     expect(vi.mocked(importInParts).mock.calls[1][3]?.maxRefusedRows).toBeUndefined()
   })
 
@@ -309,16 +418,206 @@ describe('ImportDialog', () => {
     await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
     expect(await screen.findByRole('heading', { name: '1 row refused' })).toBeInTheDocument()
     expect(screen.getByText(/give it a urn/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Find them by their urn/ })).not.toBeInTheDocument()
   })
 
-  it('offers no way past a failure the replace guard didn’t make', async () => {
+  it('says a file over the row ceiling plainly, with the ceiling', async () => {
     vi.mocked(importInParts).mockResolvedValue({ jobId: 'j1', branchId: 'br1', sourceUri: 's', status: 'pending' })
     vi.mocked(pollJob).mockResolvedValue({ jobId: 'j1', jobType: 'ingest', graphId: 'g1', status: 'failed',
-      branchId: 'br1', errorMessage: 'Stopped after the file’s first 10,000 rows',
-      summary: { failure: { code: 'identifier_matched_nothing', action: 'identifier' } } } as unknown as Job)
+      errorMessage: 'too_many_rows: This file has more than 200,000 rows, the most one import here may hold.',
+      summary: { failure: { code: 'too_many_rows', action: null, limit: 200000 } } } as unknown as Job)
     await userEvent.upload(open(), file('graph.csv', 2048))
+    await userEvent.click(await screen.findByRole('button', { name: /^Import$/ }))
+    expect(await screen.findByText(/This file has more rows than an import here may carry \(200,000\)\./)).toBeInTheDocument()
+    expect(screen.queryByText(/^too_many_rows/)).not.toBeInTheDocument()
+  })
+
+  it('says a replace whose first rows found almost nothing stopped, and replaces anyway into its draft', async () => {
+    vi.mocked(importInParts).mockResolvedValue({ jobId: 'j1', branchId: 'br_9', sourceUri: 's', status: 'pending' })
+    vi.mocked(pollJob).mockResolvedValueOnce({ jobId: 'j1', jobType: 'ingest', graphId: 'g1', status: 'failed',
+      branchId: 'br_9', identifier: 'prop.external_id', errorMessage: 'Stopped after the file’s first 10,000 rows',
+      summary: { new: 9990, updated: 10, unchanged: 0, deleted: 0, invalid: 0,
+        failure: { code: 'identifier_matched_nothing', action: 'identifier', phase: 'nodes' } } } as Job)
+      .mockReturnValue(new Promise<Job>(() => {}))
+    await userEvent.upload(open(), file('graph.csv', 2048))
+    await userEvent.click(screen.getByText('Replace (authoritative)'))
     await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
     expect(await screen.findByText(/Stopped after the file’s first/)).toBeInTheDocument()
+    expect(screen.getByText(/Its first rows found almost nothing by Property external_id\. Try again with another “Match existing items by”/))
+      .toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Replace anyway/ }))
+    expect(vi.mocked(importInParts).mock.calls[1][3]).toMatchObject({
+      reconcileMode: 'replace', branchId: 'br_9', allowMassDelete: true })
+  })
+
+  it('offers no way past any other failure', async () => {
+    vi.mocked(importInParts).mockResolvedValue({ jobId: 'j1', branchId: 'br1', sourceUri: 's', status: 'pending' })
+    vi.mocked(pollJob).mockResolvedValue({ jobId: 'j1', jobType: 'ingest', graphId: 'g1', status: 'failed',
+      branchId: 'br1', errorMessage: 'The file changed while it was read. Start it again.',
+      summary: { failure: { code: 'integrity', action: 'restart' } } } as unknown as Job)
+    await userEvent.upload(open(), file('graph.csv', 2048))
+    await userEvent.click(screen.getByText('Replace (authoritative)'))
+    await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
+    expect(await screen.findByText(/The file changed while it was read/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Replace anyway/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('ImportDialog · an import already running', () => {
+  const RUNNING: RunningImport = { jobId: 'j9', jobType: 'ingest', graphId: 'g1', branchId: 'br_draft', branchName: 'Import',
+    status: 'running', phase: 'nodes', processed: 4000, total: 10000, startedBy: 'u2', startedByName: 'Grace' }
+  const ticking = (job: Partial<Job>) => vi.mocked(pollJob).mockImplementation(async (_fetcher, opts) => {
+    opts?.onTick?.({ ...RUNNING, ...job } as Job)
+    return new Promise<Job>(() => {})   // still running
+  })
+  function openOn(props: { branchId?: string; jobId?: string; onImported?: () => void } = {}) {
+    const view = render(<ImportDialog wsId="ws1" graphId="g1" onClose={() => {}} {...props} />)
+    unmount = view.unmount
+    return view
+  }
+
+  it('keeps the dialog open while the file uploads, saying closing would stop the upload', async () => {
+    vi.mocked(importInParts).mockImplementation(async () => new Promise(() => {}))   // still uploading
+    const view = openOn()
+    await userEvent.upload(view.container.querySelector('input[type="file"]') as HTMLInputElement, file('graph.csv', 2048))
+    await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
+
+    expect(await screen.findByText(/closing it stops the upload/)).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Close' })).toHaveLength(1)   // no ✕ while it uploads
+    expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled()
+  })
+
+  it('an import it starts is in the tray at once, not at the tray\'s next read a minute later', async () => {
+    // The tray follows the workspace and read it before this import began: nothing was running then.
+    let started = false
+    vi.mocked(listRunningImports).mockImplementation(async (_ws, filter) =>
+      (!filter && started ? [{ ...RUNNING, jobId: 'j1', branchId: 'br1' }] : []))
+    vi.mocked(importInParts).mockImplementation(async () => {
+      started = true
+      return { jobId: 'j1', branchId: 'br1', sourceUri: 's', status: 'pending' }
+    })
+    ticking({ jobId: 'j1', branchId: 'br1' })
+    useBackgroundImports.setState({ running: [], finished: [], shown: [], showing: null })
+    const stop = followImports('ws1')
+    try {
+      await waitFor(() => expect(listRunningImports).toHaveBeenCalledWith('ws1'))
+      const view = openOn()
+      await userEvent.upload(view.container.querySelector('input[type="file"]') as HTMLInputElement, file('graph.csv', 2048))
+      await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
+      expect(await screen.findByText(/You can close this/)).toBeInTheDocument()
+
+      await waitFor(() => expect(useBackgroundImports.getState().running.map((r) => r.jobId)).toEqual(['j1']))
+    } finally {
+      stop()
+    }
+  })
+
+  it('opened on a draft an import is running into, shows that import instead of the form', async () => {
+    vi.mocked(listRunningImports).mockResolvedValue([RUNNING])
+    ticking({})
+    const view = openOn({ branchId: 'br_draft' })
+
+    expect(await screen.findByText('Applying the changes… 4,000 of 10,000 rows')).toBeInTheDocument()
+    expect(listRunningImports).toHaveBeenCalledWith('ws1', { graphId: 'g1', branchId: 'br_draft' })
+    expect(view.container.querySelector('input[type="file"]')).toBeNull()
+    expect(screen.getByText(/You can close this/)).toBeInTheDocument()
+  })
+
+  it('on Published, lists the imports running into the graph, and follows one on asking', async () => {
+    vi.mocked(listRunningImports).mockResolvedValue([
+      RUNNING,
+      { ...RUNNING, jobId: 'j10', branchId: 'br_other', branchName: 'Q3 refresh', status: 'pending', queuedAhead: 1 },
+    ])
+    ticking({})
+    openOn()
+
+    const list = await screen.findByRole('region', { name: 'Imports running into this graph' })
+    expect(list).toHaveTextContent('2 imports are running into this graph')
+    expect(list).toHaveTextContent('Import · started by Grace')
+    expect(list).toHaveTextContent('Q3 refresh')
+    expect(list).toHaveTextContent('Waiting to start…')
+    expect(screen.getByRole('button', { name: /Download a starter template/ })).toBeInTheDocument()   // or start another
+
+    await userEvent.click(screen.getAllByRole('button', { name: 'View progress' })[0])
+    expect(await screen.findByText('Applying the changes… 4,000 of 10,000 rows')).toBeInTheDocument()
+  })
+
+  it('opened on one import, follows it to its end and offers no other import; a good end is reported', async () => {
+    vi.mocked(pollJob).mockResolvedValue({ ...RUNNING, status: 'completed',
+      summary: { new: 3, updated: 1, deleted: 0, unchanged: 0, invalid: 0 } } as Job)
+    vi.mocked(getImportPreview).mockResolvedValue({ sample: [] } as never)
+    const onImported = vi.fn()
+    openOn({ branchId: 'br_draft', jobId: 'j9', onImported })
+
+    expect(await screen.findByText('4 changes ready to review')).toBeInTheDocument()
+    expect(listRunningImports).not.toHaveBeenCalled()
+    expect(screen.queryByText('Import another')).not.toBeInTheDocument()
+    expect(onImported).toHaveBeenCalledTimes(1)
+    expect(onImported).toHaveBeenCalledWith(expect.objectContaining({ new: 3, updated: 1 }))
+  })
+})
+
+/**
+ * The simple files, through the same door: a things CSV and a connections CSV together, read
+ * here, what was recognised said before anything is sent — with the types the graph's data model
+ * lacks — and sent as one NDJSON file of the standard's rows, their types the graph's ids.
+ */
+describe('ImportDialog · the simple files', () => {
+  const THINGS = 'key,type,name\norders,table,Orders\ndaily,Table,Daily sales\ndash,Dashboard,Sales dashboard\n'
+  const CONNECTIONS = 'from,type,to\norders,FEEDS,daily\ndaily,FEEDS,dash\n'
+  const TYPES = {
+    entity: [{ id: 'dataset', name: 'Table' }],
+    relationship: [{ id: 'FEEDS', name: 'Feeds' }],
+  }
+
+  function openWithTypes() {
+    const view = render(<ImportDialog wsId="ws1" graphId="g1" branchId="br_draft" types={TYPES} onClose={() => {}} />)
+    unmount = view.unmount
+    return view.container.querySelector('input[type="file"]') as HTMLInputElement
+  }
+  const csv = (name: string, body: string) => new File([body], name, { type: 'text/csv', lastModified: 1234 })
+
+  it('takes two CSV files at once, says what they hold and the types the graph lacks', async () => {
+    await userEvent.upload(openWithTypes(), [csv('things.csv', THINGS), csv('connections.csv', CONNECTIONS)])
+    const note = await screen.findByRole('note', { name: 'What the import reads' })
+    expect(note).toHaveTextContent('Things and connections files: 3 things, 2 connections')
+    expect(note).toHaveTextContent('This graph’s data model has no Dashboard (things) type')
+    expect(note).not.toHaveTextContent('Table (things)')
+    expect(screen.getByRole('button', { name: 'Remove things.csv' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove connections.csv' })).toBeInTheDocument()
+    // Converted here: there is no format to choose.
+    expect(screen.queryByText('File format')).not.toBeInTheDocument()
+  })
+
+  it('sends them as the standard’s rows, their types matched to the graph’s by id, then by name', async () => {
+    vi.mocked(importInParts).mockResolvedValue({ jobId: 'j1', branchId: 'br_draft', sourceUri: 's', status: 'pending' })
+    vi.mocked(pollJob).mockReturnValue(new Promise<Job>(() => {}))
+    await userEvent.upload(openWithTypes(), [csv('things.csv', THINGS), csv('connections.csv', CONNECTIONS)])
+    await screen.findByRole('note', { name: 'What the import reads' })
+    await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
+
+    const [, , sent, opts] = vi.mocked(importInParts).mock.calls[0]
+    expect(opts).toMatchObject({ format: 'ndjson', branchId: 'br_draft' })
+    expect(sent.name).toBe('things+connections.ndjson')
+    expect(sent.lastModified).toBe(1234)
+    const rows = (await sent.text()).trim().split('\n').map((l) => JSON.parse(l))
+    expect(rows.map((r) => r.entityType ?? r.edgeType)).toEqual(['dataset', 'dataset', 'Dashboard', 'FEEDS', 'FEEDS'])
+    expect(rows[0]).toMatchObject({ kind: 'node', urn: 'urn:playground:orders', displayName: 'Orders' })
+    expect(rows[3]).toEqual({ kind: 'edge', edgeType: 'FEEDS', sourceUrn: 'urn:playground:orders', targetUrn: 'urn:playground:daily' })
+  })
+
+  it('names rows that may be refused, without holding the import', async () => {
+    await userEvent.upload(openWithTypes(), [csv('things.csv', THINGS), csv('connections.csv', `${CONNECTIONS}dash,FEEDS,elsewhere\n`)])
+    expect(await screen.findByRole('note', { name: 'What the import reads' })).toHaveTextContent(
+      '1 row may be refused:connections.csv, line 4 · to: No thing has the key “elsewhere”')
+    expect(screen.getByRole('button', { name: /^Import$/ })).toBeEnabled()
+  })
+
+  it('offers the simple templates too', async () => {
+    globalThis.URL.createObjectURL = vi.fn(() => 'blob:things')
+    globalThis.URL.revokeObjectURL = vi.fn()
+    openWithTypes()
+    await userEvent.click(screen.getByRole('button', { name: 'things.csv' }))
+    expect(triggerBrowserDownload).toHaveBeenLastCalledWith('blob:things', 'things.csv')
   })
 })

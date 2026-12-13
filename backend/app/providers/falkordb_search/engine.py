@@ -47,9 +47,12 @@ from backend.app.providers.falkordb_deep_search import (
     encode_cursor,
     refuse_trace,
 )
-from backend.app.providers.falkordb_provider import search_replica_ceiling_s
+from backend.app.providers.falkordb_provider import (
+    _identity_str, _pinned_identity, search_replica_ceiling_s,
+)
+from backend.common.providers.identity import DEFAULT_IDENTITY_PROPERTY
 from backend.app.providers.falkordb_search.keys import build_sort_spec
-from backend.app.providers.falkordb_search.keys import SortKey, SortSpec
+from backend.app.providers.falkordb_search.keys import SortSpec, identity_key
 from backend.app.providers.falkordb_search.plan import (
     REPLY_ROWS_MAX,
     Context,
@@ -356,7 +359,7 @@ async def execute_count_session(
     hops, hop_params, hop_parts = within_hops(compiler)
     ctx = Context(
         where=where, params={**compiler.params, **hop_params},
-        sort=SortSpec((SortKey("n.urn"),)), containment=_containment(provider),
+        sort=SortSpec((identity_key(),)), containment=_containment(provider),
         max_depth=int(query.scope.max_depth or 12),
         visible=(list(query.scope.visible_urns or [])
                  if query.scope.scope_mode == "visible" else None),
@@ -458,6 +461,7 @@ class _SearchWork:
             self.session.rows = self.ctx.sort.merge(self.session.rows, rows,
                                                     limit=self.session.k)
         for urn, name, label, et, k in tallied:
+            urn = _identity_str(urn)             # keyed as the client asks for it: text
             if urn:
                 add_tally(self.tally, urn, [k, name or "", label or "", {et or "": k}])
 
@@ -614,6 +618,11 @@ def query_identity(query: SearchQuery, scope_hash: str, k: int) -> str:
         "cap": query.options.candidate_cap,
         "k": k,
     }
+    ident = _pinned_identity()
+    if ident != DEFAULT_IDENTITY_PROPERTY:
+        # A mapped identity answers differently (it reaches entities with no urn): a
+        # session from before the mapping changed is never reused under it.
+        payload["identity"] = ident
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha1(canonical.encode("utf-8")).hexdigest()
 
@@ -1067,7 +1076,8 @@ async def _answer(provider, query: SearchQuery, session: Session, pos: int,
     options = query.options
     rows = session.rows[pos:pos + options.page_size]
     remaining = max(_HYDRATE_FLOOR_S, deadline - time.monotonic())
-    hits = await _hydrate_hits(provider, query, [r[-1] for r in rows], timeout_s=remaining)
+    hits = await _hydrate_hits(provider, query, [_identity_str(r[-1]) for r in rows],
+                               timeout_s=remaining)
     path_notes: List[str] = []
     paths_left_out = False
     if hits and options.include_ancestor_path:

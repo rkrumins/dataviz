@@ -11,6 +11,8 @@
  */
 import { stagedChangeColor, type StagedChange, type StagedChangeType } from '@/store/stagedChangesStore'
 import { toPayloadShape } from '@/lib/nodeFields'
+import { formatUrnLabel } from '@/lib/urnLabels'
+import { relationshipLabel } from '@/lib/relationshipLabel'
 import { nodeUpdatePatch, propertiesPatch } from './stagedChangesToOps'
 import type { ChangeStatus } from './changeModel'
 import { fieldLabel, propertyChange as property, type FieldChange } from './fieldDiff'
@@ -31,6 +33,8 @@ export interface ReviewGroup {
   typeId?: string
   /** A relationship's type. */
   edgeType?: string
+  /** A relationship's two ends: by id, named, and typed where the canvas knows. */
+  ends?: RelationshipEndIds
   status: ChangeStatus
   changes: StagedChange[]
   sentence: Sentence
@@ -38,11 +42,22 @@ export interface ReviewGroup {
   revealId?: string
 }
 
+export interface RelationshipEndIds {
+  source: string
+  target: string
+  sourceName?: string
+  targetName?: string
+  sourceType?: string
+  targetType?: string
+}
+
 export interface NameLookup {
   /** An entity's display name by its id or urn (falls back to the id). */
   nameOf: (id: string) => string
   /** An entity's type by its id or urn. */
   typeOf?: (id: string) => string | undefined
+  /** How a reader knows a relationship type (the ontology's name); else it is spelled out. */
+  relationshipName?: (type: string) => string
 }
 
 /** View-layout changes: presentation only, they never touch the data source. */
@@ -53,6 +68,12 @@ const asObj = (v: unknown): Record<string, unknown> =>
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v : undefined)
 
 const labelOf = (d: Record<string, unknown>) => str(d.label) ?? str(d.displayName) ?? str(d.name)
+/** An entity's name for a person to read: the lookup's, or else its id's readable tail — never a
+ *  raw urn. */
+const readable = (nameOf: NameLookup['nameOf'], id: string) => {
+  const name = nameOf(id)
+  return name === id ? formatUrnLabel(id) : name
+}
 
 function statusOf(type: StagedChangeType): ChangeStatus {
   const c = stagedChangeColor(type)
@@ -99,7 +120,8 @@ export function fieldChanges(change: StagedChange): FieldChange[] {
 }
 
 /** The sentence for one change — or its summary, where it carries too little to say more. */
-export function sentenceFor(change: StagedChange, { nameOf }: NameLookup): Sentence {
+export function sentenceFor(change: StagedChange, lookup: NameLookup): Sentence {
+  const nameOf = (id: string) => readable(lookup.nameOf, id)
   const after = asObj(change.after)
   const before = asObj(change.before)
   const id = change.targetUrn ?? change.targetId
@@ -147,10 +169,10 @@ export function sentenceFor(change: StagedChange, { nameOf }: NameLookup): Sente
       if (!e.source || !e.target) break
       const src = { name: nameOf(e.source) }
       const tgt = { name: nameOf(e.target) }
-      const as = e.type ? ` as ${e.type}` : ''
+      const as = e.type ? ` as ${(lookup.relationshipName?.(e.type) ?? relationshipLabel(e.type)).toLowerCase()}` : ''
       if (change.type === 'create_edge') return ['Connected ', src, ' → ', tgt, as]
       if (change.type === 'delete_edge') return ['Disconnected ', src, ' → ', tgt]
-      if (change.type === 'reverse_edge') return ['Reversed ', src, ' → ', tgt, ' — it now runs from ', tgt]
+      if (change.type === 'reverse_edge') return ['Reversed ', src, ' → ', tgt, ' — it now runs from ', tgt, ' to ', src]
       return ['Edited the link ', src, ' → ', tgt]
     }
     default:
@@ -170,6 +192,7 @@ class Group implements ReviewGroup {
   name: string
   typeId?: string
   edgeType?: string
+  ends?: RelationshipEndIds
   status: ChangeStatus
   changes: StagedChange[]
   revealId?: string
@@ -180,6 +203,7 @@ class Group implements ReviewGroup {
     this.name = init.name
     this.typeId = init.typeId
     this.edgeType = init.edgeType
+    this.ends = init.ends
     this.status = init.status
     this.changes = init.changes
     this.revealId = init.revealId
@@ -220,13 +244,19 @@ export function buildReviewGroups(changes: readonly StagedChange[], lookup: Name
     const afterName = str(asObj(c.after).displayName)
       ?? (known !== key ? known : labelOf(asObj(c.after)) ?? labelOf(asObj(c.before)) ?? labelOf(asObj(asObj(asObj(c.before).node).data)))
     const ends = kind === 'edge' ? edgeOf(c) : null
+    const endIds: RelationshipEndIds | undefined = ends?.source && ends.target ? {
+      source: ends.source, target: ends.target,
+      sourceName: readable(lookup.nameOf, ends.source), targetName: readable(lookup.nameOf, ends.target),
+      sourceType: lookup.typeOf?.(ends.source), targetType: lookup.typeOf?.(ends.target),
+    } : undefined
     groups.set(`${kind}:${key}`, new Group({
       key,
       kind,
       name: kind === 'node' ? (afterName ?? lookup.nameOf(key))
-        : ends?.source && ends.target ? `${lookup.nameOf(ends.source)} → ${lookup.nameOf(ends.target)}` : c.summary,
+        : endIds ? `${endIds.sourceName} → ${endIds.targetName}` : c.summary,
       typeId: kind === 'node' ? (str(asObj(c.after).entityType) ?? lookup.typeOf?.(key)) : undefined,
       edgeType: ends?.type,
+      ends: endIds,
       status: statusOf(c.type),
       changes: [c],
       revealId: kind === 'node' && c.type !== 'delete_entity' ? key : undefined,
@@ -235,16 +265,20 @@ export function buildReviewGroups(changes: readonly StagedChange[], lookup: Name
   return [...groups.values()]
 }
 
-/** "3 entities and 2 relationships" — what a review is about, in one phrase. */
-export function describeScope(groups: readonly ReviewGroup[]): string {
-  const n = { node: 0, edge: 0, layout: 0 }
-  for (const g of groups) n[g.kind]++
+/** "2 data changes (every view) and 1 view change (only this view)" — what a review changes, by
+ *  kind: the data (entities and relationships, reaching `dataReach`), or only this view's layout. */
+export function describeScope(groups: readonly ReviewGroup[], dataReach = 'every view'): string {
+  let data = 0
+  let view = 0
+  for (const g of groups) {
+    if (g.kind === 'layout') view++
+    else data++
+  }
   const parts = [
-    n.node && `${n.node.toLocaleString()} ${n.node === 1 ? 'entity' : 'entities'}`,
-    n.edge && `${n.edge.toLocaleString()} ${n.edge === 1 ? 'relationship' : 'relationships'}`,
-    n.layout && `${n.layout.toLocaleString()} layout ${n.layout === 1 ? 'change' : 'changes'}`,
+    data && `${data.toLocaleString()} data ${data === 1 ? 'change' : 'changes'} (${dataReach})`,
+    view && `${view.toLocaleString()} view ${view === 1 ? 'change' : 'changes'} (only this view)`,
   ].filter(Boolean) as string[]
-  return parts.length <= 1 ? (parts[0] ?? 'nothing') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
+  return parts.join(' and ') || 'nothing'
 }
 
 /** A title for the publish, from what was changed: "Update owner on Orders and 2 more". */

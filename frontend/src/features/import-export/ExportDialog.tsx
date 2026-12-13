@@ -10,16 +10,24 @@
  * export is then prepared on the server, up to 50 GB, with its progress shown, and downloaded by
  * itself once ready (a download the browser can resume), wherever the person is by then: closed,
  * the dialog hands it to the export tray (`backgroundExports`), and opened again it shows it once
- * more. It can be cancelled while it is prepared. One without version control exports its live
- * graph, downloaded as the server reads it, in view and edit mode alike: a cold copy, importable
- * later into one with version control.
+ * more. It can be cancelled while it is prepared, and it can hold only some of the data source's
+ * entity types. Tried again after it failed to start, it sends the same key, so the server answers
+ * with any job that start made rather than start another. One without version control exports its
+ * live graph, downloaded as the server reads it, in view and edit mode alike: a cold copy, importable
+ * later into one with version control. Either way each entity can say where it sits (its parent
+ * and path, as the canvas nests it): informational columns, which importing the file back skips.
+ * Off until the person turns it on, so a file reads as it always has to whatever consumes it; their
+ * choice is remembered for the next export (`exportWithPath`).
  */
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
-  AlertTriangle, ArrowRight, CheckCircle2, Database, Download, FileDown, GitCompareArrows,
+  AlertTriangle, ArrowRight, CheckCircle2, Database, Download, FileDown, FolderTree, GitCompareArrows,
   Info, Layers, Loader2, RefreshCw, X,
 } from 'lucide-react'
-import { cn } from '@/lib/utils'
+import { cn, generateId } from '@/lib/utils'
+import { usePersonaMode } from '@/store/persona'
+import { usePreferencesStore } from '@/store/preferences'
+import { useSchemaStore } from '@/store/schema'
 import { Backdrop } from '@/components/ui/Backdrop'
 import {
   createExport, exportStreamUrl, planExport, triggerBrowserDownload,
@@ -32,6 +40,7 @@ import {
 import { CancelExport } from './CancelExport'
 import { ExportProgressPanel } from './ExportProgress'
 import { prettyBytes } from './format'
+import { PathOption } from './PathOption'
 
 export interface ExportDialogProps {
   wsId: string
@@ -90,6 +99,20 @@ export function ExportDialog({
   const [scope, setScope] = useState<'view' | 'all'>(viewId && !live ? 'view' : 'all')
   const [source, setSource] = useState<'branch' | 'published'>(branchId && !live ? 'branch' : 'published')
   const [newProps, setNewProps] = useState('')
+  const [types, setTypes] = useState<string[]>([])
+  // The data source's entity types, from its schema as the canvas loaded it: an export of it, or
+  // of a view, can hold only some of them.
+  const entityTypes = useSchemaStore((s) =>
+    (s.lastLoadedScopeKey === `${wsId}/${dataSourceId}` ? s.schema?.entityTypes : undefined))
+  const typeChoice = !live && !picked && entityTypes?.length ? entityTypes : []
+  const chosen = typeChoice.length ? types : []
+  // One key per export asked for. Tried again after it failed to start (the answer lost, though
+  // the server may have started it), the same export sends the same key, and the server answers
+  // with the job it started rather than start a second. Once one has started, the next gets a new key.
+  const attempt = useRef<{ choice: string; key: string } | null>(null)
+  // Where each entity sits, as the canvas shows it: the person's own remembered choice, off at first.
+  const withPath = usePreferencesStore((s) => s.exportWithPath)
+  const setWithPath = usePreferencesStore((s) => s.setExportWithPath)
   const [phase, setPhase] = useState<Phase>(earlier ? 'server' : 'choose')
   const [plan, setPlan] = useState<ExportPlan | null>(null)
   const [fileName, setFileName] = useState(earlier?.fileName ?? '')
@@ -113,6 +136,7 @@ export function ExportDialog({
       branchId: onDraft ? branchId : undefined,
       asOfSeq: pastRevision ?? undefined,
       ...(picked ? { ids: picked, withChildren: true } : {}),
+      ...(chosen.length ? { types: chosen } : {}),
     }
     try {
       const planned = await planExport(target, fmt)
@@ -123,25 +147,31 @@ export function ExportDialog({
         onDraft ? 'draft' : undefined, pastRevision != null ? `revision-${pastRevision}` : undefined])
       const props = SPREADSHEETS.includes(fmt)
         ? newProps.split(',').map((s) => s.trim()).filter(Boolean) : []
-      // Recorded when the export starts. Format and scope, never the property list: those
-      // are the user's column names.
+      // Recorded when the export starts. Format and scope, never the property list or the types
+      // (how many, not which): those are the user's own names.
       recordEvent('graph.export', {
         format: fmt,
         scope: picked ? 'selection' : inView ? 'view' : 'graph',
         source: live ? 'live' : onDraft ? 'branch' : 'published',
+        ...(chosen.length ? { types: chosen.length } : {}),
       })
       if (!graphId) {
         // The browser saves the live graph as the server reads it: nothing is held in this page.
-        triggerBrowserDownload(exportStreamUrl(target, fmt, { props, filename: stem }), `${stem}.${fmt}`)
+        triggerBrowserDownload(exportStreamUrl(target, fmt, { props, filename: stem, withPath }), `${stem}.${fmt}`)
         setFileName(`${stem}.${fmt}`)
         setPhase('started')
         return
       }
       // The server's workers write the file, and the browser downloads it once it's ready, wherever
       // the person is in the app by then.
-      const created = await createExport(target, fmt, { props, filename: stem })
+      const opts = { props, filename: stem, withPath }
+      const choice = JSON.stringify([target, fmt, opts])
+      if (attempt.current?.choice !== choice) attempt.current = { choice, key: generateId('export') }
+      const created = await createExport(target, fmt, opts, attempt.current.key)
+      attempt.current = null
       const what = [...new Set([dataSourceName, inView ? viewName : undefined,
         picked ? `${picked.length === 1 ? '1 entity' : `${count(picked.length)} entities`} and what is inside` : undefined,
+        chosen.map((id) => typeChoice.find((t) => t.id === id)?.name ?? id).join(', '),
       ].filter(Boolean))].join(' · ')
       trackExport({
         jobId: created.jobId, kind: 'data', wsId, graphId, fileName: `${stem}.${fmt}`,
@@ -206,7 +236,9 @@ export function ExportDialog({
             <ChooseStep format={format} setFormat={setFormat} scope={scope} setScope={setScope}
               hasView={!!viewId && !live && !picked} picked={picked?.length ?? 0}
               source={source} setSource={setSource} hasBranch={!!branchId && !live}
-              live={live} newProps={newProps} setNewProps={setNewProps} />
+              live={live} newProps={newProps} setNewProps={setNewProps}
+              withPath={withPath} setWithPath={setWithPath}
+              entityTypes={typeChoice} types={chosen} setTypes={setTypes} />
           )}
           {view === 'checking' && (
             <div className="px-8 py-16 flex flex-col items-center gap-4">
@@ -267,7 +299,7 @@ export function ExportDialog({
           )}
           {view === 'empty' && (
             <Outcome tone="info" title="Nothing to export">
-              <p>{emptyReason(plan, { inView, onDraft, picked: !!picked })}</p>
+              <p>{emptyReason(plan, { inView, onDraft, picked: !!picked, types: chosen.length })}</p>
             </Outcome>
           )}
           {view === 'limit' && plan && (
@@ -345,14 +377,19 @@ export function ExportDialog({
 }
 
 /** Why an export holds nothing, in the terms the user chose it in. */
-function emptyReason(plan: ExportPlan | null, { inView, onDraft, picked }: {
+function emptyReason(plan: ExportPlan | null, { inView, onDraft, picked, types }: {
   inView: boolean; onDraft: boolean; picked: boolean
+  /** How many entity types were chosen; 0 for every type. */
+  types: number
 }): string {
   const where = onDraft ? 'your draft' : 'this data source'
   if (picked) return `None of what you selected is in ${where}, so there is nothing to export.`
   if (inView && plan?.view && plan.view.placements > 0 && plan.view.found === 0) {
     const n = plan.view.placements
     return `None of the ${count(n)} ${n === 1 ? 'entity' : 'entities'} this view places ${n === 1 ? 'is' : 'are'} in ${where}, so there is nothing to export.`
+  }
+  if (types) {
+    return `${inView ? 'Nothing this view places' : `Nothing in ${where}`} is of the ${types === 1 ? 'type' : 'types'} you chose, so there is nothing to export.`
   }
   return `${onDraft ? 'Your draft' : 'This data source'} has no entities yet, so there is nothing to export.`
 }
@@ -379,7 +416,7 @@ function Outcome({ tone, title, children }: {
 }
 
 // ── choose (two columns: guide | scope + format) ─────────────────────────────
-function ChooseStep({ format, setFormat, scope, setScope, hasView, picked, source, setSource, hasBranch, live, newProps, setNewProps }: {
+function ChooseStep({ format, setFormat, scope, setScope, hasView, picked, source, setSource, hasBranch, live, newProps, setNewProps, withPath, setWithPath, entityTypes, types, setTypes }: {
   format: ImportFormat; setFormat: (f: ImportFormat) => void
   scope: 'view' | 'all'; setScope: (s: 'view' | 'all') => void; hasView: boolean
   /** How many entities were chosen on the canvas; 0 when the export isn't of a selection. */
@@ -387,7 +424,12 @@ function ChooseStep({ format, setFormat, scope, setScope, hasView, picked, sourc
   source: 'branch' | 'published'; setSource: (s: 'branch' | 'published') => void; hasBranch: boolean
   live: boolean
   newProps: string; setNewProps: (s: string) => void
+  withPath: boolean; setWithPath: (on: boolean) => void
+  /** The entity types the export can be narrowed to; none when it can't be. */
+  entityTypes: { id: string; name: string }[]
+  types: string[]; setTypes: (types: string[]) => void
 }) {
+  const technical = usePersonaMode() === 'technical'
   return (
     <div className="grid md:grid-cols-2">
       {/* Left — what you're exporting */}
@@ -399,6 +441,7 @@ function ChooseStep({ format, setFormat, scope, setScope, hasView, picked, sourc
         <ul className="space-y-3">
           <Feature icon={<Database className="w-4 h-4" />} title="Entities & relationships" body={picked
             ? 'What you selected and everything inside it, with full properties, and the relationships among them.'
+            : types.length ? 'The entities of the types you chose, with full properties, and the relationships among them.'
             : hasView ? "Everything in your chosen scope, with full properties." : "All nodes and edges, with their full properties."} />
           {live ? (
             <Feature icon={<Layers className="w-4 h-4" />} title="A cold copy" body="Each row carries its entity's URN, so importing the file into a data source with version control matches it there." />
@@ -407,6 +450,11 @@ function ChooseStep({ format, setFormat, scope, setScope, hasView, picked, sourc
               <Feature icon={<Layers className="w-4 h-4" />} title="Locked identity columns" body="entity_id / urn travel with each row so a re-import matches the right items — no duplicates." />
               <Feature icon={<GitCompareArrows className="w-4 h-4" />} title="A re-importable backup" body="Restore this data source, or import into a new one to clone it. Round-trips losslessly." />
             </>
+          )}
+          {withPath && (
+            <Feature icon={<FolderTree className="w-4 h-4" />} title="Where each entity sits" body={technical
+              ? 'Its parent and path, by name and by URN, as the canvas nests it. Informational: an import skips them.'
+              : 'Its parent and every container above it, as you see them on the canvas. Skipped when you import the file back.'} />
           )}
           <Feature icon={<Download className="w-4 h-4" />} title="Any size" body={live
             ? 'The file downloads while it is written, so even a very large graph needs no waiting for it to be built first.'
@@ -463,6 +511,31 @@ function ChooseStep({ format, setFormat, scope, setScope, hasView, picked, sourc
             </div>
           </div>
         )}
+        {entityTypes.length > 0 && (
+          <div>
+            <label className="block text-xs font-medium text-ink-secondary mb-2">
+              Only these types <span className="text-ink-muted font-normal">(optional)</span>
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {entityTypes.map((t) => {
+                const on = types.includes(t.id)
+                return (
+                  <button key={t.id} type="button" aria-pressed={on}
+                    onClick={() => setTypes(on ? types.filter((id) => id !== t.id) : [...types, t.id])}
+                    className={cn('px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors duration-150',
+                      on ? 'border-indigo-500 bg-indigo-50/50 dark:bg-indigo-950/20 text-ink'
+                        : 'border-glass-border text-ink-muted hover:border-glass-border-hover')}>
+                    {t.name}
+                  </button>
+                )
+              })}
+            </div>
+            <p className="text-[11px] text-ink-muted mt-1.5">
+              {types.length ? 'A relationship comes too when both its ends are of these types.'
+                : 'None chosen: every type.'}
+            </p>
+          </div>
+        )}
         <div>
           <label className="block text-xs font-medium text-ink-secondary mb-2">Choose a format</label>
           <div className="space-y-2">
@@ -482,6 +555,8 @@ function ChooseStep({ format, setFormat, scope, setScope, hasView, picked, sourc
             ))}
           </div>
         </div>
+
+        <PathOption on={withPath} onChange={setWithPath} technical={technical} />
 
         {SPREADSHEETS.includes(format) && (
         <div>

@@ -6,12 +6,22 @@
  * it joins (each a click away, on the same back/forward trail as the entity
  * drawer), when and by whom it was created and last changed, its properties,
  * and its full revision history. A line that stands for several shows the
- * connection and lists them.
+ * connection and lists them. Several relationships — a connection's, the Edge
+ * Explorer's selection, a Connections search's picked rows — are compared and
+ * edited as one (`MultiRelationshipView`).
  *
  * Raw lineage relationships — the ones a graph's owners author and keep — can
  * be edited (properties), reversed and deleted, in a draft, staged like every
- * other canvas edit. Roll-ups, hierarchy links and non-lineage types are shown
- * read-only, and say why.
+ * other canvas edit; on the published graph, "Edit in a draft" sits in the
+ * drawer's top line. A hierarchy link or a relationship of another kind has its
+ * properties edited the same way, and only those; a roll-up is read-only, and
+ * says why. One not saved yet — drawn, or reversed — is given properties as it
+ * is made, and one deleted in the draft is restored from here. Edited, the
+ * fields its type defines are held up as an entity's are: each typed as it is
+ * defined, their allowed values a click away, a value publishing would refuse
+ * said where it is, and a required one it has no value for a row to add. A
+ * property its type has no field for is made one from its row ("Make this a
+ * field", `PromoteRelationshipFieldDialog`), by who may edit the semantic layer.
  *
  * Details come from the drawer's own read (`useRelationshipRecord`), never the
  * canvas copy: canvas edges carry no properties and, from a trace, not even the
@@ -21,7 +31,7 @@
  * the drawer asks first.
  */
 import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { AlertCircle, ArrowLeftRight, Code, Crosshair, Eye, FileText, History, Info, Pencil, Trash2, Waypoints } from 'lucide-react'
+import { AlertCircle, ArrowLeftRight, Code, Crosshair, Eye, FileText, History, Info, ListChecks, Pencil, Trash2, Waypoints } from 'lucide-react'
 import { useCanvasStore, type DrawerEdgeTarget, type LineageNode } from '@/store/canvas'
 import { useStagedChangesStore } from '@/store/stagedChangesStore'
 import { stagedIndexOf } from '@/store/stagedIndex'
@@ -32,27 +42,48 @@ import { useRelationshipRecord } from '@/hooks/useRelationshipRecord'
 import { edgeKind } from '@/services/ontologyPreflightService'
 import { useEntitySummary } from '@/features/versioning/hooks/useVersioning'
 import { useEntityBaseline } from '@/features/versioning/hooks/useEntityBaseline'
+import { isGhostEdge } from '@/features/versioning/canvas/deletionGhosts'
+import { useRestoreGhost } from '@/features/versioning/canvas/useRestoreGhost'
+import { EDGE_ENVELOPE_KEYS } from '@/components/canvas/property-manager/op/opModel'
+import { PromoteRelationshipFieldDialog } from '@/components/canvas/property-manager/PromoteFieldDialog'
+import { storedKindOf } from '@/components/canvas/property-manager/propertyValueTypes'
+import { useWorkspacesStore } from '@/store/workspaces'
+import { useOntologyDefinition } from '@/hooks/useOntologyDefinition'
+import { useSemanticLayerAccess } from '@/features/ontology/lib/useSemanticLayerAccess'
+import type { HeldByEdge } from '@/hooks/useCanvasInteractions'
 import { userProperties } from '@/lib/nodeFields'
+import { fieldWarning, governedFields, inputTypeOf, isPropertyField } from '@/lib/fieldRules'
+import { cn } from '@/lib/utils'
+import type { EntityFieldDefinition } from '@/types/schema'
+import { stageEdgeEdits } from '@/features/versioning/model/stageEdgeEdit'
 import { EntityChangeDigest } from './entity/EntityChangeDigest'
+import { SchemaFieldInputs } from './entity/EntityEditTab'
 import { EntityHistory } from '@/features/versioning/components/EntityHistory'
+import { RelationshipWatchButton } from '@/features/versioning/components/WatchButtons'
 import { edgeIndexOf } from '@/lib/storeIndex'
 import { Button } from '@/components/ui/Button'
+import { HoverTip } from '@/components/ui/HoverTip'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { SkeletonText } from '@/components/ui/Skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs'
 import { Section } from './DrawerSection'
-import { PropertyEditor } from './PropertyEditor'
+import { PropertyEditor, type MakeField, type PropertyEditorProps } from './PropertyEditor'
+import { AllowedValuePicker, FieldNote } from './property/FieldGovernance'
+import { InlineValue } from './property/InlineValue'
 import { PanelErrorBoundary } from './PanelErrorBoundary'
 import { useDrawerHistoryScope } from './useDrawerHistoryScope'
 import { DrawerBody, DrawerFooter, DrawerFrame, DrawerHeader, DrawerShell } from './shell/DrawerShell'
-import { DrawerTopBar, KindBadge } from './shell/DrawerTopBar'
+import { DrawerTopBar, EditInDraftButton, KindBadge } from './shell/DrawerTopBar'
 import { DrawerActivity } from './shell/DrawerActivity'
 import { CopyableId, EntityRef } from './shell/EntityRef'
 import { JsonView } from './shell/JsonView'
 import { StageBar } from './shell/StageBar'
 import { ConnectionView } from './relationship/ConnectionView'
+import { MultiRelationshipView } from './relationship/multi/MultiRelationshipView'
 import { Bridge, DetailRow, DetailList, Notice, TypeChip } from './relationship/RelationshipParts'
 import { useEndpoints, useOpenEndpoint } from './relationship/useEndpoints'
+import { useEndpointPaths } from './relationship/useEndpointPaths'
+import { useEdgePropertySuggestions } from './relationship/useEdgePropertySuggestions'
 import { KIND_COPY, openInEdgeExplorer, relationshipCopy } from './relationship/relationshipModel'
 
 interface RelationshipDrawerProps {
@@ -68,14 +99,19 @@ interface RelationshipDrawerProps {
   onLocateMany?: (nodeIds: string[]) => void | Promise<void>
   /** Stage the deletion of a canvas edge — the canvas's own delete. */
   onDeleteEdge?: (canvasEdgeId: string) => void
-  /** Stage the reversal of a canvas edge — the canvas's own reverse. */
-  onReverseEdge?: (canvasEdgeId: string) => void
+  /** Stage the reversal of a canvas edge — the canvas's own reverse — with what it holds (the drawer's
+   *  read: the canvas line carries none). */
+  onReverseEdge?: (canvasEdgeId: string, held: HeldByEdge) => void
   /** Open a draft, so a relationship on the published graph can be changed. */
   onStartEditing?: () => void
 }
 
 type RelationshipTarget = Extract<DrawerEdgeTarget, { kind: 'relationship' }>
 type ViewMode = 'view' | 'edit' | 'json'
+
+/** Why a relationship on the published graph is read-only: "Edit in a draft"'s tip — or a notice
+ *  where the canvas can't open one. */
+const PUBLISHED = 'Published — open a draft to change this relationship'
 
 const closeDrawer = () => useCanvasStore.getState().requestDrawerMove(() => {
   const s = useCanvasStore.getState()
@@ -96,9 +132,22 @@ export const RelationshipDrawer = memo(function RelationshipDrawer(props: Relati
 
   if (!target) return null
   return (
-    <DrawerFrame panel="relationship-drawer" label="Relationship details">
+    <DrawerFrame panel="relationship-drawer" label="Relationship details" comparing={target.kind === 'relationships'}>
       {target.kind === 'relationship' ? (
         <RelationshipPanel key={`r:${target.id}`} {...props} target={target} onClose={closeDrawer} />
+      ) : target.kind === 'relationships' ? (
+        // A comparison of many relationships that fails to draw leaves the drawer, and the canvas, standing.
+        <PanelErrorBoundary key={`m:${target.id}`} onClose={closeDrawer}>
+          <MultiRelationshipView
+            target={target}
+            onClose={closeDrawer}
+            canEdit={props.canEdit}
+            writesLocked={props.writesLocked}
+            resolveNode={props.resolveNode}
+            onLocateMany={props.onLocateMany}
+            onStartEditing={props.onStartEditing}
+          />
+        </PanelErrorBoundary>
       ) : (
         <ConnectionView
           key={`c:${target.id}`}
@@ -138,14 +187,43 @@ function RelationshipPanel({
   // ── The relationship itself: the drawer's own read, else what the canvas knows ──
   const { record, entityId, unsaved, isLoading: recordLoading, isError: recordError, refetch } = useRelationshipRecord(target)
   const canvasEdge = useCanvasStore((s) => edgeIndexOf(s.edges).get(target.id))
+  // Deleted in this draft and saved: its ghost stands on the canvas until the draft is published.
+  const ghost = !!canvasEdge && isGhostEdge(canvasEdge)
+  // Not saved yet — drawn, or reversed: what it is given rides on the change that makes it.
+  const created = useStagedChangesStore((s) => {
+    const c = unsaved ? stagedIndexOf(s.changes).last.get(target.id)?.change : undefined
+    return c?.type === 'create_edge' || c?.type === 'reverse_edge' ? c : undefined
+  })
+  const createdAfter = created?.after as { properties?: Record<string, unknown>; confidence?: number } | undefined
   const type = record?.edgeType ?? target.edgeType
   const kind = edgeKind(type, relationshipTypes, containmentTypes)
   const copy = relationshipCopy(type, relationshipTypes)
   const color = useEdgeVisual(type).strokeColor
-  const confidence = record?.confidence ?? canvasEdge?.data?.confidence
+  // The fields of its type a publish judges: edited, their rows offer the allowed values and warn
+  // of a value publishing would refuse.
+  const declaredType = relationshipTypes.find((r) => r.id.toLowerCase() === type.toLowerCase())
+  const typeFields = declaredType?.fields
+  const typeLabel = `${copy.label} relationships`
+  const governed = useMemo(() => {
+    const fields = governedFields(typeFields, true)
+    return fields.size ? { fields, typeLabel, edges: true } : null
+  }, [typeFields, typeLabel])
+  const required = useMemo(() => [...(governed?.fields.values() ?? [])].filter((f) => f.required), [governed])
+  const confidence = record?.confidence ?? createdAfter?.confidence ?? canvasEdge?.data?.confidence
+
+  // ── A property made a field of its type, in the semantic layer — by who may edit the layer ──
+  const layerId = useWorkspacesStore((s) => s.getActiveDataSource()?.ontologyId ?? null)
+  const canEditLayer = useSemanticLayerAccess(useOntologyDefinition(layerId).ontology).canEdit
+  const [promoting, setPromoting] = useState<string | null>(null)
+  const makeField = useMemo<MakeField | null>(() => {
+    if (!canEditLayer || kind === 'rollup' || !declaredType) return null
+    const fieldIds = new Set((declaredType.fields ?? []).map((f) => f.id))
+    return { offered: (key) => !fieldIds.has(key) && !EDGE_ENVELOPE_KEYS.has(key), onSelect: setPromoting, typeLabel }
+  }, [canEditLayer, kind, declaredType, typeLabel, setPromoting])
 
   const ids = useMemo(() => [target.source, target.target], [target.source, target.target])
   const endpoints = useEndpoints(ids, resolveNode)
+  const paths = useEndpointPaths(ids)
   const source = endpoints.get(target.source)!
   const dest = endpoints.get(target.target)!
   const opener = useOpenEndpoint(onFocusNode, resolveNode)
@@ -175,14 +253,20 @@ function RelationshipPanel({
     () => (stored?.edge.properties ?? record?.properties ?? {}) as Record<string, unknown>, [stored, record])
   const baseVersion = stored?.version ?? record?.version
   const shownProps = useMemo(
-    () => ((pendingEdit?.after as { properties?: Record<string, unknown> } | undefined)?.properties) ?? storedProps,
-    [pendingEdit, storedProps],
+    () => ((pendingEdit?.after as { properties?: Record<string, unknown> } | undefined)?.properties)
+      ?? createdAfter?.properties ?? storedProps,
+    [pendingEdit, createdAfter, storedProps],
   )
   // In a draft, what is published (main where the draft began): its properties then say what the
   // draft changed, saved or not yet — as an entity's do.
   const baseline = useEntityBaseline(versioningEnabled ? scope : {}, unsaved ? null : entityId)
   const publishedProps = useMemo(
     () => (baseline ? userProperties(baseline.published.properties) : undefined), [baseline])
+  // The required fields it holds no key for — one removed is listed as removed, with Restore. New
+  // in the draft, publishing refuses it until each has a value.
+  const missingIn = (props: Record<string, unknown>) =>
+    required.filter((f) => !(f.id in props) && !(publishedProps && f.id in publishedProps))
+  const refusedNew = unsaved || baseline?.status === 'added'
   const unsavedFields = useMemo(() => {
     if (!pendingEdit) return 0
     const b = ((pendingEdit.before as { properties?: Record<string, unknown> } | undefined)?.properties) ?? {}
@@ -192,31 +276,43 @@ function RelationshipPanel({
   }, [pendingEdit])
 
   // ── Can this relationship be changed here? ──
-  const editable = kind === 'lineage' && !unsaved && !writesLocked && versioningEnabled && editModeEnabled
-    && canEdit && !!record && tracked && !pendingDelete
+  // Its properties, on every kind but a roll-up (the aggregation job's); reversed and deleted, only
+  // lineage. One not saved yet has nothing stored, nor a history, to be checked against.
+  const editable = kind !== 'rollup' && !writesLocked && versioningEnabled && editModeEnabled && canEdit
+    && !pendingDelete && (unsaved ? !!created : !!record && tracked)
+  // The fields of its type, each edited as its type in Edit — optional ones too.
+  const schemaFields = useMemo(() => (typeFields ?? []).filter((f) => isPropertyField(f, true)), [typeFields])
+  const restoreGhost = useRestoreGhost()
+  const restore = ghost && canEdit && !writesLocked ? () => { void restoreGhost(canvasEdge!.id) } : undefined
   const openReview = () => useStagedChangesStore.getState().openReviewPanel()
-  const readOnlyNotice = ((): { tone: 'info' | 'warn'; text: string; action?: { label: string; onClick: () => void } } | null => {
-    if (kind !== 'lineage') return { tone: 'info', text: KIND_COPY[kind].readOnly! }
+  const readOnly = ((): { tone: 'info' | 'warn'; text: string; action?: { label: string; onClick: () => void }; draft?: boolean } | null => {
+    if (ghost) {
+      return { tone: 'warn', text: 'Deleted in this draft — it goes once the draft is published. Restore brings it back as it was.',
+        action: restore && { label: 'Restore', onClick: restore } }
+    }
+    if (kind === 'rollup') return { tone: 'info', text: KIND_COPY.rollup.readOnly! }
     if (unsaved) {
-      return { tone: 'warn', text: 'Not saved yet — save your changes to add properties and see its history.', action: { label: 'Review & Save', onClick: openReview } }
+      // What it will need before it is published, said while it is made — as a new entity's fields are.
+      const needs = required.length > 0
+        ? ` ${typeLabel} need ${required.map((f) => f.name || f.id).join(', ')} before they can be published.` : ''
+      return { tone: 'warn', text: `Not saved yet — save your changes to see its history.${needs}`, action: { label: 'Review & Save', onClick: openReview } }
     }
     if (pendingDelete) {
       return { tone: 'warn', text: 'Deletion staged — it is removed when you save, or discard it in Review.', action: { label: 'Review', onClick: openReview } }
     }
     if (writesLocked) return { tone: 'info', text: 'Read-only while tracing.' }
     if (!versioningEnabled || !editModeEnabled) return null
-    if (!canEdit) {
-      return {
-        tone: 'info',
-        text: 'Published — open a draft to change this relationship.',
-        ...(onStartEditing ? { action: { label: 'Open a draft', onClick: onStartEditing } } : {}),
-      }
-    }
+    if (!canEdit) return { tone: 'info', text: `${PUBLISHED}.`, draft: true }
     if (recordLoading || (historyOn && summaryQ.isLoading)) return null
     if (!record) return { tone: 'warn', text: 'This relationship could not be found in the graph, so it can’t be edited here.' }
     if (historyOn && !tracked) return { tone: 'info', text: 'Not under version control yet, so it can’t be edited here.' }
-    return null
+    // A hierarchy link or another kind: what is not changed here, beside its properties.
+    const note = KIND_COPY[kind].readOnly
+    return note ? { tone: 'info', text: note } : null
   })()
+  // On the published graph, the way to a draft is in the top line, and its tip says why.
+  const offerDraft = !!readOnly?.draft && !!onStartEditing
+  const readOnlyNotice = offerDraft ? null : readOnly
 
   // ── View / edit state ──
   const [mode, setMode] = useState<ViewMode>('view')
@@ -250,23 +346,27 @@ function RelationshipPanel({
     setHasChanges(false)
     setMode('view')
   }
+  // Edit's typed fields change the draft as the property list does; "Stage changes" stages it.
+  const editDraft = (update?: (d: Record<string, unknown>) => Record<string, unknown>) => {
+    if (!update) return
+    setDraft(update)
+    setHasChanges(true)
+    setJustStaged(false)
+  }
 
   const stagedTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(stagedTimer.current), [])
+  // What was read, and its token — the diff base for the save and its concurrency check. A later
+  // re-stage keeps the first one (`stageEdgeEdits`).
+  const editOf = (after: Record<string, unknown>) => ({
+    edgeId: entityId!,
+    current: { properties: storedProps, ...(baseVersion ? { version: baseVersion } : {}) },
+    after,
+    summary: `Edit relationship '${source.name}' → '${dest.name}'`,
+  })
   const stage = () => {
-    if (!record || !entityId || !hasChanges) return
-    useStagedChangesStore.getState().stageOrReplace(
-      (c) => c.type === 'edit_edge' && c.targetId === entityId,
-      {
-        type: 'edit_edge',
-        targetId: entityId,
-        // What was read, and its token — the diff base for the save and its concurrency check.
-        // A later re-stage keeps the first one.
-        before: { properties: storedProps, ...(baseVersion ? { version: baseVersion } : {}) },
-        after: { properties: draft },
-        summary: `Edit relationship '${source.name}' → '${dest.name}'`,
-      },
-    )
+    if ((!record && !created) || !entityId || !hasChanges) return
+    stageEdgeEdits([editOf(draft)])
     setHasChanges(false)
     setMode('view')
     setJustStaged(true)
@@ -278,32 +378,21 @@ function RelationshipPanel({
   // to the properties as read, nothing is left staged.
   const [addingInline, setAddingInline] = useState(false)
   const stageInline = (next: Record<string, unknown>) => {
-    if (!record || !entityId) return
-    const store = useStagedChangesStore.getState()
-    const isThis = (c: { type: string; targetId?: string }) => c.type === 'edit_edge' && c.targetId === entityId
-    if (JSON.stringify(next) === JSON.stringify(storedProps)) {
-      const existing = store.changes.find(isThis)
-      if (existing) store.replace(existing, null)
-      return
-    }
-    store.stageOrReplace(isThis, {
-      type: 'edit_edge',
-      targetId: entityId,
-      before: { properties: storedProps, ...(baseVersion ? { version: baseVersion } : {}) },
-      after: { properties: next },
-      summary: `Edit relationship '${source.name}' → '${dest.name}'`,
-    })
+    if ((!record && !created) || !entityId) return
+    stageEdgeEdits([editOf(next)])
   }
 
   const canDelete = !!onDeleteEdge && kind === 'lineage' && !writesLocked && !!canvasEdge
-    && canvasEdge.id === entityId && !pendingDelete
+    && canvasEdge.id === entityId && !pendingDelete && !ghost
   const deleteRelationship = () => useCanvasStore.getState().requestDrawerMove(() => {
     onDeleteEdge!(canvasEdge!.id)
     useCanvasStore.getState().closeNodeDrawer()
   })
-  const canReverse = !!onReverseEdge && editable && canvasEdge?.id === entityId
+  const canReverse = !!onReverseEdge && editable && !unsaved && kind === 'lineage' && canvasEdge?.id === entityId
+  // Saved as a new relationship, pointing the other way, with what this one holds as shown — its
+  // staged edit too.
   const reverseRelationship = () => useCanvasStore.getState().requestDrawerMove(() => {
-    onReverseEdge!(canvasEdge!.id)
+    onReverseEdge!(canvasEdge!.id, { properties: shownProps, ...(typeof confidence === 'number' ? { confidence } : {}) })
     useCanvasStore.getState().closeNodeDrawer()
   })
 
@@ -321,8 +410,11 @@ function RelationshipPanel({
   const removedSome = !!publishedProps && Object.keys(publishedProps).some((k) => !(k in shownProps))
   const sectionsKey = `edge:${type}`
   const editing = shownMode === 'edit' || hasChanges || justStaged
+  // The property being made a field: the kind this relationship stores it as.
+  const promotedKind = promoting === null ? null : storedKindOf(shownProps[promoting])
 
   return (
+    <>
     <DrawerShell
       titleId={titleId}
       focusKey={target.id}
@@ -341,6 +433,7 @@ function RelationshipPanel({
         <DrawerHeader style={{ background: `linear-gradient(135deg, ${color}10 0%, transparent 60%)` }}>
           <DrawerTopBar
             badge={<KindBadge label={copy.label} bg={`${color}1a`} fg={color} />}
+            action={offerDraft && onStartEditing ? <EditInDraftButton onClick={onStartEditing} reason={PUBLISHED} /> : undefined}
             closeLabel="Close relationship details"
             onClose={onClose}
             onFocusNode={onFocusNode}
@@ -356,6 +449,7 @@ function RelationshipPanel({
             onOpen={opener.open}
             pendingId={opener.pendingId}
             unreachableId={opener.unreachableId}
+            paths={paths}
           />
 
           <div className="flex items-center gap-2 flex-wrap mt-4">
@@ -372,10 +466,17 @@ function RelationshipPanel({
             >
               Edge Explorer
             </Button>
+            {/* Watching it, as an entity is watched: by its id, once it has history to watch. */}
+            {historyOn && !unsaved && entityId && (
+              <RelationshipWatchButton wsId={scope.wsId!} graphId={scope.graphId!} edgeId={entityId}
+                name={`${source.name} → ${dest.name}`} />
+            )}
             {canReverse && (
-              <Button size="sm" variant="subtle" leftIcon={ArrowLeftRight} onClick={reverseRelationship}>
-                Reverse direction
-              </Button>
+              <HoverTip label="Point it the other way" detail="Saved as a new relationship: its properties go with it, its history starts over" className="inline-flex">
+                <Button size="sm" variant="subtle" leftIcon={ArrowLeftRight} onClick={reverseRelationship}>
+                  Reverse direction
+                </Button>
+              </HoverTip>
             )}
             {canDelete && (
               <Button
@@ -432,8 +533,8 @@ function RelationshipPanel({
                   </DetailRow>
                   <DetailRow label="Meaning">{copy.description ?? KIND_COPY[kind].meaning}</DetailRow>
                   <DetailRow label="Kind">{KIND_COPY[kind].label}</DetailRow>
-                  <DetailRow label="From"><EntityRef endpoint={source} onOpen={opener.open} /></DetailRow>
-                  <DetailRow label="To"><EntityRef endpoint={dest} onOpen={opener.open} /></DetailRow>
+                  <DetailRow label="From"><EntityRef endpoint={source} onOpen={opener.open} paths={paths} /></DetailRow>
+                  <DetailRow label="To"><EntityRef endpoint={dest} onOpen={opener.open} paths={paths} /></DetailRow>
                   <DetailRow label="ID"><CopyableId id={entityId ?? target.id} /></DetailRow>
                 </DetailList>
               </Section>
@@ -447,19 +548,29 @@ function RelationshipPanel({
                   </Notice>
                 ) : hasProps || removedSome || (editable && addingInline) ? (
                   <PanelErrorBoundary resetKeys={[entityId ?? target.id]}>
+                    {editable && (
+                      <MissingFields fields={missingIn(shownProps)} typeLabel={typeLabel} refused={refusedNew}
+                        onAdd={(key, value) => stageInline({ ...shownProps, [key]: value })} />
+                    )}
                     {editable ? (
-                      <PropertyEditor key={entityId ?? target.id} value={shownProps} onChange={(next) => stageInline(next as Record<string, unknown>)}
-                        inline original={storedProps} published={publishedProps} startAdding={addingInline && !hasProps}
-                        searchable groupByPath bare sectionsKey={sectionsKey} />
+                      <EditedProperties key={entityId ?? target.id} edgeType={type} value={shownProps} onChange={(next) => stageInline(next as Record<string, unknown>)}
+                        inline original={unsaved ? undefined : storedProps} published={publishedProps} startAdding={addingInline && !hasProps}
+                        searchable groupByPath bare sectionsKey={sectionsKey} governed={governed} makeField={makeField} />
                     ) : (
                       <PropertyEditor value={shownProps} onChange={() => {}} readOnly published={publishedProps}
-                        searchable groupByPath bare sectionsKey={sectionsKey} />
+                        searchable groupByPath bare sectionsKey={sectionsKey} makeField={makeField} />
                     )}
                   </PanelErrorBoundary>
                 ) : (
-                  <EmptyState compact icon={FileText} title="No properties yet"
-                    description={editable ? 'Record what this flow carries, how often, who owns it.' : undefined}
-                    action={editable ? { label: 'Add properties', onClick: () => setAddingInline(true) } : undefined} />
+                  <>
+                    {editable && (
+                      <MissingFields fields={missingIn(shownProps)} typeLabel={typeLabel} refused={refusedNew}
+                        onAdd={(key, value) => stageInline({ ...shownProps, [key]: value })} />
+                    )}
+                    <EmptyState compact icon={FileText} title="No properties yet"
+                      description={!editable ? undefined : kind === 'lineage' ? 'Record what this flow carries, how often, who owns it.' : 'Record anything worth knowing about it.'}
+                      action={editable ? { label: 'Add properties', onClick: () => setAddingInline(true) } : undefined} />
+                  </>
                 )}
               </Section>
 
@@ -473,6 +584,7 @@ function RelationshipPanel({
                     mainBranchId={scope.mainBranchId}
                     branchId={scope.branchId}
                     kind="edge"
+                    onRestore={restore}
                   />
                 </Section>
                 </div>
@@ -482,21 +594,30 @@ function RelationshipPanel({
 
           {editable && (
             <TabsContent value="edit">
+              {schemaFields.length > 0 && (
+                <Section title="Schema properties" icon={ListChecks}>
+                  <SchemaFieldInputs fields={schemaFields} form={draft} original={refusedNew ? null : storedProps}
+                    read={(d, id) => d[id]} write={(d, id, v) => ({ ...d, [id]: v })} typeLabel={typeLabel} edges
+                    onEdit={editDraft} onCommit={editDraft} onCancel={() => {}} />
+                </Section>
+              )}
               <Section title="Properties" icon={FileText} flush>
                 <PanelErrorBoundary resetKeys={[entityId ?? target.id]}>
-                  <PropertyEditor
+                  <EditedProperties
+                    edgeType={type}
                     value={draft}
                     onChange={(next) => {
                       setDraft(next as Record<string, unknown>)
                       setHasChanges(true)
                       setJustStaged(false)
                     }}
-                    original={storedProps}
+                    original={unsaved ? undefined : storedProps}
                     published={publishedProps}
                     searchable
                     groupByPath
                     bare
                     sectionsKey={sectionsKey}
+                    governed={governed}
                   />
                 </PanelErrorBoundary>
               </Section>
@@ -525,5 +646,59 @@ function RelationshipPanel({
         </DrawerFooter>
       </Tabs>
     </DrawerShell>
+    {/* Beside the shell, not in it: the drawer's keys are not the dialog's. */}
+    {promoting !== null && (
+      <PromoteRelationshipFieldDialog propertyKey={promoting} types={{ [declaredType?.id ?? type]: 1 }}
+        kinds={promotedKind ? { [promotedKind]: 1 } : {}} onClose={() => setPromoting(null)} />
+    )}
+    </>
+  )
+}
+
+/** An edited relationship's properties, offering — as a property is added — the names others of its
+ *  type carry in the view's discovery sample, each with a value or two it holds. Mounted only where
+ *  they are edited, so the sample is asked for only then. */
+function EditedProperties({ edgeType, ...props }: PropertyEditorProps & { edgeType: string }) {
+  const suggestions = useEdgePropertySuggestions([edgeType])
+  return <PropertyEditor {...props} suggestions={suggestions} />
+}
+
+/** The required fields of its type it holds no value for, each a row to add one in — typed as the
+ *  field is, its allowed values a click away. `refused`: it is new in the draft, so publishing
+ *  refuses it until each has one (said, never a block); one that predates the rule stays
+ *  publishable, and the rows only offer the value. */
+function MissingFields({ fields, typeLabel, refused, onAdd }: {
+  fields: readonly EntityFieldDefinition[]
+  /** Its type, as the warnings name it ("Owns relationships"). */
+  typeLabel: string
+  refused: boolean
+  onAdd: (key: string, value: unknown) => void
+}) {
+  if (fields.length === 0) return null
+  return (
+    <ul aria-label="Required fields without a value" className="mb-3 space-y-2">
+      {fields.map((f) => {
+        const label = f.name || f.id
+        const type = inputTypeOf(f.type)
+        const warning = refused ? fieldWarning(f, undefined, typeLabel, true) : null
+        return (
+          <li key={f.id} className={cn('rounded-lg border border-dashed px-3 py-2',
+            refused ? 'border-amber-500/40 bg-amber-500/[0.04]' : 'border-black/[0.10] dark:border-white/[0.12]')}>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="min-w-0 truncate text-xs font-mono text-ink-secondary">{f.id}</span>
+              <span className="shrink-0 text-2xs text-ink-muted">Required</span>
+            </div>
+            <div className="mt-1">
+              <InlineValue value={undefined} fieldType={type} fieldLabel={label} onCommit={(v) => onAdd(f.id, v)}
+                readView={<span className="text-xs font-medium text-accent-lineage">Add {label}…</span>} />
+            </div>
+            {(f.allowedValues?.length ?? 0) > 0 && type !== 'boolean' && (
+              <AllowedValuePicker field={f} value={undefined} label={label} onPick={(v) => onAdd(f.id, v)} className="mt-1.5" />
+            )}
+            {warning && <FieldNote className="mt-1.5">{warning}</FieldNote>}
+          </li>
+        )
+      })}
+    </ul>
   )
 }

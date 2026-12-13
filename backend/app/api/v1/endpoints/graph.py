@@ -26,6 +26,7 @@ from backend.app.models.graph import (
     TraceRequest, TraceResult, ExpandRequest,
 )
 from backend.common.models.graph import (
+    ChildrenBatchParent, ChildrenBatchResult, UnplacedTopLevelResult,
     EdgesBeneathRequest, EdgesBeneathResult, TraceClosureRequest, TraceClosureResult,
 )
 from backend.common.interfaces.provider import ProviderConfigurationError
@@ -56,6 +57,7 @@ from backend.app.services.advanced_search_service import (
     follows_relationships,
 )
 from backend.app.services.context_engine import ContextEngine
+from backend.app.services.unplaced_top_level import unplaced_top_level
 from backend.app.services.versioning.ids import derived_entity_id, new_entity_id
 from backend.app.services.deep_search import (
     CompileError,
@@ -93,7 +95,7 @@ from backend.app.auth.dependencies import requires
 from backend.app.db.engine import get_db_session, get_graph_read_db_session
 from backend.app.providers.manager import provider_manager
 from backend.app.services import graph_reads as _graph_reads
-from backend.app.services import graph_waits
+from backend.app.services import graph_waits, playground_policy
 from backend.app.auth.dependencies import (
     get_current_user,
     get_optional_user,
@@ -256,14 +258,31 @@ async def get_context_engine(
     )
 
 
+async def require_playground_maker(
+    ws_id: Optional[str] = None,
+    dataSourceId: Optional[str] = Query(None),
+    branchId: Optional[str] = Query(None),
+    user=Depends(get_current_user),
+    claims: PermissionClaims = Depends(get_permission_claims),
+    session: AsyncSession = Depends(get_db_session),
+) -> None:
+    """A write into a draft in the Playground is on a graph the caller made (403
+    ``playground_not_yours``): another member's graph is theirs to read, not to change. The
+    request's own session (``requires()`` holds it already); a no-op elsewhere."""
+    if ws_id and branchId and branchId != "main":
+        await playground_policy.assert_graph_maker(session, ws_id, dataSourceId, user.id, claims)
+
+
 async def require_main_writer(
     ws_id: Optional[str] = None,
     engine: ContextEngine = Depends(get_context_engine),
     claims: PermissionClaims = Depends(get_permission_claims),
+    _draft_writer: None = Depends(require_playground_maker),
 ) -> None:
     """A write with no draft on a versioned data source commits to its main, and a person needs
     publish for that (``require_publish_for_main``). A write to a fork's data source, on its main or
-    a draft, needs forks on first. Any other draft write, and any write to a data source without
+    a draft, needs forks on first. A draft write in the Playground is on a graph the caller made
+    (``require_playground_maker``). Any other draft write, and any write to a data source without
     version control, is left to the route's other gates."""
     if (engine._data_source_id or "").startswith("dsfork_"):
         await require_forks_enabled()
@@ -444,6 +463,128 @@ async def bootstrap_decision_endpoint(
         )
     if status and status.get("duplicates"):
         status["duplicates"].update(await shared_with(session, ds))
+    return status
+
+
+@router.get("/bootstrap/review")
+async def bootstrap_review_endpoint(
+    ws_id: str,
+    dataSourceId: str = Query(..., description="Data source whose enablement job to read."),
+    kind: str = Query("copies", description="copies (connections held more than once) or values"),
+    after: Optional[str] = Query(None, description="The previous page's `next`."),
+    limit: int = Query(50, ge=1, le=500),
+    q: Optional[str] = Query(None, description="Only what holds this text (any case)."),
+    fmt: Optional[str] = Query(None, alias="format",
+                               description="csv: the whole list, as a download"),
+    _user=Depends(requires("workspace:datasource:read", workspace="ws_id")),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """What an enablement held for review, a page at a time: connections the source holds more
+    than once with different properties (``kind=copies`` — each version side by side, the
+    properties they disagree on, a person's choice) or values history can't store as they are
+    (``kind=values``), or with ``format=csv`` the whole list as a download. Kept after the job
+    ends, as the record of what was decided. 404 when nothing was held. Workspace read permission,
+    as the duplicate list takes."""
+    from backend.app.services.versioning.bootstrap_worker import review_csv, review_page
+    await _data_source_in_workspace(session, dataSourceId, ws_id)
+    try:
+        if fmt == "csv":
+            stream = await review_csv(data_source_id=dataSourceId, kind=kind, workspace_id=ws_id)
+            name = "connections-held-more-than-once" if kind == "copies" else "values-stored-as-text"
+            return StreamingResponse(stream, media_type="text/csv", headers={
+                "Content-Disposition": f'attachment; filename="{name}-{dataSourceId}.csv"'})
+        return await review_page(data_source_id=dataSourceId, kind=kind, after=after,
+                                 limit=limit, q=q, workspace_id=ws_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+class BootstrapReviewChoice(BaseModel):
+    entityId: str = Field(..., description="The connection held for review.")
+    choice: Optional[Dict[str, Any]] = Field(
+        None, description="{rule: keep_first|keep|merge, keep?, excludeCopies?, values?, "
+                          "excludeProperties?}; null clears it.")
+
+
+@router.put("/bootstrap/review/choice")
+async def bootstrap_review_choice_endpoint(
+    ws_id: str,
+    body: BootstrapReviewChoice,
+    dataSourceId: str = Query(...),
+    _gate: None = Depends(require_versioning_enabled),
+    _perm=Depends(require_ws_manage),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """Save how one connection held for review is to be copied — a version kept, or its versions
+    merged with some versions or properties left out and a value picked where they disagree —
+    while the job waits on the review. 409 ``not_awaiting_decision`` once it doesn't; 404 for a
+    connection that wasn't held; 422 for a choice naming what it doesn't hold."""
+    from backend.app.services.versioning.bootstrap_worker import (
+        BootstrapConflict, save_review_choice)
+    await _data_source_in_workspace(session, dataSourceId, ws_id)
+    try:
+        return await save_review_choice(data_source_id=dataSourceId, entity_id=body.entityId,
+                                        choice=body.choice, workspace_id=ws_id)
+    except BootstrapConflict as exc:
+        raise HTTPException(status_code=409, detail=exc.detail)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+class BootstrapReviewDecision(BaseModel):
+    fingerprint: str = Field(..., description="The `review.fingerprint` that was shown.")
+    copies: Optional[Dict[str, Any]] = Field(
+        None, description="{rule: keep_first|merge, excludeProperties}: how to copy every "
+                          "connection held more than once that has no choice of its own.")
+    values: Optional[str] = Field(None, description="as_text: store the values as text.")
+
+
+@router.post("/bootstrap/review/decision", status_code=202)
+async def bootstrap_review_decision_endpoint(
+    ws_id: str,
+    response: Response,
+    body: BootstrapReviewDecision,
+    dataSourceId: str = Query(...),
+    _gate: None = Depends(require_versioning_enabled),
+    _perm=Depends(require_ws_manage),
+    user=Depends(get_optional_user),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """Decide what a paused enablement held for review, and let the copy carry on: each
+    connection held more than once is copied as its own choice says, else as ``body.copies``
+    does; values history can't store are kept as text. ``body.fingerprint`` must be the list as
+    it was shown: 409 ``stale_decision`` if it has changed, 409 ``not_awaiting_decision`` if the
+    job is not waiting on a review; 422 when a kind held is left undecided. 202 with the job; 200
+    when this same decision was already recorded."""
+    from backend.app.services.versioning.bootstrap_worker import (
+        BootstrapConflict, bootstrap_status, decide_review)
+    await _data_source_in_workspace(session, dataSourceId, ws_id)
+    try:
+        res = await decide_review(data_source_id=dataSourceId, fingerprint=body.fingerprint,
+                                  actor=user.id if user else "system", copies=body.copies,
+                                  values=body.values, workspace_id=ws_id)
+    except BootstrapConflict as exc:
+        raise HTTPException(status_code=409, detail=exc.detail)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    if res["already"]:
+        response.status_code = 200
+    status = await bootstrap_status(data_source_id=dataSourceId, workspace_id=ws_id)
+    if not res["already"]:
+        # What a person decided about their data — kept, merged, stored as text: recorded once.
+        review = (status or {}).get("review") or {}
+        await _record_versioning(
+            session, "workspace.versioning.review_decided", dataSourceId,
+            {"jobId": res["jobId"], "connections": (review.get("copies") or {}).get("connections"),
+             "valuesAsText": (review.get("values") or {}).get("count"),
+             "copies": body.copies, "values": body.values},
+        )
     return status
 
 
@@ -678,8 +819,11 @@ async def resync_versioned_graph_endpoint(
         raise HTTPException(status_code=409, detail={"type": "merge_conflict", "conflicts": exc.conflicts})
     except ConcurrencyError as exc:
         raise HTTPException(status_code=409, detail={"type": "integrity", "message": str(exc)})
-    except BootstrapFailure as exc:                 # a server that cuts replies short
-        raise HTTPException(status_code=503, detail={"type": "graph_unavailable",
+    except BootstrapFailure as exc:
+        if exc.code != "infrastructure":            # what the graph holds, said as such
+            raise HTTPException(status_code=422, detail={"type": "integrity",
+                                                         "message": exc.reason})
+        raise HTTPException(status_code=503, detail={"type": "graph_unavailable",  # replies cut short
                                                      "message": str(exc)})
     except AmbiguousSpelling as exc:                # a type the graph spells two ways
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
@@ -823,7 +967,10 @@ async def get_alignment_analysis(
                    GraphORM.main_head_commit_seq,
                    ProjectionStateORM.last_error,
                    ProjectionStateORM.status,
-                   ProjectionStateORM.served_commit_seq)
+                   ProjectionStateORM.served_commit_seq,
+                   ProjectionStateORM.read_mode,
+                   GraphORM.workspace_id,
+                   ProjectionStateORM.owns_falkor_graph)
             .join(GraphORM, GraphORM.id == ProjectionStateORM.graph_id)
             .where(GraphORM.data_source_id == ds_id,
                    ProjectionStateORM.falkor_graph_name.isnot(None))
@@ -833,9 +980,14 @@ async def get_alignment_analysis(
             proj_error = _proj_row[2] or None
             if _proj_row[0] is not None and _proj_row[1] is not None:
                 proj_behind = max(0, int(_proj_row[1]) - int(_proj_row[0]))
+                from backend.app.services.versioning import build_policy
                 from backend.app.services.versioning.service import serving_seq
+                await build_policy.resolve()
+                _mode = build_policy.read_mode_for(
+                    workspace_id=_proj_row[6], data_source_id=ds_id,
+                    platform_copy=bool(_proj_row[7]), own=_proj_row[5])
                 proj_serving = serving_seq(int(_proj_row[0]), int(_proj_row[1]), _proj_row[3],
-                                           _proj_row[4]) is not None
+                                           _proj_row[4], _mode.max_lag) is not None
     except Exception:  # versioning schema absent (test contexts) — never break Data health
         _proj_row = None
     # None means UNKNOWN (not versioned, unpinned, or the store could not be
@@ -1226,8 +1378,9 @@ def label_failover(response: Response, target, seen: dict) -> None:
         response.headers["X-Provider-Failing-Over"] = seen["endpoint"]
 
 
-async def _enforce_fair_share(engine: ContextEngine, endpoint: str) -> None:
-    """Charge one token against the workspace's per-endpoint bucket.
+async def _enforce_fair_share(engine: ContextEngine, endpoint: str, cost: int = 1) -> None:
+    """Charge ``cost`` tokens (a batch: one per item) against the workspace's
+    per-endpoint bucket.
 
     Raises :class:`ProviderBusy` (mapped to 429+Retry-After in main.py)
     when the bucket is empty. No-op when the fair-share feature flag is
@@ -1238,7 +1391,7 @@ async def _enforce_fair_share(engine: ContextEngine, endpoint: str) -> None:
     ws = getattr(engine, "_workspace_id", None)
     if not ws:
         return
-    await bucket.enforce(endpoint, ws)
+    await bucket.enforce(endpoint, ws, cost=cost)
 
 
 async def _resolve_data_source_id(
@@ -1263,62 +1416,13 @@ async def _resolve_data_source_id(
 # Graph endpoints                                                     #
 # ------------------------------------------------------------------ #
 
-# V1 trace sunset date — 2 weeks from the cutover. Update if the
-# deprecation window changes. RFC 8594 Sunset header format.
-_V1_TRACE_SUNSET = "Mon, 25 May 2026 00:00:00 GMT"
-
-
-@router.post("/trace", response_model=None, response_model_by_alias=False, deprecated=True, dependencies=[Depends(require_trace)])
-async def get_lineage_trace_deprecated(request: Request):
-    """**REMOVED — V1 trace is no longer served.**
-
-    The legacy ``/api/v1/{ws}/graph/trace`` endpoint backed by
-    ``engine.get_lineage()`` was the slow path that timed out on 100k+
-    node graphs. Skeleton-first replacement lives at
-    ``POST /api/v2/{ws}/graph/trace`` and serves the top-level Domain
-    skeleton in <100 ms.
-
-    Clients during the 2-week deprecation window receive HTTP 410 with
-    a ``Sunset`` header and a migration pointer. After the window the
-    route is removed entirely.
-    """
-    client_host = request.client.host if request.client else "?"
-    logger.warning(
-        "v1_trace_deprecated called from %s — clients must migrate to "
-        "POST /api/v2/{ws}/graph/trace",
-        client_host,
-    )
-    return JSONResponse(
-        status_code=410,
-        headers={
-            "Sunset": _V1_TRACE_SUNSET,
-            "Deprecation": "true",
-            "Link": '</api/v2/{ws_id}/graph/trace>; rel="successor-version"',
-        },
-        content={
-            "error": {
-                "code": "v1_trace_deprecated",
-                "message": (
-                    "POST /api/v1/{ws}/graph/trace has been removed. "
-                    "Use POST /api/v2/{ws}/graph/trace — the skeleton-first "
-                    "trace returns the top-level Domain skeleton by default "
-                    "and supports lazy drill-down via /trace/expand."
-                ),
-                "details": {
-                    "successor": "POST /api/v2/{ws_id}/graph/trace",
-                    "sunset": _V1_TRACE_SUNSET,
-                },
-            },
-        },
-    )
-
 
 # ----------------------------------------------------------------------------- #
 # Trace v2 — Cypher-native, ontology-aware lineage                             #
 #                                                                               #
-# Companion to the legacy /trace endpoint above. Pushes all traversal +        #
-# aggregation work into Cypher (per-hop set-based BFS), returns nodes already  #
-# at the requested hierarchy level, supports drill-down via /trace/expand.     #
+# Pushes all traversal + aggregation work into Cypher (per-hop set-based BFS), #
+# returns nodes already at the requested hierarchy level, supports drill-down  #
+# via /trace/expand.                                                            #
 # Cost is proportional to result size, not graph size — safe for million-node  #
 # graphs. See plan: /Users/.../plans/i-want-you-to-fluttering-badger.md         #
 # ----------------------------------------------------------------------------- #
@@ -1853,6 +1957,58 @@ async def get_top_level_nodes(
         )
 
 
+class _UnplacedTopLevelRequest(BaseModel):
+    """Body for /nodes/top-level/unplaced: the types a view is about, and the urns it places."""
+    entity_types: List[str] = Field(..., alias="entityTypes", min_length=1, max_length=50)
+    placed_urns: List[str] = Field(default_factory=list, alias="placedUrns", max_length=10_000)
+    limit: int = Field(50, ge=1, le=200)
+
+    class Config:
+        populate_by_name = True
+
+
+@router.post(
+    "/nodes/top-level/unplaced",
+    response_model=UnplacedTopLevelResult,
+    response_model_by_alias=True,
+)
+async def get_unplaced_top_level(
+    response: Response,
+    body: _UnplacedTopLevelRequest = Body(...),
+    engine: ContextEngine = Depends(get_context_engine),
+) -> UnplacedTopLevelResult:
+    """The top-level entities of ``entityTypes`` that a view does not place: how many, by type,
+    and the first ``limit`` of them by name (``complete`` False: the counts are a lower bound).
+
+    A view's health check asks this once per load, sending the urns it places of those types.
+    Read through ``/nodes/top-level``'s own provider read — label-indexed, keyset-paged, and the
+    draft's on a branch (``?branchId=``) — to the end of the set, under a ceiling
+    (``services/unplaced_top_level``). A POST: the placed urns are the request."""
+    response.headers["X-Provider-Health"] = _provider_health_header(engine)
+
+    async def read_page(cursor: Optional[str], size: int) -> TopLevelNodesResult:
+        return await engine.get_top_level_or_orphan_nodes(
+            entity_types=body.entity_types, limit=size, cursor=cursor, include_child_count=True,
+        )
+
+    async def compute() -> UnplacedTopLevelResult:
+        return await unplaced_top_level(read_page, placed=body.placed_urns, limit=body.limit)
+
+    try:
+        return await _bounded_compute(engine, compute)()
+    except CursorMismatchError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except ProviderConfigurationError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Ontology configuration error: {exc}. Configure containment "
+                "edge types on the active ontology (or set CONTAINMENT_EDGE_TYPES "
+                "as a deployment-level override)."
+            ),
+        )
+
+
 @router.get("/nodes/{urn}", response_model=GraphNode, response_model_by_alias=True)
 async def get_node(
     urn: str,
@@ -1949,29 +2105,207 @@ async def get_children_with_edges(
         return await get_graph_cache().get_or_compute(
             scope=scope,
             endpoint=ENDPOINT_CHILDREN,
-            params={
-                "urn": urn,
-                "edgeTypes": sorted(edge_types) if edge_types else None,
-                "lineageEdgeTypes": sorted(lineage_edge_types) if lineage_edge_types else None,
-                "searchQuery": search_query,
-                "sortProperty": sort_property,
-                "limit": limit,
-                "offset": offset,
-                "cursor": cursor,
-                "includeLineageEdges": include_lineage_edges,
-                "sortDirection": sort_direction,
-                # A cached page-scope answer must never be served to a
-                # siblings-scope request (it would drop edges) — so a widened
-                # scope is part of the key. Only when widened: every existing
-                # key stays byte-identical, so a deploy doesn't cold-miss the
-                # whole children cache at once.
-                **({"lineageScope": lineage_scope} if lineage_scope != "page" else {}),
-            },
+            params=_children_cache_params(
+                urn, edge_types=edge_types, lineage_edge_types=lineage_edge_types,
+                search_query=search_query, sort_property=sort_property, limit=limit,
+                offset=offset, cursor=cursor, include_lineage_edges=include_lineage_edges,
+                sort_direction=sort_direction, lineage_scope=lineage_scope,
+            ),
             compute=_bounded_compute(engine, compute),
             model_cls=ChildrenWithEdgesResult,
             on_stale=lambda: response.headers.__setitem__("X-Cache-Status", "stale-fallback"),
             expected_compute_s=_compute_budget(ENDPOINT_CHILDREN),
         )
+    except CursorMismatchError as exc:
+        # Cursor/direction mismatch from the provider (client bug) — 400, not 500.
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+def _children_cache_params(
+    urn: str, *, edge_types: Optional[List[str]], lineage_edge_types: Optional[List[str]],
+    search_query: Optional[str], sort_property: Optional[str], limit: int, offset: int,
+    cursor: Optional[str], include_lineage_edges: bool, sort_direction: str, lineage_scope: str,
+) -> Dict[str, Any]:
+    """One parent's page's response-cache key, the same from /children-with-edges and
+    /children-batch: a page read either way is cached for both."""
+    return {
+        "urn": urn,
+        "edgeTypes": sorted(edge_types) if edge_types else None,
+        "lineageEdgeTypes": sorted(lineage_edge_types) if lineage_edge_types else None,
+        "searchQuery": search_query,
+        "sortProperty": sort_property,
+        "limit": limit,
+        "offset": offset,
+        "cursor": cursor,
+        "includeLineageEdges": include_lineage_edges,
+        "sortDirection": sort_direction,
+        # A cached page-scope answer must never be served to a
+        # siblings-scope request (it would drop edges) — so a widened
+        # scope is part of the key. Only when widened: every existing
+        # key stays byte-identical, so a deploy doesn't cold-miss the
+        # whole children cache at once.
+        **({"lineageScope": lineage_scope} if lineage_scope != "page" else {}),
+    }
+
+
+#: Parents one /children-batch request may name, and rows per parent.
+CHILDREN_BATCH_MAX_PARENTS = 50
+CHILDREN_BATCH_MAX_LIMIT = 200
+#: How long a batch's cache misses wait for its other parents before they are read.
+_CHILDREN_BATCH_GATHER_S = 0.1
+
+
+class _ChildrenBatchRequest(BaseModel):
+    """Body for /nodes/children-batch: the /children-with-edges query, for many parents."""
+    parents: List[ChildrenBatchParent] = Field(..., min_length=1, max_length=CHILDREN_BATCH_MAX_PARENTS)
+    limit: int = Field(100, ge=1, le=CHILDREN_BATCH_MAX_LIMIT)
+    sort_direction: str = Field("asc", alias="sortDirection", pattern="^(asc|desc)$")
+    include_lineage_edges: bool = Field(True, alias="includeLineageEdges")
+    lineage_scope: str = Field("page", alias="lineageScope", pattern="^(page|siblings)$")
+    edge_types: Optional[List[str]] = Field(None, alias="edgeTypes")
+    lineage_edge_types: Optional[List[str]] = Field(None, alias="lineageEdgeTypes")
+
+    class Config:
+        populate_by_name = True
+
+
+@router.post("/nodes/children-batch", response_model=ChildrenBatchResult, response_model_by_alias=True)
+async def get_children_batch(
+    response: Response,
+    body: _ChildrenBatchRequest = Body(...),
+    engine: ContextEngine = Depends(get_context_engine),
+) -> ChildrenBatchResult:
+    """/children-with-edges for up to 50 parents in one round trip: ``{results: {urn:
+    page}}``, each page exactly what that endpoint answers for its parent. Opening a
+    level of a hundred small containers was a hundred requests, each its own queue
+    slot, provider call and render.
+
+    Not a way past the limits: the workspace's fair share is charged per parent, so
+    a batch costs what its parents would one by one. Each parent goes through the
+    response cache under the key /children-with-edges uses; those it cannot answer
+    are read together in ONE provider call (one statement on FalkorDB), under the
+    same per-query timeout, once every parent has been answered or asked for. A
+    parent that is unknown, or that this reader cannot see, answers an empty page,
+    never an error."""
+    import asyncio
+
+    firsts: Dict[str, ChildrenBatchParent] = {}
+    for p in body.parents:
+        firsts.setdefault(p.urn, p)
+    parents = list(firsts.values())
+    await _enforce_fair_share(engine, ENDPOINT_CHILDREN, cost=len(parents))
+    response.headers["X-Provider-Health"] = _provider_health_header(engine)
+    kw = dict(
+        edge_types=body.edge_types, lineage_edge_types=body.lineage_edge_types,
+        limit=body.limit, include_lineage_edges=body.include_lineage_edges,
+        sort_direction=body.sort_direction, lineage_scope=body.lineage_scope,
+    )
+
+    def empty(p: ChildrenBatchParent) -> ChildrenWithEdgesResult:
+        return ChildrenWithEdgesResult(
+            children=[], containmentEdges=[], lineageEdges=[],
+            totalChildren=0, hasMore=False, nextOffset=p.offset,
+        )
+
+    async def read(asked: List[ChildrenBatchParent]) -> Dict[str, ChildrenWithEdgesResult]:
+        async def compute():
+            return await engine.get_children_batch(asked, **kw)
+        found = await _bounded_compute(engine, compute)()
+        return {p.urn: found.get(p.urn) or empty(p) for p in asked}
+
+    try:
+        scope = _cache_scope(engine)
+        if scope is None:
+            return ChildrenBatchResult(results=await read(parents))
+
+        # Every parent asks the cache; the misses wait here, and are read together
+        # once no parent is still being answered — or after a short wait, whichever
+        # comes first. A parent can be riding another request's read of it, and that
+        # request may be waiting on a parent THIS one is reading: holding our misses
+        # for it would hold both requests, and every later read of those parents.
+        loop = asyncio.get_running_loop()
+        waiting: Dict[str, asyncio.Future] = {}
+        unsettled = len(parents)
+        reading: List[asyncio.Task] = []
+        timer: Optional[asyncio.TimerHandle] = None
+        over = False
+
+        async def read_missed(missed: Dict[str, asyncio.Future]) -> None:
+            asked = [firsts[urn] for urn in missed]
+            try:
+                pages = await read(asked)
+            except asyncio.CancelledError:
+                for f in missed.values():
+                    f.cancel()
+                raise
+            except Exception as exc:
+                # Each parent's cache read takes it from here: its last good
+                # answer, or the error.
+                for f in missed.values():
+                    if not f.done():
+                        f.set_exception(exc)
+                return
+            for urn, f in missed.items():
+                if not f.done():
+                    f.set_result(pages[urn])
+
+        def flush() -> None:
+            nonlocal timer
+            if timer is not None:
+                timer.cancel()
+                timer = None
+            if waiting and not over:
+                reading.append(asyncio.ensure_future(read_missed(dict(waiting))))
+                waiting.clear()
+
+        def settled() -> None:
+            nonlocal unsettled
+            unsettled -= 1
+            if unsettled == 0:
+                flush()
+
+        async def one(p: ChildrenBatchParent):
+            asked = False
+
+            async def compute() -> ChildrenWithEdgesResult:
+                nonlocal asked, timer
+                asked = True
+                page = waiting[p.urn] = loop.create_future()
+                settled()
+                if waiting and timer is None and not over:
+                    timer = loop.call_later(_CHILDREN_BATCH_GATHER_S, flush)
+                return await page
+
+            try:
+                return p.urn, await get_graph_cache().get_or_compute(
+                    scope=scope,
+                    endpoint=ENDPOINT_CHILDREN,
+                    params=_children_cache_params(
+                        p.urn, edge_types=body.edge_types, lineage_edge_types=body.lineage_edge_types,
+                        search_query=None, sort_property="displayName", limit=body.limit,
+                        offset=p.offset, cursor=p.cursor, include_lineage_edges=body.include_lineage_edges,
+                        sort_direction=body.sort_direction, lineage_scope=body.lineage_scope,
+                    ),
+                    compute=compute,
+                    model_cls=ChildrenWithEdgesResult,
+                    on_stale=lambda: response.headers.__setitem__("X-Cache-Status", "stale-fallback"),
+                    expected_compute_s=_compute_budget(ENDPOINT_CHILDREN),
+                )
+            finally:
+                if not asked:
+                    settled()
+
+        tasks = [asyncio.ensure_future(one(p)) for p in parents]
+        try:
+            return ChildrenBatchResult(results=dict(await asyncio.gather(*tasks)))
+        finally:
+            # A parent that failed (a shed, a bad cursor) fails the batch: stop the
+            # rest, and start no read for them.
+            over = True
+            if timer is not None:
+                timer.cancel()
+            for t in tasks + reading:
+                t.cancel()
     except CursorMismatchError as exc:
         # Cursor/direction mismatch from the provider (client bug) — 400, not 500.
         raise HTTPException(status_code=400, detail=str(exc))
@@ -2565,7 +2899,10 @@ async def search_membership(
     """Which of the entities on screen (at most 1,000 urns) match which
     rules (at most 32) — what display rules paint, without downloading every
     entity a rule matches. Only entities inside the view's scope ever match;
-    the scope is resolved here from ``scope.viewId``, like a search's.
+    the scope is resolved here from ``scope.viewId``, like a search's. A rule
+    that styles relationships (a Connections search) is asked about the
+    relationships on screen instead (at most 1,000 ``edges``, each its id and
+    its ends) and answers in ``edgeMatches``.
 
     A rule using ``withinHops`` or a path is refused in ``errors``: those
     describe a route, not an entity.
@@ -2936,6 +3273,22 @@ class _SyncVersioned(BaseModel):
     # record (nothing written yet, or out of the graph).
     served: Optional[int] = None
     served_revision: Optional[_SyncRevision] = Field(None, alias="servedRevision")
+    # What its readers get while a newer version lands: the mode in force (latest | in_place |
+    # beside); the one chosen and where (graph, workspace, platform, env or default); and why
+    # they differ, each {code, text, fix} (Keep serving, switch when ready updates in place while
+    # New-version builds are off: builds_off; or on a connected graph: connected_graph) — so a
+    # view can say why it shows what it shows.
+    read_mode: str = Field("latest", alias="readMode")
+    read_mode_declared: Optional[str] = Field(None, alias="readModeDeclared")
+    read_mode_source: str = Field("platform", alias="readModeSource")
+    read_mode_why: List[Dict[str, Any]] = Field(default_factory=list, alias="readModeWhy")
+    # A new version built beside the key views read (read mode beside), while one is: its step
+    # (queued, copying, catching_up, switching), attempts, error and why it waits; null when none.
+    candidate: Optional[Dict[str, Any]] = None
+    # How far the update in flight is and the time it has left, as the watermark's ``progress``
+    # (``update_progress``): {phase, done, total, unit, ratePerSec, etaSecs, startedAt, updatedAt,
+    # targetSeq, targetVersion}; null while none is.
+    progress: Optional[Dict[str, Any]] = None
 
     class Config:
         populate_by_name = True
@@ -3023,7 +3376,8 @@ async def get_sync_status(
     lineage summaries and the automation keeping them current (queued / running / cooling down).
 
     Cheap by construction — Postgres rows and the freshness row the cockpit already serves; no
-    FalkorDB or provider call — so the view header can show it to everyone who can open the view."""
+    FalkorDB or provider call; one Redis read for a versioned graph's update progress, only while
+    one may be in flight — so the view header can show it to everyone who can open the view."""
     from backend.app.services.aggregation.models import AggregationJobORM
     from backend.app.services.aggregation.service import assemble_fleet_freshness
     from backend.app.services.versioning.service import GraphVersioningService
@@ -3095,6 +3449,8 @@ async def get_sync_status(
     svc = GraphVersioningService()
     graph = await svc.get_graph_by_data_source(dataSourceId)
     if graph and str(graph.get("workspace_id")) == str(ws_id):
+        from backend.app.services.versioning import update_progress
+
         wm = await svc.projection_watermark(str(graph["graph_id"]))
         revs = [r for r in (wm.get("committed_revision"), wm.get("projected_revision"),
                             wm.get("served_revision")) if r]
@@ -3120,6 +3476,12 @@ async def get_sync_status(
                 committed_revision=_rev(wm.get("committed_revision")),
                 projected_revision=_rev(wm.get("projected_revision")),
                 served=wm.get("served"), served_revision=_rev(wm.get("served_revision")),
+                read_mode=wm.get("read_mode", "latest"),
+                read_mode_declared=wm.get("read_mode_declared"),
+                read_mode_source=wm.get("read_mode_source", "platform"),
+                read_mode_why=wm.get("read_mode_why") or [],
+                candidate=wm.get("candidate"),
+                progress=await update_progress.for_watermark(str(graph["graph_id"]), wm),
             ),
             summaries=summaries, counts=counts,
         )
@@ -4331,7 +4693,7 @@ def _resolve_change_ops(request_ops, mint_id, mint_urn, *, by_ref: bool = False)
     return ops, assigned
 
 
-@router.post("/changes", response_model=GraphChangesResponse, response_model_by_alias=True, dependencies=[Depends(require_edit_mode), Depends(require_ws_manage)])
+@router.post("/changes", response_model=GraphChangesResponse, response_model_by_alias=True, dependencies=[Depends(require_edit_mode), Depends(require_ws_manage), Depends(require_playground_maker)])
 async def apply_graph_changes(
     ws_id: str,
     request: GraphChangesRequest = Body(...),
@@ -4342,7 +4704,8 @@ async def apply_graph_changes(
     engine: ContextEngine = Depends(get_context_engine),
 ):
     """Apply a batch of canvas edits to a draft as ONE atomic commit — the unified
-    'save' path for draft editing (create/update/delete, nodes and edges, together).
+    'save' path for draft editing (create/update/delete, nodes and edges, together). In the
+    Playground, only on a graph the caller made (``require_playground_maker``).
 
     ``update`` payloads are partial and merged server-side onto the entity's current
     draft state, so the client sends only what changed. Deleting a node cascades to its

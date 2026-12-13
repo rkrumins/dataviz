@@ -19,6 +19,7 @@ import pytest
 _REPO = Path(__file__).resolve().parents[2]
 _LIST = Path(__file__).parent / "ci-required-files.txt"
 _E2E_LIST = Path(__file__).parent / "ci-versioning-e2e-files.txt"
+_IE_LIST = Path(__file__).parent / "ci-import-export-e2e-files.txt"
 _WORKFLOW = _REPO / ".github" / "workflows" / "backend-tests.yml"
 
 
@@ -48,7 +49,7 @@ def _graphver_e2e_files() -> set[str]:
     }
 
 
-@pytest.mark.parametrize("path", [_LIST, _E2E_LIST], ids=lambda p: p.name)
+@pytest.mark.parametrize("path", [_LIST, _E2E_LIST, _IE_LIST], ids=lambda p: p.name)
 def test_every_listed_file_exists(path: Path) -> None:
     """A path that no longer resolves is handed to pytest and quietly does
     nothing — the file was renamed or deleted and its subject stopped being
@@ -60,7 +61,7 @@ def test_every_listed_file_exists(path: Path) -> None:
     )
 
 
-@pytest.mark.parametrize("path", [_LIST, _E2E_LIST], ids=lambda p: p.name)
+@pytest.mark.parametrize("path", [_LIST, _E2E_LIST, _IE_LIST], ids=lambda p: p.name)
 def test_the_list_is_sorted_and_has_no_duplicates(path: Path) -> None:
     """So a reviewer can see at a glance what a diff to it adds, and so the
     same file cannot be gated twice while another is missed."""
@@ -191,6 +192,34 @@ def test_the_versioning_e2e_job_reads_its_list() -> None:
     env = job.get("env", {})
     assert env.get("GRAPHVER_E2E") == "1", "Without GRAPHVER_E2E every file skips."
     assert env.get("RUN_FALKOR_LIVE") == "1", "Without RUN_FALKOR_LIVE the live files skip."
+
+
+def test_import_and_export_gate_the_merge() -> None:
+    """The import and export E2E files fail the versioning-e2e job; the rest of
+    its list does not. Their list must stay inside the E2E list (the rest step
+    runs the E2E list without them, so a file only here would run nowhere else),
+    hold every import and export file, and be read by a step the job does not
+    excuse."""
+    import yaml
+
+    gated, e2e = _entries(_IE_LIST), _entries(_E2E_LIST)
+    assert set(gated) <= set(e2e), f"Not in {_E2E_LIST.name}: {sorted(set(gated) - set(e2e))}"
+    named = [e for e in e2e if re.match(r"tests/integration/test_(import|export)_", e)]
+    for must in named + [
+        "tests/integration/test_concurrent_imports.py",
+        "tests/integration/test_offline_round_trip.py",
+        "tests/integration/test_graph_changes_in_parts.py",
+        "tests/integration/test_jsonb_number_spellings.py",
+    ]:
+        assert must in gated, f"{must} is not gated: add it to {_IE_LIST.name}"
+    job = yaml.safe_load(_WORKFLOW.read_text())["jobs"]["versioning-e2e"]
+    assert not job.get("continue-on-error"), "The job became informational; it gates nothing now."
+    # The rest step names the list too, to leave its files out.
+    runs = [s for s in job["steps"]
+            if _IE_LIST.name in s.get("run", "") and _E2E_LIST.name not in s.get("run", "")]
+    assert runs, f"No step of the versioning-e2e job runs {_IE_LIST.name}."
+    assert not any(s.get("continue-on-error") for s in runs), (
+        f"The step reading {_IE_LIST.name} became informational; it gates nothing now.")
 
 
 @pytest.mark.parametrize("entry", _entries() + _entries(_E2E_LIST))

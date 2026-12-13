@@ -28,6 +28,8 @@ vi.mock('@/services/versioningApiService', async (importOriginal) => ({
 
 import { ChangeList } from '../ChangeList'
 import { useChangeNavigatorStore } from '@/store/changeNavigatorStore'
+import { usePersonaStore } from '@/store/persona'
+import { usePreferencesStore } from '@/store/preferences'
 
 const NONE = { added: 0, modified: 0, removed: 0 }
 
@@ -80,7 +82,7 @@ describe('ChangeList', () => {
     expect(screen.getByText('Column')).toBeInTheDocument()
     // The second page was asked for from where the first ended.
     expect(api.getChangeEntries).toHaveBeenNthCalledWith(2, 'ws1', 'g1', { branchId: 'br_1' },
-      expect.objectContaining({ kind: 'node' }), 1, 100, true, false)
+      expect.objectContaining({ kind: 'node' }), { offset: 1 }, 100, true, false)
     expect(screen.getByText('4 entities')).toBeInTheDocument()
   })
 
@@ -91,14 +93,59 @@ describe('ChangeList', () => {
     wrap(<ChangeList wsId="ws1" graphId="g1" origin={{ fromSeq: 3, toSeq: 9 }} />)
     await screen.findByText('orders')
 
+    // Relationships: each also says where its ends sit (`paths`).
     await user.click(screen.getByRole('radio', { name: /Relationships/ }))
     await waitFor(() => expect(api.getChangeEntries).toHaveBeenLastCalledWith(
-      'ws1', 'g1', { fromSeq: 3, toSeq: 9 }, expect.objectContaining({ kind: 'edge' }), 0, 100, true, false))
+      'ws1', 'g1', { fromSeq: 3, toSeq: 9 }, expect.objectContaining({ kind: 'edge' }), { offset: 0 }, 100, true, true))
 
     const statuses = screen.getByRole('group', { name: /Show changes that were/ })
     await user.click(within(statuses).getByRole('button', { name: /Added/ }))
     await waitFor(() => expect(api.getChangeEntries).toHaveBeenLastCalledWith(
-      'ws1', 'g1', { fromSeq: 3, toSeq: 9 }, expect.objectContaining({ kind: 'edge', statuses: ['added'] }), 0, 100, true, false))
+      'ws1', 'g1', { fromSeq: 3, toSeq: 9 }, expect.objectContaining({ kind: 'edge', statuses: ['added'] }), { offset: 0 }, 100, true, true))
+  })
+
+  it('lists a relationship by its ends: its type as a reader knows it, where each end sits, and opened, its ends', async () => {
+    const edgeRow = {
+      entityId: 'f1', kind: 'edge', status: 'added', type: 'FEEDS', structural: false,
+      sourceEntityId: 'orders', targetEntityId: 'revenue', sourceName: 'Orders', targetName: 'Revenue',
+      sourcePath: ['Platform', 'Sales DB'], targetPath: ['Finance'],
+    }
+    api.getChangeSummary.mockResolvedValue(summary({ entityCounts: NONE }))   // relationships alone
+    api.getChangeEntries.mockResolvedValue(page([edgeRow as never], 0, 1))
+    api.getChangeEntry.mockResolvedValue({ entityId: 'f1', kind: 'edge', status: 'added', before: null,
+      after: { edgeType: 'FEEDS', sourceEntityId: 'orders', targetEntityId: 'revenue', properties: { note: 'daily' } } })
+    const user = userEvent.setup()
+    wrap(<ChangeList wsId="ws1" graphId="g1" origin={{ fromSeq: 3, toSeq: 9 }} />)
+    const sub = await screen.findByTestId('edge-sub')
+    expect(sub).toHaveTextContent('Feeds')
+    expect(within(sub).getAllByTestId('entity-path').map((p) => p.textContent)).toEqual(['Platform › Sales DB', 'Finance'])
+    await user.click(screen.getByRole('button', { name: /Orders/ }))
+    const ends = await screen.findByTestId('relationship-ends')
+    expect(ends).toHaveTextContent(/From.*Orders.*Platform › Sales DB.*To.*Revenue.*Finance/)
+    // Its ends are said once, on the card — not again as raw ids among its fields.
+    await screen.findByText('daily')
+    expect(screen.queryAllByText('orders').every((el) => ends.contains(el))).toBe(true)
+  })
+
+  it('opened in the Technical view, says each end\'s ID with a copy button', async () => {
+    usePersonaStore.setState({ mode: 'technical' })
+    usePreferencesStore.setState({ showCanvasEntityIds: true })
+    const edgeRow = {
+      entityId: 'f1', kind: 'edge', status: 'added', type: 'FEEDS', structural: false,
+      sourceEntityId: 'urn:orders', targetEntityId: 'urn:revenue', sourceName: 'Orders', targetName: 'Revenue',
+      sourcePath: [], targetPath: [],
+    }
+    api.getChangeSummary.mockResolvedValue(summary({ entityCounts: NONE }))
+    api.getChangeEntries.mockResolvedValue(page([edgeRow as never], 0, 1))
+    api.getChangeEntry.mockResolvedValue({ entityId: 'f1', kind: 'edge', status: 'added', before: null,
+      after: { edgeType: 'FEEDS', sourceEntityId: 'urn:orders', targetEntityId: 'urn:revenue', properties: {} } })
+    const user = userEvent.setup()
+    wrap(<ChangeList wsId="ws1" graphId="g1" origin={{ fromSeq: 3, toSeq: 9 }} />)
+    await user.click(await screen.findByRole('button', { name: /Orders/ }))
+    const ends = await screen.findByTestId('relationship-ends')
+    expect(within(ends).getByText('urn:orders')).toBeInTheDocument()
+    expect(within(ends).getByText('urn:revenue')).toBeInTheDocument()
+    expect(within(ends).getAllByRole('button', { name: 'Copy ID' })).toHaveLength(2)
   })
 
   it('opens a row to its before and after, fetched for that row alone', async () => {
@@ -141,7 +188,7 @@ describe('ChangeList', () => {
     // The navigator reads what this list lists that is still there, a page at a time, with names.
     await waitFor(() => expect(nav.source?.at(0)).toMatchObject({ id: 'urn:customers', name: 'customers', saved: true }))
     expect(api.getChangeEntries).toHaveBeenLastCalledWith('ws1', 'g1', { branchId: 'br_1' },
-      expect.objectContaining({ kind: 'node', statuses: ['added', 'modified'] }), 0, 500)
+      expect.objectContaining({ kind: 'node', statuses: ['added', 'modified'] }), { offset: 0 }, 500)
     useChangeNavigatorStore.setState({ canReveal: false, active: false })
   })
 

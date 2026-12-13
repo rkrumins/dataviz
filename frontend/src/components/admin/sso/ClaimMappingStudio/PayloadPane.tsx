@@ -23,6 +23,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, Plus } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { FIELDS, labelForResolvedKey } from './fields'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 
 export type KeyState =
     | { kind: 'mapped'; field: string }
@@ -159,9 +160,10 @@ function KeyRow({
             </button>
 
             {open && (
-                <div
+                <AnchoredPanel
                     role="menu"
-                    className="absolute z-20 mt-1 w-56 right-0 rounded-xl border border-black/[0.10] dark:border-white/[0.12] bg-canvas-elevated shadow-lg py-1"
+                    align="end"
+                    className="w-56 rounded-xl border border-black/[0.10] dark:border-white/[0.12] bg-canvas-elevated shadow-lg py-1"
                 >
                     {FIELDS.map(f => (
                         <button
@@ -189,7 +191,7 @@ function KeyRow({
                         <Plus className="w-3 h-3" />
                         Keep as an extra attribute
                     </button>
-                </div>
+                </AnchoredPanel>
             )}
         </div>
     )

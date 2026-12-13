@@ -119,6 +119,21 @@
     font-family: 'Inter Variable', 'Inter', system-ui, sans-serif;
   }
 
+  /* AnchoredPanel (components/ui/AnchoredPanel.tsx) lifts a dropdown into the top layer as
+     a popover. Clear the browser's popover box — centred, padded, its own colours — so the
+     panel's own classes decide how it looks. Zero specificity: every utility wins.
+     `display` overrides the browser hiding a popover that is not open yet: React focuses an
+     `autoFocus` field before the panel's effect opens it, and a hidden field cannot take
+     focus. The panel is opened before the first paint, so it is never seen unopened. */
+  :where(.anchored-panel[popover]) {
+    display: block;
+    margin: 0;
+    padding: 0;
+    inset: auto;
+    color: inherit;
+    background-color: transparent;
+  }
+
   /* Colour fade on CONTROLS, not on everything.
    *
    * This was `* { transition-property: background-color, border-color, color;
@@ -978,8 +993,23 @@
     @apply glass-panel-subtle rounded-xl overflow-hidden;
   }
 
+  /* React Flow paints its minimap white whatever the theme. In the dark theme it takes the
+     panel colour, and dims what is off screen as the lens's map does. */
+  .dark .react-flow__minimap {
+    --xy-minimap-background-color: var(--nx-bg-elevated);
+    --xy-minimap-mask-background-color: rgb(2 6 23 / 0.5);
+  }
+
   .react-flow__controls {
     @apply glass-panel-subtle rounded-xl overflow-hidden;
+  }
+
+  /* Its zoom buttons are painted near-white whatever the theme, too: in the dark theme they show
+     the panel through, as the minimap beside them does. */
+  .dark .react-flow__controls {
+    --xy-controls-button-background-color: transparent;
+    --xy-controls-button-background-color-hover: rgb(255 255 255 / 0.1);
+    --xy-controls-button-border-color: rgb(255 255 255 / 0.06);
   }
 
   .react-flow__controls-button {
@@ -1204,6 +1234,7 @@
   .lineage-pulse::after,
   .pulse-soft,
   .animate-pulse,
+  .animate-ping,
   .animate-in,
   .animate-out,
   [data-trace-active="true"] [data-trace-focus="true"]::after {
@@ -1218,6 +1249,7 @@
 :root.reduce-motion .lineage-pulse::after,
 :root.reduce-motion .pulse-soft,
 :root.reduce-motion .animate-pulse,
+:root.reduce-motion .animate-ping,
 :root.reduce-motion .animate-in,
 :root.reduce-motion .animate-out,
 :root.reduce-motion [data-trace-active="true"] [data-trace-focus="true"]::after {

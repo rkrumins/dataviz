@@ -34,12 +34,45 @@ export interface ImportSummary {
   auto_fixed?: number
   /** A replace: the replace guard's verdict — what it would delete and made, and the limits. */
   replaceGuard?: ReplaceGuardVerdict | null
-  /** A failed job: why (`code`) and what to do about it (`action`). */
-  failure?: { code: string; action?: string | null; reason?: string } | null
+  /** A failed job: why (`code`), what to do about it (`action`), the step it stopped in
+   *  (`phase`: `nodes`, `edges`, `replace`, …) and, for `too_many_rows`, the most rows one import
+   *  may carry (`limit`). */
+  failure?: { code: string; action?: string | null; reason?: string; phase?: string | null; limit?: number } | null
   /** The rows the import refused: how many for each reason, and the first ones, with why. */
   refused?: RefusedRows | null
   /** A replace: the edges its node deletes took with them (an edge never outlives its ends). */
   edgesCascaded?: number
+  /** Containment rows that moved their child under the parent they give (among `updated`), and
+   *  the child's links to another parent those moves removed. */
+  moved?: number
+  linksRemoved?: number
+  /** Copies of the relationships the rows matched (the same ends and type) that no row names: an
+   *  add/update leaves them, a replace deletes them (among `deleted`). */
+  parallelCopies?: number
+  /** Containment rows held back until the rest of the file was in (alone they closed a loop or
+   *  gave a second parent), and those that applied then; the rest were refused. */
+  heldBack?: number
+  landedOnRetry?: number
+  /** An import that publishes itself (`autoPublish`): how its publish went. */
+  publish?: ImportPublish | null
+}
+
+/** How an import's own publish went (`summary.publish`): `queued` while its publish job runs, then
+ *  `published` (`commitId` and `revisionId`: the commit it landed as), `unchanged` (main held its
+ *  changes already: `commitId` and `revisionId` are main's head, which holds them) or `skipped`
+ *  (`reason`: why the draft waits for review). */
+export interface ImportPublish {
+  state: 'queued' | 'published' | 'unchanged' | 'skipped'
+  /** The publish job, once one is queued. */
+  jobId?: string
+  commitId?: string | null
+  revisionId?: number | null
+  /** Why it was skipped, as the publish route would have refused it: `type`, `message`, … */
+  reason?: string | { type?: string; message?: string; [k: string]: unknown } | null
+  /** The refused rows it was published without (within `maxRefusedRows`). */
+  refusedRows?: number
+  /** How many times its draft pulled main to publish, when main moved while the file was imported. */
+  pulls?: number
 }
 
 /** An import's report of the rows it refused (`summary.refused`). */
@@ -89,9 +122,10 @@ export function whereText(r: Pick<RefusedRow, 'rowIndex' | 'at'>): string {
   return `#${r.rowIndex}`
 }
 
-/** Where an import setting came from: the graph's own, or the platform's; `fork`: a fork matches
- *  by Entity ID where its parent's default is a property, which a fork can't match by yet. */
-export type ImportSettingSource = 'data_source' | 'platform' | 'fork'
+/** Where an import setting came from: the graph's own, its workspace's, or the platform's; `fork`:
+ *  a fork matches by Entity ID where its parent's default is a property, which a fork can't match
+ *  by yet. */
+export type ImportSettingSource = 'data_source' | 'workspace' | 'platform' | 'fork'
 
 /** The replace guard's verdict on a replace import, before it deletes anything. */
 export interface ReplaceGuardVerdict {
@@ -101,6 +135,11 @@ export interface ReplaceGuardVerdict {
   creates: number
   limits: { minLive: number; deleteFraction: number; createFraction: number }
   sources: Record<'minLive' | 'deleteFraction' | 'createFraction', ImportSettingSource>
+  /** The refused rows that matched no entity, counted in `creates` as a row nothing found is. */
+  refusedUnmatched?: number
+  /** `keyed`: it deletes only what holds its property (`replaceScope=keyed`); absent, anything the
+   *  file leaves out. */
+  scope?: 'keyed'
 }
 
 export interface ExportSummary {
@@ -141,7 +180,8 @@ export interface Job {
   attempt?: number | null
   /** Running, but its server stopped answering: another one is about to take it over. */
   stale?: boolean
-  /** An import: what its rows found their entities by (`entity_id`, `urn` or `prop.<name>`). */
+  /** An import: what its rows found their entities by (`entity_id`, `urn`, `prop.<name>`, or
+   *  `prop.<name>,urn`: a row without the property, or whose value no entity holds yet, by its urn). */
   identifier?: string | null
   /** A replace sent to delete past the replace guard's limits. */
   allowMassDelete?: boolean
@@ -167,6 +207,7 @@ export function jobProgressText(job: Job | null | undefined): string | null {
     case 'nodes':
     case 'edges': return total ? `Applying the changes… ${processed} of ${total.toLocaleString()} rows` : 'Applying the changes…'
     case 'replace': return 'Removing what the file no longer holds…'
+    case 'changes': return 'Preparing the list of changes…'
     case 'bundle': return 'Packing the views…'
     case 'data': {
       const written = job.summary as ExportSummary | null
@@ -211,6 +252,12 @@ export interface ImportPreviewRow {
   fix?: string | null
   /** Where it is in its file. */
   at?: RowAt | null
+  /** An applied relationship, named by its ends as the import left them (absent where it couldn't be). */
+  edgeType?: string | null
+  sourceName?: string | null
+  sourceType?: string | null
+  targetName?: string | null
+  targetType?: string | null
 }
 
 export interface ImportPreview {
@@ -230,8 +277,8 @@ export interface CreateImportOptions {
   branchId?: string
   viewId?: string
   idempotencyKey?: string
-  /** What the rows find their entities by: `entity_id`, `urn` or `prop.<name>`; the graph's when
-   *  left out. */
+  /** What the rows find their entities by: `entity_id`, `urn`, `prop.<name>` or `prop.<name>,urn`
+   *  (the property, else the urn); the graph's when left out. */
   identifier?: string
   /** A replace: delete what the file leaves out even past the replace guard's limits. */
   allowMassDelete?: boolean
@@ -241,6 +288,9 @@ export interface CreateImportOptions {
   /** A replace by a property: `keyed` deletes only the items that hold it (and edges between two
    *  of them) the file leaves out; `all`, the default, anything it leaves out. */
   replaceScope?: 'all' | 'keyed'
+  /** Publish the draft the import opens once it has finished (not with `branchId`): it needs
+   *  publish, or the Playground graph's maker. */
+  autoPublish?: boolean
 }
 
 /** The statuses a job ends in. */
@@ -502,6 +552,7 @@ export async function importInParts(
   if (opts.allowMassDelete) params.set('allowMassDelete', 'true')
   if (opts.maxRefusedRows) params.set('maxRefusedRows', opts.maxRefusedRows)
   if (opts.replaceScope === 'keyed') params.set('replaceScope', 'keyed')
+  if (opts.autoPublish) params.set('autoPublish', 'true')
   const created = await authFetch<CreateImportResult>(
     `${uploadsUrl(wsId, graphId)}/${upload.uploadId}/complete?${params.toString()}`, { method: 'POST' })
   remember(key, null)
@@ -544,19 +595,8 @@ export interface ImportSettings {
   maxMatchingProperties: number
 }
 
-/** A change to a graph's own settings: `'inherit'` goes back to the platform's. */
-export type ImportSettingsChange = {
-  [K in keyof ImportSettingsValues]?: ImportSettingsValues[K] | 'inherit'
-}
-
 export function getImportSettings(wsId: string, graphId: string): Promise<ImportSettings> {
   return authFetch<ImportSettings>(`${base(wsId)}/graphs/${graphId}/import-settings`)
-}
-
-export function setImportSettings(wsId: string, graphId: string, change: ImportSettingsChange): Promise<ImportSettings> {
-  return authFetch<ImportSettings>(`${base(wsId)}/graphs/${graphId}/import-settings`, {
-    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
-  })
 }
 
 export function getImport(wsId: string, graphId: string, jobId: string): Promise<Job> {
@@ -597,6 +637,28 @@ export function refusedRowsCsv(rows: RefusedRow[], fixes: Record<string, string>
 
 export function listImports(wsId: string, graphId: string): Promise<Job[]> {
   return authFetch<Job[]>(`${base(wsId)}/graphs/${graphId}/imports`)
+}
+
+/** An import queued or running, as the workspace's list of them says. */
+export interface RunningImport extends Job {
+  dataSourceId?: string | null
+  branchName?: string | null
+  branchOwner?: string | null
+  /** The view to open its draft in: the draft's own, else the one the import was scoped to. */
+  viewId?: string | null
+  /** Who started it (else its draft's owner), and their name. */
+  startedBy?: string | null
+  startedByName?: string | null
+}
+
+/** The imports queued or running in a workspace, oldest first — into one graph, or one draft, when
+ *  given — with how far each has got and who started it. */
+export function listRunningImports(wsId: string, scope: { graphId?: string; branchId?: string } = {}): Promise<RunningImport[]> {
+  const q = new URLSearchParams()
+  if (scope.graphId) q.set('graphId', scope.graphId)
+  if (scope.branchId) q.set('branchId', scope.branchId)
+  const qs = q.toString()
+  return authFetch<RunningImport[]>(`${base(wsId)}/imports${qs ? `?${qs}` : ''}`)
 }
 
 export function getExport(wsId: string, graphId: string, jobId: string): Promise<Job> {
@@ -671,8 +733,10 @@ export interface ExportPlan {
 /** Which data an export reads. A version-controlled data source exports from its versioned graph
  *  (`graphId`): published, a draft (`branchId`), Published as it was at a past revision
  *  (`asOfSeq`), one view's entities (`viewId`), or chosen entities (`ids`: entity ids, URNs, or
- *  `gv:<entity id>` as the canvas names them), with everything inside them when `withChildren`.
- *  One without version control (`graphId` null) exports its whole live graph, a cold copy. */
+ *  `gv:<entity id>` as the canvas names them), with everything inside them when `withChildren`;
+ *  and only entities of some types (`types`, entity type ids), with the relationships whose ends
+ *  both are. One without version control (`graphId` null) exports its whole live graph, a cold
+ *  copy. */
 export interface ExportTarget {
   wsId: string
   dataSourceId: string
@@ -682,6 +746,7 @@ export interface ExportTarget {
   asOfSeq?: number
   ids?: string[]
   withChildren?: boolean
+  types?: string[]
 }
 
 function exportQuery(target: ExportTarget, format: ImportFormat, extra: Record<string, string | undefined> = {}): string {
@@ -691,6 +756,7 @@ function exportQuery(target: ExportTarget, format: ImportFormat, extra: Record<s
   if (target.graphId && target.branchId) q.set('branchId', target.branchId)
   else if (target.graphId && target.asOfSeq != null) q.set('asOfSeq', String(target.asOfSeq))
   if (target.graphId && target.ids?.length && target.withChildren) q.set('withChildren', 'true')
+  if (target.graphId && target.types?.length) q.set('types', target.types.join(','))
   for (const [k, v] of Object.entries(extra)) if (v) q.set(k, v)
   return q.toString()
 }
@@ -720,16 +786,33 @@ export interface CreateExportResult {
   status: JobStatus
 }
 
-/** Have the server prepare an export of a data source with version control: its workers write
- *  the file, then `downloadExportUrl` downloads it, a download the browser can resume. Follow it
- *  with `getExport`. */
-export function createExport(
-  target: ExportTarget, format: ImportFormat, opts: { props?: string[]; filename?: string } = {},
-): Promise<CreateExportResult> {
-  return authFetch<CreateExportResult>(`${exportBase(target)}?${exportQuery(target, format, {
+/** What an export file carries beyond its records: empty property columns to fill (`props`), its
+ *  name, and (`withPath`) each entity's parent and path, informational columns an import ignores
+ *  (`lib/ancestryColumns`). */
+export interface ExportFileOptions {
+  props?: string[]
+  filename?: string
+  withPath?: boolean
+}
+
+function fileQuery(opts: ExportFileOptions): Record<string, string | undefined> {
+  return {
     props: opts.props?.length ? opts.props.join(',') : undefined,
     filename: opts.filename,
-  })}`, { method: 'POST', ...selectionBody(target) })
+    withPath: opts.withPath ? 'true' : undefined,
+  }
+}
+
+/** Have the server prepare an export of a data source with version control: its workers write
+ *  the file, then `downloadExportUrl` downloads it, a download the browser can resume. Follow it
+ *  with `getExport`. Sent again with the same `idempotencyKey`, it answers with the job the first
+ *  one started rather than start another. */
+export function createExport(
+  target: ExportTarget, format: ImportFormat, opts: ExportFileOptions = {}, idempotencyKey?: string,
+): Promise<CreateExportResult> {
+  return authFetch<CreateExportResult>(
+    `${exportBase(target)}?${exportQuery(target, format, { ...fileQuery(opts), idempotencyKey })}`,
+    { method: 'POST', ...selectionBody(target) })
 }
 
 /** Stop an export that hasn't ended: its creator may, or a manager. Answers with its job, wherever
@@ -741,12 +824,9 @@ export function cancelExport(wsId: string, graphId: string, jobId: string): Prom
 /** The streamed download itself: a plain GET the browser saves as it arrives (the session cookie
  *  authenticates it), so a file of any size never passes through this page's memory. */
 export function exportStreamUrl(
-  target: ExportTarget, format: ImportFormat, opts: { props?: string[]; filename?: string } = {},
+  target: ExportTarget, format: ImportFormat, opts: ExportFileOptions = {},
 ): string {
-  return `${exportBase(target)}/stream?${exportQuery(target, format, {
-    props: opts.props?.length ? opts.props.join(',') : undefined,
-    filename: opts.filename,
-  })}`
+  return `${exportBase(target)}/stream?${exportQuery(target, format, fileQuery(opts))}`
 }
 
 /** A failed poll worth asking again: all but a refusal. A dropped connection, a client timeout and
@@ -761,7 +841,7 @@ function isTransientPollError(err: unknown): boolean {
 }
 
 /** Resolves once the hidden tab is shown, or the signal aborts. */
-function whileHidden(signal?: AbortSignal): Promise<void> {
+export function whileHidden(signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const check = () => {
       if (document.hidden && !signal?.aborted) return

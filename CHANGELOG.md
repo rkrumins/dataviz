@@ -73,7 +73,7 @@ is meant rather than guessing. Off until an administrator turns it on and connec
 ### Upgrading
 
 - Migration `20261121_1000_ai_assistant` adds the `ai_*` tables and grants `workspace:ai:use` to
-  every role that reads data sources.
+  every role that reads data sources; `20261212_1000_merge_ai` grants it to the Playground member.
 - Deploy `ai-service` (and `vectordb`, or point `AI_VECTOR_DB_URL` at a managed Postgres with
   pgvector). Set `AI_INTERNAL_TOKEN` on viz-service and ai-service — required with `ENV=production`.
 - For view matching by meaning, set `AI_INDEXER_API_KEY` to a read-only service account's key.
@@ -86,6 +86,820 @@ is meant rather than guessing. Off until an administrator turns it on and connec
 - A generic edge type whose property says what kind of connection it is is reported, not read
   through. On a view shared from outside your workspaces, searches can't follow lineage past the
   view's edge; traces can.
+
+## [Unreleased] — A draft of a million changes opens on the canvas
+
+A draft that an import of half a million rows left unpublished never opened. Every web process
+first built all of the draft's changes in memory, about 2 KB a change, and the canvas's first
+reads waited on that: half a minute and 3 GB at a million changes.
+
+### Changed
+
+- **A large draft is read from Postgres a page at a time.** Past `GRAPHVER_DRAFT_OVERLAY_MAX`
+  (200,000 changes, counting what was published since the draft was made), the canvas no longer
+  draws a draft over the published graph. It reads the draft from Postgres: each read finds its
+  page through the draft's head pointers and loads only what it shows. At 500,000 and 1,000,000
+  changes the first view takes about 3 s instead of 31 to 66 s, an expand of a container of
+  167,000 children 1.8 s, and a web process about 140 MB instead of 1.7 to 3.3 GB (doc 09,
+  "Opening a draft of a million changes").
+- **Its search runs on the published graph, and says so,** as an overlaid draft's does. Counts,
+  rule membership and the property catalog are the published graph's own, so an import still
+  running into the draft never makes them count again.
+- **Containment walks, traces and expands read only the edges they follow.** Each step used to
+  read every edge of a node, of any type and in either direction; it now reads those of the types
+  and the side it follows.
+
+### Upgrading
+
+- Two settings, both read at start: `GRAPHVER_DRAFT_OVERLAY_MAX` (default 200,000), the changes
+  past which a draft is read from Postgres, and `GRAPHVER_DRAFT_PG_MAIN_MAX` (default 1,000,000),
+  the entities the published graph may hold for that. Nothing else to do: no migration, and drafts
+  under the cutoff read as before.
+
+### Known limitations
+
+- **A draft of a published graph of more than 1,000,000 entities is still overlaid,** at any size.
+  Read from Postgres, a draft's top level, a type's list and simple search go through the published
+  graph's nodes too, which takes longer the larger it is: 12 s with a cold cache at 1,000,000,
+  against the 15 s a statement may take. Reading the published graph's part of those three from
+  FalkorDB, as the overlay does, would lift the limit.
+- **A first view can still take 8 to 12 s:** 7.8 s for a draft whose one top-level container holds
+  167,000 children (its lineage roll-up), and 12 s (5 s cached) for a draft that rewrote every node
+  of a published graph of 1,000,000 entities. Simple search on such a draft takes 6.7 s.
+
+## [Unreleased] — Imports you can follow from anywhere
+
+An import runs on the server for minutes, but nothing outside its dialog showed it: the dialog
+couldn't close while it ran, and whoever left the page, reloaded or looked from another tab never
+saw it again. No one else saw it at all, even while it wrote into a draft they were looking at.
+
+### Added
+
+- **The imports tray.** Every import queued or running in the workspace that you may see shows
+  bottom right, on every page, above the exports: by graph, then by draft, with who started it and
+  how far it has got. Clicking one opens the Import dialog on it. One you started stays once it
+  ends, saying what it changed or why it failed, with Review changes, until dismissed; a toast says
+  so too. It is read from the server every 5 s while an import runs (every minute while none
+  does, and not while the tab is hidden), so it holds after a reload, in every tab and on another
+  device.
+- **On the canvas**, the versioning bar says when an import is writing into the graph it shows:
+  "Importing into this draft… 42%", with how many more are running into the graph's other drafts,
+  or, on Published, how many are running into the graph. When one into the draft the canvas is on
+  ends, the canvas reads the draft again.
+- **`GET /api/v1/{ws}/versioning/imports`** lists the imports queued or running in a workspace,
+  narrowed to a graph (`graphId`) or a draft (`branchId`), with how far each has got and who
+  started it. A graph's import history (`GET …/graphs/{gid}/imports`) takes `branchId` too, and its
+  jobs say how far they have got.
+- **Inbox notices for imports.** Whoever started an import is told when it completed a minute or
+  more after it was asked for, or when it failed: what it changed and where, or why it stopped.
+
+### Changed
+
+- **The Import dialog may close once the file is up.** The import carries on on the server, and
+  the dialog says so. While the file uploads it stays open, saying that closing it stops the
+  upload, which runs in the browser.
+- **The Import dialog, opened again, shows an import running into its draft** instead of the form:
+  a draft takes one import at a time. On Published, where each import makes a draft of its own, it
+  lists the imports running into the graph, each to follow, above the form.
+
+### Fixed
+
+- **A link to another draft of the view you are on no longer flips the canvas between the two.**
+  The canvas's link and its draft each wrote back the other's old value, about once a second for
+  good, and the canvas read both drafts at every turn. Review changes on an import into another
+  draft of the view showed it, as did any link in the app to such a draft.
+
+### Upgrading
+
+- **One online migration**, `20261210_1000_gv_import_notices`: a partial index the notices sweep
+  reads ended imports through, built `CONCURRENTLY`. See [MIGRATIONS.md](docs/MIGRATIONS.md#import-notices).
+
+### Known limitations
+
+- **The tray follows the workspace you are in.** An import running in another workspace shows once
+  you switch to it; if it ends first, its Inbox notice tells you (for imports of a minute or more,
+  and failures).
+- **A short import started elsewhere** (another tab, the API) that ends before the tray next reads
+  (every minute while no import runs) never shows in this tab. If it failed, its Inbox notice says
+  so.
+- **Cancelling an import** is still not offered: an import runs to its end once its file is up.
+
+## [Unreleased] — A large draft's changes, listed
+
+An import of half a million rows into a draft left a draft whose changes nobody could see. Its
+Changes list showed counts and said it was too large to list. "Counting changes…" on the canvas
+could spin for twenty minutes. Review changes, at the end of the import, left the canvas on
+Published.
+
+### Added
+
+- **A draft's changes are listed at any size.** Past `GRAPHVER_CHANGE_LIST_MAX` (250,000 changes)
+  a draft's Changes list used to show its counts alone. It now lists every change, a page at a
+  time, in the order the changes are kept, under the same filters, and exports them as CSV. A
+  page reads at most 50,000 of the draft's changes, so a search that few changes match shows what
+  it has found so far as it goes on looking. The Hierarchy layout and discarding changes need the
+  whole list, so neither is offered past the cap. Published's revisions past the cap are still
+  counted, not listed.
+- **The canvas marks a large draft's changes on the nodes it has loaded.** Past the cap, the
+  draft's index for the canvas holds no entries, so the canvas marked nothing. It now asks what
+  the draft did to the nodes it has loaded, 2,000 at a time, and asks again when the draft moves
+  on (`POST …/diff/statuses`).
+
+### Changed
+
+- **An import into a draft builds the draft's change list before it reports done.** It used to
+  report done first, so whoever opened the draft straight away waited for the list to be counted.
+  The import's progress now says "Preparing the list of changes…" while it builds it: about 7 s at
+  500,000 changes and 14 s at 1,000,000.
+- **"Counting changes…" ends.** A reader waits at most `GRAPHVER_CHANGE_LIST_ANSWER_SECS` (20 s)
+  for a change list being built; past that it is told the list is still being prepared, and the
+  build goes on. The canvas asks again for up to three minutes from its first ask, then says it
+  couldn't count the changes, with Try again. It used to wait up to 90 s for another process's
+  build, past the browser's 45 s limit, and asked again 24 times: about twenty minutes. The bar's
+  counts now come from the change list's summary, so the canvas's index of the draft, up to 17 MB,
+  no longer holds them up.
+
+### Fixed
+
+- **Review changes, at the end of an import, opens the import's draft.** An import from Published
+  writes into a new draft, but both Import dialogs ignored it and opened the Changes panel on the
+  canvas's own version. It now switches the canvas to the import's draft, with the view the import
+  was started from, and opens its changes.
+
+### Known limitations
+
+- **The canvas is still slow to open a draft this large.** Every canvas read of a draft first
+  builds the whole draft in each web process: at 1,000,000 changes its first read takes about 30 s,
+  the canvas's first paint about 65 s, and each process holds about 3 GB.
+- **Stepping through changes one at a time stops at the cap.** Past `GRAPHVER_CHANGE_LIST_MAX` the
+  change navigator still says there are too many to step through: the list has no positions to
+  step to. Narrow the list instead, or open each change from it.
+
+## [Unreleased] — Round trips that cost what they change
+
+Exporting a versioned graph, changing a property on every node and relationship, and importing it
+back was slow, and slower every time. Each import window looked up the entities it named by reading
+every version of them ever written, on every branch. Each round trip added two more versions of
+every entity, and the landing in FalkorDB read every updated entity before writing it. Current
+state is now read from each branch's heads, under their own indexes, and the landing reads only
+what may have lost a property. On the harness's 4-CPU machine, at 100,000 nodes and 100,000
+relationships, a full-update round trip now takes the same time every cycle:
+
+| | Before (4th round trip) | Now (round trips 9 to 16) |
+|---|---:|---:|
+| Import | 216 s (159 s at the 2nd, growing each time) | 79–96 s |
+| Publish | 28 s | 29–34 s |
+| Landing in FalkorDB | 55 s | 28–36 s |
+
+At 500,000 nodes and 500,000 relationships a round trip changes 1,000,000 entities. On a container
+about a fifth slower than the one above, such a round trip imported in 432 s, published in 153 s
+and landed in 197 s: each step 4.9 to 6.7 times what a 100k round trip took on that container, for
+five times the changes.
+
+### Added
+
+- **Export only some entity types.** The Export dialog of a data source with version control lists
+  its entity types under "Only these types". Pick some, and the export holds only entities of those
+  types, with the relationships whose ends are both of them; the export tray names the types. An
+  export of a selection, or of a data source without version control, doesn't offer it.
+- **A relationship says where each of its ends sits.** Each end is named, with the containers above
+  it, top first (`Platform › Sales DB › Public`): a long path keeps its top and the two nearest, and
+  its tip holds the whole path. This shows wherever a relationship is looked at: the relationship
+  drawer (its two ends, and each relationship a line rolls up), the tip on a hovered line, the
+  Edge Explorer (which showed raw URNs), "Link to…", the type picker after drawing a link, and
+  Review & Save. An entity not saved yet is placed by the canvas's own links up to the first saved
+  container. Staged-change summaries name the ends instead of giving their URNs.
+- **A relationship reads as its two ends wherever changes are reviewed.** In Review & Save (List
+  and Hierarchy alike), the draft's saved changes, revision and branch comparisons, What changed
+  and a review's page, a relationship's row reads "Orders → Sales", with its type and where both
+  ends sit under it. Opened, it shows a From and To card — each end's name, type and containers,
+  joined by the relationship and its direction — in place of rows of raw ids; a reversed one says
+  which way it now runs, and a new or removed one, which showed nothing, shows its ends. The server
+  sends both ends' containers as of the state compared, so a comparison of an older revision says
+  where the ends sat then. Relationships a delete takes with it are named by their ends and type
+  (they showed the last characters of each id), as are a comment thread on one, a conflict on one,
+  and a Publish check that names one. Review & Save's sentence names the type as it reads —
+  "Connected Orders → Sales as feeds", not "as FEEDS" — and the canvas and Reviews tours now
+  point to both the ends and the switch for their containers. An import's preview names a
+  relationship it wrote by its two ends and type, in place of the file's keys. So does the
+  review that turning on version control can pause for: a connection in the source more than
+  once, and a value on one, are named by their ends as the copy wrote them, the id on hover — or
+  shown as the id, for an end it holds no item for.
+- **Switches for where relationship ends sit.** Display → Relationships (on every canvas) and
+  Preferences → Relationships turn the containers off, for you only: ends are then named without
+  them, and the canvas doesn't look them up. A second switch, on the Context View and in
+  Preferences, turns them off in the tip on a hovered line alone. Both are on by default.
+- **Find a held connection by its ends' names.** The review that turning on version control can
+  pause for finds a connection, or a value on one, by either end's name, in any case, as well as
+  by its id, a property or a value: "Find by name, id or value…". It matched ids and raw values
+  alone, so "Orders" found nothing in a list that reads "Orders → Revenue".
+- **Each end's ID, for the Technical view.** With **Show entity IDs** on (the canvas's Display
+  menu, and now Preferences → Entity IDs), an opened relationship's From and To card shows each
+  end's ID under its name, with a copy button: in Review & Save, the draft's saved changes,
+  comparisons, a review's page and the change tree, and on a held connection in the enable
+  review. The Business view shows none, and names an end the copy holds no item for by the
+  readable end of its id (`users`, not `urn:li:dataset:users`), the whole id on hover.
+
+### Changed
+
+- **Where an entity sits is looked up once.** Every drawer, tip, list and canvas asks for the
+  containers above an entity through one shared lookup per data source, batched, instead of each
+  asking again: hovering a line or reopening a drawer no longer sends a request each time. Saving
+  a draft asks again. An end that is no longer in the graph shows its name without containers,
+  rather than "…" for good.
+- **A held connection reads by its ends throughout the enable review.** A screen reader names one
+  by its ends ("Connection Orders to Revenue") rather than its id, and a value on a connection
+  shows its ends and readable type as the connections above it do, in place of plain text.
+- **A relationship keeps its id from one environment to the next.** Importing an export or a View
+  package (dev → UAT → prod) kept each node's `urn:uuid:` id but gave each new relationship an id
+  derived from its ends, so the same relationship had a different id in each environment. A new
+  relationship now keeps a `urn:uuid:` id its row gives when nothing in the target holds it, as a
+  node does. An id a deleted entity held is not reused. Matching is unchanged: the relationship of
+  the row's ends and type still wins, so importing again makes nothing twice.
+- **An "Add more data" import into a View that shows entities by type no longer pins what the View
+  already shows.** Such an import used to pin every new top-level entity to a layer in the draft's
+  copy of the View: one more entry in the layout that every open of the draft reads, and sends back
+  whole with every layout edit. It now pins only what neither a layer's rule nor the entity's own
+  `layerAssignment` places. A Replace import still pins everything it adds, because what a View has
+  pinned is what its next Replace may delete and what its export takes. So a Replace from the View
+  after an Add more doesn't remove what that Add more added, and is refused if the View has nothing
+  pinned. A View that lists its own entities is pinned as before.
+
+- **An import no longer slows down as the graph's history grows.**
+  - `entity_heads` now carries what each entity is: a node's urn, qualified name and type, and a
+    relationship's ends and type. Partial indexes cover those columns. An import finds nodes by urn
+    or qualified name, and relationships by the (source, target) pairs its rows name, through those
+    indexes. Bulk property jobs do the same.
+  - A read of a branch at a point in time takes each entity from its head when the head is at or
+    before that point. Otherwise it probes the log once for that entity. This covers drafts, main at
+    a draft's base, as-of reads and Merkle reads. A lookup now costs what its window names, not what
+    the graph's history holds.
+  - A window hands what it read to its write. It no longer reads every entity again to apply its
+    operations, unless the draft moved in between.
+  - A relationship row whose ends name live nodes by `entity_id` (an exported file sent back) costs
+    one lookup per end.
+  - Version rows, staged import rows, Merkle paths and import mentions are written as one
+    statement per batch, not one per row.
+- **Landing an update in FalkorDB reads nothing first unless a property was removed.**
+  - Every updated node and relationship used to be read before it was written, to find the
+    properties it had lost. Now only those whose history says they may have lost one are read. On
+    the 100k round trip this took the landing from 45 s to 33 s.
+  - On a key the platform owns, a read that times out even at its smallest width no longer leaves
+    a removed property behind. The write of each entity it missed also returns what the entity
+    still holds that it shouldn't, and those entities are written again with it removed. Other
+    writes don't check: checking every write made the 100k landing 13% slower.
+  - Each page's payloads are read once, and the native-key counts are taken in Postgres.
+- **A large publish reads the draft once, and holds the graph's lock about a third less.** A
+  publish of more than 200,000 changes goes through the draft a page at a time. It read every live
+  head three times, once for the nodes and once for each kind of relationship, and read each
+  entity's row on `main` twice, for the plan and for the gates. Now the node pass stages the
+  relationships it reads, with their rows on `main`, for the relationship passes, and one read of
+  `main` serves the plan and the gates. Each page's copies and their heads are written in one
+  statement. At 500,000 + 500,000 the publish, and its lock, took 146–153 s instead of 232 s: 108 s
+  in Postgres instead of 124 s, and 46 s of Python CPU instead of 112 s. Its memory still peaks
+  while it builds the Merkle tree: 934–939 MB at 1,000,000 changes, against 901–917 MB before.
+- **An import stages each row's payload once.** Each window rewrote its staged rows with their
+  resolution, and so copied each row's whole payload again, about a kilobyte, into the table and
+  the WAL. The payload now has a table of its own, `import_row_payloads`, written once, and the
+  rewrite copies a narrow row: on a 100k round trip it takes 2.5 s and writes 184 MB of WAL, against
+  13 s and 442 MB.
+- **An Excel import is read a page at a time, off the versioning worker's loop.** A large workbook
+  used to be parsed whole on the loop, stalling lease renewals and other jobs. It was also held
+  twice in memory.
+- **Imports into several drafts of one graph run side by side.** A window no longer updates the
+  graph's own row, so two drafts' imports no longer wait on each other.
+- **The versioning worker runs Python's garbage collector less often.** A job reads and writes rows
+  thousands at a time. With Python 3.13's young collection every 2,000 new objects, each batch
+  outlived two of them into the oldest generation, whose collections walk the worker's whole heap.
+  The worker now starts with a young threshold of 50,000 (`GRAPHVER_GC_YOUNG_THRESHOLD`). On
+  Python 3.13, a 100k + 100k round trip spent 8 s collecting instead of 47 s and took 168 s instead
+  of 207 s, at the same peak memory. Production images run Python 3.15, where this hasn't been
+  measured.
+- **A landing or a seed reads its next page from Postgres while it writes the one before.** A
+  window landed a page at a time, a streamed seed or rebuild, and a full seed's deep verify now
+  read one page ahead, the first two on a second connection. FalkorDB's writes, and its other
+  reads, stay in their order, and a time box, a failure or a cancel stops the read in flight. On
+  the 100k + 100k round trip the landing took 18.0 s instead of 26.8 s and peaked at 459 MB instead
+  of 540 MB, and a seed of a new key took 24.9 s instead of 27.7 s. At 500k + 500k a landing of
+  1,000,000 changes took 148.8 s instead of 190.8 s, and a seed 119.7 s instead of 128.5 s
+  (`GRAPHVER_PROJECTION_LOOKAHEAD`).
+- **A full seed's deep verify reads FalkorDB 25,000 rows a page, not 5,000.** Each page sorts the
+  whole key again: at 100k + 100k the verify took about 5 s of the seed instead of 14.6 s
+  (`GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE`).
+- **Import and export tests now gate the merge.** The versioned-graph E2E job runs the import and
+  export files named in `backend/tests/ci-import-export-e2e-files.txt` first, and a failure there
+  fails the job. The rest of its list runs after them and stays informational.
+
+### Removed
+
+- `GraphChangesReviewDialog`, a review dialog nothing opened any more: Review & Save took its
+  place.
+
+### Fixed
+
+- **A view editor's column changes are saved.** Reordering, renaming, resizing or grouping a
+  column in a draft was saved only for someone who could also manage the data source, though the
+  server accepts the layout from anyone who may edit the view. A view editor's change showed on
+  screen and was lost on reload. It is now saved for anyone who may edit the view in a draft they
+  can write to. Someone who can't isn't offered the change: the column menu and the column's
+  settings say why ("Only editors of this view can change its columns", or that the draft is
+  someone else's), and sorting a column stays their own choice, on this device, as on Published.
+- **A column's width no longer resets the view's default sort.** Resetting a column's width (a
+  double-click on its edge, or the width chip) saved the layout without the view's default sort, so
+  every column fell back to A → Z. Any layout change now keeps the default unless it sets one.
+- **A duplicated entity stays under its parent after Save.** Duplicate placed every copy in its
+  column as a saved placement. The reload after Save draws placements before links, so a copy of
+  an entity nested under a parent showed as a top-level row at the top of the column until the page
+  was refreshed. A copy is now placed only when its original sits apart from its parent (top level,
+  or in another column); otherwise it sits under its parent, before and after Save.
+- **Columns keep the order you give them.** A reorder could come undone:
+  - Saving the layout re-sorted the columns by an older number, so the saved order, and what
+    Publish merged, reverted the reorder. Publish now merges by the order shown and keeps a reorder
+    made on Published.
+  - Edit view could open with a layout up to a minute old and save it back over a reorder made on
+    the canvas. After a remove and an add, it also numbered the columns wrongly.
+  - Undoing an older column change restored every column as it was then; it now restores only the
+    column that change touched.
+  - Updating a template, or saving a view as one, took the order from where each column sat in the
+    stored list, not from the order shown.
+- **A draft's View draws the draft's own placements, opened fresh or switched to.** The canvas
+  loaded a View before the draft's copy of its layout arrived, and nothing loaded it again once it
+  had. So a fresh open of a draft drew what Published places, while a switch to it drew the
+  draft's. A layout edit made before the draft's layout arrived was built on Published's, and could
+  be saved over the draft's, dropping what it placed. The canvas now waits for the draft's layout
+  before it loads. An edit made before then isn't saved, and a notice says to make it again.
+- **A View opens with a page of what it places, not all of it.** Every entity a View's layout
+  places loaded with the View, 100 to a request. An import that placed 180,000 new roots made each
+  open send 1,800 requests before the View drew. A View now loads 2,000 of them (`PINS_LOADED`):
+  the entities columns are anchored to first, then a placement from each column in turn, those
+  placed by hand before those an import placed. The rest load from each column's Load more, and
+  the column's total counts them. The check for top-level entities a View doesn't place waits
+  until they have all loaded.
+- **An import that puts a node under another parent moves it, instead of refusing it every run.**
+  An edge row was matched alone, as an exact (source, target, type) or a new edge, while the write
+  gate allows one parent per child. A file placing a child under another parent than the graph's
+  was refused ("This entity already has a parent"), and a replace with a refused row deletes
+  nothing. So a periodic replace of an external graph enabled for version control, by
+  `prop.<name>` with bare `source_entity_id`/`target_entity_id` edge rows, changed nothing, run
+  after run.
+  - A containment row places its child, by its type's direction: in its parent, by its type, and
+    nowhere else. A child elsewhere is moved, as "Move to" moves it, and its other links go. A
+    child an earlier row of the file placed elsewhere refuses the row, naming that row
+    (`placed_already`).
+  - Every other edge row matches one edge per (source, target, type): of the parallel copies an
+    enable kept, the lowest id, every run. A view-scoped replace now deletes the copies no row
+    matched, as a whole-graph replace does.
+  - A restructure that passes through a loop on its way lands. A containment row the gate refuses
+    for a loop or a second parent waits until the rest of the file is in (in a replace, until its
+    deletes are done too), then is tried again; one refused again names the loop.
+  - By `prop.<name>`, an edge end whose `source_entity_id` names no node is read as the property's
+    value, so an edges-only file finds its ends.
+  - An edge row needs only its type and ends. One without properties leaves the matched edge's as
+    they are, in add/update and replace alike, and the same file again writes nothing.
+  - The job's summary counts what changed the structure: `moved`, `linksRemoved`,
+    `parallelCopies`, `heldBack` and `landedOnRetry`. `docs/versioning/08-import-export.md` §3g has
+    the rules and every case.
+- **Writes judge containment by its type's direction.** A `CONTAINS` edge points parent → child,
+  and a `BELONGS_TO` edge, or a containment type the ontology declares child → parent, points the
+  other way. The write gate, its loop check, moves, deletes and the parent rule took every link's
+  target as its child. So in a `BELONGS_TO` hierarchy every child after a parent's first was
+  refused as a second parent, and a deleted container left its children behind. Parent → child
+  graphs are judged exactly as before.
+- **A large import's batch writes cost what their batch holds, whatever Postgres plans.** Recording
+  a window's resolutions and swapping the draft's heads each join a batch of 5,000 to a table that
+  grows during the job.
+  - Planned with statistics taken as the job began, which say the job and its draft hold nothing,
+    each batch read every row written before it. In a 1M-row import, the heads' swap alone spent
+    22.5 s and read 2.1M blocks finding nothing.
+  - After five runs, Postgres may keep a generic plan that takes each batch for 10 rows. Under it,
+    recording the resolutions compares each batch with itself, 5,000 × 5,000 rows: 180 s of a 100k
+    import, where it now takes 2.5 s.
+  - Both writes are now upserts on the primary key, each row finding its own in the executor
+    whatever the plan. The reads probe one key per row, the check for an entity's earlier row is
+    planned for its values each time, and `import_rows` is analyzed once a job's rows are staged.
+    `test_batch_statements_bounded.py` runs each statement under the plans that trapped it and
+    bounds the rows it reads.
+- **A seed or rebuild of a large graph no longer slows down with its history.** It keys each
+  relationship by its ends as main had them at the pass's seq, and read each end from every version
+  it ever had on main. After a first load and four round trips on a 500k + 500k graph, each page's
+  ends took 24 s, and the seed was still running after 17 minutes. An end is now read from main's
+  heads, from the log only when main changed it since, and the seeds before the next two round
+  trips took 143 s and 158 s.
+- **A publish job that finds the graph busy waits its turn**, up to ten minutes with backoff,
+  instead of failing and handing its draft back. Several imports that publish themselves into one
+  graph now all land.
+- **The versioning worker no longer keeps each import's change list in memory.** After an import
+  it builds the draft's change list and saves it for the web processes, which read it from
+  Postgres. It also kept a copy, which nothing in the worker reads: for 200,000 changes, over
+  100 MB taken from the jobs after it. Three 100k + 100k round trips in one process peaked at
+  744 MB instead of 879 MB. An import that publishes itself builds one only when its publish is
+  skipped and its draft waits for review.
+- **An import no longer runs without its ontology when the ontology can't be read.** A failed read
+  was taken for "no ontology", so a management-database blip as an import started skipped the
+  type gate and the team keys. The read is now waited out, as the node identity's is, and an
+  outage that outlasts the wait fails the job, which can be resumed. The import template and
+  record schema go without the ontology instead.
+- **A reconcile no longer rewrites an entity whose payload holds a number jsonb spells
+  differently.** Postgres keeps a JSON number as `numeric`, so `1e16` reads back as
+  `10000000000000000` and `-0.0` as `0.0`. A seed or rebuild fingerprinted what it wrote from the
+  payload it read back, while every later reconcile compared against the hash Postgres stores, so
+  each one wrote such an entity again. Both now use the stored hash.
+- **An edit of an entity holding a number like `1e16` or `-0.0` now lands.** Postgres gives such
+  numbers back spelled differently (`10000000000000000`, `0.0`), so the hash of what an edit read
+  never matched the one the entity's head stored. A second edit of the entity, an import over a
+  draft's own edit of it, and a pull into a draft that had edited it were retried until they failed
+  with 503 `lock_busy`. A head that misses is now read back once: if it still holds what the edit
+  read, the edit lands, and if it changed meanwhile, the edit is retried as before.
+- **Trying an export again after it failed to start no longer starts a second one.** When the
+  answer to starting an export was lost, the export may have started all the same. The dialog now
+  sends the same key when it tries again, and the server answers with the export it started.
+
+### Upgrading
+
+- **`20261205_1000_gv_heads_identity`** adds six nullable columns to `graphver.entity_heads`,
+  `graphs.heads_identity_at`, and a trigger that fills the columns for a writer that doesn't (a
+  rolling deploy). It also sets the heads partitions' fillfactor to 70. It builds no index itself.
+  The versioning worker builds the four partial indexes online, partition by partition, and fills
+  the columns of existing graphs' heads in the background. Until a graph is done, its imports look
+  entities up as before.
+- **`GRAPHVER_HEADS_INDEX_READS=0`** sends every read this release moved onto the heads back to
+  the version log: the lookups by key, and the reads of an entity by id as of a commit.
+- **`GRAPHVER_GC_YOUNG_THRESHOLD`** (default `50000`) is the young-generation garbage-collection
+  threshold the versioning worker sets at start-up; `0` leaves Python's own.
+- **`20261206_1000_gv_import_payloads`** creates `graphver.import_row_payloads` and lets
+  `import_rows.raw` be NULL, a catalog change. An import staged before it finishes as before. A
+  worker from before this release can't read the rows of an import staged after it. If it takes
+  over such an import while windows remain, it fails the import at its next window. If it takes
+  it over after them, it reads the rows as empty: the import places none of its new nodes in its
+  view and reports none of its refused rows. Don't run older workers beside this release while
+  imports run.
+- **To roll back to the release before this one**, first stop this release's versioning workers
+  (each makes `import_rows.raw` nullable again as it starts), then run
+  `python -m backend.scripts.upgrade downgrade --revision 20261205_1000_gv_heads_identity`, then
+  start the older release. The downgrade copies the staged payloads back into `import_rows.raw`
+  and drops `import_row_payloads`, so imports in flight carry on under the older workers. It
+  keeps `20261205_1000_gv_heads_identity`: its trigger fills the heads' identity columns for the
+  older release's writes.
+- **Postgres's WAL settings matter for bulk imports.** With Postgres's defaults (no WAL
+  compression, a checkpoint every 1 GB of WAL), the import and the publish of a 100k full update
+  wrote 3.9 GB of WAL and forced eight checkpoints. With `wal_compression=lz4`, `max_wal_size=4GB`
+  and `checkpoint_timeout=15min` they wrote 1.8 GB and forced none, and took 6% and 8% less time.
+  The `docker-compose.yml` Postgres and the scale workflow's now run with those settings; a
+  deployment's values are in `docs/INFRASTRUCTURE_LAUNCH_SCALE.md` §5.2.
+- **A projection pass reading ahead uses the versioning pool's overflow.** Its second connection
+  comes from `GRAPHVER_POOL_MAX_OVERFLOW` (5 by default), which a worker process used to open
+  rarely; the pool's ceiling is unchanged. Past that many passes at once in a process, a pass
+  reads each page when it needs it. `GRAPHVER_PROJECTION_LOOKAHEAD=0` turns reading ahead off.
+- **`GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE`** (default `25000`) is the rows a page of the full
+  seed's deep verify reads from FalkorDB. Larger pages sort the key fewer times and hold more in
+  memory.
+- **Both can be set live.** A system administrator turns reading ahead off or on, and sets the
+  deep verify's page from 1,000 to 100,000 rows, for the platform in Admin → Versioned graphs →
+  Settings → Updates & loading (**Read ahead while writing**, **Items per check step**). The worker
+  uses a change on its next pass, with no restart. The two variables give only the defaults; a
+  page size outside 1,000 to 100,000 is held to the range.
+
+### Known limitations
+
+- **A publish still holds the graph's lock from start to finish**: 28–31 s for a full update of
+  100,000 + 100,000, and 146–153 s for one of 500,000 + 500,000. Other publishes and merges into
+  that graph wait. Saves into drafts and reads don't.
+- **A publish of 1,000,000 changes peaks at about 940 MB** in the versioning worker, while it
+  builds the commit's Merkle tree.
+- **An Excel file parses about nine times slower than NDJSON**: 200,000 rows take about 27 s,
+  against about 3 s for NDJSON and 5 s for CSV.
+- **A property an older projector left on a FalkorDB node or relationship stays there** through
+  updates that keep the entity's property names, since those updates no longer read the entity
+  first. It goes when the entity next loses a property, or with a rebuild seeded into a new key
+  (Rebuilds and moves too on).
+- **FalkorDB clamps an integer past 64 bits** to 9223372036854775807, and jsonb gives a float of
+  2^63 or more back as an integer. On a relationship, a full seed's field check then reports the
+  difference and the seed doesn't publish the key; reads keep going to Postgres.
+- **At 500k + 500k, two reads cost what the graph's history holds.** Every verify counts the live
+  relationships by joining their heads to the whole partition of relationship versions: 3–10 s,
+  and 48 s from a cold cache, against 0.5 s at 100k + 100k. And once Postgres's
+  statistics know a window's size, the window's first page of node versions, and of relationship
+  versions, reads past all of the graph's earlier versions: 9.4 s and 5.7 s.
+  `docs/versioning/09-scale-limits-and-roadmap.md` §10, Further work, items 9 and 10, has where to
+  start.
+- **A replace may delete before it refuses a row it held back.** Before deleting, it refuses the
+  held rows whose loop the links its own rows matched close. A loop it can't see from there,
+  through links outside the replace's scope or one two held rows close together, is found by the
+  retry after the deletes. That row is refused then, and an import that publishes itself leaves
+  its draft for review.
+- **A trace read from a version's state, and the roll-up deltas a landing computes, still read
+  every containment link's target as the child** (`_containment_ancestors`,
+  `_containment_descendants`). In a `BELONGS_TO` hierarchy they read the containment upside down;
+  writes and imports judge it by direction.
+
+## [Unreleased] — A place to start, people to ask, and data you can trust
+
+Before this, someone without a workspace had nowhere to try anything; a workspace was asked for by
+email; nobody could ask the people behind a view or a data source a question in the app; and a data
+source said what it was called and nothing else. Now there is a Playground to build in, a guided way
+to ask for a workspace or for data, questions and answers on views and data sources with people's
+profiles, and data sources that say what they are, who looks after them and whether to trust them.
+Every new capability ships behind its own switch, off by default.
+
+### Added
+
+- **Playground** (`playgroundEnabled`): your own workspace at its first stage — one shared sandbox
+  anyone who can sign in may join, on its own sandbox provider, with a per-person graph quota.
+  - **Three ways to start:** a sample (a retail pipeline, a customer 360, an ML feature pipeline),
+    a file, or a blank graph — each a versioned data source, as in any workspace.
+  - **Your own data sources, on approved semantic layers or your own:** a file (the simple
+    things/connections CSV or JSON, or the standard import file — CSV, TSV, ndjson, JSON or Excel)
+    becomes a data source on the organization's approved semantic layer that best fits it, or on
+    one of your own. Types are matched to the layer's before anything is made; the data source is
+    created, then the file loads through the standard import (progress, refused rows with why,
+    retry into the same data source). **Add more data** opens Import on it, in a draft.
+  - **Semantic layers of your own:** start one blank, by copying one you can use, from a layer file
+    exported from Semantic Layers, or from a file's types; edit it in the Semantic Layers editor
+    and publish versions yourself, whatever the org's editing switches say; share it with the
+    Playground, read-only for others. Moving a graph into a workspace takes its layer along — it
+    becomes that workspace's — and an org editor can **Approve for everyone**.
+  - **Samples that teach:** a Context View, a Graph view and a Hierarchy; saved searches and a
+    display rule; a described data source; and an example change waiting for review.
+  - **Makers finish their own work:** on graphs they made they publish drafts, merge reviews (a
+    draft's, or a fork's into their graph), revert, restore, pause and resume editing, sync, and
+    update their forks from the parent, all without the publish permission. Nobody gets that
+    permission in the Playground: others' graphs are read-only to them, and drafts start private.
+  - **Guidance:** a "Your first steps" checklist ticked from what you did, a Playground chip on
+    its views, a tour, and a guide with a learning path.
+  - **Graduate:** move an experiment into a workspace you run, or bring it in a workspace request —
+    views, saved searches, drafts, reviews, details and contacts go with it.
+- **Workspace requests** (`workspaceRequestsEnabled`): a wizard to ask for a workspace — its purpose,
+  teammates, groups linked to the identity provider, the Playground graphs to bring, the data it
+  needs — that Org and Super Admins approve, send back or decline; reminders after 3 days,
+  escalation after 7.
+- **Workspace groups** on a workspace's People tab, with links to identity-provider groups that a
+  platform administrator confirms (a queue under Workspaces → Requests), suggestions and a preview
+  of who would get access.
+- **Data requests** (`dataRequestsEnabled`): ask for data to be connected to a workspace; workspace
+  admins, the platform team and the source's named Owner or Stewards connect it, never the person
+  who asked. Reminders and escalation by urgency.
+- **Questions and conversations** (`conversationsEnabled`): ask a view's owners and its data's
+  contacts about it, openly or privately, about one node or the whole view; @mentions, accepted
+  answers, watching, Inbox notices, question marks on the canvas, question counts on cards, people's
+  profiles with your own conversations, reminders after 3 days and escalation after 7.
+  A question about one node names it by its name, after the things it sits in, with its ID; hovering
+  it shows its type, its whole path and its whole ID.
+- **Data source details** (`dataSourceMetadataEnabled`): a description, links and tags; sensitivity
+  and Certified / In review / Deprecated status, set by the source's named Owner and Stewards or
+  workspace admins, shown on the source, its card and every view built on it; how it was onboarded;
+  an Activity tab members can read; a Sources filter.
+- **Analytics → Collaboration**: questions asked and answered, time to a first reply and to an
+  accepted answer, the most discussed views and data sources, and the questions waiting longest;
+  on the Data tab, how well sources are described and how requests are answered.
+- **Guided tours**, a persona-aware Dashboard and command-palette actions for the new flows.
+- **Every relationship property in a view, exactly**: `POST /search/catalog` with
+  `subject: "relationships"` lists the properties of the relationships between the view's items. It
+  reads every one, not a sample. For each relationship type it gives:
+  - how many carry each key, and the kinds its values are stored as;
+  - its exact range and its values;
+  - how many hold it in the relationship's JSON.
+
+  It has the item catalog's shape, follows a draft's changes, and never reads roll-ups. In CI it
+  completes over about a million relationships, with one item holding half of them, in about a
+  minute, with no statement over two seconds.
+- **Make a relationship property a field**: from a relationship's properties, a property its
+  relationships already carry becomes a defined field of the relationship types you choose. The
+  platform's own keys (`id`, `confidence`, `properties`, `gvHash`) are refused, and built-in types
+  take no fields.
+- **Compare and edit several relationships of every kind**: hierarchy links and associations, as
+  well as lineage (roll-ups stay read-only). A field the type keeps unique is never given one value
+  for several. Adding a property suggests the names others of their types carry. The Property
+  Manager offers "Compare the N selected relationships".
+- **Relationship properties in the Property Manager**: the Properties tab switches between
+  Entities and Relationships. A relationship property gets what an entity property has:
+  - how many carry it, its kinds, its values and their counts, in each relationship type's colour;
+  - how many hold it in the relationship's JSON;
+  - "Find relationships with / without this", and the same from a value or a type;
+  - set, rename, copy, remove, normalize, map values, convert and "Make it a field…" from its row.
+
+  The bulk dialog reads relationship keys and every value from the catalog. It falls back to a
+  sample only where no catalog can be read.
+- **Display rules for relationships**: a rule can apply to relationships — a Connections search,
+  its ends optional, through the types you pick, with an edge filter by any operator — and draws
+  their lines on the Graph canvas in its colour, dashed or dotted, thin or bold, with its chip.
+  The editor asks what a rule applies to, then its condition (with a count of what it matches),
+  then its look, shown as it will be drawn. A bundled line is styled when any relationship it
+  stands for matches; a roll-up never is. The Context View's lines take them too, the chips on the
+  selected card's lines and in a hovered line's card. Library files carry them, warning of
+  relationship types the view's semantic layer doesn't have. Advanced Search's "Make a rule" makes
+  one from a Connections search, or a saved one in the library. On a draft, a rule's look and
+  count are the draft's — for the relationships it changed and for those at the items it changed.
+  A draft's count reads the published relationships only at items it moves into or out of a rule's
+  From or To, and what an item costs is bounded by the cap however many relationships it holds. A
+  later commit is folded in: the count reads only the relationships and items that commit wrote,
+  unless it deleted something, changed the hierarchy, renamed an item or wrote more than half the
+  draft (then the draft is read whole). Existing rules are unchanged.
+
+### Changed
+
+- **Turning a switch on in Admin → Features turns on what it needs** (`depends_on`) in the same save,
+  and says so. The Playground needs Version control and Build lineage from scratch.
+- **Import takes the simple files too:** every workspace's Import accepts things/connections CSV
+  or JSON beside the standard import file, says what it found before anything is sent, and names
+  types the data source's semantic layer lacks. One standard, two ways in.
+- **Every semantic layer records who made, changed, published and deleted it**, and each layer
+  tells the reader what they may do with it (`access`); the editor follows it.
+- **Playground members can see the organization's published, organization-wide semantic layers**
+  — their types and fields, not anyone's data — to build on them. Layers kept to one workspace
+  and system layers stay hidden.
+- The Explorer keeps a selection to its list; the Review Center reads one workspace or all.
+- **A relationship's properties are stored and searched as an item's are**: natively, within the
+  same property-name budget as items (one count over both, since the graph store numbers them in
+  one map and never frees a name), and the rest as values in the relationship's JSON. An edge
+  filter now takes every operator (greater than, contains, between, …) on a relationship's own
+  property. A property still held in the JSON is matched by is set, is, is not and is one of, and
+  the search builder offers just those for it.
+- **A relationship's drawer does what an item's does**: a relationship drawn or reversed in a draft
+  can be given properties before it is saved, and reversing one keeps its properties and
+  confidence; every kind of relationship but a roll-up has editable properties, typed from its
+  type's fields with suggested names and values; a relationship deleted in a draft can be restored
+  from its drawer or its History.
+- **Restoring a deleted item brings back its relationships too**, with their properties and ids, as
+  Discard in Review does. It is now one change to the draft, made at once, rather than a staged
+  re-create.
+- **A relationship can be watched as an item can**: Watch in the relationship drawer; a publish
+  that changes it says so in the Inbox, and the digest lists it by its ends and type.
+- **The import template and record schema know a relationship's fields**: an edge row's
+  `prop.<field>` columns are typed from its relationship type, and the template shows an example
+  for each.
+- **Bulk clean-ups reach relationships**: replace, normalize, map values and convert, previewed on
+  the relationships' own values. A job over a Connections search covers the relationships the
+  draft added or changed, and lists those that no longer match.
+- **A versioned graph's health shows its property names**: how many it uses of the graph store's
+  65,534, the budget past which new names are kept as values (still shown and exported), a warning
+  near and at it, and which keys on items and on relationships were kept as values.
+
+### Fixed
+
+- **Trace and the focus lens work on a source whose node identity is mapped** (to `id` or any
+  other property, set on the data source, provider, workspace or platform). Entities the
+  aggregation's identity stamp had not reached yet — no `urn` — were shown on the canvas but were
+  invisible to the trace: an edge into one failed the whole page with a 500 (`GraphEdge targetUrn:
+  Input should be a valid string`), and an unstamped focus or partner could not be loaded. Every
+  query a trace makes now reads identity as the canvas does (`urn`, else the mapped property), as
+  an index seek, and a source that uses `urn` runs exactly the queries it did. An entity with no
+  identity at all is left out, once per trace, with a server warning naming it, never a 500. The
+  mapped property's index is now created on the first index sweep, and the coarse first paint
+  reads the roll-ups where they live in a dedicated projection.
+- **The canvas reads a source whose node identity is mapped the same way.** Expanding a container
+  with its sibling lineage — which the Context View does for every container — and reading the
+  relationships from, to or around an entity failed with a 500 when one end had not been stamped
+  yet, an unstamped container listed no children, and lineage into an unstamped entity was
+  missing. Container pages (single and batched), relationship reads, the relationship drawer, the
+  classic trace's expansion, the container lines drawn before a source's first aggregation run and
+  an export of its relationships now read identity as above, and a source that uses `urn` runs
+  exactly the queries it did.
+- **The rest of the app reads a source whose node identity is mapped the same way, too.** The
+  Graph and Hierarchy canvases' trace (finding its anchor, inheriting a container's lineage) and
+  its drill-down; showing a search hit or jumping to an entity (its ancestors, its parent);
+  browsing top-level entities, a layer's entities or an entity's descendants, where a page could
+  stop at an unstamped entity; the container lines drawn once a source is aggregated; checking
+  which entities a view's export or import holds, which reported an unstamped one as absent; and
+  editing a relationship, whose reply said the edit failed when it had not. A source that uses
+  `urn` runs exactly the queries it did, and a test now fails if a new graph read keys on `urn`
+  directly.
+- **Search finds every entity of a source whose node identity is mapped.** An entity the
+  identity stamp had not reached was in no search answer: no hit, count, catalog figure or
+  export row; a display rule never highlighted it; a name, a "within" or "inside" condition
+  could not name it; a Connections search left out its relationships. Every search reads the
+  mapped identity now, a page resumes on it, and a search kept from before a mapping changed is
+  not reused under it. A source that uses `urn` runs exactly the searches it did.
+- **Writing to an entity held by its mapped identity lands on it, never beside it.** A
+  relationship drawn to an entity the identity stamp had not reached, or a saved graph naming
+  one, created a second copy of it, or silently drew nothing while reporting success. The
+  entities a write addresses are stamped first, and the write then lands on them. Copies made
+  before this fix are merged into their originals by
+  `backend/scripts/merge_identity_duplicates.py --data-source-id <ds>`: a dry run lists them,
+  and `--apply` moves each copy's relationships onto its original and removes the copy (an
+  identity two entities hold is left alone).
+- **The classic trace's drill-down to a level, and its level-0 anchor, work on the graph store.**
+  Both read their containment walk in a form FalkorDB 4.18 rejects as soon as the walk finds
+  something: drilling a pair to a level answered with nothing ("descendants failed") on every
+  source, and a level-0 trace always fell back from its root anchor.
+- **The classic trace and its drill-down find their starting entities by type.** They looked
+  them up without one, which reads every entity in the graph: on 200,000 entities a drill to a
+  level took 47 ms (129 ms on a mapped identity) and now takes 2 ms; a column's trace took
+  48 ms (83 ms) and now takes 16 ms (19 ms).
+- **One entity the data source cannot answer no longer stops, or falsely fails, the rest of a
+  trace.** The walk sends the entries it still owes up to 500 at a time; one that failed stopped
+  that whole direction, and Try again re-sent the same batch. A failed batch now narrows to the
+  entity that fails it and the rest load. "Part of the lineage could not be loaded" counts the
+  steps that failed, not the ones still to load, the trace dock no longer says it while a trace is
+  simply still loading, and whether a trace lost something no longer depends on which of its two
+  first requests arrived last.
+- **The property catalog never loses rows past one reply from the graph store**, which cuts a
+  reply at 10,000 rows without saying so. Keys come back as one row, values kept as raw text are
+  read in pages, statements about keys ask about 500 at a time, and the tag-set cutoff fits inside a
+  reply. A wide or raw-heavy view could otherwise count some properties short.
+- **A graph whose projection is catching up answers 501 for every catalog request**, as the route
+  intends, rather than a 500 when one key's every value was asked for.
+- **A relationship property held both natively and in the relationship's JSON reads the same
+  everywhere**: the JSON's value, as the relationship drawer shows it. Search results and exports
+  showed the native one.
+- **Relationship discovery samples each relationship type on its own**, so one type with millions
+  of relationships (containment, roll-ups) no longer leaves others unseen.
+- **Enabling version control keeps every property of a graph another tool built.** A
+  relationship's own properties (`r.weight`, `r.\`my prop\``) were not copied into history — only
+  the platform's `r.properties` bag was — so they disappeared the first time the graph was rebuilt
+  from history, and the canvas never showed them. They are now read, copied, checked and served:
+  - the enable re-reads a sample of connections from the source, every property, and counts every
+    property of every item and connection it copied (`edge_sample_matches`, `properties_kept`);
+  - an item's own property under a name the platform keeps for itself (`entityId`, `properties`,
+    an `entityType` its label doesn't say) is kept as `__src.<name>`, and an item whose name or
+    description is a number is copied instead of left out;
+  - an integer relationship id, a text `confidence` and a `properties` that isn't JSON no longer
+    fail the enable; date and time values are stored the one way dates are.
+- **Nothing the source holds is dropped without a person deciding.** A connection held more than
+  once — the same source, type and target, under one id or several — loses nothing when its copies
+  agree (read twice under one id they fold; under ids of their own they stay, as before); when
+  they differ, the enable pauses before anything goes live and lists them, with
+  their versions side by side: keep the first, merge them (every property, the value picked where
+  they disagree), leave versions or properties out, per connection or for all — or fix the source
+  and re-check it. Values JSON can't hold (NaN, ±Infinity, a NUL character) pause it the same way,
+  to be stored as text. Connections that shared an id with another are given one of their own.
+- **Reversing a relationship onto one of the same type already there the other way** is refused at
+  once, with the message drawing one gives, instead of only when the draft is saved.
+- **An export re-imports every property as it was**, into the same graph or a new one: a value a
+  cell can't give back (a blank, padding, a `\N`, text that reads as a list, a control
+  character) travels in `properties_json`.
+- **Bring into history** copies every property the way the enable does; a value history can't
+  hold is refused as such (422), not reported as an unavailable graph.
+
+### Removed
+
+- **`POST /api/v1/{ws_id}/graph/trace`**, which has answered `410 Gone` since its deprecation
+  window closed on 25 May 2026. It now answers `404`; trace with `POST …/graph/trace/closure`
+  or `POST …/graph/trace/v2`.
+- **The legacy lineage reads behind it** — `get_upstream`, `get_downstream`, `get_full_lineage`
+  and `get_trace_lineage` on every graph provider, `ContextEngine.get_lineage` — and the
+  frontend's `getUpstream`, `getDownstream`, `getFullLineage` and `useLineage`, which only ever
+  called that route. Also the unused GraphQL sketch in `backend/app/graphql`.
+
+### Upgrading
+
+- **Migrations** `20261120_1000_playground` through `20261126_1000_disc_analytics`, joined with
+  main's line by `20261127_1000_merge_bulk_recipes` and `20261128_1000_merge_reusable` (nothing to
+  run). They add the Playground role
+  (`workspace_playground_member`), the requests, groups, contacts and conversations tables, and
+  nullable columns on existing tables.
+- **`20261124_1100_aal_ds_type` builds an index on the activity ledger** (`auth_audit_log`), with a
+  bounded lock wait. On a large ledger, run the upgrade off-peak.
+- **`20261129_1000_ontology_owner`** adds `ontologies.owner_workspace_id` (a key to `workspaces`,
+  cleared when it goes) and `owner_visibility`; existing layers are the organization's, as before.
+  **`20261129_1100_oal_imported`** lets a semantic layer's audit log record `imported` — every
+  import that changed a layer used to fail on that check (Postgres; databases built from the
+  models already have it).
+- **A row ceiling for imports:** `IMPORT_MAX_ROWS` (0, no limit, by default) is now enforced; the
+  Playground has its own, **rows per import** (200,000), next to its graph and semantic-layer
+  quotas (5 and 20) in its settings.
+- **`20260727_1400_invite_tokenver` was edited** to check for its column with the inspector instead
+  of Postgres-only `IF [NOT] EXISTS`; databases that ran it are unaffected.
+- All five new switches ship **off**. Turn them on under Admin → Features; set up the Playground
+  (its sandbox provider) before turning it on.
+- **`20261202_1000_bootstrap_review`** adds `graphver.bootstrap_review`, what an enable holds for a
+  review (created by the versioning worker where alembic doesn't reach the graphver schema).
+- **`20261203_1000_gv_ps_prop_names`** adds `projection_state.property_names`, the reading each
+  update records (created by the versioning worker where alembic doesn't reach the graphver
+  schema). Until a graph's next update, its health shows its data source's last statistics count.
+- **`20261203_1100_watch_edges`** adds `graph_watches.entity_kind` (`node` by default).
+- **Existing relationships keep their properties in their JSON** until they are written again, and
+  read and search as before meanwhile. The next full rebuild of a graph rewrites each relationship
+  once into the new form; nothing has to be run.
+- **Graphs enabled before this release** may lack their relationships' own properties in history.
+  **Check sync** now reports them as differing; **Bring into history** copies whatever the graph
+  still holds. A graph already rebuilt from history no longer holds them.
+
+### Known limitations
+
+- There is no email or chat delivery: notices are in the Inbox only.
+- Starting a sample is covered by tests against stand-ins for the graph store, not a live
+  FalkorDB; a data source from a file loads through the standard import, whose live tests run in
+  CI.
+- Excel files go to the server as they are, so the Playground can't rank semantic layers against
+  them or match their types beforehand; their rows are still checked against the layer.
+- Analytics charts overflow their cards at phone width (as the Content tab already did).
+- An item's labels after its first, and a relationship type of the source's own named
+  `AGGREGATED`, are still not copied by an enable.
+- A CSV or TSV export carries numbers and booleans as text (NDJSON, JSON and Excel keep them), and
+  no flat file carries a property whose value is null.
+- A bulk job over a Connections search doesn't reach a relationship the draft didn't change whose
+  ends it changed to match; the job's summary says so.
+- On a draft, a relationship display rule whose From or To follows relationships, tests the view's
+  layers or names an item the draft changes keeps the published look and count for what the draft
+  changed, and a rule's count is the published graph's once the relationships and items the draft
+  changed, with the published relationships at items it moves, pass
+  `GRAPHVER_DRAFT_SEARCH_MAX_DELTA` (200,000); each says so.
+  A view with more members than can be listed can't evaluate them.
+- One relationship per source, type and target, as before (both directions and several types per
+  pair are supported). Several of one type between two items is proposed as an opt-in per type in
+  `docs/versioning/20-parallel-relationships.md`.
+- A connection kept or merged by a review is one connection in history; the source graph keeps
+  every copy until it is rebuilt from history.
 
 ---
 
@@ -170,6 +984,135 @@ integration's many small changes as a few commits.
 
 ### Added
 
+- **Read modes: what a graph's readers get while a new version lands.** A system administrator
+  chooses for the platform, and workspace administrators for a workspace or a graph within the
+  modes the platform allows (Admin → Versioned graphs, a workspace's **Versioned graphs** tab, a
+  graph's settings; below):
+  - **Always the latest** (the default, as reads have always worked): the newest published version
+    at once, read from Postgres until FalkorDB holds it.
+  - **Keep serving, update in place**: the version FalkorDB last finished, at full speed, while the
+    next is written into the same key, paced; readers may see part of it before the rest.
+  - **Keep serving, switch when ready**: exactly that version, while a large change is built in a
+    second key, checked, then switched to in one step. The key is a copy of the serving one when its
+    node has room, else it is seeded from Postgres on the node with most room, the serving key's
+    lineage summaries carried over (**How a build makes its key**: auto, copy only, or seed from
+    Postgres). While it runs, a copy holds the new key and its own buffer, each about the graph's
+    size (**Room a copy needs**, ×2.2 by default); a seed holds about the graph once. A copy's or a
+    seed's room is reserved on its node while it is written, so builds and
+    loads never take the same room, and every step resumes after a restart. It needs a key the
+    platform owns and **New-version builds** on (Admin → Features).
+
+  The watermark, the sync chip and the admin inventory say which mode applies, where it was set, and
+  while a build is under way, its step ("Showing #5 · building #6"). Each change is recorded in the
+  activity log, with the settings' other changes (below).
+- **New-version builds settings.** A system administrator sets, live, under Admin → Versioned
+  graphs → Settings (Updates & loading, New-version builds and Database reads), how the projector
+  paces its writes (the longest write statement, the target each aims at, the pause after each,
+  and a longer one while reads wait) and the limits on reads from Postgres (a statement limit, and
+  reads at once per graph and per process), with the room and lifecycle values the coming builds of
+  a graph's next version in a second key will use. Each value shows the one in force, where it came
+  from and its default; a value the server refuses is named, with why (`422 invalid_settings`). The
+  builds themselves are behind **New-version builds** (Admin → Features, experimental, off).
+- **Rebuilds and moves built beside the key that serves, for graphs read Keep serving, switch when
+  ready.** With **Rebuilds and moves too** on (a New-version builds setting, on by default, which
+  nothing read until now), an operator's rebuild, a rebuild the projector starts on its own and an
+  administrator's move of such a graph are built in a new key seeded from Postgres, while readers
+  keep exactly the version they have, then switched to in one step:
+  - **A rebuild** seeds the newest version and carries over what it can of the lineage summaries,
+    which the batch job then rebuilds. The rebuild's answer says so (`beside`), and Data health
+    follows it to its switch.
+  - **A move** seeds its new key on its new provider at the version served, its summaries carried
+    over exactly, and nothing retires until the switch. The same move again answers with its build,
+    and a move back to where the graph is cancels it (recorded as
+    `platform.versioning.projection_move_cancelled`). A rebuild the move carried goes on, and a key
+    the cancelled move went back to keeps retiring as it was.
+  - A build that cannot finish, and a graph where it does not apply (another read mode, the setting
+    or New-version builds off, a customer's key, a graph that serves no version yet, a move from a
+    key part way through a change), is rebuilt or moved in place exactly as before. So is a rebuild
+    the projector starts on its own when there is no room for its seed: it never waits. The admin
+    inventory says what each build is for ("Rebuilding beside", "Moving to `<key>`").
+  - The poll takes builds for at most half the graphs it takes, and a build backing off only once
+    its backoff has passed, so builds waiting for room or a slot never hold up graphs that lag.
+  - **Keep the previous copy for** (`updates.retireGraceSecs`) is at least 11 minutes. A data source
+    versioned within the last 10 minutes may still read its own key, which must outlive that.
+- **Admin → Versioned graphs: every versioned graph, and every setting they read, in one place.**
+  The settings were spread over Admin → Infrastructure, a workspace's page and a data source's
+  Versioning tab, each with its own way of saving. Now:
+  - **Overview** says where things stand in a sentence, counts the graphs (in memory, unloaded,
+    loading or waiting for room, building a new version, failing, with settings of their own), and
+    lists **Every versioned graph**, moved here from Admin → Infrastructure. Each row says what its
+    readers get and its class, opens its settings (**Settings…**), and has a menu: **Rebuild…**,
+    **Check sync**, **Load now**, **Move…**, **Adopt…**, **Open data source**. **Reseed a
+    provider…** sits above the list.
+  - **Settings** holds every platform setting in seven categories: Reads & consistency, Updates &
+    loading, New-version builds, Memory & residency, Database reads, Drafts & history and Imports.
+    Each shows the value in force and where it came from (Default → Platform → Workspace → Graph),
+    why it differs from the one chosen, what it means, what raising or lowering it changes, when to
+    change it, and what we recommend. Search them with **/**, or show only those changed.
+  - **One way to save**, everywhere: a change is staged; **Review changes** shows each value before
+    and after, what it does to your graphs and any warning to acknowledge, and asks why; **Save**
+    saves it, and **Undo** puts it back.
+  - **History** lists every change: who made it, when, why, and each value from and to. **Put
+    back…** undoes one.
+- **A graph's settings, beside where it is worked on.** **Settings…** on its row in Admin →
+  Versioned graphs, and **Open settings** on its data source's Versioning tab, open a drawer with
+  each setting a graph can have, its value in force and why, and the same review and save. The
+  Versioning tab's **Settings** card shows what readers get, the residency class, what imports
+  match by, the replace guard and the draft levels, each with where it came from; it replaces the
+  tab's drafts and imports settings. A fork's settings are its root's, and say so.
+- **A workspace's Versioned graphs tab**: **Defaults** for the workspace's graphs, within the
+  platform's limits; **Graphs**, what each graph sets itself; **History**, for workspace admins.
+  The drafts and reviews policy moved here from the workspace's page.
+- **Settings for the platform, a workspace or a graph, within the platform's limits.** Each value
+  resolves graph → workspace → platform → the deployment's environment → the built-in default, and
+  a fork follows its root. System administrators set the platform's, and may limit what workspace
+  administrators choose: the allowed choices, a range, or a lock. A value a system administrator
+  sets outside them stays in force, marked as an exception, so tightening a limit never changes a
+  graph unseen. The settings that spend the graph store's memory or the database's capacity stay
+  system administrators', at every level. Seven environment variables became settings an
+  administrator sets live: how far behind a copy may serve, when idle drafts close, forks per
+  graph, the trash window, the replace guard, the refused rows an import may skip, and matching
+  properties per graph.
+  - The settings API: `GET`, `PATCH /api/v1/admin/versioning/settings` (the platform's),
+    `/api/v1/{ws}/versioning/settings` (a workspace's) and `…/versioning/graphs/{gid}/settings` (a
+    graph's), each with `/preview`, `/history` and a revert, and the registry at
+    `GET /api/v1/settings/versioned-graphs/schema`. A save is all or nothing, each value checked
+    against the version read (409 `settings_conflict`); refused values are named
+    (422 `invalid_settings`, 403 `setting_not_permitted`); a fork answers 409 `follows_root`.
+  - Each save is one activity event: `platform.versioning.settings_updated`,
+    `workspace.versioning.settings_updated` or `workspace.versioning.graph_settings_updated`.
+  - `docs/RBAC.md` has who may set what, where.
+- **The review rules are settings too.** **Approvals a review needs** (everyone asked, or a set
+  number) and **Open threads hold the merge** sit under Drafts & history with the rest of the drafts
+  and reviews policy: for a workspace or a graph as before, and now for the whole platform, where a
+  system administrator can also lock either one.
+- **Profiles: starting points for one outcome.** Balanced, Fastest reads, Always exact, Least
+  memory and Big import tonight each set the settings they cover. Applying one stages its values at
+  the level you are editing, only those you may set there, and says which it left out and why;
+  nothing is saved until you review and save.
+- **Set up with a guide.** A few plain questions, then the usual review: what matters most (the
+  profiles, offered by their goals, each showing what it would stage), what people see while new
+  data loads, whether graphs stay in memory, and who approves and publishes drafts, how long closed
+  drafts keep their changes and the replace guard. It stages through the page, so the save bar
+  counts what it stages and nothing is saved before the review; it never turns a feature switch,
+  which saves at once. Closed with choices staged, it keeps them for **Continue setup**, or puts
+  back what was staged before. A save ends on what was saved, how many graphs behave differently
+  and where, with **Undo** for ten seconds. It is on the Settings page, the Overview and an empty
+  History for system administrators, and on a workspace's **Versioned graphs** tab for its
+  administrators; a first visit in the Business view points at it once. Each profile's goal comes
+  from the settings registry, and the generated guide lists it.
+- **Signals: what actually happened.** The settings' **Something's wrong?** finder counts, over the
+  last day, the builds that waited for room, copies that timed out, builds dropped, reads asked to
+  retry or served from the database while a graph caught up, graphs unloaded because memory ran
+  short, loads that waited for room, replaces the guard stopped or stopped early, idle drafts closed
+  and closed drafts' changes removed, each beside the problem it answers and the settings behind
+  it.
+- **Docs: [Versioned Graph Settings](/guide/versioned-graph-settings)**, every setting explained
+  once: its facts, what it means, what it changes, when to change it, what we recommend, an
+  example and the measured evidence, with the profiles, the signals, a glossary, what the
+  deployment sets and a map of the old endpoints. It is generated from the settings registry in the
+  code, which also writes the app's catalogue, and CI fails when either is out of date. The
+  versioning chapters now link to it rather than restate a setting.
 - **Replaces keyed by your own id handle the rows that don't carry it.** A source that keys rows by
   its own id (`identifier=prop.MY_UNIQUE_ID`) often has rows without it, such as a top-level
   container. It also meets graphs first loaded by urn (or made in the app), whose nodes never had
@@ -185,9 +1128,10 @@ integration's many small changes as a few commits.
     (`--identifier`), and the import dialog ("Rows without it: find them by their urn").
   - **`replaceScope=keyed` deletes only what holds the property.** It applies to replaces with a
     property identifier: the nodes holding it, and the edges whose two ends both hold it. Nodes
-    made in the app or by another source are left alone, with their edges. It is on
-    `POST …/imports`, an upload's `complete`, the connector (`--replace-scope keyed`), and the
-    import dialog ("Delete only items that have this property").
+    made in the app or by another source are left alone, with their edges, except an edge to a node
+    the replace deletes, which goes with that node. It is on `POST …/imports`, an upload's
+    `complete`, the connector (`--replace-scope keyed`), and the import dialog ("Delete only items
+    that have this property").
   - **Refused rows say the one change that fixes them.** A held replace by a property alone counts
     the rows `prop.<name>,urn` would find by their urn (`summary.refused.hints.by_urn`): rows without
     the property, and rows whose urn is an item's that has none yet. Its message says to send it,
@@ -284,10 +1228,13 @@ integration's many small changes as a few commits.
     staged rows instead of 330 MB, 206 MB of WAL instead of 513 MB; the same draft and tallies.
 - **A publish or merge says the revision of the published graph that holds it.**
   - `POST …/branches/{id}/publish`, `POST /merge-requests/{id}/merge` and `POST /pulls/{id}/merge`
-    answer `{commitId, revisionId, status: "completed"}`. `revisionId` is the `commitSeq` of the
-    commit on `main`, which `?asOfSeq` and `GET …/revisions/{seq}` read `main` as of.
+    answer `{outcome, commitId, revisionId, status: "completed"}`. `revisionId` is the `commitSeq`
+    of the commit on `main`, which `?asOfSeq` and `GET …/revisions/{seq}` read `main` as of.
+    `outcome` is `published`, or `unchanged` when nothing was committed: `commitId` and `revisionId`
+    are then `main`'s head (below, under Changed).
   - One large enough to run as a job answers `202` with a `statusUrl`. The job
-    (`GET …/publish-jobs/{jobId}`) has `commitId` and `revisionId` once it is `completed`.
+    (`GET …/publish-jobs/{jobId}`) has `outcome`, `commitId` and `revisionId` once it is
+    `completed`.
   - An import that publishes itself (`autoPublish`) gets the same from the job that
     `summary.publish.jobId` names. The reference connector reports it.
 - **Draft retention: a merged or abandoned draft's changes are removed after 30 days.**
@@ -295,9 +1242,11 @@ integration's many small changes as a few commits.
     the published graph, which the publish copied them to, so main's history, credits and reverts are
     unaffected. As with a squash-merged Git branch, the draft's intermediate commits stay listed but
     no longer have content.
-  - System administrators set the window live, from 0 (keep for good) to 3650 days, under Admin →
-    Infrastructure → Versioned graphs → Draft retention (`GET/PUT /admin/versioning/draft-retention`).
-    The default is `GRAPHVER_DRAFT_RETENTION_DAYS`. A window that removes more asks first.
+  - System administrators set the window live for the platform, and workspace administrators for
+    their workspace: **Keep closed drafts' changes for**, in Admin → Versioned graphs → Settings →
+    Drafts & history or the workspace's **Versioned graphs** tab, from 1 to 3650 days or for good.
+    The default is `GRAPHVER_DRAFT_RETENTION_DAYS`. A change after which the next sweep would remove
+    drafts' changes must be acknowledged first.
   - The versioning worker removes drafts in windows during its hourly sweep, for at most 5 minutes a
     sweep. A draft with an open review or a running job is kept, and so are drafts of a deleted or
     frozen graph.
@@ -354,9 +1303,10 @@ integration's many small changes as a few commits.
   - The job's `summary.replaceGuard` says what it would have done and the limits in force; the
     message says to check the identifier, or to send `allowMassDelete=true`, which deletes all the
     same (anyone who may run the import may send it).
-  - A whole-graph replace whose first full window finds an entity for fewer than 5% of its rows stops
-    there, with `identifier_matched_nothing`, instead of reading the rest of the file first, unless
-    it was sent with `allowMassDelete=true`.
+  - A whole-graph replace whose first node window, whatever its size, finds an entity for fewer
+    than 5% of its rows, in a graph of at least 1,000 entities, stops there, with
+    `identifier_matched_nothing`, instead of reading the rest of the file first, unless it was sent
+    with `allowMassDelete=true`.
   - The operator sets the limits: `IMPORT_REPLACE_GUARD` (on), `IMPORT_REPLACE_GUARD_MIN_LIVE`
     (1000), `IMPORT_REPLACE_GUARD_DELETE_FRACTION` and `IMPORT_REPLACE_GUARD_CREATE_FRACTION` (0.5),
     `IMPORT_REPLACE_MIN_MATCH_FRACTION` (0.05); Helm `config.imports`. A workspace admin may set a
@@ -394,12 +1344,14 @@ integration's many small changes as a few commits.
   - a draft of any size pulls: past 200,000 changes ("Pull latest" too), reading only the
     entities main changed as well, never the whole draft.
   Before, any import whose data source was published to meanwhile stopped at `not_up_to_date`.
-- **A graph's own import settings.** A workspace admin sets, on the data source's Versioning tab
-  (**Imports**), what its imports' rows are matched by when an import names no `identifier`, and the
-  replace guard's limits, each over the platform's:
+- **A graph's own import settings.** A workspace admin sets, in the data source's settings
+  (**Open settings** on its Versioning tab, under **Imports**), what its imports' rows are matched by
+  when an import names no `identifier`, and the replace guard's limits, each over the workspace's
+  and the platform's:
   - `GET …/graphs/{gid}/import-settings` (an API key may read it) says what holds and where each
     comes from, and lists the properties its imports match by, with how far each index is caught
-    up; `PUT` sets them (`"inherit"` goes back to the platform's), recorded in the activity log.
+    up; `PUT` sets them (`"inherit"` goes back to the workspace's or the platform's), recorded in
+    the activity log. Both are deprecated now, for the graph's settings (above).
   - An import resolves them when it is made and keeps them (`importSettings` on the job), so a
     resumed job runs under what it started with. A fork's are its parent's, but a fork can't
     match by a property yet: where the default is a `prop.<name>`, a fork's imports match by
@@ -410,9 +1362,9 @@ integration's many small changes as a few commits.
     graph's default, and says when a property is indexed first.
 - **Every refused import row carries a code** beside its reasons, in the preview and the dry run:
   `no_key`, `two_entities`, `duplicate_value`, `changed_since_export`, `named_already`,
-  `invalid_type`, `missing_type`, `end_not_found`, `edge_moved`, `write_refused`, `invalid_row`
-  (and `already_gone` for a delete with nothing to delete). A client acts on the code instead of
-  parsing the words.
+  `invalid_type`, `missing_type`, `end_not_found`, `end_refused`, `edge_moved`, `write_refused`,
+  `invalid_row` (and `already_gone` for a delete with nothing to delete). A client acts on the code
+  instead of parsing the words.
 - **Projection metrics** on the versioning worker's scrape endpoint (`:9100/metrics`):
   - `graphver_projection_passes_total{outcome}`;
   - per-statement durations and splits;
@@ -422,6 +1374,72 @@ integration's many small changes as a few commits.
 
 ### Changed
 
+- **`defaultResidency` is now the class every graph inherits.** The residency policy's
+  `defaultResidency` was the class a new graph got. It is now the platform's **Residency class**:
+  a graph with no class of its own takes its workspace's, else the platform's, and follows a change
+  to either. A residency policy `PUT` that changes it is refused (422 `invalid_residency_policy`,
+  field `defaultResidency`); sent back unchanged, as a client that echoes the whole policy sends it,
+  it passes. Set it in Admin → Versioned graphs → Settings → Memory & residency. Each graph's class
+  in force stays on its row (`projection_state.residency`), where the evictor reads it: a save
+  writes it, and each capacity pass puts it back in step before it plans.
+- **An environment value outside its setting's range is held to the range, and says so.** The
+  nearest end of the range is in force, the setting shows why (`env_out_of_range`), and the API and
+  the versioning worker log a warning naming the variable at start-up. A value the setting can't
+  take at all (`GRAPHVER_READ_MODE=fastest`) is logged too, and the built-in default applies
+  (`invalid_env`). So `GRAPHVER_DRAFT_TTL_DAYS=0`, which closed every idle draft at the next sweep,
+  is now held to 1 day; set **Close idle drafts after** to **Forever** instead.
+- **A feature switch reaches every server within about two seconds**, where it took up to 30. Each
+  process asks Redis at most every two seconds whether a save moved the switches' generation
+  (`features:gen`), and reads them again every 30 seconds without Redis. A saved setting reaches
+  every process the same way (`settings:gen:versioned-graphs`).
+- **A workspace's read mode reaches its graphs' reads.** Every reader of the read mode resolves it
+  for the graph, graph → workspace → platform, from its process's settings, with no query on a read.
+  A save of it moves the routes of the graphs it reaches, so the next read goes by it.
+- **Keep serving, switch when ready writes in place while New-version builds is off, and says so.**
+  It was reported as the mode in force, and held what the projector writes inside a request to the
+  build threshold, while every change was in fact written in place. Now the mode in force is Keep
+  serving, update in place, while the switch is off (`builds_off`) and on a connected graph, whose
+  copy is its owner's (`connected_graph`). The watermark and the sync status carry `readMode` (in force),
+  `readModeDeclared`, `readModeSource` and `readModeWhy`, and the inventory `readModeEffective`,
+  which it filters by.
+- **A settings save must acknowledge some warnings.** One that removes what can't be brought back
+  (the changes of the closed drafts the next sweep would remove, `drafts_removed`), or moves a
+  high-risk setting the riskier way (`risky_change`), is refused with 409
+  `acknowledgement_required`, naming each warning, unless the request lists their codes in
+  `acknowledge`. The review asks you to acknowledge each before it saves.
+- **Reads of a versioned graph no longer ask Postgres where to go.** Each read looked up its
+  graph, main branch, pin and watermark: five checkouts of the route pool and about eight
+  statements, so Postgres' load grew with every reader. With 200 readers of a graph of 1M nodes and
+  2M edges, CI's Postgres ran out of connections. Each process now keeps a graph's route and reads
+  it again, in one query, only once a write has moved it, which a write says in Redis as its commit
+  returns. A read checks that in one round trip. "Always the latest" stays exact: a read that starts
+  after a publish has returned reads the new version, in any pod.
+  - A write that couldn't tell Redis (or one made outside the app) is seen within
+    `GRAPHVER_ROUTE_CACHE_SECS` (5 s). `0` turns the cache off.
+  - A reader that can't reach Redis routes from Postgres, as before.
+  - An eviction drops its key only once readers have been told. Otherwise the graph stays as it was.
+  - Measured with it in CI: 200 readers of that graph, as 10 processes of 20, read 2.28 million
+    times with no read failing, in every read mode that landed.
+  - Watch `graphver_route_cache_total{outcome}` and `graphver_route_announce_failed_total`.
+  - `docs/SCALING_CONCURRENT_USERS.md` §4.9 has the cost per read, and §4.1 now counts the route
+    pool (3 + 2 per process) against `max_connections`.
+- **A moved graph keeps its previous key for Keep the previous copy for.** The setting
+  (`updates.retireGraceSecs`) said it applied to moves, but a move kept the key for
+  `GRAPHVER_RETIRE_GRACE_SECS`, the setting's default; a move now takes the setting in force, as a
+  build's switch does.
+- **A large change is written in place for a graph that must keep its key.** A build switches
+  readers to a new key: for a data source whose lineage summaries live in a graph named from its key
+  (dedicated mode), the summaries were left behind, and readers of the new key found none until a
+  rebuild; for a key other data sources read, they went on reading one nobody writes. Such a graph,
+  or one where that can't be read, now has a large change written in place, and is rebuilt in place.
+- **The projector's poll takes builds first**, and takes up a graph that is building whether or not it
+  is behind, so a rebuild or a move of a graph that is caught up moves on without a nudge.
+- **The projector holds a page at a time from 100,000 rows or entities.** A publish window of more
+  than 100,000 version rows (was 200,000) is written a page at a time, and a full reconcile (a
+  first seed, a rebuild, a heal, a build's seed) of more than 100,000 live entities (was 500,000)
+  compares a page of each side at a time. Held whole, a rebuild of 100,000 nodes and 100,000 edges
+  peaked at 667 MB in the versioning-scale run, and a rebuild just under the old threshold would
+  have held about 1.4 GB; a page at a time holds about 230 MB at any size.
 - **A replace never deletes what its file names.**
   - **Refused rows.** A refused row used to protect only the entity it had matched, so a replace
     sent on with `maxRefusedRows` deleted the node a `no_key` row named by its urn, and edge rows
@@ -486,6 +1504,8 @@ integration's many small changes as a few commits.
   - Postgres serves main only while FalkorDB holds no version of it: a graph just enabled, moved to
     another key, or unloaded.
   - The watermark and sync status report `served` and `servedRevision`: the version reads show.
+  - This is what the read modes that keep serving do. Always the latest, the default (above), reads
+    the newest version from Postgres meanwhile, as reads always have.
 - **An imported node keeps the urn its file gives it.** It was stored under the id derived from
   the urn, which became its urn too, so exports and search showed a `urn:uuid` instead of the
   source's name. Its id is still derived from the urn, so a re-import finds it the same way. A node
@@ -525,8 +1545,98 @@ integration's many small changes as a few commits.
   passes (`GRAPHVER_PROJECTION_VERIFY_INTERVAL_SECS`; `0` = every pass). It always runs on a full
   seed, a dropped write, or after a verify that healed or failed.
 
+### Deprecated
+
+- **The old settings endpoints**, for the settings API:
+  - `GET`, `PUT /api/v1/admin/versioning/build-policy`, `…/residency-policy` and
+    `…/draft-retention`, and `POST /api/v1/admin/versioning/residency-policy/preview`;
+  - `PUT /api/v1/admin/versioning/graphs/{gid}/read-mode`;
+  - `GET`, `PUT /api/v1/{ws}/versioning/drafts-policy` and `…/data-sources/{ds}/drafts-policy`;
+  - `GET`, `PUT /api/v1/{ws}/versioning/graphs/{gid}/import-settings`.
+
+  They keep working for one more release, saving through the settings store, so their changes show
+  in the history with everyone else's. Every answer says it is deprecated: `Deprecation: true`, and
+  a `Link` header naming the route that replaces it (`rel="successor-version"`). The guide's "If
+  you used the old endpoints" maps each one.
+
 ### Fixed
 
+- **Every wizard reads at AA contrast and fits a phone** (a view, a workspace, a data source and
+  the others built on the same frame): Next and Save are a darker indigo, completed steps a darker
+  green, the step line under the title is easier to read, and on a phone the paddings shrink and
+  the steps no longer push Back, Cancel and Next off a short screen.
+- **The upgrade no longer stops on a database stamped `20261112_1700_gv_ps_served`.** An image
+  built from this work on the morning of 12 November stamped that id. The served column's
+  migration was then renumbered to `20261112_1800_gv_ps_served`, with
+  `20261112_1700_gv_ps_pressure` put before it, so every later image refused the database
+  ("alembic_version records '20261112_1700_gv_ps_served', which this image's migration chain does
+  not contain"). `alembic/env.py` now resumes such a database from `20261112_1600_import_settings`:
+  the upgrade adds the pressure column it lacks and finds the served one already there.
+- **The upgrade waits out the running release's locks instead of failing.** Each migration that
+  alters a table the release reads waits at most 5 s for its lock, and gave up whenever a publish
+  or an import held the table longer: the upgrade Job exited 1 with `LockNotAvailable`, and every
+  service waited on it. `synodic-upgrade upgrade` now runs such a migration again, after pauses
+  that let the release's queries through, for up to 180 s (`--lock-retry-secs`). Each time it logs
+  the transactions open longer than the wait.
+- **Rebuilding or seeding a graph with a very large container no longer stalls.** For a node
+  with hundreds of thousands of relationships, FalkorDB walked all of them on every lookup of one.
+  In the 1M nodes + 2M edges scale run, a root with 500,000 children made the lookups run out of
+  their budget, and the rebuild ran for more than four hours without finishing. That held whether
+  the ends were written in one pattern or each in a MATCH clause of its own. Every lookup or delete
+  of a relationship now finds both ends first, and a `WITH` binds them before the relationship is
+  matched between them. This covers rebuilds, reseeds, builds' seeds, window deletes, and the
+  lineage summaries' reads and deletes. Measured on FalkorDB 4.18.11, from a node with 200,000
+  children, a row now costs 0.009 ms where it cost 71 ms, as from a node with one relationship.
+- **A rebuild never holds a hub's relationships whole.** It read what FalkorDB holds 20,000
+  source nodes at a time, so a page holding a node with 500,000 children came back as one result,
+  about 353 MB in the projector before its lookup in Postgres. Each page is now read 50,000
+  relationships at a time.
+- **A window under a large container reads a few of its children, not all of them.** The lineage
+  summaries ask whether each end of a containment change, and of lineage, holds a live child. They
+  read every child's edge to find out, twice a window: 500,000 rows from Postgres for a container
+  of 500,000 children. They now read at most 256 of each node's, and read the rest only when none
+  of those is live.
+- **The relationship drawer reads a hub's relationship directly.** Reading the relationships
+  between a few known entities bound both ends, but in the same query part, so FalkorDB still
+  walked every relationship of the source: 61 ms a call from a node with 200,000 children. A
+  `WITH` now binds the ends first: 0.27 ms.
+- **A graph switched to a new key gets its lineage summaries.** The summaries job asked for at the
+  same commit as an earlier one was answered with that job, which had written the old key, so the
+  new key never got them — after a build's switch, and after a move in place. The ask now names the
+  key. What a switch owes the job is recorded with the switch, so it is asked for again should the
+  pod stop right after.
+- **Residency no longer counts a building graph as room it can free.** The evictor leaves a graph
+  alone while it builds a new version beside its key, but the capacity plan counted its memory as
+  freeable.
+- **Lineage summaries the projector keeps between batch runs stay the job's cells.** A node whose urn
+  changed kept its summary cells keyed by the old urn, so the next summaries job made a second cell
+  beside each; a retyped node's cells kept their old level stamps; a key whose summaries regime
+  could not be read had a cube key's cells moved as if it were a boundary key's; a graph with
+  lineage but no containment types got a cell per lineage edge that the job never stores; and
+  lineage ending on a container (table to table) missed the job's cell at the container's own
+  level, landing one level up or not at all. Each now matches what the job makes, or hands the
+  window's cells to it.
+- **Reads stay up while a large import lands.** A large import on a large graph could stop its
+  reads, and others', for as long as the graph store took to catch up:
+  - **Reads of a graph from Postgres can't take the platform down.** A graph the graph store held no
+    version of was read from Postgres, the whole graph per read, with no limit: a few such reads
+    held every database connection, and every versioned graph in the process answered 503. Each
+    read now holds a place among a bounded number per graph and per process (past them, `429`) and
+    is cut off past a statement limit (`503 graph_read_busy`, retryable); the lookups that route
+    reads run on a small pool of their own; and a FalkorDB that can't be reached fails only the
+    reads that need it.
+  - **A graph that serves a version keeps serving it.** A graph published before this release had
+    no record of the version its key holds, so its first rebuild sent its reads to Postgres for the
+    whole rebuild; the record is now filled, and restored from the key when missing. A replay that
+    would have reloaded such a graph into a fresh key reconciles it in place. Eviction leaves alone
+    a graph whose large window is half written, and keeps room for the rest of it. A fork reads its
+    root's key at the version the key holds whole, instead of from Postgres whenever the root had
+    published since.
+  - **The projector's writes yield to reads.** No projector write runs longer than 10 seconds on
+    any FalkorDB mode (a minute on a standalone or Sentinel one before); each aims at half a second;
+    and after each the projector pauses a quarter of what it took, twice what it took while reads on
+    that node are starving. Readers whose deadlines run out while it writes are told to retry, not
+    that the node is failing over.
 - **An import's publish job that found its draft merged with no commit of its own completes.** When
   the draft merged under the job's pull (an earlier attempt published it) and that publish
   committed nothing, the job read the empty answer as "not merged" and failed with a refusal.
@@ -670,6 +1780,55 @@ integration's many small changes as a few commits.
 
 ### Upgrading
 
+- **Migrations `20261116_1000_setting_values` and `20261116_1100_settings_import`** create the
+  settings store (`setting_values`, `setting_changes`, `settings_imports`; new tables only) and copy
+  every saved setting into it, keeping who saved it and when: New-version builds, the residency
+  policy, draft retention, the drafts and reviews policies, data sources' import settings, and each
+  graph's own read mode and class. The copy is idempotent, reads the old storage only, and waits at
+  most five seconds for a lock. With a separate `GRAPHVER_DB_URL`, the versioning worker copies the
+  graphs' values at start-up, once.
+- **Rolling back.** For one release, every save writes the old storage too, so the previous image
+  runs as configured, but for what the old storage has no place for: a workspace's values other
+  than its drafts and reviews policy, the platform's values of the settings that were
+  environment-only, a graph's values of those, and the platform's limits. Rolled forward again, take
+  in what was changed through the old endpoints meanwhile:
+  `python -m backend.app.services.settings legacy-diff --adopt`. `docs/MIGRATIONS.md` has the
+  details.
+- **Migrations `20261119_1600_merge_settings` and `20261119_1700_review_rules_store`** join the
+  settings store's two revisions to `main`'s chain (the merge runs nothing), then copy each
+  workspace's and data source's review rules (`review_required_approvals`, `review_threads_hold`)
+  into the store once, as the import above copies the rest: an old 0 approvals is "everyone asked",
+  and the old columns are written for one release too. `20261122_1300_merge_rules_store` joins
+  that line to `main`'s newer head, `20261122_1200_gv_job_notices`, and runs nothing.
+- **Migrations `20261116_1200_graph_watch` and `20261119_1800_merge_graph_watch`** add `graph_seen`
+  (how far each person has looked at a versioned graph) and `graph_watches` (what they watch in it),
+  new tables only, then join that revision to the settings line's head (the merge runs nothing).
+  `20261122_1400_merge_watch_rules` joins it to that line's newer head,
+  `20261122_1300_merge_rules_store`, and runs nothing too. **`20261123_0100_graph_watch_told`**
+  adds `graph_watch_told` (a new table, with a row for each graph watched already): how far each
+  graph's watchers have been told. The versioning worker's projection lane tells them, a few seconds
+  after a publish, which no longer waits for it; with that lane off, nobody is told.
+- **Migrations `20261113_1000_gv_ps_served_fill`, `20261113_1100_build_policy`,
+  `20261113_1200_gv_ps_window_rows`, `20261113_1300_gv_ps_read_mode` and
+  `20261113_1400_gv_ps_candidate`** fill `projection_state.served_commit_seq` where a graph's key
+  holds a published version, and add `platform_settings.gv_build_policy` and `projection_state`'s
+  `window_rows`, `read_mode` and build columns (nullable; start-up adds them to a separate
+  `GRAPHVER_DB_URL`).
+- **The read mode defaults to Always the latest** (`GRAPHVER_READ_MODE=latest`): a graph behind
+  its head is read from Postgres until FalkorDB holds the newest version, as reads have always
+  worked. To keep serving the last finished version while a graph catches up, choose **Keep
+  serving, update in place** for the platform, a workspace or the graphs that need it.
+- **Each web process opens up to five more graphver connections**, for routing reads
+  (`GRAPHVER_ROUTE_POOL_SIZE` 3, `GRAPHVER_ROUTE_POOL_MAX_OVERFLOW` 2): count them toward Postgres'
+  `max_connections`.
+- **A reconcile of a graph of 100,000 to 500,000 live entities that changes anything hands its
+  lineage summaries to the aggregation job**, as larger graphs' always have, instead of moving them
+  itself. `GRAPHVER_PROJECTION_RECONCILE_STREAMED_ABOVE=500000` and
+  `GRAPHVER_PROJECTION_PAGED_ABOVE=200000` restore the old thresholds, at the memory above.
+  `GRAPHVER_PROJECTION_CANDIDATE_ABOVE` (New-version builds) keeps its default of 200,000.
+- **Keep `GRAPHVER_READ_MAX_LAG` at `-1`** (the default), the default of **Most versions
+  behind**. It caps how far behind a graph that reads in place or beside may be served; a graph
+  that should always show the newest version chooses Always the latest instead.
 - **Migration `20261113_0900_gv_import_mentions`** adds `graphver.import_mentions`, an empty table
   (`create_schema_and_partitions` makes it for a separate `GRAPHVER_DB_URL`). Without it, a replace
   keeps only what its rows matched, as before.
@@ -687,7 +1846,8 @@ integration's many small changes as a few commits.
   `published` once its publish job ends (it stayed `queued`), so a client that followed the job
   when it read `queued` keeps working, and one that reads the import later finds the end there.
 
-- **Reads of a graph being updated show the version before the update until it is written.** A
+- **Reads of a graph being updated show the version before the update until it is written**, in
+  the read modes that keep serving (Always the latest, the default, reads the newest version). A
   client that reads its own change right after publishing it should poll
   `GET …/graphs/{gid}/watermark` until `served` reaches the `revisionId` its publish returned.
   `GRAPHVER_READ_MAX_LAG=0` restores the strict rule (the head only; reads go to Postgres while the
@@ -745,10 +1905,11 @@ integration's many small changes as a few commits.
   `versioningWorker.transfer.resources`).
 - **Draft retention is on by default.** In the first sweeps after the upgrade, every draft merged or
   abandoned more than 30 days ago loses its changes; each keeps its record. To keep them, set
-  `GRAPHVER_DRAFT_RETENTION_DAYS=0` before upgrading (or a longer window), or save a window under
-  `/admin/versioning/draft-retention` right after. Migration `20261111_1000_gv_draft_prune` adds
-  `platform_settings.gv_draft_retention_days` and `branches.pruned_at` / `prune_finished_at`
-  (nullable, no rewrite). A separate `GRAPHVER_DB_URL` gets the branch columns at start-up.
+  `GRAPHVER_DRAFT_RETENTION_DAYS=0` before upgrading (or a longer window), or set **Keep closed
+  drafts' changes for** in Admin → Versioned graphs → Settings → Drafts & history right after.
+  Migration `20261111_1000_gv_draft_prune` adds `platform_settings.gv_draft_retention_days` and
+  `branches.pruned_at` / `prune_finished_at` (nullable, no rewrite). A separate `GRAPHVER_DB_URL`
+  gets the branch columns at start-up.
 - A failed import can be resumed or queued again, and a finished one's row preview read, for 3
   days after it ends, where it was 7. Set `IMPORT_STAGING_GC_DAYS=7` to keep the old window.
 - For multi-gigabyte imports, set `OBJECT_STORE_BACKEND` to `s3` or a shared volume: the default
@@ -761,6 +1922,27 @@ integration's many small changes as a few commits.
 - A review's `pullRequired` counts only people's commits. Whether automation touched the draft is
   found when it merges, and the refusal says so (`reason: overlap`). A draft's freshness checks this
   on every poll, for drafts of up to 10,000 changes.
+- **Versioned graphs are tested end to end up to 1,000,000 nodes and 2,000,000 edges**, in every
+  read mode. At 5,000,000 nodes and 5,000,000 edges, measured in CI, the import took 7.6 times as
+  long as at 1M and its memory grew to 1,335 MB. The publish took 23 times as long, and held the
+  graph's publish lock for 3 h 22 min.
+  `docs/versioning/09-scale-limits-and-roadmap.md` §2 has the measurements. Its §10, "Further work
+  found by the scale runs", has the leads and what done looks like, for these and for:
+  - event-loop lag in the worker's jobs;
+  - a publish of up to 200,000 changes held whole;
+  - the read modes at 5M;
+  - hundreds of concurrent users: the builds below, and a load test over HTTP;
+  - the lineage-summary items left to the aggregation job.
+- **A build beside the serving key didn't land under 200 concurrent readers**, measured in CI on a
+  1M + 2M graph:
+  - The copy took 76 to 88 s, and the projector's socket gives up after 75 s. The build was dropped
+    and the change written in place, so readers saw it land part by part, as Update in place shows
+    it.
+  - A seed from Postgres didn't land within an hour.
+  - No read failed. Any copy longer than 75 s fails the same way, under load or for a larger graph.
+  - A later run at the same size and load (43967953534) didn't hit it: the copy took about 32 s,
+    and switch when ready landed by a switch.
+  - `docs/versioning/09-scale-limits-and-roadmap.md` §10, item 6, has where to start.
 
 ---
 
@@ -923,7 +2105,6 @@ words and a way to see what a view is for. The Business / Technical switch is re
   5. Muted text and the Business green fall short of WCAG AA contrast.
   6. The intro tip shows on the first page loaded, and doesn't mention **More**.
   7. The Business view doesn't yet reach:
-     - the Graph and Hierarchy toolbars;
      - the trace dock's Performance tab;
      - the search panel's options.
   8. Mixed words:
@@ -1013,8 +2194,8 @@ than build it; **Technical** is the full toolset, as before. Business stays the 
   - the view's header leaves out **Versions**, **Export**, **Reviews**, the type count, usage, and
     the template-update and subsets chips; a request waiting on the view still shows;
   - an entity's menu leaves out **Copy URN** and **Narrow to this…**; the trace bar keeps its
-    directions and **Exit**; the Graph canvas leaves out its extra control panel, its layout
-    direction and **Edge Details**;
+    directions and **Exit**; the Graph canvas leaves out **LOD**, the **Explore** chip, its
+    layout direction and **Edge Details**;
   - **Selecting**, **Connect**, an open Property Manager and open **Edge Details** stay on screen
     while they are on;
   - **Data loads** and **Flows** start minimized, until you open or minimize them yourself.

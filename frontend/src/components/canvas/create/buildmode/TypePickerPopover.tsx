@@ -6,6 +6,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
+import { AnchoredPanel } from '@/components/ui/AnchoredPanel'
 import { DynamicIcon } from '@/components/ui/DynamicIcon'
 import type { EntityTypeSchema } from '@/types/schema'
 
@@ -51,9 +52,9 @@ export function TypePickerPopover({
   }, [entityTypes, q])
 
   return (
-    <div
+    <AnchoredPanel
       ref={ref}
-      className="absolute left-0 top-full mt-1 z-30 w-56 bg-canvas-elevated/98 backdrop-blur-xl border border-glass-border rounded-xl shadow-lg overflow-hidden"
+      className="w-56 bg-canvas-elevated/98 backdrop-blur-xl border border-glass-border rounded-xl shadow-lg overflow-hidden"
     >
       <div className="p-1.5 border-b border-glass-border">
         <input
@@ -81,6 +82,6 @@ export function TypePickerPopover({
           </button>
         ))}
       </div>
-    </div>
+    </AnchoredPanel>
   )
 }

@@ -14,6 +14,7 @@
  */
 import type { ViewDefinitionDiff } from '@/services/viewVersionsApiService'
 import type { GraphEdge, GraphNode } from '@/providers/GraphDataProvider'
+import type { Predicate, SearchCatalogProperty } from '@/types/search'
 import { fetchWithTimeout } from './fetchWithTimeout'
 import { remember, sendNdjsonInParts } from './importExportApiService'
 import { pollJob } from './importExportApiService'
@@ -76,6 +77,9 @@ export interface BranchAccess {
   canRead: boolean
   canWrite: boolean
   canManage: boolean
+  /** May publish it straight to the live version: the publish permission on the workspace, or — in
+   *  the Playground — having made its graph. Absent from servers that predate it: the permission decides. */
+  canPublish?: boolean
 }
 
 export interface Branch {
@@ -143,6 +147,9 @@ export interface ForkSummary extends Graph {
   updateRecommended?: boolean | null
   readsFrom?: 'overlay' | 'postgres' | null
   countsCapped?: boolean | null
+  /** A live one: whether the reader may advance its main (Update from parent) — the publish
+   *  permission, or in the Playground having made it. Absent from servers that predate it. */
+  canPublish?: boolean | null
 }
 
 /** A fork just made: its graph, its own data source and its `main`. */
@@ -242,6 +249,69 @@ export interface Watermark {
   lastReadAt?: string | null
   sizeBytes?: number | null
   rehydratingSince?: string | null
+  /** What readers of main get while a newer version lands, the mode in force (latest | in_place |
+   *  beside); the mode chosen, where it was chosen, and why the one in force differs (switch when
+   *  ready updates in place while New-version builds are off, or on a connected graph). A fork's
+   *  are its root's. */
+  readMode?: 'latest' | 'in_place' | 'beside'
+  readModeDeclared?: 'latest' | 'in_place' | 'beside'
+  readModeSource?: 'graph' | 'workspace' | 'platform' | 'env' | 'default'
+  readModeWhy?: { code: string; text: string; fix?: Record<string, unknown> | null }[]
+  /** The version rows of a window written a page at a time, still in flight; null when none is. */
+  windowRows?: number | null
+  /** A new version built beside the serving key (read mode `beside`), while one is; null when
+   *  none is. The serving key keeps serving `served` whole meanwhile. */
+  candidate?: BuildState | null
+  /** How far the update in flight is and the time it has left; null while none is. */
+  progress?: GraphUpdateProgress | null
+}
+
+/**
+ * How far a graph's update in flight is, as the server last heard from the projector: its phase
+ * (`updating` a version into the copy readers read, `building` one beside it, `switching` readers
+ * to it once caught up, `loading` a copy back into memory, `seeding` a first copy); the rows done
+ * of its total, where the phase counts them (null where it doesn't, e.g. a copy); their rate,
+ * smoothed, and the time left derived from them (null while the rate is too young to trust, or
+ * rows have stopped landing); and the version it writes (`targetVersion`, as readers know it).
+ */
+export interface GraphUpdateProgress {
+  phase: 'updating' | 'building' | 'switching' | 'loading' | 'seeding'
+  done: number | null
+  total: number | null
+  unit: string
+  ratePerSec: number | null
+  etaSecs: number | null
+  startedAt: string | null
+  updatedAt: string | null
+  targetSeq: number | null
+  targetVersion: number | null
+}
+
+/** A new version of a graph built beside the key that serves it. */
+export interface BuildState {
+  id?: string | null
+  /** queued (waiting for room), copying, seeding (written from Postgres instead of copied),
+   *  catching_up or switching. */
+  step: 'queued' | 'copying' | 'seeding' | 'catching_up' | 'switching'
+  /** Why it was asked for: window (a large change), rebuild (a rebuild of the key) or move (a move
+   *  to another key or provider, `target`). */
+  reason?: 'window' | 'rebuild' | 'move' | null
+  /** copy (the serving key copied) or reseed (written from Postgres on the node with most room). */
+  mode?: string | null
+  /** A move's: the key and provider it goes to. */
+  target?: { providerId?: string | null; key?: string | null } | null
+  /** Who asked for the rebuild it makes: operator, or drift or failures (the projector on its
+   *  own); null when it makes none. A move asked or rebuilt during a rebuild makes one. */
+  rebuild?: 'operator' | 'drift' | 'failures' | null
+  /** The version the build's key holds whole; null until written. */
+  seq?: number | null
+  attempts?: number
+  error?: string | null
+  waiting?: string | null
+  since?: string | null
+  rows?: number | null
+  /** How far a seed from Postgres has written, while it does. */
+  progress?: { done?: number; total?: number } | null
 }
 
 /** Changes in a graph that version history doesn't hold. `via`: `verify` counted them on the last
@@ -268,10 +338,13 @@ export interface ProjectionQuarantine {
 }
 
 /** Result of kicking a full rebuild of the fast read layer. `alreadyRunning` ⇒ a
- *  projection/rebuild was already in flight, so this was a no-op. */
+ *  projection/rebuild was already in flight, so this was a no-op. `beside` ⇒ it is built in a new
+ *  copy while readers keep the version they have, then switched to (read mode beside);
+ *  `watermark.candidate` follows it. */
 export interface RebuildResponse {
   started: boolean
   alreadyRunning: boolean
+  beside?: boolean
   watermark: Watermark
 }
 
@@ -368,6 +441,9 @@ export interface DiffTreeNode {
   deleted: boolean
   before?: Record<string, unknown> | null
   after?: Record<string, unknown> | null
+  /** A relationship's: where each of its ends sits, top down. */
+  sourcePath?: string[] | null
+  targetPath?: string[] | null
 }
 
 /** Top of the hierarchical diff: capped top-level groups + global counts (== the flat
@@ -543,6 +619,9 @@ export interface RebaseResponse {
 
 export interface PullRequest {
   prId: string
+  /** Where the review lives — set on the cross-workspace Review Center's rows. */
+  workspaceId?: string
+  workspaceName?: string
   graphId: string
   sourceBranchId: string
   sourceBranchOwner?: string | null   // owner of the source draft (only on the single-PR read)
@@ -764,6 +843,59 @@ export class UniqueViolationError extends Error {
     this.name = 'UniqueViolationError'
     this.violations = violations
     this.total = n
+  }
+}
+
+/** One property value a publish refused by its entity or relationship type's fields: not of the
+ *  field's type (`field_type`), not one of its allowed values (`field_not_allowed`), or a required
+ *  field left without one (`field_required`). `entity_id` is the server's; `urn` and `name` as the
+ *  entity carries them — a relationship (`kind` `edge`) has neither, and names its ends instead
+ *  (`source`, `target`, their entity ids); `reason` says it in a sentence. */
+export interface FieldViolation {
+  entity_id: string
+  kind: 'node' | 'edge'
+  type: string
+  name?: string | null
+  urn?: string | null
+  source?: string
+  target?: string
+  rule: 'field_type' | 'field_not_allowed' | 'field_required'
+  field: string
+  fieldName?: string
+  value: unknown
+  reason: string
+}
+
+/** How many values a publish refused for one field of one entity type — or, `entityKind` `edge`,
+ *  one relationship type — by one rule, and which: `ids`, as a bulk property job names them (an
+ *  entity as `gv:<id>`, a relationship by its own id; the first 20,000), all of them when
+ *  `idsComplete`. `entityKind` is absent from an older server's: an entity type's. */
+export interface FieldViolationCount {
+  entityKind?: 'node' | 'edge'
+  entityType: string
+  field: string
+  fieldName?: string
+  rule: FieldViolation['rule']
+  count: number
+  ids?: string[]
+  idsComplete?: boolean
+}
+
+/** A publish refused because property values break the fields their entity or relationship types
+ *  define. Nothing was published. `total`: how many there are — `violations` may list fewer;
+ *  `byField`: how many per type, field and rule, the most first. */
+export class FieldViolationError extends Error {
+  violations: FieldViolation[]
+  total: number
+  byField: FieldViolationCount[]
+  constructor(violations: FieldViolation[], total?: number, byField?: FieldViolationCount[]) {
+    const n = total ?? violations.length
+    super(`${n === 1 ? 'A value breaks' : `${n} values break`} the fields their types define. `
+      + violations.slice(0, 2).map((v) => `${v.name || v.urn || v.entity_id}: ${v.reason}`).join('; '))
+    this.name = 'FieldViolationError'
+    this.violations = violations
+    this.total = n
+    this.byField = byField ?? []
   }
 }
 
@@ -996,6 +1128,8 @@ type RefusalDetail = string | {
   branchId?: string
   /** A closed draft's status (`branch_closed`). */
   status?: string
+  /** The job already running (`job_active`). */
+  jobId?: string
   /** Which refusal an `access_denied` is, e.g. `not_draft_owner`. */
   code?: string
   owner?: string
@@ -1018,6 +1152,8 @@ type RefusalDetail = string | {
    *  were when a job kept only the first ones (`fork_update_conflicts`). */
   seeds?: Record<string, Record<string, unknown> | null>
   total?: number
+  /** A field refusal's counts per entity type, field and rule (`field_violation`). */
+  byField?: FieldViolationCount[]
   /** The draft's head now (`head_moved`). */
   headCommitId?: string | null
   /** Whose staged edits could not be saved first (`staged_changes_unsaved`). */
@@ -1044,6 +1180,40 @@ export class DiffTooLargeError extends Error {
   }
 }
 
+/** Another job is already running on the draft (409 `job_active`) — an import, or another bulk
+ *  property change: `jobId` names it, to follow. */
+export class JobActiveError extends Error {
+  readonly status = 409
+  constructor(readonly jobId: string, message?: string) {
+    super(message ?? 'Another change is still being applied to this draft.')
+    this.name = 'JobActiveError'
+  }
+}
+
+/** Why the server won't make a bulk property change as asked (422): `reserved_key`, `same_key`,
+ *  `too_many_ids`, `visible_scope` or `unique_field`. */
+export class PropertyJobRefusedError extends Error {
+  readonly status = 422
+  constructor(readonly code: string, message: string) {
+    super(message)
+    this.name = 'PropertyJobRefusedError'
+  }
+}
+
+const PROPERTY_JOB_REFUSALS = new Set(['reserved_key', 'same_key', 'too_many_ids', 'visible_scope', 'unique_field'])
+
+/** Why a bulk property change can't be undone: `job_published` or `already_undone` (409; `jobId`
+ *  names the undo that did it), `nothing_to_undo` or `undo_of_undo` (422). Another change running on
+ *  the draft is a {@link JobActiveError}. */
+export class PropertyJobUndoRefusedError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string, readonly jobId?: string) {
+    super(message)
+    this.name = 'PropertyJobUndoRefusedError'
+  }
+}
+
+const UNDO_REFUSALS = new Set(['job_published', 'already_undone', 'nothing_to_undo', 'undo_of_undo'])
+
 /** The error a versioning API refusal (`status`, `detail`) raises — the same whether it came back
  *  from the request or from a job the request queued (a large draft's publish). */
 function versioningError(status: number, detail: RefusalDetail, fallback: string): Error {
@@ -1060,6 +1230,9 @@ function versioningError(status: number, detail: RefusalDetail, fallback: string
   }
   if (status === 409 && d?.type === 'unique_violation') {
     return new UniqueViolationError((d.violations ?? []) as unknown as UniqueViolation[], d.total)
+  }
+  if (status === 409 && d?.type === 'field_violation') {
+    return new FieldViolationError((d.violations ?? []) as unknown as FieldViolation[], d.total, d.byField)
   }
   if (status === 409 && d?.type === 'not_up_to_date' && d.reason === 'parent_moved') {
     return new ForkNotUpToDateError(d)
@@ -1096,6 +1269,15 @@ function versioningError(status: number, detail: RefusalDetail, fallback: string
   }
   if (status === 409 && d?.type === 'graph_not_writable') {
     return new GraphNotWritableError(d.message)
+  }
+  if (status === 409 && d?.type === 'job_active' && d.jobId) {
+    return new JobActiveError(d.jobId, d.message)
+  }
+  if (status === 422 && d?.code && PROPERTY_JOB_REFUSALS.has(d.code)) {
+    return new PropertyJobRefusedError(d.code, d.message ?? fallback)
+  }
+  if ((status === 409 || status === 422) && d?.code && UNDO_REFUSALS.has(d.code)) {
+    return new PropertyJobUndoRefusedError(status, d.code, d.message ?? fallback, d.jobId)
   }
   if (status === 409 && d?.type === 'pull_request_exists') {
     return new PullRequestExistsError(d as { prId: string })
@@ -1233,8 +1415,8 @@ export interface BootstrapResult {
  *  more than once (see {@link BootstrapDuplicates}); it waits for a manager to decide. */
 export type BootstrapJobStatus = 'pending' | 'running' | 'needs_decision' | 'completed' | 'failed' | 'cancelled'
 export type BootstrapPhase =
-  | 'reset' | 'counting' | 'awaiting_decision' | 'nodes' | 'edges' | 'validate' | 'heads' | 'merkle'
-  | 'finalize' | 'backfill'
+  | 'reset' | 'counting' | 'awaiting_decision' | 'nodes' | 'edges' | 'connections' | 'resolve'
+  | 'validate' | 'heads' | 'merkle' | 'finalize' | 'backfill'
 
 /** One integrity check from the job's report — rendered verbatim in the report card. */
 export interface BootstrapCheck {
@@ -1252,7 +1434,17 @@ export interface BootstrapReport {
   edgeTypes: Record<string, number>
   sampleChecked: number
   sampleMismatched: Array<Record<string, unknown>>
+  /** Copies of a connection that said the same thing as another: one kept, nothing lost. */
   mergedDuplicateConnections: number
+  /** Connections re-read from the source and compared, every property. */
+  edgeSampleChecked?: number
+  edgeSampleMismatched?: Array<Record<string, unknown>>
+  /** Connections held for review, copied as it decided (a version kept, or the versions merged). */
+  resolvedConnections?: number
+  /** Connections that shared an id with an item or another connection, given one of their own. */
+  reidentifiedConnections?: number
+  /** Values history can't hold as they were (NaN, ±Infinity, NUL), stored as text as decided. */
+  valuesStoredAsText?: number
   /** Entities with no urn, which the copy left out — only on a job from before an enable stopped
    *  on them instead. */
   skippedWithoutIdentifier?: { nodes: number; edges: number }
@@ -1282,11 +1474,22 @@ export interface BootstrapJob {
   stale?: boolean
   /** A failed job: why, and what can be done about it. */
   failure?: JobFailure | null
+  /** What a paused job (`needs_decision`) waits on: the identifiers the pre-flight found more than
+   *  once (`duplicates`), or what the copy couldn't keep exactly as the source has it (`review`). */
+  awaiting?: 'duplicates' | 'review' | null
+  /** What the copy held for review — kept as the record once decided; null if nothing was held. */
+  review?: BootstrapReview | null
   /** Identifiers the source uses more than once, found before anything is copied; null if none. */
   duplicates?: BootstrapDuplicates | null
   /** What the copy turned away: duplicates that appeared after the check, and connections whose
    *  ends are missing. */
-  rejected?: { duplicateUrns: number; danglingEdges: number; samples: Array<Record<string, unknown>> } | null
+  rejected?: {
+    duplicateUrns: number
+    danglingEdges: number
+    /** Items or connections whose properties the copy did not all keep (a fault in the copy). */
+    unaccountedProperties?: number
+    samples: Array<Record<string, unknown>>
+  } | null
   /** What collapsing the duplicates removed: the extra copies (by type), and the connections that
    *  only joined two copies of one item. */
   collapsed?: { nodes: number; byLabel: Record<string, number>; selfLoops: number } | null
@@ -1340,6 +1543,100 @@ export interface BootstrapDuplicates {
    *  Named only within this workspace; those in other workspaces are only counted. */
   sharedWith: Array<{ dataSourceId: string; name: string }>
   sharedWithOtherWorkspaces: number
+}
+
+/** How a connection held for review is copied: its first version as it is, one version chosen, or
+ *  its versions merged — every property any of them holds, a value picked where they disagree. */
+export type BootstrapReviewRule = 'keep_first' | 'keep' | 'merge'
+
+/** In a merge's `values`, the connection's own confidence (not one of its properties). */
+export const CONFIDENCE_PICK = '@confidence'
+
+/** A person's choice for one connection held for review, over the review's rule. */
+export interface BootstrapReviewChoice {
+  rule: BootstrapReviewRule
+  /** `keep`: the version kept. */
+  keep?: number
+  /** `merge`: versions left out of it. */
+  excludeCopies?: number[]
+  /** `merge`: per property (or {@link CONFIDENCE_PICK}), the version whose value it takes. */
+  values?: Record<string, number>
+  /** Properties left out of what the rule gives. */
+  excludeProperties?: string[]
+}
+
+/** One version of a connection the source holds more than once: what `count` copies of it say. */
+export interface BootstrapReviewVersion {
+  seq: number
+  count: number
+  ids: string[]
+  confidence: number | null
+  properties: Record<string, unknown>
+}
+
+/** A connection the source holds more than once with different properties. */
+export interface BootstrapReviewConnection {
+  entityId: string
+  edgeType: string | null
+  source: string | null
+  target: string | null
+  /** Each end's name and type, as the copy wrote it; absent where it holds no item for the end. */
+  sourceName?: string | null
+  sourceType?: string | null
+  targetName?: string | null
+  targetType?: string | null
+  versions: BootstrapReviewVersion[]
+  /** The properties its versions disagree on ({@link CONFIDENCE_PICK} for its confidence). */
+  clashing: string[]
+  choice: BootstrapReviewChoice | null
+}
+
+/** A value history can't hold as it is, stored as text: what it was, and as what. */
+export interface BootstrapReviewValue {
+  entityId: string
+  seq: number
+  entityKind: 'node' | 'edge'
+  name?: string | null
+  entityType?: string | null
+  edgeType?: string | null
+  source?: string | null
+  target?: string | null
+  /** Each end's name and type, as the copy wrote it; absent where it holds no item for the end. */
+  sourceName?: string | null
+  sourceType?: string | null
+  targetName?: string | null
+  targetType?: string | null
+  property: string
+  problem: 'nan' | 'infinity' | 'nul' | 'unsupported'
+  storedAs: string
+}
+
+/** What the copy couldn't keep exactly as the source has it, held before anything goes live:
+ *  connections the source holds more than once with different properties (`copies`), values
+ *  history can't hold as they are (`values`). `fingerprint` names exactly this list. */
+export interface BootstrapReview {
+  fingerprint: string
+  copies: {
+    connections: number
+    versions: number
+    copies: number
+    sample: Array<{ entityId: string; edgeType: string | null; source: string | null;
+      target: string | null; sourceName?: string | null; sourceType?: string | null;
+      targetName?: string | null; targetType?: string | null; versions: number; copies: number }>
+  }
+  values: {
+    count: number
+    items: number
+    byProblem: Partial<Record<BootstrapReviewValue['problem'], number>>
+    sample: BootstrapReviewValue[]
+  }
+  decision: {
+    copies?: { rule: 'keep_first' | 'merge'; excludeProperties: string[] }
+    values?: 'as_text'
+    fingerprint: string
+    decidedBy: string
+    decidedAt: string
+  } | null
 }
 
 /** A row of the whole duplicate list: `copy` is its rank among its identifier's copies (1 = kept). */
@@ -1448,6 +1745,53 @@ export function decideBootstrapDuplicates(
   return vfetch<BootstrapJob>(
     `/api/v1/${wsId}/graph/bootstrap/decision?dataSourceId=${encodeURIComponent(dataSourceId)}`,
     withReason(jsonBody({ action: 'collapse', fingerprint }), opts?.reason),
+  )
+}
+
+/** A page of what the copy held for review — connections (`copies`) or values (`values`) — in id
+ *  order; pass `next` back as `after`. `q` narrows to what holds the text. 404 → nothing held. */
+export function getBootstrapReview<K extends 'copies' | 'values'>(
+  wsId: string, dataSourceId: string,
+  opts: { kind: K; after?: string | null; limit?: number; q?: string },
+): Promise<{
+  items: K extends 'copies' ? BootstrapReviewConnection[] : BootstrapReviewValue[]
+  next: string | null
+}> {
+  const q = new URLSearchParams({ dataSourceId, kind: opts.kind })
+  if (opts.after) q.set('after', opts.after)
+  if (opts.limit) q.set('limit', String(opts.limit))
+  if (opts.q?.trim()) q.set('q', opts.q.trim())
+  return vfetch(`/api/v1/${wsId}/graph/bootstrap/review?${q}`)
+}
+
+/** Everything held for review of `kind`, as a CSV download (the browser sends the session cookie). */
+export function bootstrapReviewCsvUrl(wsId: string, dataSourceId: string, kind: 'copies' | 'values'): string {
+  return `/api/v1/${wsId}/graph/bootstrap/review?${new URLSearchParams({ dataSourceId, kind, format: 'csv' })}`
+}
+
+/** Save how one held connection is copied (null clears it, back to the review's rule), while the
+ *  copy waits on the review. */
+export function saveBootstrapReviewChoice(
+  wsId: string, dataSourceId: string, entityId: string, choice: BootstrapReviewChoice | null,
+): Promise<{ entityId: string; choice: BootstrapReviewChoice | null }> {
+  return vfetch(
+    `/api/v1/${wsId}/graph/bootstrap/review/choice?dataSourceId=${encodeURIComponent(dataSourceId)}`,
+    { method: 'PUT', body: JSON.stringify({ entityId, choice }) },
+  )
+}
+
+/** Decide the review and let the copy carry on: `copies` is the rule for every held connection
+ *  without a choice of its own, `values` stores the values as text. Every kind held must be
+ *  decided. `fingerprint` is the review's as it was shown ({@link BootstrapDecisionError} when it
+ *  changed). Repeating a recorded decision is harmless. */
+export function decideBootstrapReview(
+  wsId: string, dataSourceId: string,
+  body: { fingerprint: string; copies?: { rule: 'keep_first' | 'merge'; excludeProperties: string[] }; values?: 'as_text' },
+  opts?: ActivityOpts,
+): Promise<BootstrapJob> {
+  return vfetch<BootstrapJob>(
+    `/api/v1/${wsId}/graph/bootstrap/review/decision?dataSourceId=${encodeURIComponent(dataSourceId)}`,
+    withReason(jsonBody(body), opts?.reason),
   )
 }
 
@@ -1581,40 +1925,14 @@ export interface EffectiveDraftsPolicy {
   sources: Partial<Record<keyof DraftsPolicySettings, 'data_source' | 'workspace' | 'default'>>
 }
 
-/** A change to one level's settings: a value sets it, `'inherit'` clears it, left out leaves it. */
-export type DraftsPolicyChange = {
-  [K in keyof DraftsPolicySettings]?: NonNullable<DraftsPolicySettings[K]> | 'inherit'
-}
-
-export interface WorkspaceDraftsPolicy {
-  settings: DraftsPolicySettings
-  effective: EffectiveDraftsPolicy
-}
-
 export interface DataSourceDraftsPolicy {
   overrides: DraftsPolicySettings
   workspace: DraftsPolicySettings
   effective: EffectiveDraftsPolicy
 }
 
-export function getWorkspaceDraftsPolicy(wsId: string): Promise<WorkspaceDraftsPolicy> {
-  return vfetch<WorkspaceDraftsPolicy>(`${base(wsId)}/drafts-policy`)
-}
-
-export function putWorkspaceDraftsPolicy(wsId: string, change: DraftsPolicyChange): Promise<WorkspaceDraftsPolicy> {
-  return vfetch<WorkspaceDraftsPolicy>(`${base(wsId)}/drafts-policy`, { method: 'PUT', body: JSON.stringify(change) })
-}
-
 export function getDataSourceDraftsPolicy(wsId: string, dataSourceId: string): Promise<DataSourceDraftsPolicy> {
   return vfetch<DataSourceDraftsPolicy>(`${base(wsId)}/data-sources/${encodeURIComponent(dataSourceId)}/drafts-policy`)
-}
-
-export function putDataSourceDraftsPolicy(
-  wsId: string, dataSourceId: string, change: DraftsPolicyChange,
-): Promise<DataSourceDraftsPolicy> {
-  return vfetch<DataSourceDraftsPolicy>(
-    `${base(wsId)}/data-sources/${encodeURIComponent(dataSourceId)}/drafts-policy`,
-    { method: 'PUT', body: JSON.stringify(change) })
 }
 
 /** Pull the latest main into a draft ("update branch"). Returns `{clean, conflicts, ...}`; on
@@ -1657,6 +1975,8 @@ export interface BranchFreshness {
   /** With `sinceSeq`: what others committed to it since, and who (most commits first). */
   savedSince?: { commits: number; changes: number; by: string[]; capped: boolean } | null
   userNames?: Record<string, string>
+  /** Where the canvas reads the draft from: laid over published, or past the cutoff, Postgres. */
+  readsFrom?: 'overlay' | 'postgres' | null
 }
 
 /** Live "is this draft behind main?" — O(1), safe to poll while editing so a branch owner learns a
@@ -1920,6 +2240,299 @@ export async function saveGraphChangesInParts(
   if (job.status === 'completed' && job.result) return job.result
   throw versioningError(job.error?.status ?? 500, job.error?.detail ?? 'The save did not finish. Save again.',
     'The save did not finish. Save again.')
+}
+
+// ============================================
+// Bulk property changes — one operation on every entity a target reaches, applied to a draft by a
+// job on the server (a window of entities per commit), followed here until it ends.
+// ============================================
+
+export type PropertyOpKind = 'set' | 'fillEmpty' | 'remove' | 'rename' | 'copy'
+  | 'replace' | 'normalize' | 'mapValues' | 'convert'
+
+/** A kind a value is stored as, as the property catalog names it. */
+export type ValueKind = 'Integer' | 'Float' | 'String' | 'Boolean'
+
+/** One value a merge turns into another — each with the kind it is stored as (JSON writes the
+ *  decimal 1.0 as 1, so the kind says which one is meant). */
+export interface ValueMapping {
+  from: unknown
+  fromKind?: ValueKind
+  to: unknown
+  toKind?: ValueKind
+}
+
+export interface PropertyJobOp {
+  /** `undo`: it puts back what another change (`sourceJobId`, named `sourceLabel`) wrote. */
+  kind: PropertyOpKind | 'undo'
+  key: string
+  /** The new name — rename and copy. */
+  to?: string
+  /** The value — set and fill. */
+  value?: unknown
+  /** Where an entity already holds `to`: leave it (`skip`) or replace its value. */
+  onConflict?: 'skip' | 'overwrite'
+  /** Replace: the text to find (in any case unless `matchCase`; the whole value with `wholeValue`). */
+  find?: string
+  replaceWith?: string
+  matchCase?: boolean
+  wholeValue?: boolean
+  /** Normalize: trim, collapse runs of spaces, one case; in lists, each value once. */
+  trim?: boolean
+  collapseSpaces?: boolean
+  case?: 'lower' | 'upper' | 'title' | null
+  dedupeList?: boolean
+  /** Merge values: each value named becomes its `to` (at most 1,000). */
+  map?: ValueMapping[]
+  /** Convert: the kind every value is stored as; one that won't convert is left (`skip`) or removed. */
+  toKind?: ValueKind
+  onFail?: 'skip' | 'remove'
+  /** Undo: the change it undoes, and what that one did. */
+  sourceJobId?: string
+  sourceLabel?: string
+}
+
+/** Which entities: named ones, or every entity criteria match — in the view, or the whole data source.
+ *  Relationships: named ones (`edgeIds`: an edge's own id, or `source|TYPE|target`), or every one a
+ *  Connections search (an `edges` predicate) matches. */
+export type PropertyJobTarget =
+  | { ids: string[] }
+  | { edgeIds: string[] }
+  | { viewId: string; predicate: Predicate; scopeMode: 'view' | 'data_source' }
+
+export interface PropertyJobSummary {
+  changed: number
+  unchanged: number
+  /** Not in the draft. */
+  missing: number
+  deletedInDraft: number
+  /** A rename or copy onto a name an entity already held, left alone. */
+  conflicts: number
+  /** A convert's values that weren't of the kind asked for — left as they were, or removed. */
+  unconvertible: number
+  /** A search target's matches the draft has changed so the search no longer matches them, left alone. */
+  noLongerMatches?: number
+  /** An undo's entities changed again since the change it undoes, left as they are. */
+  changedSince?: number
+  /** Every target not written as asked — by reason: `missing`, `deleted_in_draft`, `conflict`,
+   *  `unconvertible`, `no_longer_matches`, `changed_since` and `write_refused` (the write gate turned
+   *  it away). Its rows download as a CSV. */
+  refused: { count: number; byReason: Record<string, number>; examples: Array<Record<string, unknown>> }
+  commits: number
+  firstCommitId?: string | null
+  lastCommitId?: string | null
+  cancelled?: boolean
+  /** The publish that took what it changed to Published (and lists it in its audit). */
+  publishedCommitId?: string | null
+  /** Reviews merged in part that took some of what it changed to Published. */
+  landedCommitIds?: string[]
+  /** A search target: whether its matches were checked again on the draft's values; `note` says why
+   *  not, and why the entities new or changed in the draft weren't searched there when they weren't. */
+  recheck?: { exact: boolean; note: string | null }
+  /** The undo that put back what it wrote. */
+  undoneBy?: string | null
+}
+
+export interface PropertyJob {
+  jobId: string
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'
+  phase?: string | null
+  /** 0–1. */
+  progress?: number | null
+  processed?: number | null
+  total?: number | null
+  error?: string | { code?: string; message?: string } | null
+  summary?: Partial<PropertyJobSummary> | null
+  op?: PropertyJobOp
+  /** What it was started on: named ones (how many), or a search's matches. */
+  target?: { kind: 'ids'; count?: number } | { kind: 'predicate'; scopeMode?: string } | null
+  /** `edge`: it edits relationships. */
+  entityKind?: 'node' | 'edge'
+  branchId?: string
+  createdAt?: string
+}
+
+export interface PropertyNameBudget {
+  registered: number | null
+  nativeBudget: number | null
+  ceiling: number
+  isNew: boolean | null
+  /** `raw`: past the native budget, kept as raw JSON (not searchable by value). */
+  verdict: 'ok' | 'raw' | 'refused'
+}
+
+export interface PropertyJobPreview {
+  refusal: { code: string; message: string } | null
+  nameBudget: PropertyNameBudget | null
+  activeJobId: string | null
+  /** Exact, read from the draft — for a target of named entities only: what they hold, how many
+   *  the change would change, how many hold a value a convert can't convert, and `derived`: the
+   *  roll-ups among named relationships, which are never edited. */
+  counts: {
+    matched: number; haveKey: number; haveTo: number | null; missing: number
+    wouldChange?: number; unconvertible?: number | null; derived?: number
+  } | null
+  /** What it would leave that publishing the draft refuses (the entity types' fields) — said,
+   *  never a refusal: the change applies all the same. */
+  warnings?: PropertyJobWarning[]
+}
+
+/** One thing a bulk change would leave that a publish refuses, per entity type defining the key. */
+export interface PropertyJobWarning {
+  code: 'field_type' | 'field_not_allowed' | 'field_required' | 'field_checked'
+  entityType: string
+  field: string
+  message: string
+}
+
+const propertyJobs = (wsId: string, graphId: string) => `${base(wsId)}/graphs/${graphId}/property-jobs`
+
+/** What applying `op` to `target` on the draft would meet, before it is applied. */
+export function previewPropertyJob(
+  wsId: string, graphId: string, branchId: string, op: PropertyJobOp, target: PropertyJobTarget, signal?: AbortSignal,
+): Promise<PropertyJobPreview> {
+  return vfetch<PropertyJobPreview>(`${base(wsId)}/graphs/${graphId}/branches/${branchId}/property-jobs/preview`, {
+    method: 'POST', body: JSON.stringify({ op, target }), signal,
+  })
+}
+
+/** One entity a change reaches, before and after it, as the job would write it. A value is left out
+ *  (`undefined`) where the key holds none. */
+export interface PropertyJobSampleRow {
+  /** Its entity id — or, for an id that names nothing in the draft, that id. */
+  id: string
+  urn?: string | null
+  /** An entity's name; a relationship's ends, by their names. */
+  name: string
+  /** Its entity type, or a relationship's type; null for one not in the draft. */
+  type: string | null
+  /** What its key holds now. */
+  before?: unknown
+  /** A rename or a copy: what the new key holds now. */
+  to?: unknown
+  /** What the key the change writes holds after it — the new key, for a rename or a copy. */
+  after?: unknown
+  outcome: 'change' | 'unchanged' | 'skip'
+  /** Why it is left as it is: the new key held already, a value that won't convert, a search's
+   *  match the draft changed out of it, not in the draft, or a roll-up. */
+  reason?: 'conflict' | 'unconvertible' | 'no_longer_matches' | 'missing' | 'derived'
+}
+
+/** A few of the entities a change reaches — its first ids, or a search's first page — and whether
+ *  it reaches more. */
+export interface PropertyJobSample {
+  rows: PropertyJobSampleRow[]
+  truncated: boolean
+}
+
+/** A few of the entities applying `op` to `target` on the draft reaches, each before and after it,
+ *  nothing written. Asked apart from the preview, so the check never waits on it. */
+export function previewPropertyJobSample(
+  wsId: string, graphId: string, branchId: string, op: PropertyJobOp, target: PropertyJobTarget, signal?: AbortSignal,
+): Promise<PropertyJobSample> {
+  return vfetch<PropertyJobSample>(`${base(wsId)}/graphs/${graphId}/branches/${branchId}/property-jobs/preview/sample`, {
+    method: 'POST', body: JSON.stringify({ op, target }), signal,
+  })
+}
+
+/** The values a property holds on the relationships a change reaches, read on the draft — what a
+ *  clean-up previews for relationships, which no catalog counts: its first 400 named ones, or a
+ *  Connections search's first page of them. */
+export interface PropertyJobValues {
+  /** As a catalog lists a property — by relationship type — or null when none of them holds it. */
+  property: SearchCatalogProperty | null
+  /** How many relationships were read (never a roll-up). */
+  read: number
+  /** It reaches more than were read. */
+  truncated: boolean
+}
+
+/** The values `key` holds on the relationships `target` names or matches, read on the draft. */
+export function previewPropertyJobValues(
+  wsId: string, graphId: string, branchId: string, key: string, target: PropertyJobTarget, signal?: AbortSignal,
+): Promise<PropertyJobValues> {
+  return vfetch<PropertyJobValues>(`${base(wsId)}/graphs/${graphId}/branches/${branchId}/property-jobs/preview/values`, {
+    method: 'POST', body: JSON.stringify({ key, target }), signal,
+  })
+}
+
+/** Start applying `op` to `target` on the draft. The same key answers with the same job, so a
+ *  retried request never applies it twice. */
+export function createPropertyJob(
+  wsId: string, graphId: string, branchId: string, op: PropertyJobOp, target: PropertyJobTarget,
+  idempotencyKey: string, message?: string,
+): Promise<PropertyJob> {
+  return vfetch<PropertyJob>(`${base(wsId)}/graphs/${graphId}/branches/${branchId}/property-jobs`, {
+    method: 'POST', body: JSON.stringify({ op, target, ...(message ? { message } : {}) }),
+    headers: { 'Idempotency-Key': idempotencyKey },
+  })
+}
+
+export function getPropertyJob(wsId: string, graphId: string, jobId: string, signal?: AbortSignal): Promise<PropertyJob> {
+  return vfetch<PropertyJob>(`${propertyJobs(wsId, graphId)}/${jobId}`, { signal })
+}
+
+/** Stop it at its next window. What it already applied stays on the draft. */
+export function cancelPropertyJob(wsId: string, graphId: string, jobId: string): Promise<PropertyJob> {
+  return vfetch<PropertyJob>(`${propertyJobs(wsId, graphId)}/${jobId}/cancel`, { method: 'POST' })
+}
+
+/** Undo a change that has ended: what it wrote is put back on the draft by another change, returned
+ *  to follow. The same key answers with the same undo. Refused as a {@link JobActiveError}, a
+ *  {@link BranchClosedError} or a {@link PropertyJobUndoRefusedError}. */
+export function undoPropertyJob(wsId: string, graphId: string, jobId: string, idempotencyKey: string): Promise<PropertyJob> {
+  return vfetch<PropertyJob>(`${propertyJobs(wsId, graphId)}/${jobId}/undo`, {
+    method: 'POST', headers: { 'Idempotency-Key': idempotencyKey },
+  })
+}
+
+/** The entities it could not change, and why — a CSV to download. */
+export const refusedPropertyJobUrl = (wsId: string, graphId: string, jobId: string) =>
+  `${propertyJobs(wsId, graphId)}/${jobId}/refused?format=csv`
+
+/** A relationship to read: its id — and, for one the canvas names by another id, its ends and type. */
+export interface EdgeReadRef { id: string; source?: string; target?: string; edgeType?: string }
+
+/** A relationship as the line being read has it, with the token an edit of it is sent with. */
+export interface EdgeRecord {
+  /** The ref's id, as asked. */
+  id: string
+  /** The versioned entity id — what an edit addresses. */
+  entityId: string
+  version: string | null
+  edgeType: string
+  sourceEntityId: string
+  targetEntityId: string
+  confidence?: number | null
+  properties: Record<string, unknown>
+}
+
+export interface EdgeReadResult {
+  edges: EdgeRecord[]
+  /** Refs whose relationship this draft deleted. */
+  deleted: string[]
+  /** Refs that name no relationship here. */
+  missing: string[]
+}
+
+/** The most relationships one read names. */
+export const EDGE_READ_MAX = 1000
+
+/** Several relationships at once, as main — or the open draft — has them (`POST …/edges/read`). */
+export function readEdges(
+  wsId: string, graphId: string, branchId: string | null | undefined, refs: EdgeReadRef[], signal?: AbortSignal,
+): Promise<EdgeReadResult> {
+  const qs = branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''
+  return vfetch<EdgeReadResult>(`${base(wsId)}/graphs/${graphId}/edges/read${qs}`, {
+    method: 'POST', body: JSON.stringify({ refs }), signal,
+  })
+}
+
+/** Follow a job until it ends — through blips, and paused while the tab is hidden. */
+export function followPropertyJob(
+  wsId: string, graphId: string, jobId: string, onTick: (job: PropertyJob) => void, signal?: AbortSignal,
+): Promise<PropertyJob> {
+  return pollJob(() => getPropertyJob(wsId, graphId, jobId, signal), { onTick, signal })
 }
 
 /**
@@ -2251,6 +2864,9 @@ export interface ChangeListRow {
   fields?: ChangeFieldSummary | null
   /** Asked for with `paths`: its containers' names, top down. */
   path?: string[] | null
+  /** Asked for with `paths`, on a relationship: where each of its ends sits, top down. */
+  sourcePath?: string[] | null
+  targetPath?: string[] | null
 }
 
 /** A change's fields at a glance, as the server summarizes them (`change_csv.field_summary`). */
@@ -2272,12 +2888,20 @@ export interface ChangeFieldSummary {
 
 export interface ChangeListPage {
   entries: ChangeListRow[]
-  total: number
+  /** `null` while a draft too large to list is searched by text: counted only by going through it. */
+  total: number | null
   offset: number
   limit: number
   hasMore: boolean
   tooLarge?: { changed: number; limit: number } | null
+  /** A draft too large to list pages in the order it was saved (`saved`): the next page follows
+   *  `cursor`, not an offset. */
+  cursor?: string | null
+  order?: 'saved' | null
 }
+
+/** Where a change list page starts: an offset, or a draft too large to list's `cursor`. */
+export type ChangeListPageParam = { offset: number } | { cursor: string }
 
 /** One entity before and after, for the row a person opened. */
 export interface ChangeListEntry {
@@ -2342,14 +2966,15 @@ export function changeListExportUrl(
  *  `summary`: each row says what it changed; `paths`: where it sits. */
 export function getChangeEntries(
   wsId: string, graphId: string, origin: ChangeListOrigin, filter: ChangeListFilter = {},
-  offset = 0, limit = 100, summary = false, paths = false,
+  page: ChangeListPageParam = { offset: 0 }, limit = 100, summary = false, paths = false,
 ): Promise<ChangeListPage> {
   const sp = changeOriginParams(origin)
   if (filter.kind) sp.set('kind', filter.kind)
   if (filter.statuses?.length) sp.set('status', filter.statuses.join(','))
   if (filter.type) sp.set('type', filter.type)
   if (filter.q?.trim()) sp.set('q', filter.q.trim())
-  sp.set('offset', String(offset))
+  if ('cursor' in page) sp.set('cursor', page.cursor)
+  else sp.set('offset', String(page.offset))
   sp.set('limit', String(limit))
   if (summary) sp.set('summary', 'true')
   if (paths) sp.set('paths', 'true')
@@ -2424,6 +3049,17 @@ export function getChangeIndex(
   return vfetch<ChangeListIndex>(`${base(wsId)}/graphs/${graphId}/diff/index?${changeOriginParams(origin)}`)
 }
 
+/** What a draft did to the nodes named (a urn, or `gv:<id>`; up to {@link CHANGE_STATUSES_MAX}), in
+ *  the index's entries — for a draft whose index is `truncated`; a node it left alone has none. */
+export function getChangeStatuses(
+  wsId: string, graphId: string, branchId: string, urns: string[],
+): Promise<ChangeListIndex> {
+  return vfetch<ChangeListIndex>(`${base(wsId)}/graphs/${graphId}/diff/statuses`, jsonBody({ branchId, urns }))
+}
+
+/** The most nodes one {@link getChangeStatuses} names. */
+export const CHANGE_STATUSES_MAX = 2000
+
 // ============================================
 // Revisions — the published graph as it was, by revision and by month
 // ============================================
@@ -2472,6 +3108,111 @@ export function getHistoryMonths(
   if (opts.originatingViewId) sp.set('originatingViewId', opts.originatingViewId)
   const qs = sp.toString()
   return vfetch<HistoryMonths>(`${base(wsId)}/graphs/${graphId}/history/months${qs ? `?${qs}` : ''}`)
+}
+
+// ============================================
+// What changed since you last looked, and watching
+// ============================================
+
+/** A person a digest names: `id` null is the platform's own; `name` null, not in the directory. */
+export interface DigestPerson { id: string | null; name: string | null }
+
+/** What a version recorded of itself. */
+export interface DigestCounts { added: number; changed: number; removed: number }
+
+export interface DigestVersion {
+  seq: number
+  /** Its commit. */
+  version: string
+  kind: string
+  at: string
+  author: DigestPerson
+  message: string | null
+  /** Null where the version recorded none: shown as "—", never 0. */
+  counts: DigestCounts | null
+}
+
+export interface DigestReview { id: string; title: string | null; url: string; author: DigestPerson; at: string }
+
+interface DigestWatchedChange {
+  entityId: string
+  change: 'added' | 'changed' | 'removed'
+  /** Its last change in the window. */
+  seq: number
+  at: string
+}
+
+/** An end of a watched relationship: `name` null where it was never named. */
+export interface DigestEnd { entityId: string; name: string | null }
+
+/** Something you watch that changed: an entity, by its urn; or a relationship, by its id (it has
+ *  no urn), with its type and its ends — a removed one as it was. */
+export type DigestWatched =
+  | (DigestWatchedChange & { kind: 'node'; urn: string; name: string | null })
+  | (DigestWatchedChange & { kind: 'edge'; edgeType: string | null; source: DigestEnd; target: DigestEnd })
+
+export interface GraphDigest {
+  /** The reader's seen marker, or null: then `window` is the last 7 days. */
+  since: { seq: number; at: string } | null
+  window: 'since_seen' | 'last_7_days'
+  head: { seq: number; version: string | null }
+  /** Newest first, at most 50 (`truncated` past them). */
+  versions: DigestVersion[]
+  /** How many versions the window holds; null when the 7-day window is truncated. */
+  total: number | null
+  truncated: boolean
+  authors: Array<DigestPerson & { versions: number }>
+  reviewsWaiting: DigestReview[]
+  reviewsMore: boolean
+  watchedChanged: DigestWatched[]
+}
+
+/** What changed in the graph since the reader last looked. */
+export function getGraphDigest(wsId: string, graphId: string): Promise<GraphDigest> {
+  return vfetch<GraphDigest>(`${base(wsId)}/graphs/${graphId}/digest`)
+}
+
+/** "I've seen up to version `seq`": the marker only moves forward. Answers the marker after. */
+export function markDigestSeen(wsId: string, graphId: string, seq: number): Promise<{ seq: number; at: string }> {
+  return vfetch(`${base(wsId)}/graphs/${graphId}/digest/seen`, jsonBody({ seq }))
+}
+
+export interface GraphWatching {
+  graph: boolean
+  entities: Array<{ urn: string; since: string }>
+  /** Relationships, by id. */
+  edges: Array<{ id: string; since: string }>
+  /** Entities and relationships, in all. */
+  entitiesMax: number
+}
+
+export function getGraphWatch(wsId: string, graphId: string): Promise<GraphWatching> {
+  return vfetch<GraphWatching>(`${base(wsId)}/graphs/${graphId}/watch`)
+}
+
+/** Watch the graph, or the entity `entityUrn` names; a publish that changes it tells you. */
+export function watchGraph(wsId: string, graphId: string, entityUrn?: string): Promise<GraphWatching> {
+  return vfetch<GraphWatching>(`${base(wsId)}/graphs/${graphId}/watch`, {
+    method: 'PUT', body: JSON.stringify(entityUrn ? { entityUrn } : {}),
+  })
+}
+
+export function unwatchGraph(wsId: string, graphId: string, entityUrn?: string): Promise<GraphWatching> {
+  const qs = entityUrn ? `?entityUrn=${encodeURIComponent(entityUrn)}` : ''
+  return vfetch<GraphWatching>(`${base(wsId)}/graphs/${graphId}/watch${qs}`, { method: 'DELETE' })
+}
+
+/** Watch a relationship, by its id (it has no urn); a publish that changes it tells you. */
+export function watchEdge(wsId: string, graphId: string, edgeId: string): Promise<GraphWatching> {
+  return vfetch<GraphWatching>(`${base(wsId)}/graphs/${graphId}/watch`, {
+    method: 'PUT', body: JSON.stringify({ edgeId }),
+  })
+}
+
+export function unwatchEdge(wsId: string, graphId: string, edgeId: string): Promise<GraphWatching> {
+  return vfetch<GraphWatching>(`${base(wsId)}/graphs/${graphId}/watch?edgeId=${encodeURIComponent(edgeId)}`, {
+    method: 'DELETE',
+  })
 }
 
 /** Top-level groups of a PR's Files Changed as a containment tree. */
@@ -2564,7 +3305,9 @@ export interface PublishResult {
 }
 
 /** An answer as `PublishResult` says it; one from a server that didn't say its outcome, read from
- *  its commit (none, or a blank one, committed nothing). */
+ *  its commit (none, or a blank one, committed nothing). Such an older server answered a publish
+ *  that changed nothing with its draft's own head, not on main, whenever the draft had one: this
+ *  reads that as published. */
 function asResult(a: { commitId?: string | null; revisionId?: number | null; outcome?: PublishOutcome | null }): PublishResult {
   const commitId = a.commitId || null
   return { commitId, revisionId: a.revisionId ?? null, outcome: a.outcome ?? (commitId ? 'published' : 'unchanged') }
@@ -3103,6 +3846,37 @@ export function getReviewInbox(wsId: string, params: ReviewInboxParams = {}): Pr
 /** Each queue's count and unread count, no rows: what the Reviews badge shows. */
 export function getReviewInboxCounts(wsId: string): Promise<ReviewInboxCounts> {
   return vfetch<ReviewInboxCounts>(`${base(wsId)}/review-inbox/counts`)
+}
+
+/** Across workspaces: the counts, and each workspace's own (the Review Center's picker badges). */
+export interface ReviewCenterCounts extends ReviewInboxCounts {
+  byWorkspace: Record<string, ReviewInboxCounts>
+}
+export interface ReviewCenterPage extends ReviewInboxPage {
+  byWorkspace: Record<string, ReviewInboxCounts>
+}
+
+function centerUrl(path: '' | '/counts', sp: URLSearchParams, workspaceIds?: string[]) {
+  for (const id of workspaceIds ?? []) sp.append('workspaceId', id)
+  const qs = sp.toString()
+  return `/api/v1/review-inbox${path}${qs ? `?${qs}` : ''}`
+}
+
+/** The reader's reviews across every workspace they can read — or those named — in one queue,
+ *  each row carrying its workspace. Same queues, search and order as one workspace's inbox. */
+export function getReviewCenter(params: Omit<ReviewInboxParams, 'dataSourceId'> & { workspaceIds?: string[] } = {}): Promise<ReviewCenterPage> {
+  const sp = new URLSearchParams()
+  if (params.queue) sp.set('queue', params.queue)
+  if (params.q?.trim()) sp.set('q', params.q.trim())
+  if (params.author) sp.set('author', params.author)
+  if (params.sort) sp.set('sort', params.sort)
+  if (params.limit != null) sp.set('limit', String(params.limit))
+  if (params.offset != null) sp.set('offset', String(params.offset))
+  return vfetch<ReviewCenterPage>(centerUrl('', sp, params.workspaceIds))
+}
+
+export function getReviewCenterCounts(workspaceIds?: string[]): Promise<ReviewCenterCounts> {
+  return vfetch<ReviewCenterCounts>(centerUrl('/counts', new URLSearchParams(), workspaceIds))
 }
 
 /** The reader looked at a review: it stops being unread, and their notifications of it are read. */

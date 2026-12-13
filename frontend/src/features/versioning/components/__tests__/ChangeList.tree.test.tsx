@@ -128,7 +128,7 @@ describe('ChangeList — top-down', () => {
     await screen.findByText('sales')
     fireEvent.change(screen.getByPlaceholderText('Search every change, anywhere…'), { target: { value: 'amount' } })
     await waitFor(() => expect(api.getChangeEntries).toHaveBeenLastCalledWith('ws1', 'g1', { branchId: 'br_1' },
-      expect.objectContaining({ kind: undefined, q: 'amount' }), 0, 100, true, true))
+      expect.objectContaining({ kind: undefined, q: 'amount' }), { offset: 0 }, 100, true, true))
     expect(await screen.findByText('sales › orders')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Show amount in the hierarchy' }))
     await waitFor(() => expect(api.getChangeTreePath).toHaveBeenCalledWith('ws1', 'g1', { branchId: 'br_1' }, 'C1'))
