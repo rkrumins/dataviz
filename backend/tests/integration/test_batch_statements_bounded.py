@@ -570,12 +570,14 @@ def test_a_pair_lookup_is_planned_for_its_keys_on_any_connection():
 def test_the_versioned_store_plans_every_run_for_its_values():
     async def case(_svc):
         probe = text(f"SELECT id FROM {GraphORM.__table__.fullname} WHERE id = :g /* plan-mode probe */")
-        async with db.graphver_session() as s:
-            for _ in range(10):
-                await s.execute(probe, {"g": "none"})
-            plans = (await s.execute(text(
-                "SELECT generic_plans, custom_plans FROM pg_prepared_statements "
-                "WHERE statement LIKE '%plan-mode probe */'"))).one()
-        assert (plans.generic_plans, plans.custom_plans) == (0, 10), plans
+        # The pool's connections, and those of their own a lock or a draft export's reads hold.
+        for opened in (db.graphver_session, db.graphver_lock_session):
+            async with opened() as s:
+                for _ in range(10):
+                    await s.execute(probe, {"g": "none"})
+                plans = (await s.execute(text(
+                    "SELECT generic_plans, custom_plans FROM pg_prepared_statements "
+                    "WHERE statement LIKE '%plan-mode probe */'"))).one()
+            assert (plans.generic_plans, plans.custom_plans) == (0, 10), (opened.__name__, plans)
     _run(case)
 

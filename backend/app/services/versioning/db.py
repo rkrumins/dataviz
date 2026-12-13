@@ -275,10 +275,14 @@ async def graphver_lock_session() -> AsyncGenerator[AsyncSession, None]:
     so its connection must not come out of the pool sized for short window transactions: a few
     graphs projecting at once would starve every job in the process. A NullPool engine opens a
     connection per session and closes it on exit, and closing it releases any lock it still holds,
-    so a projection that fails to unlock can never wedge the next. Nothing is committed."""
+    so a projection that fails to unlock can never wedge the next. Nothing is committed. An export
+    of a draft reads it all through one (``snapshot.pinned_reads``), so its statements are planned
+    as the pool's are (:func:`_planning_args`)."""
     global _lock_engine
     if _lock_engine is None:
-        _lock_engine = create_async_engine(config.graphver_db_url(), poolclass=NullPool, echo=False)
+        url = config.graphver_db_url()
+        _lock_engine = create_async_engine(url, poolclass=NullPool, echo=False,
+                                           connect_args=_planning_args(url))
     session = AsyncSession(bind=_lock_engine, expire_on_commit=False, autoflush=False)
     try:
         yield session
