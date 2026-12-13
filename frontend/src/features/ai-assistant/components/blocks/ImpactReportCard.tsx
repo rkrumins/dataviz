@@ -8,14 +8,19 @@
  * a walk cut short, rolled-up (table-level) lineage standing in for physical lineage, notes.
  */
 import { useState, type ReactNode } from 'react'
+import { useMutation } from '@tanstack/react-query'
 import {
-    AlertOctagon, AlertTriangle, ArrowDown, Check, Clock, Copy, GitBranch, Search, ShieldCheck, Users,
+    AlertOctagon, AlertTriangle, ArrowDown, Check, Clock, Copy, Eye, EyeOff, GitBranch, Search, ShieldCheck, Sparkles, Users,
 } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { exact } from '@/lib/formatMetric'
+import { queryClient } from '@/lib/queryClient'
 import { cn } from '@/lib/utils'
+import { AI_WATCHES_KEY, useAiAvailable, useWatches } from '../../api/aiQueries'
+import { aiService } from '../../api/aiService'
 import type { ImpactData, ImpactPath } from '../../api/types'
-import { useAssistantActions } from '../../lib/useAssistantActions'
+import { tellOtherTabs } from '../../lib/tabSync'
+import { useAssistantActions, useMountedCanvasViewId } from '../../lib/useAssistantActions'
 import { useCopy } from '../../lib/useCopy'
 import { Caveats, EntityChip, SectionLabel, TypeBars, type Caveat } from './parts'
 
@@ -31,6 +36,7 @@ const LIST_STEP = 6
 
 export function ImpactReportCard({ data }: { data: ImpactData }) {
     const actions = useAssistantActions()
+    const mounted = useMountedCanvasViewId()
     const [copied, copy] = useCopy()
     const upstream = data.direction === 'upstream'
     const sev = SEVERITY[data.severity] ?? SEVERITY.medium
@@ -46,6 +52,8 @@ export function ImpactReportCard({ data }: { data: ImpactData }) {
     const owners = data.owners ?? []
     const paths = data.paths ?? []
     const total = `${exact(data.totals.entities)}${data.totals.exact ? '' : '+'}`
+    // What the card names — the entity, the paths it travels and where they end — lit together.
+    const named = [...new Set([data.target.urn, ...paths.flatMap((p) => p.nodes.map((n) => n.urn)), ...consumers.map((c) => c.urn)])]
 
     const caveats: Caveat[] = []
     if (data.grain === 'coarse') {
@@ -182,11 +190,18 @@ export function ImpactReportCard({ data }: { data: ImpactData }) {
                         Open trace
                     </Button>
                 )}
+                {data.viewId && named.length > 1 && (
+                    <Button size="sm" variant="secondary" leftIcon={Sparkles}
+                            onClick={() => actions.highlight(data.viewId!, named, upstream ? `where ${name} comes from` : `what depends on ${name}`)}>
+                        {mounted === data.viewId ? 'Highlight on canvas' : 'Highlight in the view'}
+                    </Button>
+                )}
                 {data.query?.predicate && data.viewId && (
                     <Button size="sm" variant="secondary" leftIcon={Search} onClick={() => actions.openSearch(data.viewId!, data.query!.predicate)}>
                         Open in Advanced Search
                     </Button>
                 )}
+                {data.viewId && <WatchButton data={data} />}
                 {owners.length > 0 && (
                     <Button size="sm" variant="ghost" leftIcon={copied ? Check : Copy}
                             onClick={() => copy(owners.map((o) => `${o.owner}\t${o.count}`).join('\n'))}>
@@ -264,5 +279,31 @@ function WhyPaths({ paths, viewId, upstream }: { paths: ImpactPath[]; viewId?: s
                 ))}
             </ol>
         </div>
+    )
+}
+
+/** Watch this lineage: told, in the assistant, when what it reaches changes. Again to stop. */
+function WatchButton({ data }: { data: ImpactData }) {
+    const watches = useWatches(useAiAvailable('data'))
+    const target = { viewId: data.viewId!, urn: data.target.urn, name: data.target.name, direction: data.direction }
+    const current = watches.data?.items.find((w) => w.viewId === target.viewId && w.urn === target.urn && w.direction === target.direction)
+    const toggle = useMutation({
+        mutationFn: async () => { await (current ? aiService.unwatch(current.id) : aiService.watch(target)) },
+        onSettled: () => {
+            tellOtherTabs({ type: 'watches-changed' })
+            return queryClient.invalidateQueries({ queryKey: AI_WATCHES_KEY })
+        },
+    }, queryClient)
+    if (!watches.data) return null
+    const failed = toggle.isError ? ((toggle.error as Error)?.message || 'Couldn’t change the watch.') : null
+    return (
+        <Button size="sm" variant="ghost" leftIcon={current ? EyeOff : Eye} loading={toggle.isPending}
+                onClick={() => toggle.mutate()} aria-pressed={!!current}
+                title={failed ?? (current ? 'Stop being told when this changes'
+                    : 'Be told here when what this reaches changes — checked when you come back')}>
+            {toggle.isPending ? (current ? 'Stopping…' : 'Watching…')
+                : failed ? (current ? 'Couldn’t stop — retry' : 'Couldn’t watch — retry')
+                    : current ? 'Watching' : 'Watch'}
+        </Button>
     )
 }

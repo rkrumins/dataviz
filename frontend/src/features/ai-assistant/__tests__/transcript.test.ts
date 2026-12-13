@@ -130,7 +130,7 @@ describe('a stored conversation', () => {
                 { id: 'm2', role: 'assistant', content: 'These.', blocks: [], steps: [], followups: ['And last week?'], status: 'ok', feedback: 1 },
             ],
         })
-        expect(turns[0]).toEqual({ role: 'user', id: 'm1', text: 'Which tables hold PII?' })
+        expect(turns[0]).toEqual({ role: 'user', id: 'm1', text: 'Which tables hold PII?', messageId: 'm1' })
         expect(turns[1]).toMatchObject({ role: 'assistant', messageId: 'm2', text: 'These.', feedback: 1, finished: true, status: 'ok' })
     })
 

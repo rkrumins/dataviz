@@ -73,7 +73,7 @@ flowchart LR
 | `agent/` | Grounding, tools, playbooks (`impact`, `views`), concept resolution, result references, the turn loop, events |
 | `knowledge/` | The docs corpus, BM25, the vector store port and pgvector, the embedder, the indexer, retrieval, knowledge sources |
 | `mcp/` | The MCP server (tools), the MCP client, the knowledge server |
-| `api/` | Chat, drafting, conversations, status and concepts; administration; MCP |
+| `api/` | Chat, drafting, conversations, status and concepts; saved questions and impact watches; administration; MCP |
 | `connections.py`, `settings_store.py` | Model connections and their test; the assistant's settings |
 
 ## Identity and access
@@ -114,7 +114,7 @@ Every outbound call — model, token endpoint, MCP server — goes through the s
 A turn (`agent/loop.py`):
 
 1. **Checks** — a chat connection is set; the persona is on; the person has budget left today (`dailyTokensPerUser`) and fewer turns running than `maxConcurrentTurnsPerUser`, counted across every replica. All of this is checked before the question is saved, so a refused question leaves nothing behind.
-2. **Grounds** — for the data persona, the **context brief** (`agent/brief.py`): the view's details, layers and scope; the semantic layer's types with their counts in the view (catalogue) and in the whole source (introspection), how they nest, every kind of connection with its class, direction and count; the property catalogue and tags; caveats about the source's shape; plus the confirmed vocabulary, what the person has selected, and earlier results. Every graph read names the view; cached per person and view for five minutes. The model gets a ranked, bounded version under the data-sharing policy, fitted to its budget by shedding detail (values, later descriptions, the long tail of properties and tags) rather than cutting it mid-structure. On a workspace, data source, semantic layer or Explorer page the brief describes that page — a data source or Explorer page reads through the source's most used view so searches work — and on a guide page the Help persona knows the page's title and sections.
+2. **Grounds** — for the data persona, the **context brief** (`agent/brief.py`): the view's details, layers and scope; the semantic layer's types with their counts in the view (catalogue) and in the whole source (introspection), how they nest, every kind of connection with its class, direction and count; the property catalogue and tags; caveats about the source's shape; plus the confirmed vocabulary, what the person has selected or @-mentioned (up to five entities and views, described as the selection is), and earlier results. Every graph read names the view; cached per person and view for five minutes. The model gets a ranked, bounded version under the data-sharing policy, fitted to its budget by shedding detail (values, later descriptions, the long tail of properties and tags) rather than cutting it mid-structure. On a workspace, data source, semantic layer or Explorer page the brief describes that page — a data source or Explorer page reads through the source's most used view so searches work — and on a guide page the Help persona knows the page's title and sections.
 3. **Answers** — the model streams text and calls tools, at most `maxStepsPerTurn` times, within `AI_TURN_TIMEOUT_SECONDS`. It is told the conversation so far as its latest ten messages; once a conversation passes twelve, the fast connection folds all but the latest six into a summary of at most 1,200 characters after each answer, and the model gets the summary and the messages after it. A failed summary changes nothing.
 4. **Keeps** — the question, the answer with its cards, steps (each with how long it took) and follow-ups, the result references and confirmed concepts, the tokens spent — including tokens spent on an answer that failed, timed out or was stopped, and how many of them the endpoint's prompt cache served — how soon the first words came, and which connection answered.
 
@@ -135,6 +135,7 @@ A turn (`agent/loop.py`):
 | `find_entities`, `get_entity` | Names and paths to entities; one entity's details and place |
 | `resolve_concept` | A business term read against this data source (below) |
 | `analyze_impact`, `trace_lineage`, `explain_rollup` | The impact and provenance playbooks; the physical edges behind a rolled-up link |
+| `chart_counts` | Counts grouped by type, container or a property's values, as a bar chart with its table — at most 12 bars, the rest folded into *Other* |
 | `find_views`, `set_context` | Views about a topic across workspaces; working inside one |
 | `describe_context` | The context brief as a card — "what do you know about this view?" |
 | `show_query`, `draft_cypher` | A search or Cypher for the person to open and run |
@@ -148,6 +149,12 @@ The model writes predicates in the platform's `SearchQuery` grammar. Before anyt
 **Generic schemas.** A source that keeps (almost) everything under one type — a generic `Node`, `Entity`, `Asset` — usually says what each entity is in a property. The brief detects candidates from the catalogue: a string property on at least 90% of that type, with 2–60 distinct short, word-like values, ranked by a name like `type`, `kind` or `category`; for a dominant type with a real name only those names count. It never applies one on its own. When a question names a kind of thing that is not a type ("tables"), the assistant asks once — *Which property says what kind of thing each one is?* — with what each candidate holds; the answer is remembered like any reading (concept `entity type`) and can be made the workspace's. From then on `entityType in [table]` runs as `entityType in [Node] AND kind in [table]`, results are grouped by the property, impact reports name the kinds, and the Cypher drafter is told. A type the source does not have at all goes back to the model with the types it does have.
 
 **Impact** (`agent/impact.py`) resolves the target (asking when a name matches several), walks physical lineage to a node budget, falls back to rolled-up lineage and exact counts when the walk is cut short, and reports the affected assets by type and container, the consumers at the end, the owners, the paths with each edge's transformation, the job schedules on the way ("daily at 04:00 UTC") and a heuristic severity with its reasons. It relies on no type names: consumers are where lineage ends, ranked by the types the semantic layer says lineage ends at; a job is whatever records a schedule; owners come from the confirmed reading of "owner", then the catalogue's owner-like keys. The affected set is kept as a predicate, so "who owns those?" composes with it.
+
+**Saved questions** (`api/saved.py`, table `ai_saved_questions`) belong to a view, not to an answer. Saving one, listing them and removing one all need the person to be able to read the view, checked through the platform with their delegation; a view they can't read is *not found*. Opening a saved question asks it afresh, as the reader, so nobody sees an answer made with someone else's access.
+
+**Impact watches** (table `ai_impact_watches`) keep a signature of a lineage walk — the total and the first 50 ends — and the ends themselves. Nothing runs in the background, because nothing in the AI service holds a person's access when they aren't there: when the app loads, and at most once an hour per tab after that, `POST /watches/check` walks again up to five of the person's watches not checked for six hours, with that person's own delegation, and records what was added and removed. Each watch is claimed before its walk, so two tabs don't walk it twice, and no database connection is held while it walks. A watch the person can no longer read records the error instead.
+
+**Tabs.** The panel tells the person's other tabs (`BroadcastChannel`) when an answer starts or ends, a conversation is deleted, or a saved question or watch changes, so a tab showing the same conversation follows the answer live and lists stay current.
 
 ## Semantic matching and knowledge
 
@@ -165,18 +172,21 @@ All under `/api/v1/ai/`, through the edge.
 |---|---|---|
 | GET | `/status` | Whether a model is connected, which personas are on, the knowledge collections' state, the data-sharing policy |
 | GET | `/context` | The context brief for a view (`viewId`) or page (`pageKind`, `pageId`, `pageTitle`) — for the person, unfiltered, no model called; gated as a question about it would be |
-| POST | `/chat/stream` | Ask; the answer streams as server-sent events: `meta` (with `turnId` and `userMessageId`), `step`, `text`, `block`, `clarify`, `actions`, `followups`, `usage`, `error`, `done`. Each event carries an `id:`, its number in the turn |
+| POST | `/chat/stream` | Ask — with `replaceFrom`, a question of the person's own to edit: it and everything after it are removed first, so the answer starts again from there; the answer streams as server-sent events: `meta` (with `turnId` and `userMessageId`), `step`, `text`, `block`, `clarify`, `actions`, `followups`, `usage`, `error`, `done`. Each event carries an `id:`, its number in the turn |
 | GET | `/chat/turns/{id}/events` | Follow an answer again from `Last-Event-ID` (or `?after=`): what was missed, then live; from another replica, `snapshot` events of the answer so far |
 | POST | `/chat/turns/{id}/cancel` | Stop an answer; what it said so far is kept |
 | POST | `/query/draft` | A search (`mode: search`, validated and counted) or Cypher (`mode: cypher`, guard-checked) for a question |
 | GET, DELETE | `/conversations`, `/conversations/{id}` | The person's own conversations; one still being answered names it (`runningTurnId`) |
 | POST | `/messages/{id}/feedback` | 👍 or 👎, with a comment |
 | GET, DELETE | `/concepts`, `/concepts/{id}` | The person's remembered readings |
+| GET, POST, DELETE | `/views/{id}/questions`, `/views/{id}/questions/{qid}` | Questions saved to a view for everyone who can read it — at most 20 per view; removed by their author or anyone who can edit the view |
+| GET, POST, DELETE | `/watches`, `/watches/{id}` | The person's impact watches — at most 20 |
+| POST | `/watches/check`, `/watches/{id}/seen` | Look again at up to five watches not checked for six hours; mark one's change as seen |
 | * | `/admin/*` | Connections and their test, settings, knowledge and re-index, external sources, business vocabulary, usage (`system:admin`) |
 | POST | `/mcp/knowledge` | The knowledge MCP server |
 | POST | `/mcp/data` | The data MCP server: find, describe, search, trace, impact |
 
-Cards (`block` events) are typed: `results`, `impact`, `query`, `views`, `citations`, `entity`, `context`, `notice`, and `clarify` for a choice. Each carries what the person needs to act — the predicate to open in Advanced Search, the trace to open on the canvas, the view to open.
+Cards (`block` events) are typed: `results`, `impact`, `query`, `views`, `chart`, `citations`, `entity`, `context`, `notice`, and `clarify` for a choice. Each carries what the person needs to act — the predicate to open in Advanced Search, the trace to open on the canvas, the view to open.
 
 ## The knowledge MCP server
 

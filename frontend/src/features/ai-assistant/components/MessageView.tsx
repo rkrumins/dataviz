@@ -4,9 +4,11 @@
  * it helped. While the answer is being worked out and nothing is written yet, a shimmer holds
  * its place.
  */
-import { AlertCircle, Bot, Hourglass, RotateCcw, Square } from 'lucide-react'
-import { Button } from '@/components/ui/Button'
+import { useState } from 'react'
+import { AlertCircle, Bookmark, BookmarkCheck, Bot, Hourglass, Pencil, RotateCcw, Square } from 'lucide-react'
+import { Button, IconButton } from '@/components/ui/Button'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { cn } from '@/lib/utils'
 import { citationNumbers } from '../lib/citations'
 import { errorCopy } from '../lib/errorCopy'
 import type { AssistantTurn } from '../lib/transcript'
@@ -18,9 +20,69 @@ import { FeedbackBar } from './FeedbackBar'
 import { FollowUpChips } from './FollowUpChips'
 import { StepTimeline } from './StepTimeline'
 
-export function UserMessage({ text }: { text: string }) {
+export function UserMessage({ text, onEdit, onSave, disabled }: {
+    text: string
+    /** Ask this edited instead; what followed it is replaced. Absent when it can't be edited. */
+    onEdit?: (text: string) => void
+    /** Keep this question on the view, for everyone who can read it. Absent off a view. */
+    onSave?: (text: string) => Promise<unknown>
+    /** An answer is on its way: editing waits for it. */
+    disabled?: boolean
+}) {
+    const [draft, setDraft] = useState<string | null>(null)
+    const [saved, setSaved] = useState<'saving' | 'saved' | 'failed' | null>(null)
+    const keep = () => {
+        if (!onSave) return
+        setSaved('saving')
+        onSave(text).then(() => setSaved('saved'), () => setSaved('failed'))
+    }
+    const save = () => {
+        const next = draft?.trim()
+        if (!next || !onEdit) return
+        setDraft(null)
+        onEdit(next)
+    }
+
+    if (draft !== null) {
+        return (
+            <div className="flex justify-end">
+                <div className="w-[85%] space-y-1.5">
+                    <textarea
+                        autoFocus
+                        value={draft}
+                        onChange={(e) => setDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); save() }
+                            if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDraft(null) }
+                        }}
+                        rows={Math.min(6, Math.max(2, draft.split('\n').length))}
+                        aria-label="Edit your question"
+                        className="input w-full resize-none text-sm"
+                    />
+                    <p className="text-[11px] text-ink-muted">Sending replaces this question’s answer and everything after it.</p>
+                    <div className="flex justify-end gap-1.5">
+                        <Button size="sm" variant="ghost" onClick={() => setDraft(null)}>Cancel</Button>
+                        <Button size="sm" variant="primary" onClick={save} disabled={disabled || !draft.trim() || draft.trim() === text}>
+                            Save &amp; send
+                        </Button>
+                    </div>
+                </div>
+            </div>
+        )
+    }
     return (
-        <div className="flex justify-end">
+        <div className="group flex items-start justify-end gap-1">
+            {onSave && (
+                <IconButton size="sm" icon={saved === 'saved' ? BookmarkCheck : Bookmark}
+                            label={saved === 'saved' ? 'Saved to this view' : saved === 'failed' ? 'Couldn’t save it — try again' : 'Save to this view, for everyone who can read it'}
+                            disabled={saved === 'saving' || saved === 'saved'} onClick={keep}
+                            className={cn('mt-0.5 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 motion-reduce:transition-none',
+                                saved === 'saved' ? 'text-accent-lineage opacity-100' : 'opacity-0')} />
+            )}
+            {onEdit && (
+                <IconButton size="sm" icon={Pencil} label="Edit question" disabled={disabled} onClick={() => setDraft(text)}
+                            className="mt-0.5 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 motion-reduce:transition-none" />
+            )}
             <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-accent-lineage/10 px-3.5 py-2 text-sm text-ink">
                 <span className="sr-only">You asked: </span>{text}
             </div>
@@ -38,7 +100,7 @@ export function AssistantAvatar({ size = 'sm' }: { size?: 'sm' | 'lg' }) {
     )
 }
 
-export function AssistantMessage({ turn, isLast, busy, onAsk, onRetry, onClarify, onOther }: {
+export function AssistantMessage({ turn, isLast, busy, onAsk, onRetry, onRegenerate, onClarify, onOther }: {
     turn: AssistantTurn
     /** The latest answer: only it offers follow-ups. */
     isLast: boolean
@@ -46,6 +108,8 @@ export function AssistantMessage({ turn, isLast, busy, onAsk, onRetry, onClarify
     busy: boolean
     onAsk: (question: string) => void
     onRetry?: () => void
+    /** Answer the same question again, in place of this answer. */
+    onRegenerate?: () => void
     onClarify: (turnId: string, clarificationId: string, choice: ClarificationChoice) => void
     onOther: (turnId: string, clarificationId: string, text: string) => void
 }) {
@@ -135,7 +199,10 @@ export function AssistantMessage({ turn, isLast, busy, onAsk, onRetry, onClarify
                     <FollowUpChips items={turn.followups} onAsk={onAsk} disabled={busy} />
                 )}
 
-                {turn.finished && turn.status === 'ok' && <FeedbackBar turn={turn} />}
+                {turn.finished && turn.status === 'ok' && <FeedbackBar turn={turn} onRegenerate={busy ? undefined : onRegenerate} />}
+                {turn.finished && turn.status === 'stopped' && onRegenerate && !busy && (
+                    <Button size="sm" variant="ghost" leftIcon={RotateCcw} onClick={onRegenerate} className="-ml-2">Answer again</Button>
+                )}
             </div>
         </article>
     )

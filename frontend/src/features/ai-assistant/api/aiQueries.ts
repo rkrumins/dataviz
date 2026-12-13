@@ -20,6 +20,8 @@ export const AI_CONVERSATIONS_KEY = ['ai', 'conversations'] as const
 export const aiConversationKey = (id: string) => ['ai', 'conversation', id] as const
 export const AI_CONCEPTS_KEY = ['ai', 'concepts'] as const
 export const AI_CONTEXT_KEY = ['ai', 'context'] as const
+export const aiSavedKey = (viewId: string) => ['ai', 'saved', viewId] as const
+export const AI_WATCHES_KEY = ['ai', 'watches'] as const
 
 /** Whether the assistant is set up. Only asked while the feature is on. */
 export function useAiStatus() {
@@ -89,6 +91,36 @@ export function useContextBrief(page: AssistantPageContext) {
             viewId, workspaceId, dataSourceId, pageKind: p?.kind, pageId: p?.id, pageTitle: p?.title,
         }),
         enabled: open && available && briefAvailable(persona, page),
+        staleTime: 5 * 60_000,
+        retry: false,
+    }, queryClient)
+}
+
+/** The questions saved to a view, for everyone who can read it. */
+export function useSavedQuestions(viewId: string | undefined, enabled: boolean) {
+    return useQuery({
+        queryKey: aiSavedKey(viewId ?? ''),
+        queryFn: () => aiService.listSavedQuestions(viewId!),
+        enabled: enabled && !!viewId,
+        staleTime: 30_000,
+        retry: false,
+    }, queryClient)
+}
+
+/** A tab asks the service to walk due watches again at most this often; otherwise it lists them. */
+const CHECK_EVERY_MS = 60 * 60_000
+let lastCheck = 0
+
+/** The person's impact watches — walked again where due (the service decides) once an hour. */
+export function useWatches(enabled: boolean) {
+    return useQuery({
+        queryKey: AI_WATCHES_KEY,
+        queryFn: () => {
+            if (Date.now() - lastCheck < CHECK_EVERY_MS) return aiService.listWatches()
+            lastCheck = Date.now()
+            return aiService.checkWatches()
+        },
+        enabled,
         staleTime: 5 * 60_000,
         retry: false,
     }, queryClient)

@@ -70,6 +70,10 @@ interface AssistantState {
     setConversationId: (id: string) => void
     appendTurns: (...turns: Turn[]) => void
     updateTurn: (id: string, update: (turn: AssistantTurn) => AssistantTurn) => void
+    /** The stored id of a question on screen, once the server names it. */
+    adoptUserMessageId: (id: string, messageId: string) => void
+    /** Take a turn and everything after it off screen: it is being asked again. */
+    truncateFrom: (id: string) => void
     /** Take the question a launcher asked for, once. */
     consumePrompt: () => string | null
     /** Leave this page out of the question; another page brings its own back. */
@@ -113,6 +117,13 @@ export const useAssistantStore = create<AssistantState>()((set, get) => ({
     updateTurn: (id, update) => set((s) => ({
         turns: s.turns.map((t) => (t.role === 'assistant' && t.id === id ? update(t) : t)),
     })),
+    adoptUserMessageId: (id, messageId) => set((s) => ({
+        turns: s.turns.map((t) => (t.role === 'user' && t.id === id ? { ...t, messageId } : t)),
+    })),
+    truncateFrom: (id) => set((s) => {
+        const at = s.turns.findIndex((t) => t.id === id)
+        return at === -1 ? {} : { turns: s.turns.slice(0, at) }
+    }),
     consumePrompt: () => {
         const prompt = get().pendingContext?.prompt ?? null
         if (prompt !== null) set((s) => ({ pendingContext: s.pendingContext ? { ...s.pendingContext, prompt: undefined } : null }))

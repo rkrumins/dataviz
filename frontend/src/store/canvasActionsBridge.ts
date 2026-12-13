@@ -32,6 +32,10 @@ export interface CanvasTraceRequest {
 export interface CanvasActions {
   /** The view the canvas is showing. */
   viewId: string
+  /** Light these entities (revealing any that are folded away), with what they are; replaces
+   *  the last ones. The person puts it out from the canvas. */
+  highlight: (urns: string[], opts?: { label?: string }) => Promise<unknown> | void
+  clearHighlight: () => void
   reveal: (urn: string) => Promise<unknown> | void
   locateMany: (urns: string[]) => Promise<unknown> | void
   startTrace: (urns: string[], opts?: CanvasTraceRequest) => void

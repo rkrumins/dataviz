@@ -56,6 +56,16 @@ is meant rather than guessing. Off until an administrator turns it on and connec
   counts and impact reports. Impact reports no longer depend on type names.
 - Views shared with you, or visible across the organisation, can be asked about without a role in
   their workspace; the assistant then reads that view alone.
+- **Working with the canvas**: impact reports highlight what they name on the open view; **Ask
+  AI** in the canvas selection bar asks about what is selected.
+- **Charts**: counts by type, container or property come back as a bar chart with its table.
+- **@-mentions** of entities and views in the question box; **Edit question** and **Answer again**.
+- **Saved questions**: save a question to a view for everyone who can read it; each reader's run
+  uses their own access.
+- **Impact watches**: watch an impact report and be told, on the assistant's bubble, when what the
+  change would reach gains or loses something. Checked with the person's own access when they
+  open the app; nothing runs in the background.
+- The panel keeps a person's tabs in step: answers, deleted conversations, saved questions, watches.
 
 ### Changed
 
@@ -74,6 +84,7 @@ is meant rather than guessing. Off until an administrator turns it on and connec
 
 - Migration `20261121_1000_ai_assistant` adds the `ai_*` tables and grants `workspace:ai:use` to
   every role that reads data sources; `20261212_1000_merge_ai` grants it to the Playground member.
+  `20261213_1200_ai_saved_watches` adds `ai_saved_questions` and `ai_impact_watches`.
 - Deploy `ai-service` (and `vectordb`, or point `AI_VECTOR_DB_URL` at a managed Postgres with
   pgvector). Set `AI_INTERNAL_TOKEN` on viz-service and ai-service — required with `ENV=production`.
 - For view matching by meaning, set `AI_INDEXER_API_KEY` to a read-only service account's key.

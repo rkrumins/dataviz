@@ -3,14 +3,18 @@
  * person wants to add one). What is said goes to the administrators' feedback view.
  */
 import { useState } from 'react'
-import { Check, Copy, ThumbsDown, ThumbsUp } from 'lucide-react'
+import { Check, Copy, RotateCcw, ThumbsDown, ThumbsUp } from 'lucide-react'
 import { Button, IconButton } from '@/components/ui/Button'
 import { cn } from '@/lib/utils'
 import { rateAnswer } from '../lib/chatController'
 import { answerAsText, type AssistantTurn } from '../lib/transcript'
 import { useCopy } from '../lib/useCopy'
 
-export function FeedbackBar({ turn }: { turn: AssistantTurn }) {
+export function FeedbackBar({ turn, onRegenerate }: {
+    turn: AssistantTurn
+    /** Answer the same question again, in place of this answer. */
+    onRegenerate?: () => void
+}) {
     const [copied, copy] = useCopy()
     const [noting, setNoting] = useState<1 | -1 | null>(null)
     const [note, setNote] = useState('')
@@ -37,6 +41,7 @@ export function FeedbackBar({ turn }: { turn: AssistantTurn }) {
             <div className="flex items-center gap-0.5 text-ink-muted">
                 <IconButton size="sm" icon={copied ? Check : Copy} label={copied ? 'Copied' : 'Copy answer'}
                             onClick={() => copy(answerAsText(turn))} />
+                {onRegenerate && <IconButton size="sm" icon={RotateCcw} label="Answer again" onClick={onRegenerate} />}
                 {messageId && (
                     <>
                         <IconButton size="sm" icon={ThumbsUp} label="Helpful" aria-pressed={turn.feedback === 1}

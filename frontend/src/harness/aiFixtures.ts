@@ -4,7 +4,9 @@
  * contract's order (meta, steps, text, blocks, follow-ups, done); `holdAfter` leaves the stream
  * open part-way, to look at an answer still being worked out.
  */
-import type { AiStatus, Block, Clarification, ContextBrief, Entity } from '../features/ai-assistant/api/types'
+import type {
+    AiStatus, Block, Clarification, ContextBrief, Entity, ImpactWatch, SavedQuestion,
+} from '../features/ai-assistant/api/types'
 import type { AssistantPageRegistration } from '../features/ai-assistant/lib/useAssistantPage'
 
 export const HARNESS_VIEW_ID = 'harness-view'
@@ -50,6 +52,10 @@ export interface AiFixture {
     checklist?: boolean
     /** Focus the launcher, so it opens into its pill. */
     focusLauncher?: boolean
+    /** The questions saved to the harness view. */
+    saved?: SavedQuestion[]
+    /** The person's impact watches. */
+    watches?: ImpactWatch[]
 }
 
 export const ENTITY_TYPES = [
@@ -522,5 +528,47 @@ export const AI_FIXTURES: Record<string, AiFixture> = {
         holdAfter: 99,
     },
 }
+
+const SAVED: SavedQuestion[] = [
+    { id: 'sq_1', question: 'Which dashboards read the shipments table?', createdBy: 'u_grace', createdByName: 'Grace', createdAt: '2026-12-01T10:00:00Z', canRemove: false },
+    { id: 'sq_2', question: 'What breaks if carrier_id is renamed?', createdBy: 'me', createdByName: 'You', createdAt: '2026-12-10T10:00:00Z', canRemove: true },
+]
+
+const WATCHES: ImpactWatch[] = [{
+    id: 'w_1', viewId: HARNESS_VIEW_ID, urn: 'urn:col:first_name', name: 'first_name', direction: 'downstream',
+    total: 49, exact: true, changed: true, lastCheckedAt: '2026-12-13T08:00:00Z', changedAt: '2026-12-13T08:00:00Z',
+    changes: {
+        added: [{ urn: 'urn:dash:retention', name: 'Retention weekly', type: 'dashboard' }, { urn: 'urn:dash:ltv', name: 'LTV by cohort', type: 'dashboard' }],
+        removed: [{ urn: 'urn:dash:crm', name: 'CRM contact list', type: 'dashboard' }],
+        totalBefore: 47, totalAfter: 49,
+    },
+}]
+
+/** Added after the main list: the richer assistant's states. */
+Object.assign(AI_FIXTURES, {
+    chart: {
+        note: 'counts as a chart: ranked bars, everything else in grey, a table a click away',
+        question: 'How are the PII columns spread across tables?',
+        frames: [
+            meta(), step('s1', 'Counting for a chart', 'done', '214 PII columns in 14 tables'),
+            ...words('Most PII sits in **customers** and **contacts**; the rest is spread thinly.'),
+            block({ id: 'b_chart', type: 'chart', data: {
+                title: 'PII columns by table', groupBy: 'container', total: 214, totalExact: true, other: 23,
+                series: [
+                    { key: 'urn:tbl:customers', label: 'customers', count: 61 }, { key: 'urn:tbl:contacts', label: 'contacts', count: 44 },
+                    { key: 'urn:tbl:orders', label: 'orders', count: 31 }, { key: 'urn:tbl:shipments', label: 'shipments', count: 22 },
+                    { key: 'urn:tbl:returns', label: 'returns', count: 18 }, { key: 'urn:tbl:invoices', label: 'customer_invoices_monthly_snapshot', count: 15 },
+                ],
+                query: { predicate: { kind: 'tag', op: 'has', values: ['pii'] }, scopeMode: 'view' }, viewId: HARNESS_VIEW_ID,
+            } } as Block),
+            done(),
+        ],
+    },
+    keptWelcome: {
+        note: 'the welcome on a view: watched impacts that changed, and questions saved to the view',
+        brief: VIEW_BRIEF, saved: SAVED, watches: WATCHES,
+    },
+    launcherWatch: { note: 'the launcher with watched impacts that changed', railClosed: true, watches: WATCHES },
+} satisfies Record<string, AiFixture>)
 
 export const DEFAULT_STATUS = CONFIGURED

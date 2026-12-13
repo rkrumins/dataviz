@@ -79,6 +79,16 @@ export function installAiBackend(fixture: AiFixture, { frameDelayMs = 40 } = {})
             ] })
         }
         if (/^\/api\/v1\/ai\/messages\/[^/]+\/feedback$/.test(path)) return json(null, 204)
+        if (/^\/api\/v1\/ai\/views\/[^/]+\/questions$/.test(path)) {
+            return method === 'POST'
+                ? json({ id: 'sq_new', question: JSON.parse(String(init?.body ?? '{}')).question, createdBy: 'me', createdAt: new Date().toISOString(), canRemove: true }, 201)
+                : json({ items: fixture.saved ?? [] })
+        }
+        if (path === '/api/v1/ai/watches' && method === 'POST') {
+            return json({ id: 'w_new', ...JSON.parse(String(init?.body ?? '{}')), total: 47, exact: true, changed: false, lastCheckedAt: new Date().toISOString() }, 201)
+        }
+        if (path === '/api/v1/ai/watches' || path === '/api/v1/ai/watches/check') return json({ items: fixture.watches ?? [] })
+        if (/^\/api\/v1\/ai\/watches\/[^/]+(\/seen)?$/.test(path)) return json(null, 204)
         if (path === '/api/v1/ai/concepts') return json({ items: CONCEPTS })
         if (/^\/api\/v1\/ai\/concepts\/[^/]+$/.test(path) && method === 'DELETE') return json(null, 204)
         return json({ detail: 'Not in the harness' }, 404)

@@ -109,6 +109,36 @@ You can ask about a view someone shared with you, or one visible across the orga
 
 Every result is remembered for the conversation. *Those*, *these* and *of them* mean the last results, however many there are, and the assistant adds your new condition to the search that produced them rather than to a list — so the answer stays exact.
 
+### Charts
+
+Ask *How many tables are there in each schema?* or *Break the columns down by tag* and the answer comes as a bar chart: counts by type, by container or by a property's values, largest first, with the rest folded into *Other* past twelve bars. **Table** shows the same numbers with each one's share, **Copy** puts them on your clipboard to paste into a spreadsheet, and **Open in Advanced Search** gives you the search behind them.
+
+### On the canvas
+
+- **Highlight on canvas**, on an impact report, lights up what it names on the open view — the target, the path and the consumers. A pill above the canvas says the assistant did it; **Clear** removes it. From another page, **Highlight in the view** opens the view first.
+- Select entities on the canvas and choose **Ask AI** in the selection bar: the assistant opens knowing what you selected — *What do these have in common?*
+- Right-click an entity for **What breaks if this changes?**, or choose **Ask about this** in its drawer.
+
+### Naming things with @
+
+Type **@** in the question box to name an entity in this data source or a view, from a list that follows what you type. The assistant is told exactly which one you meant — no guessing between two `customers` tables. Up to five per question.
+
+### Edit a question, or answer again
+
+Hover a question you asked and choose **Edit question** (the pencil). **Save & send** replaces its answer, and everything after it, with a new one. **Answer again** under the latest answer asks the same question again.
+
+### Saved questions
+
+Hover a question and choose **Save to this view** (the bookmark) to keep it with the view for everyone who can read it — *Which dashboards depend on this view's tables?* They're listed under **Saved for this view** when the panel opens on that view. Choosing one asks it again, as you: each reader gets an answer from what they can read, never from what the person who saved it could. Whoever saved a question, or anyone who can edit the view, can remove it. A view keeps up to 20.
+
+### Watching an impact
+
+**Watch** on an impact report keeps an eye on what that change would reach. When the downstream lineage gains or loses something, the assistant bubble shows a count, and the panel lists it under **Changed since you looked** — *2 new, 1 gone* — with a question that explains the change. Watches are looked at again when you open {brand}, at most every six hours each, with your own access; nothing runs while you're away. Choose **Watching** to stop. You can watch up to 20.
+
+### In more than one tab
+
+The panel keeps your tabs together: an answer started in one tab can be followed in another showing the same conversation, and a conversation deleted in one closes in the others.
+
 ---
 
 ## Help

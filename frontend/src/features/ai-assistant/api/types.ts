@@ -48,6 +48,16 @@ export interface ChatContext {
     searchPredicate?: Predicate
     personaMode?: 'business' | 'technical'
     page?: AssistantPage
+    /** What the question names with `@` — at most five. */
+    mentions?: Mention[]
+}
+
+/** An entity or a view the question names with `@`. */
+export interface Mention {
+    kind: 'entity' | 'view'
+    /** The entity's URN, or the view's id. */
+    id: string
+    name: string
 }
 
 export interface ClarificationAnswer {
@@ -64,6 +74,9 @@ export interface ChatRequest {
     persona: AssistantPersona | 'auto'
     context: ChatContext
     clarification?: ClarificationAnswer
+    /** A question of this conversation (its message id) to ask again, with `message` in its
+     *  place: it and everything after it are replaced. */
+    replaceFrom?: string
 }
 
 export interface Entity {
@@ -133,6 +146,21 @@ export interface ResultsData extends BlockScope {
     resultRef?: string
     query?: BlockQuery
     notes?: string[]
+}
+
+/** Matches counted by type, container or a property's value (`chart_counts`). */
+export interface ChartData extends BlockScope {
+    title: string
+    groupBy: 'type' | 'container' | 'property'
+    propertyKey?: string | null
+    /** The largest groups, at most twelve. */
+    series: Array<{ key: string; label: string; count: number }>
+    /** What the groups shown don't cover; null when the total is a lower bound. */
+    other?: number | null
+    total: number
+    totalExact: boolean
+    resultRef?: string
+    query?: BlockQuery
 }
 
 export type ImpactChange = 'drop' | 'rename' | 'type_change' | 'remove'
@@ -366,6 +394,7 @@ export interface ContextBrief {
 
 export type Block =
     | { id: string; type: 'results'; data: ResultsData }
+    | { id: string; type: 'chart'; data: ChartData }
     | { id: string; type: 'impact'; data: ImpactData }
     | { id: string; type: 'query'; data: QueryData }
     | { id: string; type: 'views'; data: ViewsData }
@@ -443,4 +472,39 @@ export interface Concept {
     predicate: Predicate
     uses: number
     updatedAt: string
+}
+
+/** A question kept on a view for everyone who can read it; each reader's answer is their own. */
+export interface SavedQuestion {
+    id: string
+    question: string
+    createdBy: string
+    createdByName?: string | null
+    createdAt: string
+    /** The person who saved it, or someone who can edit the view. */
+    canRemove: boolean
+}
+
+/** What depends on an entity (or where it comes from), as the person last saw it. */
+export interface ImpactWatch {
+    id: string
+    viewId: string
+    urn: string
+    name: string
+    direction: 'downstream' | 'upstream'
+    total?: number | null
+    exact?: boolean | null
+    /** What the last change added and removed. */
+    changes?: {
+        added: Array<{ urn: string; name: string; type?: string }>
+        removed: Array<{ urn: string; name: string; type?: string }>
+        totalBefore?: number | null
+        totalAfter?: number | null
+    } | null
+    /** Changed since the person last looked. */
+    changed: boolean
+    /** Why the last check could not run. */
+    error?: string | null
+    lastCheckedAt: string
+    changedAt?: string | null
 }

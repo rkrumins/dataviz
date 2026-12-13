@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI
 
 from . import connections
 from .agent import turns
-from .api import admin, chat, mcp
+from .api import admin, chat, mcp, saved
 from .config import get_config
 from .internal_auth import assert_auth_mode_allowed, bind_forwarded_activity, require_internal_token
 
@@ -74,6 +74,7 @@ def create_app(*, knowledge=None, start_background: bool = True) -> FastAPI:
     app.include_router(chat.router)
     app.include_router(admin.router)
     app.include_router(mcp.router)
+    app.include_router(saved.router)
     try:
         from backend.app.api.v1.endpoints import metrics as metrics_endpoint
         from backend.app.jobs import metrics_prometheus

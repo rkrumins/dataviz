@@ -100,6 +100,9 @@ class Grounding:
     catalog_complete: bool = True
     sources: list[dict] = field(default_factory=list)  # app-wide: workspaces & data sources
     selection: list[dict] = field(default_factory=list)
+    #: What the question @-mentions: entities (described) and views (id and name).
+    mentioned: list[dict] = field(default_factory=list)
+    mentioned_views: list[dict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     #: Whole-data-source counts by entity and edge type (``/introspection``).
     introspection: Optional[dict] = None
@@ -323,6 +326,14 @@ async def build(client: PlatformClient, *, user_id: str, context: dict,
         selected.insert(0, focus)
     if selected and target.workspace_id:
         grounding.selection = await _describe(client, target, selected[:8])
+
+    mentions = [m for m in (context.get("mentions") or []) if isinstance(m, dict)
+                and isinstance(m.get("id"), str) and m.get("id")][:_MAX_MENTIONS]
+    entity_urns = [m["id"] for m in mentions if m.get("kind") == "entity"]
+    if entity_urns and target.workspace_id:
+        grounding.mentioned = await _describe(client, target, entity_urns)
+    grounding.mentioned_views = [{"id": m["id"][:64], "name": str(m.get("name") or "")[:200]}
+                                 for m in mentions if m.get("kind") == "view"]
     return grounding
 
 
@@ -485,6 +496,10 @@ async def _sources(client: PlatformClient, user_id: str, narrowed_to: Optional[s
                 })
         out.append(entry)
     return _store(key, out)
+
+
+#: Entities and views a question may @-mention.
+_MAX_MENTIONS = 5
 
 
 async def _describe(client: PlatformClient, target: Target, urns: list[str]) -> list[dict]:

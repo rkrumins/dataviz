@@ -94,7 +94,7 @@ import { claimedFeedTypes, layerClaimedTypes, pinsFeedKey, subsetFeedKey, useGra
 import { toCanvasNode } from '@/lib/canvasNodeMapper'
 import { ENTITY_COLUMNS_MAX } from '@/components/views/ViewWizard/useTopLevelEntities'
 import { placedOfTypes, rootTypesToCheck } from './unplacedRoots'
-import { Crosshair, X, History, Workflow, ChevronUp, ChevronDown } from 'lucide-react'
+import { Crosshair, X, History, Workflow, ChevronUp, ChevronDown, Sparkles } from 'lucide-react'
 import { LayerStrip } from './LayerStrip'
 import { CanvasEdgeFades } from './CanvasEdgeFades'
 import { SelectionBar } from './SelectionBar'
@@ -5897,12 +5897,23 @@ export function ContextViewCanvas({
     }
   })
   const bridgeViewId = activeView?.id ?? null
+  // What the assistant lit on this canvas ("show me those"): node ids, lit through the same path
+  // as a click's highlight, which wins over it while there is one. It belongs to the view it was
+  // lit on, so another view starts dark.
+  const [assistantHighlight, setAssistantHighlight] = useState<{ viewId: string; ids: Set<string>; label?: string } | null>(null)
+  if (assistantHighlight && assistantHighlight.viewId !== bridgeViewId) setAssistantHighlight(null)
   useEffect(() => {
     if (!bridgeViewId) return
     const live = () => assistantBridge.current
     const idOf = (urn: string) => live().urnToIdMap.get(urn) ?? urn
     return registerCanvasActions({
       viewId: bridgeViewId,
+      highlight: (urns, opts) => {
+        const ids = urns.map(idOf)
+        setAssistantHighlight(ids.length ? { viewId: bridgeViewId, ids: new Set(ids), label: opts?.label } : null)
+        if (ids.length) return live().locateManyOnCanvas(ids)
+      },
+      clearHighlight: () => setAssistantHighlight(null),
       reveal: (urn) => live().revealOnCanvas(idOf(urn)),
       locateMany: (urns) => live().locateManyOnCanvas(urns.map(idOf)),
       startTrace: (urns, opts) => live().startCanvasTrace(
@@ -8541,8 +8552,9 @@ export function ContextViewCanvas({
 
   // The HOVER highlight (lighter, deferring to this one) is the overlay's,
   // applied to the DOM — see hoverSpotlight.ts.
-  const isHighlightActive = isClickHighlightActive
-  const mergedHighlightNodes = highlightState.nodes
+  const assistantLit = !isClickHighlightActive && assistantHighlight !== null
+  const isHighlightActive = isClickHighlightActive || assistantLit
+  const mergedHighlightNodes = assistantLit ? assistantHighlight.ids : highlightState.nodes
   const mergedHighlightEdges = highlightState.edges
 
   // The Connections panel's highlight is a deliberate gesture on the panel,
@@ -9258,6 +9270,9 @@ export function ContextViewCanvas({
             onOpenDetails={offerDetails ? () => useCanvasStore.getState().openNodeDrawer(bulkSelection[0]) : undefined}
             onOpenShared={bulkSelection.length > 1 ? openShared : undefined}
             sharedEditable={canvasWritable && !traceActive}
+            // The question carries the selection (the canvas bridge's context); an empty context
+            // brings the page back into it if the reader had set it aside.
+            onAsk={assistantEnabled ? () => useAssistantStore.getState().openAssistant({ persona: 'data', context: {} }) : undefined}
             onExport={exportWithChildren ? () => exportWithChildren(bulkSelection) : undefined}
             expand={selectionExpand}
           />
@@ -9432,6 +9447,35 @@ export function ContextViewCanvas({
           className="absolute left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-2 pointer-events-none"
           style={{ bottom: FRAME_SLOT_BOTTOM }}
         >
+        {/* What the assistant lit, and the way to put it out. */}
+        <AnimatePresence>
+          {assistantHighlight && (
+            <motion.div
+              key="assistant-highlight"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 8 }}
+              transition={{ duration: 0.18 }}
+              role="status"
+              className="flex items-center gap-2 px-3 py-1.5 rounded-full backdrop-blur-md border border-accent-lineage/30 shadow-lg bg-canvas-elevated/90 text-[11px] text-ink-muted pointer-events-auto"
+              data-canvas-interactive
+            >
+              <Sparkles className="w-3 h-3 text-accent-lineage" aria-hidden />
+              <span>
+                Highlighted by the assistant
+                {assistantHighlight.label ? <>: <span className="font-medium text-ink">{assistantHighlight.label}</span></> : null}
+                {' · '}<span className="tabular-nums">{assistantHighlight.ids.size}</span>
+              </span>
+              <button
+                type="button"
+                className="px-2 py-0.5 rounded-full font-semibold text-accent-lineage hover:bg-accent-lineage/10 transition-colors"
+                onClick={() => setAssistantHighlight(null)}
+              >
+                Clear
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
         {/* Frame pill — selection has off-screen neighbors; offer to frame
             them (never auto-scroll) or open the lens. */}
         <AnimatePresence>

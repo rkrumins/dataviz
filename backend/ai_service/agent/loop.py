@@ -98,6 +98,9 @@ class ChatRequest:
     persona: str = "auto"
     context: dict = field(default_factory=dict)
     clarification: Optional[dict] = None
+    #: A question of this conversation (its message id) to replace, with
+    #: everything after it: an edited question, or an answer made again.
+    replace_from: Optional[str] = None
 
     @classmethod
     def parse(cls, body: Any) -> "ChatRequest":
@@ -111,10 +114,14 @@ class ChatRequest:
             raise ValueError("Ask a question.")
         context = body.get("context") if isinstance(body.get("context"), dict) else {}
         persona = str(body.get("persona") or "auto")
+        replace_from = str(body.get("replaceFrom") or "")[:64] or None
+        conversation_id = str(body.get("conversationId") or "") or None
+        if replace_from and (not conversation_id or not message or clarification):
+            raise ValueError("Replacing a question needs its conversation and the question to ask instead.")
         return cls(
-            message=message, conversation_id=str(body.get("conversationId") or "") or None,
+            message=message, conversation_id=conversation_id,
             persona=persona if persona in ("auto", "data", "help") else "auto",
-            context=context, clarification=clarification,
+            context=context, clarification=clarification, replace_from=replace_from,
         )
 
 
@@ -169,6 +176,10 @@ def _summarise_blocks(blocks: list[dict]) -> str:
         elif b.get("type") == "impact":
             parts.append(f"[{data.get('direction')} report {data.get('resultRef')} for "
                          f"{(data.get('target') or {}).get('name')}: {data.get('summary')}]")
+        elif b.get("type") == "chart":
+            parts.append(f"[chart {data.get('resultRef')}: {data.get('title')} — "
+                         + ", ".join(f"{r.get('label')} {r.get('count')}" for r in (data.get("series") or [])[:8])
+                         + "]")
         elif b.get("type") == "views":
             parts.append("[views: " + ", ".join(i.get("name", "") for i in data.get("items", [])[:5]) + "]")
         elif b.get("type") == "clarify":
@@ -176,6 +187,20 @@ def _summarise_blocks(blocks: list[dict]) -> str:
         elif b.get("type") == "context":
             parts.append(brief_summary(data))
     return " ".join(parts)
+
+
+async def _replace_from(session, conversation: AiConversationORM, asked: AiMessageORM) -> None:
+    """Forget a question of ``conversation`` and everything said after it, so
+    it is asked again in its place."""
+    later = (await session.execute(select(AiMessageORM).where(
+        AiMessageORM.conversation_id == conversation.id, AiMessageORM.created_at >= asked.created_at,
+    ))).scalars().all()
+    for message in later:
+        await session.delete(message)
+    conversation.message_count = max(0, (conversation.message_count or 0) - len(later))
+    if conversation.summary_through and conversation.summary_through >= asked.created_at:
+        conversation.summary = conversation.summary_through = None
+    await session.flush()
 
 
 async def _history(session, conversation: AiConversationORM) -> list[ChatMessage]:
@@ -312,6 +337,16 @@ async def run_turn(
                     return
                 conversation = found
                 state = ConversationState.loads(conversation.state)
+                if request.replace_from:
+                    asked = await session.get(AiMessageORM, request.replace_from)
+                    if asked is None or asked.conversation_id != found.id or asked.role != "user":
+                        turn.error("not_found", "That question is no longer in this conversation.")
+                        conversation = None
+                        return
+                    if await turns.running_in(session, found.id):
+                        turn.error("busy", "An answer is still being made in this conversation. Wait for it, or stop it.")
+                        conversation = None
+                        return
             persona = choose_persona(request, settings.personas)
             turn.persona = persona
             if not await turns.claim(session, turn, caller.user_id, int(limits["maxConcurrentTurnsPerUser"])):
@@ -329,6 +364,8 @@ async def run_turn(
                 )
                 session.add(conversation)
             turn.conversation_id = conversation.id
+            if request.replace_from:
+                await _replace_from(session, conversation, asked)
 
             if request.clarification:
                 answer = await _apply_choice(session, request.clarification, state, caller, conversation.id)

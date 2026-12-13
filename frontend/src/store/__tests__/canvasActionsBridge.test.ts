@@ -16,6 +16,7 @@ afterEach(() => { while (unregister.length) unregister.pop()!() })
 function actionsFor(viewId: string): CanvasActions {
   return {
     viewId,
+    highlight: vi.fn(), clearHighlight: vi.fn(),
     reveal: vi.fn(), locateMany: vi.fn(), startTrace: vi.fn(), runSearch: vi.fn(), openCypher: vi.fn(),
     getContext: () => ({ viewId, selectedUrns: [] }),
   }

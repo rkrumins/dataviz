@@ -17,6 +17,8 @@ export interface UserTurn {
     role: 'user'
     id: string
     text: string
+    /** The stored question (`meta.userMessageId`), once known: what editing or answering again replaces. */
+    messageId?: string
 }
 
 export interface AssistantTurn {
@@ -160,7 +162,7 @@ export function markClarified(turn: AssistantTurn, clarificationId: string, opti
 }
 
 function fromStored(m: StoredMessage): Turn {
-    if (m.role === 'user') return { role: 'user', id: m.id, text: m.content }
+    if (m.role === 'user') return { role: 'user', id: m.id, text: m.content, messageId: m.id }
     const status: TurnStatus = m.status === 'error' || m.status === 'interrupted' ? 'error'
         : m.status === 'clarify' ? 'clarify' : m.status === 'stopped' ? 'stopped' : 'ok'
     return {
@@ -175,6 +177,27 @@ export function turnsFromConversation(c: Conversation): Turn[] {
     return c.messages.map(fromStored)
 }
 
+/**
+ * The question an answer answers, if it can be asked again in place: stored, and typed by the
+ * person rather than a choice they picked in a clarification card (asking a choice's label
+ * again as a question would be a different question).
+ */
+export function replaceableQuestion(turns: Turn[], answerId: string): UserTurn | null {
+    const at = turns.findIndex((t) => t.id === answerId)
+    for (let i = at - 1; i >= 0; i--) {
+        const t = turns[i]
+        if (t.role !== 'user') continue
+        return t.messageId && !answersAChoice(turns, i) ? t : null
+    }
+    return null
+}
+
+/** Whether the question at `index` is a choice picked in the card just before it. */
+export function answersAChoice(turns: Turn[], index: number): boolean {
+    const before = turns[index - 1]
+    return before?.role === 'assistant' && before.blocks.some((b) => b.type === 'clarify')
+}
+
 /** The answer as plain text, for Copy: its words, then what its cards found. */
 export function answerAsText(turn: AssistantTurn): string {
     const parts = [turn.text.trim()]
@@ -182,6 +205,9 @@ export function answerAsText(turn: AssistantTurn): string {
         if (b.type === 'results') {
             parts.push(`${b.data.title} — ${b.data.total.toLocaleString()}${b.data.totalExact ? '' : '+'}`,
                 ...b.data.items.map((e) => `- ${e.name} (${e.type})`))
+        } else if (b.type === 'chart') {
+            parts.push(`${b.data.title} — ${b.data.total.toLocaleString()}${b.data.totalExact ? '' : '+'}`,
+                ...b.data.series.map((r) => `- ${r.label}: ${r.count.toLocaleString()}`))
         } else if (b.type === 'impact') {
             parts.push(b.data.summary)
         } else if (b.type === 'citations') {

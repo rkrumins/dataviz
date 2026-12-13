@@ -11,7 +11,7 @@ import { authFetch } from '@/services/apiClient'
 import { getEventStream, postEventStream, type SseFrame } from '../lib/sseStream'
 import type {
     AiStatus, ChatRequest, Concept, ContextBrief, ContextBriefParams, Conversation, ConversationSummary, DraftRequest,
-    DraftResponse,
+    DraftResponse, ImpactWatch, SavedQuestion,
 } from './types'
 
 const API = '/api/v1/ai'
@@ -89,4 +89,34 @@ export const aiService = {
     deleteConcept(id: string): Promise<void> {
         return authFetch<void>(`${API}/concepts/${encodeURIComponent(id)}`, { ...QUIET, method: 'DELETE' })
     },
+    // `?viewId=` on these: someone who reads the view through a share reaches them through it.
+    listSavedQuestions(viewId: string): Promise<{ items: SavedQuestion[] }> {
+        return authFetch(`${savedPath(viewId)}?viewId=${encodeURIComponent(viewId)}`, QUIET)
+    },
+    saveQuestion(viewId: string, question: string): Promise<SavedQuestion> {
+        return authFetch(`${savedPath(viewId)}?viewId=${encodeURIComponent(viewId)}`, json('POST', { question }))
+    },
+    removeSavedQuestion(viewId: string, id: string): Promise<void> {
+        return authFetch<void>(`${savedPath(viewId)}/${encodeURIComponent(id)}?viewId=${encodeURIComponent(viewId)}`,
+            { ...QUIET, method: 'DELETE' })
+    },
+    listWatches(): Promise<{ items: ImpactWatch[] }> {
+        return authFetch(`${API}/watches`, QUIET)
+    },
+    /** Walks the lineage once to remember it — a few seconds. */
+    watch(target: { viewId: string; urn: string; name: string; direction: 'downstream' | 'upstream' }): Promise<ImpactWatch> {
+        return authFetch(`${API}/watches?viewId=${encodeURIComponent(target.viewId)}`, { ...json('POST', target), timeoutMs: 120_000 })
+    },
+    unwatch(id: string): Promise<void> {
+        return authFetch<void>(`${API}/watches/${encodeURIComponent(id)}`, { ...QUIET, method: 'DELETE' })
+    },
+    /** Walk again the few watches not checked for a while; every watch back. */
+    checkWatches(): Promise<{ items: ImpactWatch[] }> {
+        return authFetch(`${API}/watches/check`, { ...QUIET, method: 'POST', timeoutMs: 180_000 })
+    },
+    markWatchSeen(id: string): Promise<ImpactWatch> {
+        return authFetch(`${API}/watches/${encodeURIComponent(id)}/seen`, { ...QUIET, method: 'POST' })
+    },
 }
+
+const savedPath = (viewId: string) => `${API}/views/${encodeURIComponent(viewId)}/questions`

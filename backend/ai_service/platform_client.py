@@ -131,6 +131,10 @@ class PlatformClient:
     async def get_view(self, view_id: str) -> dict:
         return await self._call("GET", f"/api/v1/views/{quote(view_id, safe='')}")
 
+    async def view_library(self, view_id: str) -> dict:
+        """The view's library — read here for ``canEdit``: may the caller change the view."""
+        return await self._call("GET", f"/api/v1/views/{quote(view_id, safe='')}/library")
+
     async def list_workspaces(self) -> Any:
         return await self._call("GET", "/api/v1/admin/workspaces")
 

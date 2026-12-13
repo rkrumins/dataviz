@@ -7,11 +7,12 @@ import { motion } from 'framer-motion'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { ArrowUpRight, BookOpen, Database, ShieldCheck } from 'lucide-react'
 import { MOTION } from '@/lib/motion'
-import type { AssistantPageKind, AssistantPersona, ContextBrief } from '../api/types'
+import type { AssistantPageKind, AssistantPersona, ContextBrief, ImpactWatch } from '../api/types'
 import { starterPrompts, type StarterSituation } from '../lib/starterPrompts'
 import { useAssistantStore } from '../store/assistantStore'
 import { ContextCard, ContextCardSkeleton } from './ContextCard'
 import { AssistantAvatar } from './MessageView'
+import { ChangedWatches, SavedQuestions } from './SavedAndWatched'
 
 const HEADING: Partial<Record<AssistantPageKind, string>> = {
     view: 'Ask about this view',
@@ -20,12 +21,16 @@ const HEADING: Partial<Record<AssistantPageKind, string>> = {
     ontology: 'Ask about this semantic layer',
 }
 
-export function Welcome({ persona, at, brief, onAsk }: {
+export function Welcome({ persona, at, brief, viewId, onAsk, onShowWatch }: {
     persona: AssistantPersona
     at: StarterSituation
     /** What it knows about the page, where there is a card for it here. */
     brief: UseQueryResult<ContextBrief> | null
+    /** The view the questions are about, for the ones saved to it. */
+    viewId?: string
     onAsk: (question: string) => void
+    /** Show a watched impact that changed again. */
+    onShowWatch: (watch: ImpactWatch) => void
 }) {
     const prompts = starterPrompts(persona, at, brief?.data)
     const help = persona === 'help'
@@ -52,6 +57,8 @@ export function Welcome({ persona, at, brief, onAsk }: {
                             : brief.isLoading ? <ContextCardSkeleton variant="summary" /> : null}
                     </div>
                 )}
+                {!help && <ChangedWatches onShow={onShowWatch} />}
+                {!help && viewId && <SavedQuestions viewId={viewId} onAsk={onAsk} />}
                 <ul className="mt-5 w-full space-y-2" aria-label="Questions to start from">
                     {prompts.map((q, i) => (
                         <motion.li key={q} initial={{ opacity: 0, y: MOTION.cardY }} animate={{ opacity: 1, y: 0 }}

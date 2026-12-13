@@ -130,6 +130,8 @@ function Harness() {
     // assistant asked of it.
     useEffect(() => registerCanvasActions({
         viewId: HARNESS_VIEW_ID,
+        highlight: (urns, opts) => setCanvasSaid(`highlight ${urns.length} entities${opts?.label ? ` (${opts.label})` : ''}`),
+        clearHighlight: () => setCanvasSaid('clear the highlight'),
         reveal: (urn) => setCanvasSaid(`reveal ${urn}`),
         locateMany: (urns) => setCanvasSaid(`locate ${urns.length} entities`),
         startTrace: (urns, opts) => setCanvasSaid(`trace ${urns.join(', ')} ${opts?.direction ?? ''} ${opts?.depth ?? ''}`),

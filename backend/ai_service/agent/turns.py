@@ -118,6 +118,14 @@ def stopping(turn_id: str) -> bool:
     return bool(live and live.stopping)
 
 
+async def running_in(session, conversation_id: str) -> bool:
+    """Whether an answer is still being made in this conversation, anywhere."""
+    return bool(await session.scalar(
+        select(func.count()).select_from(AiTurnORM).where(
+            AiTurnORM.conversation_id == conversation_id, AiTurnORM.status == "running",
+            AiTurnORM.heartbeat_at > _iso(time.time() - STALE_SECONDS))))
+
+
 async def claim(session, turn: Turn, user_id: str, limit: int) -> bool:
     """Record ``turn`` as running, if the person has fewer than ``limit``
     running anywhere. Same transaction as the question it answers."""

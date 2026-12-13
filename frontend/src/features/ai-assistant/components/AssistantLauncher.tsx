@@ -10,7 +10,8 @@
  *   steps up out of its way. Withdrawn when it goes. Never taller than the screen leaves room for.
  * - **What it says.** Hovered or focused, it opens into a pill — "Ask about Supply chain ⌘J".
  *   A dot when an answer finished while the rail was closed; a quiet ring while one is still
- *   being written (still, under reduced motion).
+ *   being written (still, under reduced motion); a count of watched impacts that changed since
+ *   the person looked.
  * - **No blur, no portal**: it is page chrome in the corner, not an overlay.
  */
 import { useRef } from 'react'
@@ -20,7 +21,7 @@ import { Kbd } from '@/components/ui/Kbd'
 import { useViewportReservation } from '@/components/canvas/context-view/useBandReservation'
 import { isApplePlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
-import { useAiAvailable } from '../api/aiQueries'
+import { useAiAvailable, useWatches } from '../api/aiQueries'
 import { useAssistantContext } from '../lib/useAssistantContext'
 import { ASSISTANT_SHORTCUT } from '../lib/useAssistantShortcut'
 import { useAssistantStore } from '../store/assistantStore'
@@ -45,18 +46,24 @@ function Bubble() {
     })
     const page = useAssistantContext()
     const name = page.detached ? null : page.label
+    const changed = (useWatches(true).data?.items ?? []).filter((w) => w.changed).length
+    const label = unread ? 'Open the assistant — a new answer is ready'
+        : changed ? `Open the assistant — ${changed} watched ${changed === 1 ? 'impact has' : 'impacts have'} changed`
+            : 'Open the assistant'
 
     return (
         <div ref={ref} className="fixed right-6 z-40" style={{ bottom: BOTTOM }}>
             <HoverTip
                 className="flex"
-                label={unread ? 'A new answer is ready' : streaming ? 'Still writing your answer' : 'Opens beside the page, so nothing is covered'}
+                label={unread ? 'A new answer is ready' : streaming ? 'Still writing your answer'
+                    : changed ? `${changed} watched ${changed === 1 ? 'impact has' : 'impacts have'} changed since you looked`
+                        : 'Opens beside the page, so nothing is covered'}
                 detail="It knows where you are, and reads only what you can see"
             >
                 <button
                     type="button"
                     onClick={() => useAssistantStore.getState().openAssistant()}
-                    aria-label={unread ? 'Open the assistant — a new answer is ready' : 'Open the assistant'}
+                    aria-label={label}
                     aria-keyshortcuts={isApplePlatform() ? 'Meta+J' : 'Control+J'}
                     className={cn(
                         'group relative flex h-[52px] items-center rounded-full text-white',
@@ -82,6 +89,12 @@ function Bubble() {
                     </span>
                     {unread && (
                         <span data-unread="" aria-hidden className="absolute right-0.5 top-0.5 h-3 w-3 rounded-full bg-rose-500 ring-2 ring-canvas" />
+                    )}
+                    {changed > 0 && (
+                        <span data-watch-count="" aria-hidden
+                              className="absolute -left-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold tabular-nums text-white ring-2 ring-canvas">
+                            {changed > 9 ? '9+' : changed}
+                        </span>
                     )}
                     {streaming && (
                         <span aria-hidden className="pointer-events-none absolute -inset-1 rounded-full ring-2 ring-accent-lineage/40 animate-pulse" />

@@ -51,6 +51,14 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
     if (url.endsWith('/api/v1/ai/chat/stream')) return chat(JSON.parse(String(init?.body)))
     if (url.includes('/api/v1/ai/conversations')) return json({ items: [] })
     if (url.includes('/api/v1/ai/context')) return json(VIEW_BRIEF)
+    if (url.includes('/api/v1/views/?')) return json({ items: [{ id: 'view_fin', name: 'Finance lineage' }], total: 1, hasMore: false, nextOffset: null })
+    if (url.includes('/api/v1/ai/views/harness-view/questions') && init?.method === 'POST') {
+        return json({ id: 'sq_2', question: JSON.parse(String(init.body)).question, createdBy: 'me', createdAt: 'now', canRemove: true }, 201)
+    }
+    if (url.includes('/api/v1/ai/views/harness-view/questions')) {
+        return json({ items: [{ id: 'sq_1', question: 'What feeds the weekly report?', createdBy: 'u9', createdByName: 'Grace', createdAt: 'x', canRemove: false }] })
+    }
+    if (url.includes('/api/v1/ai/watches')) return json({ items: [] })
     return json({}, 404)
 })
 
@@ -91,7 +99,8 @@ function renderRail(path = '/dashboard', page?: AssistantPageRegistration) {
     )
 }
 
-const composer = () => screen.getByRole('textbox', { name: 'Ask the assistant' })
+// A combobox: `@` opens a list of entities and views to name.
+const composer = () => screen.getByRole('combobox', { name: 'Ask the assistant' })
 
 describe('AssistantRail', () => {
     it('says an administrator needs to connect a model — and offers an administrator the way there', async () => {
@@ -174,6 +183,22 @@ describe('AssistantRail', () => {
         expect(JSON.parse(String(second[1]!.body))).toMatchObject({ conversationId: 'conv_7', message: 'And last month?' })
     })
 
+    it('@ names a view: picked from the list, sent with the question while its name is in it', async () => {
+        chat = () => sseResponse([frame('meta', { conversationId: 'c', messageId: 'm', persona: 'data', contractVersion: 1 }), frame('done', { status: 'ok' })])
+        renderRail()
+        await screen.findByText('Ask about your data')
+        const box = composer() as HTMLTextAreaElement
+        fireEvent.change(box, { target: { value: 'What is in @Fin', selectionStart: 15 } })
+        const option = await screen.findByRole('option', { name: /Finance lineage/ })
+        expect(box).toHaveAttribute('aria-expanded', 'true')
+        fireEvent.mouseDown(option, { button: 0 })
+        expect(box.value).toBe('What is in @Finance lineage ')
+        fireEvent.keyDown(box, { key: 'Enter' })
+        await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith('/chat/stream'))).toBe(true))
+        const sent = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/chat/stream'))!
+        expect(JSON.parse(String(sent[1]!.body)).context.mentions).toEqual([{ kind: 'view', id: 'view_fin', name: 'Finance lineage' }])
+    })
+
     it('Shift+Enter is a new line, not a question', async () => {
         renderRail()
         await screen.findByText('Ask about your data')
@@ -250,6 +275,46 @@ describe('AssistantRail', () => {
         fireEvent.click(screen.getByRole('button', { name: 'What I know' }))
         expect(useAssistantStore.getState().contextOpen).toBe(true)
         expect(await screen.findByRole('dialog', { name: 'What I know' })).toBeInTheDocument()
+    })
+
+    it('an edited question replaces its answer and everything after it', async () => {
+        chat = (body) => sseResponse([
+            frame('meta', { conversationId: 'conv_e', messageId: `a_${String(body.message)}`, userMessageId: 'msg_q1', turnId: 't', persona: 'data', contractVersion: 1 }),
+            frame('text', { delta: `Answer to ${String(body.message)}` }),
+            frame('done', { status: 'ok' }),
+        ])
+        renderRail()
+        await screen.findByText('Ask about your data')
+        fireEvent.change(composer(), { target: { value: 'How many tables?' } })
+        fireEvent.keyDown(composer(), { key: 'Enter' })
+        await screen.findByText('Answer to How many tables?')
+        fireEvent.click(screen.getByRole('button', { name: 'Edit question' }))
+        fireEvent.change(screen.getByRole('textbox', { name: 'Edit your question' }), { target: { value: 'How many views?' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Save & send' }))
+        await screen.findByText('Answer to How many views?')
+        expect(screen.queryByText('Answer to How many tables?')).not.toBeInTheDocument()
+        const sent = fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/chat/stream'))
+        expect(JSON.parse(String(sent[1][1]!.body))).toMatchObject({ conversationId: 'conv_e', replaceFrom: 'msg_q1', message: 'How many views?' })
+    })
+
+    it('on a view, offers its saved questions, and saves one to it for everyone who can read it', async () => {
+        useSchemaStore.setState({ schema: {
+            entityTypes: [], relationshipTypes: [], views: [{ id: 'harness-view', name: 'Supply chain', workspaceId: 'ws', dataSourceId: 'ds' }],
+        } as unknown as WorkspaceSchema } as never)
+        chat = () => sseResponse([
+            frame('meta', { conversationId: 'c', messageId: 'm', userMessageId: 'mq', turnId: 't', persona: 'data', contractVersion: 1 }),
+            frame('done', { status: 'ok' }),
+        ])
+        renderRail('/views/harness-view')
+        const saved = await screen.findByRole('region', { name: 'Saved for this view' })
+        expect(within(saved).queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument()  // Grace's, not ours
+        fireEvent.click(within(saved).getByRole('button', { name: 'What feeds the weekly report?' }))
+        await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith('/chat/stream'))).toBe(true))
+        fireEvent.click(await screen.findByRole('button', { name: 'Save to this view, for everyone who can read it' }))
+        await screen.findByRole('button', { name: 'Saved to this view' })
+        const post = fetchMock.mock.calls.find(([u, i]) => String(u).includes('/views/harness-view/questions') && i?.method === 'POST')!
+        expect(String(post[0])).toContain('viewId=harness-view')
+        expect(JSON.parse(String(post[1]!.body))).toEqual({ question: 'What feeds the weekly report?' })
     })
 
     it('on a guide page, opens on Help — but leaves a conversation under way in its persona', async () => {

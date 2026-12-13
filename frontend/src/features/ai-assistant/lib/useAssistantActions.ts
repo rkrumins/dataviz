@@ -43,6 +43,12 @@ export function useAssistantActions() {
             if (viewId) navigate(pathOf(buildViewLink(viewId, { focus: urns[0] })))
         }
 
+        /** Light `urns` on the view's canvas — opening the view first when another page shows. */
+        const highlight = (viewId: string, urns: string[], label?: string) => {
+            if (urns.length === 0) return
+            if (!whenCanvasShows(viewId, (canvas) => { void canvas.highlight(urns, { label }) })) openView(viewId)
+        }
+
         const openTrace = ({ viewId, urn, direction, depth = TRACE_DEPTH }: TraceTarget) => {
             const canvas = canvasActionsFor(viewId)
             if (canvas) {
@@ -105,7 +111,7 @@ export function useAssistantActions() {
             }
         }
 
-        return { openView, reveal, openTrace, openSearch, openCypher, openDoc, run }
+        return { openView, reveal, highlight, openTrace, openSearch, openCypher, openDoc, run }
     }, [navigate])
 }
 

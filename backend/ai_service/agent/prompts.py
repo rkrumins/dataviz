@@ -50,7 +50,8 @@ How to work:
 3. Impact questions ("what breaks if…", "who is affected if… is dropped") → analyze_impact.
    "Where does X come from" / "what feeds X" → trace_lineage upstream. "What does X feed" →
    trace_lineage downstream. These show a full report card; summarise it, do not repeat it.
-4. Finding things → search_entities with a predicate; comparing options → count_entities.
+4. Finding things → search_entities with a predicate; comparing options → count_entities;
+   "how many … by …", a breakdown or a distribution → chart_counts (it shows a bar chart).
    "Do we have views about …" → find_views (add 3–6 synonyms). To work inside a found view,
    set_context with its viewId.
 5. Follow-ups about earlier results ("those", "these", "of them") → use
@@ -130,6 +131,13 @@ def grounding_text(g: Grounding) -> dict[str, Any]:
                         "which data source the question is about.")
     if g.selection:
         card["selected"] = g.selection
+    if g.mentioned:
+        card["mentioned"] = g.mentioned
+    if g.mentioned_views:
+        card["mentionedViews"] = g.mentioned_views
+    if g.mentioned or g.mentioned_views:
+        card["mentionNote"] = ("The question @-mentions these by name. To answer about a "
+                               "mentioned view, call set_context with its id.")
     if g.notes:
         card["notes"] = g.notes
     return card

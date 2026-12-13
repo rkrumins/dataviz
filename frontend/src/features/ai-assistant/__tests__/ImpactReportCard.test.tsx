@@ -120,7 +120,8 @@ describe('ImpactReportCard', () => {
 
     it('starts the trace on the canvas when it is showing that view', () => {
         const canvas: CanvasActions = {
-            viewId: 'v1', reveal: vi.fn(), locateMany: vi.fn(), startTrace: vi.fn(), runSearch: vi.fn(), openCypher: vi.fn(),
+            viewId: 'v1', highlight: vi.fn(), clearHighlight: vi.fn(),
+            reveal: vi.fn(), locateMany: vi.fn(), startTrace: vi.fn(), runSearch: vi.fn(), openCypher: vi.fn(),
             getContext: () => ({ viewId: 'v1', selectedUrns: [] }),
         }
         unregister.push(registerCanvasActions(canvas))

@@ -434,6 +434,64 @@ async def _count_entities(ctx: ToolContext, args: dict) -> Any:
     return {"counts": out, "complete": body.get("complete")}
 
 
+_CHART_BY = {"type": "entityType", "container": "parent", "property": "property"}
+_CHART_BUCKETS = 12
+
+
+async def _chart_counts(ctx: ToolContext, args: dict) -> Any:
+    """Matches counted by type, container or a property's value, as a chart."""
+    target = await ensure_searchable(ctx)
+    group = str(args.get("groupBy") or "type")
+    if group not in _CHART_BY:
+        raise ToolFailed("groupBy is type, container or property.")
+    key = str(args.get("propertyKey") or "").strip()
+    if group == "property" and not key:
+        raise ToolFailed("Give propertyKey to group by a property.")
+    if group == "type" and ctx.grounding.type_property:
+        group, key = "property", ctx.grounding.type_property["key"]
+    predicate = await prepare_predicate(ctx, args.get("predicate"))
+    if predicate is None:
+        return {"status": "waiting_for_person"}
+    title = str(args.get("title") or "Counts")[:160]
+    scope_mode = target.scope(_scope_mode(args, target))["scopeMode"]
+    aggregation = {"by": _CHART_BY[group], "maxBuckets": _CHART_BUCKETS, "sampleHitsPerBucket": 0}
+    if group == "property":
+        aggregation["propertyKey"] = key
+    try:
+        page = await ctx.client.search(target.workspace_id, target.data_source_id, {
+            "predicate": predicate, "scope": target.scope(scope_mode),
+            "options": {"results": "both", "pageSize": 1, "softDeadlineMs": 45000,
+                        "aggregations": [aggregation]},
+        })
+    except PlatformError as exc:
+        raise ToolFailed(exc.for_model())
+    series = []
+    for b in _aggregate_rows(page, 0):
+        raw = b.get("ancestorUrn") or b.get("ancestorDisplayName") or ""
+        label = (ctx.grounding.type_label(raw) if group == "type"
+                 else b.get("ancestorDisplayName") or raw) or "(none)"
+        series.append({"key": raw, "label": label, "count": int(b.get("matchCount") or 0)})
+    total = page.get("totalCount")
+    exact = page.get("countStatus") != "lowerBound" and page.get("status") != "running" \
+        and not page.get("deadlineExceeded")
+    shown = sum(r["count"] for r in series)
+    if total is None:
+        total = shown
+    ref = ctx.state.add_result(
+        label=title, predicate=predicate, workspace_id=target.workspace_id,
+        data_source_id=target.data_source_id, view_id=target.view_id, scope_mode=scope_mode, total=total,
+    )
+    ctx.turn.block("chart", {
+        "title": title, "groupBy": group, "propertyKey": key or None, "series": series,
+        "other": max(0, int(total) - shown) if exact else None, "total": total, "totalExact": exact,
+        "resultRef": ref.id, "query": {"predicate": predicate, "scopeMode": scope_mode},
+        "workspaceId": target.workspace_id, "dataSourceId": target.data_source_id, "viewId": target.view_id,
+    })
+    return {"resultRef": ref.id, "total": total, "exact": exact,
+            "series": [{"label": r["label"], "count": r["count"]} for r in series],
+            "shownToPerson": "a bar chart of these counts, with a table"}
+
+
 async def _find_entities(ctx: ToolContext, args: dict) -> Any:
     target = await ensure_searchable(ctx)
     names = args.get("names") or []
@@ -679,6 +737,16 @@ def _tools() -> dict[str, Tool]:
                       "label": {"type": "string"}, "predicate": PREDICATE_SCHEMA}}},
                            "scope": _SCOPE}, ("rules",))),
              _count_entities, "Counting"),
+        Tool(spec("chart_counts",
+                  "Count matches grouped by entity type, by container (the schema, folder or "
+                  "dataset they sit in) or by a property's values, and show them as a bar chart. "
+                  "Use for 'how many … by …', 'break down', 'distribution', 'which has the most'.",
+                  _schema({"predicate": PREDICATE_SCHEMA,
+                           "groupBy": {"type": "string", "enum": ["type", "container", "property"]},
+                           "propertyKey": {"type": "string", "description": "With groupBy=property"},
+                           "title": {"type": "string", "description": "What is counted, in plain words"},
+                           "scope": _SCOPE}, ("predicate", "groupBy", "title"))),
+             _chart_counts, "Counting for a chart"),
         Tool(spec("find_entities",
                   "Look entities up by name or path (\"customers/first_name\", or [\"Snowflake\",\"sales\",\"orders\"]). "
                   "Returns how many each name matches and where they are.",

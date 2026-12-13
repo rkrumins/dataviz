@@ -21,12 +21,14 @@ import { CANVAS_MIN_WIDTH } from '@/components/panels/shell/drawerWidth'
 import { keyboardScopeProps } from '@/lib/keyboardScope'
 import { queryClient } from '@/lib/queryClient'
 import { cn } from '@/lib/utils'
-import { AI_STATUS_KEY, briefAvailable, useAiStatus, useContextBrief } from '../api/aiQueries'
-import { aiErrorCode } from '../api/aiService'
-import type { AssistantPageKind } from '../api/types'
+import { AI_STATUS_KEY, aiSavedKey, briefAvailable, useAiStatus, useContextBrief } from '../api/aiQueries'
+import { aiErrorCode, aiService } from '../api/aiService'
+import type { AssistantPageKind, ImpactWatch, Mention } from '../api/types'
 import { sendMessage, startNewChat, stopStreaming } from '../lib/chatController'
-import { markClarified } from '../lib/transcript'
+import { markClarified, replaceableQuestion } from '../lib/transcript'
 import { useAssistantContext } from '../lib/useAssistantContext'
+import { tellOtherTabs } from '../lib/tabSync'
+import { watchQuestion } from '../lib/watches'
 import { useAssistantStore } from '../store/assistantStore'
 import { AssistantHeader } from './AssistantHeader'
 import type { ClarificationChoice } from './blocks/ClarificationCard'
@@ -111,8 +113,8 @@ export function AssistantRail() {
     const last = turns[turns.length - 1]
     const streaming = last?.role === 'assistant' && last.status === 'streaming'
 
-    const ask = useCallback((message: string) => {
-        void sendMessage({ message, persona, context: page.context })
+    const ask = useCallback((message: string, mentions: Mention[] = []) => {
+        void sendMessage({ message, persona, context: mentions.length ? { ...page.context, mentions } : page.context })
     }, [persona, page.context])
 
     // A launcher's question ("What breaks if this changes?" from the drawer) is asked once, on open.
@@ -125,11 +127,32 @@ export function AssistantRail() {
         return () => clearTimeout(t)
     }, [open, pendingPrompt, ready, streaming, ask])
 
+    // Questions saved to the view the panel is about — for everyone who can read it.
+    const viewId = !page.detached && persona === 'data' ? page.context.viewId : undefined
+    const saveQuestion = useCallback(async (text: string) => {
+        if (!viewId) return
+        await aiService.saveQuestion(viewId, text)
+        void queryClient.invalidateQueries({ queryKey: aiSavedKey(viewId) })
+        tellOtherTabs({ type: 'saved-changed', viewId })
+    }, [viewId])
+
+    // A watched impact that changed: its lineage again, in its own view.
+    const showWatch = useCallback((w: ImpactWatch) => {
+        void sendMessage({ message: watchQuestion(w), persona: 'data', context: { viewId: w.viewId, focusUrn: w.urn } })
+    }, [])
+
+    const resend = useCallback((questionTurnId: string, messageId: string, message: string) => {
+        void sendMessage({ message, persona, context: page.context, replacing: { turnId: questionTurnId, messageId } })
+    }, [persona, page.context])
+
+    // Answering again replaces the answer (and anything after it) rather than asking a second time.
     const retry = useCallback((assistantTurnId: string) => {
+        const again = replaceableQuestion(turns, assistantTurnId)
+        if (again?.messageId) { resend(again.id, again.messageId, again.text); return }
         const at = turns.findIndex((t) => t.id === assistantTurnId)
         const question = turns.slice(0, at).reverse().find((t) => t.role === 'user')
         if (question?.role === 'user' && question.text) ask(question.text)
-    }, [turns, ask])
+    }, [turns, ask, resend])
 
     const clarify = useCallback((turnId: string, clarificationId: string, choice: ClarificationChoice) => {
         void sendMessage({
@@ -188,7 +211,9 @@ export function AssistantRail() {
                         focused: !page.detached && !!page.focus, page: page.detached ? null : page.context.page,
                     }}
                     brief={briefAvailable(persona, page) ? brief : null}
+                    viewId={viewId}
                     onAsk={ask}
+                    onShowWatch={showWatch}
                 />
             ) : (
                 <Transcript
@@ -197,6 +222,8 @@ export function AssistantRail() {
                     busy={streaming}
                     onAsk={ask}
                     onRetry={retry}
+                    onEdit={resend}
+                    onSave={viewId ? saveQuestion : undefined}
                     onClarify={clarify}
                     onOther={other}
                 />
@@ -206,6 +233,7 @@ export function AssistantRail() {
             <Composer
                 ref={composer}
                 onSend={ask}
+                mentionScope={{ workspaceId: page.context.workspaceId, dataSourceId: page.context.dataSourceId, viewId: page.context.viewId }}
                 onStop={stopStreaming}
                 onEscape={close}
                 streaming={streaming}

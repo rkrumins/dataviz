@@ -259,7 +259,55 @@ class AiKnowledgeSourceORM(Base):
     updated_at = Column(Text, nullable=False, default=_now, onupdate=_now)
 
 
+class AiSavedQuestionORM(Base):
+    """A question kept on a view for everyone who can read it. Only the words
+    are kept: each reader who asks it gets an answer made with their own
+    permissions, so nothing one person could see reaches another."""
+
+    __tablename__ = "ai_saved_questions"
+
+    id = Column(Text, primary_key=True, default=_id("saved"))
+    view_id = Column(Text, nullable=False)
+    question = Column(Text, nullable=False)
+    created_by = Column(Text, nullable=False)
+    created_by_name = Column(Text, nullable=True)
+    created_at = Column(Text, nullable=False, default=_now)
+
+    __table_args__ = (Index("idx_ai_saved_questions_view", "view_id", "created_at"),)
+
+
+class AiImpactWatchORM(Base):
+    """What depends on an entity (or where it comes from), as a person last
+    saw it, so they can be told when it changes. Checked with that person's
+    own permissions, when they come back — never in the background."""
+
+    __tablename__ = "ai_impact_watches"
+
+    id = Column(Text, primary_key=True, default=_id("watch"))
+    user_id = Column(Text, nullable=False)
+    view_id = Column(Text, nullable=False)
+    target_urn = Column(Text, nullable=False)
+    target_name = Column(Text, nullable=False)
+    #: downstream | upstream
+    direction = Column(Text, nullable=False)
+    #: A hash of the ends of the line and the total; a change in it is a change.
+    signature = Column(Text, nullable=False)
+    #: JSON: {"total", "exact", "ends": [{urn, name, type}]}
+    snapshot = Column(Text, nullable=False, default="{}", server_default="{}")
+    #: JSON: what the last change added and removed, and the totals either side.
+    changes = Column(Text, nullable=True)
+    #: Why the last check could not run, if it could not.
+    error = Column(Text, nullable=True)
+    created_at = Column(Text, nullable=False, default=_now)
+    last_checked_at = Column(Text, nullable=False, default=_now)
+    changed_at = Column(Text, nullable=True)
+    seen_at = Column(Text, nullable=True)
+
+    __table_args__ = (Index("idx_ai_impact_watches_user", "user_id", "last_checked_at"),)
+
+
 __all__ = [
-    "AiConceptMappingORM", "AiConversationORM", "AiKnowledgeSourceORM",
-    "AiLlmConnectionORM", "AiMessageORM", "AiSettingsORM", "AiTurnORM", "AiUsageDailyORM",
+    "AiConceptMappingORM", "AiConversationORM", "AiImpactWatchORM", "AiKnowledgeSourceORM",
+    "AiLlmConnectionORM", "AiMessageORM", "AiSavedQuestionORM", "AiSettingsORM", "AiTurnORM",
+    "AiUsageDailyORM",
 ]
