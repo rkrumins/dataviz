@@ -6,7 +6,7 @@
  */
 import type { ComponentType, ReactNode } from 'react'
 import {
-  ArrowDownRight, ArrowUpLeft, Check, Code, Copy, ExternalLink, Eye, Focus, GitBranch,
+  ArrowDownRight, ArrowUpLeft, Bot, Check, Code, Copy, ExternalLink, Eye, Focus, GitBranch,
   Pencil, RotateCcw, SlidersHorizontal, Trash2,
 } from 'lucide-react'
 import { useCanvasStore } from '@/store/canvas'
@@ -33,7 +33,7 @@ interface TraceAction {
 export function EntityHeader({
   nodeId, titleId, typeName, colors, confidence, title, technicalLine, isGhost, onRestore,
   onTraceUp, onTraceDown, onFullTrace, onFocusConnections, copiedUrn, onCopyUrn, externalUrl,
-  editable, editBlocked, dirty, onStartEditing, onClose, onFocusNode, customizing = false, onCustomize,
+  editable, editBlocked, dirty, onStartEditing, onClose, onFocusNode, customizing = false, onCustomize, onAskAbout,
   watch,
 }: {
   nodeId: string
@@ -66,6 +66,8 @@ export function EntityHeader({
   customizing?: boolean
   /** Opens or closes it; absent, not offered. */
   onCustomize?: () => void
+  /** Opens the AI assistant about this entity; absent (the assistant off), not offered. */
+  onAskAbout?: () => void
   /** Watching it (`EntityWatchButton`): among the quick actions, where it is a versioned graph's. */
   watch?: ReactNode
 }) {
@@ -165,6 +167,9 @@ export function EntityHeader({
         )}
         {externalUrl && (
           <Button size="sm" variant="subtle" leftIcon={ExternalLink} onClick={() => window.open(externalUrl, '_blank', 'noopener')}>Open</Button>
+        )}
+        {onAskAbout && !isGhost && (
+          <Button size="sm" variant="subtle" leftIcon={Bot} onClick={onAskAbout}>Ask about this</Button>
         )}
         {watch}
         {onCustomize && (

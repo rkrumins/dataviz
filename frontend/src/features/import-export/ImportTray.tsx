@@ -9,7 +9,8 @@
  * dismissed. Clicking an import opens the Import dialog on it: how it is getting on, or how it
  * ended. It minimises to a pill with the overall progress, and opens again when another starts.
  *
- * Page chrome, not an overlay, like the export tray: it sits above it, and publishes its height
+ * Page chrome, not an overlay, like the export tray: it sits above it (and so above the canvas dock,
+ * a trace and the assistant's bubble), and publishes its height
  * (`--import-tray-height`) so the notification stack starts above both. Mounted once, by AppLayout,
  * and only there does it follow the active workspace's imports.
  */
@@ -74,7 +75,7 @@ export function ImportTray() {
   return (
     <>
       <div ref={ref} className="fixed right-6 z-40 flex flex-col items-end pointer-events-none"
-        style={{ bottom: 'calc(1.5rem + var(--canvas-dock-height, 0px) + var(--export-tray-height, 0px))' }}>
+        style={{ bottom: 'calc(1.5rem + var(--canvas-dock-height, 0px) + var(--canvas-trace-height, 0px) + var(--assistant-launcher-height, 0px) + var(--export-tray-height, 0px))' }}>
         <AnimatePresence mode="wait" initial={false}>
           {items.length > 0 && (minimised ? (
             <motion.button key="pill" type="button" onClick={() => minimise(false)}

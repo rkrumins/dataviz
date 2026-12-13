@@ -74,6 +74,7 @@ import { MoveDataSourceWizard, type MoveDataSourceWizardProps } from '@/features
 import { TransferRequestsPanel } from '@/features/data-source-transfer/TransferRequestsPanel'
 import { useDataSourcesWithForks, useReviewInboxCounts } from '@/features/versioning/hooks/useVersioning'
 import { isForkDataSourceId } from '@/features/versioning/model/forks'
+import { useAssistantPage } from '@/features/ai-assistant/lib/useAssistantPage'
 
 // The Versioned graphs tab carries the settings kit: it loads when first opened.
 const WorkspaceVersionedGraphs = lazy(() => import('@/components/admin/AdminVersionedGraphs/WorkspaceVersionedGraphs')
@@ -242,6 +243,7 @@ export function WorkspaceDetailPage() {
 
     // ── Document title ────────────────────────────────────
     useDocumentTitle(workspace ? `${workspace.name} · Workspaces` : 'Workspace')
+    useAssistantPage(wsId ? { kind: 'workspace', id: wsId, title: workspace?.name } : null)
 
     // ── Derived data ───────────────────────────────────────
     const ontologyNameMap = useMemo(() => {

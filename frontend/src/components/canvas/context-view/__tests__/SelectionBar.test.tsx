@@ -59,6 +59,18 @@ describe('SelectionBar', () => {
     expect(within(bar).getByRole('button', { name: 'Export…' })).toBeInTheDocument()
   })
 
+  it('asks the AI assistant about what is held, only while the assistant is on', async () => {
+    const onAsk = vi.fn()
+    renderBar(['a', 'b'], { onAsk })
+    await userEvent.click(screen.getByRole('button', { name: 'Ask AI' }))
+    expect(onAsk).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers no Ask AI with the assistant off', () => {
+    renderBar(['a', 'b'])
+    expect(screen.queryByRole('button', { name: 'Ask AI' })).not.toBeInTheDocument()
+  })
+
   it('offers to export what is held, with everything inside it, only where the canvas can', async () => {
     const onExport = vi.fn()
     const { unmount } = render(<SelectionBar nodeIds={['a', 'b']} labelFor={labelFor} onRemove={vi.fn()}

@@ -77,6 +77,9 @@ export interface SelectionBarProps {
   onOpenShared?: () => void
   /** The shared panel edits: the action reads "Compare & edit N", otherwise "Compare N". */
   sharedEditable?: boolean
+  /** Open the AI assistant, which reads the held entities with the question. Absent — the
+   *  assistant is switched off — not offered. */
+  onAsk?: () => void
   /** Download the held entities with everything inside them, to edit offline and import back.
    *  Absent — no version control, or no right to export — not offered. */
   onExport?: () => void
@@ -115,6 +118,7 @@ export function SelectionBar({
   onOpenDetails,
   onOpenShared,
   sharedEditable = false,
+  onAsk,
   onExport,
   onTraceFrom,
   onAddToTrace,
@@ -349,6 +353,23 @@ export function SelectionBar({
               >
                 <LucideIcons.ScanSearch className="w-3.5 h-3.5" strokeWidth={2.2} />
                 Narrow…
+              </button>
+            )}
+            {onAsk && (
+              <button
+                type="button"
+                onClick={onAsk}
+                title={single ? 'Ask the AI assistant about this entity' : 'Ask the AI assistant about these'}
+                className={cn(
+                  'flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[12.5px] font-medium',
+                  'text-ink bg-black/[0.04] border border-glass-border dark:bg-white/[0.06]',
+                  'hover:border-accent-lineage/45 hover:text-accent-lineage',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-lineage/40',
+                  'transition-colors duration-150',
+                )}
+              >
+                <LucideIcons.Bot className="w-3.5 h-3.5" strokeWidth={2.2} aria-hidden />
+                Ask AI
               </button>
             )}
             {/* The trace bar's own: trace again from these, or add them to this trace. */}

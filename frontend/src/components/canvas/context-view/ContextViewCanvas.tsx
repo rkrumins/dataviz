@@ -33,6 +33,11 @@ import {
 import { isSelectableNode, useCanvasStore, useCanvasVersion, type LineageEdge, type LineageNode } from '@/store/canvas'
 import { useInstanceAssignments, useReferenceModelStore } from '@/store/referenceModelStore'
 import { registerLayoutWriter, registerMoveHost } from '@/store/canvasLayoutBridge'
+import { registerCanvasActions } from '@/store/canvasActionsBridge'
+import { useAssistantStore } from '@/features/ai-assistant/store/assistantStore'
+import { useSearchSchema } from '@/hooks/useSearchSchema'
+import { decodePredicate } from '@/utils/predicateCodec'
+import { decodeSearchParam } from '@/lib/viewShareLink'
 import { MOVE_NOTICE_MS, discardAction, useReparentNode } from './useReparentNode'
 import { useWorkspacesStore } from '@/store/workspaces'
 import { useWorkspaceViewCounts } from '@/features/ontology/hooks/useWorkspaceViewCounts'
@@ -89,7 +94,7 @@ import { claimedFeedTypes, layerClaimedTypes, pinsFeedKey, subsetFeedKey, useGra
 import { toCanvasNode } from '@/lib/canvasNodeMapper'
 import { ENTITY_COLUMNS_MAX } from '@/components/views/ViewWizard/useTopLevelEntities'
 import { placedOfTypes, rootTypesToCheck } from './unplacedRoots'
-import { Crosshair, X, History, Workflow, ChevronUp, ChevronDown } from 'lucide-react'
+import { Crosshair, X, History, Workflow, ChevronUp, ChevronDown, Sparkles } from 'lucide-react'
 import { LayerStrip } from './LayerStrip'
 import { CanvasEdgeFades } from './CanvasEdgeFades'
 import { SelectionBar } from './SelectionBar'
@@ -594,6 +599,41 @@ function takeRail(open: () => void) {
     useCanvasStore.getState().closeNodeDrawer()
     open()
   })
+}
+
+/** Take a link's one-time parameter out of the address, so a refresh or a copied URL stays clean. */
+function dropViewParam(name: string) {
+  const params = new URLSearchParams(window.location.search)
+  if (!params.has(name)) return
+  params.delete(name)
+  const qs = params.toString()
+  window.history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`)
+}
+
+/**
+ * A `?search=` link's query, handed on once the search schema has validated it — or null, when
+ * it is not JSON, not a query, or there is no schema to check it against. Rendered only while
+ * there is such a link, so a view opened without one asks for no schema.
+ */
+function SearchLinkOpener({ json, onOpen }: { json: string | null; onOpen: (predicate: Predicate | null) => void }) {
+  const { schema, isReady, error, versionMismatch } = useSearchSchema()
+  const done = useRef(false)
+  useEffect(() => {
+    if (done.current) return
+    if (json === null || error || versionMismatch) {
+      done.current = true
+      onOpen(null)
+      return
+    }
+    if (!isReady) return
+    done.current = true
+    try {
+      onOpen(decodePredicate(json, schema))
+    } catch {
+      onOpen(null)
+    }
+  }, [json, schema, isReady, error, versionMismatch, onOpen])
+  return null
 }
 
 export function ContextViewCanvas({
@@ -2334,7 +2374,21 @@ export function ContextViewCanvas({
   // panel opened out into Search Studio.
   const { closeCommandPalette } = interactions
   const { openPanel: openSearchPanel } = search
+  const assistantEnabled = useFeature('aiAssistantEnabled')
   const searchCommands = useMemo<CommandItem[]>(() => [
+    // The AI assistant, about this view — only while it is switched on.
+    ...(assistantEnabled ? [{
+      id: 'ai:chat',
+      label: 'Chat about this view',
+      description: 'Ask the assistant about what this view holds — answers show their evidence',
+      icon: 'Bot' as const,
+      category: 'action' as const,
+      keywords: ['ai', 'assistant', 'chat', 'ask', 'question', 'impact', 'lineage'],
+      onSelect: () => {
+        closeCommandPalette()
+        useAssistantStore.getState().openAssistant({ persona: 'data' })
+      },
+    }] : []),
     {
       id: 'search:ask',
       label: 'Ask about this view',
@@ -2361,7 +2415,7 @@ export function ContextViewCanvas({
         useSearchStore.getState().setStudioOpen(true)
       },
     },
-  ], [closeCommandPalette, openSearchPanel])
+  ], [closeCommandPalette, openSearchPanel, assistantEnabled])
   // Side panels (EntityDrawer, EdgeDetailPanel, Advanced Search, the
   // hierarchy builder/build rails) are OVERLAYS that reserve canvas space
   // via padding — a change that does NOT resize the observed node cards,
@@ -3021,6 +3075,8 @@ export function ContextViewCanvas({
   const startCanvasTrace = useCallback((
     nodeId: string | readonly string[],
     direction: 'up' | 'down' | 'both' = 'both',
+    // Hops to show the way(s) traced; the reader's default when not given (the assistant's ask).
+    depth?: number,
   ) => {
     // A trace takes the canvas over and closes the drawer: a drawer move, held — whole — while
     // the drawer has edits not staged yet.
@@ -3042,11 +3098,12 @@ export function ContextViewCanvas({
       }
       const urns = nodeIds.map(id => displayMap.get(id)?.urn ?? id)
       const urn = urns[0]!
+      const hops = depth === undefined ? null : Math.max(0, Math.min(FULL_WALK_INITIAL_DEPTH, Math.round(depth)))
       const view = {
         showUpstream: direction !== 'down',
         showDownstream: direction !== 'up',
-        depthUp: openingTraceDepth().up,
-        depthDown: openingTraceDepth().down,
+        depthUp: hops !== null && direction !== 'down' ? hops : openingTraceDepth().up,
+        depthDown: hops !== null && direction !== 'up' ? hops : openingTraceDepth().down,
         // Re-pressing Trace on the focal already on screen does NOT re-seed the
         // overlay, so recording an empty picture here would leave the entry
         // describing a trace nobody is looking at. A genuinely new focal has no
@@ -4558,7 +4615,22 @@ export function ContextViewCanvas({
     const urns = selection.length > 1 && selection.includes(target.id) ? selection : [target.id]
     // Entities holding others: their lineage questions take in what is inside.
     const containers = new Set(urns.filter((urn) => Number(displayMap.get(urn)?.data?.childCount ?? 0) > 0))
-    return questionsFromHere(urns, { readOnly, containers }).map((q) => ({
+    // The AI assistant's questions about it, while the assistant is on: what it is and whether to
+    // trust it, and what breaks if it changes.
+    const askAssistant: ContextMenuAction[] = assistantEnabled ? [
+      { id: 'ai-trust', prompt: 'Tell me about this. Can I trust it?' },
+      { id: 'ai-what-breaks', prompt: 'What breaks if this changes?' },
+    ].map(({ id, prompt }) => ({
+      id, label: prompt, icon: 'Bot' as const,
+      onClick: () => {
+        interactions.closeContextMenu()
+        useAssistantStore.getState().openAssistant({
+          persona: 'data',
+          context: { focusUrn: urns[0], focusName: canvasDisplayName(urns[0]), prompt },
+        })
+      },
+    })) : []
+    return [...askAssistant, ...questionsFromHere(urns, { readOnly, containers }).map((q) => ({
       id: `query-${q.id}`, label: q.label, icon: q.icon as ContextMenuAction['icon'],
       onClick: () => {
         // Named before the query is committed, so its sentence and chips
@@ -4575,9 +4647,9 @@ export function ContextViewCanvas({
         }
         interactions.closeContextMenu()
       },
-    }))
+    }))]
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [interactions.state.contextMenu.target, selectedNodeIds, readOnly, search.refine, search.openPanel, displayMap])
+  }, [interactions.state.contextMenu.target, selectedNodeIds, readOnly, search.refine, search.openPanel, displayMap, assistantEnabled])
 
   // Handler for adding child entities
   const handleAddChildEntity = useCallback((parentId: string) => {
@@ -5813,6 +5885,99 @@ export function ContextViewCanvas({
       })
       .catch((err) => notify('error', narrowErrorText(err)))
   }, [initialEditSubset, searchViewsOn, narrowViewId, search, notify])
+
+  // ─── THE AI ASSISTANT'S WAY IN (store/canvasActionsBridge) ──────────────────
+  // What the assistant may ask of this canvas — reveal, locate, trace, search, the Cypher console —
+  // and what the canvas is looking at. The handlers read the latest of everything through a ref,
+  // so the registration itself only changes with the view.
+  const assistantBridge = useRef({
+    revealOnCanvas, locateManyOnCanvas, startCanvasTrace, search, activeView, bulkSelection, drawerNodeId,
+    selectedNodeId, displayMap, urnToIdMap, scopeWsId, dataSourceId,
+  })
+  useEffect(() => {
+    assistantBridge.current = {
+      revealOnCanvas, locateManyOnCanvas, startCanvasTrace, search, activeView, bulkSelection, drawerNodeId,
+      selectedNodeId, displayMap, urnToIdMap, scopeWsId, dataSourceId,
+    }
+  })
+  const bridgeViewId = activeView?.id ?? null
+  // What the assistant lit on this canvas ("show me those"): node ids, lit through the same path
+  // as a click's highlight, which wins over it while there is one. It belongs to the view it was
+  // lit on, so another view starts dark.
+  const [assistantHighlight, setAssistantHighlight] = useState<{ viewId: string; ids: Set<string>; label?: string } | null>(null)
+  if (assistantHighlight && assistantHighlight.viewId !== bridgeViewId) setAssistantHighlight(null)
+  useEffect(() => {
+    if (!bridgeViewId) return
+    const live = () => assistantBridge.current
+    const idOf = (urn: string) => live().urnToIdMap.get(urn) ?? urn
+    return registerCanvasActions({
+      viewId: bridgeViewId,
+      highlight: (urns, opts) => {
+        const ids = urns.map(idOf)
+        setAssistantHighlight(ids.length ? { viewId: bridgeViewId, ids: new Set(ids), label: opts?.label } : null)
+        if (ids.length) return live().locateManyOnCanvas(ids)
+      },
+      clearHighlight: () => setAssistantHighlight(null),
+      reveal: (urn) => live().revealOnCanvas(idOf(urn)),
+      locateMany: (urns) => live().locateManyOnCanvas(urns.map(idOf)),
+      startTrace: (urns, opts) => live().startCanvasTrace(
+        urns.map(idOf),
+        opts?.direction === 'upstream' ? 'up' : opts?.direction === 'downstream' ? 'down' : 'both',
+        opts?.depth,
+      ),
+      runSearch: (predicate) => {
+        useSearchStore.getState().requestSearchRun(predicate, 'ai')
+        live().search.openPanel()
+      },
+      openCypher: (cypher) => {
+        useSearchStore.getState().requestNativeQuery(cypher)
+        live().search.refine()
+      },
+      getContext: () => {
+        const c = live()
+        const urnOf = (id: string) => c.displayMap.get(id)?.urn ?? id
+        const focusId = c.drawerNodeId ?? c.selectedNodeId
+        return {
+          viewId: bridgeViewId,
+          viewName: c.activeView?.name,
+          workspaceId: c.scopeWsId ?? undefined,
+          dataSourceId: c.dataSourceId,
+          selectedUrns: c.bulkSelection.map(urnOf),
+          focusUrn: focusId ? urnOf(focusId) : null,
+          focusName: focusId ? c.displayMap.get(focusId)?.name : undefined,
+        }
+      },
+    })
+  }, [bridgeViewId])
+
+  // `?focus=<urn>` — a link that opens on an entity (the assistant's, when this canvas wasn't
+  // the one open). Read on the first render, as `?trace=` is; revealed once the canvas has drawn,
+  // then stripped. One the view doesn't hold is simply not revealed.
+  const [initialFocus] = useState(() => new URLSearchParams(window.location.search).get('focus'))
+  const focusLinkUsed = useRef(false)
+  useEffect(() => {
+    if (!initialFocus || focusLinkUsed.current || isHydratingInitial) return
+    focusLinkUsed.current = true
+    dropViewParam('focus')
+    void revealOnCanvas(urnToIdMap.get(initialFocus) ?? initialFocus)
+  }, [initialFocus, isHydratingInitial, revealOnCanvas, urnToIdMap])
+
+  // `?search=<base64url JSON>` — a link that opens Advanced Search with a query in it. Never
+  // trusted: it runs only once the search schema has validated it (SearchLinkOpener, below).
+  const [searchLink, setSearchLink] = useState(() => {
+    const raw = new URLSearchParams(window.location.search).get('search')
+    return raw === null ? undefined : decodeSearchParam(raw)
+  })
+  const openSearchLink = useCallback((predicate: Predicate | null) => {
+    dropViewParam('search')
+    setSearchLink(undefined)
+    if (!predicate) {
+      notify('warning', 'The search in that link couldn’t be read, so the view opened without it.')
+      return
+    }
+    useSearchStore.getState().requestSearchRun(predicate, 'ai')
+    search.openPanel()
+  }, [notify, search])
   const onSaveMatchesAsView = useCallback((query: SearchQuery) => {
     if (editingSubset) setUpdateSubsetQuery(query)
     else setSaveSearch({ query })
@@ -8391,8 +8556,9 @@ export function ContextViewCanvas({
 
   // The HOVER highlight (lighter, deferring to this one) is the overlay's,
   // applied to the DOM — see hoverSpotlight.ts.
-  const isHighlightActive = isClickHighlightActive
-  const mergedHighlightNodes = highlightState.nodes
+  const assistantLit = !isClickHighlightActive && assistantHighlight !== null
+  const isHighlightActive = isClickHighlightActive || assistantLit
+  const mergedHighlightNodes = assistantLit ? assistantHighlight.ids : highlightState.nodes
   const mergedHighlightEdges = highlightState.edges
 
   // The Connections panel's highlight is a deliberate gesture on the panel,
@@ -9108,6 +9274,9 @@ export function ContextViewCanvas({
             onOpenDetails={offerDetails ? () => useCanvasStore.getState().openNodeDrawer(bulkSelection[0]) : undefined}
             onOpenShared={bulkSelection.length > 1 ? openShared : undefined}
             sharedEditable={canvasWritable && !traceActive}
+            // The question carries the selection (the canvas bridge's context); an empty context
+            // brings the page back into it if the reader had set it aside.
+            onAsk={assistantEnabled ? () => useAssistantStore.getState().openAssistant({ persona: 'data', context: {} }) : undefined}
             onExport={exportWithChildren ? () => exportWithChildren(bulkSelection) : undefined}
             expand={selectionExpand}
           />
@@ -9282,6 +9451,35 @@ export function ContextViewCanvas({
           className="absolute left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-2 pointer-events-none"
           style={{ bottom: FRAME_SLOT_BOTTOM }}
         >
+        {/* What the assistant lit, and the way to put it out. */}
+        <AnimatePresence>
+          {assistantHighlight && (
+            <motion.div
+              key="assistant-highlight"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 8 }}
+              transition={{ duration: 0.18 }}
+              role="status"
+              className="flex items-center gap-2 px-3 py-1.5 rounded-full backdrop-blur-md border border-accent-lineage/30 shadow-lg bg-canvas-elevated/90 text-[11px] text-ink-muted pointer-events-auto"
+              data-canvas-interactive
+            >
+              <Sparkles className="w-3 h-3 text-accent-lineage" aria-hidden />
+              <span>
+                Highlighted by the assistant
+                {assistantHighlight.label ? <>: <span className="font-medium text-ink">{assistantHighlight.label}</span></> : null}
+                {' · '}<span className="tabular-nums">{assistantHighlight.ids.size}</span>
+              </span>
+              <button
+                type="button"
+                className="px-2 py-0.5 rounded-full font-semibold text-accent-lineage hover:bg-accent-lineage/10 transition-colors"
+                onClick={() => setAssistantHighlight(null)}
+              >
+                Clear
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
         {/* Frame pill — selection has off-screen neighbors; offer to frame
             them (never auto-scroll) or open the lens. */}
         <AnimatePresence>
@@ -9938,6 +10136,10 @@ export function ContextViewCanvas({
           />
         )}
       </AnimatePresence>
+      {/* A `?search=` link opens Advanced Search with its query, once the canvas has drawn. */}
+      {searchLink !== undefined && !isHydratingInitial && (
+        <SearchLinkOpener json={searchLink} onOpen={openSearchLink} />
+      )}
       {/* Property Manager — independent right-rail panel. Unlike the
           selection-driven panels above it isn't mutually exclusive: it
           sits to the right of whichever inspector is open so the user

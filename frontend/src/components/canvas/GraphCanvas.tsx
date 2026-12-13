@@ -1649,7 +1649,8 @@ export function GraphCanvas({ className }: { className?: string }) {
               nodeColor={minimapNodeColor}
               className={cn(
                 'glass-panel-subtle !rounded-xl !overflow-hidden',
-                '!bottom-4 !right-4',
+                // Up out of the way of the assistant's bubble, while it is there.
+                '!bottom-[calc(1rem_+_var(--assistant-launcher-height,0px))] !right-4',
                 // Its mask as a variable rather than the inline maskColor, so the dark theme in globals.css can override it.
                 '[--xy-minimap-mask-background-color:rgb(0_0_0/0.1)]',
               )}
@@ -1745,7 +1746,9 @@ export function GraphCanvas({ className }: { className?: string }) {
       <div
         className={cn(
           'absolute z-30 w-64 pointer-events-auto transition-all duration-300 ease-out',
-          showMinimap ? 'bottom-[12.5rem]' : 'bottom-40',
+          showMinimap
+            ? 'bottom-[calc(12.5rem_+_var(--assistant-launcher-height,0px))]'
+            : 'bottom-[calc(10rem_+_var(--assistant-launcher-height,0px))]',
           !(entityDrawerOpen || drawerEdge) && 'right-4',
         )}
         style={entityDrawerOpen || drawerEdge

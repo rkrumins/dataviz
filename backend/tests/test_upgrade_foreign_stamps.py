@@ -72,8 +72,10 @@ def test_where_the_chains_parted():
     assert upgrade._parting_point(script, ["0000_before_it_all"]) is None
     assert upgrade._foreign(script, [head]) == []
     # Ours from the same minute as the stamp (20261119_1800_merge_graph_watch) may be newer, so it
-    # counts as not run.
-    assert upgrade._parting_point(script, ["20261119_1800_from_elsewhere"]) == "20261119_1700_review_rules_store"
+    # counts as not run; the guess is the first of the lines it joins that the walk meets. Since
+    # 20261212_1000_merge_ai joined the AI assistant's line, that is the watch line, not
+    # 20261119_1700_review_rules_store: either way, the other's migrations run again.
+    assert upgrade._parting_point(script, ["20261119_1800_from_elsewhere"]) == "20261116_1200_graph_watch"
     # A dev database's merge revision, made by hand while main had two heads. Walking down from the
     # head, this chain meets this branch's watch line (20261116_1200_graph_watch, joined at
     # 20261119_1800) before main's older one, so the guess lands there; the record places the stamp

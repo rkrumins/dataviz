@@ -208,10 +208,11 @@ describe('GraphCanvas toolbar — Business view', () => {
     usePreferencesStore.setState({ showMinimap: true })
     await mountGraph()
     // The minimap's top is 183px up (1rem, its panel's 15px margin, 152px tall); the legend clears it.
+    // Both rise with the minimap by the assistant's bubble, while it is there.
     const legend = () => screen.getByText('Edge Legend').closest<HTMLElement>('.absolute')!
-    expect(legend()).toHaveClass('bottom-[12.5rem]')
+    expect(legend()).toHaveClass('bottom-[calc(12.5rem_+_var(--assistant-launcher-height,0px))]')
     act(() => usePreferencesStore.setState({ showMinimap: false }))
-    expect(legend()).toHaveClass('bottom-40')
+    expect(legend()).toHaveClass('bottom-[calc(10rem_+_var(--assistant-launcher-height,0px))]')
   }, 20000)
 
   it('Select several waits under More, and then a plain click adds to the selection', async () => {

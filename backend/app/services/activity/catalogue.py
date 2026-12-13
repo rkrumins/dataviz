@@ -797,6 +797,24 @@ def _summary_native_query(p: dict) -> str:
     return f"A native query on {_subject(p)} was not answered ({str(outcome).replace('_', ' ')})"
 
 
+def _summary_ai_question(p: dict) -> str:
+    persona = _detail(p, "persona")
+    where = _subject(p)
+    if persona == "help":
+        return "Asked the assistant for help"
+    return f"Asked the assistant about {where}" if where else "Asked the assistant a question"
+
+
+def _summary_ai_admin(noun: str):
+    def _summary(p: dict) -> str:
+        action = _detail(p, "action") or "changed"
+        name = _detail(p, "name")
+        verb = {"created": "Added", "updated": "Changed", "deleted": "Removed",
+                "tested": "Tested"}.get(str(action), "Changed")
+        return f"{verb} the AI {noun} {name}" if name else f"{verb} an AI {noun}"
+    return _summary
+
+
 _WHO_MAY_CREATE = {
     "granters": "Anyone who lets people into a workspace",
     "everyone": "Anyone",
@@ -952,6 +970,7 @@ _EVENT_META.update({
     "workspace.data_source.primary_set": ("info", _envelope_summary("Made {} the primary data source")),
     "workspace.data_source.projection_changed": ("info", _envelope_summary("Changed where {} keeps its rollups")),
     "workspace.data_source.native_query_run": ("info", _summary_native_query),
+    "workspace.ai.question_asked": ("info", _summary_ai_question),
     "workspace.data_source.contacts_changed": (
         "info", lambda p: f"Changed the data contacts of data source {p.get('data_source_id') or '?'}",
     ),
@@ -1011,6 +1030,9 @@ _EVENT_META.update({
     "ontology.layer.restored": ("info", _layer_summary("Restored semantic layer {}")),
     # ── platform
     "platform.feature_flag.changed": ("info", _summary_flag),
+    "platform.ai.connection_changed": ("warning", _summary_ai_admin("connection")),
+    "platform.ai.settings_changed": ("warning", lambda p: "Changed the AI assistant's settings"),
+    "platform.ai.knowledge_source_changed": ("info", _summary_ai_admin("knowledge source")),
     "platform.profiling_policy.updated": ("info", lambda p: "Changed profiling retention and alerting"),
     "platform.service_account_policy.updated": ("info", _summary_sa_policy),
     "platform.node_identity.updated": ("info", lambda p: "Changed the platform's node-identity default"),
@@ -1105,6 +1127,10 @@ LABELS: dict[str, str] = {
     "workspace.data_source.primary_set": "Set the primary data source",
     "workspace.data_source.projection_changed": "Changed rollup placement",
     "workspace.data_source.native_query_run": "Ran a native query",
+    "workspace.ai.question_asked": "Asked the AI assistant",
+    "platform.ai.connection_changed": "Changed an AI connection",
+    "platform.ai.settings_changed": "Changed AI settings",
+    "platform.ai.knowledge_source_changed": "Changed an AI knowledge source",
     "workspace.data_source.contacts_changed": "Changed a data source's data contacts",
     "workspace.data_source.metadata_changed": "Changed a data source's details",
     "workspace.data_source.trust_changed": "Changed a data source's status",
@@ -1350,6 +1376,8 @@ _WORKSPACE_PREFIXES: tuple[str, ...] = (
     "aggregation.job.",
     "aggregation.source.",
     "workspace.data_source.",
+    # Who asked the assistant about this workspace's data (never what they asked).
+    "workspace.ai.",
     "workspace.datasource.moved",
     "workspace.versioning.",
     # Every reader of the workspace already sees its data requests.

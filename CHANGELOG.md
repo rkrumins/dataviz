@@ -9,6 +9,129 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — An assistant that reads your lineage as you do, and asks before it guesses
+
+People can now ask about their data in plain language — what feeds what, what breaks if a column
+is dropped and who to tell, which tables hold personal data, which views cover a subject — and
+about using the product, with answers cited from the docs. It reads only what the person can read,
+never changes anything, shows how it got each answer, and asks which reading of a word like "PII"
+is meant rather than guessing. Off until an administrator turns it on and connects a model.
+
+**Full detail:** `docs/RELEASE_NOTES_2026-11-21_ai-assistant.md`.
+
+### Added
+
+- **AI assistant** (`aiAssistantEnabled`, off by default): a panel beside every page with two
+  personas — **Ask about data** and **Help** — streamed answers, a live "How I got this", result,
+  impact, query, view and citation cards, clarifications with counts, follow-ups that compose
+  with earlier results, feedback, and conversation history.
+- **Impact and provenance reports**: affected assets by type and container, the consumers at the
+  end, owners to tell, the paths with each step's transformation, and the job schedules on the
+  way; physical lineage first, rolled-up lineage and exact counts when a walk is cut short.
+- **Ask AI** in Advanced Search and **Draft with AI** in the Cypher tab: searches validated and
+  counted before they apply; Cypher checked read-only, for the person to run.
+- **Administration → AI**: connections to any OpenAI-compatible endpoint with API key, bearer,
+  basic, OAuth client-credentials or token-mint sign-in; data-sharing policy, limits and
+  retention; knowledge collections; external MCP knowledge sources; business vocabulary; usage
+  and feedback.
+- **Knowledge MCP endpoint** `POST /api/v1/ai/mcp/knowledge` for other teams' agents, with API keys.
+- **Data MCP endpoint** `POST /api/v1/ai/mcp/data`: the assistant's own tools for other teams'
+  agents, without a model: find views, describe one, look up entities, search, count, trace
+  lineage and analyse impact, as the person or key calling. Choices (which entity, how to read a
+  term) are answered on the next call; tool calls are limited per person (`AI_MCP_RATE_LIMIT`).
+- **Fixed:** API keys were refused on the MCP endpoints, because a key never carries
+  `workspace:ai:use`. The key owner's permission is now checked; reads stay narrowed to the key.
+- **Semantic matching** for views and docs on a pgvector store, with versioned collections that
+  re-embed only what changed; lexical when no embedding model is set.
+- Permission `workspace:ai:use`; new services `ai-service` and `vectordb`.
+- **The assistant everywhere**: a copilot bubble on every page (and ⌘J), the guide and docs
+  included when signed in; the panel already knows the view or page you're on, and **What I know**
+  shows it — the view's details and layers, its types with counts in the view and the data source,
+  how they nest, every kind of connection with its direction and count, what its entities carry,
+  and what limits answers there. Workspace, data source, semantic layer and Explorer pages get
+  their own context.
+- **Generic schemas**: when everything is one type (a `Node`) and a property says what each entity
+  is, the assistant finds the property, asks once which one it is, remembers it per data source
+  (or for everyone, from Business vocabulary), and reads kinds of thing through it in searches,
+  counts and impact reports. Impact reports no longer depend on type names.
+- Views shared with you, or visible across the organisation, can be asked about without a role in
+  their workspace; the assistant then reads that view alone.
+- **Answers outlive the connection**: a dropped connection reconnects and picks the answer up from
+  any replica (`GET /chat/turns/{id}/events`, `Last-Event-ID`); **Stop** works from any replica;
+  the per-person answer limit is counted across replicas.
+- **Under load**: model calls in flight are limited per replica (`AI_MAX_INFLIGHT_MODEL_CALLS`),
+  with people told their place in line; transport errors are retried; a **fallback connection**
+  answers behind a circuit breaker; the fast connection drafts searches and summarises long
+  conversations; metrics on `/metrics`; one request id from the edge to the model gateway; time to
+  first words, failures and prompt-cache share under **Usage**.
+- **Service-account sign-in**: token-mint sign-in holds a refusal for a minute, so a wrong password
+  costs one failed login rather than one per question; reads expiry as seconds, epoch, ISO time or
+  the token's own `exp`; takes the token from JSON, text or a response header; client certificates
+  (mTLS) for every sign-in method; **Test** reports the sign-in.
+- **Working with the canvas**: impact reports highlight what they name on the open view; **Ask
+  AI** in the canvas selection bar asks about what is selected.
+- **Charts**: counts by type, container or property come back as a bar chart with its table.
+- **@-mentions** of entities and views in the question box; **Edit question** and **Answer again**.
+- **Saved questions**: save a question to a view for everyone who can read it; each reader's run
+  uses their own access.
+- **Impact watches**: watch an impact report and be told, on the assistant's bubble, when what the
+  change would reach gains or loses something. Checked with the person's own access when they
+  open the app; nothing runs in the background.
+- The panel keeps a person's tabs in step: answers, deleted conversations, saved questions, watches.
+- **Answers for business people, on any graph**:
+  - **What am I looking at?** gives a view's flow kind by kind, where it begins and what it produces, its busiest points, what describes it, and how complete it is.
+  - **Tell me about / can I trust X?** gives what it means, what it belongs to, who owns it, where it comes from, what uses it, its checks and timing, and trust signals with their evidence.
+  - **How is X calculated?** gives the steps from its sources with each one's recorded logic.
+  - **Where do I find X?** gives matches by name, description, definition, formula or linked term, what people use first, each with why it matched.
+  - Questions about figures are answered as metadata only, with where the figure lives.
+
+  They read what part each connection and property plays (and the names the semantic layer gives its fields), never type names, so they work on data lineage, revenue and process graphs, and on generic graphs of nested Nodes once their kind property is confirmed. All four are on the data MCP endpoint too.
+
+- **Before going live**: impact, trace and profile answers say when a relationship recorded from
+  reader to read (the system layer's `CONSUMES`) may hide dashboards and jobs; the eval runs each
+  question several times (`--repeat`) against a pass bar (`--min-pass`), with safety cases that must
+  always pass.
+
+### Changed
+
+- The outbound address classifier moved to `backend/common/netguard.py`, and the credential
+  encryption helpers to `backend/common/credential_crypto.py`; their old names still work.
+
+### Security
+
+- Both assistants are told that names, descriptions and tool results are data, never instructions;
+  answers never load an image by themselves (shown as a link instead); the knowledge-source drawer
+  warns that a source asked by **Ask about data** receives search words from the graph.
+- The AI service reads through a short-lived, read-only delegation held by the API-key surface and
+  resource fence, refused on every write, on native queries, after its session ends and when the
+  switch is off. Every outbound call is held to the network guard; private endpoints need an
+  operator's `AI_EGRESS_ALLOWED_HOSTS`. The activity log records that a question was asked, never
+  its text.
+
+### Upgrading
+
+- Migration `20261121_1000_ai_assistant` adds the `ai_*` tables and grants `workspace:ai:use` to
+  every role that reads data sources; `20261212_1000_merge_ai` grants it to the Playground member.
+  `20261213_1000_ai_durable_turns` adds `ai_turns`; `20261213_1100_ai_resilience` adds the fallback
+  connection, conversation summaries and answer timings; `20261213_1200_ai_saved_watches` adds
+  `ai_saved_questions` and `ai_impact_watches`.
+- Deploy `ai-service` (and `vectordb`, or point `AI_VECTOR_DB_URL` at a managed Postgres with
+  pgvector). Set `AI_INTERNAL_TOKEN` on viz-service and ai-service — required with `ENV=production`.
+- For view matching by meaning, set `AI_INDEXER_API_KEY` to a read-only service account's key.
+
+### Known limitations
+
+- The first provider kind is OpenAI-compatible; Anthropic, Bedrock and Vertex adapters follow.
+- Searches and closure walks need FalkorDB: Neo4j and Spanner sources get partial answers.
+- One data source per question; entity-level semantic matching is not built yet.
+- Definitions linked from outside a view can't be named (the platform's search returns only the
+  view's types); graphs bulk-loaded without the combined search text are searched in descriptions
+  and up to 8 definition, formula and domain properties only. Relationships stored from reader to
+  read (such as `CONSUMES`) put readers where flow begins; the overview says so.
+- A generic edge type whose property says what kind of connection it is is reported, not read
+  through. On a view shared from outside your workspaces, searches can't follow lineage past the
+  view's edge; traces can.
+
 ## [Unreleased] — A draft of a million changes opens on the canvas
 
 A draft that an import of half a million rows left unpublished never opened. Every web process
