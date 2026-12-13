@@ -211,6 +211,16 @@ five times the changes.
   Preferences → Relationships turn the containers off, for you only: ends are then named without
   them, and the canvas doesn't look them up. A second switch, on the Context View and in
   Preferences, turns them off in the tip on a hovered line alone. Both are on by default.
+- **Find a held connection by its ends' names.** The review that turning on version control can
+  pause for finds a connection, or a value on one, by either end's name, in any case, as well as
+  by its id, a property or a value: "Find by name, id or value…". It matched ids and raw values
+  alone, so "Orders" found nothing in a list that reads "Orders → Revenue".
+- **Each end's ID, for the Technical view.** With **Show entity IDs** on (the canvas's Display
+  menu, and now Preferences → Entity IDs), an opened relationship's From and To card shows each
+  end's ID under its name, with a copy button: in Review & Save, the draft's saved changes,
+  comparisons, a review's page and the change tree, and on a held connection in the enable
+  review. The Business view shows none, and names an end the copy holds no item for by the
+  readable end of its id (`users`, not `urn:li:dataset:users`), the whole id on hover.
 
 ### Changed
 
@@ -219,6 +229,9 @@ five times the changes.
   asking again: hovering a line or reopening a drawer no longer sends a request each time. Saving
   a draft asks again. An end that is no longer in the graph shows its name without containers,
   rather than "…" for good.
+- **A held connection reads by its ends throughout the enable review.** A screen reader names one
+  by its ends ("Connection Orders to Revenue") rather than its id, and a value on a connection
+  shows its ends and readable type as the connections above it do, in place of plain text.
 - **A relationship keeps its id from one environment to the next.** Importing an export or a View
   package (dev → UAT → prod) kept each node's `urn:uuid:` id but gave each new relationship an id
   derived from its ends, so the same relationship had a different id in each environment. A new

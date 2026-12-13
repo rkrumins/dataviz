@@ -244,7 +244,9 @@ export function BootstrapReviewSection({
           <ul className={listClass}>
             {review.values.sample.map((v) => (
               <li key={`${v.entityId} ${v.seq}`} className="flex items-center gap-2 px-2.5 py-1.5 text-[11px]">
-                <span className="min-w-0 flex-1 truncate text-ink-secondary" title={v.entityId}>{where(v)}</span>
+                {v.entityKind === 'edge' && (v.sourceName || v.targetName)
+                  ? <span className="min-w-0 flex-1 inline-flex items-center gap-1.5"><ConnectionEnds c={v} /></span>
+                  : <span className="min-w-0 flex-1 truncate text-ink-secondary" title={v.entityId}>{where(v)}</span>}
                 <span className="shrink-0 font-mono text-ink-muted">{v.property}</span>
                 <span className="shrink-0 text-ink-muted">{PROBLEM[v.problem] ?? v.problem}</span>
                 <span className="shrink-0 text-ink">→ <span className="font-mono">{JSON.stringify(v.storedAs)}</span></span>

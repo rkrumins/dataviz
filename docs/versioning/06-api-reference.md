@@ -740,7 +740,8 @@ ontology, and fails closed for blank models (**422 `ontology_required`**, **503
   `format=csv` the whole list; **404** when nothing was held, kept after the job ends. A
   connection, and a value on one, here and in `review`'s samples, also carries `sourceName`,
   `sourceType`, `targetName` and `targetType`: each end as the copy wrote it, absent for an end it
-  holds no item for.
+  holds no item for. `q` matches an item's id, its ends by id or by that name, a property or a
+  value, in any case.
   `PUT /bootstrap/review/choice?dataSourceId=…` `{entityId, choice}` (`_MANAGE`) saves one
   connection's choice — `{rule: keep_first|keep|merge, keep, excludeCopies, values:{property:
   version}, excludeProperties}`, null clears it — while the job waits (**409

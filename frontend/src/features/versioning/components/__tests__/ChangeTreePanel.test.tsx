@@ -4,7 +4,7 @@
  *   • a top-level container row renders with its rolled-up counts;
  *   • expanding a container lazily calls `fetchChildren` and appends the children.
  */
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 const listed = vi.hoisted(() => vi.fn())
@@ -59,8 +59,11 @@ describe('ChangeTreePanel', () => {
     expect(sub).toHaveTextContent('Feeds')
     expect(sub).toHaveTextContent(/Platform › Sales DB.*Finance/)
     fireEvent.click(screen.getByText('Orders → Revenue'))
-    expect(screen.getByTestId('relationship-ends')).toHaveTextContent(/From.*Orders.*To.*Revenue/)
-    expect(screen.queryByText('orders')).toBeNull()                   // not again as a raw id
+    const ends = screen.getByTestId('relationship-ends')
+    expect(ends).toHaveTextContent(/From.*Orders.*To.*Revenue/)
+    // Not again as a raw id among its fields; in the Technical view, its ids are on the card.
+    expect(screen.queryAllByText('orders').every((el) => ends.contains(el))).toBe(true)
+    expect(within(ends).getByText('revenue')).toBeInTheDocument()
   })
 
 

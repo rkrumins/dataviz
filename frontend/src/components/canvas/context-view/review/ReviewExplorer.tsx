@@ -476,8 +476,8 @@ function EdgeEnds({ group }: { group: ReviewGroup }) {
   const paths = useEndpointPaths(ids)
   const ends = group.ends
   if (!ends) return null
-  const source = { name: ends.sourceName ?? ends.source, type: ends.sourceType, path: paths.get(ends.source) }
-  const target = { name: ends.targetName ?? ends.target, type: ends.targetType, path: paths.get(ends.target) }
+  const source = { name: ends.sourceName ?? ends.source, type: ends.sourceType, path: paths.get(ends.source), id: ends.source }
+  const target = { name: ends.targetName ?? ends.target, type: ends.targetType, path: paths.get(ends.target), id: ends.target }
   // A reverse is shown as it will be saved: running the other way.
   const reversed = group.changes.some((c) => c.type === 'reverse_edge')
   return reversed

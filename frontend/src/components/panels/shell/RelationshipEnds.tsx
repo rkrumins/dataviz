@@ -7,10 +7,11 @@
 import { ArrowDown, ArrowUpDown, Spline } from 'lucide-react'
 import { useEdgeVisual, useEntityColorSet } from '@/hooks/useEntityVisual'
 import { useEndPathsShown } from '@/hooks/useEndPathsShown'
+import { useShowEntityIds } from '@/hooks/useShowEntityIds'
 import { cn } from '@/lib/utils'
 import { useRelationshipName } from '@/components/panels/relationship/useRelationshipName'
 import type { AncestorRef } from '@/types/search'
-import { EntityTypeTag } from './EntityRef'
+import { CopyableId, EntityTypeTag } from './EntityRef'
 import { EntityPath } from './EntityPath'
 import { EndPathsLine } from './EndPathsLine'
 
@@ -18,6 +19,8 @@ type Path = readonly AncestorRef[] | readonly string[] | null | undefined
 
 export interface RelationshipEnd {
   name: string
+  /** Its id: shown with a copy button to a reader who wants IDs (Technical view, Show entity IDs). */
+  id?: string | null
   /** Its entity type, where known. */
   type?: string
   /** Where it sits (root first); null where the graph doesn't hold it now or the reader has turned
@@ -92,6 +95,7 @@ export function RelationshipEnds({ from, to, edgeType, bidirectional, note, clas
 
 function EndTile({ role, end }: { role: string; end: RelationshipEnd }) {
   const dot = useEntityColorSet(end.type ?? '').hex
+  const showId = useShowEntityIds() && !!end.id
   return (
     <div className="flex items-start gap-2 min-w-0">
       <span className="w-10 pt-[3px] text-[10px] font-semibold uppercase tracking-wide text-ink-muted flex-shrink-0">{role}</span>
@@ -101,6 +105,7 @@ function EndTile({ role, end }: { role: string; end: RelationshipEnd }) {
           <span className="truncate text-[12.5px] font-medium text-ink">{end.name}</span>
           {end.type && <EntityTypeTag typeId={end.type} className="flex-shrink-0" />}
         </span>
+        {showId && <CopyableId id={end.id!} className="-my-0.5" />}
         <EntityPath path={end.path} topLevel="Top level" className="mt-0.5" />
       </span>
     </div>

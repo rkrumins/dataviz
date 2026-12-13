@@ -745,6 +745,7 @@ export function RowEnds({ row }: { row: ChangeListRow }) {
   const shown = useEndPathsShown()
   const end = (id: string | null | undefined, name: string | null | undefined, path: string[] | null | undefined) => ({
     name: name || formatUrnLabel(id ?? ''),
+    id,
     // Not asked for, or turned off: say nothing of where it sits, rather than "…".
     path: shown && path ? path : null,
   })
