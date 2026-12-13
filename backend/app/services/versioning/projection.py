@@ -3478,15 +3478,34 @@ class FalkorProjector:
     async def project_pending(
         self, limit: int = 100, concurrency: Optional[int] = None
     ) -> List[Dict[str, object]]:
-        """Catch up every graph whose projection lags (`projected < target`), STALEST first, and
-        take every build beside a serving key its next step (a nudge is never the only thing that
-        moves one), with bounded concurrency so the reconciling loop keeps up across 100s of
-        graphs (the serial version made a full pass cost the SUM of per-graph times). Builds are
-        taken oldest first, for at most half of ``limit``, and one backing off (its ``retryAt``)
-        only once that has passed: builds waiting for room or a slot never crowd out graphs that
-        lag, and graphs that lag never crowd out builds. The selects are keyed by ``graph_id``
-        (PK) so each id appears once per pass — no same-graph race; a per-graph failure is logged
-        and does not abort the batch."""
+        """Catch up every graph :meth:`pending_graphs` finds, with bounded concurrency, and return
+        when every pass has ended (the worker's pool takes them one at a time instead, so a long
+        pass holds up no other graph). A per-graph failure is logged and does not abort the
+        batch."""
+        ids = await self.pending_graphs(limit)
+        if not ids:
+            return []
+        sem = asyncio.Semaphore(concurrency or config.PROJECTION_CONCURRENCY)
+
+        async def _one(gid: str) -> Dict[str, object]:
+            async with sem:
+                try:
+                    return await self.project_graph(gid)
+                except Exception as exc:                       # pragma: no cover - infra
+                    logger.exception("project_pending: %s failed", gid)
+                    return {"graph_id": gid, "error": str(exc)[:200]}
+
+        return list(await asyncio.gather(*[_one(g) for g in ids]))
+
+    async def pending_graphs(self, limit: int = 100) -> List[str]:
+        """The graphs due a pass, at most ``limit``: every graph whose projection lags
+        (`projected < target`), STALEST first, and every build beside a serving key, for its next
+        step (a nudge is never the only thing that moves one), so the reconciling loop keeps up
+        across 100s of graphs. Builds are taken oldest first, for at most half of ``limit``, and one
+        backing off (its ``retryAt``) only once that has passed: builds waiting for room or a slot
+        never crowd out graphs that lag, and graphs that lag never crowd out builds. The selects are
+        keyed by ``graph_id`` (PK) so each id appears once. Reports the fleet's lag on the way
+        (:meth:`_report_lag`)."""
         await self._report_lag()
         now = _now()
         building = ProjectionStateORM.candidate_state.isnot(None)
@@ -3548,19 +3567,7 @@ class FalkorProjector:
                      - ProjectionStateORM.projected_commit_seq).desc()
                 ).limit(max(limit - len(ids), 0))
             )).scalars().all()
-        if not ids:
-            return []
-        sem = asyncio.Semaphore(concurrency or config.PROJECTION_CONCURRENCY)
-
-        async def _one(gid: str) -> Dict[str, object]:
-            async with sem:
-                try:
-                    return await self.project_graph(gid)
-                except Exception as exc:                       # pragma: no cover - infra
-                    logger.exception("project_pending: %s failed", gid)
-                    return {"graph_id": gid, "error": str(exc)[:200]}
-
-        return list(await asyncio.gather(*[_one(g) for g in ids]))
+        return ids
 
     async def _resolve_level_map(self, graph_id: str) -> Dict[str, int]:
         """Best-effort ontology entity-type→level map for stamping ``n.level`` on projected

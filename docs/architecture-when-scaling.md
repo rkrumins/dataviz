@@ -27,7 +27,7 @@ migration handling, operator-visible changes, and a verification checklist.
 | `viz-service` | `web` | 2 replicas; HPA 2–8 on CPU and memory | 3 replicas; HPA 3–12 |
 | `aggregation-worker` | `worker` | 2 replicas; HPA 2–10 on CPU | 3 replicas; HPA 3–20 |
 | `aggregation-controlplane` | `controlplane` | 1 replica | 2 replicas |
-| `versioning-worker` (projection lane) | `worker` | 1 replica | 1 replica |
+| `versioning-worker` (projection lane) | `worker` | 1 replica | 2 replicas |
 | `versioning-transfer` | `worker` | 2 replicas; HPA 2–8 on CPU | Same |
 | `versioning-bootstrap` | `worker` | 2 replicas | Same |
 | `stats-service` | none set | 1 replica | 1 replica |

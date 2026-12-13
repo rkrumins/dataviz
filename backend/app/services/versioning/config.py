@@ -166,8 +166,9 @@ PROJECTION_ESCALATE_AFTER: int = int(os.getenv("GRAPHVER_PROJECTION_ESCALATE_AFT
 # tolerance (a read serves from FalkorDB while projected >= committed - lag),
 # the worker's health port, and whether the web process also runs the poll loop.
 PROJECTION_POLL_SECS: int = int(os.getenv("GRAPHVER_PROJECTION_POLL_SECS", "5"))
-# Max graphs projected concurrently per reconciling poll pass (each id appears once per pass,
-# so there's no same-graph race) — keeps the worker caught up across 100s of graphs.
+# Graphs one projection worker projects at once: the slots of its pool, which the poll and the
+# publish nudges both feed (worker.ProjectionWorker._slot), so a long pass holds only its own slot
+# while the others keep the worker caught up across 100s of graphs.
 PROJECTION_CONCURRENCY: int = int(os.getenv("GRAPHVER_PROJECTION_CONCURRENCY", "8"))
 # The poll retries a failed pass after BASE seconds, doubling per consecutive failure up to MAX.
 # A publish (its nudge) and project_now retry at once regardless.

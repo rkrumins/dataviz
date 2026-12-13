@@ -44,7 +44,7 @@ These were real hotspots that were fixed and measured (see [03](03-branching-com
 | **Merge on the write path** `_compute_merge_bounded` | Composes only `own ∪ resolutions ∪ changed-in-window` | `O(changed)` |
 | **`main` Merkle root** | Persisted copy-on-write, only changed-path rows written; unchanged subtrees inherited via the as-of index | `O(changed · depth)` for non-fork `main` |
 | **Bulk inserts / large reads** | Chunked to stay under asyncpg's 32767 / Postgres' 65535 bind-param cap (`_IN_LIST_MAX=20000`) | no param-overflow crashes at scale |
-| **Reconciling projection** | Stalest-first, bounded concurrency (`PROJECTION_CONCURRENCY=8`), unpinned graphs excluded from the batch | catches up across hundreds of graphs |
+| **Reconciling projection** | Stalest-first, a pool of `PROJECTION_CONCURRENCY=8` slots per worker that the poll and the publish nudges both feed, so a long pass holds only its own slot; unpinned graphs excluded from the batch | catches up across hundreds of graphs, on one projection pod or several |
 
 ### Measured up to 1,000,000 nodes and 1,000,000 edges
 
@@ -931,7 +931,7 @@ and the pacing, build, residency, database-read and import ones) give only their
 | ⚠ `GRAPHVER_MERKLE_DEPTH` | `4` | Merkle trie depth (16^depth buckets) |
 | ⚠ `GRAPHVER_HASH_ALGO` / `_DIGEST_SIZE` | `blake2b` / `32` | content + Merkle hash |
 | `GRAPHVER_PROJECTION_INPROCESS` | off | run the worker lanes inside viz-service, honoured only with `SYNODIC_ROLE=dev`; Compose, Kubernetes and Helm run the versioning worker lanes instead |
-| `GRAPHVER_PROJECTION_CONCURRENCY` | `8` | graphs projected per poll pass |
+| `GRAPHVER_PROJECTION_CONCURRENCY` | `8` | graphs a projection worker projects at once (its pool's slots) |
 | `GRAPHVER_PROJECTION_VERIFY` | on | post-projection count reconcile + bounded heal |
 | `GRAPHVER_REBUILD_TIMEOUT_SECS` | `900` | budget for an explicit operator rebuild |
 | `GRAPHVER_VERSIONED_WRITES` | on | write-through: every provider write → an audited commit, which the projector carries to FalkorDB. `0` opts out only data sources without version control; a versioned graph is always written through versioning |

@@ -10,6 +10,7 @@ published.
 """
 import asyncio
 import os
+import time
 
 import pytest
 
@@ -128,6 +129,66 @@ async def _run() -> None:
 @pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"), reason="set GRAPHVER_E2E=1 + a live Postgres to run")
 def test_versioning_worker_e2e():
     asyncio.run(_run())
+
+
+async def _two_workers() -> None:
+    """Two projection workers, as two pods, over one store and one stream: each graph behind is
+    projected once, by one of them, and both take part."""
+    await models.create_schema_and_partitions()
+    svc = GraphVersioningService()
+    gids = [await _seed_graph(svc) for _ in range(10)]
+    await _quiet_others(gids)
+    passes = []                                  # (worker, graph) of each pass that projected
+
+    def projector(name):
+        proj = FalkorProjector(graph_client_factory=FakeFalkor())
+        locked = proj._project_graph_locked
+
+        async def project(graph_id, **kw):
+            if graph_id in gids:
+                await asyncio.sleep(0.3)         # long enough that one worker can't take them all
+            out = await locked(graph_id, **kw)
+            if graph_id in gids and not out.get("noop"):
+                passes.append((name, graph_id))
+            return out
+
+        proj._project_graph_locked = project
+        return proj
+
+    workers = [ProjectionWorker(projector(name), poll_secs=0.2, consumer_name=name,
+                                lanes={"projection"}) for name in ("w1", "w2")]
+    tasks = [asyncio.create_task(w.run()) for w in workers]
+    try:
+        if await _redis_ok():
+            for gid in gids:
+                await nudge_projection(gid)
+        deadline = time.monotonic() + 60
+        while [await _watermark(g) for g in gids] != [2] * len(gids):
+            assert time.monotonic() < deadline, "the graphs did not all land"
+            await asyncio.sleep(0.2)
+    finally:
+        for w in workers:
+            w.stop()
+        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 60)
+    assert sorted(g for _, g in passes) == sorted(gids), passes      # each projected once
+    assert {w for w, _ in passes} == {"w1", "w2"}, passes            # by both workers
+    await close_broker_redis()
+    await db.dispose_engine()
+
+
+@pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"), reason="set GRAPHVER_E2E=1 + a live Postgres to run")
+def test_two_workers_share_the_graphs_and_project_each_once(monkeypatch):
+    from backend.app.services.versioning import config
+
+    async def idle(self):
+        await self._stop.wait()
+
+    monkeypatch.setattr(config, "PROJECTION_CONCURRENCY", 3)
+    # The lane's other loops act on every graph in the store; this test is about the projection.
+    for loop in ("_sweep_loop", "_capacity_loop", "_liveness_loop", "_retire_loop", "_tell_loop",
+                 "_heads_identity_loop"):
+        monkeypatch.setattr(ProjectionWorker, loop, idle)
+    asyncio.run(_two_workers())
 
 
 if __name__ == "__main__":
