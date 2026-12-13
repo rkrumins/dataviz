@@ -155,6 +155,10 @@ Whichever identifier an import names:
   `prop.<name>` cell removes that property.
 - **A row an export wrote carries `baseVersion`**, and is merged three ways with what changed since
   the export: only the cells you changed apply.
+- **A view package's row also carries `priorVersions`**: the item's versions at the View's earlier
+  packages, newest first. Where the target holds none of the row's `baseVersion` but holds one of
+  these (it imported that package) and has changed the item since, the row merges from it the same
+  way: the source's changes apply, and the target's own are kept.
 - **A row that changes nothing writes nothing**: no version, no commit.
 
 An **edge** is matched by its own `entity_id` (an export's) or by its two ends and its type. A
@@ -229,6 +233,7 @@ object, one per node or edge. CSV and TSV files start with a UTF-8 byte-order ma
 | `entity_id` | both | The item's platform id. It is the item: leave it as exported |
 | `urn` | node | The node's urn: its name in the system it came from, or its id when it was given none |
 | `baseVersion` | both | The version the export wrote the row at (a content hash): the base of the three-way merge |
+| `priorVersions` | both | A view package's only: the item's versions at the View's earlier packages (content hashes), newest first. Where the target took one of them and changed the item since, the base of the merge in place of `baseVersion`. An import reads it from NDJSON or JSON |
 | `entityType`, `displayName`, `qualifiedName`, `description`, `sourceSystem`, `layerAssignment`, `tags` | node | The node's own fields. `tags` is a list, or one comma-separated cell |
 | `edgeType`, `confidence` | edge | The edge's type, and an optional confidence from 0 to 1 |
 | `source_entity_id`, `target_entity_id` | edge | Its ends' entity ids |
@@ -1060,6 +1065,7 @@ dropped in silence. The reasons below are the ones the API gives.
 | A qualified name several items carry, a key field several hold, or a unique field's value another holds | Refused | `duplicate_value` |
 | The item changed since the export, in a cell you changed too | Refused; your other rows apply | `changed_since_export`: *"changed since you exported it: description — export again, or clear baseVersion to overwrite"* |
 | A delete row of an item changed since the export | Refused | `changed_since_export`: *"changed since you exported it — export again, or clear baseVersion to delete it anyway"* |
+| A view package's row whose item the target and the source both changed since the target last took it, in the same field | Refused; the target keeps its value | `changed_since_export`: *"changed both here and where this file was made since it last arrived: description — change it here, or in the source and promote again"* |
 | A delete row that names nothing the identifier reads: by `prop.external_id`, one with only a urn | Refused: what it would delete can't be told | `no_key` |
 | An edge end that names no node | Refused | `end_not_found`: *"its target urn:svc:ledger_v2 names no node the graph holds or the file makes"* |
 | An edge row kept in a file that deletes one of its nodes | Refused when the import runs. The dry run doesn't catch it | `end_not_found`, as above |

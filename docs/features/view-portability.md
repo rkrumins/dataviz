@@ -381,7 +381,9 @@ download is named for the package.
    `POST …/packages/{uploadId}/data/preview`, with the same body, answers what the import would do
    there (the dry run of `…/imports/validate`), writing nothing; past one window of rows it answers
    `{tooLarge: true}`. A view's package also carries the containers above the view's entities, as
-   `_op: "ensure"` rows: the target creates one it lacks and leaves one it has as it is.
+   `_op: "ensure"` rows: the target creates one it lacks and leaves one it has as it is. Each of
+   its rows names the item's versions at the view's earlier packages (`priorVersions`), so a
+   target that took one and changed the item since merges from it and keeps its own changes.
    The job reads the data from the upload where it is. Each target gets its own draft and job;
    asking again for the same target returns its job, or, when that job failed, queues it again to
    resume into the same draft. 409 until the package is checked; 410 `upload_expired` once the
