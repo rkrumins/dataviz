@@ -280,6 +280,52 @@ async def _version_scopes(view_id: str, numbers, workspace_id: Optional[str],
     return out
 
 
+async def _made_at(graph_id: str, main_branch_id: str,
+                   alive: Dict[str, Dict[str, Any]]) -> Dict[str, int]:
+    """The commit on this graph's ``main`` that made each ``alive`` entity's version now (its
+    winner's), where that is where it was made; left out where it isn't known (a fork's base made
+    it, or a draft): what an earlier package may have held differently is then read."""
+    from sqlalchemy import select
+
+    from backend.app.services.versioning import db as graphver_db
+    from backend.app.services.versioning.models import EdgeVersionORM, NodeVersionORM
+
+    out: Dict[str, int] = {}
+    async with graphver_db.graphver_session() as s:
+        for kind, model in (("node", NodeVersionORM), ("edge", EdgeVersionORM)):
+            of = {w.version_id: eid for eid, w in alive[kind].items()
+                  if w.version_id and w.graph_id == graph_id}
+            ids = list(of)
+            for i in range(0, len(ids), _REMOVALS_CHUNK):
+                for vid, seq, branch in (await s.execute(
+                        select(model.id, model.commit_seq, model.branch_id)
+                        .where(model.graph_id == graph_id, model.id.in_(ids[i:i + _REMOVALS_CHUNK])))).all():
+                    if branch == main_branch_id:
+                        out[of[vid]] = seq
+    return out
+
+
+async def _priors(graph_id: str, now, scopes: List[Tuple[int, Dict[str, Any]]], snaps: Dict[int, Any],
+                  held_at: Dict[int, Dict[str, List[str]]],
+                  alive: Dict[str, Dict[str, Any]]) -> Dict[str, List[str]]:
+    """``{entity id: [content hash, …]}``: each live entity's versions at the view's earlier
+    packages (``scopes``, newest first), other than the one it has now, newest first. An entity
+    whose version now was made at or before a package's commit had that version then, so each
+    package is read only for what changed after it."""
+    made = await _made_at(graph_id, now.main_branch_id, alive)
+    priors: Dict[str, List[str]] = {}
+    for seq, _scope in scopes:
+        for kind in ("node", "edge"):
+            ids = [e for e in held_at[seq][kind] if e in alive[kind] and made.get(e, seq + 1) > seq]
+            for i in range(0, len(ids), _REMOVALS_CHUNK):
+                for eid, w in (await snaps[seq].lookup_live(kind, ids[i:i + _REMOVALS_CHUNK])).items():
+                    if w.content_hash and w.content_hash != alive[kind][eid].content_hash:
+                        seen = priors.setdefault(eid, [])
+                        if w.content_hash not in seen:
+                            seen.append(w.content_hash)
+    return priors
+
+
 class PackageExport:
     """A view package's export job, around the data ``ExportWorker`` writes: the views first (phase
     ``bundle``), then the data, streamed into the package as it is read (phase ``data``)."""
@@ -342,39 +388,61 @@ class PackageExport:
     def summary(self, size: int) -> Dict[str, Any]:
         return {"fileName": self._options.get("fileName"), "bytes": size, "bundleHash": self._bundle_hash}
 
-    async def removals(self, job_id: str, graph_id: str, now) -> Tuple[bytes, Dict[str, int]]:
-        """What this view's earlier packages from this graph held that ``now`` (the state this one
-        exports) no longer holds alive: deleted since. Each as a delete row, as the newest of those
-        packages wrote it (``baseVersion`` included, so an import refuses to remove what its target
-        changed since), for the removals part. What the view only stopped holding, but the graph
-        still has, is never among them; nor is a relationship one of whose ends is (it goes with
-        that end). Only a one-view package of its view's data; ``(b"", {})`` for any other, or
-        before its view's first package. The :data:`EARLIER_PACKAGES` newest earlier packages are
-        read, each at the commit it was pinned to, with the scope its version gave."""
+    async def earlier(self, job_id: str, graph_id: str,
+                      now) -> Tuple[bytes, Dict[str, int], Dict[str, List[str]]]:
+        """What this view's earlier packages from this graph tell this one, read in one pass:
+        ``(removals, their counts, priors)``.
+
+        Removals: what those packages held that ``now`` (the state this one exports) no longer
+        holds alive: deleted since. Each as a delete row, as the newest of those packages wrote it
+        (``baseVersion`` included, so an import refuses to remove what its target changed since),
+        for the removals part. What the view only stopped holding, but the graph still has, is
+        never among them; nor is a relationship one of whose ends is (it goes with that end).
+
+        Priors: ``{entity id: [content hash, …]}``, newest first, each entity's version at those
+        packages: what a target that imported one of them holds, so an import there can merge from
+        it and keep the target's own edits (``priorVersions``).
+
+        Only a one-view package of its view's data; ``(b"", {}, {})`` for any other, or before its
+        view's first package. The :data:`EARLIER_PACKAGES` newest earlier packages are read, each
+        at the commit it was pinned to, with the scope its version gave."""
         views = self._options.get("views") or []
         if self._options.get("scope") != "view" or len(views) != 1:
-            return b"", {}
+            return b"", {}, {}
         scopes = await _earlier_scopes(job_id, graph_id, views[0]["viewId"], self._ws, self._ds)
         if not scopes:
-            return b"", {}
+            return b"", {}, {}
         from backend.app.services.versioning.import_export import stream
         from backend.app.services.versioning.import_export.snapshot import open_snapshot
 
         held: Dict[str, Tuple[str, int]] = {}          # entity id -> (kind, the newest seq that held it)
+        snaps: Dict[int, Any] = {}
+        held_at: Dict[int, Dict[str, List[str]]] = {}  # seq -> what the view held then, by kind
         for seq, scope in scopes:                     # newest first
-            then = await open_snapshot(graph_id=graph_id, as_of_seq=seq)
+            then = snaps[seq] = await open_snapshot(graph_id=graph_id, as_of_seq=seq)
             keep = (await stream.view_entities(then, scope))["keep"]
-            for eid in keep:
-                held.setdefault(eid, ("node", seq))
-            for eid in await then.edge_ids_between(keep, keep):
-                held.setdefault(eid, ("edge", seq))
-        gone: Dict[str, List[str]] = {"node": [], "edge": []}
+            held_at[seq] = {"node": list(keep), "edge": list(await then.edge_ids_between(keep, keep))}
+            for kind, ids in held_at[seq].items():
+                for eid in ids:
+                    held.setdefault(eid, (kind, seq))
+        alive: Dict[str, Dict[str, Any]] = {"node": {}, "edge": {}}
         for kind in ("node", "edge"):
             ids = [e for e, (k, _) in held.items() if k == kind]
             for i in range(0, len(ids), _REMOVALS_CHUNK):
-                chunk = ids[i:i + _REMOVALS_CHUNK]
-                alive = await now.lookup_live(kind, chunk)
-                gone[kind] += [e for e in chunk if e not in alive]
+                alive[kind].update(await now.lookup_live(kind, ids[i:i + _REMOVALS_CHUNK]))
+        priors = await _priors(graph_id, now, scopes, snaps, held_at, alive)
+        removals, counts = await self._removals(graph_id, held, alive)
+        return removals, counts, priors
+
+    async def _removals(self, graph_id: str, held: Dict[str, Tuple[str, int]],
+                        alive: Dict[str, Dict[str, Any]]) -> Tuple[bytes, Dict[str, int]]:
+        """The removals part: what ``held`` names that isn't ``alive`` now (:meth:`earlier`)."""
+        from backend.app.services.versioning.import_export import stream
+        from backend.app.services.versioning.import_export.snapshot import open_snapshot
+
+        gone: Dict[str, List[str]] = {
+            kind: [e for e, (k, _) in held.items() if k == kind and e not in alive[kind]]
+            for kind in ("node", "edge")}
         if not gone["node"] and not gone["edge"]:
             return b"", {}
         gone_nodes = set(gone["node"])

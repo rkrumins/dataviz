@@ -119,6 +119,11 @@ def normalize(raw: Dict[str, Any], kind: str, *, native: bool = False) -> Dict[s
     out["entity_id"] = str(raw.get("entity_id") or "").strip()
     if not _blank(raw.get("baseVersion")):
         out["baseVersion"] = _clean(raw["baseVersion"])
+    priors = raw.get("priorVersions")
+    if isinstance(priors, list):
+        priors = [str(h).strip() for h in priors if isinstance(h, str) and h.strip()]
+        if priors:
+            out["priorVersions"] = priors
     if native and isinstance(raw.get("payload"), dict):
         _expand_payload(out, raw, kind)
         return out

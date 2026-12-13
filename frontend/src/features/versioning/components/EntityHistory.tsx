@@ -33,6 +33,7 @@ import { actorName } from '../model/branchVocab'
 import { kindMeta } from '../model/commitKind'
 import { EntityDiff } from './EntityDiff'
 import { ChangeSummary } from './ChangeSummary'
+import { FromDraft } from './FromDraft'
 
 const OP_META: Record<string, { label: string; status: ChangeStatus; Icon: ComponentType<{ className?: string }> }> = {
   create: { label: 'created', status: 'added', Icon: Plus },
@@ -228,6 +229,11 @@ function Revision({ entityId, v, dotCls, userNames, rows, line, onRestore }: {
     entityId, kind, status: op.status, label: entityId, origin: { source: 'commit', commitId: v.commit_id },
   }
   const commitKind = v.commit_kind && SAYS_KIND.has(v.commit_kind) ? kindMeta(v.commit_kind) : null
+  // A published step's draft, when it says more than the message does: a promotion's says where
+  // the entity came from.
+  const draftName = v.source_draft_name?.trim() || null
+  const draftNote = v.source_draft_note?.trim() || null
+  const fromDraft = draftName && draftName !== v.commit_message ? draftName : null
   return (
     <li className="relative">
       <span className={cn('absolute -left-[1.36rem] top-1.5 w-2.5 h-2.5 rounded-full ring-2 ring-canvas-elevated', dotCls)} />
@@ -266,6 +272,9 @@ function Revision({ entityId, v, dotCls, userNames, rows, line, onRestore }: {
           </span>
         )}
       </button>
+      {(fromDraft || draftNote) && (
+        <div className="pl-[18px]"><FromDraft name={fromDraft} note={draftNote} /></div>
+      )}
       {open && (
         <div className="mt-1.5 pl-[18px] space-y-2">
           {line && (

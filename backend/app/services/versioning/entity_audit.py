@@ -306,12 +306,15 @@ async def entity_history_page(
                     model.content_hash.in_(prev_hashes)))).all():
                 prev.setdefault(h, p)
         commits: Dict[str, Tuple[str, Optional[str]]] = {}
+        drafts: Dict[str, Dict[str, Optional[str]]] = {}
         commit_ids = sorted({r.commit_id for r in rows})
         if commit_ids:
-            for cid, ckind, msg in (await s.execute(
-                select(CommitORM.id, CommitORM.kind, CommitORM.message).where(
-                    CommitORM.graph_id == graph_id, CommitORM.id.in_(commit_ids)))).all():
-                commits[cid] = (ckind, msg)
+            found = (await s.execute(
+                select(CommitORM.id, CommitORM.kind, CommitORM.message, CommitORM.source_branch_id).where(
+                    CommitORM.graph_id == graph_id, CommitORM.id.in_(commit_ids)))).all()
+            commits = {c.id: (c.kind, c.message) for c in found}
+            from .service import source_drafts
+            drafts = await source_drafts(s, found)
 
         versions: List[dict] = []
         for r in rows:
@@ -326,6 +329,7 @@ async def entity_history_page(
                 "op": r.op, "content_hash": r.content_hash, "prev_content_hash": r.prev_content_hash,
                 "actor": r.actor, "change_reason": r.change_reason, "created_at": r.created_at,
                 "commit_kind": ckind, "commit_message": message, "changes": changes,
+                "source_draft_name": None, "source_draft_note": None, **drafts.get(r.commit_id, {}),
                 "on_draft": r.branch_id != main_id,
                 "after_branch_point": bool(draft_id) and r.branch_id == main_id and r.commit_seq > base_seq,
             }
