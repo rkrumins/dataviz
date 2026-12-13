@@ -5,6 +5,7 @@
  *     and how many more there are past the first;
  *   - IDs, with a copy button, only for a reader in the Technical view with Show entity IDs on;
  *   - rows that won't apply are listed with why;
+ *   - updates that share no earlier version with the file are counted: their values are set;
  *   - too large to preview, an error with Try again, and loading each say so.
  */
 import { render, screen, within } from '@testing-library/react'
@@ -52,6 +53,18 @@ describe('ImportForecast', () => {
     render(<ImportForecast state={ready(removing)} where="UAT · Sales" />)
     expect(screen.getAllByText('urn:uuid:orders').length).toBeGreaterThan(0)
     expect(screen.getAllByRole('button', { name: /Copy/ }).length).toBeGreaterThan(0)
+  })
+
+  it('says how many entities share no earlier version with the file, and only when some do', () => {
+    const { rerender } = render(<ImportForecast state={ready({ ...removing, unshared: 3 })} where="dev" />)
+    expect(screen.getByText('3 entities share no earlier version with this file')).toBeInTheDocument()
+    expect(screen.getByText(/the file’s values replace what’s here for them/)).toBeInTheDocument()
+
+    rerender(<ImportForecast state={ready({ ...removing, unshared: 1 })} where="dev" />)
+    expect(screen.getByText('1 entity shares no earlier version with this file')).toBeInTheDocument()
+
+    rerender(<ImportForecast state={ready({ ...removing, unshared: 0 })} where="dev" />)
+    expect(screen.queryByText(/no earlier version with this file/)).not.toBeInTheDocument()
   })
 
   it('says when nothing changes', () => {
