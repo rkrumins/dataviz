@@ -44,7 +44,7 @@ _TOP_LEVEL = ("urn", "entityType", "displayName", "description", "tags")
 def node(urn: str, type_: str, name: str, description: Optional[str] = None, *,
          tags: tuple = (), **props: Any) -> dict:
     """A node as the platform's node API answers it."""
-    return {"urn": urn, "entityType": type_, "displayName": name, "description": description,
+    return {"urn": urn, "entityType": type_, "displayName": name, "description": description or "",
             "properties": props, "tags": list(tags)}
 
 
@@ -222,7 +222,9 @@ class GraphPlatform(FakePlatform):
             ends[e["type"]][0].add(g.by_urn[e["source"]]["entityType"])
             ends[e["type"]][1].add(g.by_urn[e["target"]]["entityType"])
         return {
+            # Level 0 for every type, as the platform serves a layer that sets no levels.
             "entityTypes": [{"id": t, "name": name, "pluralName": plural, "description": description,
+                             "hierarchy": {"level": 0},
                              "fields": [{"showInNode": True, **f} for f in (rest[0] if rest else [])]}
                             for t, (name, plural, description, *rest) in g.types.items()],
             "relationshipTypes": [{

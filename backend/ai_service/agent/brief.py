@@ -188,6 +188,8 @@ def hierarchy_chains(schema: Optional[dict], limit: int = 3,
         return []
     level = {str(et["id"]): et.get("level") for et in schema.get("entityTypes") or []
              if isinstance(et.get("level"), (int, float))}
+    if len(set(level.values())) < 2:
+        level = {}      # one level for every type: the layer set none (the platform serves 0)
     live = {t for t, n in (present or {}).items() if n}
 
     def usable(t: str) -> bool:

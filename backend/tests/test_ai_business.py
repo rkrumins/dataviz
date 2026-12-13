@@ -125,7 +125,7 @@ async def test_a_check_pointing_at_a_table_does_not_make_it_an_end(world):
     # Columns sit with their tables, and the flow is read from where it begins.
     assert [t["label"] for t in overview["stages"][0]["types"]] == ["Columns", "Datasets"]
     checked = next(c for c in overview["coverage"] if c["key"] == "checked")
-    assert checked["count"] == 1 and checked["note"] == "1 checks"
+    assert checked["count"] == 1 and checked["note"] == "1 check"
 
 
 def test_a_reading_relationship_is_backwards_only_when_its_readers_flow_nowhere_else():
@@ -467,7 +467,20 @@ async def test_a_generic_graph_flows_by_kind_not_by_node(world):
     assert names(overview["starts"]["items"]) == ["gl_entries"]
     assert names(overview["ends"]["items"]) == ["Revenue dashboard"]
     checked = next(c for c in overview["coverage"] if c["key"] == "checked")
-    assert checked["note"] == "1 checks"          # the Test node, by its kind
+    assert checked["note"] == "1 check"           # the Test node, by its kind
+
+
+async def test_checks_are_not_counted_before_they_can_be_told_apart(world):
+    """Before the kind is confirmed, a Test is a Node like any other."""
+    overview = card(await ask(world, NESTED, ("explain_view", {}), remember=False), "overview")
+    assert "note" not in next(c for c in overview["coverage"] if c["key"] == "checked")
+
+
+async def test_an_empty_description_is_no_description(world):
+    """A node loaded without a description is stored with an empty one."""
+    overview = card(await ask(world, NESTED, ("explain_view", {})), "overview")
+    described = next(c for c in overview["coverage"] if c["key"] == "described")
+    assert (described["count"], described["of"]) == (11, 23)
 
 
 async def test_a_generic_graph_without_flow_shows_how_its_kinds_nest(world):

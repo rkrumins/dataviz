@@ -498,7 +498,8 @@ async def _overview(ctx: ToolContext, target) -> tuple[dict, dict]:
     has_flow = bool(g.lineage_edge_types)
     starts, ends = _starts(is_check if follows else None), _ends(is_check if follows else None)
     items = [{"id": "all", "predicate": {"kind": "all"}},
-             {"id": "described", "predicate": {"kind": "hasProperty", "key": "description"}}]
+             # Not hasProperty: a node loaded without a description is stored with an empty one.
+             {"id": "described", "predicate": {"kind": "property", "key": "description", "op": "isNotEmpty"}}]
     owned = _or(has_any(owner_keys),
                 {"kind": "related", "axis": "neighbor", "edgeTypes": owned_links} if owned_links and follows else None)
     if owned:
@@ -592,8 +593,9 @@ async def _overview(ctx: ToolContext, target) -> tuple[dict, dict]:
     if any(i["id"] == "owned" for i in items):
         coverage.append({"key": "owned", "label": "Have an owner", "count": n("owned"), "of": total})
     if any(i["id"] == "checked" for i in items):
+        checks = n("checks")
         coverage.append({"key": "checked", "label": "Are checked", "count": n("checked"), "of": total,
-                         "note": f"{n('checks') or 0:,} checks"})
+                         **({"note": f"{checks:,} check{'' if checks == 1 else 's'}"} if is_check else {})})
     if timing_keys:
         coverage.append({"key": "timed", "label": "Record a schedule or time limit", "count": n("timed"),
                          "of": total})

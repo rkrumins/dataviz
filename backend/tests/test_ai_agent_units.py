@@ -285,6 +285,13 @@ def test_hierarchy_chains_follow_levels_and_what_holds_entities():
     assert all(c[:2] != ["platform", "system"] for c in chains)        # never sideways across a level
 
 
+def test_hierarchy_chains_ignore_levels_a_layer_never_set():
+    # The platform serves level 0 for a type whose semantic layer gives none.
+    schema = {"entityTypes": [{"id": "rootNode", "level": 0, "canContain": ["node"]},
+                              {"id": "node", "level": 0, "canContain": ["node"]}]}
+    assert B.hierarchy_chains(schema, present={"rootNode": 2, "node": 21}) == [["rootNode", "node"]]
+
+
 def test_kinds_of_thing_are_read_through_the_type_property():
     out = P.rewrite_types({"kind": "group", "op": "and", "children": [
         {"kind": "entityType", "op": "in", "values": ["table", "Node"]},
