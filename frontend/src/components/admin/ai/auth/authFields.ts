@@ -124,13 +124,28 @@ const CONFIG: Record<string, Record<string, FieldMeta>> = {
         },
         username: { label: 'Username', placeholder: 'svc-assistant', hint: 'Fills {{username}}.' },
         clientId: { label: 'Client ID', placeholder: 'assistant', hint: 'Fills {{clientId}}.' },
+        tokenFrom: {
+            label: 'The token is', kind: 'select', initial: 'json',
+            options: [
+                { value: 'json', label: 'In the JSON answer' },
+                { value: 'text', label: 'The whole answer' },
+                { value: 'header', label: 'In a response header' },
+            ],
+        },
         tokenPath: {
             label: 'Token in the answer', initial: 'access_token', placeholder: 'access_token',
             hint: 'A dotted path into the JSON answer: access_token, data.token, result[0].value.',
+            showIf: c => (c.tokenFrom ?? 'json') === 'json',
+        },
+        tokenResponseHeader: {
+            label: 'Response header', required: true, placeholder: 'X-Auth-Token',
+            hint: 'The header of the answer that holds the token. A “Bearer ” before it is dropped.',
+            showIf: c => c.tokenFrom === 'header',
         },
         expiresPath: {
             label: 'Lifetime in the answer', initial: 'expires_in', keepEmpty: true, placeholder: 'expires_in',
-            hint: 'Seconds until the token expires. Leave empty when the answer has none; the default lifetime applies.',
+            hint: 'Seconds to live, a Unix time or an ISO date. Leave empty when the answer has none: a JWT’s own expiry is used, else the default lifetime.',
+            showIf: c => c.tokenFrom !== 'text',
         },
         tokenHeader: { label: 'Send the token in', initial: 'Authorization', placeholder: 'Authorization' },
         tokenPrefix: {
@@ -149,6 +164,19 @@ const SECRETS: Record<string, FieldMeta> = {
     token: { label: 'Token' },
     password: { label: 'Password' },
     clientSecret: { label: 'Client secret' },
+    clientCertificate: {
+        label: 'Client certificate', placeholder: '-----BEGIN CERTIFICATE-----…',
+        hint: 'PEM, with any intermediate certificates after it. Line breaks are optional.',
+    },
+    clientKey: { label: 'Its private key', placeholder: '-----BEGIN PRIVATE KEY-----…', hint: 'PEM.' },
+    clientKeyPassword: { label: 'Key password', hint: 'Only when the key is encrypted.' },
+}
+
+/** The secrets of a client certificate: any method may carry one, so they are shown apart. */
+export const CLIENT_CERT_SECRETS = ['clientCertificate', 'clientKey', 'clientKeyPassword'] as const
+
+export function isClientCertSecret(name: string): boolean {
+    return (CLIENT_CERT_SECRETS as readonly string[]).includes(name)
 }
 
 const SECRET_HINTS: Record<string, Record<string, string>> = {

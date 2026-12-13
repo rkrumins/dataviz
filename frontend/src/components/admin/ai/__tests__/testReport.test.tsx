@@ -12,7 +12,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Connection, TestReport } from '@/services/aiAdminService'
 import { TestReportView } from '../connections/TestReportView'
 import { ConnectionsTab } from '../connections/ConnectionsTab'
-import { capabilityBadges } from '../connections/connectionFormat'
+import { capabilityBadges, detailText } from '../connections/connectionFormat'
 
 const { svc, notify } = vi.hoisted(() => ({
     svc: { listConnections: vi.fn(), getSettings: vi.fn(), testConnection: vi.fn(), deleteConnection: vi.fn(), authTypes: vi.fn() },
@@ -57,6 +57,14 @@ describe('the test report', () => {
         expect(within(items[1]).getByLabelText('Failed')).toBeInTheDocument()
         expect(items[2]).toHaveTextContent('Makes embeddings')
         expect(within(items[2]).getByLabelText('Passed')).toBeInTheDocument()
+    })
+
+    it('says how long a signed-in token lives and when it renews', () => {
+        expect(detailText({ lifetimeSeconds: 300, lifetimeFrom: 'answer', renewsAfterSeconds: 240 }))
+            .toBe('The token lives 5 min (as the answer says), renewed after 4 min.')
+        expect(detailText({ lifetimeSeconds: 3000, lifetimeFrom: 'default', renewsAfterSeconds: 2400 }))
+            .toContain('the default lifetime')
+        expect(detailText({ lifetimeSeconds: 90, lifetimeFrom: 'jwt' })).toBe('The token lives 90 s (from the token itself).')
     })
 
     it('sums up what the assistant can do with it', () => {

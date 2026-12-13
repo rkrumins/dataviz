@@ -14,7 +14,7 @@ import {
 } from '@/components/admin/sso/settings/ui'
 import type { AuthType, AuthTypeFields } from '@/services/aiAdminService'
 import {
-    AUTH_TYPES, PLACEHOLDERS, changeAuthType, configMeta, secretMeta,
+    AUTH_TYPES, PLACEHOLDERS, changeAuthType, configMeta, isClientCertSecret, secretMeta,
     type AuthDraft, type FieldMeta,
 } from './authFields'
 
@@ -43,6 +43,56 @@ export function AuthFields({
     })
     const short = shown.filter(f => configMeta(draft.authType, f).kind !== 'json')
     const long = shown.filter(f => configMeta(draft.authType, f).kind === 'json')
+    const methodSecrets = (spec?.secrets ?? []).filter(n => !isClientCertSecret(n))
+    const certSecrets = (spec?.secrets ?? []).filter(isClientCertSecret)
+
+    const renderSecret = (name: string) => {
+        const meta = secretMeta(draft.authType, name)
+        if (draft.secretsClear.includes(name)) {
+            return (
+                <Field key={name} label={meta.label} unlabelled>
+                    <div className="flex items-center gap-2 px-3 py-2 rounded-xl border-2 border-rose-400/40 bg-rose-500/[0.06]">
+                        <span className="flex-1 text-xs text-ink">Removed when you save</span>
+                        <button
+                            type="button"
+                            onClick={() => onChange({
+                                ...draft,
+                                secrets: { ...draft.secrets, [name]: REDACTED },
+                                secretsClear: draft.secretsClear.filter(n => n !== name),
+                            })}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-black/[0.10] dark:border-white/[0.12] text-[11px] text-ink-muted hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                        >
+                            <Undo2 className="w-3 h-3" aria-hidden /> Keep it
+                        </button>
+                    </div>
+                </Field>
+            )
+        }
+        return (
+            <div key={name}>
+                <SecretField
+                    label={meta.label}
+                    hint={meta.hint}
+                    placeholder={meta.placeholder}
+                    value={draft.secrets[name] ?? ''}
+                    onChange={v => setSecret(name, v)}
+                />
+                {draft.secrets[name] === REDACTED && (
+                    <button
+                        type="button"
+                        onClick={() => onChange({
+                            ...draft,
+                            secrets: { ...draft.secrets, [name]: '' },
+                            secretsClear: [...draft.secretsClear, name],
+                        })}
+                        className="mt-1 inline-flex items-center gap-1 text-[11px] text-rose-600 dark:text-rose-400 hover:underline"
+                    >
+                        <Trash2 className="w-3 h-3" aria-hidden /> Remove {meta.label.toLowerCase()}
+                    </button>
+                )}
+            </div>
+        )
+    }
 
     return (
         <div className="space-y-4">
@@ -90,59 +140,28 @@ export function AuthFields({
                             onChange={v => setConfig(f, v)}
                         />
                     ))}
-                    {(spec?.secrets.length ?? 0) > 0 && (
+                    {methodSecrets.length > 0 && (
                         <FieldGrid>
-                            {spec!.secrets.map(name => {
-                                const meta = secretMeta(draft.authType, name)
-                                if (draft.secretsClear.includes(name)) {
-                                    return (
-                                        <Field key={name} label={meta.label} unlabelled>
-                                            <div className="flex items-center gap-2 px-3 py-2 rounded-xl border-2 border-rose-400/40 bg-rose-500/[0.06]">
-                                                <span className="flex-1 text-xs text-ink">Removed when you save</span>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => onChange({
-                                                        ...draft,
-                                                        secrets: { ...draft.secrets, [name]: REDACTED },
-                                                        secretsClear: draft.secretsClear.filter(n => n !== name),
-                                                    })}
-                                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-black/[0.10] dark:border-white/[0.12] text-[11px] text-ink-muted hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
-                                                >
-                                                    <Undo2 className="w-3 h-3" aria-hidden /> Keep it
-                                                </button>
-                                            </div>
-                                        </Field>
-                                    )
-                                }
-                                return (
-                                    <div key={name}>
-                                        <SecretField
-                                            label={meta.label}
-                                            hint={meta.hint}
-                                            placeholder={meta.placeholder}
-                                            value={draft.secrets[name] ?? ''}
-                                            onChange={v => setSecret(name, v)}
-                                        />
-                                        {draft.secrets[name] === REDACTED && (
-                                            <button
-                                                type="button"
-                                                onClick={() => onChange({
-                                                    ...draft,
-                                                    secrets: { ...draft.secrets, [name]: '' },
-                                                    secretsClear: [...draft.secretsClear, name],
-                                                })}
-                                                className="mt-1 inline-flex items-center gap-1 text-[11px] text-rose-600 dark:text-rose-400 hover:underline"
-                                            >
-                                                <Trash2 className="w-3 h-3" aria-hidden /> Remove {meta.label.toLowerCase()}
-                                            </button>
-                                        )}
-                                    </div>
-                                )
-                            })}
+                            {methodSecrets.map(name => renderSecret(name))}
                         </FieldGrid>
                     )}
-                    {shown.length === 0 && !spec?.secrets.length && (
+                    {shown.length === 0 && methodSecrets.length === 0 && (
                         <p className="text-xs text-ink-muted">Nothing to fill in for this method.</p>
+                    )}
+                    {certSecrets.length > 0 && (
+                        <details
+                            className="group rounded-xl border border-black/[0.08] dark:border-white/[0.10] px-3 py-2"
+                            open={certSecrets.some(n => draft.secrets[n] || draft.secretsClear.includes(n))}
+                        >
+                            <summary className="cursor-pointer text-xs font-semibold text-ink">
+                                Client certificate <span className="font-normal text-ink-muted">— only for endpoints that ask for one (mutual TLS)</span>
+                            </summary>
+                            <div className="mt-3">
+                                <FieldGrid>
+                                    {certSecrets.map(name => renderSecret(name))}
+                                </FieldGrid>
+                            </div>
+                        </details>
                     )}
                 </>
             )}

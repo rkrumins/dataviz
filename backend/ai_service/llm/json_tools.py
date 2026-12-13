@@ -96,6 +96,13 @@ class JsonToolProtocol:
     def model_for(self, role: str) -> str:
         return self._inner.model_for(role)
 
+    @property
+    def mints_tokens(self) -> bool:
+        return bool(getattr(self._inner, "mints_tokens", False))
+
+    async def sign_in(self) -> dict:
+        return await self._inner.sign_in()
+
     async def complete(self, request: CompletionRequest) -> CompletionResult:
         if not request.tools or request.tool_choice == "none":
             return await self._inner.complete(request)

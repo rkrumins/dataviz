@@ -24,6 +24,20 @@ the adapter retries once with fresh credentials.
 
 Minted tokens are cached per connection, refreshed at 80% of their life by
 one caller at a time, and dropped when the endpoint answers 401.
+
+* **Lifetime.** The answer's expiry may be seconds to live, a Unix time (in
+  seconds or milliseconds) or an ISO-8601 time; with none, a JWT's own ``exp``
+  is read, and only then ``defaultTtlSeconds`` applies.
+* **Refusals.** A sign-in the token endpoint refuses is held for a minute and a
+  failed one (down, slow) for five seconds: every caller meanwhile gets the
+  same error, so a wrong or expired service-account password costs one failed
+  login a minute, not one per question. Its ``error`` / ``error_description``
+  is shown, with any secret masked.
+* **Where the token is.** ``tokenFrom``: in the JSON answer (``tokenPath``),
+  the whole answer, or a response header (``tokenResponseHeader``).
+* **Client certificates.** Any method may also carry ``clientCertificate``,
+  ``clientKey`` and ``clientKeyPassword`` (``CLIENT_CERT_SECRETS``), presented
+  to the model and token endpoints alike for mutual TLS.
 """
 from __future__ import annotations
 

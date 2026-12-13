@@ -2,6 +2,7 @@
 import type { Capabilities } from '@/services/aiAdminService'
 
 export const CHECK_LABELS: Record<string, string> = {
+    'sign-in': 'Signs in',
     answer: 'Answers a question',
     tools: 'Calls a tool',
     embeddings: 'Makes embeddings',
@@ -27,9 +28,31 @@ export function capabilityBadges(c: Capabilities | undefined): { label: string; 
 }
 
 /** A check's detail: a sentence as it came, or what came back as "key: value". */
+const LIFETIME_FROM: Record<string, string> = {
+    answer: 'as the answer says',
+    jwt: 'from the token itself',
+    default: 'the default lifetime — the answer gives none',
+}
+
+function duration(seconds: number): string {
+    if (seconds < 120) return `${seconds} s`
+    if (seconds < 7200) return `${Math.round(seconds / 60)} min`
+    return `${Math.round(seconds / 3600)} h`
+}
+
+/** A sign-in check's detail: how long the token lives, where that came from, when it renews. */
+function signInText(d: { lifetimeSeconds: number; lifetimeFrom?: string; renewsAfterSeconds?: number }): string {
+    const from = LIFETIME_FROM[d.lifetimeFrom ?? ''] ?? ''
+    const renews = d.renewsAfterSeconds ? `, renewed after ${duration(d.renewsAfterSeconds)}` : ''
+    return `The token lives ${duration(d.lifetimeSeconds)}${from ? ` (${from})` : ''}${renews}.`
+}
+
 export function detailText(detail: unknown): string {
     if (detail == null) return ''
     if (typeof detail === 'string') return detail
+    if (typeof detail === 'object' && typeof (detail as { lifetimeSeconds?: unknown }).lifetimeSeconds === 'number') {
+        return signInText(detail as { lifetimeSeconds: number })
+    }
     if (typeof detail === 'object') {
         return Object.entries(detail as Record<string, unknown>)
             .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)

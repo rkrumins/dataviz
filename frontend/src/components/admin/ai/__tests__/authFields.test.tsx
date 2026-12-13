@@ -89,6 +89,39 @@ describe('fields follow the sign-in method', () => {
         expect(screen.queryByRole('textbox', { name: 'Request body' })).not.toBeInTheDocument()
     })
 
+    it('asks where the token is, and only for the fields that place applies to', async () => {
+        const fields: AuthTypeFields = {
+            ...FIELDS,
+            token_mint: { ...FIELDS.token_mint, config: [...FIELDS.token_mint.config, 'tokenFrom', 'tokenResponseHeader'] },
+        }
+        mount(emptyAuth('token_mint'), fields)
+        expect(screen.queryByLabelText(/^Response header/)).not.toBeInTheDocument()
+        await userEvent.selectOptions(screen.getByLabelText(/^The token is/), 'header')
+        expect(screen.getByLabelText(/^Response header/)).toBeInTheDocument()
+        expect(screen.queryByLabelText(/^Token in the answer/)).not.toBeInTheDocument()
+        await userEvent.selectOptions(screen.getByLabelText(/^The token is/), 'text')
+        expect(screen.queryByLabelText(/^Lifetime in the answer/)).not.toBeInTheDocument()
+        const sent = authInput(latest, fields).authConfig
+        expect(sent.tokenFrom).toBe('text')
+        expect(sent).not.toHaveProperty('tokenPath')
+        expect(sent).not.toHaveProperty('tokenResponseHeader')
+    })
+
+    it('keeps a client certificate apart from the method’s own secrets, closed until used', () => {
+        const fields: AuthTypeFields = {
+            ...FIELDS,
+            api_key: { ...FIELDS.api_key, secrets: ['apiKey', 'clientCertificate', 'clientKey', 'clientKeyPassword'] },
+        }
+        mount(authDraftFrom('api_key', {}, { apiKey: { configured: true } }), fields)
+        const section = screen.getByText(/^Client certificate/, { selector: 'summary' }).closest('details')!
+        expect(section.open).toBe(false)
+        expect(within(section).getByLabelText(/^Its private key/)).toBeInTheDocument()
+
+        mount(authDraftFrom('api_key', {}, { clientCertificate: { configured: true }, clientKey: { configured: true } }), fields)
+        const opened = screen.getAllByText(/^Client certificate/, { selector: 'summary' }).at(-1)!.closest('details')!
+        expect(opened.open).toBe(true)
+    })
+
     it('renders a field the server adds, named by its key, and offers only the methods the server knows', () => {
         const withoutBearer = Object.fromEntries(Object.entries(FIELDS).filter(([k]) => k !== 'bearer'))
         mount(emptyAuth('basic'), { ...withoutBearer, basic: { config: ['username', 'realm'], secrets: ['password'] } })

@@ -17,7 +17,7 @@ import httpx
 from backend.common import credential_crypto
 
 from .auth import build_auth
-from .egress import GuardedClient
+from .egress import GuardedClient, client_tls
 from .json_tools import JsonToolProtocol
 from .openai_compatible import OpenAICompatibleProvider
 from .types import Capabilities, CompletionRequest, CompletionResult, LlmError, StreamEvent
@@ -88,7 +88,8 @@ def build_provider(
 ) -> CompletionProvider:
     if spec.kind not in KINDS:
         raise LlmError("not_configured", f"Connections of kind {spec.kind!r} are not supported.")
-    http = GuardedClient(allow_hosts=allow_hosts, timeout=timeout, transport=transport)
+    http = GuardedClient(allow_hosts=allow_hosts, timeout=timeout, transport=transport,
+                         client_tls=client_tls(spec.secrets or {}))
     auth = build_auth(spec.auth_type, spec.auth_config, spec.secrets, http)
     provider = OpenAICompatibleProvider(
         base_url=spec.base_url, auth=auth, http=http, models=spec.models,

@@ -27,7 +27,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.common import credential_crypto
 from backend.common.credential_crypto import REDACTION_MARKER
 
-from .llm.auth import AUTH_TYPES, describe_auth_fields
+from .llm.auth import AUTH_TYPES, SECRET_FIELDS, describe_auth_fields
+from .llm.egress import client_tls
 from .llm.provider import KINDS, CompletionProvider, build_provider, spec_from_row
 from .llm.types import ChatMessage, CompletionRequest, LlmError, ToolSpec
 from .models import AiLlmConnectionORM
@@ -56,7 +57,6 @@ class ConnectionInput(BaseModel):
 #: Headers a connection may not set for itself: they are the sign-in's, or
 #: the transport's.
 _RESERVED_HEADERS = frozenset({"authorization", "host", "content-length", "cookie"})
-_SECRET_NAMES = frozenset({"apiKey", "token", "password", "clientSecret"})
 
 
 def _loads(raw: Optional[str], default):
@@ -77,7 +77,7 @@ def public(row: AiLlmConnectionORM) -> dict[str, Any]:
         "authType": row.auth_type,
         "authConfig": _loads(row.auth_config, {}),
         # Which secrets are set — never their values.
-        "secrets": {name: {"configured": bool(secrets.get(name))} for name in sorted(_SECRET_NAMES)
+        "secrets": {name: {"configured": bool(secrets.get(name))} for name in sorted(SECRET_FIELDS)
                     if name in secrets},
         "extraHeaders": _loads(row.extra_headers, {}),
         "options": _loads(row.options, {}),
@@ -119,6 +119,10 @@ def _validate(merged: dict[str, Any]) -> None:
         raise ConnectionInvalid(f"{auth_type} does not use the secrets {sorted(secret_keys)}.")
     if merged["authConfig"].get("tokenUrl"):
         _check_url(str(merged["authConfig"]["tokenUrl"]), "tokenUrl")
+    try:
+        client_tls(merged["secrets"])
+    except LlmError as exc:
+        raise ConnectionInvalid(str(exc)) from exc
     bad_headers = {h for h in merged["extraHeaders"] if h.lower() in _RESERVED_HEADERS}
     if bad_headers:
         raise ConnectionInvalid(f"extraHeaders may not set {sorted(bad_headers)}.")
@@ -315,6 +319,9 @@ async def probe(provider: CompletionProvider) -> dict[str, Any]:
         vectors = await provider.embed(["connection test"])
         return {"dimensions": len(vectors[0])}
 
+    if getattr(provider, "mints_tokens", False) and not await _check("sign-in", provider.sign_in()):
+        report["capabilities"] = {}
+        return report
     answered = await _check("answer", _answer())
     tools_ok = await _check("tools", _tools()) if answered else False
     embeds = None

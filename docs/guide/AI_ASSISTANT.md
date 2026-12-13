@@ -159,7 +159,21 @@ Any endpoint that speaks the OpenAI Chat Completions API works: OpenAI, Azure Op
 
 For **Azure OpenAI**, the **Azure** preset sets the path `/openai/deployments/{model}/chat/completions` and the `api-version` query parameter; the model names are your deployment names. Secrets are stored encrypted and never shown again; leave a secret's field as it is to keep it.
 
-**Test connection** checks three things: that it answers, that it can call tools (if not, the assistant uses a strict JSON protocol with it instead), and that it can embed.
+**Test connection** checks that it signs in (for a token method: how long the token lives and when it is renewed), that it answers, that it can call tools (if not, the assistant uses a strict JSON protocol with it instead), and that it can embed.
+
+#### Signing in as a service account
+
+When your gateway wants a short-lived bearer token from your identity provider in exchange for a service account's username and password, choose **Token from a sign-in endpoint**:
+
+1. **Token URL**: where the token is requested, for example `https://login.example.com/oauth2/token`.
+2. **Username**: the service account. **Password**: its password.
+3. **Request body**: for an OAuth password grant, set **Body format** to *Form* and the body to `{"grant_type": "password", "username": "{{username}}", "password": "{{password}}", "client_id": "{{clientId}}", "scope": "llm"}`. For a custom endpoint, write the body it expects.
+4. **The token is**: in the JSON answer (at `access_token` by default), the whole answer, or a response header such as `X-Auth-Token`.
+5. **Lifetime in the answer**: `expires_in` by default. Seconds to live, a Unix time and an ISO date all work. With none, a JWT's own expiry is used, then **Default lifetime**.
+
+The token is fetched once and shared by every question until 80% of its life has passed, then renewed. If the endpoint refuses the password, the refusal is remembered for a minute, so a wrong or expired password costs one failed login a minute rather than one per question, and won't lock the account. **Test connection** shows the endpoint's reason, for example *invalid_grant — Password expired*. Saving the connection, or testing it, tries again at once.
+
+If the gateway or the identity provider asks for a client certificate (mutual TLS), open **Client certificate** under any sign-in method and paste the certificate and its private key in PEM.
 
 > **Tip:** An endpoint on your private network must be allowed by an operator first: they list its `host:port` in `AI_EGRESS_ALLOWED_HOSTS`. Cloud metadata and loopback addresses are never reachable.
 

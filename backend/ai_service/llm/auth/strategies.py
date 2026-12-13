@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
+import json
 import logging
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Mapping, Optional, Protocol
 
 import httpx
@@ -20,9 +23,13 @@ AUTH_TYPES = (
     "none", "api_key", "bearer", "basic", "oauth2_client_credentials", "token_mint",
 )
 
+#: A client certificate for endpoints that ask for one (mutual TLS). Any sign-in
+#: method may carry it; it is presented to the model and token endpoints alike.
+CLIENT_CERT_SECRETS = ("clientCertificate", "clientKey", "clientKeyPassword")
+
 #: The names that are secrets wherever they appear: written encrypted, never
 #: returned, never logged.
-SECRET_FIELDS = frozenset({"apiKey", "token", "password", "clientSecret"})
+SECRET_FIELDS = frozenset({"apiKey", "token", "password", "clientSecret", *CLIENT_CERT_SECRETS})
 
 
 class AuthStrategy(Protocol):
@@ -116,12 +123,26 @@ class HeaderAuth:
 # ── Minted tokens ───────────────────────────────────────────────────────
 
 
+#: How long a refused sign-in is remembered. A wrong or expired password then
+#: costs one failed login a minute, not one per question: directories lock a
+#: service account after a handful.
+REFUSED_HOLD_SECONDS = 60.0
+#: How long an endpoint that is down or slow is left alone before the next try.
+UNAVAILABLE_HOLD_SECONDS = 5.0
+#: The shortest lifetime a token is given, whatever its answer says.
+MIN_LIFETIME_SECONDS = 5.0
+
+
 class TokenCache:
     """One minted token, refreshed by one caller at a time.
 
     A token is used until 80% of its life has passed, so a request never
     starts with one about to expire; with no expiry in the answer,
     ``default_ttl`` applies.
+
+    A refused sign-in is held for ``REFUSED_HOLD_SECONDS`` and a failed one
+    (down, slow) for ``UNAVAILABLE_HOLD_SECONDS``: every caller in that time
+    gets the same error without the endpoint being asked again.
     """
 
     def __init__(self, mint, *, default_ttl: float = 3000.0, now=time.monotonic) -> None:
@@ -130,7 +151,10 @@ class TokenCache:
         self._now = now
         self._token: Optional[str] = None
         self._refresh_at = 0.0
+        self._held: Optional[tuple[float, LlmError]] = None
         self._lock = asyncio.Lock()
+        #: The last token's lifetime in seconds, for the connection test.
+        self.lifetime: Optional[float] = None
 
     async def get(self) -> str:
         if self._token and self._now() < self._refresh_at:
@@ -138,10 +162,21 @@ class TokenCache:
         async with self._lock:
             if self._token and self._now() < self._refresh_at:
                 return self._token
-            token, ttl = await self._mint()
-            life = ttl if ttl and ttl > 0 else self._default_ttl
+            if self._held and self._now() < self._held[0]:
+                held = self._held[1]
+                raise LlmError(held.code, str(held), status=held.status)
+            try:
+                token, ttl = await self._mint()
+            except LlmError as exc:
+                hold = REFUSED_HOLD_SECONDS if exc.code == "auth" else (
+                    UNAVAILABLE_HOLD_SECONDS if exc.retryable else 0.0)
+                self._held = (self._now() + hold, exc) if hold else None
+                raise
+            self._held = None
+            life = self._default_ttl if ttl is None else max(MIN_LIFETIME_SECONDS, ttl)
+            self.lifetime = life
             self._token = token
-            self._refresh_at = self._now() + max(1.0, life * 0.8)
+            self._refresh_at = self._now() + life * 0.8
             return token
 
     def invalidate(self) -> None:
@@ -162,16 +197,108 @@ class _MintSpec:
     token_header: str = "Authorization"
     token_prefix: str = "Bearer"
     default_ttl: float = 3000.0
+    #: Where the answer holds the token: ``json`` (at ``token_path``), ``text``
+    #: (the whole body) or ``header`` (``token_response_header``).
+    token_from: str = "json"
+    token_response_header: str = ""
+
+
+TOKEN_SOURCES = ("json", "text", "header")
+
+_UNIX_SECONDS = 1e9   # later than 2001-09-09: a time, not a lifetime
+_UNIX_MILLIS = 1e12
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
+#: OAuth error codes that mean the credentials themselves were refused.
+_OAUTH_REFUSALS = frozenset({"invalid_grant", "invalid_client", "unauthorized_client"})
+
+
+def lifetime_from(value: Any, *, now: Optional[float] = None) -> Optional[float]:
+    """Seconds left on a token, from the expiry an answer gives: a lifetime in
+    seconds, a Unix time in seconds or milliseconds, or an ISO-8601 time —
+    as a number or a string. ``None`` when *value* is none of these."""
+    if value is None or isinstance(value, bool):
+        return None
+    now = time.time() if now is None else now
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            value = float(text)
+        except ValueError:
+            try:
+                when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            return when.timestamp() - now
+    if not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if number >= _UNIX_MILLIS:
+        return number / 1000.0 - now
+    if number >= _UNIX_SECONDS:
+        return number - now
+    return number
+
+
+def jwt_lifetime(token: str, *, now: Optional[float] = None) -> Optional[float]:
+    """Seconds left on a JWT by its ``exp`` claim, read but not verified — it
+    only schedules the renewal. ``None`` when *token* is not a JWT with one."""
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+    except (ValueError, binascii.Error):
+        return None
+    exp = claims.get("exp") if isinstance(claims, dict) else None
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+        return None
+    return float(exp) - (time.time() if now is None else now)
+
+
+def refusal_detail(response: httpx.Response, secrets: Mapping[str, Any] = ()) -> tuple[str, str]:
+    """``(oauth error code, a reason safe to show)`` from a token endpoint's
+    refusal: its ``error``, ``error_description`` or ``message``, with control
+    characters stripped, any secret value masked, at most 200 characters."""
+    try:
+        document = response.json()
+    except ValueError:
+        return "", ""
+    if not isinstance(document, dict):
+        return "", ""
+    code = document.get("error") if isinstance(document.get("error"), str) else ""
+    parts: list[str] = []
+    for key in ("error", "error_description", "message"):
+        value = document.get(key)
+        if isinstance(value, str) and value.strip() and value.strip() not in parts:
+            parts.append(value.strip())
+    reason = _CONTROL.sub(" ", " — ".join(parts))
+    for secret in (secrets.values() if isinstance(secrets, Mapping) else ()):
+        if isinstance(secret, str) and len(secret) >= 4:
+            reason = reason.replace(secret, "[redacted]")
+    return code, reason[:200]
 
 
 class MintedTokenAuth:
     """A token obtained from a token URL, cached, used in a header."""
 
-    def __init__(self, spec: _MintSpec, values: Mapping[str, Any], http) -> None:
+    def __init__(self, spec: _MintSpec, values: Mapping[str, Any], http,
+                 secrets: Mapping[str, Any] = ()) -> None:
         self._spec = spec
         self._values = dict(values)
+        self._secrets = dict(secrets) if isinstance(secrets, Mapping) else {}
         self._http = http
         self._cache = TokenCache(self._mint, default_ttl=spec.default_ttl)
+        #: Where the last token's lifetime came from, for the connection test:
+        #: ``answer``, ``jwt`` or ``default``.
+        self.lifetime_source: Optional[str] = None
+
+    @property
+    def lifetime(self) -> Optional[float]:
+        return self._cache.lifetime
 
     async def _mint(self) -> tuple[str, Optional[float]]:
         spec = self._spec
@@ -189,30 +316,46 @@ class MintedTokenAuth:
             raw = base64.b64encode(f"{user}:{secret}".encode()).decode()
             headers["Authorization"] = f"Basic {raw}"
         response: httpx.Response = await self._http.request(spec.method, spec.token_url, **kwargs)
-        if response.status_code in (401, 403):
-            raise LlmError("auth", "The token endpoint refused the credentials.",
-                           status=response.status_code)
-        if response.status_code >= 400:
-            raise LlmError(
-                "unavailable" if response.status_code >= 500 else "bad_request",
-                f"The token endpoint answered HTTP {response.status_code}.",
-                status=response.status_code,
-            )
-        try:
-            document = response.json()
-        except ValueError as exc:
-            raise LlmError("protocol", "The token endpoint did not answer with JSON.") from exc
-        token = json_path(document, spec.token_path)
-        if not isinstance(token, str) or not token:
-            raise LlmError(
-                "protocol", f"The token endpoint's answer has no token at {spec.token_path!r}.",
-            )
-        ttl = json_path(document, spec.expires_path) if spec.expires_path else None
-        try:
-            ttl_value = float(ttl) if ttl is not None else None
-        except (TypeError, ValueError):
-            ttl_value = None
-        return token, ttl_value
+        status = response.status_code
+        if status >= 400:
+            oauth_code, reason = refusal_detail(response, self._secrets)
+            said = f" ({reason})" if reason else ""
+            if status in (401, 403) or oauth_code in _OAUTH_REFUSALS:
+                raise LlmError("auth", f"The token endpoint refused the sign-in, HTTP {status}{said}.",
+                               status=status)
+            raise LlmError("unavailable" if status >= 500 else "bad_request",
+                           f"The token endpoint answered HTTP {status}{said}.", status=status)
+        document: Any = None
+        if spec.token_from != "text":
+            try:
+                document = response.json()
+            except ValueError as exc:
+                if spec.token_from == "json":
+                    raise LlmError("protocol", "The token endpoint did not answer with JSON.") from exc
+        token = self._token_in(response, document)
+        lifetime = None
+        if spec.expires_path and document is not None:
+            lifetime = lifetime_from(json_path(document, spec.expires_path))
+        self.lifetime_source = "answer"
+        if lifetime is None:
+            lifetime = jwt_lifetime(token)
+            self.lifetime_source = "jwt" if lifetime is not None else "default"
+        return token, lifetime
+
+    def _token_in(self, response: httpx.Response, document: Any) -> str:
+        spec = self._spec
+        if spec.token_from == "text":
+            token, where = response.text.strip(), "its body"
+        elif spec.token_from == "header":
+            token = (response.headers.get(spec.token_response_header) or "").strip()
+            if token.lower().startswith("bearer "):
+                token = token[7:].strip()
+            where = f"the {spec.token_response_header!r} header"
+        else:
+            token, where = json_path(document, spec.token_path), f"{spec.token_path!r}"
+        if not isinstance(token, str) or not token or len(token) > 16_384 or any(c.isspace() for c in token):
+            raise LlmError("protocol", f"The token endpoint's answer has no token in {where}.")
+        return token
 
     async def apply(self, headers, params) -> None:
         token = await self._cache.get()
@@ -266,7 +409,7 @@ def build_auth(
             body["client_id"] = "{{clientId}}"
             body["client_secret"] = "{{clientSecret}}"
         return MintedTokenAuth(
-            _MintSpec(token_url=str(cfg["tokenUrl"]), body=body, basic_auth=basic), values, http,
+            _MintSpec(token_url=str(cfg["tokenUrl"]), body=body, basic_auth=basic), values, http, sec,
         )
     if auth_type == "token_mint":
         _require(cfg, "tokenUrl", kind="token")
@@ -274,6 +417,11 @@ def build_auth(
         if body_format not in ("json", "form", "none"):
             raise LlmError("not_configured", "bodyFormat must be json, form or none.")
         default_body = {"username": "{{username}}", "password": "{{password}}"}
+        token_from = cfg.get("tokenFrom") or "json"
+        if token_from not in TOKEN_SOURCES:
+            raise LlmError("not_configured", "tokenFrom must be json, text or header.")
+        if token_from == "header":
+            _require(cfg, "tokenResponseHeader", kind="token")
         return MintedTokenAuth(
             _MintSpec(
                 token_url=str(cfg["tokenUrl"]),
@@ -287,15 +435,18 @@ def build_auth(
                 token_header=str(cfg.get("tokenHeader") or "Authorization"),
                 token_prefix=str(cfg.get("tokenPrefix") if cfg.get("tokenPrefix") is not None else "Bearer"),
                 default_ttl=float(cfg.get("defaultTtlSeconds") or 3000),
+                token_from=token_from,
+                token_response_header=str(cfg.get("tokenResponseHeader") or ""),
             ),
-            values, http,
+            values, http, sec,
         )
     raise LlmError("not_configured", f"Unknown sign-in method {auth_type!r}.")
 
 
 def describe_auth_fields() -> dict[str, dict[str, list[str]]]:
-    """Which fields each auth type reads — for the admin form and validation."""
-    return {
+    """Which fields each auth type reads — for the admin form and validation.
+    Every method may also carry a client certificate (``CLIENT_CERT_SECRETS``)."""
+    fields = {
         "none": {"config": [], "secrets": []},
         "api_key": {"config": ["header", "prefix", "in", "param"], "secrets": ["apiKey"]},
         "bearer": {"config": [], "secrets": ["token"]},
@@ -307,9 +458,12 @@ def describe_auth_fields() -> dict[str, dict[str, list[str]]]:
         "token_mint": {
             "config": [
                 "tokenUrl", "method", "bodyFormat", "body", "headers", "basicAuth",
-                "username", "clientId", "tokenPath", "expiresPath", "tokenHeader",
-                "tokenPrefix", "defaultTtlSeconds",
+                "username", "clientId", "tokenFrom", "tokenPath", "tokenResponseHeader",
+                "expiresPath", "tokenHeader", "tokenPrefix", "defaultTtlSeconds",
             ],
             "secrets": ["password", "clientSecret"],
         },
     }
+    for spec in fields.values():
+        spec["secrets"] = [*spec["secrets"], *CLIENT_CERT_SECRETS]
+    return fields

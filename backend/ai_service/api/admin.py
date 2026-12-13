@@ -21,6 +21,7 @@ from ..db import get_session
 from ..internal_auth import Caller, admin_caller
 from ..knowledge.sources import ExternalMcpSource
 from ..llm.auth import AUTH_TYPES, describe_auth_fields
+from ..llm.egress import client_tls
 from ..llm.types import LlmError
 from ..models import (
     AiConceptMappingORM, AiKnowledgeSourceORM, AiLlmConnectionORM, AiMessageORM, AiUsageDailyORM,
@@ -122,6 +123,8 @@ async def test_connection(connection_id: str, _: Caller = Depends(admin_caller),
     if row is None:
         raise _missing("connection")
     config = get_config()
+    # A test always signs in afresh: a refusal held from before is not the answer.
+    connections.registry.forget(row.id)
     try:
         provider = connections.registry.get(row, allow_hosts=config.egress_allowed_hosts,
                                             timeout=config.llm_timeout_seconds)
@@ -230,6 +233,10 @@ def _apply_source(row: AiKnowledgeSourceORM, body: SourceInput, who: Caller) -> 
             secrets[name] = value
     for name in body.secretsClear or []:
         secrets.pop(name, None)
+    try:
+        client_tls(secrets)
+    except LlmError as exc:
+        raise _invalid(str(exc))
     row.secrets_encrypted = credential_crypto.encrypt(secrets) if secrets else None
     parts = urlsplit(row.url or "")
     if parts.scheme not in ("http", "https") or not parts.hostname:

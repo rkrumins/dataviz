@@ -21,7 +21,7 @@ import logging
 from typing import Any, Optional, Protocol
 
 from ..llm.auth import build_auth, json_path
-from ..llm.egress import GuardedClient
+from ..llm.egress import GuardedClient, client_tls
 from ..llm.types import LlmError
 from ..mcp.client import McpClient
 from .retrieval import Hit
@@ -78,9 +78,10 @@ class ExternalMcpSource:
         self.timeout = max(0.5, (row.timeout_ms or 4000) / 1000.0)
         self.argument_map = _loads(row.argument_map, {}) or {"query": "query"}
         self.result_map = _loads(row.result_map, {})
-        http = GuardedClient(allow_hosts=allow_hosts, timeout=self.timeout, transport=transport)
-        auth = build_auth(row.auth_type, _loads(row.auth_config, {}),
-                          credential_crypto.decrypt(row.secrets_encrypted), http)
+        secrets = credential_crypto.decrypt(row.secrets_encrypted)
+        http = GuardedClient(allow_hosts=allow_hosts, timeout=self.timeout, transport=transport,
+                             client_tls=client_tls(secrets or {}))
+        auth = build_auth(row.auth_type, _loads(row.auth_config, {}), secrets, http)
         self._http = http
         self._client = McpClient(row.url, http=http, auth=auth)
 

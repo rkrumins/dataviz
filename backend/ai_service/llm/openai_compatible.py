@@ -34,6 +34,7 @@ import random
 from typing import Any, AsyncIterator, Mapping, Optional
 
 from .auth import AuthStrategy
+from .auth.strategies import MintedTokenAuth
 from .egress import GuardedClient
 from .types import (
     Capabilities,
@@ -381,6 +382,19 @@ class OpenAICompatibleProvider:
                 raise LlmError("protocol", "An embedding in the answer is empty.")
             vectors.append([float(x) for x in vector])
         return vectors
+
+    @property
+    def mints_tokens(self) -> bool:
+        """Whether this connection signs in for a short-lived token."""
+        return isinstance(self._auth, MintedTokenAuth)
+
+    async def sign_in(self) -> dict[str, Any]:
+        """Sign in now, for the connection test: how long the token lives, where
+        that came from (``answer``, ``jwt`` or ``default``) and when it renews."""
+        await self._auth.apply({}, {})
+        lifetime = self._auth.lifetime or 0.0
+        return {"lifetimeSeconds": round(lifetime), "lifetimeFrom": self._auth.lifetime_source,
+                "renewsAfterSeconds": round(lifetime * 0.8)}
 
     async def aclose(self) -> None:
         await self._http.aclose()
