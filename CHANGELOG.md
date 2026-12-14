@@ -9,6 +9,41 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — A replace import finds what its file left out without walking the graph
+
+A replace import walked every live entity of the draft twice to find what its file left out: once
+to count it for the replace guard, and once to delete it, a page of 2,000 at a time, with each
+page's deletes committed on their own. At 1M nodes and 1M relationships, that took 230 s of a 912 s
+import that left out 59,147 entities, and 238 s of a 1,367 s import that left out none.
+
+### Changed
+
+- **A replace of a whole graph reads what its file left out from the entity heads.** Into a draft
+  of the graph's own main (no view, not keyed, not a fork), the replace guard and the deletes each
+  read it with one query per kind. Each batch is checked against the draft before it is deleted,
+  so the same entities are deleted as before. Deletes are committed 10,000 at a time
+  (`GRAPHVER_IMPORT_COMMIT_WINDOW`), each with the job's checkpoint, so a pass that stops partway
+  resumes with what's left. Measured at 1M + 1M, the guard and the deletes took 36.5 s instead of
+  230 s (the import 709 s instead of 912 s), and 34.7 s instead of 238 s for a file that left out
+  nothing (1,114 s instead of 1,367 s).
+- **A replace that still walks the draft checks each page faster.** That's a view's replace, a
+  keyed one, a fork's, and one into a draft whose main changed more than 50,000 entities since its
+  base. Each page's check against the import's rows sends the page's ids as one array, so its
+  statement is planned once rather than compiled again for every page.
+
+### Upgrading
+
+Nothing to do: no migration and no new setting. With `GRAPHVER_HEADS_INDEX_READS=false`, every
+replace walks the draft, as before.
+
+### Known limitations
+
+- **The guard and the deletes still read the graph's heads in full,** about three times between
+  them: 21 s at 1M + 1M on one 4-CPU machine, plus writing the deletes. They read in index order,
+  so the time grows with the graph, not with the database partition it shares.
+- **A draft whose main changed more than `GRAPHVER_HEADS_CORRECTION_MAX` (50,000) entities since
+  its base** still walks.
+
 ## [Unreleased] — Large drafts open, list and publish at any size
 
 A draft of 70,000 to 500,000 changes could show "Still preparing these changes" for ever in
