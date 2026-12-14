@@ -837,13 +837,37 @@ which Postgres JSONB rejects) and is stripped from `create` payloads, where it i
 | **`upsert`** | Never deletes on absence — only creates/updates the rows in the file. | Yes (safe) |
 | **`replace`** | The file is the **authoritative snapshot for its scope**: every existing in-scope entity that no file row matched or names (with `replaceScope=keyed`, only what holds the property) is **deleted**. | Opt-in |
 
-Replace deletes are computed after the file's rows are applied (`_delete_absent`): the draft is
-walked a page at a time, and every entity in scope that no row matched (`import_rows.matched_entity_id`)
-and no row mentions (`import_mentions`) is deleted, edges first, then nodes (`apply_ops` cascades
-containment/incident edges). Derived deletes aren't file rows, so they're counted separately into
-`summary["deleted"]`, and the edges a page's node deletes take with them into
+Replace deletes are computed after the file's rows are applied (`_delete_absent`): every entity in
+scope that no row matched (`import_rows.matched_entity_id`) and no row mentions (`import_mentions`)
+is deleted, edges first, then nodes (`apply_ops` cascades containment/incident edges). Each batch of
+deletes is one transaction with the job's checkpoint, so a pass that stops partway finds only what
+is left when it runs again. Derived deletes aren't file rows, so they're counted separately into
+`summary["deleted"]`, and the edges a batch's node deletes take with them into
 `summary["edgesCascaded"]` (after the edge pass, those reaching outside the scope; counted from the
 snapshot before the delete, `Snapshot.incident_edges`).
+
+**How what the file left out is found.** A replace of the whole graph into a draft of the graph's
+own main (no view, not `keyed`, not a fork) reads it from the entity heads (`_left_out`), in
+batches of `IMPORT_COMMIT_WINDOW` (10,000):
+
+1. Main's live heads that the draft holds no head for, and that no row matched or names. One
+   statement per kind, read through a cursor, merges the heads' primary key with the job's rows and
+   mentions in entity-id order, so each is read once.
+2. What main changed since the draft's base, as the base held it (the heads' correction,
+   `Snapshot._correction`), checked the same way.
+3. The draft's own live heads, checked the same way.
+
+Each batch is checked live as the draft reads it (`Snapshot.lookup_live`), so the replace deletes
+exactly what walking the draft would, and nothing holds the whole list. The guard counts from the
+heads too (below).
+
+Otherwise the draft is walked a page at a time (`_scope_pages`), and each page's ids are checked
+against the job's rows and mentions (`_unmatched`). That covers a view's replace, a keyed one, a
+fork's, and a draft whose main changed more entities since its base than the correction holds
+(`GRAPHVER_HEADS_CORRECTION_MAX`, 50,000). With the heads' reads off
+(`GRAPHVER_HEADS_INDEX_READS=false`), every replace walks. Walking costs a read of every live
+entity in scope, twice: once for the guard and once for the deletes. [09](09-scale-limits-and-roadmap.md)
+§2 has both at 1M + 1M.
 
 **What the file names is kept.** A resolution carries ``mentions``: the live entities the row names
 besides what it matched — what a refused row names by any key it carries (its entity_id, its urn
@@ -879,7 +903,10 @@ the diff, so a mistaken scope is caught before it touches `main`.
 and its history with it. Before it deletes anything, a replace counts what it would delete and what
 its draft makes (`_guard_replace`), measured against the main its draft reads (a fork's with its
 parent's), so a file imported again into the draft an earlier run made it in is judged on what the
-draft would publish. A whole graph's scope is every entity main holds. A view's is those of the
+draft would publish. A whole graph's replace into a draft of its own main counts from the heads, in
+one snapshot of them (`_count_by_heads`): main's live heads corrected by what main changed since
+the base, and the draft's own over them. Any other walks its scope. A whole graph's scope is every
+entity main holds. A view's is those of the
 view's entities main holds, and its draft makes every entity the draft holds that main doesn't: a
 file naming the view's entities by another key makes them again outside the view, where its
 placements don't reach, so it is refused like a whole graph's, and so is the same file sent again

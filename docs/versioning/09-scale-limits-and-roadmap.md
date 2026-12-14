@@ -341,6 +341,36 @@ ever had on `main`. After the first load and four round trips, each page's ends 
 seed was still running after 17 minutes. An end is now read from `main`'s heads
 ([04](04-projection-and-cache.md)), and the seeds before round trips 5 and 6 took 143 s and 158 s.
 
+### A replace import at 1M + 1M: finding what the file left out
+
+A replace import deletes what its file leaves out ([08](08-import-export.md) §6). It used to find
+that by walking every live entity of the draft twice, a page of 2,000 at a time: once to count it
+for the replace guard, once to delete it, with each page's deletes committed on their own. That
+cost the same whether the file left out a little or nothing. It now reads what was left out from
+the entity heads, one statement per kind. Two replace imports by `entity_id`, each into a new draft
+of the published 1M + 1M graph, were run on `main` and then with the change, one at a time on one
+4-CPU machine, in December 2026:
+
+| | R1 on `main` | R1 with the change | R2 on `main` | R2 with the change |
+|---|---:|---:|---:|---:|
+| The import | 912 s | 709 s | 1,367 s | 1,114 s |
+| The replace guard | 89.6 s | 13.1 s | 133.0 s | 26.2 s |
+| Finding and deleting what was left out | 140.2 s | 23.4 s | 104.9 s | 8.5 s |
+| Transactions for the deletes | 1,000 | 6 | 0 | 0 |
+
+- **R1** updates 440,000 entities and leaves out 59,147 (49,147 relationships, 10,000 nodes).
+- **R2** names every entity and adds 500,000 nodes and 500,000 relationships, growing the graph to
+  1.5M + 1.5M. It leaves out nothing.
+
+Each pair left identical drafts: the same heads, with the same content hashes and tombstones.
+
+**What the rest costs.** Of R1's 36.5 s, 15 s is writing the 59,147 deletes. The rest reads
+`main`'s 2M live heads and the job's 2–3M rows in full, about three times: twice to find what was
+left out, and once to count the heads for the guard. Postgres reads them as a merge of the heads'
+primary key with the indexes on the job's rows, in entity-id order. That takes longer here than
+scanning the whole partition, but it reads only this graph's rows, so it grows with the graph and
+not with the database partition the graph shares with others.
+
 ### Faster landings and seeds, and what was left out
 
 A second pass in December 2026 looked for faster ways to write a full update to Postgres and land
