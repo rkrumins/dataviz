@@ -106,13 +106,13 @@ describe('DisplayMenu', () => {
     expect(ids).toHaveAttribute('aria-checked', 'true')
     expect(ids).toHaveTextContent('Each entity’s ID under its name — beside it at the minimal density.')
     // On by default, so it is counted among the options that are on, and offers no Reset.
-    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('5 on')
+    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('6 on')
     expect(screen.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
 
     fireEvent.click(ids)
     expect(usePreferencesStore.getState().showCanvasEntityIds).toBe(false)
     expect(ids).toHaveAttribute('aria-checked', 'false')
-    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('4 on')
+    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('5 on')
     // Hidden IDs are a change from the defaults: Reset offers itself.
     expect(screen.getByRole('button', { name: 'Reset' })).toBeInTheDocument()
     usePreferencesStore.setState({ showCanvasEntityIds: true })
@@ -386,10 +386,10 @@ describe('DisplayMenu — layer headers, off-screen markers and empty layers', (
 
     const news = screen.getByRole('switch', { name: /Show what’s new on this graph/ })
     expect(news).toHaveAttribute('aria-checked', 'true')
-    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('5 on')
+    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('6 on')
     fireEvent.click(news)
     expect(usePreferencesStore.getState().showGraphDigest).toBe(false)
-    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('4 on')
+    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('5 on')
     // A change from the defaults: Reset offers itself, and puts it back.
     expect(screen.getByRole('button', { name: 'Reset' })).toBeInTheDocument()
     usePreferencesStore.getState().resetCanvasDisplaySettings()
@@ -401,13 +401,30 @@ describe('DisplayMenu — layer headers, off-screen markers and empty layers', (
     fireEvent.click(screen.getByRole('button', { name: 'Display' }))
 
     const markers = screen.getByRole('switch', { name: /Show off-screen markers/ })
-    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('5 on')
+    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('6 on')
     fireEvent.click(markers)
     expect(usePreferencesStore.getState().showOffscreenLineMarkers).toBe(false)
     expect(markers).toHaveAttribute('aria-checked', 'false')
     expect(markers).toHaveTextContent('No count at a column’s top or bottom')
-    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('4 on')
+    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('5 on')
     expect(screen.getByRole('button', { name: 'Reset' })).toBeInTheDocument()
+  })
+
+  it('counts the changes inside folded rows unless turned off, and Reset leaves that alone', () => {
+    render(<DisplayMenu {...baseProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Display' }))
+
+    const inside = screen.getByRole('switch', { name: /Count changes inside rows/ })
+    expect(inside).toHaveAttribute('aria-checked', 'true')
+    expect(inside).toHaveTextContent('how many saved changes a folded row holds')
+    fireEvent.click(inside)
+    expect(usePreferencesStore.getState().showChangesInside).toBe(false)
+    expect(inside).toHaveTextContent('No count on folded rows')
+    expect(screen.getByRole('button', { name: /Display options/ })).toHaveTextContent('5 on')
+    // A person's own choice, as the relationship-ends switches are: not the canvas's to reset.
+    usePreferencesStore.getState().resetCanvasDisplaySettings()
+    expect(usePreferencesStore.getState().showChangesInside).toBe(false)
+    usePreferencesStore.setState({ showChangesInside: true })
   })
 
   it('stores when an empty layer says so', () => {

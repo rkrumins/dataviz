@@ -70,6 +70,9 @@ export function TraceHistoryPanel({
    *  confirmation lives on the row itself: a notification for a two-word answer is
    *  more interruption than the gesture is worth. */
   const [copied, setCopied] = useState<{ index: number; ok: boolean } | null>(null)
+  const copiedTimer = useRef<number | undefined>(undefined)
+  // Closing the panel takes the confirmation's timer with it.
+  useEffect(() => () => window.clearTimeout(copiedTimer.current), [])
   const copy = async (index: number) => {
     const link = onCopyLink?.(index)
     if (!link) return
@@ -79,7 +82,8 @@ export function TraceHistoryPanel({
     } catch {
       setCopied({ index, ok: false })
     }
-    window.setTimeout(() => setCopied(null), 1800)
+    window.clearTimeout(copiedTimer.current)
+    copiedTimer.current = window.setTimeout(() => setCopied(null), 1800)
   }
 
   // Escape closes (window-level so it works before focus lands inside).

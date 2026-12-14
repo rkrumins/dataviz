@@ -19,6 +19,9 @@
  *             `create` a draft whose columns each add differently: Finance (a
  *                      column mapped to the Finance domain), Domains (several
  *                      top-level domains) and Apps (a type that needs a domain)
+ *             `draft`  a draft of 31,580 saved changes over the warehouse: each folded
+ *                      container says how many it holds (the counts a draft's
+ *                      `/diff/inside` answers), and a click on one steps through them
  *             `rules`  the view's relationship display rules painting its
  *                      lines: Critical feed (rose, dashed) on the Data Lake's
  *                      flows, Finance owned (emerald) on one of the
@@ -94,6 +97,8 @@ const node = (urn: string, displayName: string, entityType: string, childCount: 
 const DASHBOARDS = fixture === 'tracelong' ? 80 : 4
 const DASHBOARD_NAMES = ['Revenue', 'Churn', 'Pipeline', 'Retention']
 const CREATE = fixture === 'create'
+// `draft`: a draft is open over the warehouse, its saved changes counted under each container.
+const DRAFT = fixture === 'draft'
 // `health`: the source has changed under the `create` view (see the header).
 const HEALTH = CREATE && params.has('health')
 const NEW_DOMAINS = HEALTH ? ['Treasury', 'Legal', 'Research'] : []
@@ -235,6 +240,12 @@ const provider = {
     },
   } : {}),
   getParent: async (urn: string) => { const p = parentOf(urn); return p ? lookup(p) ?? null : null },
+  // Nearest first, as the server answers: what "Show on canvas" and the change navigator open.
+  getAncestors: async (urn: string) => {
+    const chain: GraphNode[] = []
+    for (let p = parentOf(urn); p; p = parentOf(p)) { const n = lookup(p); if (n) chain.push(n) }
+    return chain
+  },
   getNodes: async (q?: { urns?: string[] }) => (q?.urns ?? []).map(lookup).filter((n): n is GraphNode => !!n),
   getEdges: async () => [],
   getEdgesBetween: async (urns: string[]) => {
@@ -341,6 +352,55 @@ if (RULES) {
   }
 }
 
+// `draft`: [new, edited, removed] saved beneath each container — schema 7 untouched, the rest
+// different sizes; the warehouse holds what its schemas do.
+function savedInside(urn: string): [number, number, number] | null {
+  const schema = urn.match(/^s(\d+)$/)
+  if (schema) {
+    const i = Number(schema[1])
+    if (i === 7 || i >= CONTAINERS) return null
+    return [[4200, 3100, 2600, 1800, 1500, 1300, 900, 0, 700, 450, 260, 120][i % 12]!,
+      [1900, 1400, 1250, 900, 820, 640, 480, 0, 330, 170, 90, 30][i % 12]!, i % 3 === 0 ? 60 + i * 4 : 0]
+  }
+  const table = urn.match(/^t(\d+)_(\d+)$/)
+  if (table) {
+    const inside = savedInside(`s${table[1]}`)
+    const j = Number(table[2])
+    return inside && j < 5 ? [Math.round(inside[0] / (j + 2)), Math.round(inside[1] / (j + 3)), j === 0 ? inside[2] : 0] : null
+  }
+  if (urn === 'wh') {
+    const all = Array.from({ length: CONTAINERS }, (_, i) => savedInside(`s${i}`))
+    return [0, 1, 2].map((k) => all.reduce((n, c) => n + (c?.[k] ?? 0), 0)) as [number, number, number]
+  }
+  return urn === 'lake' ? [0, 12, 0] : null
+}
+const DRAFT_TOTAL = 31_580
+function draftAnswer(url: string, init?: RequestInit): unknown {
+  if (url.includes('/versioning/resolve')) return { graphId: 'harness-graph', mainBranchId: 'harness-main', mainHeadCommitSeq: 9 }
+  if (url.includes('/diff/inside')) {
+    const urns: string[] = JSON.parse(String(init?.body ?? '{}')).urns ?? []
+    const inside = Object.fromEntries(urns.flatMap((u) => { const c = savedInside(u); return c ? [[u, c]] : [] }))
+    return { inside, steppable: true }
+  }
+  if (url.includes('/diff-vs-main')) return { added: [], removed: [], modified: [], tooLarge: { changed: DRAFT_TOTAL, limit: 20_000 } }
+  if (url.includes('/freshness')) {
+    return { behind: false, behindBy: 0, mainHeadCommitSeq: 9, baseCommitSeq: 9, status: 'open', headCommitSeq: 42 }
+  }
+  // The changes beneath a container, for the step-through: its tables, new and edited.
+  const under = url.includes('/diff/entries') ? new URL(url, 'http://h').searchParams.get('under') : null
+  if (under) {
+    const schema = under.match(/^s(\d+)$/)?.[1] ?? '0'
+    const c = savedInside(under) ?? [0, 0, 0]
+    const total = c[0] + c[1]
+    const entries = Array.from({ length: Math.min(100, CHILDREN) }, (_, j) => ({
+      entityId: `t${schema}_${j}`, urn: `t${schema}_${j}`, kind: 'node', status: j % 3 === 1 ? 'modified' : 'added',
+      type: 'table', structural: false, displayName: `table_${schema}_${String(j).padStart(3, '0')}`,
+    }))
+    return { entries, total, offset: 0, limit: 100, hasMore: total > entries.length }
+  }
+  return undefined
+}
+
 const realFetch = globalThis.fetch
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -357,6 +417,12 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       nodeTotal: subtree.length, edgeTotal: subtree.length - 1,
     }
     return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  if (DRAFT && url.includes('/versioning/')) {
+    const answered = draftAnswer(url, init)
+    return answered === undefined
+      ? new Response(JSON.stringify({ detail: 'not found' }), { status: 404, headers: { 'content-type': 'application/json' } })
+      : new Response(JSON.stringify(answered), { status: 200, headers: { 'content-type': 'application/json' } })
   }
   // …of a graph that resolves, so the draft keeps it; the rest of versioning has nothing yet.
   if (CREATE && SOURCE && url.includes('/versioning/')) {
@@ -384,11 +450,14 @@ usePreferencesStore.setState({ canvasDensity: 'comfortable' } as never)
 useFeaturesStore.setState({ values: {
   ...DEFAULT_FEATURES, viewMembershipEnabled: true,
   ...(CREATE ? { editModeEnabled: params.get('editing') !== 'off', versioningEnabled: true } : {}),
+  ...(DRAFT ? { editModeEnabled: true, versioningEnabled: true } : {}),
 } } as never)
 // `create` edits: a draft is open — of a versioned graph, with `views`, so a delete's impact is read.
 useBranchStore.setState((CREATE
   ? { workspaceId: 'harness-ws', dataSourceId: SOURCE, viewId: 'harness-view', currentBranchId: 'harness-branch', ...(SOURCE ? { graphId: 'harness-graph' } : {}) }
-  : { workspaceId: null, dataSourceId: null, viewId: null, currentBranchId: null }) as never)
+  : DRAFT
+    ? { workspaceId: 'harness-ws', dataSourceId: null, viewId: 'harness-view', currentBranchId: 'harness-branch', graphId: 'harness-graph' }
+    : { workspaceId: null, dataSourceId: null, viewId: null, currentBranchId: null }) as never)
 useSchemaStore.setState({
   activeViewId: 'harness-view',
   schema: {

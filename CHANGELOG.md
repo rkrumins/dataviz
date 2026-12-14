@@ -43,8 +43,65 @@ Nothing to do: no migration and no new setting.
   they must.
 - **A replace still records, for every edge row, the nodes its ends name** (`import_mentions`), so
   it never deletes an end a row names: about 20–35 s at 1M + 1M.
+## [Unreleased] — A large draft on the Context View: what each row holds
 
----
+On a draft of 500,000 changes the Context View's columns looked almost as they did on Published:
+most changes sat inside rows nobody had opened, and nothing said which rows to open. Review &
+Save also offered nothing to publish until the draft's changes had been counted by type.
+
+### Added
+
+- **A folded row says how many saved changes it holds, at any depth.** On a draft, each
+  container the canvas has loaded shows a count ("6.2K") over a thin bar split new, edited and
+  removed. Its tip gives the split in full. Children not loaded yet count too. A click steps
+  through those changes on the canvas, one at a time, each opened in its column; on a draft too
+  large to list (past `GRAPHVER_CHANGE_LIST_MAX`) it opens the row instead, where each child's
+  count leads further down. An opened row shows no count: its children do.
+- **A switch for it, per person:** Count changes inside rows, in the Context View's Display menu
+  and on Preferences (Drafts). On by default. Reset leaves it alone, as with the relationship-ends
+  switches. Nothing is asked while it is off, or while the draft's saved changes are hidden.
+- **`POST …/diff/inside`** answers how many of a draft's changes sit beneath each container named
+  (up to 2,000), by the rule the Changes tree counts by. **`…/diff/entries?under=`** lists them, in
+  the tree's order. See `docs/versioning/06-api-reference.md`.
+- **Step through, on the large-draft overview.** On the Context View, the overview above the
+  canvas steps through the draft's saved changes, as the bar's counts do.
+
+### Changed
+
+- **Hiding the large-draft overview is remembered for that draft** on this browser (the last 50
+  drafts), and a button on the bar shows it again. It used to come back each time the canvas
+  opened.
+- **Review & Save offers to publish a large draft while it is being counted.** With nothing new
+  staged, the panel says how many changes the draft holds ("515,800 changes"), lists them, and
+  offers Publish this draft…. It used to say "Nothing pending" until the count by type arrived,
+  up to a minute at 500,000 changes, or for good if that count failed. The Review & Save button
+  and the change navigator's Saved count read the same total.
+
+### Fixed
+
+- **A copied-link confirmation in the trace panels no longer outlives the panel.** Copying a
+  link from the trace history or the Share popover, then closing it within 1.8 seconds, left a
+  timer that later updated a panel no longer on screen.
+
+### Performance
+
+Measured on a local Postgres, 2,000 containers asked:
+
+| Draft | First answer | Again |
+| --- | --- | --- |
+| 218,800 changes (listed: the Changes tree's own counts) | 13.0 s | 0.03 s |
+| 515,800 changes (counted a page at a time) | 18.9–30.3 s | 0.03 s |
+
+A page of the changes beneath a container takes 0.01 s. Counts are made once per draft head and
+kept by each server process. A reader asks again while they are made (503 `change_list_busy`),
+within the change list's three-minute budget, and keeps the last counts until new ones arrive.
+
+### Known limitations
+
+- **Past `GRAPHVER_CHANGE_LIST_MAX`, a count can't be stepped through.** The changes beneath a
+  row aren't listed there, so the count opens the row instead.
+- **Each server process makes its own counts for a draft past that cap.** The draft's change list
+  is shared between processes; these counts aren't yet.
 
 ## [Unreleased] — Large drafts open, list and publish at any size
 

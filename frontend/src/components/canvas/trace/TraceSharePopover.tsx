@@ -72,6 +72,9 @@ export function TraceSharePopover({
   const copyRef = useRef<HTMLButtonElement>(null)
   const [includePicture, setIncludePicture] = useState(true)
   const [copied, setCopied] = useState(false)
+  const copiedTimer = useRef<number | undefined>(undefined)
+  // Closing the popover takes the confirmation's timer with it.
+  useEffect(() => () => window.clearTimeout(copiedTimer.current), [])
   /** Set only when the clipboard refused (insecure context, denied
    *  permission): the link is shown to be selected by hand rather than the
    *  gesture failing silently. */
@@ -108,7 +111,8 @@ export function TraceSharePopover({
       await navigator.clipboard.writeText(url)
       setManualLink(null)
       setCopied(true)
-      window.setTimeout(() => setCopied(false), 1800)
+      window.clearTimeout(copiedTimer.current)
+      copiedTimer.current = window.setTimeout(() => setCopied(false), 1800)
     } catch {
       setManualLink(url)
     }

@@ -11,6 +11,7 @@ import pytest
 from backend.app.api.v1.endpoints.versioning import get_versioning_service
 from backend.app.services.versioning.change_index import ChangeOrigin
 from backend.app.services.versioning.errors import ChangeListBusy, ChangeListFailed
+from backend.app.services.versioning.service import ChangeListTooLarge
 
 BASE = "/api/v1/ws1/versioning/graphs/g1"
 NONE = {"added": 0, "modified": 0, "removed": 0}
@@ -51,8 +52,16 @@ class _Versioning:
                        "actor": "u1", "createdAt": "2026-10-31T17:42:00+00:00"}})
         return _summary(origin)
 
+    async def changes_inside(self, **kw):
+        _Versioning.calls.append(("inside", kw))
+        if _Versioning.busy:
+            raise ChangeListBusy()
+        return {"inside": {"urn:db": [3, 1, 2]}, "steppable": True}
+
     async def change_entries(self, **kw):
         _Versioning.calls.append(("entries", kw))
+        if kw.get("under") == "too-large":
+            raise ChangeListTooLarge({"changed": 300_000, "limit": 250_000})
         return {"entries": [
             {"entityId": "n1", "kind": "node", "status": "added", "type": "Table",
              "structural": False, "displayName": "orders", "qualifiedName": "db.orders",
@@ -148,6 +157,28 @@ async def test_entries_pass_their_filters_and_page(test_client, versioning):
     (_n, kw), = versioning.calls
     assert (kw["kind"], kw["statuses"], kw["type_"], kw["q"], kw["offset"], kw["limit"]) == (
         "edge", ("added", "removed"), "FLOWS_TO", "ord", 100, 50)
+
+
+async def test_entries_beneath_one_container(test_client, versioning):
+    r = await test_client.get(f"{BASE}/diff/entries", params={"branchId": "br_1", "under": "urn:db"})
+    assert r.status_code == 200, r.text
+    assert versioning.calls[0][1]["under"] == "urn:db"
+    r = await test_client.get(f"{BASE}/diff/entries", params={"branchId": "br_1", "under": "too-large"})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == {"type": "too_large_to_list", "changed": 300_000, "limit": 250_000}
+
+
+async def test_changes_inside_the_containers_named(test_client, versioning):
+    r = await test_client.post(f"{BASE}/diff/inside", json={"branchId": "br_1", "urns": ["urn:db", "gv:n9"]})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"inside": {"urn:db": [3, 1, 2]}, "steppable": True}
+    (_n, kw), = versioning.calls
+    assert (kw["branch_id"], kw["names"]) == ("br_1", ["urn:db", "gv:n9"])
+    versioning.busy = True
+    r = await test_client.post(f"{BASE}/diff/inside", json={"branchId": "br_1", "urns": ["urn:db"]})
+    assert r.status_code == 503 and r.json()["detail"]["type"] == "change_list_busy"
+    r = await test_client.post(f"{BASE}/diff/inside", json={"branchId": "br_1", "urns": ["u"] * 2001})
+    assert r.status_code == 422
 
 
 @pytest.mark.parametrize("params", [

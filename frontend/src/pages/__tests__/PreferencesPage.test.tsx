@@ -116,3 +116,19 @@ describe('PreferencesPage — entity IDs', () => {
         expect(usePreferencesStore.getState().showCanvasEntityIds).toBe(true)
     })
 })
+
+describe('PreferencesPage — drafts', () => {
+    beforeEach(() => usePreferencesStore.setState({ showChangesInside: true }))
+
+    it('counts the changes inside folded rows unless turned off — the canvas Display menu’s switch', () => {
+        renderPage()
+        const inside = screen.getByRole('switch', { name: 'Count the changes saved inside each folded row' })
+        expect(inside).toHaveAttribute('aria-checked', 'true')
+
+        fireEvent.click(inside)
+        expect(usePreferencesStore.getState().showChangesInside).toBe(false)
+        // The words beside the switch are a click target too.
+        fireEvent.click(screen.getByText('Count changes inside rows'))
+        expect(usePreferencesStore.getState().showChangesInside).toBe(true)
+    })
+})

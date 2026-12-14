@@ -3842,6 +3842,9 @@ async def get_change_entries(
                                   "where the page before stopped (its ``cursor``)"),
     summary: bool = Query(False, description="Each row also says what it changed (at most 200 rows a page)"),
     paths: bool = Query(False, description="Each row also says where it sits: its containers, top down"),
+    under: Optional[str] = Query(None, max_length=600, description="Only the changes beneath this "
+                                 "container, at any depth, in the Changes tree's order: an entity "
+                                 "id, an urn or gv:<id>. Not for a list too large to hold (409)"),
     _user: User = Depends(requires(_READ, workspace="ws_id")),
     _meta: dict = Depends(graph_in_workspace),
     viewer: Viewer = Depends(viewer_ctx),
@@ -3862,11 +3865,14 @@ async def get_change_entries(
     statuses = _change_statuses(status)
     cset = await _live_containment_types(session, ws_id, _meta.get("data_source_id"))
     with _domain_errors():
-        return await svc.change_entries(
-            graph_id=graph_id, origin=origin, containment_edge_types=cset, viewer=viewer,
-            kind=kind, statuses=statuses, type_=entity_type, q=q, offset=offset,
-            limit=min(limit, _SUMMARY_PAGE_MAX) if summary or paths else limit, summary=summary, paths=paths,
-            cursor=cursor)
+        try:
+            return await svc.change_entries(
+                graph_id=graph_id, origin=origin, containment_edge_types=cset, viewer=viewer,
+                kind=kind, statuses=statuses, type_=entity_type, q=q, offset=offset,
+                limit=min(limit, _SUMMARY_PAGE_MAX) if summary or paths else limit, summary=summary, paths=paths,
+                cursor=cursor, under=under)
+        except ChangeListTooLarge as exc:     # ``under`` on a list too large to hold
+            raise HTTPException(status_code=409, detail={"type": "too_large_to_list", **exc.too_large})
 
 
 # A page of change rows that each say what they changed reads both sides of every row: at most this many.
@@ -4004,6 +4010,33 @@ async def get_change_statuses(
     with _domain_errors():
         return await svc.change_statuses(graph_id=graph_id, branch_id=body.branch_id,
                                          urns=body.urns, containment_edge_types=cset, viewer=viewer)
+
+
+class ChangesInsideResponse(_ApiModel):
+    # name -> [added, modified, removed]: a draft's changes beneath that container, at any depth.
+    inside: Dict[str, List[int]]
+    steppable: bool
+
+
+@router.post("/graphs/{graph_id}/diff/inside", response_model=ChangesInsideResponse)
+async def get_changes_inside(
+    ws_id: str, graph_id: str, body: ChangeStatusesRequest,
+    _user: User = Depends(requires(_READ, workspace="ws_id")),
+    _meta: dict = Depends(graph_in_workspace),
+    viewer: Viewer = Depends(viewer_ctx),
+    svc: GraphVersioningService = Depends(get_versioning_service),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """How many of a draft's changes sit beneath each container named — ``[added, modified,
+    removed]`` at any depth, as the Changes tree counts them — so a canvas can say what a row it
+    has not opened holds. Only containers with any are listed. At any size: a draft past
+    ``GRAPHVER_CHANGE_LIST_MAX`` is counted a page at a time, once per version of it.
+    ``steppable``: whether ``/diff/entries?under=`` can list them (only for a listed draft).
+    503 ``change_list_busy`` while the counts are being made; ask again."""
+    cset = await _live_containment_types(session, ws_id, _meta.get("data_source_id"))
+    with _domain_errors():
+        return await svc.changes_inside(graph_id=graph_id, branch_id=body.branch_id,
+                                        names=body.urns, containment_edge_types=cset, viewer=viewer)
 
 
 @router.get("/graphs/{graph_id}/history/months", response_model=HistoryMonthsResponse)

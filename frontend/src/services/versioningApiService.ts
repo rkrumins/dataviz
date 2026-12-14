@@ -2948,6 +2948,9 @@ export interface ChangeListFilter {
   statuses?: ChangeListStatus[]
   type?: string
   q?: string
+  /** Only the changes beneath this container (as the canvas names it), in the Changes tree's
+   *  order — for a draft whose changes are listed ({@link ChangesInside.steppable}). */
+  under?: string
 }
 
 function changeOriginParams(origin: ChangeListOrigin): URLSearchParams {
@@ -2988,6 +2991,7 @@ export function getChangeEntries(
   if (filter.kind) sp.set('kind', filter.kind)
   if (filter.statuses?.length) sp.set('status', filter.statuses.join(','))
   if (filter.type) sp.set('type', filter.type)
+  if (filter.under) sp.set('under', filter.under)
   if (filter.q?.trim()) sp.set('q', filter.q.trim())
   if ('cursor' in page) sp.set('cursor', page.cursor)
   else sp.set('offset', String(page.offset))
@@ -3075,6 +3079,23 @@ export function getChangeStatuses(
 
 /** The most nodes one {@link getChangeStatuses} names. */
 export const CHANGE_STATUSES_MAX = 2000
+
+/** How many of a draft's changes sit beneath each container named, at any depth. */
+export interface ChangesInside {
+  /** By the canvas's name for each container: `[added, modified, removed]`. Only those with any. */
+  inside: Record<string, [number, number, number]>
+  /** Whether the changes beneath one can be listed (`under`): false past the list's cap. */
+  steppable: boolean
+}
+
+/** How many of a draft's changes sit beneath each of the containers named (a urn, or `gv:<id>`;
+ *  up to {@link CHANGE_STATUSES_MAX}) — what a canvas says of a row it has not opened. 503 while
+ *  the counts are being made. */
+export function getChangesInside(
+  wsId: string, graphId: string, branchId: string, urns: string[],
+): Promise<ChangesInside> {
+  return vfetch<ChangesInside>(`${base(wsId)}/graphs/${graphId}/diff/inside`, jsonBody({ branchId, urns }))
+}
 
 // ============================================
 // Revisions — the published graph as it was, by revision and by month
