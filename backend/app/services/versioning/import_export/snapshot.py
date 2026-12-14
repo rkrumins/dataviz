@@ -179,7 +179,15 @@ def _compile_declare(element: _DeclareCursor, compiler, **kw) -> str:
 _CURSORS = itertools.count()
 
 
-async def _stream(stmt, size: int) -> AsyncIterator[Sequence]:
+#: Plan the cursor :func:`_stream` declares next to merge its inputs (``merge``)...
+_MERGE_JOINS = text("SELECT set_config('enable_hashjoin', 'off', true), "
+                    "set_config('enable_nestloop', 'off', true), "
+                    "set_config('plan_cache_mode', 'force_custom_plan', true)")
+#: ...and every statement after it as before.
+_ANY_JOINS = (text("SET LOCAL enable_hashjoin TO DEFAULT"), text("SET LOCAL enable_nestloop TO DEFAULT"))
+
+
+async def _stream(stmt, size: int, merge: bool = False) -> AsyncIterator[Sequence]:
     """``stmt``'s rows, ``size`` at a time, from ONE execution read through a server-side cursor.
 
     Not keyset pages (``… WHERE entity_id > :after … LIMIT :size``): each of those is planned on its
@@ -195,10 +203,21 @@ async def _stream(stmt, size: int) -> AsyncIterator[Sequence]:
     (``yield_per``), which it plans for the whole result. Planned for the whole result, a layer read
     as of an earlier commit (a past revision, a draft behind main, a fork's parent) and any layer
     whose statement's plan Postgres had cached generic scanned every version row and sorted it
-    before the first page: 2 s for 1.2M versions, spilled to disk, and growing with the history."""
+    before the first page: 2 s for 1.2M versions, spilled to disk, and growing with the history.
+
+    ``merge``: for a statement whose joins are on entity ids its inputs' indexes hold in order
+    (an anti-join of one branch's heads against another's, or a job's staged rows): planned to merge
+    them, so it reads each input once in order, whatever Postgres estimates. Left to choose, it may
+    probe an index for each row, and on a job's staged rows, whose statistics were taken before
+    they matched anything, it can pick an index that reads every row of the job for each one."""
     name = f"gv_snapshot_{next(_CURSORS)}"
     async with _session() as s:
+        if merge:
+            await s.execute(_MERGE_JOINS)
         await s.execute(_DeclareCursor(name, stmt))
+        if merge:                      # the cursor's plan is made: the session's next ones are not
+            for reset in _ANY_JOINS:
+                await s.execute(reset)
         try:
             while True:
                 rows = (await s.execute(text(f"FETCH FORWARD {int(size)} FROM {name}"))).all()

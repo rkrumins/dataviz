@@ -60,11 +60,11 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 
 from backend.app.services.view_placement import NodeFacts, containment_directions, suggest_placement
 
-from .. import config, db
+from .. import config, db, heads_identity
 from ..ids import new_entity_id, uuid_urn
 from ..job_lease import QUEUED, Lease, Superseded
-from ..models import (BranchORM, EdgeVersionORM, ImportMentionORM, ImportRowORM, ImportRowPayloadORM,
-                      JobORM, NodeVersionORM)
+from ..models import (BranchORM, EdgeVersionORM, EntityHeadORM, ImportMentionORM, ImportRowORM,
+                      ImportRowPayloadORM, JobORM, NodeVersionORM)
 from ..service import CONTAINMENT_LOOP, KnownState, OntologyViolation, _parent_child, _skeleton_of
 from . import identifier as identifiers
 from . import keys as matching
@@ -73,7 +73,7 @@ from .resolve import (KeyIndex, _canonical_map, edge_pointer_id, key_pointer_id,
                       pointer_id, pointer_seed, pointers, refused_place, resolve_rows,
                       where_in_file)
 from .rowmodel import PROP_DELETE, normalize
-from .snapshot import open_snapshot
+from .snapshot import HeadsLayer, VersionLayer, _session, _stream, open_snapshot, pinned_reads
 from .stream import view_entities
 from .uploads import WHOLE_FILE_FORMATS, is_archive_source, open_source, source_size, too_large
 
@@ -157,6 +157,52 @@ _EARLIER = (select(ImportRowORM.matched_entity_id, func.min(ImportRowORM.row_ind
             .group_by(ImportRowORM.matched_entity_id))
 # Plan the rest of the transaction's statements for their values, each run (SET LOCAL).
 _CUSTOM_PLANS = text("SELECT set_config('plan_cache_mode', 'force_custom_plan', true)")
+# Of a batch of ids, those a row of the job matched, and those a row names (``import_mentions``):
+# what a replace keeps (:meth:`ImportWorker._unmatched`). The ids as one array: an IN list of them
+# was compiled one bind at a time, and each length was a statement of its own to prepare.
+_MATCHED_AMONG = select(ImportRowORM.matched_entity_id).where(
+    ImportRowORM.job_id == bindparam("job_id"),
+    ImportRowORM.matched_entity_id == any_(bindparam("ids", type_=ARRAY(Text))))
+_NAMED_AMONG = select(ImportMentionORM.entity_id).where(
+    ImportMentionORM.job_id == bindparam("job_id"),
+    ImportMentionORM.entity_id == any_(bindparam("ids", type_=ARRAY(Text))))
+_HEADS = EntityHeadORM.__table__.fullname
+# A head ``h`` that no row of the job matched nor names: what :data:`_MATCHED_AMONG` and
+# :data:`_NAMED_AMONG` leave to a replace to delete.
+_NOT_NAMED = (f"NOT EXISTS (SELECT 1 FROM {ImportRowORM.__table__.fullname} r "
+              "WHERE r.job_id = :job_id AND r.matched_entity_id = h.entity_id) "
+              f"AND NOT EXISTS (SELECT 1 FROM {ImportMentionORM.__table__.fullname} m "
+              "WHERE m.job_id = :job_id AND m.entity_id = h.entity_id)")
+# What a replace leaves out of a draft (:meth:`ImportWorker._left_out`), by id: of main's live heads,
+# those the draft holds no head for; of the draft's, those live. Each read once in id order, the
+# heads by their primary key and the job's rows and mentions by their indexes on the entity id,
+# merged (``_stream``'s ``merge``).
+_LEFT_OUT_OF_MAIN = text(
+    f"SELECT h.entity_id FROM {_HEADS} h WHERE h.graph_id = :graph_id AND h.branch_id = :main_id "
+    "AND h.entity_kind = :kind AND NOT h.is_tombstone "
+    f"AND NOT EXISTS (SELECT 1 FROM {_HEADS} d WHERE d.graph_id = :graph_id "
+    "AND d.branch_id = :branch_id AND d.entity_id = h.entity_id AND d.entity_kind = :kind) "
+    f"AND {_NOT_NAMED} ORDER BY h.entity_id")
+_LEFT_OUT_OF_DRAFT = text(
+    f"SELECT h.entity_id FROM {_HEADS} h WHERE h.graph_id = :graph_id AND h.branch_id = :branch_id "
+    f"AND h.entity_kind = :kind AND NOT h.is_tombstone AND {_NOT_NAMED} ORDER BY h.entity_id")
+# Of ``kind``: main's live heads, the draft's live heads, and the draft's heads over a live head of
+# main's (:meth:`ImportWorker._count_by_heads`).
+_HEAD_COUNTS = text(
+    f"SELECT (SELECT count(*) FROM {_HEADS} h WHERE h.graph_id = :graph_id AND h.branch_id = :main_id "
+    "AND h.entity_kind = :kind AND NOT h.is_tombstone), "
+    f"(SELECT count(*) FROM {_HEADS} d WHERE d.graph_id = :graph_id AND d.branch_id = :branch_id "
+    "AND d.entity_kind = :kind AND NOT d.is_tombstone), "
+    f"(SELECT count(*) FROM {_HEADS} d JOIN {_HEADS} h ON h.graph_id = :graph_id "
+    "AND h.branch_id = :main_id AND h.entity_id = d.entity_id AND h.entity_kind = :kind "
+    "AND NOT h.is_tombstone WHERE d.graph_id = :graph_id AND d.branch_id = :branch_id "
+    "AND d.entity_kind = :kind)")
+# Main's and a draft's heads among some ids.
+_HEADS_AMONG = select(EntityHeadORM.branch_id, EntityHeadORM.entity_id, EntityHeadORM.entity_kind,
+                      EntityHeadORM.is_tombstone).where(
+    EntityHeadORM.graph_id == bindparam("graph_id"),
+    EntityHeadORM.branch_id == any_(bindparam("branches", type_=ARRAY(Text))),
+    EntityHeadORM.entity_id == any_(bindparam("ids", type_=ARRAY(Text))))
 # A node row's resolutions that leave it naming a node later rows may point at.
 _LANDED = ("create", "update", "unchanged")
 # What an import's summary tallies, per row by its resolution (``deleted`` also counts what a
@@ -286,6 +332,11 @@ class ReplaceBlocked(Exception):
     counting its refused rows that matched nothing), refused before it deletes anything. The job's
     ``summary.replaceGuard`` says what it would have done, and the limits in force."""
     code, action = "mass_delete_blocked", "allow_mass_delete"
+
+
+class _MainMovedTooMuch(Exception):
+    """Main changed more entities since a draft's base than the heads' correction holds
+    (``GRAPHVER_HEADS_CORRECTION_MAX``): what the draft reads of main is then read by the walk."""
 
 
 class ReplaceRowsRefused(Exception):
@@ -1493,21 +1544,27 @@ class ImportWorker:
         on what this run added. A whole graph's scope is every entity main holds, and the draft makes
         what it holds beyond them. A view's is those of the view's entities main holds, and the
         draft makes every entity it holds that main doesn't: a file naming the view's entities by
-        another key makes them all again outside the view, where its placements don't reach."""
+        another key makes them all again outside the view, where its placements don't reach. A whole
+        graph's is counted from the heads where they say what the draft reads (:meth:`_whole_draft`,
+        :meth:`_count_by_heads`), else by walking the draft."""
         keep = (await view_entities(snap, self._scope))["keep"] if self._scope else None
         keyed = self._keyed()
         main = snap.main_at_base()
-        live = absent = before = 0
-        for kind in ("edge", "node"):
-            async for page in self._scope_pages(snap, kind, keep):
-                live += len(page)
-                absent += len(await self._unmatched(job_id, page))
-                if keep is not None or keyed:
-                    before += len(await main.lookup_live(kind, page))
+        counted = await self._count_by_heads(job_id, snap) if self._whole_draft(snap) else None
+        if counted is not None:
+            live, before, absent = counted
+        else:
+            live = absent = before = 0
+            for kind in ("edge", "node"):
+                async for page in self._scope_pages(snap, kind, keep):
+                    live += len(page)
+                    absent += len(await self._unmatched(job_id, page))
+                    if keep is not None or keyed:
+                        before += len(await main.lookup_live(kind, page))
         pos = await self._position(job_id)
         made = int(pos.summary.get("new") or 0)
         if keep is None:
-            if not keyed:
+            if not keyed and counted is None:
                 before = await _live_count(main)
             creates = max(live - before, made)
         else:
@@ -2180,24 +2237,135 @@ class ImportWorker:
         page's deletes committed with the job's checkpoint (cursor ``replace``) and their count. A
         view-scoped replace can delete only the view's own entities (its placements and their
         containment descendants, and the edges between them), never the rest of the data source.
-        Run again after an interruption, it finds only what is left to delete. Returns how many
-        this run deleted."""
+        A whole graph's deletes are found from the heads where they say what the draft reads
+        (:meth:`_whole_draft`, :meth:`_left_out`), a commit window at a time; else by walking the
+        draft. Run again after an interruption, it finds only what is left to delete. Returns how
+        many this run deleted."""
         deleted = 0
+        if self._whole_draft(snap):
+            try:
+                for kind in ("edge", "node"):
+                    async with contextlib.aclosing(self._left_out(job_id, snap, kind)) as batches:
+                        async for absent in batches:
+                            deleted += await self._delete(job_id, snap, graph_id, branch_id, actor,
+                                                          kind, absent)
+                return deleted
+            except _MainMovedTooMuch:      # main moved on too far for its heads: the walk finds the rest
+                pass
         keep = (await view_entities(snap, self._scope))["keep"] if self._scope else None
         for kind in ("edge", "node"):
             async for page in self._scope_pages(snap, kind, keep):
                 absent = await self._unmatched(job_id, page)
                 if absent:
-                    # The edges that go with these nodes (``edgesCascaded``): after the edge pass,
-                    # only those reaching outside a view's scope — a node an edge row named is kept.
-                    cascaded = len(await snap.incident_edges(absent)) if kind == "node" else 0
-                    await self._svc.apply_ops(
-                        graph_id=graph_id, actor=actor, branch_id=branch_id, message="import",
-                        ops=[{"op": "delete", "entity_kind": kind, "entity_id": eid, "payload": None}
-                             for eid in absent],
-                        on_commit=self._count_deleted(job_id, len(absent), cascaded))
-                    deleted += len(absent)
+                    deleted += await self._delete(job_id, snap, graph_id, branch_id, actor, kind, absent)
         return deleted
+
+    async def _delete(self, job_id, snap, graph_id, branch_id, actor, kind: str, absent: List[str]) -> int:
+        """Delete ``absent``, entities of ``kind``, in one transaction with the job's checkpoint."""
+        # The edges that go with these nodes (``edgesCascaded``): after the edge pass, only those
+        # reaching outside a view's scope, or kept by a refused row — a node an edge row named is kept.
+        cascaded = len(await snap.incident_edges(absent)) if kind == "node" else 0
+        await self._svc.apply_ops(
+            graph_id=graph_id, actor=actor, branch_id=branch_id, message="import",
+            ops=[{"op": "delete", "entity_kind": kind, "entity_id": eid, "payload": None}
+                 for eid in absent],
+            on_commit=self._count_deleted(job_id, len(absent), cascaded))
+        return len(absent)
+
+    def _whole_draft(self, snap) -> bool:
+        """Whether the heads say what this replace leaves out (:meth:`_left_out`): a replace of the
+        whole graph (no view, not keyed) into a draft of a graph's own main (no fork parent under
+        it), the heads read (``GRAPHVER_HEADS_INDEX_READS``). Its draft reads main at its base and
+        then its own heads, which are its draft's heads; main's heads are main now, corrected by
+        what main changed since the base."""
+        layers = getattr(snap, "layers", ())
+        return (self._scope is None and not self._keyed() and heads_identity.reads_enabled()
+                and len(layers) == 2 and isinstance(layers[0], VersionLayer)
+                and isinstance(layers[1], HeadsLayer)
+                and layers[0].graph_id == layers[1].graph_id == snap.graph_id
+                and layers[0].branch_id == snap.main_branch_id and layers[1].branch_id == snap.branch_id)
+
+    async def _left_out(self, job_id: str, snap, kind: str):
+        """What a replace of the whole draft ``snap`` (:meth:`_whole_draft`) deletes of ``kind``: its
+        live entities no row of the job matched nor names (as :meth:`_unmatched` reads them), in
+        batches of at most a commit window — the walk's deletes, without walking. Three parts, each
+        read once: main's live heads the draft holds no head for (:data:`_LEFT_OUT_OF_MAIN`), less
+        what main changed since the draft's base; what main changed since the base, as the base
+        held it (:meth:`~.snapshot.Snapshot._correction`); the draft's own live heads
+        (:data:`_LEFT_OUT_OF_DRAFT`). Main's heads are main now: an entity main didn't change since
+        the base is as it was then. The correction is read after the first statement starts, so it
+        holds whatever main changed that the statement sees. Each batch is checked live as the
+        draft reads it (:meth:`~.snapshot.Snapshot.lookup_live`): nothing goes that the walk would
+        keep. :class:`_MainMovedTooMuch` when main moved past the correction's limit."""
+        main, draft = snap.layers
+        window = config.IMPORT_COMMIT_WINDOW
+        params = {"graph_id": snap.graph_id, "branch_id": draft.branch_id, "kind": kind, "job_id": job_id}
+        changed = None
+        async with contextlib.aclosing(_stream(_LEFT_OUT_OF_MAIN.bindparams(main_id=main.branch_id, **params),
+                                               window, merge=True)) as pages:
+            async for rows in pages:
+                if changed is None:
+                    changed = await _main_changed(snap)
+                batch = await _live_among(snap, kind, [r[0] for r in rows if r[0] not in changed.ids])
+                if batch:
+                    yield batch
+        if changed is None:
+            changed = await _main_changed(snap)
+        at_base = sorted(eid for eid, w in changed.winners[kind].items() if w.live)
+        for chunk in _chunks(at_base, window):
+            held = await draft.lookup(kind, chunk)
+            batch = await _live_among(snap, kind, await self._unmatched(
+                job_id, [eid for eid in chunk if eid not in held]))
+            if batch:
+                yield batch
+        async with contextlib.aclosing(_stream(_LEFT_OUT_OF_DRAFT.bindparams(**params), window,
+                                               merge=True)) as pages:
+            async for rows in pages:
+                batch = await _live_among(snap, kind, [r[0] for r in rows])
+                if batch:
+                    yield batch
+
+    async def _count_by_heads(self, job_id: str, snap) -> Optional[Tuple[int, int, int]]:
+        """The replace guard's counts for a replace of the whole draft ``snap`` (:meth:`_whole_draft`),
+        from the heads, in one snapshot of them (:func:`~.snapshot.pinned_reads`): ``(live, before,
+        absent)`` — how many entities the draft holds live, how many main held live at the draft's
+        base, and how many of the draft's the replace deletes (:meth:`_left_out`). Main's live heads
+        now, corrected by what main changed since the base as the base held it; the draft's, by its
+        own heads over them. None when main moved past the correction's limit: the walk counts."""
+        main, draft = snap.layers
+        params = {"graph_id": snap.graph_id, "main_id": main.branch_id, "branch_id": draft.branch_id}
+        try:
+            async with pinned_reads():
+                absent = 0
+                for kind in ("edge", "node"):
+                    async with contextlib.aclosing(self._left_out(job_id, snap, kind)) as batches:
+                        async for batch in batches:
+                            absent += len(batch)
+                changed = await _main_changed(snap)
+                heads: Dict[Tuple[str, str], Tuple[str, bool]] = {}
+                async with _session() as s:
+                    for chunk in _chunks(sorted(changed.ids), _PERSIST_BATCH):
+                        for branch, eid, kind, tomb in (await s.execute(_HEADS_AMONG, {
+                                "graph_id": snap.graph_id, "branches": [main.branch_id, draft.branch_id],
+                                "ids": chunk})).all():
+                            heads[(branch, eid)] = (kind, tomb)
+                live = before = 0
+                for kind in ("edge", "node"):
+                    async for rows in _stream(_HEAD_COUNTS.bindparams(kind=kind, **params), 1, merge=True):
+                        main_all, draft_live, over_main = rows[0]
+                    # What main changed since the base: live in main now, held by the draft, and
+                    # live at the base (absent from the winners: made after it).
+                    now = {eid for (b, eid), (k, tomb) in heads.items()
+                           if b == main.branch_id and k == kind and not tomb}
+                    held = {eid for (b, eid), (k, _tomb) in heads.items() if b == draft.branch_id and k == kind}
+                    at_base = {eid for eid, w in changed.winners[kind].items() if w.live}
+                    main_live = main_all - len(now) + len(at_base)
+                    under_draft = over_main - len(now & held) + len(at_base & held)
+                    before += main_live
+                    live += main_live - under_draft + draft_live
+        except _MainMovedTooMuch:
+            return None
+        return live, before, absent
 
     def _count_deleted(self, job_id: str, n: int, cascaded: int = 0):
         """The end of a replace page's transaction: the job's checkpoint, adding the page's ``n``
@@ -2256,15 +2424,13 @@ class ImportWorker:
     async def _unmatched(self, job_id: str, eids: List[str]) -> List[str]:
         """Those of ``eids`` no row of this import matched, nor names (:class:`ImportMentionORM`:
         an edge row's ends, what a refused row names by a key it carries): what a replace deletes."""
+        if not eids:
+            return []
         async with db.graphver_session() as s:
-            matched = set((await s.execute(
-                select(ImportRowORM.matched_entity_id).where(
-                    ImportRowORM.job_id == job_id, ImportRowORM.matched_entity_id.in_(eids))
-            )).scalars())
-            matched |= set((await s.execute(
-                select(ImportMentionORM.entity_id).where(
-                    ImportMentionORM.job_id == job_id, ImportMentionORM.entity_id.in_(eids))
-            )).scalars())
+            await s.execute(_CUSTOM_PLANS)
+            params = {"job_id": job_id, "ids": list(eids)}
+            matched = set((await s.execute(_MATCHED_AMONG, params)).scalars())
+            matched |= set((await s.execute(_NAMED_AMONG, params)).scalars())
         return [eid for eid in eids if eid not in matched]
 
     @staticmethod
@@ -2507,6 +2673,23 @@ async def _live_count(snap) -> int:
         async for page in snap.iter_live(kind):
             live += len(page)
     return live
+
+
+async def _main_changed(snap):
+    """What main changed since the base of the draft ``snap`` reads it at
+    (:meth:`~.snapshot.Snapshot._correction`); :class:`_MainMovedTooMuch` past the correction's limit."""
+    changed = await snap._correction(0, snap.layers[0])
+    if changed is None:
+        raise _MainMovedTooMuch()
+    return changed
+
+
+async def _live_among(snap, kind: str, ids: List[str]) -> List[str]:
+    """Those of ``ids`` live as ``snap`` reads them, in their order."""
+    if not ids:
+        return []
+    live = await snap.lookup_live(kind, ids)
+    return [eid for eid in ids if eid in live]
 
 
 async def _made_on_draft(snap, main) -> int:
