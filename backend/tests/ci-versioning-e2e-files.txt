@@ -96,6 +96,7 @@ tests/integration/test_import_prop_fallback.py
 tests/integration/test_import_refused_rows_flow.py
 tests/integration/test_import_replace_guard_live.py
 tests/integration/test_import_resume_e2e.py
+tests/integration/test_import_unchanged_rows.py
 tests/integration/test_import_upload_flow.py
 tests/integration/test_import_validate.py
 tests/integration/test_import_windows.py

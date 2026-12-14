@@ -449,6 +449,39 @@ took 1.63 s and 170 MB of WAL.
 | lz4 compression of large payloads | No payload reaches 2 KB: nodes average 451 B, relationships 246 B | — | Doesn't apply |
 | Payloads stored once, by content hash | `main` repeats none: the 500k graph's 5.5M node versions have 5.5M distinct hashes. Narrow rows took 3% off the insert | Reading a payload through the join took 25–30% longer; every version row migrates; payloads left by removed drafts need a sweep | Drop |
 
+### Re-importing an export at 1M + 1M: the lookups its ids already answer
+
+A file an export wrote names every entity by its `entity_id`, and the import matches a row by that
+id first ([08](08-import-export.md) §3b). Each window also looked up every node row's urn, every
+edge row's pair of ends, and every edge id among the ids the branch holds. For a row named by the
+id of a live entity, none of that changed what the row did. A window now skips those lookups. Three
+imports by `entity_id` into new drafts of the published 1M + 1M graph were run on `main` (`abf84dec`)
+and with the change, one at a time on one 4-CPU machine, in December 2026:
+
+- **R1:** a replace that updates 440,000 entities and leaves out 59,147.
+- **R2:** a replace that names every entity and adds 500,000 nodes and 500,000 relationships.
+- **D1:** R1's changes only, as an Add more import: 440,000 updated rows and 10,000 deleted nodes.
+
+| Import | `main` | With the change | Urn lookups | Id checks | Edges by their ends |
+|---|---:|---:|---:|---:|---:|
+| R1 | 880 s | **795 s** | 22.3 → 0.0 s | 21.9 → 0.0 s | 41.0 → 0.3 s |
+| R2 | 1,280 s | **1,276 s** | 20.2 → 5.0 s | 30.3 → 7.3 s | 44.7 → 19.9 s |
+| D1 | 235 s | **208 s** | 5.0 → 0.0 s | 6.2 → 0.0 s | 9.3 → 0.1 s |
+
+Each pair left identical drafts: the same heads, with the same content hashes and tombstones.
+
+**R2's total barely moved.** Its 1,000,000 new rows name no live entity, so they are still looked
+up: the 5.0, 7.3 and 19.9 s that remain. The 63 s it skipped was offset on that pair of runs by
+steps the change doesn't touch: staging the file took 21 s longer, writing 15 s longer, and the
+node lookups that remain 21 s longer. What the change adds, matching each row's urn to its node,
+takes about 4 ms per window of 10,000 rows.
+
+**Comparing content hashes first doesn't pay.** Deciding a row unchanged by its hash, and reading
+stored content only for the rows whose hash differs, was measured on a quarter of R1's windows. It
+would save about 0.3 s on the whole file: reading an entity's stored content adds only about 15% to
+reading its version row, which the lookup reads anyway, and hashing a row costs about what comparing
+it does. Every unchanged row did match its stored hash.
+
 ### Measuring at your size
 
 CI runs the 1M + 1M graph end to end every week (`.github/workflows/versioning-scale.yml`, also on

@@ -648,6 +648,33 @@ async def test_parallel_lineage_edges_match_the_same_edge_every_run(make_world, 
 
 
 @pytest.mark.parametrize("mode", ["upsert", "replace"])
+async def test_parallel_lineage_edges_exported_and_imported_back_are_each_their_own(make_world, mode):
+    """The same two copies, exported and imported back by entity_id: each row names its copy by its
+    own id and is that copy, unchanged. Nothing is written: a replace keeps both."""
+    w = await make_world(HIERARCHY + [("t1", "FLOWS_TO", "t2", {"id": "l1b", "job": "etl"}),
+                                      ("t1", "FLOWS_TO", "t2", {"id": "l1", "job": "etl"}),
+                                      ("t2", "FLOWS_TO", "t3", {"id": "l2"})])
+    exp = await w.ie.create_export_job(workspace_id=WS, data_source_id=w.ds, graph_id=w.gid, actor="u",
+                                       export_format="ndjson")
+    await w.ie.run_export(exp["job_id"])
+    body = b"".join([chunk async for chunk in w.ie.store.open_stream(exp["result_uri"])])
+    lines = [json.loads(line) for line in body.decode().splitlines() if line.strip()]
+    key = storage_key(WS, w.gid, "job", f"{os.urandom(3).hex()}.ndjson")
+
+    async def _one():
+        yield body
+    await w.ie.store.put_stream(key, _one())
+    job = await _run(w, (await w.ie.create_import_job(
+        workspace_id=WS, data_source_id=w.ds, graph_id=w.gid, actor="u", import_format="ndjson",
+        source_uri=key, reconcile_mode=mode, identifier="entity_id"))["job_id"])
+    rows = await _rows(job)
+    assert _refused(rows) == {}
+    edges = {r.matched_entity_id: r.resolved_op for r in rows if r.kind == "edge"}
+    assert edges["l1"] == edges["l1b"] == "unchanged", edges
+    assert len(rows) == len(lines) and _wrote(job) == (0, 0, 0) and _structure(job) == {}, job["summary"]
+
+
+@pytest.mark.parametrize("mode", ["upsert", "replace"])
 async def test_an_edges_only_file_names_its_ends_by_their_values(make_world, mode):
     """No node rows: each end is the value of Internal/my_identifier in ``source_entity_id``. A
     replace keeps the nodes the rows name as ends."""
