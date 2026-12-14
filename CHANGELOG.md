@@ -9,6 +9,43 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — Re-importing an export skips the lookups its ids already answer
+
+A file an export wrote names every entity by its `entity_id`, and the import matches a row by that
+id first. Each window still looked up every node row's urn, every edge row's pair of ends, and
+every edge id among the ids the branch holds, which changed nothing for a row named by the id of a
+live entity. At 1M nodes and 1M relationships, those lookups took 85 s of an 880 s replace with
+500,000 changes.
+
+### Changed
+
+- **A node row naming a live node by its `entity_id` doesn't look its urn up** when the urn is that
+  node's own and the row's only pointer. A urn another row points by, or one on a row refused as it
+  is read, is looked up as before, so two live nodes holding one urn resolve as they did.
+- **An edge row naming a live edge by its own id asks for no edge by its ends.** It is matched by
+  its id, and refused when its ends moved, as before.
+- **Edge ids found live aren't checked again** against the ids the branch holds.
+
+Every row resolves as before. Measured at 1M + 1M on one 4-CPU machine: a replace with 500,000
+changes took 795 s instead of 880 s, and the same changes as an Add more import 208 s instead of
+235 s. A replace that also adds 500,000 nodes and 500,000 relationships took 1,276 s instead of
+1,280 s: its new rows name no live entity, so they are still looked up, and steps this change
+doesn't touch ran slower on that pair of runs. `docs/versioning/09-scale-limits-and-roadmap.md` §2
+has the measurements.
+
+### Upgrading
+
+Nothing to do: no migration and no new setting.
+
+### Known limitations
+
+- **Rows naming entities by urn, `qualifiedName` or a property value** still look them up, as
+  they must.
+- **A replace still records, for every edge row, the nodes its ends name** (`import_mentions`), so
+  it never deletes an end a row names: about 20–35 s at 1M + 1M.
+
+---
+
 ## [Unreleased] — Large drafts open, list and publish at any size
 
 A draft of 70,000 to 500,000 changes could show "Still preparing these changes" for ever in

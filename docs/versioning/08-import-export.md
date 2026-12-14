@@ -245,6 +245,21 @@ so each import of a graph took longer than the one before. A layer pinned behind
 (`Snapshot._correction`); past `GRAPHVER_HEADS_CORRECTION_MAX` (50,000) changed entities, and on a
 graph whose heads are not yet backfilled, its keys are sought in the log as before.
 
+**A row's own `entity_id` isn't looked up a second way.** A file an export wrote names every entity
+by its `entity_id`, and a row is matched by that id first (`_named`), so the window doesn't ask
+what the id has already answered:
+- **A node row** that names a live node by its id, with that node's own urn as its only pointer,
+  doesn't look the urn up: the urn names that node (`_own_urns`). A urn another row of the window
+  points by, or one on a row refused as it is read, is looked up as before. So where two live
+  nodes hold one urn, every row resolves as it did.
+- **An edge row** that names a live edge by its own id asks for no edge by its ends. It is matched
+  by its id, and refused when its ends moved (`edge_moved`).
+- **Edge ids found live** aren't checked again against the ids the branch holds: a live edge holds
+  them.
+
+At 1M + 1M, this takes 22 s of urn lookups, 22 s of id checks and 41 s of edge lookups off a
+replace of 500,000 changes made from an export ([09](09-scale-limits-and-roadmap.md) §2).
+
 Each window goes through `resolve_rows` (`resolve.py`) — a **pure, deterministic** function (the id
 minter is injected) that returns `(ops, resolutions)`:
 
