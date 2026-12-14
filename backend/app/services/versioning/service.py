@@ -51,8 +51,8 @@ from backend.common.service_accounts import is_service_account
 from .entity_serde import edge_payload_from_parts
 from . import change_sets
 from .change_index import (ROOT, ChangeEntry, ChangeIndex, ChangeIndexBuilder, ChangeOrigin, ChangeTree, EndNames, IndexCache,
-                           TreeHierarchy, classify, compact_entries, entry_dict, restore_closure, review_closure,
-                           review_requirements, stat_changes)
+                           InsideCounts, TreeHierarchy, classify, compact_entries, container_of, count_up, entry_dict,
+                           restore_closure, review_closure, review_requirements, stat_changes)
 from .errors import (ChangesRequested, DraftMoved, AccessDenied, AmbiguousSpelling, AmbiguousUrn, BranchNotOpen, ChangeListBusy,
                      ChangeListFailed, GraphReadBusy,
                      ContentionExhausted, CrossesUpdate, CurationAtRisk, DraftNotReadable, DraftPruned,
@@ -9605,13 +9605,17 @@ class GraphVersioningService:
         viewer: Optional[Viewer] = None, kind: Optional[str] = None,
         statuses: Sequence[str] = (), type_: Optional[str] = None, q: Optional[str] = None,
         offset: int = 0, limit: int = 100, summary: bool = False, paths: bool = False,
-        cursor: Optional[str] = None,
+        cursor: Optional[str] = None, under: Optional[str] = None,
     ) -> Dict[str, object]:
         """A page of an origin's changes in the index's fixed order (entities, then
         relationships, then structure; by type, then name), narrowed by kind, status, type and
         text. No payload: what a row shows comes from version-row columns, and an edge's ends are
         named for the page it is on. ``summary``: each row also says what it changed
         (:meth:`_with_field_summaries`).
+
+        ``under``: only the changes beneath that container (an entity id, an urn or ``gv:<id>``),
+        at any depth, in the Changes tree's order (:meth:`ChangeTree.under`) — for a draft whose
+        changes are listed (:class:`ChangeListTooLarge` past ``CHANGE_LIST_MAX``).
 
         A draft past ``CHANGE_LIST_MAX`` is counted, not held: its pages are read from its heads
         in the order they are kept (``order: "saved"``, by entity id), from ``cursor`` on
@@ -9620,7 +9624,16 @@ class GraphVersioningService:
         request for a later page by ``offset`` alone gets no rows, never the first page again."""
         index = await self._change_index(graph_id, origin, containment_edge_types, viewer,
                                          answer_within=config.CHANGE_LIST_ANSWER_SECS)
-        if index.too_large is not None and origin.branch_id is not None:
+        if under is not None:
+            if index.too_large is not None:
+                raise ChangeListTooLarge(index.too_large)
+            tree = await self._answered(self._change_tree(graph_id, origin, containment_edge_types, viewer))
+            eid = under
+            if origin.branch_id is not None:
+                eid = (await self._entity_ids_named(graph_id, origin.branch_id, [under]))[under]
+            positions = await asyncio.to_thread(tree.under, eid, kind=kind, statuses=statuses,
+                                                type_=type_, q=q)
+        elif index.too_large is not None and origin.branch_id is not None:
             page, after = [], None
             if offset == 0 or cursor:
                 page, after = await self._flat_entries(
@@ -9633,8 +9646,9 @@ class GraphVersioningService:
             return {"entries": entries, "total": _filtered_total(index, kind, statuses, type_, q),
                     "offset": 0, "limit": limit, "cursor": after, "hasMore": after is not None,
                     "order": "saved", "tooLarge": index.too_large}
-        positions = await asyncio.to_thread(index.view, kind=kind, statuses=statuses,
-                                            type_=type_, q=q)
+        else:
+            positions = await asyncio.to_thread(index.view, kind=kind, statuses=statuses,
+                                                type_=type_, q=q)
         page = index.page(positions, offset, limit)
         names = await self._end_names(graph_id, origin, index, page)
         entries = [entry_dict(e, names) for e in page]
@@ -10182,6 +10196,137 @@ class GraphVersioningService:
         index = await asyncio.to_thread(builder.finish)
         return {"origin": {"branchId": branch.id}, "entries": compact_entries(index),
                 "total": len(index.entries), "truncated": True}
+
+    async def changes_inside(
+        self, *, graph_id: str, branch_id: str, names: Sequence[str], containment_edge_types,
+        viewer: Optional[Viewer] = None,
+    ) -> Dict[str, object]:
+        """How many of a draft's changes sit beneath each of the containers the canvas names
+        (``names``: an urn, or ``gv:<id>``): ``[added, modified, removed]`` at any depth, as the
+        Changes tree counts them under a container. Only those with any are listed.
+
+        A listed draft's from its change tree; one too large to list (past ``CHANGE_LIST_MAX``)
+        counted a page of heads at a time, built once per version of the draft. Either is waited
+        for ``CHANGE_LIST_ANSWER_SECS`` at most (:class:`ChangeListBusy`; the build goes on).
+        ``steppable``: whether its changes beneath a container can be listed (``under``)."""
+        origin = ChangeOrigin(branch_id=branch_id)
+        index = await self._change_index(graph_id, origin, containment_edge_types, viewer,
+                                         answer_within=config.CHANGE_LIST_ANSWER_SECS)
+        steppable = index.too_large is None
+        rollup = (await self._answered(
+            self._change_tree(graph_id, origin, containment_edge_types, viewer) if steppable
+            else self._counted_inside(graph_id, branch_id, containment_edge_types))).rollup
+        ids = await self._entity_ids_named(graph_id, branch_id, names)
+        inside: Dict[str, List[int]] = {}
+        for name, eid in ids.items():
+            counts = rollup.get(eid)
+            if counts and any(counts):
+                inside[name] = list(counts)
+        return {"inside": inside, "steppable": steppable}
+
+    @staticmethod
+    async def _answered(build: Awaitable[Any]) -> Any:
+        """What ``build`` makes, waited for ``CHANGE_LIST_ANSWER_SECS`` at most: past that the
+        reader is told it is still being prepared (:class:`ChangeListBusy`) while it goes on, kept
+        for whoever asks next."""
+        made = asyncio.ensure_future(build)
+        # Gone on without its reader: what it failed with is logged where it is built.
+        made.add_done_callback(lambda t: t.cancelled() or t.exception())
+        try:
+            return await asyncio.wait_for(asyncio.shield(made), config.CHANGE_LIST_ANSWER_SECS)
+        except asyncio.TimeoutError:
+            raise ChangeListBusy(retry_after=3) from None
+
+    async def _entity_ids_named(self, graph_id: str, branch_id: str, names: Sequence[str]) -> Dict[str, str]:
+        """Each canvas name's entity id: ``gv:<id>`` names it; an urn, by the draft's head of that
+        urn, else ``main``'s (a container the draft never touched has no head of its own); else
+        the name itself, which may be an entity id."""
+        out: Dict[str, str] = {}
+        urns: List[str] = []
+        for name in dict.fromkeys(n for n in names if n):
+            if name.startswith("gv:"):
+                out[name] = name[3:]
+            else:
+                urns.append(name)
+        if urns:
+            async with self._bounded_session() as s:
+                main_id = await self._main_branch_id(s, graph_id)
+                conn = await s.connection()
+                for branch in (branch_id, main_id):
+                    left = [u for u in urns if u not in out]
+                    for chunk in _chunks(left, _IN_LIST_MAX):
+                        rows = (await conn.execute(
+                            select(EntityHeadORM.urn, EntityHeadORM.entity_id).where(
+                                EntityHeadORM.graph_id == graph_id, EntityHeadORM.branch_id == branch,
+                                EntityHeadORM.entity_kind == "node", ~EntityHeadORM.is_tombstone,
+                                EntityHeadORM.urn == any_(bindparam("urns", type_=ARRAY(Text)))),
+                            {"urns": list(chunk)})).all()
+                        for urn, eid in rows:
+                            out.setdefault(urn, eid)
+        for name in urns:
+            out.setdefault(name, name)
+        return out
+
+    async def _counted_inside(self, graph_id: str, branch_id: str, containment_edge_types) -> InsideCounts:
+        """A draft too large to list: the changes beneath each container, built once per version
+        of the draft (keyed as its change index is) and kept in this process."""
+        cset = tuple(sorted({(t or "").upper() for t in (containment_edge_types or [])}))
+        async with self._session() as s:
+            branch = await self._get_branch(s, graph_id, branch_id)
+            key = ("inside", graph_id, branch.id, branch.head_commit_id,
+                   branch.base_commit_seq or 0, branch.status, cset)
+        return await _INSIDE_COUNTS.get(key, lambda: self._build_counted_inside(graph_id, branch_id, set(cset)))
+
+    async def _build_counted_inside(self, graph_id: str, branch_id: str, cset: set) -> InsideCounts:
+        """:meth:`_counted_inside`'s build: the draft's heads a page at a time, each classified
+        against ``main`` at the branch point as its change index classifies them, then counted at
+        its container and every one above (:func:`count_up`) — each container found as the change
+        tree finds it: its live containment link on the draft, else where it was on ``main`` at
+        the branch point. Holds the containers and their counts, never the changes."""
+        async with self._bounded_session(build=f"the changes inside the containers of draft {branch_id}") as s:
+            branch = await self._get_branch(s, graph_id, branch_id)
+            main_id = await self._main_branch_id(s, graph_id)
+            base = branch.base_commit_seq or 0
+            parent_of: Dict[str, Optional[str]] = {}
+            rollup: Dict[str, List[int]] = {}
+
+            async def climb(ids: Iterable[str]) -> None:
+                todo = {x for x in ids if x and x not in parent_of}
+                for _depth in range(32):
+                    frontier = sorted(todo)
+                    if not frontier or not cset:
+                        break
+                    found = await self._parents_at(s, graph_id, branch.id, frontier, cset, None)
+                    still = [c for c in frontier if c not in found]
+                    if still:
+                        found.update(await self._parents_at(s, graph_id, main_id, still, cset, base))
+                    for c in frontier:
+                        parent_of[c] = found.get(c)
+                    todo = {p for p in found.values() if p and p not in parent_of}
+                for x in todo:
+                    parent_of.setdefault(x, None)
+
+            conn = await s.connection()
+            async for page in self._head_row_pages(conn, graph_id, branch.id):
+                heads = await self._heads_from_rows(conn, graph_id, page)
+                before = await self._hashes_at(s, graph_id, main_id, list(heads), base)
+                builder = ChangeIndexBuilder(cset)
+                await asyncio.to_thread(_add_draft_page, builder, heads, before)
+                index = await asyncio.to_thread(builder.finish)
+                nodes = [e.entity_id for e in index.entries if e.kind == "node"]
+                await climb(nodes + [e.src for e in index.entries if e.kind == "edge" and e.src])
+
+                def tally() -> None:
+                    up = parent_of.get
+                    for e in index.entries:
+                        count_up(rollup, container_of(e, up), e.status, up)
+                    # What only this page climbed from and holds nothing is forgotten: what is
+                    # kept is the containers, however many pages the draft takes.
+                    for x in nodes:
+                        if x not in rollup:
+                            parent_of.pop(x, None)
+                await asyncio.to_thread(tally)
+        return InsideCounts(rollup)
 
     async def _change_index(self, graph_id: str, origin: ChangeOrigin, containment_edge_types,
                             viewer: Optional[Viewer], *,
@@ -15925,6 +16070,8 @@ _FLAT_SCAN = 50_000
 
 #: This process's change indexes (change_index.py), bounded by the entries they hold together.
 _CHANGE_INDEXES = IndexCache(lambda: config.CHANGE_INDEX_CACHE_ENTRIES)
+#: The changes inside each container of drafts too large to list, one per version of each.
+_INSIDE_COUNTS = IndexCache(lambda: config.CHANGE_INDEX_CACHE_ENTRIES)
 #: Revisions being kept in the background in this process, and the tasks keeping them.
 _REVISIONS_KEEPING: set = set()
 _BACKGROUND: set = set()

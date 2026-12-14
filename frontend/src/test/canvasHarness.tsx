@@ -529,11 +529,15 @@ function stubFetch(
         : new Response(JSON.stringify({ detail: 'not found' }), { status: 404, headers: { 'content-type': 'application/json' } })
     }
     const counts = viewCounts ?? { total: 0, byWorkspace: {}, byDataSource: {} }
-    const body = url.includes('/api/v1/views/counts')
+    // A draft the canvas reads about: nothing saved on it yet.
+    const draft = url.includes('/diff-vs-main') ? { added: [], removed: [], modified: [] }
+      : url.includes('/diff/inside') ? { inside: {}, steppable: true }
+      : undefined
+    const body = draft ?? (url.includes('/api/v1/views/counts')
       ? counts
       : url.includes('/api/v1/views/')
         ? (url.includes('/library') ? library : view)
-        : {}
+        : {})
     return new Response(JSON.stringify(body), {
       status: 200, headers: { 'content-type': 'application/json' },
     })

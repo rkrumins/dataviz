@@ -18,6 +18,7 @@ import {
   ChevronDown,
   ChevronsUpDown,
   BellOff,
+  Diff,
   Eye,
   EyeOff,
   FolderOpen,
@@ -340,10 +341,13 @@ export function DisplaySettingsSections({
   const toggleOffscreenMarkers = usePreferencesStore((s) => s.toggleOffscreenLineMarkers)
   const showGraphDigest = usePreferencesStore((s) => s.showGraphDigest) ?? true
   const toggleGraphDigest = usePreferencesStore((s) => s.toggleGraphDigest)
+  // Per person, like the relationship-ends switches: Reset leaves it alone.
+  const showChangesInside = usePreferencesStore((s) => s.showChangesInside) ?? true
+  const toggleChangesInside = usePreferencesStore((s) => s.toggleChangesInside)
   const emptyLayerMessage = usePreferencesStore((s) => s.emptyLayerMessage) ?? 'always'
   const setEmptyLayerMessage = usePreferencesStore((s) => s.setEmptyLayerMessage)
   const togglesOn = [showEntityIcons, !simple && showEntityIds, showTypeBadge, showOffscreenMarkers, showGraphDigest,
-    subtleTreeLines, showMemoryUsage, subsetView && showWhereTheySit].filter(Boolean).length
+    showChangesInside, subtleTreeLines, showMemoryUsage, subsetView && showWhereTheySit].filter(Boolean).length
 
   return (
     <>
@@ -546,6 +550,16 @@ export function DisplaySettingsSections({
           icon={showGraphDigest ? Sparkles : BellOff}
           active={showGraphDigest}
           onClick={toggleGraphDigest}
+          accent="cyan"
+        />
+        <ToggleRow
+          label="Count changes inside rows"
+          description={showChangesInside
+            ? 'On a draft, how many saved changes a folded row holds — click the count to step through them'
+            : 'No count on folded rows — a changed row still shows its own change'}
+          icon={Diff}
+          active={showChangesInside}
+          onClick={toggleChangesInside}
           accent="cyan"
         />
         {(!simple || showMemoryUsage) && (

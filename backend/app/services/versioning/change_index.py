@@ -488,6 +488,41 @@ def restore_closure(entries: Mapping[str, ChangeEntry], requires: Mapping[str, S
 # --------------------------------------------------------------------------- #
 ROOT = ""
 
+#: How far a count climbs: a cycle in bad data never loops forever.
+_CLIMB_MAX = 64
+
+
+def container_of(e: ChangeEntry, parent_of: Callable[[str], Optional[str]]) -> str:
+    """Where a change counts: an entity under its container, a relationship or a containment link
+    under its source (``ROOT`` when it has none)."""
+    if e.kind == "node":
+        return parent_of(e.entity_id) or ROOT
+    return e.src or ROOT
+
+
+def count_up(rollup: Dict[str, List[int]], start: str, status: str,
+             parent_of: Callable[[str], Optional[str]]) -> None:
+    """Count one change of ``status`` at ``start`` and every container above it: ``rollup`` holds
+    ``[added, modified, removed]`` under each — the changes beneath it, at any depth."""
+    k = _STATUS_SLOT[status]
+    seen = 0
+    at: Optional[str] = start
+    while at and seen < _CLIMB_MAX:
+        rollup.setdefault(at, [0, 0, 0])[k] += 1
+        at = parent_of(at)
+        seen += 1
+
+
+class InsideCounts:
+    """A draft's changes beneath each container, ``[added, modified, removed]`` at any depth, as
+    its :class:`ChangeTree`'s ``rollup`` counts them (:func:`count_up`) — counted a page of heads at
+    a time without holding the changes: what a draft too large to list (past ``CHANGE_LIST_MAX``)
+    has in place of a tree. ``size`` is what :class:`IndexCache` weighs it by."""
+
+    def __init__(self, rollup: Dict[str, List[int]]):
+        self.rollup = rollup
+        self.size = len(rollup)
+
 
 class ChangeTree:
     """An origin's changes in the containment tree they sit in, built once per version of its
@@ -512,23 +547,11 @@ class ChangeTree:
         rollup: Dict[str, List[int]] = {}
         kids: Dict[str, List[str]] = {}
 
-        def container_of(e: ChangeEntry) -> str:
-            if e.kind == "node":
-                return self.parent_of.get(e.entity_id) or ROOT
-            return e.src or ROOT
-
-        def count_up(start: str, status: str) -> None:
-            k = _STATUS_SLOT[status]
-            seen = 0
-            at: Optional[str] = start
-            while at and seen < 64:                     # a cycle in bad data never loops forever
-                rollup.setdefault(at, [0, 0, 0])[k] += 1
-                at = self.parent_of.get(at)
-                seen += 1
-
+        up = self.parent_of.get
         for e in index.entries:
-            kids.setdefault(container_of(e), []).append(e.entity_id)
-            count_up(container_of(e), e.status)
+            at = container_of(e, up)
+            kids.setdefault(at, []).append(e.entity_id)
+            count_up(rollup, at, e.status, up)
         # Unchanged ancestors under their own containers, so every level can be walked down to.
         for eid, parent in self.parent_of.items():
             if eid not in self.position:
@@ -548,6 +571,39 @@ class ChangeTree:
     def entry(self, eid: str) -> Optional[ChangeEntry]:
         i = self.position.get(eid)
         return self.index.entries[i] if i is not None else None
+
+    _UNDER_KEPT = 16
+
+    def under(self, eid: str, *, kind: Optional[str] = None, statuses: Iterable[str] = (),
+              type_: Optional[str] = None, q: Optional[str] = None) -> array:
+        """The positions of the changes beneath ``eid``, at any depth, in the tree's own order —
+        each level most-changed first, a container's changes before its next sibling's — narrowed
+        as :meth:`ChangeIndex.view` narrows. O(what is beneath it) the first time; the last few
+        asked for are kept. Run it in a thread."""
+        wanted = frozenset(statuses or ())
+        needle = (q or "").strip().casefold() or None
+        key = (eid, kind, wanted, type_, needle)
+        kept = self.__dict__.setdefault("_under", OrderedDict())
+        hit = kept.get(key)
+        if hit is not None:
+            kept.move_to_end(key)
+            return hit
+        out = array("I")
+        seen: Set[str] = {eid}
+        stack = list(reversed(self.children.get(eid, [])))
+        while stack:
+            x = stack.pop()
+            if x in seen:
+                continue
+            seen.add(x)
+            i = self.position.get(x)
+            if i is not None and _matches(self.index.entries[i], kind, wanted, type_, needle):
+                out.append(i)
+            stack.extend(reversed(self.children.get(x, [])))
+        kept[key] = out
+        while len(kept) > self._UNDER_KEPT:
+            kept.popitem(last=False)
+        return out
 
     def _up(self, eid: str) -> Optional[str]:
         if eid in self.parent_of:

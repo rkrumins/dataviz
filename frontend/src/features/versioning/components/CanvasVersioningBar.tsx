@@ -21,7 +21,7 @@
  * (the Context View). Every other canvas has no toolbar slot for it and keeps it here.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Eye, EyeOff, GitPullRequest, Trash2, Loader2, GitBranch, Sparkles, LayoutTemplate, X } from 'lucide-react'
+import { Eye, EyeOff, GitPullRequest, Trash2, Loader2, GitBranch, Sparkles, LayoutTemplate, Layers, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { HoverTip } from '@/components/ui/HoverTip'
 import { useAppNotifications } from '@/components/ui/notifications'
@@ -79,6 +79,25 @@ interface CanvasVersioningBarProps {
   showBranchSwitcher?: boolean
 }
 
+/** Where the drafts whose overview was hidden are remembered; the most recent few are kept. */
+const HIDDEN_OVERVIEWS_KEY = 'nx-draft-overview-hidden'
+const HIDDEN_OVERVIEWS_KEPT = 50
+
+function readHiddenOverviews(): string[] {
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(HIDDEN_OVERVIEWS_KEY) ?? '[]')
+    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function writeHiddenOverviews(ids: string[]): void {
+  try {
+    localStorage.setItem(HIDDEN_OVERVIEWS_KEY, JSON.stringify(ids.slice(-HIDDEN_OVERVIEWS_KEPT)))
+  } catch { /* storage unavailable: hidden for this visit alone */ }
+}
+
 export function CanvasVersioningBar({
   workspaceId,
   dataSourceId,
@@ -123,7 +142,17 @@ export function CanvasVersioningBar({
   const [changesFilter, setChangesFilter] = useState<ChangeListInitialFilter | null>(null)
   const openChanges = (filter?: ChangeListInitialFilter) => { setChangesFilter(filter ?? null); setPanelTab('changes') }
   // The overview of a large draft, hidden by its reader until the draft is opened again.
-  const [overviewHidden, setOverviewHidden] = useState<string | null>(null)
+  // Drafts whose overview the reader hid: remembered here, so it stays hidden across visits.
+  const [hiddenOverviews, setHiddenOverviews] = useState<string[]>(readHiddenOverviews)
+  const overviewHidden = !!branchId && hiddenOverviews.includes(branchId)
+  const hideOverview = (hide: boolean) => {
+    if (!branchId) return
+    setHiddenOverviews((prev) => {
+      const next = [...prev.filter((id) => id !== branchId), ...(hide ? [branchId] : [])]
+      writeHiddenOverviews(next)
+      return next
+    })
+  }
   // A comparison of two revisions to open History on, and a revision to export as it was.
   const [compare, setCompare] = useState<CompareRequest | null>(null)
   const [exportAt, setExportAt] = useState<number | null>(null)
@@ -512,6 +541,15 @@ export function CanvasVersioningBar({
                 ) : uncommitted === 0 && viewChangeCount === 0 ? (
                   <span className="text-xs">No changes yet</span>
                 ) : null}
+                {large && overviewHidden && (
+                  <HoverTip className="inline-flex" label="Show the overview"
+                    detail="What this draft changes: new, edited and removed, and the largest types">
+                    <button type="button" onClick={() => hideOverview(false)} aria-label="Show the overview"
+                      className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-black/[0.05] dark:hover:bg-white/[0.07]">
+                      <Layers className="w-3.5 h-3.5" aria-hidden />
+                    </button>
+                  </HoverTip>
+                )}
                 {/* Counted among what is loaded alone, for a draft too large to list: no measure of what isn't. */}
                 {createdNotLoaded > 0 && !changeSet.visibleOnly && (
                   <HoverTip
@@ -634,14 +672,16 @@ export function CanvasVersioningBar({
       </div>
 
       {/* Too many changes to draw at once: what they are, a click from the list. */}
-      {isDraft && branchId && large && overviewHidden !== branchId && ((draftTotal ?? 0) > 0 || countsQ.isSuccess) && (
+      {isDraft && branchId && large && !overviewHidden && ((draftTotal ?? 0) > 0 || countsQ.isSuccess) && (
         <DraftOverview
           total={draftTotal ?? countsQ.data?.total}
           summary={countsQ.data}
           failed={countsQ.isError}
           onRetry={retryChanges}
           onOpen={openChanges}
-          onHide={() => setOverviewHidden(branchId)}
+          onHide={() => hideOverview(true)}
+          onStep={canStep && workspaceId && graphId ? () => useChangeNavigatorStore.getState().start(
+            changeListSource(workspaceId, graphId, { branchId }), { scope: 'saved' }) : undefined}
         />
       )}
 
