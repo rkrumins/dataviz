@@ -303,15 +303,27 @@ and impossible direct. ([INFRASTRUCTURE_LAUNCH_SCALE.md](INFRASTRUCTURE_LAUNCH_S
   production overlay sets it (`patches/managed-data-tier.yaml`).
 - **No PgBouncer manifest ships in this repository.** The production overlay assumes Cloud
   SQL Managed Connection Pooling, which you enable on the instance.
-- **A graph request pins one server connection for its whole duration.** This comes from
-  reading the code, so confirm it under load. `get_context_engine`
+- **A graph request holds up to three server connections at once.** Measured behind
+  PgBouncer in transaction mode. `get_context_engine`
   (`backend/app/api/v1/endpoints/graph.py`) runs the data-source lookup on the `GRAPH_READ`
-  session before the FalkorDB call. The session commits only when the request ends
-  (`_session_scope` in `backend/app/db/engine.py`). In between it sits *idle in
-  transaction*, and a transaction-mode pooler can't lend that server connection to anyone
-  else. Size the pooler's web-side server pool for **concurrent graph requests plus
-  concurrent short transactions**. The upper bound is viz processes × the admission gate's
-  `hard` limit (§4.6) *(derived)*. Check during a load test:
+  session, which commits only when the request ends (`_session_scope` in
+  `backend/app/db/engine.py`). In between it sits *idle in transaction*, so a
+  transaction-mode pooler can't lend that server connection to anyone else. While it is
+  held, the request takes connections from other pools as well: the versioned graph's route
+  lookups, a settings or feature-flag read, the ontology's data-source read and the user
+  lookup.
+  - **On direct connections** each pool is sized on its own, so this only costs
+    connections.
+  - **Behind a transaction pooler** every pool draws on the pooler's one server pool. Once
+    the requests in flight hold every server connection between them, each waits for one
+    more and none finishes until its 30 s statement timeout.
+  - **What that looked like:** with a pool of 20, 40 concurrent canvas reads took 32 s at
+    the median and some failed with 503. On direct connections the same reads took 0.4 s.
+
+  Size the pooler's web-side server pool for **three server connections per concurrent
+  graph request, plus concurrent short transactions**. The upper bound for graph requests
+  is viz processes × the admission gate's `hard` limit (§4.6) *(derived)*. Check during a
+  load test:
 
   ```sql
   SELECT state, count(*) FROM pg_stat_activity GROUP BY state;
@@ -361,11 +373,18 @@ deployments the trade is right, but it is a trade.
 - **No read replicas.** Every role, `READONLY` included, connects to `MANAGEMENT_DB_URL`. The
   only split the code supports is `GRAPHVER_DB_URL` for the versioned store, which is
   config-only ([INFRASTRUCTURE_LAUNCH_SCALE.md](INFRASTRUCTURE_LAUNCH_SCALE.md) §5.6).
-- **The `GRAPHVER` engine ignores `DB_POOLER_MODE`.** It is built without `connect_args`
-  (`backend/app/services/versioning/db.py`), so behind a transaction pooler its asyncpg
-  prepared statements can collide (`prepared statement "__asyncpg_stmt_N__" already exists`).
-  Test the versioned paths behind your pooler. If they fail, route `GRAPHVER_DB_URL` directly
-  or through a session-mode pool, and count its pools against `max_connections`.
+- **The versioned store's engines follow `DB_POOLER_MODE`.** Behind a transaction pooler
+  they keep no prepared statements and send no setting at connect: the route engine sets
+  its 2 s statement limit inside each transaction, and the read-only pools begin each
+  transaction read only. The change-list lock and the heads-identity upkeep hold nothing
+  past their own transaction (`backend/app/services/versioning/db.py`,
+  `change_sets.py`, `heads_identity.py`).
+- **Run migrations on a direct connection.** The upgrade job (`backend.scripts.upgrade`)
+  holds a session-level advisory lock for the whole upgrade, and the heads-identity
+  migration sets a session lock timeout. Behind a transaction pooler either can stay on a
+  pooled server connection: the lock then blocks the next upgrade, and the timeout reaches
+  other clients. The Helm upgrade job reads the app's `MANAGEMENT_DB_URL`, so point it at
+  the instance's direct address.
 
 ### 4.9 What routing a read of a versioned graph costs
 
@@ -1092,8 +1111,8 @@ publish went through the transfer lane.
 | Gap | Impact | What to do |
 |---|---|---|
 | **No Postgres read replicas.** Every role, `READONLY` included, uses `MANAGEMENT_DB_URL`. | A replica you provision serves nothing from the app. | Scale the primary and pool; split `GRAPHVER_DB_URL` if the versioned store is the load. |
-| **The `GRAPHVER` engine ignores `DB_POOLER_MODE`.** | Possible prepared-statement errors on versioned paths behind a transaction pooler. | Test it; route `GRAPHVER_DB_URL` directly or through a session pool if needed (§4.8). |
-| **Graph requests hold an open transaction across the FalkorDB call.** | A transaction pooler can't multiplex those connections. | Size the web server pool for concurrent graph requests (§4.5). |
+| **The upgrade job holds session state.** A session-level advisory lock for the whole upgrade, and a session lock timeout in one migration. | Behind a transaction pooler the lock can stay on a pooled server connection and block the next upgrade. | Run migrations on a direct connection (§4.8). |
+| **Graph requests hold an open transaction across the FalkorDB call, and take up to two more connections while it is open.** | A transaction pooler can't multiplex those connections, and a pool smaller than three per concurrent graph request stalls until requests time out. | Size the web server pool for three server connections per concurrent graph request (§4.5). |
 | **Metrics are per process, off by default, and nothing ships a scrape config.** The worker's `9100` isn't a declared `containerPort`. | A pod scrape reads one gunicorn worker; there are no dashboards or alert rules. | Scrape every pod, sum in queries, build the alerts in §8. |
 | **NetworkPolicy is default-deny for ingress.** No rule admits the load generator or a Prometheus scraper. The cluster shards carry `app.kubernetes.io/name: falkordb-shard-N`, which the FalkorDB allow rule (`falkordb`) doesn't match. | Under an enforcing dataplane, backends may not reach the shards, and scrapes and load tests fail. | Verify in your cluster; add allow rules (§9 has the load-test pair). |
 | **The FalkorDB PVC is mounted at `/data` in the k8s base and cluster.** Compose and Helm mount `/var/lib/falkordb/data`, the image's data directory. | Graphs may not survive a pod restart. | Restart one pod and verify persistence before relying on it. |

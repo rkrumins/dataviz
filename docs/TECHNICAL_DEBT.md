@@ -428,10 +428,10 @@ nothing that scales or admits work measures it. Autoscaling is CPU and memory
 (`deploy/k8s/base/services/viz-service/hpa.yaml:16`); per-source reserves are
 per process (`backend/app/providers/manager.py:245`); a graph request holds its
 Postgres session across the whole FalkorDB call (`graph.py:150`), now 45–80 s at
-the per-query budgets the 2026-09-30 release raised; the versioned store's
-engine ignores `DB_POOLER_MODE` (`backend/app/db/engine.py:226` reads it,
-`backend/app/services/versioning/db.py` does not) while the production overlay
-runs a transaction pooler; and there are no read replicas.
+the per-query budgets the 2026-09-30 release raised, and takes up to two more
+connections while it does, so behind the production overlay's transaction pooler
+one graph request can hold three server connections; and there are no read
+replicas.
 
 **Recommendation.** None of these is wrong on its own; together they mean the
 platform scales the tier that is not the bottleneck. Settle it with the run in

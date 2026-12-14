@@ -173,15 +173,20 @@ def build_indexes_sync(conn, *, deadline: Optional[float] = None) -> bool:
 async def build_indexes(*, deadline: Optional[float] = None) -> bool:
     """Build every identity index that is not there or not valid yet, online: a partition at a time,
     ``CONCURRENTLY``, on a connection in autocommit (no transaction may hold one). A statement that
-    waits more than five seconds for a lock gives up and the next pass goes on from there. True
+    waits more than five seconds for a lock gives up and the next pass goes on from there. Behind a
+    pooler (:func:`db.behind_pooler`), where a session's setting would stay on a server connection
+    that others are then lent, the parent's index and each attach wait so in a transaction of
+    their own, and the online builds as long as they must: waiting, they hold up no write. True
     when every index is valid."""
+    pooled = db.behind_pooler()
     table = f'"{_schema()}".entity_heads'
     async with db.get_engine().connect() as raw:
         conn = await raw.execution_options(isolation_level="AUTOCOMMIT")
-        await conn.execute(text("SET lock_timeout = '5s'"))
+        if not pooled:
+            await conn.execute(text("SET lock_timeout = '5s'"))
         try:
             for name, cols, where in HEADS_IDENTITY_INDEXES:
-                await conn.execute(text(_parent_sql(name, cols, where)))
+                await _bounded(conn, _parent_sql(name, cols, where), pooled)
                 missing = (await conn.execute(text(_missing_sql()), {
                     "table": table, "index": _qualified(name)})).all()
                 for (partition,) in missing:
@@ -192,12 +197,27 @@ async def build_indexes(*, deadline: Optional[float] = None) -> bool:
                             if (await conn.execute(text(_INVALID_SQL), {"child": _qualified(sql)})).scalar() is False:
                                 await conn.execute(text(f"DROP INDEX CONCURRENTLY IF EXISTS {_qualified(sql)}"))
                             continue
-                        await conn.execute(text(sql))
+                        if what == "attach":
+                            await _bounded(conn, sql, pooled)
+                        else:
+                            await conn.execute(text(sql))
             ok, n = (await conn.execute(text(_valid_sql()))).one()
         finally:
-            await conn.execute(text("RESET lock_timeout"))
+            if not pooled:
+                await conn.execute(text("RESET lock_timeout"))
     _forget()
     return n == len(HEADS_IDENTITY_INDEXES) and ok == n
+
+
+async def _bounded(conn, sql: str, pooled: bool) -> None:
+    """``sql``, giving up past five seconds' wait for a lock: under ``conn``'s own setting, or behind
+    a pooler in a transaction of its own that sets it."""
+    if not pooled:
+        await conn.execute(text(sql))
+        return
+    async with db.get_engine().begin() as tx:
+        await tx.execute(text("SET LOCAL lock_timeout = '5s'"))
+        await tx.execute(text(sql))
 
 
 # --------------------------------------------------------------------------- #

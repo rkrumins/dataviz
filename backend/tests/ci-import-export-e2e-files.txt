@@ -5,9 +5,10 @@
 # Every test_import_*.py and test_export_*.py file of the E2E list belongs here, with the
 # other files that prove import and export: concurrent imports, the offline round trip, an
 # import from another environment, dates through a spreadsheet, view packages, a save sent in
-# parts (the upload path), the heads an import matches its rows against, and numbers jsonb
-# spells differently.
+# parts (the upload path), the heads an import matches its rows against, what an import
+# window's reads by key may read, and numbers jsonb spells differently.
 # tests/test_ci_required_list.py checks this list against the E2E list and the workflow.
+tests/integration/test_batch_statements_bounded.py
 tests/integration/test_concurrent_imports.py
 tests/integration/test_cross_environment_merge.py
 tests/integration/test_export_roundtrip.py

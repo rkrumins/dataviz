@@ -812,6 +812,10 @@ class ImportWorker:
         self._seen: Dict[str, _Seen] = {}
         self._deciding: Dict[str, bool] = {}
         self._decided: Dict[str, List[int]] = {}
+        # Per kind ("node", "edge"): the rows this run's windows wrote; per kind and table, how many
+        # they had written at its last refresh of the table's statistics (_refresh_statistics).
+        self._written: Dict[str, int] = {}
+        self._refreshed: Dict[Tuple[str, str], int] = {}
 
     async def run(self, job_id: str, *, lease: Optional[Lease] = None) -> Dict[str, int]:
         """Run the import job to the end on ``lease`` — the transfer lane's; called without one,
@@ -1351,7 +1355,43 @@ class ImportWorker:
             # small file makes against all of it.
             if pos.cursor in ("node:-1", "mnode:-1"):
                 await self._fail_fast(job_id, snap)
+        if not held and len(rows) == config.IMPORT_COMMIT_WINDOW:      # more of its kind may follow
+            await self._refresh_statistics(graph_id, kind, len(ops))
         return True
+
+    async def _refresh_statistics(self, graph_id: str, kind: str, wrote: int) -> None:
+        """Refresh the planner's statistics of the graph's partitions that this run's windows of
+        ``kind`` write (:func:`_analyze_graph`) as they grow them, ``wrote`` rows the last. A
+        table's are due after the first window that wrote any, then each time the windows have
+        written, since its last refresh, at least as many rows as before it and a window's worth:
+        six times for 500,000 rows of a kind. The heads, narrow, are refreshed whenever they're
+        due. ``kind``'s versions only while the planner gives the graph fewer rows there than half
+        of what the windows wrote (:func:`_planned_rows`), as it does a new graph: in an import into
+        a graph the statistics know (a round trip's), analyzing that wide table took 0.5 s a time
+        and changed no plan.
+
+        Postgres plans a read of the branch for the rows its statistics give it. Where they don't
+        know a draft, they may give it a row at most, and reading it whole then costs as little as
+        finding one key in it: a draft opened after its partition was analyzed, grown to 10,000
+        edges by an import, was walked once per pair of the next window's 10,000 (12.8 s).
+        Statistics taken when the branch was a tenth its size have it read whole for a window's
+        keys where finding them costs less, so the read grows with the branch."""
+        written = self._written[kind] = self._written.get(kind, 0) + wrote
+        if not wrote:
+            return
+
+        def due(table: str) -> bool:
+            last = self._refreshed.get((kind, table))
+            return last is None or written - last >= max(last, config.IMPORT_COMMIT_WINDOW)
+
+        versions = f"{kind}_versions"
+        tables = [table for table in ("entity_heads", versions) if due(table)]
+        if versions in tables and await _planned_rows(graph_id, versions) >= written / 2:
+            tables.remove(versions)
+        for table in tables:
+            self._refreshed[(kind, table)] = written
+        if tables:
+            await _analyze_graph(graph_id, tables)
 
     async def _resolve_window(self, job_id, snap, graph_id, branch_id, kind: str, rows,
                               before: int) -> Tuple[Any, Dict[str, Any], List[dict], List[dict]]:
@@ -2281,16 +2321,21 @@ class ImportWorker:
                 "codes": [r.get("code") for r in chunk]})
 
 
-async def _analyze_graph(graph_id: str) -> None:
-    """Refresh the planner's statistics of the graph's partitions once the node windows are in.
+async def _analyze_graph(graph_id: str,
+                         tables: Iterable[str] = ("entity_heads", "node_versions", "edge_versions")) -> None:
+    """Refresh the planner's statistics of the graph's partitions of ``tables`` once the node windows
+    are in, and as an import's windows grow its branch (:meth:`ImportWorker._refresh_statistics`).
 
     Until autovacuum gets to them, they describe the partitions without what those windows wrote
     (100k draft heads and versions into a new graph): the first edge window's lookups of its ends'
     draft heads, planned for a handful of rows, took 88 s of a 100k import where later windows
-    take 5 s. Best effort (it needs the tables' owner): without it the plans only come later."""
+    take 5 s. Best effort (it needs the tables' owner): without it the plans only come later.
+    Another ANALYZE of a partition (another import's, autovacuum's) holds its lock for as long as
+    that takes, so this waits for it five seconds at most, as :func:`_analyze_staged` does."""
     try:
         async with db.graphver_session() as s:
-            for table in ("entity_heads", "node_versions", "edge_versions"):
+            await s.execute(text("SET LOCAL lock_timeout = '5s'"))
+            for table in tables:
                 part = await s.scalar(text(
                     f'SELECT tableoid::regclass::text FROM "{config.graphver_schema()}"."{table}" '
                     "WHERE graph_id = :g LIMIT 1"), {"g": graph_id})
@@ -2298,6 +2343,21 @@ async def _analyze_graph(graph_id: str) -> None:
                     await s.execute(text(f"ANALYZE {part}"))
     except Exception as exc:                                     # noqa: BLE001 — best effort
         logger.warning("import into %s: could not refresh statistics: %s", graph_id, exc)
+
+
+async def _planned_rows(graph_id: str, table: str) -> float:
+    """The rows of ``graph_id`` in ``table`` that the planner's statistics give it: what a read of
+    them is planned for. 0 where it can't tell, so the caller refreshes them."""
+    try:
+        async with db.graphver_session() as s:
+            plan = await s.scalar(text(
+                f'EXPLAIN (FORMAT JSON) SELECT 1 FROM "{config.graphver_schema()}"."{table}" '
+                "WHERE graph_id = :g"), {"g": graph_id})
+        return float((json.loads(plan) if isinstance(plan, str) else plan)[0]["Plan"]["Plan Rows"])
+    except Exception as exc:                                     # noqa: BLE001 — best effort
+        logger.warning("import into %s: could not read the planner's rows of %s: %s",
+                       graph_id, table, exc)
+        return 0.0
 
 
 async def _analyze_staged() -> None:

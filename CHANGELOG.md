@@ -46,6 +46,129 @@ entity on a draft that hadn't changed it answered 404.
 - A closed draft's commits are removed after `drafts.keepClosedDays` (30 by default). Opening
   one then answers 410 `draft_pruned`, as before.
 
+## [Unreleased] — The app works behind a transaction pooler
+
+Behind a transaction-mode pooler (PgBouncer, or Cloud SQL's managed pooling, with
+`DB_POOLER_MODE=transaction`), some of the app's connections were refused, and some left a lock or
+a setting on a pooled server connection for other clients to find. Each case was reproduced
+through PgBouncer 1.22 in transaction mode before its fix.
+
+### Fixed
+
+- **Reads of a versioned graph connect.** The route engine, which every such read goes through,
+  set its 2 s statement limit at connect, and PgBouncer refuses that (`unsupported startup
+  parameter: statement_timeout`). Behind a pooler it now sets the limit inside each transaction.
+- **The read-only pools connect, and with them the readiness probe.** They set
+  `default_transaction_read_only` at connect, which PgBouncer refuses too, so a pod behind a
+  default PgBouncer never became ready. Behind a pooler each of their transactions now begins
+  read only.
+- **Job lease renewals from several workers don't collide.** The lease keeper kept asyncpg's
+  prepared statements. With three workers renewing at once, two failed with `prepared statement
+  "__asyncpg_stmt_…" already exists`, one of them on every renewal.
+- **The change-list build lock is released.** It was a session's lock, taken and released in
+  different transactions, so the release could go to another server connection: 6 of 20 locks
+  stayed held, and the next build of that change list waited up to 90 s. It is now held in a
+  transaction kept open until the build ends.
+- **The heads-identity upkeep leaves no setting behind.** It set a session lock timeout of 5 s,
+  which stayed on the server connection: 2,067 of 2,432 other sessions ran with it during the
+  upkeep. Behind a pooler, each statement that needs the limit sets it for its own transaction.
+
+CI's versioning end-to-end job runs these cases through a PgBouncer in transaction mode.
+
+### Upgrading
+
+- **Run migrations on a direct connection,** not through the pooler. The upgrade job holds a
+  session-level advisory lock for the whole upgrade, and one migration sets a session lock
+  timeout. The Helm upgrade job reads the app's `MANAGEMENT_DB_URL`, so point it at the
+  instance's direct address ([scaling guide](docs/SCALING_CONCURRENT_USERS.md) §4.8).
+
+### Known limitations
+
+- **A graph request holds up to three of the pooler's server connections at once.** It holds its
+  data-source read's transaction for the whole request, and takes connections from other pools
+  while it does. Behind PgBouncer with a pool of 20, 40 concurrent canvas reads took 32 s at the
+  median, and some failed with 503; on direct connections the same reads took 0.4 s. Size the
+  pooler's pool for three server connections per concurrent graph request (scaling guide §4.5).
+- **Tested against PgBouncer only,** not against Cloud SQL Managed Connection Pooling.
+
+## [Unreleased] — An import window's reads stay fast in a partition many graphs share
+
+An import's read of each window's current heads took 5 to 10 s, where it takes well under a
+second. It ran in a database partition that many graphs share, as all 64 are in production.
+Postgres had kept one plan for the read, made for no graph in particular: it walked the draft's
+every head and tested each against the window's 10,000 ids one by one. In a database whose every
+partition holds 300 small graphs, a round trip of 100,000 nodes and 100,000 relationships took
+9,057 s for three cycles before this change, and 391.8 s after.
+
+### Fixed
+
+- **The versioned store plans each run of a statement for its values.** From a prepared
+  statement's sixth run, Postgres could keep one plan made for no graph in particular. Each
+  connection now sets `plan_cache_mode = force_custom_plan` (`GRAPHVER_PLAN_CACHE_MODE`; `auto`
+  leaves it to Postgres): the pool's, and the connection of its own that an export of a draft
+  reads all of it through. A plan made for its values hashes a window's ids and reads only the
+  graph's partition. Behind a transaction or statement pooler (`DB_POOLER_MODE`), statements are
+  not kept at all, so each run is planned for its values there too. The same plans slowed reads
+  well beyond imports: in the crowded database below, building the change list of a draft of
+  200,000 changes stopped at the 300 s limit and now takes 3.7 s, and loading a 100k + 100k
+  graph into FalkorDB took 577 s and now takes 29 s.
+- **An import keeps the planner's statistics up with the draft it grows.** Postgres plans a read
+  of a branch for the rows its statistics give it, and those lag a branch an import is growing:
+  - **A draft they don't know at all** (one opened after its partition was last analyzed, where
+    the statistics list every branch the partition holds) is a row at most to them. Every index of
+    the heads then costs the same for one key, and an edge window's lookup of its rows' ends, a
+    probe a pair, walked the whole draft for each pair. In a new database of 60,000 nodes and
+    60,000 relationships, an import changing every relationship took 15.1 s for its second window,
+    against 2.7 to 3.2 s for the others; it now takes 2.7 s, and the import 24.2 s against 35.6 s.
+  - **A branch they saw at a fraction of its size** is read whole by a window's read of a set of
+    keys, where finding the keys costs less. In the crowded database below, a 500,000 + 500,000
+    import's last tenth of windows took twice as long as its first; they now take at most 28 %
+    longer.
+
+  The import now refreshes the statistics of the graph's heads after its first window of nodes
+  or relationships that writes rows, then each time its windows have written as many rows again
+  and a window's worth: six times for 500,000 rows of a kind. It refreshes that kind's versions,
+  a wider table, on the same schedule only while the planner gives the graph fewer rows there
+  than half of what the windows wrote: a new graph, or one the import more than doubles. A round
+  trip's imports leave them as they are.
+- **An entity's version as of an earlier commit is read from that entity's history**, never by
+  walking the branch's versions for each entity, whatever the statistics say about the branch.
+
+### Measured
+
+On 4 CPUs with Postgres 16 ([09](docs/versioning/09-scale-limits-and-roadmap.md) §2, "An import
+into a partition many graphs share"), before → after:
+
+- **In a database whose 64 partitions each hold 300 small graphs:**
+  - **First import of 100,000 nodes and 100,000 relationships into a new graph:** 902.6 → 58.1 s.
+  - **A round trip of that graph** (three cycles of export, change every row, import and publish):
+    9,057 → 391.8 s, each import 1,800–1,951 → 72.9–76.5 s.
+  - **First import of 500,000 nodes and 500,000 relationships:** 318 s. It wasn't run before this
+    change: the 100k import's relationship windows grew eightfold, the last to 139 s.
+- **In a new database, where the graph has its partition to itself:** a round trip took 375.2 s
+  before and 391.5 s after. The refreshes take 2.6 s of each import.
+
+### Upgrading
+
+- **No migration.** `GRAPHVER_PLAN_CACHE_MODE` defaults to `force_custom_plan`. Set it to `auto`
+  to go back to Postgres' own choice without a code change; it is read when a process starts.
+
+### Known limitations
+
+- **`GRAPHVER_PLAN_CACHE_MODE=auto` brings the slow reads back** in a partition many graphs share.
+- **Each import pays for its refreshes:** about 2.6 s of a 100k + 100k import, even where the
+  statistics already know the graph, since a draft's heads are new to them.
+- **The import's refreshes need the tables' owner**, as its one ANALYZE before already did. Without
+  it they are skipped, with a warning in the log.
+- **Bulk writes other than an import leave the statistics to autovacuum**: a publish, or a large
+  write through the API.
+- **The routing and job-lease connections still keep prepared statements behind a transaction
+  pooler** (`DB_POOLER_MODE=transaction`, which the production Kubernetes overlay sets). This
+  predates this change, and it can fail a statement with `prepared statement ... already exists`.
+  The lock connections no longer do.
+
+---
+
 ## [Unreleased] — A large draft on the Context View: what each row holds
 
 On a draft of 500,000 changes the Context View's columns looked almost as they did on Published:
