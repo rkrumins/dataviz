@@ -1912,12 +1912,15 @@ class ImportWorker:
         if self._prop:
             return await self._prop_node_lookups(snap, rows)
         ident = self._identity_prop
-        wanted = {n for r in rows for n in pointers(
-            r.get("urn"), (r.get("properties") or {}).get(ident) if ident else None)}
+        names = [pointers(r.get("urn"), (r.get("properties") or {}).get(ident) if ident else None)
+                 for r in rows]
+        wanted = {n for row_names in names for n in row_names}
         # With their payloads, which ``_heads`` reads them for below: read once (reading_once).
         by_id = await snap.lookup_live("node", {r["entity_id"] for r in rows if r.get("entity_id")},
                                        payload=True)
-        urn_to_eid = await self._pointer_hits(snap, wanted)
+        own = _own_urns(rows, names, by_id)
+        urn_to_eid = await self._pointer_hits(
+            snap, wanted, by_urn={**own, **(await snap.nodes_by_urn(wanted - set(own)))})
         qname_to_eid = await snap.nodes_by_qname(r.get("qualifiedName") for r in rows if not r.get("urn"))
         named = set(by_id) | set(urn_to_eid.values()) | {e for e in qname_to_eid.values() if e}
         # A node an earlier window of this job made, by the file's id for it: read with the rest,
@@ -2102,18 +2105,22 @@ class ImportWorker:
 
         # The edges rows name by their own id, as an export writes them: such a row updates that
         # edge, and one whose ends differ from it is refused rather than made a second edge. Read
-        # with their payloads first, so the pairs' lookup and ``_heads`` read them once.
+        # with their payloads first, so ``_heads`` reads them once. Such a row asks for no edge by
+        # its ends: resolve never reads what they'd find for it.
         own = {r["entity_id"] for r in rows if r.get("entity_id")}
-        await snap.lookup_live("edge", own, payload=True)
+        live = {eid for eid, w in (await snap.lookup_live("edge", own, payload=True)).items()
+                if w.payload is not None}
         edge_to_eid = await snap.edge_ids_by_pairs(
-            (a, b) for r in rows for a in cands(r, "source") for b in cands(r, "target"))
+            (a, b) for r in rows if r.get("entity_id") not in live
+            for a in cands(r, "source") for b in cands(r, "target"))
         current, hash_of, texts = await _heads(
             snap, "edge", {e for ids in edge_to_eid.values() for e in ids} | own)
         # Of the urn:uuid ids the rows give, those an entity of the branch holds, live or deleted:
-        # a new edge keeps any other as its own id (resolve's ``edge_taken``), as a node does.
+        # a new edge keeps any other as its own id (resolve's ``edge_taken``), as a node does. A live
+        # edge holds those found above.
         given = {u for r in rows if (u := uuid_urn(r.get("entity_id")))}
-        edge_taken = ((await self._svc.identities_taken(
-            graph_id=self._graph_id, branch_id=self._branch_id, names=given))[0]
+        edge_taken = ((given & live) | (await self._svc.identities_taken(
+            graph_id=self._graph_id, branch_id=self._branch_id, names=given - live))[0]
             if given and self._identifier != identifiers.URN else set())
         return {"urn_to_eid": {**src_urns, **tgt_urns}, "qname_to_eid": {**src_qnames, **tgt_qnames},
                 "node_eids": set(src_ids) | set(tgt_ids), "edge_to_eid": edge_to_eid,
@@ -2454,6 +2461,25 @@ async def _heads(snap, kind: str, eids) -> Tuple[Dict[str, dict], Dict[str, str]
     texts = {eid: w.payload for eid, w in live.items() if w.payload is not None}
     return ({eid: json.loads(t) for eid, t in texts.items()},
             {eid: live[eid].content_hash for eid in texts}, texts)
+
+
+def _own_urns(rows, names: List[List[str]], by_id: Mapping[str, Any]) -> Dict[str, str]:
+    """``{urn: node id}`` for the urns that only rows naming a live node by its entity_id point by,
+    each as that node's own urn and its row's only name (``names``: each row's, as
+    :func:`pointers` gives them). Such a row, unless refused as it was read, is that node (resolve's
+    ``_named`` matches by the id first), its urn is the node's own (``_identity_edit``), and what the
+    urn names is read only for a row refused as it was read (its mentions): looking the urn up
+    decides nothing for it — even where two live nodes carry the urn. A urn another row points by
+    is looked up as ever."""
+    own: Dict[str, str] = {}
+    other: Set[str] = set()
+    for r, row_names in zip(rows, names):
+        w = by_id.get(r.get("entity_id"))
+        if w is not None and r.get("op") != "invalid" and row_names == [w.urn]:
+            own.setdefault(w.urn, w.entity_id)
+        else:
+            other.update(row_names)
+    return {n: eid for n, eid in own.items() if n not in other}
 
 
 def _end_skeletons(*found: Dict[str, Any]) -> Dict[str, Optional[dict]]:
