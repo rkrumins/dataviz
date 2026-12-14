@@ -1,13 +1,14 @@
 /**
  * What an import will do, before it runs: the server's dry run against the target as published —
- * one plain sentence, its counts, what it would remove (each entity by name, each relationship by
- * its ends) and the rows that need fixing. A reader who wants IDs (Technical view, Show entity IDs)
+ * one plain sentence, its counts, how many entities share no earlier version with the file (their
+ * values are set, not merged), what it would remove (each entity by name, each relationship by its
+ * ends) and the rows that need fixing. A reader who wants IDs (Technical view, Show entity IDs)
  * gets each removal's, with a copy button. Shared by the view package's Data step and the Import
  * dialog.
  */
 import type { ReactNode } from 'react'
 import {
-  AlertTriangle, CheckCircle2, Equal, Eye, Loader2, Minus, Pencil, Plus, RefreshCw,
+  AlertTriangle, CheckCircle2, Equal, Eye, GitMerge, Loader2, Minus, Pencil, Plus, RefreshCw,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { formatUrnLabel } from '@/lib/urnLabels'
@@ -90,6 +91,18 @@ export function ImportForecast({ state, where, onRetry, className }: {
         <Tile n={s.unchanged} label="Unchanged" icon={<Equal className="w-4 h-4" />} tone="slate" />
         <Tile n={s.invalid} label="Needs fixing" icon={<AlertTriangle className="w-4 h-4" />} tone="amber" />
       </div>
+      {(f.unshared ?? 0) > 0 && (
+        <div className="flex items-start gap-3 rounded-xl border border-glass-border bg-black/[0.02] dark:bg-white/[0.02] px-4 py-3">
+          <GitMerge className="w-4 h-4 mt-0.5 shrink-0 text-ink-muted" />
+          <p className="text-[11px] text-ink-secondary leading-relaxed">
+            <span className="font-semibold text-ink">
+              {f.unshared === 1 ? '1 entity shares' : `${n(f.unshared!)} entities share`} no earlier version with this file
+            </span>
+            , so the file’s values replace what’s here for {f.unshared === 1 ? 'it' : 'them'}. Check {f.unshared === 1 ? 'it' : 'them'} in
+            the draft before you publish.
+          </p>
+        </div>
+      )}
       {removals.length > 0 && (
         <div className="rounded-xl border border-rose-200/80 dark:border-rose-900/60 overflow-hidden">
           <p className="px-4 py-2 border-b border-rose-200/80 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/20 text-xs font-semibold text-rose-800 dark:text-rose-200">

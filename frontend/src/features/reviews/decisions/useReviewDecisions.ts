@@ -7,7 +7,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import {
   decideReviewChanges, getReviewDecisionSummary, listReviewChanges, type DecisionFilter,
 } from '@/services/versioningApiService'
-import { CHANGE_LIST_RETRY } from '@/features/versioning/hooks/useVersioning'
+import { CHANGE_LIST_RETRY, changeListTry } from '@/features/versioning/hooks/useVersioning'
 
 const PAGE = 200
 
@@ -25,7 +25,8 @@ export function useReviewChanges(wsId: string, prId: string | null | undefined, 
   summary = false, paths = false) {
   return useInfiniteQuery({
     queryKey: DECISION_KEYS.changes(wsId, prId ?? '', filter, summary, paths),
-    queryFn: ({ pageParam }) => listReviewChanges(wsId, prId!, filter, pageParam, PAGE, summary, paths),
+    queryFn: ({ pageParam, signal }) => changeListTry(signal,
+      () => listReviewChanges(wsId, prId!, filter, pageParam, PAGE, summary, paths)),
     initialPageParam: 0,
     getNextPageParam: (last) => (last.hasMore ? last.offset + last.entries.length : undefined),
     enabled: enabled && !!prId,
@@ -36,9 +37,10 @@ export function useReviewChanges(wsId: string, prId: string | null | undefined, 
 export function useReviewDecisionSummary(wsId: string, prId: string | null | undefined, enabled = true) {
   return useQuery({
     queryKey: DECISION_KEYS.summary(wsId, prId ?? ''),
-    queryFn: () => getReviewDecisionSummary(wsId, prId!),
+    queryFn: ({ signal }) => changeListTry(signal, () => getReviewDecisionSummary(wsId, prId!)),
     enabled: enabled && !!prId,
     refetchOnWindowFocus: true,
+    ...CHANGE_LIST_RETRY,
   })
 }
 

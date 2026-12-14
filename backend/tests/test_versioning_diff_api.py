@@ -10,7 +10,7 @@ import pytest
 
 from backend.app.api.v1.endpoints.versioning import get_versioning_service
 from backend.app.services.versioning.change_index import ChangeOrigin
-from backend.app.services.versioning.errors import ChangeListBusy
+from backend.app.services.versioning.errors import ChangeListBusy, ChangeListFailed
 
 BASE = "/api/v1/ws1/versioning/graphs/g1"
 NONE = {"added": 0, "modified": 0, "removed": 0}
@@ -28,6 +28,7 @@ def _summary(origin: ChangeOrigin, **extra) -> dict:
 class _Versioning:
     calls: list = []
     busy = False
+    failed = False
 
     async def get_graph(self, graph_id):
         return {"graph_id": graph_id, "workspace_id": "ws1", "data_source_id": "ds1",
@@ -37,6 +38,8 @@ class _Versioning:
         _Versioning.calls.append(("summary", kw))
         if _Versioning.busy:
             raise ChangeListBusy()
+        if _Versioning.failed:
+            raise ChangeListFailed()
         origin = kw["origin"]
         if origin.branch_id is None:
             return _summary(origin, window={
@@ -87,6 +90,7 @@ def versioning():
 
     _Versioning.calls = []
     _Versioning.busy = False
+    _Versioning.failed = False
     app.dependency_overrides[get_versioning_service] = _Versioning
     yield _Versioning
     app.dependency_overrides.pop(get_versioning_service, None)
@@ -179,6 +183,15 @@ async def test_a_list_that_takes_too_long_is_a_retryable_busy(test_client, versi
     assert r.status_code == 503, r.text
     assert r.json()["detail"]["type"] == "change_list_busy"
     assert r.headers["Retry-After"] == "5"
+
+
+async def test_a_list_that_could_not_be_built_says_so_and_is_not_retried(test_client, versioning):
+    versioning.failed = True
+    r = await test_client.get(f"{BASE}/diff/summary", params={"branchId": "br_1"})
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["type"] == "change_list_failed"
+    assert r.json()["detail"]["retryable"] is False
+    assert "Retry-After" not in r.headers
 
 
 async def test_history_months_in_the_readers_time_zone(test_client, versioning):

@@ -177,6 +177,13 @@ row's `baseVersion` and import the row again. Two rows for one item, or an edge
 whose ends you changed, are refused the same way. To point an edge somewhere
 else, delete its row (set `_op` to `delete`) and add a new one.
 
+The same works back where the data came from. An Excel, JSON or NDJSON export
+also lists the versions of each item that arrived with an import (in Excel, in
+a hidden column), so a file exported in UAT, edited offline or not, merges in
+dev, which sent them: see
+[Working across environments](#working-across-environments). A CSV doesn't
+carry them: it merges only in the environment it was exported from.
+
 #### Dates and times
 
 Dates and times are stored one way, however they were entered. A date is
@@ -590,8 +597,10 @@ dev's changes since the last promotion apply, and UAT's own changes stay, field
 by field and property by property. If dev and UAT changed the same field
 differently, the entity is listed under **Needs fixing**, naming the field, and
 kept as UAT has it. Change it in UAT, or change it in dev and promote again.
-This needs the target to have imported an earlier package of the same View, one
-of its last 20. Otherwise the package's values are set as they are.
+It merges from the last version the two share: the one the target took with an
+earlier package of the View, or one that arrived in dev from the target. If
+they share none, the package's values are set as they are, and the **Data**
+step says how many entities that applies to.
 
 **Dev's changes arrive as one step.** A promotion is squashed, like
 `git merge --squash`. However many times dev changed an entity, UAT gets one
@@ -637,6 +646,35 @@ To bring in just the View — for example where the data is already there —
 choose **View only** on the File step. Into a data source here, a package of
 several Views brings its data with one of them; import the others from the same
 file with **View only**.
+
+#### Working across environments
+
+An import merges from the last version both sides share. Each exported row
+carries the version its item had when it was exported. Excel, JSON, NDJSON and
+View-package files also carry the versions that arrived with an import where
+the file was made, and a View package carries what the View's earlier packages
+sent. The environment importing it finds the newest it holds. The changes made
+where the file came from apply, the changes made here stay, and a field both
+changed is listed under **Needs fixing**, naming it. Nothing is lost when the
+version found is older than it could be: at worst, a field shows under **Needs
+fixing** that a newer one would have merged.
+
+| How you work | What the import merges from |
+| --- | --- |
+| In one environment, editing exports offline | The version you exported. |
+| Dev to UAT to prod, round after round, as View packages | The version the target took with the View's last package. |
+| On UAT for weeks, then UAT to prod, as a View package | The version prod took with UAT's last package, however many times UAT changed the item since. |
+| Starting over: bringing UAT's or prod's fixes back to dev, as anything but a CSV | The version that last arrived there from dev, however many times it changed since. |
+| Items made separately in each environment, a CSV from elsewhere, or a data file promoted again | Nothing. The file's values are set, and the preview says how many items that applies to. |
+
+Promote with View packages: they remember what they sent. A data file (Excel,
+JSON or NDJSON) merges back where its data came from, but not when sent the same
+way again.
+
+To start a new round, first bring the fixes made in UAT and prod back to dev:
+export the View with its data (or the data alone) there, and import it into dev
+the same way. Dev then holds everything, and the next promotion carries only
+what changes after it.
 
 > **Note:** Moving Views between environments is a preview. If **Export** or
 > **Import view** is missing, your administrator hasn't turned it on

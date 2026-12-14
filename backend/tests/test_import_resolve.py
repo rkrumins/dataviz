@@ -736,8 +736,8 @@ def test_a_field_both_sides_changed_since_the_last_promotion_is_refused_naming_i
     assert ops == [] and res[0]["resolved_op"] == "invalid"
     assert res[0]["code"] == "changed_since_export"
     assert res[0]["reasons"][0] == (
-        "changed both here and where this file was made since it last arrived: description — "
-        "change it here, or in the source and promote again")
+        "changed both here and where this file was made, since the last version they shared: "
+        "description — change it here, or there and export again")
 
 
 def test_a_promotion_onto_what_the_target_left_alone_applies_as_it_stands():
@@ -791,6 +791,37 @@ def test_a_promoted_edge_keeps_the_targets_own_edit():
     ops, res = _pointer_run([row], node_eids={"N1", "N2"}, edge_eids={"E1"}, current={"E1": clash},
                             hash_of={"E1": "h2"}, bases={("E1", "h1"): was})
     assert ops == [] and "changed both here" in res[0]["reasons"][0]
+
+
+# ── The preview counts the updates with nothing to merge from ───────────────────────────────
+# A row exported in another environment whose baseVersion and priorVersions this graph holds none
+# of applies as it stands: its values replace what's here. Its resolution says so (``unshared``).
+
+def test_an_update_that_shares_no_version_with_the_target_is_marked_unshared():
+    now = {**_AT_EXPORT, "properties": {"owner": "bob", "tier": "gold"}}
+    _ops, res = _promoted_run(_exported(description="dev's"), now, bases={})
+    assert res[0]["resolved_op"] == "update" and res[0].get("unshared") is True
+
+
+def test_an_update_with_a_version_in_common_is_not_unshared():
+    now = {**_AT_EXPORT, "properties": {"owner": "bob", "tier": "gold"}}
+    for res in (_promoted_run(_exported(description="dev's"), now)[1],        # a prior held here
+                _promoted_run(_exported(description="dev's"), _AT_EXPORT,   # left alone since
+                              head="h1", bases={})[1],
+                _stale_run(_exported(description="mine"), now)[1],           # this graph's own
+                _pointer_run([_node_row(0, entity_id=_X, urn=_X, **_exported(description="mine"))],
+                             node_eids={_X}, current={_X: now}, hash_of={_X: "h2"})[1]):  # by hand
+        assert res[0]["resolved_op"] == "update" and "unshared" not in res[0], res[0]
+
+
+def test_an_edge_that_shares_no_version_with_the_target_is_marked_unshared():
+    now = {"edgeType": "FLOWS", "sourceEntityId": "N1", "targetEntityId": "N2", "confidence": 0.5}
+    row = _edge_row(0, entity_id="E1", source_entity_id="N1", target_entity_id="N2", confidence=0.7,
+                    baseVersion="h3", priorVersions=["h1"])
+    for bases, unshared in (({}, True), ({("E1", "h1"): now}, False)):
+        _ops, res = _pointer_run([row], node_eids={"N1", "N2"}, edge_eids={"E1"}, current={"E1": now},
+                                 hash_of={"E1": "h2"}, bases=bases)
+        assert res[0]["resolved_op"] == "update" and bool(res[0].get("unshared")) is unshared, res[0]
 
 
 def test_an_exported_edge_with_a_new_end_is_refused_not_doubled():

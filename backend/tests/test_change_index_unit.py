@@ -12,7 +12,7 @@ import pytest
 
 from backend.app.services.versioning.change_index import (
     ChangeIndex, ChangeIndexBuilder, ChangeOrigin, IndexCache, classify, compact_entries,
-    entry_dict, stat_changes,
+    EndNames, entry_dict, stat_changes,
 )
 
 
@@ -127,10 +127,14 @@ def test_a_counted_window_says_its_counts_are_approximate():
 def test_rows_name_an_edges_ends_and_compact_entries_are_short():
     index = _built(PAIRS)
     e2 = index.entries[index.by_id["e2"]]
-    row = entry_dict(e2, {"n1": "orders", "n2": "customers"})
+    names = EndNames({"n1": "orders", "n2": "customers"})
+    names.types.update({"n1": "Table", "n2": "View"})
+    row = entry_dict(e2, names)
     assert row == {"entityId": "e2", "kind": "edge", "status": "added", "type": "FLOWS_TO",
                    "structural": False, "sourceEntityId": "n1", "targetEntityId": "n2",
-                   "sourceName": "orders", "targetName": "customers"}
+                   "sourceName": "orders", "targetName": "customers", "sourceType": "Table", "targetType": "View"}
+    # Ends it doesn't know, named and typed as nothing.
+    assert {k: entry_dict(e2, {})[k] for k in ("sourceName", "sourceType")} == {"sourceName": None, "sourceType": None}
     n1 = entry_dict(index.entries[index.by_id["n1"]], {})
     assert n1["displayName"] == "orders" and n1["urn"] == "urn:orders" and "sourceName" not in n1
     compact = compact_entries(index)
@@ -198,6 +202,25 @@ async def test_a_discarded_index_is_built_again_and_gives_back_its_share():
     await cache.get(("b",), build_of("b", 4))
     assert await cache.get(("a",), build_of("a", 6)) is not a
     assert builds == ["a", "b", "c", "a"]
+
+
+async def test_a_failed_build_is_logged_once_unless_its_statement_limit_said_so(caplog):
+    from backend.app.services.versioning.errors import ChangeListFailed
+    cache = IndexCache(lambda: 10)
+
+    async def boom():
+        raise RuntimeError("store down")
+
+    async def timed_out():
+        raise ChangeListFailed()
+
+    with caplog.at_level("WARNING", logger="backend.app.services.versioning.change_index"):
+        with pytest.raises(RuntimeError):
+            await cache.get(("x",), boom)
+        with pytest.raises(ChangeListFailed):        # logged where it was cancelled, with the statement
+            await cache.get(("y",), timed_out)
+    said = [r.getMessage() for r in caplog.records]
+    assert len(said) == 1 and "('x',) failed after" in said[0] and "store down" in said[0], said
 
 
 async def test_a_failed_build_is_not_kept():

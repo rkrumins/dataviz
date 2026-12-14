@@ -1771,8 +1771,10 @@ class ImportExportService:
         ``removedWith``, so ``summary`` stays an import's own): what its delete rows name, what a ``replace`` removes for
         leaving it out (``replace_scope``, and the view ``view_id``'s scope, as the import's own,
         ``ValueError`` when it places nothing), and the
-        edges and contents that go with a removed node. ``chunks`` reads the file as a stream in
-        place of ``data`` (a view package's data, ``native`` its lines)."""
+        edges and contents that go with a removed node. ``unshared``: its updates exported in
+        another environment that share no version with this graph, so set as the file has them.
+        ``chunks`` reads the file as a stream in place of ``data`` (a view package's data,
+        ``native`` its lines)."""
         adapter = get_adapter(import_format)
 
         async def _chunks():
@@ -1873,6 +1875,8 @@ class ImportExportService:
                 "rowsTruncated": len(changed) > len(sample),
                 "removals": removed["named"], "removalsTruncated": removed["count"] > len(removed["named"]),
                 "removedWith": removed["with"],
+                # The updates that share no version with this graph: set as the file has them.
+                "unshared": sum(1 for res in resolutions if res.get("unshared")),
                 "unknownColumns": contract.unknown_columns(records), "hints": hints}
 
     async def _forecast_removals(self, worker, snap, resolutions, by_index, ontology,

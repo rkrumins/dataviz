@@ -424,6 +424,9 @@ export interface DiffVsMainResponse {
   added: DiffEntry[]
   removed: DiffEntry[]
   modified: DiffEntry[]
+  /** The slim diff (`payloads=changes`) of a draft past the tree's cap: how many entities and
+   *  relationships it changes, the lists empty — its change list lists them. */
+  tooLarge?: { changed: number; limit: number } | null
 }
 
 /** One row of the hierarchical diff. `kind`: a `container` (expandable, nests changed
@@ -441,7 +444,11 @@ export interface DiffTreeNode {
   deleted: boolean
   before?: Record<string, unknown> | null
   after?: Record<string, unknown> | null
-  /** A relationship's: where each of its ends sits, top down. */
+  /** A relationship's: each end's name and entity type, and where each sits, top down. */
+  sourceName?: string | null
+  targetName?: string | null
+  sourceType?: string | null
+  targetType?: string | null
   sourcePath?: string[] | null
   targetPath?: string[] | null
 }
@@ -629,6 +636,8 @@ export interface PullRequest {
   sourceBranchId: string
   sourceBranchOwner?: string | null   // owner of the source draft (only on the single-PR read)
   sourceBranchName?: string | null
+  /** What the source draft says of itself (a promotion's origin among them). */
+  sourceBranchNote?: string | null
   /** The source draft's head now: Approve sends it back, so the approval is of what was reviewed. */
   headCommitId?: string | null
   originatingViewId?: string | null   // the view the source draft belongs to — for "back to view" nav
@@ -1314,8 +1323,10 @@ function versioningError(status: number, detail: RefusalDetail, fallback: string
       : d
       ? JSON.stringify(d)
       : fallback
-  // The status rides along: a 4xx is an answer (the request was not applied), a 5xx may not be.
-  return Object.assign(new Error(msg), { status })
+  // The status rides along: a 4xx is an answer (the request was not applied), a 5xx may not be;
+  // and the refusal's type, which says which (a change list still being prepared, or one that
+  // couldn't be).
+  return Object.assign(new Error(msg), { status, type: d?.type })
 }
 
 const base = (wsId: string) => `/api/v1/${wsId}/versioning`
@@ -2863,6 +2874,8 @@ export interface ChangeListRow {
   targetEntityId?: string | null
   sourceName?: string | null
   targetName?: string | null
+  sourceType?: string | null
+  targetType?: string | null
   /** Asked for with `summary`: what it changed — counts, and its first few fields with their values. */
   fields?: ChangeFieldSummary | null
   /** Asked for with `paths`: its containers' names, top down. */

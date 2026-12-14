@@ -57,6 +57,15 @@ describe('PrListRow', () => {
     }
   })
 
+  it('names its draft, with what that draft says of itself', () => {
+    const { rerender } = render(<PrListRow wsId="ws1" onOpen={() => {}}
+      pr={pr({ sourceBranchName: 'Promote: Finance v7 from dev', sourceBranchNote: 'From dev, exported by Ana' })} />)
+    expect(screen.getByText('Promote: Finance v7 from dev')).toBeInTheDocument()
+    expect(screen.getByText('From dev, exported by Ana')).toBeInTheDocument()
+    rerender(<PrListRow wsId="ws1" onOpen={() => {}} pr={pr({ sourceBranchName: 'tidy', sourceBranchNote: '  ' })} />)
+    expect(screen.queryByText('From dev, exported by Ana')).not.toBeInTheDocument()
+  })
+
   it('says when it was last active, else when it was opened', () => {
     const { container, rerender } = render(
       <PrListRow wsId="ws1" pr={pr({ lastActivityAt: '2026-11-03T10:00:00Z' })} onOpen={() => {}} />)

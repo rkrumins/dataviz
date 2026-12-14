@@ -23,6 +23,7 @@ import { useRevisionViewer } from '../hooks/useRevisionViewer'
 import type { CompareRequest } from '@/store/versioningPanelStore'
 import { DraftViewChanges } from './DraftViewChanges'
 import { ChangeTreePanel } from './ChangeTreePanel'
+import type { ChangeListInitialFilter } from './ChangeList'
 import { ViewPrList } from '../../reviews/components/ViewPrList'
 import { ViewHistoryTimeline } from './ViewHistoryTimeline'
 import { DataHealthTab } from './DataHealthTab'
@@ -78,6 +79,7 @@ export function ViewVersioningPanel({
   initialTab = 'changes',
   canManage = false,
   compare = null,
+  changesFilter = null,
   onExport,
   onClose,
 }: {
@@ -91,6 +93,8 @@ export function ViewVersioningPanel({
   canManage?: boolean
   /** A comparison of two revisions to open History on. */
   compare?: CompareRequest | null
+  /** What the draft's changes open narrowed to (an overview line asked for them). */
+  changesFilter?: ChangeListInitialFilter | null
   /** Export Published as it was at a revision (the drawer closes for the export dialog). */
   onExport?: (seq: number) => void
   onClose: () => void
@@ -197,7 +201,7 @@ export function ViewVersioningPanel({
                     origin={{ source: 'branch', branchId }}
                     emptyHint="Nothing committed to this branch yet — saved canvas edits show up here."
                     summaryFirst
-                    list={{ wsId, graphId, origin: { branchId } }}
+                    list={{ wsId, graphId, origin: { branchId }, initialFilter: changesFilter }}
                   />
                 </div>
               </div>
