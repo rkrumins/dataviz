@@ -14467,20 +14467,27 @@ class GraphVersioningService:
         value that row was written over, by its ``prev_content_hash`` — None for a create (or a
         re-create of what was deleted), else the payload of any version of the entity in this graph
         with that hash (a content hash names one payload). Omitted: ids with no row in the window,
-        and those whose hash no version here holds. Two indexed probes per id, a chunk at a time."""
+        and those whose hash no version here holds. One scan of the window's rows, then one
+        indexed probe per id whose replaced value is asked for, a chunk at a time."""
         out: Dict[str, Optional[dict]] = {}
-        id_list = list(dict.fromkeys(ids))
+        asked = set(ids)
         for model in (NodeVersionORM, EdgeVersionORM):
-            for chunk in _chunks([i for i in id_list if i not in out], _IN_LIST_MAX):
-                if not chunk:
-                    break
-                prev = dict((await s.execute(_first_versions(model, graph_id, branch_id, lo, hi),
-                                             {"ids": chunk})).all())
-                wanted = {eid: h for eid, h in prev.items() if h not in (None, _HASH_NONE)}
-                out.update({eid: None for eid in prev if eid not in wanted})
-                if wanted:
-                    out.update((await s.execute(_payloads_by_hash(model, graph_id), {
-                        "ids": list(wanted), "hashes": list(wanted.values())})).all())
+            # The window's rows, one range scan of ``ix_*_branch_changeset`` as
+            # :meth:`_changed_in_window` reads them — never a probe per id, which on a partition an
+            # import has just filled the planner runs as that same scan once per id.
+            first: Dict[str, Tuple[int, Any, Optional[str]]] = {}
+            rows = await s.execute(
+                select(model.entity_id, model.commit_seq, model.created_at, model.prev_content_hash)
+                .where(model.graph_id == graph_id, model.branch_id == branch_id,
+                       model.commit_seq > lo, model.commit_seq <= hi))
+            for eid, seq, at, prev in rows:
+                if eid in asked and (eid not in first or (seq, at) < first[eid][:2]):
+                    first[eid] = (seq, at, prev)
+            wanted = {eid: f[2] for eid, f in first.items() if f[2] not in (None, _HASH_NONE)}
+            out.update({eid: None for eid in first if eid not in wanted})
+            for chunk in _chunks(list(wanted), _IN_LIST_MAX):
+                out.update((await s.execute(_payloads_by_hash(model, graph_id), {
+                    "ids": chunk, "hashes": [wanted[e] for e in chunk]})).all())
         return out
 
     async def _hashes_at(self, s, graph_id, branch_id, ids, seq) -> Dict[str, "_Stored"]:
@@ -16116,19 +16123,6 @@ def _latest_versions(model, columns: Sequence[Any], graph_id: str, branch_id: st
               .lateral("l"))
     return select(ids.c.e, *[latest.c[f"c{n}"] for n in range(len(cols))]).select_from(
         ids.join(latest, true()))
-def _first_versions(model, graph_id: str, branch_id: str, lo: int, hi: int):
-    """Each of the ids bound as ``ids``, with the ``prev_content_hash`` of its first version row on
-    ``branch_id`` in ``(lo, hi]``: rows ``(entity_id, prev)``, none for an id with no row there. One
-    forward probe of ``ix_*_entity_hist`` per id, as :func:`_latest_versions` probes backward."""
-    ids = func.unnest(bindparam("ids", type_=ARRAY(Text))).table_valued("e").render_derived(name="i")
-    first = (select(model.prev_content_hash.label("prev"))
-             .where(model.graph_id == graph_id, model.branch_id == branch_id,
-                    model.entity_id == ids.c.e, model.commit_seq > lo, model.commit_seq <= hi)
-             .order_by(model.commit_seq, model.created_at).limit(1)
-             .lateral("f"))
-    return select(ids.c.e, first.c.prev).select_from(ids.join(first, true()))
-
-
 def _payloads_by_hash(model, graph_id: str):
     """The payload of each id bound as ``ids`` with the content hash at the same place in
     ``hashes``, from any of its versions in the graph: rows ``(entity_id, payload)``, none for a
