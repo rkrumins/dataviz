@@ -43,6 +43,12 @@ Save also offered nothing to publish until the draft's changes had been counted 
   up to a minute at 500,000 changes, or for good if that count failed. The Review & Save button
   and the change navigator's Saved count read the same total.
 
+### Fixed
+
+- **A copied-link confirmation in the trace panels no longer outlives the panel.** Copying a
+  link from the trace history or the Share popover, then closing it within 1.8 seconds, left a
+  timer that later updated a panel no longer on screen.
+
 ### Performance
 
 Measured on a local Postgres, 2,000 containers asked:
