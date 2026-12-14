@@ -726,6 +726,16 @@ NOTES: dict[str, tuple[str, str | None]] = {
         "said so. Keep it at most `GRAPHVER_OVERLAY_CACHE_ENTRIES`.",
         None,
     ),
+    "GRAPHVER_PLAN_CACHE_MODE": (
+        "How Postgres plans the versioned store's statements, read when a process starts. "
+        "`force_custom_plan`, the default, plans each run for its values. `auto` leaves it to "
+        "Postgres, which from a prepared statement's sixth run may keep one plan made for no graph "
+        "in particular. In a partition many graphs share, such a plan read an import window's "
+        "heads as their draft's every head, 5 to 10 s a window. Behind a transaction or statement "
+        "pooler (`DB_POOLER_MODE`) no statement is kept, so each run is planned for its values "
+        "whatever this says.",
+        None,
+    ),
     "GRAPHVER_DRAFT_PG_MAIN_MAX": (
         "Entities the published graph may hold for a draft past `GRAPHVER_DRAFT_OVERLAY_MAX` to be "
         "read from Postgres. Read there, a draft's top level, type lists and search go through the "

@@ -52,15 +52,39 @@ def get_engine() -> AsyncEngine:
     """Lazily create and cache the graphver async engine."""
     global _engine
     if _engine is None:
+        url = config.graphver_db_url()
         _engine = create_async_engine(
-            config.graphver_db_url(),
+            url,
             pool_size=config.POOL_SIZE,
             max_overflow=config.POOL_MAX_OVERFLOW,
             pool_timeout=config.POOL_TIMEOUT_SECS,
             pool_pre_ping=True,
+            connect_args=_planning_args(url),
             echo=False,
         )
     return _engine
+
+
+def _planning_args(url: str) -> dict:
+    """The connect arguments that have each run of a statement planned for its values.
+
+    A prepared statement is planned for its values five times; from the sixth, Postgres may keep
+    one generic plan, made for no graph in particular. In a partition many graphs share, that plan
+    takes every graph for their average, a few rows: it read a big graph's heads for a window's ids
+    as a walk of the branch's every head, 5–10 s a window. So each connection sets
+    ``plan_cache_mode`` (``GRAPHVER_PLAN_CACHE_MODE``; ``auto`` leaves it to Postgres). Behind a
+    transaction or statement pooler (``DB_POOLER_MODE``, as the app's own engine reads it), asyncpg
+    keeps no statement instead: each run is parsed and planned anew, and the pooler, which may
+    refuse a setting at connect, is sent none."""
+    from backend.app.db.engine import _pooler_disables_prepared_statements
+
+    if not url.startswith("postgresql+asyncpg"):
+        return {}
+    if _pooler_disables_prepared_statements():
+        return {"statement_cache_size": 0}
+    if config.PLAN_CACHE_MODE == "auto":
+        return {}
+    return {"server_settings": {"plan_cache_mode": "force_custom_plan"}}
 
 
 def get_session_factory() -> async_sessionmaker[AsyncSession]:
@@ -251,10 +275,14 @@ async def graphver_lock_session() -> AsyncGenerator[AsyncSession, None]:
     so its connection must not come out of the pool sized for short window transactions: a few
     graphs projecting at once would starve every job in the process. A NullPool engine opens a
     connection per session and closes it on exit, and closing it releases any lock it still holds,
-    so a projection that fails to unlock can never wedge the next. Nothing is committed."""
+    so a projection that fails to unlock can never wedge the next. Nothing is committed. An export
+    of a draft reads it all through one (``snapshot.pinned_reads``), so its statements are planned
+    as the pool's are (:func:`_planning_args`)."""
     global _lock_engine
     if _lock_engine is None:
-        _lock_engine = create_async_engine(config.graphver_db_url(), poolclass=NullPool, echo=False)
+        url = config.graphver_db_url()
+        _lock_engine = create_async_engine(url, poolclass=NullPool, echo=False,
+                                           connect_args=_planning_args(url))
     session = AsyncSession(bind=_lock_engine, expire_on_commit=False, autoflush=False)
     try:
         yield session

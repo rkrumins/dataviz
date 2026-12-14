@@ -43,6 +43,7 @@ FALKORDB_PORT; OBJECT_STORE_BACKEND picks the store, ``database`` by default)::
       --offset 100000 --out /tmp/p100k_b.zip
   python -m backend.scripts.bench_versioning run import --package /tmp/p100k_b.zip --target published --check
   python -m backend.scripts.bench_versioning run seed --check
+  python -m backend.scripts.bench_versioning crowd 300                # before a run, in a scratch database
   python -m backend.scripts.bench_versioning gen-falkor --graph gvt_bench_dupes --nodes 100000 \\
       --edges 100000 --dupes 1000 --cross-label 0.5
   python -m backend.scripts.bench_versioning run bootstrap --graph gvt_bench_dupes --auto-decide --check
@@ -2775,6 +2776,71 @@ def _emit(result: Dict[str, Any], args, state: Dict[str, Any]) -> int:
     return 0
 
 
+#: A crowd graph's nodes, and edges (``crowd_partitions``).
+CROWD_ENTITIES = 20
+
+
+async def crowd_partitions(per_partition: int) -> Dict[str, Any]:
+    """Make every partition of the versioned tables one that many graphs share, as in production:
+    about ``per_partition`` small graphs each (``CROWD_ENTITIES`` nodes and edges on one branch:
+    their heads, with their identity, and their versions). Then analyze the partitions, and hold
+    autovacuum's ANALYZE off them. A production partition holds so much that an import is a small
+    part of it, and its statistics stay as they were taken until autovacuum next gets to it. Here,
+    without the hold, a 100k import would be most of its partition and be analyzed within the
+    minute. The import's own ANALYZE (``import_worker._analyze_graph``) still runs. Graphs an
+    earlier run added stay; run again with the same count, it only analyzes. Needs the graphver
+    schema (``create_schema_and_partitions``), which it leaves as it is."""
+    from sqlalchemy import text
+
+    from backend.app.services.versioning import config, db
+    from backend.app.services.versioning import service as service_mod
+    from backend.app.services.versioning.models import EdgeVersionORM, EntityHeadORM, NodeVersionORM
+
+    tables = [m.__table__.fullname for m in (EntityHeadORM, NodeVersionORM, EdgeVersionORM)]
+    heads, nodes, edges = tables
+    graphs = per_partition * config.PARTITIONS
+    at = "'2026-01-01T00:00:00+00:00'"
+    rows = "FROM generate_series(CAST(:lo AS int), CAST(:hi AS int)) AS g, generate_series(1, CAST(:n AS int)) AS i"
+    started = time.monotonic()
+    async with db.graphver_session() as s:
+        filled = await s.scalar(text(f"SELECT 1 FROM {heads} WHERE graph_id = :g LIMIT 1"), {"g": f"crowd_{graphs}"})
+        for lo in ([] if filled else range(1, graphs + 1, 2000)):
+            p = {"lo": lo, "hi": min(graphs, lo + 1999), "n": CROWD_ENTITIES}
+            await s.execute(service_mod._VOUCH_HEADS)    # the identity is written here
+            await s.execute(text(
+                f"INSERT INTO {heads} (graph_id, branch_id, entity_id, entity_kind, head_version_id, content_hash, "
+                "is_tombstone, updated_at, urn, qualified_name, entity_type) "
+                f"SELECT 'crowd_' || g, 'crowd_' || g || '_main', 'n' || i, 'node', 'vn' || i, 'h', false, {at}, "
+                f"'urn:crowd:' || g || ':' || i, 'crowd.' || g || '.' || i, 'Dataset' {rows} ON CONFLICT DO NOTHING"), p)
+            await s.execute(text(
+                f"INSERT INTO {heads} (graph_id, branch_id, entity_id, entity_kind, head_version_id, content_hash, "
+                "is_tombstone, updated_at, source_entity_id, target_entity_id, edge_type) "
+                f"SELECT 'crowd_' || g, 'crowd_' || g || '_main', 'e' || i, 'edge', 've' || i, 'h', false, {at}, "
+                f"'n' || i, 'n' || (i % CAST(:n AS int) + 1), 'FLOWS_TO' {rows} ON CONFLICT DO NOTHING"), p)
+            await s.execute(text(
+                f"INSERT INTO {nodes} (graph_id, id, entity_id, commit_id, commit_seq, branch_id, op, content_hash, "
+                "urn, entity_type, display_name, qualified_name, payload, created_at) "
+                "SELECT 'crowd_' || g, 'vn' || i, 'n' || i, 'crowd_' || g || '_c1', 1, 'crowd_' || g || '_main', "
+                "'create', 'h', 'urn:crowd:' || g || ':' || i, 'Dataset', 'n' || i, 'crowd.' || g || '.' || i, "
+                f"jsonb_build_object('name', 'n' || i), {at} {rows} ON CONFLICT DO NOTHING"), p)
+            await s.execute(text(
+                f"INSERT INTO {edges} (graph_id, id, entity_id, commit_id, commit_seq, branch_id, op, content_hash, "
+                "source_entity_id, target_entity_id, edge_type, payload, created_at) "
+                "SELECT 'crowd_' || g, 've' || i, 'e' || i, 'crowd_' || g || '_c1', 1, 'crowd_' || g || '_main', "
+                f"'create', 'h', 'n' || i, 'n' || (i % CAST(:n AS int) + 1), 'FLOWS_TO', '{{}}'::jsonb, {at} {rows} "
+                "ON CONFLICT DO NOTHING"), p)
+            await s.commit()
+        parts = (await s.execute(text(
+            "SELECT c.oid::regclass::text FROM pg_class c JOIN pg_inherits i ON i.inhrelid = c.oid "
+            "WHERE i.inhparent = ANY(CAST(:t AS regclass[])) ORDER BY 1"), {"t": tables})).scalars().all()
+    for part in parts:
+        async with db.graphver_session() as s:
+            await s.execute(text(f"ALTER TABLE {part} SET (autovacuum_analyze_threshold = 2000000000)"))
+            await s.execute(text(f"ANALYZE {part}"))
+    return {"graphs": graphs, "added": not filled, "partitions": len(parts),
+            "seconds": round(time.monotonic() - started, 1)}
+
+
 async def _run(args) -> int:
     from backend.app.services.versioning import config, db
 
@@ -3126,6 +3192,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     browse.add_argument("--stop", required=True)
     browse.add_argument("--readers", type=int, default=4)
 
+    crowd = sub.add_parser("crowd", help="share every partition with many small graphs, then analyze them")
+    crowd.add_argument("per_partition", type=int, help="about this many graphs in each partition")
+
     e2e = sub.add_parser("e2e", help="the new-source flow over HTTP against a running stack")
     e2e.add_argument("--base", required=True)
     e2e.add_argument("--package", required=True)
@@ -3153,6 +3222,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return _e2e(args)
     if args.cmd == "browse":
         return asyncio.run(_browse(args))
+    if args.cmd == "crowd":
+        async def _crowd() -> Dict[str, Any]:
+            from backend.app.services.versioning import db
+            try:
+                return await crowd_partitions(args.per_partition)
+            finally:
+                await db.dispose_engine()
+        print(json.dumps(asyncio.run(_crowd())))
+        return 0
     return asyncio.run(_run(args))
 
 

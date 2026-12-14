@@ -11,19 +11,37 @@ A prepared statement is planned for its values five times and may then keep one 
 takes each array for 10 elements: there, an UPDATE joined to its batch's unnest rescanned the batch
 for each row it named, 5000 × 5000 a batch. Each statement runs under its generic plan here too, and
 its plan's nodes must handle, over all their loops, a few times its batch and no more.
+
+Both meet in a partition many graphs share, as every one of the 64 is in production. Its statistics
+put a graph at the partition's average, a few rows, and a branch at under one. The generic plan
+assumes it of every graph: a big graph's heads read by a window's ids were read as the branch's
+every head, each tested against the ids one by one (Postgres hashes an array only in a plan made
+for it), 5–10 s a window. The versioned store plans each run of a statement for its values, so it
+never settles on that plan; one made for its values may still walk a branch the statistics don't
+know, once, each head tested against the hashed ids. Here a big graph lives in such a partition,
+and every read an import makes by a list of keys, run as the store runs it, must handle a few times
+its keys and the graph's rows in a table twice: never the graph's rows once for each key.
 """
+import contextlib
 import json
 import os
+import re
+import shutil
+import tempfile
 from datetime import datetime
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
-from backend.app.services.versioning import db
+from backend.app.services.storage.object_store import LocalFsObjectStore, storage_key
+from backend.app.services.versioning import config, db
 from backend.app.services.versioning import service as service_mod
 from backend.app.services.versioning.import_export import import_worker, snapshot
-from backend.app.services.versioning.models import (EntityHeadORM, ImportMentionORM, ImportRowORM,
-                                                    ImportRowPayloadORM)
+from backend.app.services.versioning.import_export.import_worker import ImportWorker
+from backend.app.services.versioning.import_export.service import ImportExportService
+from backend.app.services.versioning.models import (EdgeVersionORM, EntityHeadORM, GraphORM,
+                                                    ImportMentionORM, ImportRowORM, ImportRowPayloadORM,
+                                                    NodeVersionORM)
 from backend.tests.integration.test_fork_overlay_delta import _run
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(
@@ -34,6 +52,11 @@ BATCH = 40
 #: The rows a batch statement's plan may handle, over all its nodes and loops (:func:`_work`): a
 #: few passes over the batch. A plan that rescans the batch for each of its rows handles BATCH².
 WORK_MAX = 6 * BATCH
+#: Small graphs sharing the big graph's partitions, each with this many node versions, edge versions
+#: and heads of each kind: the statistics put any graph at fewer rows than a batch names, as they put
+#: a production graph at fewer than an import window's 10,000, and any branch at under one.
+CROWD = 1500
+CROWD_ROWS = 20
 
 
 def _n(eid):
@@ -58,12 +81,22 @@ def _scanned(plan, table: str) -> int:
     return own + sum(_scanned(p, table) for p in plan.get("Plans", ()))
 
 
-def _work(plan) -> int:
+#: A filter testing each row against an array parameter, as a generic plan reads one.
+_ARRAY_FILTER = re.compile(r"= ANY \(\(?\$(\d+)\b")
+
+
+def _work(plan, args=()) -> int:
     """Rows the plan's nodes handled, over all their loops: those each returned, and those its
-    filters removed."""
+    filters removed. Given the statement's ``args``, a row a filter tested against an array
+    parameter of n elements counts n times: Postgres searches such an array element by element,
+    and hashes only one it planned for (a constant of 9 elements or more)."""
     per_loop = sum(plan.get(k, 0) for k in ("Actual Rows", "Rows Removed by Filter",
                                             "Rows Removed by Join Filter", "Rows Removed by Index Recheck"))
-    return per_loop * plan.get("Actual Loops", 1) + sum(_work(p) for p in plan.get("Plans", ()))
+    for n in map(int, _ARRAY_FILTER.findall(plan.get("Filter", ""))):
+        array = args[n - 1] if n <= len(args) else None
+        if isinstance(array, (list, tuple)) and len(array) > 1:
+            per_loop += (plan.get("Actual Rows", 0) + plan.get("Rows Removed by Filter", 0)) * (len(array) - 1)
+    return per_loop * plan.get("Actual Loops", 1) + sum(_work(p, args) for p in plan.get("Plans", ()))
 
 
 def _literal(value) -> str:
@@ -105,6 +138,34 @@ async def _generic_work(stmt, params) -> int:
     return _work(plan[0]["Plan"])
 
 
+async def _steady_work(sql: str, args, settings=()) -> int:
+    """Run ``sql`` as a prepared statement six times, its ``$n`` bound to ``args``, planned as the
+    versioned store's connections plan it (and as ``settings``, ``SET LOCAL`` ones, have it),
+    rolled back: what its sixth run handled (:func:`_work`), by when Postgres may have settled on a
+    generic plan."""
+    name = "sp_" + os.urandom(4).hex()
+    run = f"EXECUTE {name}" + (f"({', '.join(_literal(a) for a in args)})" if args else "")
+    async with db.graphver_session() as s:
+        conn = await s.connection()
+        for setting in settings:
+            await s.execute(text(f"SET LOCAL {setting}"))
+        await s.execute(service_mod._VOUCH_HEADS)
+        await conn.exec_driver_sql(f"PREPARE {name} AS {sql}")
+        for _ in range(5):
+            await conn.exec_driver_sql(run)
+        plan = (await conn.exec_driver_sql(f"EXPLAIN (ANALYZE, FORMAT JSON) {run}")).scalar()
+        await conn.exec_driver_sql(f"DEALLOCATE {name}")
+        await s.rollback()
+    plan = plan if isinstance(plan, list) else json.loads(plan)
+    return _work(plan[0]["Plan"], args)
+
+
+async def _steady(stmt, params) -> int:
+    """:func:`_steady_work` of ``stmt`` bound to ``params``."""
+    compiled = stmt.compile(dialect=db.get_engine().dialect)
+    return await _steady_work(compiled.string, [params[p] for p in compiled.positiontup])
+
+
 async def _rows_read(stmt, params, table: str) -> int:
     """Run ``stmt`` with nested loops off, rolled back: the rows its scans of ``table`` read."""
     explained = text("EXPLAIN (ANALYZE, FORMAT JSON) " + stmt.text).bindparams(*stmt._bindparams.values())
@@ -115,6 +176,121 @@ async def _rows_read(stmt, params, table: str) -> int:
         await s.rollback()
     plan = plan if isinstance(plan, list) else json.loads(plan)
     return _scanned(plan[0]["Plan"], table)
+
+
+async def _crowded_graph(svc):
+    """A graph of N nodes and N - 1 edges on main, each changed on a draft, grown in partitions
+    CROWD small graphs fill, after their statistics were taken: ``(graph_id, main, draft, crowd)``,
+    ``crowd`` the small graphs' ids (:func:`_uncrowd`). Each table's partition then holds enough
+    that autovacuum leaves its statistics as they were until the test is done."""
+    made = await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws1",
+                                  actor="alice")
+    gid, main = made["graph_id"], made["main_branch_id"]
+    heads, nodes, edges = (m.__table__.fullname for m in (EntityHeadORM, NodeVersionORM, EdgeVersionORM))
+    async with db.graphver_session() as s:
+        r = (await s.execute(text(
+            "SELECT r FROM generate_series(0, CAST(:m AS int) - 1) AS r "
+            "WHERE satisfies_hash_partition(CAST(:t AS regclass), CAST(:m AS int), r, CAST(:g AS text))"),
+            {"t": heads, "m": config.PARTITIONS, "g": gid})).scalar_one()
+        crowd = (await s.execute(text(
+            "SELECT g FROM (SELECT 'crowd_' || :tag || '_' || i AS g "
+            "FROM generate_series(1, CAST(:tries AS int)) AS i) AS c "
+            "WHERE satisfies_hash_partition(CAST(:t AS regclass), CAST(:m AS int), CAST(:r AS int), c.g) "
+            "LIMIT :k"), {"tag": os.urandom(4).hex(), "tries": 4 * config.PARTITIONS * CROWD, "t": heads,
+                          "m": config.PARTITIONS, "r": r, "k": CROWD})).scalars().all()
+        assert len(crowd) == CROWD
+        rows = ("FROM unnest(CAST(:crowd AS text[])) AS g, generate_series(1, CAST(:n AS int)) AS i")
+        await s.execute(service_mod._VOUCH_HEADS)
+        await s.execute(text(
+            f"INSERT INTO {heads} (graph_id, branch_id, entity_id, entity_kind, head_version_id, "
+            "content_hash, is_tombstone, updated_at) "
+            "SELECT g, 'b_' || g, k || i, CASE k WHEN 'e' THEN 'node' ELSE 'edge' END, 'v' || k || i, "
+            f"'h', false, '2026-01-01T00:00:00+00:00' {rows}, unnest(ARRAY['e', 'x']) AS k"),
+            {"crowd": crowd, "n": CROWD_ROWS})
+        await s.execute(text(
+            f"INSERT INTO {nodes} (graph_id, id, entity_id, commit_id, commit_seq, branch_id, op, "
+            "content_hash, created_at) "
+            "SELECT g, 've' || i, 'e' || i, 'c_' || g, 1, 'b_' || g, 'create', 'h', "
+            f"'2026-01-01T00:00:00+00:00' {rows}"), {"crowd": crowd, "n": CROWD_ROWS})
+        await s.execute(text(
+            f"INSERT INTO {edges} (graph_id, id, entity_id, commit_id, commit_seq, branch_id, op, "
+            "content_hash, source_entity_id, target_entity_id, created_at) "
+            "SELECT g, 'vx' || i, 'x' || i, 'c_' || g, 1, 'b_' || g, 'create', 'h', 'e' || i, "
+            f"'e' || (i % CAST(:n AS int) + 1), '2026-01-01T00:00:00+00:00' {rows}"),
+            {"crowd": crowd, "n": CROWD_ROWS})
+    async with db.graphver_session() as s:
+        for table in (heads, nodes, edges):
+            await s.execute(text(f"ANALYZE {table}_p{r}"))
+    named = [_n(f"N{i}") for i in range(N)]
+    for op in named:
+        op["payload"]["qualifiedName"] = "q." + op["entity_id"]
+    await svc.apply_ops(graph_id=gid, actor="alice", message="seed", ops=[
+        *named, *(_e(f"E{i}", f"N{i}", f"N{i + 1}") for i in range(N - 1))])
+    draft = await svc.open_draft(graph_id=gid, owner="alice", name="d")
+    await svc.apply_ops(graph_id=gid, actor="alice", message="all", branch_id=draft, ops=[
+        *(_u(f"N{i}", "node") for i in range(N)), *(_u(f"E{i}", "edge") for i in range(N - 1))])
+    return gid, main, draft, crowd
+
+
+async def _uncrowd(crowd) -> None:
+    async with db.graphver_session() as s:
+        for model in (EntityHeadORM, NodeVersionORM, EdgeVersionORM):
+            await s.execute(text(f"DELETE FROM {model.__table__.fullname} WHERE graph_id = ANY(:g)"),
+                            {"g": list(crowd)})
+
+
+@contextlib.contextmanager
+def _key_reads():
+    """Collect the reads run on the versioned store meanwhile with a list of more than one key: per
+    statement, the run that named the most, as ``{statement: (parameters, keys)}``."""
+    reads: dict = {}
+
+    def seen(_conn, _cursor, statement, parameters, _context, executemany):
+        words = statement.upper().split()
+        if (executemany or not words or words[0] not in ("SELECT", "WITH") or "PG_TEMP" in words
+                or any(w in words for w in ("INSERT", "UPDATE", "DELETE"))):
+            return
+        keys = max((len(p) for p in parameters or () if isinstance(p, (list, tuple))), default=0)
+        if keys > 1 and keys > reads.get(statement, ((), 0))[1]:
+            reads[statement] = (list(parameters), keys)
+
+    engine = db.get_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", seen)
+    try:
+        yield reads
+    finally:
+        event.remove(engine, "before_cursor_execute", seen)
+
+
+def _report(over) -> str:
+    """``over`` (:func:`_over`) a line per statement."""
+    return "\n".join(f"{' '.join(str(k).split())[:400]}: {v}" for k, v in over.items())
+
+
+async def _most(graph_id: str) -> int:
+    """The most rows ``graph_id`` holds in one table: of its heads, node versions or edge versions."""
+    async with db.graphver_session() as s:
+        return max([(await s.execute(text(f"SELECT count(*) FROM {m.__table__.fullname} WHERE graph_id = :g"),
+                                     {"g": graph_id})).scalar_one()
+                    for m in (EntityHeadORM, NodeVersionORM, EdgeVersionORM)])
+
+
+def _bound(keys: int, most: int) -> int:
+    """What a read by ``keys`` keys may handle: a few rows a key, and twice the most rows its graph
+    holds in a table (:func:`_most`), the walks a plan the statistics misled may take. A read that
+    tests each of the graph's rows against every key handles their product."""
+    return 6 * keys + 2 * most
+
+
+async def _over(reads, most: int) -> dict:
+    """Those of ``reads`` (:func:`_key_reads`) whose sixth run as the store plans it
+    (:func:`_steady_work`) handles more than :func:`_bound`: ``{statement: (work, keys)}``."""
+    over: dict = {}
+    for statement, (params, keys) in reads.items():
+        work = await _steady_work(statement, params)
+        if work > _bound(keys, most):
+            over[statement] = (work, keys)
+    return over
 
 
 def test_a_drafts_batches_read_only_the_heads_they_name():
@@ -208,3 +384,204 @@ def test_a_jobs_batches_read_only_the_staged_rows_they_name():
                 await s.execute(text(f"DELETE FROM {table} WHERE job_id = :j"), {"j": job_id})
                 await s.execute(text(f"DELETE FROM {payloads} WHERE job_id = :j"), {"j": job_id})
     _run(case)
+
+
+def test_a_big_graph_in_a_crowded_partition_is_never_read_once_a_key():
+    async def case(svc):
+        gid, main, draft, crowd = await _crowded_graph(svc)
+        try:
+            ids = [f"N{i}" for i in range(BATCH)]
+            most = await _most(gid)
+            over = {}
+            for branch in (main, draft):
+                work = await _steady(service_mod._HEADS_BY_ID, {"graph_id": gid, "branch_id": branch, "ids": ids})
+                if work > _bound(BATCH, most):
+                    over[("heads by id", "draft" if branch == draft else "main")] = (work, BATCH)
+            # A window's ids, newest at the draft's last commit (their heads) and at the commit before
+            # (their history: each changed since).
+            await svc.apply_ops(graph_id=gid, actor="alice", message="again", branch_id=draft, ops=[
+                {"op": "update", "entity_kind": "node", "entity_id": i, "payload": {"properties": {"rev": 2}}}
+                for i in ids])
+            async with db.graphver_session() as s:
+                seqs = (await s.execute(text(
+                    f"SELECT DISTINCT commit_seq FROM {NodeVersionORM.__table__.fullname} "
+                    "WHERE graph_id = :g AND branch_id = :b ORDER BY 1"), {"g": gid, "b": draft})).scalars().all()
+            assert len(seqs) == 2, seqs
+            most = await _most(gid)
+            for seq in seqs:
+                with _key_reads() as reads:
+                    async with db.graphver_session() as s:
+                        got = await svc._newest_rows(s.execute, gid, draft, ids, seq, service_mod._skeleton_columns)
+                assert sorted(got) == sorted(ids)
+                assert len(reads) >= 2, list(reads)
+                over.update(await _over(reads, most))
+            # The draft's snapshot, as an import's windows read it: its entities by id and by key,
+            # and the edges at their ends.
+            snap = await snapshot.open_snapshot(graph_id=gid, branch_id=draft)
+            ends = [f"N{i + 1}" for i in range(BATCH)]
+            with _key_reads() as reads:
+                assert len(await snap.lookup_live("node", ids)) == BATCH
+                assert len(await snap.lookup_live("edge", [f"E{i}" for i in range(BATCH)])) == BATCH
+                assert len(await snap.nodes_by_urn([f"urn:{i}" for i in ids])) == BATCH
+                assert len(await snap.nodes_by_qname([f"q.{i}" for i in ids])) == BATCH
+                assert len(await snap.edge_ids_between(ids, ends)) == BATCH
+                assert len(await snap.incident_edges(ids)) == BATCH
+                assert len(await snap.containment_links(ids, {"FLOWS_TO": False})) == BATCH - 1
+            assert len(reads) >= 6, list(reads)
+            over.update(await _over(reads, most))
+            assert not over, _report(over)
+        finally:
+            await _uncrowd(crowd)
+    _run(case)
+
+
+def _node(i, name):
+    return {"kind": "node", "urn": f"urn:{i}", "entityType": "Table", "displayName": name}
+
+
+def _edge(src, tgt):
+    return {"kind": "edge", "edgeType": "FLOWS_TO", "sourceUrn": f"urn:{src}", "targetUrn": f"urn:{tgt}"}
+
+
+@contextlib.asynccontextmanager
+async def _importer(svc, graph_id: str, branch_id: str):
+    """``run(mode, lines)``: import ``lines`` (NDJSON records, :func:`_node`, :func:`_edge`) into
+    the branch, reconciled by ``mode``: its summary's counts, and the reads it made on the versioned
+    store by a list of keys (:func:`_key_reads`)."""
+    root = tempfile.mkdtemp(prefix="bounded-")
+    store = LocalFsObjectStore(root)
+    ie = ImportExportService(versioning=svc, store=store)
+
+    async def run(mode, lines):
+        key = storage_key("ws1", graph_id, os.urandom(4).hex(), "source.ndjson")
+
+        async def body():
+            yield ("\n".join(json.dumps(x) for x in lines) + "\n").encode()
+
+        await store.put_stream(key, body())
+        job = await ie.create_import_job(workspace_id="ws1", data_source_id=graph_id, graph_id=graph_id,
+                                         actor="alice", import_format="ndjson", source_uri=key,
+                                         reconcile_mode=mode, branch_id=branch_id)
+        with _key_reads() as reads:
+            summary = await ImportWorker(svc, store).run(job["job_id"])
+        return {k: summary[k] for k in ("new", "updated", "unchanged", "deleted", "invalid")}, reads
+
+    try:
+        yield run
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_an_imports_key_reads_never_read_the_graph_once_a_key(monkeypatch):
+    monkeypatch.setattr(config, "IMPORT_COMMIT_WINDOW", BATCH)
+
+    async def stale(_graph_id, *_tables):
+        """The partitions' statistics stay as they were before the graph grew."""
+
+    monkeypatch.setattr(import_worker, "_analyze_graph", stale)
+
+    async def case(svc):
+        gid, _main, draft, crowd = await _crowded_graph(svc)
+        try:
+            async with _importer(svc, gid, draft) as run:
+                # Every node renamed, every edge as it was, and new nodes, each with an edge to it.
+                summary, reads = await run("upsert", [
+                    *(_node(f"N{i}", f"N{i}!") for i in range(N)), *(_edge(f"N{i}", f"N{i + 1}") for i in range(N - 1)),
+                    *(_node(f"M{i}", "M") for i in range(BATCH)), *(_edge(f"N{i}", f"M{i}") for i in range(BATCH))])
+                assert summary == {"new": 2 * BATCH, "updated": N, "unchanged": N - 1, "deleted": 0,
+                                   "invalid": 0}, summary
+                # Half the graph: the rest, the new nodes and every edge at them deleted.
+                half = N // 2
+                summary, replaced = await run("replace", [
+                    *(_node(f"N{i}", f"N{i}!") for i in range(half)),
+                    *(_edge(f"N{i}", f"N{i + 1}") for i in range(half - 1))])
+            assert summary == {"new": 0, "updated": 0, "unchanged": 2 * half - 1,
+                               "deleted": 2 * (N - half + BATCH), "invalid": 0}, summary
+            assert len(reads) >= 3 and len(replaced) >= 3, (list(reads), list(replaced))
+            most = await _most(gid)
+            over = await _over(reads, most)
+            over.update(await _over(replaced, most))
+            assert not over, _report(over)
+        finally:
+            await _uncrowd(crowd)
+    _run(case)
+
+
+@pytest.mark.parametrize("planned, refreshed", [
+    (0, ["entity_heads", "edge_versions"]),     # the statistics don't know the graph's edges
+    (10 ** 9, ["entity_heads"]),                # they do: its edge versions are left as they are
+])
+def test_an_imports_windows_refresh_the_statistics_as_they_grow_its_draft(monkeypatch, planned, refreshed):
+    """An import refreshes the planner's statistics of its graph's partitions as its windows grow
+    the draft (``ImportWorker._refresh_statistics``): after the first that wrote rows, then each
+    time they have written as many again and a window's worth. Where the statistics don't know a
+    draft, Postgres may take it for a row at most, and read it whole for each key a window looks up:
+    a draft opened after its partition was analyzed, grown to 10,000 edges by an edges-only import,
+    was walked once per pair of the next window's 10,000, 12.8 s. Here edges alone, eight windows
+    and part of a ninth, into a new draft: refreshed when the (empty) node windows end, every table,
+    then after edge windows 1, 2, 4 and 8, the heads, and the edge versions only while the planner
+    gives the graph fewer of them than half the windows wrote (``_planned_rows``)."""
+    monkeypatch.setattr(config, "IMPORT_COMMIT_WINDOW", BATCH)
+
+    async def planned_rows(_graph_id, table):
+        assert table == "edge_versions", table
+        return planned
+
+    monkeypatch.setattr(import_worker, "_planned_rows", planned_rows)
+    edges = 8 * BATCH + BATCH // 4
+    seen, tables = [], []
+    analyze = import_worker._analyze_graph
+
+    async def counted(graph_id, *these):
+        async with db.graphver_session() as s:
+            seen.append(await s.scalar(text(
+                f"SELECT count(*) FROM {EntityHeadORM.__table__.fullname} "
+                "WHERE graph_id = :g AND entity_kind = 'edge'"), {"g": graph_id}))
+        tables.append(these[0] if these else "every")
+        await analyze(graph_id, *these)
+
+    monkeypatch.setattr(import_worker, "_analyze_graph", counted)
+
+    async def case(svc):
+        gid = (await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws1",
+                                      actor="alice"))["graph_id"]
+        await svc.apply_ops(graph_id=gid, actor="alice", message="seed",
+                            ops=[_n(f"N{i}") for i in range(edges + 1)])
+        draft = await svc.open_draft(graph_id=gid, owner="alice", name="d")
+        async with _importer(svc, gid, draft) as run:
+            summary, _reads = await run("upsert", [_edge(f"N{i}", f"N{i + 1}") for i in range(edges)])
+        assert summary == {"new": edges, "updated": 0, "unchanged": 0, "deleted": 0, "invalid": 0}, summary
+        assert seen == [0, BATCH, 2 * BATCH, 4 * BATCH, 8 * BATCH], seen
+        assert tables == ["every"] + [refreshed] * 4, tables
+    _run(case)
+
+
+def test_the_rows_an_import_asks_the_planner_for_follow_its_statistics():
+    """``_planned_rows``, what an import's refreshes go by: a graph grown in a crowded partition
+    after its statistics were taken gets the partition's average, a few rows; analyzed since, what
+    it holds (N nodes on main, each changed on a draft)."""
+    async def case(svc):
+        gid, _main, _draft, crowd = await _crowded_graph(svc)
+        try:
+            assert await import_worker._planned_rows(gid, "node_versions") < N / 4
+            await import_worker._analyze_graph(gid, ["node_versions"])
+            assert await import_worker._planned_rows(gid, "node_versions") >= N
+        finally:
+            await _uncrowd(crowd)
+    _run(case)
+
+
+def test_the_versioned_store_plans_every_run_for_its_values():
+    async def case(_svc):
+        probe = text(f"SELECT id FROM {GraphORM.__table__.fullname} WHERE id = :g /* plan-mode probe */")
+        # The pool's connections, and those of their own a lock or a draft export's reads hold.
+        for opened in (db.graphver_session, db.graphver_lock_session):
+            async with opened() as s:
+                for _ in range(10):
+                    await s.execute(probe, {"g": "none"})
+                plans = (await s.execute(text(
+                    "SELECT generic_plans, custom_plans FROM pg_prepared_statements "
+                    "WHERE statement LIKE '%plan-mode probe */'"))).one()
+            assert (plans.generic_plans, plans.custom_plans) == (0, 10), (opened.__name__, plans)
+    _run(case)
+

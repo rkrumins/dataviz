@@ -16037,11 +16037,14 @@ def _latest_versions(model, columns: Sequence[Any], graph_id: str, branch_id: st
     ``branch_id`` at or before ``seq`` had it: rows ``(entity_id, *columns)``, none for an id with
     no such row. One backward probe of ``ix_*_entity_hist`` per id, stopping at the first row —
     where ``DISTINCT ON`` read and sorted every version each entity ever had, on every branch, so
-    its cost grew with the history, not with the ids asked."""
+    its cost grew with the history, not with the ids asked. The branch as an expression no index
+    can serve, as ``digest`` has it: while the statistics don't know the branch (a draft, a graph
+    grown since they were taken), ``ix_*_branch_changeset`` costs the same as the entity's index,
+    and was taken — read the branch's every version for each id."""
     ids = func.unnest(bindparam("ids", type_=ARRAY(Text))).table_valued("e").render_derived(name="i")
     cols = [c.label(f"c{n}") for n, c in enumerate(columns)]
     latest = (select(*cols)
-              .where(model.graph_id == graph_id, model.branch_id == branch_id,
+              .where(model.graph_id == graph_id, func.coalesce(model.branch_id, "") == branch_id,
                      model.entity_id == ids.c.e, model.commit_seq <= seq)
               .order_by(model.commit_seq.desc(), model.created_at.desc()).limit(1)
               .lateral("l"))
