@@ -20,8 +20,8 @@
  * and the page says so rather than implying they follow you to another device.
  */
 import {
-    AlertTriangle, ArrowDown, ArrowUp, Briefcase, Code2, Fingerprint, FolderTree, LayoutDashboard, MousePointer2,
-    PanelRightOpen, Spline, Workflow,
+    AlertTriangle, ArrowDown, ArrowUp, Briefcase, Code2, Diff, Fingerprint, FolderTree, GitBranch, LayoutDashboard,
+    MousePointer2, PanelRightOpen, Spline, Workflow,
 } from 'lucide-react'
 
 import { AccountCard, AccountShell } from '@/components/account/AccountShell'
@@ -46,6 +46,8 @@ export function PreferencesPage() {
     const toggleEndPathsOnHover = usePreferencesStore((s) => s.toggleEndPathsOnHover)
     const showEntityIds = usePreferencesStore((s) => s.showCanvasEntityIds) ?? true
     const toggleEntityIds = usePreferencesStore((s) => s.toggleCanvasEntityIds)
+    const showChangesInside = usePreferencesStore((s) => s.showChangesInside) ?? true
+    const toggleChangesInside = usePreferencesStore((s) => s.toggleChangesInside)
 
     return (
         <AccountShell title="Preferences" blurb="How the app works for you. Saved in this browser.">
@@ -208,6 +210,28 @@ export function PreferencesPage() {
                             disabled={!showEndPaths}
                         />
                     </div>
+                </div>
+            </AccountCard>
+
+            <AccountCard icon={GitBranch} title="Drafts"
+                         blurb="What the Context View shows while you work on a draft. The canvas’s Display menu has the same switch.">
+                <div className="flex items-start justify-between gap-4">
+                    <label htmlFor="pref-changes-inside" className="min-w-0 cursor-pointer">
+                        <span className="flex items-center gap-2 text-sm font-semibold text-ink">
+                            <Diff className="w-4 h-4 text-ink-muted" aria-hidden />
+                            Count changes inside rows
+                        </span>
+                        <span className="block text-xs text-ink-muted mt-1 max-w-xl">
+                            How many saved changes a folded row holds, at any depth, with a click to step through them.
+                        </span>
+                    </label>
+                    <ToggleSwitch
+                        id="pref-changes-inside"
+                        size="sm"
+                        aria-label="Count the changes saved inside each folded row"
+                        checked={showChangesInside}
+                        onChange={toggleChangesInside}
+                    />
                 </div>
             </AccountCard>
         </AccountShell>
