@@ -250,3 +250,61 @@ async def test_every_read_mode_lands_a_change_while_readers_read(tmp_path, store
     assert modes["beside_seed"]["landed"]["build"]["mode"] == "reseed", modes["beside_seed"]["landed"]
     for name in ("latest", "in_place"):
         assert "build" not in modes[name]["landed"], (name, modes[name]["landed"])
+
+
+async def _small_draft(svc) -> tuple:
+    """A draft of five new nodes over a graph of one: its graph and branch. Nothing has built or
+    kept its change list yet."""
+    def node(eid, name):
+        return {"op": "create", "entity_kind": "node", "entity_id": eid,
+                "payload": {"urn": eid, "entityType": "Table", "displayName": name}}
+
+    gid = (await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws1",
+                                  actor="u"))["graph_id"]
+    await svc.apply_ops(graph_id=gid, actor="u", message="seed", ops=[node("A", "a")])
+    branch = await svc.open_draft(graph_id=gid, owner="u")
+    await svc.stage_changes(graph_id=gid, branch_id=branch, actor="u",
+                            ops=[node(f"N{i}", f"new {i}") for i in range(5)])
+    await svc.checkpoint(graph_id=gid, branch_id=branch, actor="u",
+                         containment_edge_types=[bench.CONTAINS])
+    return gid, branch
+
+
+async def test_a_draft_read_asks_for_its_change_counts_again_while_they_are_prepared(monkeypatch, store):
+    """The draft's change counts, still being prepared when first asked, are asked for again as the
+    canvas's change bar asks, and arrive: not a failed read. A list that can't be built fails at
+    once, as the bar shows it, without asking again."""
+    from backend.app.services.versioning import config, models
+    from backend.app.services.versioning import service as service_mod
+    from backend.app.services.versioning.errors import ChangeListFailed
+    from backend.app.services.versioning.service import GraphVersioningService
+
+    await models.create_schema_and_partitions()
+    svc = GraphVersioningService()
+    build = GraphVersioningService._build_draft_change_index
+
+    async def held(self, *args, **kwargs):              # still being built past the answer window
+        await asyncio.sleep(1.0)
+        return await build(self, *args, **kwargs)
+    monkeypatch.setattr(GraphVersioningService, "_build_draft_change_index", held)
+    monkeypatch.setattr(config, "CHANGE_LIST_ANSWER_SECS", 0.1)
+    service_mod._CHANGE_INDEXES.clear()
+    gid, branch = await _small_draft(svc)
+
+    result = await bench.run_draft_read(graph_id=gid, branch_id=branch, route="postgres")
+    reads = {r["read"]: r for r in result["reads"]}
+    counts = reads["change_summary"]
+    assert result["metrics"]["read_errors"] == 0, result["reads"]
+    assert counts["ok"] and counts["rows"] == 5 and counts["asks"] >= 2, counts
+    assert result["metrics"]["change_counts_s"] == counts["secs"] >= 1.0, result["metrics"]
+
+    async def failing(self, *args, **kwargs):
+        raise ChangeListFailed()
+    monkeypatch.setattr(GraphVersioningService, "_build_draft_change_index", failing)
+    service_mod._CHANGE_INDEXES.clear()
+    gid, branch = await _small_draft(svc)
+
+    result = await bench.run_draft_read(graph_id=gid, branch_id=branch, route="postgres")
+    counts = {r["read"]: r for r in result["reads"]}["change_summary"]
+    assert not counts["ok"] and counts["asks"] == 1 and "ChangeListFailed" in counts["error"], counts
+    service_mod._CHANGE_INDEXES.clear()

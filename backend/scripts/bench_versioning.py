@@ -129,6 +129,10 @@ DEFAULT_STATE = os.path.join(tempfile.gettempdir(), "bench_versioning_state.json
 CONTAINS = "HAS"
 LINEAGE = "FLOWS_TO"
 
+# How long the canvas keeps asking for a change list still being prepared, from its first ask
+# (``CHANGE_LIST_RETRY_BUDGET_MS`` in useVersioning.ts).
+CHANGE_LIST_RETRY_BUDGET_S = 180.0
+
 # Plan §9 / the detailed plan's "Benchmark targets", for 100k nodes + 100k edges:
 # (metric, comparison, target, what the plan calls it). Every run is also held to the loop-lag
 # p99 and the per-window linearity targets (``_COMMON``).
@@ -183,6 +187,7 @@ TARGETS: Dict[str, List[Tuple[str, str, Any, str]]] = {
     # A draft opened on the canvas, at any size: its first paint and each expand as Published's
     # would be, in a web process's memory, and no read failing.
     "draft-read": [("read_errors", "==", 0, "no read failed"),
+                   ("change_counts_s", "<=", 60, "change counts ≤60 s"),
                    ("first_paint_s", "<=", 5, "first paint ≤5 s"),
                    ("expand_max_s", "<=", 3, "expand ≤3 s"),
                    ("rss_peak_mb", "<=", 512, "RSS ≤512 MB")],
@@ -1946,6 +1951,7 @@ async def run_draft_read(*, graph_id: str, branch_id: str, route: str, falkor_gr
     from backend.app.services.versioning import db as gv_db
     from backend.app.services.versioning import models
     from backend.app.services.versioning.change_index import ChangeOrigin
+    from backend.app.services.versioning.errors import ChangeListBusy
     from backend.app.services.versioning.service import DiffTooLarge, GraphVersioningService
     from backend.common.models.graph import EdgeQuery, NodeQuery
 
@@ -1980,14 +1986,26 @@ async def run_draft_read(*, graph_id: str, branch_id: str, route: str, falkor_gr
 
     async with probing() as probes:
         async def read(name: str, call: Callable[[], Any], size: Callable[[Any], int],
-                       answers: Tuple[type, ...] = ()) -> Any:
+                       answers: Tuple[type, ...] = (), again: Tuple[type, ...] = ()) -> Any:
+            """``again``: what says the answer is still being prepared. Asked again as the canvas
+            asks (``changeListRetry`` in useVersioning.ts): after 1, 2, 4, then 8 s, while less
+            than ``CHANGE_LIST_RETRY_BUDGET_S`` has passed since the first ask."""
             probes.mark(name)
             before = sum(probes.statements.values())
             families = {k: tuple(v) for k, v in probes.families.items()}
             t = time.monotonic()
             row: Dict[str, Any] = {"read": name}
+            asks = 0
             try:
-                out = await asyncio.wait_for(call(), timeout_s)
+                while True:
+                    asks += 1
+                    try:
+                        out = await asyncio.wait_for(call(), timeout_s)
+                        break
+                    except again:
+                        if time.monotonic() - t >= CHANGE_LIST_RETRY_BUDGET_S:
+                            raise
+                        await asyncio.sleep(min(8.0, 2.0 ** (asks - 1)))
                 row.update(ok=True, rows=size(out))
             except answers as exc:                            # a refusal that is its answer
                 out = None
@@ -1999,6 +2017,8 @@ async def run_draft_read(*, graph_id: str, branch_id: str, route: str, falkor_gr
                                             else f"{type(exc).__name__}: {str(exc)[:160]}"))
             row.update(secs=round(time.monotonic() - t, 3),
                        statements=sum(probes.statements.values()) - before, rssMb=round(_rss_mb()))
+            if again:
+                row["asks"] = asks
             # The statement families this read spent its SQL time in, the costliest first.
             spent = sorted(((v[1] - families.get(k, (0, 0.0))[1], v[0] - families.get(k, (0, 0.0))[0], k)
                             for k, v in probes.families.items()), reverse=True)
@@ -2043,12 +2063,14 @@ async def run_draft_read(*, graph_id: str, branch_id: str, route: str, falkor_gr
         # keeps one when it ends; a draft changed since, or a kept list lost, is counted again).
         await read("change_index_build", lambda: svc._build_draft_change_index(
             graph_id, branch_id, (CONTAINS,)), lambda r: len(r.entries))
+        # What the change bar asks next, told "still being prepared" past its answer window while
+        # the list is built: asked again, as the bar asks.
         await read("change_summary", lambda: svc.change_summary(
             graph_id=graph_id, origin=origin, containment_edge_types=[CONTAINS]),
-            lambda r: int(r.get("total") or 0) if isinstance(r, dict) else 0)
+            lambda r: int(r.get("total") or 0) if isinstance(r, dict) else 0, again=(ChangeListBusy,))
         await read("change_index", lambda: svc.change_index_compact(
             graph_id=graph_id, origin=origin, containment_edge_types=[CONTAINS]),
-            lambda r: len(r.get("entries") or []))
+            lambda r: len(r.get("entries") or []), again=(ChangeListBusy,))
         await read("top_level_again", lambda: provider.get_top_level_or_orphan_nodes(
             limit=100, include_child_count=True), lambda r: len(r.nodes))
 
@@ -2064,6 +2086,8 @@ async def run_draft_read(*, graph_id: str, branch_id: str, route: str, falkor_gr
              # whose second wave (edges and roll-up) runs concurrently.
              "first_paint_s": secs("top_level", "bootstrap_edges", "rollup"),
              "expand_max_s": round(max(expands), 3) if expands else None,
+             # Until the change counts arrived, every ask included.
+             "change_counts_s": secs("change_summary"),
              "read_max_s": round(max(r["secs"] for r in reads), 3) if reads else None}
     return _result("draft-read", probes.summary(), extra, status="completed", route=route, reads=reads,
                    graphId=graph_id, branchId=branch_id, falkorGraph=falkor_graph, **seen)
