@@ -28,6 +28,10 @@ export interface CommitDialogProps {
   canPublish?: boolean
   /** The draft's data source: its policy may have drafts published only through a review. */
   dataSourceId?: string | null
+  /** How many entities and relationships the draft changes, while its counts are still being made. */
+  changedTotal?: number
+  /** Nothing is known yet of what the draft changes: nothing is offered until it is. */
+  changesLoading?: boolean
 }
 
 export function CommitDialog(props: CommitDialogProps) {

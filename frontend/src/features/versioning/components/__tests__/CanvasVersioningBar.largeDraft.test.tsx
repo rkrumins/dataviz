@@ -1,20 +1,29 @@
 /**
- * CanvasVersioningBar on a draft past the tree's cap (the slim diff refused):
+ * CanvasVersioningBar on a draft past the tree's cap (the slim diff says how many it changes,
+ * `tooLarge`; an older server refuses it with the same number):
  *   • its counts come from the change list's summary, shown as soon as it answers — never held up by
- *     the index the rings come from;
+ *     the index the rings come from; until then it shows the total, and offers to publish it;
  *   • its rings come from the index, or — an index too large to list — from what the draft did to
- *     the nodes the canvas has loaded, asked again as the draft moves on;
- *   • while it counts it says a large draft takes a minute; a count that failed says so, and Try
- *     again asks for the counts (and for the rings' index if that failed too).
+ *     the nodes the canvas has loaded, asked again as the draft moves on, which says nothing of the
+ *     new entities not loaded ("+N new" is not shown);
+ *   • an overview under the bar says what the changes are — new / edited / removed, entities and
+ *     relationships, the largest types — each opening the Changes list narrowed to it; while they
+ *     are counted it says so, a count that failed says so, and Try again asks for the counts (and
+ *     for the rings' index if that failed too); its reader can hide it.
  */
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { DiffTooLargeError, type ChangeListIndex } from '@/services/versioningApiService'
+import { useCanvasStore } from '@/store/canvas'
+import { useChangeNavigatorStore } from '@/store/changeNavigatorStore'
 import type { ChangeSet } from '../../model/changeModel'
 
-type Q = { data?: unknown; isLoading?: boolean; isError?: boolean; refetch?: () => void }
+type Q = { data?: unknown; error?: unknown; isLoading?: boolean; isError?: boolean; isSuccess?: boolean; refetch?: () => void }
 let summaryQ: Q
 let indexQ: Q
+let diffQ: Q
+const panelProps = vi.fn()
+const commitProps = vi.fn()
 let visible: ChangeListIndex | null
 const visibleArgs = vi.fn()
 
@@ -44,7 +53,7 @@ vi.mock('../../hooks/useVersioning', () => ({
   useBranchFreshness: () => ({ data: { behind: false, status: 'open', headCommitSeq: 42 }, error: null }),
   useBranch: () => ({ data: undefined }),
   useRefreshDraftFromOthers: () => vi.fn(),
-  useDiffVsMain: () => ({ data: undefined, error: new DiffTooLargeError(500_000, 20_000), isLoading: false, isError: true }),
+  useDiffVsMain: () => diffQ,
   useChangeIndex: (_ws: string, _g: string, origin: unknown) => (origin ? indexQ : { data: undefined }),
   useChangeSummary: (_ws: string, _g: string, origin: unknown) => (origin ? summaryQ : { data: undefined }),
   useBranchViewChanges: () => ({ data: undefined }),
@@ -64,11 +73,11 @@ vi.mock('../BranchSwitcher', () => ({ BranchSwitcher: () => null }))
 vi.mock('../PullBeforeMergeBanner', () => ({ PullBeforeMergeBanner: () => null }))
 vi.mock('../ReadRouteChip', () => ({ ReadRouteChip: () => null }))
 vi.mock('../RefreshingBadge', () => ({ RefreshingBadge: () => null }))
-vi.mock('../CommitDialog', () => ({ CommitDialog: () => null }))
+vi.mock('../CommitDialog', () => ({ CommitDialog: (p: unknown) => { commitProps(p); return null } }))
 vi.mock('../PublishReceiptBanner', () => ({ PublishReceiptBanner: () => null }))
 vi.mock('../DigestChip', () => ({ DigestChip: () => null }))
 vi.mock('../DigestSheet', () => ({ DigestSheet: () => null }))
-vi.mock('../ViewVersioningPanel', () => ({ ViewVersioningPanel: () => null }))
+vi.mock('../ViewVersioningPanel', () => ({ ViewVersioningPanel: (p: unknown) => { panelProps(p); return null } }))
 vi.mock('../ForkStrip', () => ({ ForkStrip: () => null }))
 vi.mock('../ChangesPanel', () => ({
   ChangeCountChips: ({ changeSet }: { changeSet: ChangeSet }) =>
@@ -78,14 +87,29 @@ vi.mock('../ChangesPanel', () => ({
 import { CanvasVersioningBar } from '../CanvasVersioningBar'
 
 const counts = { added: 500_000, modified: 3, removed: 2 }
-const summary = { counts }
+const summary = {
+  counts, total: 500_005,
+  entityCounts: { added: 400_000, modified: 3, removed: 2 }, edgeCounts: { added: 100_000, modified: 0, removed: 0 },
+  impact: { Table: 300_000, Column: 90_000, Schema: 8_000, View: 1_500, Dashboard: 500, Other: 5 },
+}
 const truncated: ChangeListIndex = { origin: { branchId: 'br_1' }, entries: [], total: 500_005, truncated: true }
 const lastRings = () => setActiveChangeSet.mock.calls.at(-1)?.[0] as ChangeSet
+
+const lastPanel = () => panelProps.mock.calls.at(-1)?.[0] as { initialTab: string; changesFilter: unknown }
+const overview = () => screen.getByRole('region', { name: 'What this draft changes' })
+const bar = () => render(<CanvasVersioningBar workspaceId="ws1" dataSourceId="ds1" />)
 
 beforeEach(() => {
   setActiveChangeSet.mockClear()
   visibleArgs.mockClear()
-  summaryQ = { data: summary, isLoading: false, isError: false, refetch: vi.fn() }
+  panelProps.mockClear()
+  commitProps.mockClear()
+  useCanvasStore.setState({ createdRootsNotLoaded: 0 })
+  localStorage.removeItem('nx-draft-overview-hidden')
+  useChangeNavigatorStore.setState({ active: false, source: null, index: 0, canReveal: false })
+  diffQ = { data: { added: [], removed: [], modified: [], tooLarge: { changed: 500_005, limit: 20_000 } },
+    error: null, isLoading: false, isError: false }
+  summaryQ = { data: summary, isLoading: false, isError: false, isSuccess: true, refetch: vi.fn() }
   indexQ = { data: truncated, isLoading: false, isError: false, refetch: vi.fn() }
   visible = { origin: { branchId: 'br_1' }, entries: [['n7', 'n', 'a', 'Table', 'urn:t:7']], total: 1, truncated: true }
 })
@@ -116,18 +140,97 @@ describe('CanvasVersioningBar on a draft too large for the tree', () => {
     expect([...lastRings().byEntityId.keys()]).toEqual(['n1'])
   })
 
-  it('says a large draft takes a minute while it counts', () => {
+  it('shows the total and offers to publish it while the counts are made', () => {
     summaryQ = { data: undefined, isLoading: true, isError: false, refetch: vi.fn() }
-    render(<CanvasVersioningBar workspaceId="ws1" dataSourceId="ds1" />)
-    expect(screen.getByText('Counting changes… large drafts take a minute')).toBeInTheDocument()
+    bar()
+    expect(screen.getByText('500,005 changes')).toBeInTheDocument()
+    expect(within(overview()).getByRole('status')).toHaveTextContent('500,005 changes · counting them by type… large drafts take a minute')
+    fireEvent.click(screen.getByRole('button', { name: 'Publish' }))
+    expect(commitProps).toHaveBeenLastCalledWith(expect.objectContaining({ changedTotal: 500_005 }))
+  })
+
+  it('takes the total from an older server’s refusal', () => {
+    diffQ = { data: undefined, error: new DiffTooLargeError(500_000, 20_000), isLoading: false, isError: true }
+    summaryQ = { data: undefined, isLoading: true, isError: false, refetch: vi.fn() }
+    bar()
+    expect(screen.getByText('500,000 changes')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Publish' })).toBeInTheDocument()
+  })
+
+  it('says what the changes are, each line opening the list narrowed to it', () => {
+    bar()
+    const card = within(overview())
+    expect(card.getByText('Too many changes to draw at once')).toBeInTheDocument()
+    expect(card.getByText('The canvas draws what’s in view; every change is in the list.')).toBeInTheDocument()
+    expect(card.getByText('500,005 changes')).toBeInTheDocument()
+    // The largest four types, then how many more.
+    expect(card.getByText('· 2 more types')).toBeInTheDocument()
+    expect(card.queryByText('Dashboard', { exact: false })).not.toBeInTheDocument()
+
+    fireEvent.click(card.getByRole('button', { name: 'Show the 300,000 changed Tables' }))
+    expect(lastPanel()).toMatchObject({ initialTab: 'changes', changesFilter: { kind: 'node', type: 'Table' } })
+    fireEvent.click(card.getByRole('button', { name: 'Show the 100,000 changed relationships' }))
+    expect(lastPanel().changesFilter).toEqual({ kind: 'edge' })
+    fireEvent.click(card.getByRole('button', { name: 'Show the 2 removed entities' }))
+    expect(lastPanel().changesFilter).toEqual({ kind: 'node', statuses: ['removed'] })
+    fireEvent.click(card.getByRole('button', { name: 'Show the 500,000 additions' }))
+    expect(lastPanel().changesFilter).toEqual({ statuses: ['added'] })
+    fireEvent.click(card.getByRole('button', { name: 'Open the list' }))
+    expect(lastPanel().changesFilter).toBeNull()
   })
 
   it('says when it could not count, and Try again asks for the counts and the failed index', () => {
     summaryQ = { data: undefined, isLoading: false, isError: true, refetch: vi.fn() }
     indexQ = { data: undefined, isLoading: false, isError: true, refetch: vi.fn() }
-    render(<CanvasVersioningBar workspaceId="ws1" dataSourceId="ds1" />)
-    fireEvent.click(screen.getByRole('button', { name: /Couldn’t count the changes/ }))
+    bar()
+    const card = within(overview())
+    expect(card.getByText(/Couldn’t break these 500,005 changes down by type/)).toBeInTheDocument()
+    fireEvent.click(card.getByRole('button', { name: 'Try again' }))
     expect(summaryQ.refetch).toHaveBeenCalled()
     expect(indexQ.refetch).toHaveBeenCalled()
+  })
+
+  it('can be hidden', () => {
+    bar()
+    fireEvent.click(within(overview()).getByRole('button', { name: 'Hide this overview' }))
+    expect(screen.queryByRole('region', { name: 'What this draft changes' })).not.toBeInTheDocument()
+    expect(screen.getByTestId('counts')).toBeInTheDocument()
+  })
+
+  it('stays hidden for this draft when the canvas opens again, until shown from the bar', () => {
+    const first = bar()
+    fireEvent.click(within(overview()).getByRole('button', { name: 'Hide this overview' }))
+    first.unmount()
+    bar()
+    expect(screen.queryByRole('region', { name: 'What this draft changes' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Show the overview' }))
+    expect(overview()).toBeInTheDocument()
+    expect(JSON.parse(localStorage.getItem('nx-draft-overview-hidden') ?? '[]')).toEqual([])
+  })
+
+  it('steps through the draft’s changes on a canvas that can show each one', () => {
+    act(() => { useChangeNavigatorStore.setState({ canReveal: true }) })
+    bar()
+    fireEvent.click(within(overview()).getByRole('button', { name: /Step through/ }))
+    const nav = useChangeNavigatorStore.getState()
+    expect(nav.active).toBe(true)
+    expect(nav.scope).toBe('saved')
+  })
+
+  it('offers no step-through where the canvas can’t show each change', () => {
+    bar()
+    expect(within(overview()).queryByRole('button', { name: /Step through/ })).not.toBeInTheDocument()
+  })
+
+  it('counts no new entities it did not load when it asks about the loaded ones alone', () => {
+    act(() => { useCanvasStore.setState({ createdRootsNotLoaded: 7 }) })
+    const { unmount } = bar()
+    expect(screen.queryByRole('button', { name: '+7 new' })).not.toBeInTheDocument()
+    unmount()
+    // An index that lists the draft does count them.
+    indexQ = { data: { origin: { branchId: 'br_1' }, entries: [['n1', 'n', 'a', 'Table']], total: 1, truncated: false },
+      isLoading: false, isError: false, refetch: vi.fn() }
+    bar()
+    expect(screen.getByRole('button', { name: '+7 new' })).toBeInTheDocument()
   })
 })

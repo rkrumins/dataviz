@@ -24,6 +24,7 @@ const publishMutate = vi.fn()
 vi.mock('@/features/versioning/hooks/useVersioning', () => ({
   useChangeSummary: () => ({ data: { counts: { added: 1, modified: 2, removed: 0 } }, isLoading: false, isFetching: false }),
   useDataSourceDraftsPolicy: () => ({ data: undefined }),
+  useDraftChangedTotal: () => ({ total: 3, isFetching: false }),
   usePublishBranch: () => ({ mutate: publishMutate, isPending: false }),
   useOpenMergeRequest: () => ({ mutate: vi.fn(), isPending: false }),
   useLivePrForBranch: () => ({ livePr: undefined, pending: false }),

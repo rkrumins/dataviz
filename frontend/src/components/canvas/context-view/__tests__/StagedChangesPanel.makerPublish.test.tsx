@@ -17,6 +17,7 @@ vi.mock('@tanstack/react-virtual', () => ({
 vi.mock('@/features/versioning/hooks/useVersioning', () => ({
   useChangeSummary: () => ({ data: { counts: { added: 1, modified: 0, removed: 0 } }, isLoading: false, isFetching: false }),
   useDataSourceDraftsPolicy: () => ({ data: undefined }),
+  useDraftChangedTotal: () => ({ total: 1, isFetching: false }),
   usePublishBranch: () => ({ mutate: vi.fn(), isPending: false }),
   useOpenMergeRequest: () => ({ mutate: vi.fn(), isPending: false }),
   useLivePrForBranch: () => ({ livePr: undefined, pending: false }),

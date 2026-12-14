@@ -12,6 +12,7 @@ import { HoverTip } from '@/components/ui/HoverTip'
 import { UserAvatar } from '@/components/ui/UserAvatar'
 import { useFeature } from '@/store/features'
 import { RevertDialog } from '@/features/versioning/components/RollbackDialogs'
+import { FromDraft } from '@/features/versioning/components/FromDraft'
 import { PrKindIcon, PrStatusBadge, derivePrTitle, mergedAs } from '../components/PrMeta'
 import type { ReviewActions } from '../hooks/useReviewActions'
 import { approvalProgress, reviewerName, reviewerStates } from './readiness'
@@ -40,6 +41,11 @@ export function ReviewHeader({ wsId, actions, primaryAction, shortcuts }: {
   const canWithdraw = !!sentBack && sentBack.by === user?.id
   const canDiscard = (isAuthor || isOwner) && rejected > 0 && !terminal
   const landedAs = mergedAs(pr)
+  // The draft it came from, where its title doesn't already say it, and what that draft says of
+  // itself (a promotion's origin among them).
+  const draftName = pr.sourceBranchName?.trim() || null
+  const fromDraft = draftName && draftName !== derivePrTitle(pr) ? draftName : null
+  const draftNote = pr.sourceBranchNote?.trim() || null
   const canRevert = pr.status === 'merged' && canManage && canPublish && versioningEnabled && !!landedAs
 
   return (
@@ -81,6 +87,9 @@ export function ReviewHeader({ wsId, actions, primaryAction, shortcuts }: {
             )}
             <PrStatusBadge status={pr.status} />
           </div>
+          {(fromDraft || draftNote) && !editing && (
+            <div className="max-w-2xl"><FromDraft name={fromDraft} note={draftNote} /></div>
+          )}
         </div>
 
         {progress.required > 0 && (

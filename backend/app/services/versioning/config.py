@@ -119,6 +119,11 @@ def empty_hash() -> str:
 POOL_SIZE: int = int(os.getenv("GRAPHVER_POOL_SIZE", "10"))
 POOL_MAX_OVERFLOW: int = int(os.getenv("GRAPHVER_POOL_MAX_OVERFLOW", "5"))
 POOL_TIMEOUT_SECS: int = int(os.getenv("GRAPHVER_POOL_TIMEOUT_SECS", "10"))
+# How Postgres plans that engine's statements (``db.get_engine``), read at start:
+# ``force_custom_plan`` (the default, and any value but ``auto``) plans each run for its values;
+# ``auto`` leaves it to Postgres, whose plan for a prepared statement's sixth run on is made for no
+# graph in particular.
+PLAN_CACHE_MODE: str = os.getenv("GRAPHVER_PLAN_CACHE_MODE", "force_custom_plan")
 # The small pool of its own that routes every read of a versioned graph (its pin, its watermark, its
 # main branch; ``db.get_route_engine``): apart from the pool above, so reads that fill that one
 # can't take routing down with them. Each statement on it is cut off past two seconds.
@@ -432,6 +437,12 @@ REVISION_SETS_INLINE_FACTOR: float = float(os.getenv("GRAPHVER_REVISION_SETS_INL
 # hold its connection while it does.
 CHANGE_INDEX_STATEMENT_TIMEOUT_MS: int = int(
     os.getenv("GRAPHVER_CHANGE_INDEX_STATEMENT_TIMEOUT_MS", "15000"))
+# The same, for a statement building a change list or a draft's ordering that is then kept for every
+# reader. Nobody waits on a build: its readers are answered within CHANGE_LIST_ANSWER_SECS while it
+# carries on. Cancelled sooner, a step a slow or busy database takes longer over would fail every
+# build of it, and the list would never be ready.
+CHANGE_INDEX_BUILD_STATEMENT_TIMEOUT_MS: int = int(
+    os.getenv("GRAPHVER_CHANGE_INDEX_BUILD_STATEMENT_TIMEOUT_MS", "120000"))
 # Longest a request for a change list's counts, index or page waits for the list being built
 # before it answers "still preparing" (503 change_list_busy, Retry-After) and the reader asks
 # again. The build carries on meanwhile, for every process (change_sets.py), so a later ask is

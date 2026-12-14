@@ -12,6 +12,10 @@
  *  - non-draft (main): the same later `activeChangeSet` update does NOT trigger
  *    a second fetch — the mandatory "no-delta / non-draft loads exactly as
  *    before" regression guard.
+ *  - a draft too large to list, whose change set grows answer by answer with
+ *    what it did to the nodes already loaded (`visibleOnly`), loads once: each
+ *    answer found creates already drawn, and reloading for them cleared the
+ *    canvas and loaded new nodes to ask about, for as long as there were more.
  */
 import { renderHook, waitFor, act } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -115,6 +119,24 @@ describe('useGraphHydration — draft closed-scope load union (reload timing)', 
 
     await waitFor(() => expect(mockProvider.getNodes).toHaveBeenCalledTimes(2))
     expect(urnsRequestedIn(1)).toEqual(['urn:assigned', 'urn:created'])
+  })
+
+  it('draft too large to list: creates found among loaded nodes reload nothing, answer after answer', async () => {
+    useBranchStore.setState({ currentBranchId: 'br1', mainBranchId: 'main1', activeChangeSet: null } as any)
+    renderHook(() => useGraphHydration({ hydrate: true }))
+    await waitFor(() => expect(mockProvider.getNodes).toHaveBeenCalledTimes(1))
+
+    const created = (n: number) => Array.from({ length: n }, (_, i) => ({
+      entityId: `urn:new${i}`, kind: 'node' as const, status: 'added' as const, label: `new ${i}`,
+      origin: { source: 'branch' as const, branchId: 'br1' },
+    }))
+    for (const n of [1, 2, 3]) {
+      act(() => {
+        useBranchStore.getState().setActiveChangeSet({ ...buildChangeSet(created(n)), visibleOnly: true })
+      })
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    expect(mockProvider.getNodes).toHaveBeenCalledTimes(1)
   })
 
   it('main (non-draft): the same later activeChangeSet update does NOT trigger a second fetch', async () => {

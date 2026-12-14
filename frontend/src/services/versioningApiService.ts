@@ -424,6 +424,9 @@ export interface DiffVsMainResponse {
   added: DiffEntry[]
   removed: DiffEntry[]
   modified: DiffEntry[]
+  /** The slim diff (`payloads=changes`) of a draft past the tree's cap: how many entities and
+   *  relationships it changes, the lists empty — its change list lists them. */
+  tooLarge?: { changed: number; limit: number } | null
 }
 
 /** One row of the hierarchical diff. `kind`: a `container` (expandable, nests changed
@@ -441,7 +444,11 @@ export interface DiffTreeNode {
   deleted: boolean
   before?: Record<string, unknown> | null
   after?: Record<string, unknown> | null
-  /** A relationship's: where each of its ends sits, top down. */
+  /** A relationship's: each end's name and entity type, and where each sits, top down. */
+  sourceName?: string | null
+  targetName?: string | null
+  sourceType?: string | null
+  targetType?: string | null
   sourcePath?: string[] | null
   targetPath?: string[] | null
 }
@@ -629,6 +636,8 @@ export interface PullRequest {
   sourceBranchId: string
   sourceBranchOwner?: string | null   // owner of the source draft (only on the single-PR read)
   sourceBranchName?: string | null
+  /** What the source draft says of itself (a promotion's origin among them). */
+  sourceBranchNote?: string | null
   /** The source draft's head now: Approve sends it back, so the approval is of what was reviewed. */
   headCommitId?: string | null
   originatingViewId?: string | null   // the view the source draft belongs to — for "back to view" nav
@@ -1314,8 +1323,10 @@ function versioningError(status: number, detail: RefusalDetail, fallback: string
       : d
       ? JSON.stringify(d)
       : fallback
-  // The status rides along: a 4xx is an answer (the request was not applied), a 5xx may not be.
-  return Object.assign(new Error(msg), { status })
+  // The status rides along: a 4xx is an answer (the request was not applied), a 5xx may not be;
+  // and the refusal's type, which says which (a change list still being prepared, or one that
+  // couldn't be).
+  return Object.assign(new Error(msg), { status, type: d?.type })
 }
 
 const base = (wsId: string) => `/api/v1/${wsId}/versioning`
@@ -2863,6 +2874,8 @@ export interface ChangeListRow {
   targetEntityId?: string | null
   sourceName?: string | null
   targetName?: string | null
+  sourceType?: string | null
+  targetType?: string | null
   /** Asked for with `summary`: what it changed — counts, and its first few fields with their values. */
   fields?: ChangeFieldSummary | null
   /** Asked for with `paths`: its containers' names, top down. */
@@ -2935,6 +2948,9 @@ export interface ChangeListFilter {
   statuses?: ChangeListStatus[]
   type?: string
   q?: string
+  /** Only the changes beneath this container (as the canvas names it), in the Changes tree's
+   *  order — for a draft whose changes are listed ({@link ChangesInside.steppable}). */
+  under?: string
 }
 
 function changeOriginParams(origin: ChangeListOrigin): URLSearchParams {
@@ -2975,6 +2991,7 @@ export function getChangeEntries(
   if (filter.kind) sp.set('kind', filter.kind)
   if (filter.statuses?.length) sp.set('status', filter.statuses.join(','))
   if (filter.type) sp.set('type', filter.type)
+  if (filter.under) sp.set('under', filter.under)
   if (filter.q?.trim()) sp.set('q', filter.q.trim())
   if ('cursor' in page) sp.set('cursor', page.cursor)
   else sp.set('offset', String(page.offset))
@@ -3062,6 +3079,23 @@ export function getChangeStatuses(
 
 /** The most nodes one {@link getChangeStatuses} names. */
 export const CHANGE_STATUSES_MAX = 2000
+
+/** How many of a draft's changes sit beneath each container named, at any depth. */
+export interface ChangesInside {
+  /** By the canvas's name for each container: `[added, modified, removed]`. Only those with any. */
+  inside: Record<string, [number, number, number]>
+  /** Whether the changes beneath one can be listed (`under`): false past the list's cap. */
+  steppable: boolean
+}
+
+/** How many of a draft's changes sit beneath each of the containers named (a urn, or `gv:<id>`;
+ *  up to {@link CHANGE_STATUSES_MAX}) — what a canvas says of a row it has not opened. 503 while
+ *  the counts are being made. */
+export function getChangesInside(
+  wsId: string, graphId: string, branchId: string, urns: string[],
+): Promise<ChangesInside> {
+  return vfetch<ChangesInside>(`${base(wsId)}/graphs/${graphId}/diff/inside`, jsonBody({ branchId, urns }))
+}
 
 // ============================================
 // Revisions — the published graph as it was, by revision and by month

@@ -27,10 +27,14 @@ reads the log as before.
 """
 from __future__ import annotations
 
+import asyncio
+import bisect
 import json
+import logging
 import re
+from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Collection, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Awaitable, Callable, Collection, Dict, List, Optional, Sequence, Set, Tuple
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -45,6 +49,12 @@ _EV = EdgeVersionORM.__table__.fullname
 _VERSIONS = {"node": _NV, "edge": _EV}
 #: The top level's cursor: a page's last (name, id), so a run of equal names is never cut short.
 CURSOR = "~pg:"
+#: How many of a draft's top-level nodes, or of its nodes of some types, are kept in (name, id)
+#: order once a version of the draft (:class:`Orders`): its pages are slices of them. Past them a
+#: page is found as before. As many as a view's health check reads of a top level.
+KEPT = 20_000
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -55,6 +65,7 @@ class Draft:
     main_id: str
     base: int       # the draft's branch point on main
     moved: bool     # main committed after it
+    head: Optional[str] = None   # the draft's newest commit: what a version of its state is named by
 
 
 async def draft_of(s, graph_id: str, branch_id: str, main_id: str,
@@ -69,7 +80,72 @@ async def draft_of(s, graph_id: str, branch_id: str, main_id: str,
     if branch is None or not await heads_identity.usable(s, [graph_id]):
         return None
     base = branch.base_commit_seq or 0
-    return Draft(graph_id, branch_id, main_id, base, (graph.main_head_commit_seq or 0) > base)
+    return Draft(graph_id, branch_id, main_id, base, (graph.main_head_commit_seq or 0) > base,
+                 branch.head_commit_id)
+
+
+class Orders:
+    """The first :data:`KEPT` rows of a draft's top level, or of its nodes of some types, in
+    (name, id) order, per version of the draft (its head and branch point): ``(rows, complete)``.
+
+    Finding a page of them passes over every head the draft has — two seconds at half a million —
+    and the canvas, and a view's health check, ask for page after page. So each is found once,
+    however many readers ask at the same time, and the newest ``held`` are kept. A reader that
+    gives up (``wait``) does not cancel a build another is waiting on."""
+
+    def __init__(self, held: int = 16):
+        self._held = held
+        self._items: "OrderedDict[tuple, Tuple[list, bool]]" = OrderedDict()
+        self._building: Dict[tuple, asyncio.Task] = {}
+
+    async def get(self, key: tuple, build: Callable[[], Awaitable[list]], wait: float) -> Tuple[list, bool]:
+        hit = self._items.get(key)
+        if hit is not None:
+            self._items.move_to_end(key)
+            return hit
+        task = self._building.get(key)
+        if task is None or task.get_loop() is not asyncio.get_running_loop():
+            task = asyncio.ensure_future(self._kept(build))
+            self._building[key] = task
+            task.add_done_callback(lambda t, k=key: self._settle(k, t))
+        return await asyncio.wait_for(asyncio.shield(task), wait)
+
+    @staticmethod
+    async def _kept(build: Callable[[], Awaitable[list]]) -> Tuple[list, bool]:
+        rows = await build()
+        return rows[:KEPT], len(rows) <= KEPT
+
+    def _settle(self, key: tuple, task: asyncio.Task) -> None:
+        if self._building.get(key) is task:
+            del self._building[key]
+        if task.cancelled():
+            return
+        if task.exception() is not None:
+            logger.warning("ordering %s failed: %r", key, task.exception())
+            return
+        self._items[key] = task.result()
+        while len(self._items) > self._held:
+            self._items.popitem(last=False)
+
+    def clear(self) -> None:
+        self._items.clear()
+
+
+ORDERS = Orders()
+
+
+def page_after(rows: List[Tuple[str, str]], cursor: Optional[str]) -> int:
+    """Where the page after ``cursor`` starts in ``rows``, ``[(name, id)]`` in (name, id) order, as
+    :func:`top_level_page` reads a cursor: a page's last (name, id), or a name. Python orders
+    strings by code point, which is the order of their UTF-8 bytes: Postgres's ``"C"``."""
+    if cursor is None:
+        return 0
+    if cursor.startswith(CURSOR):
+        name, eid = json.loads(cursor[len(CURSOR):])
+        return bisect.bisect_right(rows, (name, eid))
+    if cursor:
+        return bisect.bisect_right(rows, cursor, key=lambda r: r[0])
+    return 0
 
 
 def _unwritten(col: str) -> str:

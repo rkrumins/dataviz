@@ -56,3 +56,29 @@ def test_a_cycle_in_bad_data_never_loops():
     b.add("A", None, node("a"))
     t = ChangeTree(b.finish(), {"A": "B", "B": "A"}, {})
     assert sum(t.rollup["B"]) >= 1
+
+
+def test_what_sits_under_a_container_in_the_trees_own_order():
+    t = build()
+    under_s1 = [t.index.entries[i].entity_id for i in t.under("S1")]
+    # T1 first (most changed), then what is under it, then T2.
+    assert under_s1[0] == "T1"
+    assert set(under_s1[1:3]) == {"C1", "C2"} and under_s1[3] == "F1" and under_s1[4] == "T2"
+    assert [t.index.entries[i].entity_id for i in t.under("S1", kind="node", statuses=("added", "modified"))] \
+        == ["T1", "C1", "T2"]
+    assert [t.index.entries[i].entity_id for i in t.under("T1", type_="FEEDS")] == ["F1"]
+    assert list(t.under("C1")) == []                              # nothing beneath a leaf
+    assert t.under("S1") is t.under("S1")                         # kept while it is asked for again
+
+
+def test_counted_a_page_at_a_time_the_counts_are_the_trees():
+    """What a draft too large to list counts (count_up from container_of, a change at a time)
+    is what its tree would have counted."""
+    from backend.app.services.versioning.change_index import container_of, count_up
+
+    t = build()
+    rollup: dict = {}
+    up = t.parent_of.get
+    for e in t.index.entries:
+        count_up(rollup, container_of(e, up), e.status, up)
+    assert rollup == t.rollup

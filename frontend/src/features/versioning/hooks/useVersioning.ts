@@ -367,6 +367,17 @@ export function useDiffVsMain(
   })
 }
 
+/** How many entities and relationships a draft changes, from the slim diff the draft bar reads (one
+ *  query, shared): its count past the tree's cap — one indexed count, at once at any size — else its
+ *  entries. Whether there is anything to publish, before or without its counts by kind and status. */
+export function useDraftChangedTotal(wsId?: string, graphId?: string | null, branchId?: string | null) {
+  const q = useDiffVsMain(wsId, graphId, branchId, { slim: true })
+  const d = q.data
+  const total = d ? (d.tooLarge?.changed ?? d.added.length + d.removed.length + d.modified.length)
+    : q.error instanceof api.DiffTooLargeError ? q.error.changed : undefined
+  return { total, isFetching: q.isFetching }
+}
+
 export function useCommitLog(wsId?: string, graphId?: string | null, branchId?: string | null) {
   return useQuery({
     queryKey: VERSIONING_KEYS.commitLog(wsId, graphId, branchId),
@@ -526,7 +537,7 @@ export function usePrDiffSummary(wsId?: string, prId?: string | null, limit?: nu
   return useQuery({
     // The limit is part of the answer: an inbox row's count (1 group) is not the drawer's tree.
     queryKey: [...VERSIONING_KEYS.prDiffSummary(wsId, prId), limit ?? null],
-    queryFn: () => api.getMergeRequestDiffSummary(wsId!, prId!, limit),
+    queryFn: ({ signal }) => changeListTry(signal, () => api.getMergeRequestDiffSummary(wsId!, prId!, limit)),
     enabled: !!wsId && !!prId,
     staleTime: 15_000,
     ...CHANGE_LIST_RETRY,
@@ -539,7 +550,7 @@ export function useBranchDiffSummary(
 ) {
   return useQuery({
     queryKey: VERSIONING_KEYS.branchDiffSummary(wsId, graphId, branchId),
-    queryFn: () => api.getBranchDiffSummary(wsId!, graphId!, branchId!, limit),
+    queryFn: ({ signal }) => changeListTry(signal, () => api.getBranchDiffSummary(wsId!, graphId!, branchId!, limit)),
     enabled: !!wsId && !!graphId && !!branchId,
     staleTime: 10_000,
     ...CHANGE_LIST_RETRY,
@@ -600,8 +611,11 @@ export async function changeListTry<T>(signal: AbortSignal, call: () => Promise<
  *  or the connection drops ("Failed to fetch") — and the server goes on building it, then keeps
  *  it for every reader. So it is asked again rather than shown as failed: for
  *  {@link CHANGE_LIST_RETRY_BUDGET_MS} from the fetch's first try where the try said when that was
- *  ({@link changeListTry}), else up to 24 times. Anything else is asked once more, as every query is. */
+ *  ({@link changeListTry}), else up to 24 times. One the server couldn't build
+ *  (`change_list_failed`) is shown as failed at once: asked again, it would fail the same way.
+ *  Anything else is asked once more, as every query is. */
 export function changeListRetry(failureCount: number, error: unknown): boolean {
+  if ((error as { type?: string } | null)?.type === 'change_list_failed') return false
   const status = (error as { status?: number } | null)?.status
   const preparing = status === 503 || status === 504 || error instanceof TypeError
   if (!preparing) return failureCount < 1

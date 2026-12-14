@@ -35,6 +35,247 @@ limitations** — a changelog that only lists good news is not worth reading.
   a revert or restore, holds the graph's lock without a job. A publish claimed meanwhile still
   waits for that lock in its slot, as before.
 
+## [Unreleased] — The app works behind a transaction pooler
+
+Behind a transaction-mode pooler (PgBouncer, or Cloud SQL's managed pooling, with
+`DB_POOLER_MODE=transaction`), some of the app's connections were refused, and some left a lock or
+a setting on a pooled server connection for other clients to find. Each case was reproduced
+through PgBouncer 1.22 in transaction mode before its fix.
+
+### Fixed
+
+- **Reads of a versioned graph connect.** The route engine, which every such read goes through,
+  set its 2 s statement limit at connect, and PgBouncer refuses that (`unsupported startup
+  parameter: statement_timeout`). Behind a pooler it now sets the limit inside each transaction.
+- **The read-only pools connect, and with them the readiness probe.** They set
+  `default_transaction_read_only` at connect, which PgBouncer refuses too, so a pod behind a
+  default PgBouncer never became ready. Behind a pooler each of their transactions now begins
+  read only.
+- **Job lease renewals from several workers don't collide.** The lease keeper kept asyncpg's
+  prepared statements. With three workers renewing at once, two failed with `prepared statement
+  "__asyncpg_stmt_…" already exists`, one of them on every renewal.
+- **The change-list build lock is released.** It was a session's lock, taken and released in
+  different transactions, so the release could go to another server connection: 6 of 20 locks
+  stayed held, and the next build of that change list waited up to 90 s. It is now held in a
+  transaction kept open until the build ends.
+- **The heads-identity upkeep leaves no setting behind.** It set a session lock timeout of 5 s,
+  which stayed on the server connection: 2,067 of 2,432 other sessions ran with it during the
+  upkeep. Behind a pooler, each statement that needs the limit sets it for its own transaction.
+
+CI's versioning end-to-end job runs these cases through a PgBouncer in transaction mode.
+
+### Upgrading
+
+- **Run migrations on a direct connection,** not through the pooler. The upgrade job holds a
+  session-level advisory lock for the whole upgrade, and one migration sets a session lock
+  timeout. The Helm upgrade job reads the app's `MANAGEMENT_DB_URL`, so point it at the
+  instance's direct address ([scaling guide](docs/SCALING_CONCURRENT_USERS.md) §4.8).
+
+### Known limitations
+
+- **A graph request holds up to three of the pooler's server connections at once.** It holds its
+  data-source read's transaction for the whole request, and takes connections from other pools
+  while it does. Behind PgBouncer with a pool of 20, 40 concurrent canvas reads took 32 s at the
+  median, and some failed with 503; on direct connections the same reads took 0.4 s. Size the
+  pooler's pool for three server connections per concurrent graph request (scaling guide §4.5).
+- **Tested against PgBouncer only,** not against Cloud SQL Managed Connection Pooling.
+
+## [Unreleased] — An import window's reads stay fast in a partition many graphs share
+
+An import's read of each window's current heads took 5 to 10 s, where it takes well under a
+second. It ran in a database partition that many graphs share, as all 64 are in production.
+Postgres had kept one plan for the read, made for no graph in particular: it walked the draft's
+every head and tested each against the window's 10,000 ids one by one. In a database whose every
+partition holds 300 small graphs, a round trip of 100,000 nodes and 100,000 relationships took
+9,057 s for three cycles before this change, and 391.8 s after.
+
+### Fixed
+
+- **The versioned store plans each run of a statement for its values.** From a prepared
+  statement's sixth run, Postgres could keep one plan made for no graph in particular. Each
+  connection now sets `plan_cache_mode = force_custom_plan` (`GRAPHVER_PLAN_CACHE_MODE`; `auto`
+  leaves it to Postgres): the pool's, and the connection of its own that an export of a draft
+  reads all of it through. A plan made for its values hashes a window's ids and reads only the
+  graph's partition. Behind a transaction or statement pooler (`DB_POOLER_MODE`), statements are
+  not kept at all, so each run is planned for its values there too. The same plans slowed reads
+  well beyond imports: in the crowded database below, building the change list of a draft of
+  200,000 changes stopped at the 300 s limit and now takes 3.7 s, and loading a 100k + 100k
+  graph into FalkorDB took 577 s and now takes 29 s.
+- **An import keeps the planner's statistics up with the draft it grows.** Postgres plans a read
+  of a branch for the rows its statistics give it, and those lag a branch an import is growing:
+  - **A draft they don't know at all** (one opened after its partition was last analyzed, where
+    the statistics list every branch the partition holds) is a row at most to them. Every index of
+    the heads then costs the same for one key, and an edge window's lookup of its rows' ends, a
+    probe a pair, walked the whole draft for each pair. In a new database of 60,000 nodes and
+    60,000 relationships, an import changing every relationship took 15.1 s for its second window,
+    against 2.7 to 3.2 s for the others; it now takes 2.7 s, and the import 24.2 s against 35.6 s.
+  - **A branch they saw at a fraction of its size** is read whole by a window's read of a set of
+    keys, where finding the keys costs less. In the crowded database below, a 500,000 + 500,000
+    import's last tenth of windows took twice as long as its first; they now take at most 28 %
+    longer.
+
+  The import now refreshes the statistics of the graph's heads after its first window of nodes
+  or relationships that writes rows, then each time its windows have written as many rows again
+  and a window's worth: six times for 500,000 rows of a kind. It refreshes that kind's versions,
+  a wider table, on the same schedule only while the planner gives the graph fewer rows there
+  than half of what the windows wrote: a new graph, or one the import more than doubles. A round
+  trip's imports leave them as they are.
+- **An entity's version as of an earlier commit is read from that entity's history**, never by
+  walking the branch's versions for each entity, whatever the statistics say about the branch.
+
+### Measured
+
+On 4 CPUs with Postgres 16 ([09](docs/versioning/09-scale-limits-and-roadmap.md) §2, "An import
+into a partition many graphs share"), before → after:
+
+- **In a database whose 64 partitions each hold 300 small graphs:**
+  - **First import of 100,000 nodes and 100,000 relationships into a new graph:** 902.6 → 58.1 s.
+  - **A round trip of that graph** (three cycles of export, change every row, import and publish):
+    9,057 → 391.8 s, each import 1,800–1,951 → 72.9–76.5 s.
+  - **First import of 500,000 nodes and 500,000 relationships:** 318 s. It wasn't run before this
+    change: the 100k import's relationship windows grew eightfold, the last to 139 s.
+- **In a new database, where the graph has its partition to itself:** a round trip took 375.2 s
+  before and 391.5 s after. The refreshes take 2.6 s of each import.
+
+### Upgrading
+
+- **No migration.** `GRAPHVER_PLAN_CACHE_MODE` defaults to `force_custom_plan`. Set it to `auto`
+  to go back to Postgres' own choice without a code change; it is read when a process starts.
+
+### Known limitations
+
+- **`GRAPHVER_PLAN_CACHE_MODE=auto` brings the slow reads back** in a partition many graphs share.
+- **Each import pays for its refreshes:** about 2.6 s of a 100k + 100k import, even where the
+  statistics already know the graph, since a draft's heads are new to them.
+- **The import's refreshes need the tables' owner**, as its one ANALYZE before already did. Without
+  it they are skipped, with a warning in the log.
+- **Bulk writes other than an import leave the statistics to autovacuum**: a publish, or a large
+  write through the API.
+- **The routing and job-lease connections still keep prepared statements behind a transaction
+  pooler** (`DB_POOLER_MODE=transaction`, which the production Kubernetes overlay sets). This
+  predates this change, and it can fail a statement with `prepared statement ... already exists`.
+  The lock connections no longer do.
+
+---
+
+## [Unreleased] — A large draft on the Context View: what each row holds
+
+On a draft of 500,000 changes the Context View's columns looked almost as they did on Published:
+most changes sat inside rows nobody had opened, and nothing said which rows to open. Review &
+Save also offered nothing to publish until the draft's changes had been counted by type.
+
+### Added
+
+- **A folded row says how many saved changes it holds, at any depth.** On a draft, each
+  container the canvas has loaded shows a count ("6.2K") over a thin bar split new, edited and
+  removed. Its tip gives the split in full. Children not loaded yet count too. A click steps
+  through those changes on the canvas, one at a time, each opened in its column; on a draft too
+  large to list (past `GRAPHVER_CHANGE_LIST_MAX`) it opens the row instead, where each child's
+  count leads further down. An opened row shows no count: its children do.
+- **A switch for it, per person:** Count changes inside rows, in the Context View's Display menu
+  and on Preferences (Drafts). On by default. Reset leaves it alone, as with the relationship-ends
+  switches. Nothing is asked while it is off, or while the draft's saved changes are hidden.
+- **`POST …/diff/inside`** answers how many of a draft's changes sit beneath each container named
+  (up to 2,000), by the rule the Changes tree counts by. **`…/diff/entries?under=`** lists them, in
+  the tree's order. See `docs/versioning/06-api-reference.md`.
+- **Step through, on the large-draft overview.** On the Context View, the overview above the
+  canvas steps through the draft's saved changes, as the bar's counts do.
+
+### Changed
+
+- **Hiding the large-draft overview is remembered for that draft** on this browser (the last 50
+  drafts), and a button on the bar shows it again. It used to come back each time the canvas
+  opened.
+- **Review & Save offers to publish a large draft while it is being counted.** With nothing new
+  staged, the panel says how many changes the draft holds ("515,800 changes"), lists them, and
+  offers Publish this draft…. It used to say "Nothing pending" until the count by type arrived,
+  up to a minute at 500,000 changes, or for good if that count failed. The Review & Save button
+  and the change navigator's Saved count read the same total.
+
+### Fixed
+
+- **A copied-link confirmation in the trace panels no longer outlives the panel.** Copying a
+  link from the trace history or the Share popover, then closing it within 1.8 seconds, left a
+  timer that later updated a panel no longer on screen.
+
+### Performance
+
+Measured on a local Postgres, 2,000 containers asked:
+
+| Draft | First answer | Again |
+| --- | --- | --- |
+| 218,800 changes (listed: the Changes tree's own counts) | 13.0 s | 0.03 s |
+| 515,800 changes (counted a page at a time) | 18.9–30.3 s | 0.03 s |
+
+A page of the changes beneath a container takes 0.01 s. Counts are made once per draft head and
+kept by each server process. A reader asks again while they are made (503 `change_list_busy`),
+within the change list's three-minute budget, and keeps the last counts until new ones arrive.
+
+### Known limitations
+
+- **Past `GRAPHVER_CHANGE_LIST_MAX`, a count can't be stepped through.** The changes beneath a
+  row aren't listed there, so the count opens the row instead.
+- **Each server process makes its own counts for a draft past that cap.** The draft's change list
+  is shared between processes; these counts aren't yet.
+
+## [Unreleased] — Large drafts open, list and publish at any size
+
+A draft of 70,000 to 500,000 changes could show "Still preparing these changes" for ever in
+Changes and Reviews, log a 409 on opening, offer nothing to publish, and keep reloading the canvas
+without drawing it.
+
+### Added
+
+- **An overview of a large draft, above the canvas.** Past `GRAPHVER_DIFF_TREE_MAX_CHANGES`
+  (20,000 changes) the canvas draws what is in view, and a band under the versioning bar says what
+  the draft changes. It shows the total at once, then new, edited and removed, entities and
+  relationships, and the four largest types. Each count opens the Changes list narrowed to it.
+  The band can be hidden until the draft is opened again.
+
+### Changed
+
+- **Publishing a large draft doesn't wait for its counts.** The bar, the Publish dialog and Review
+  & Save take the draft's total from the slim diff, so Publish and Submit for review are offered
+  while the breakdown by type is counted. Past the request's limit, publishing (with or without
+  review) runs as a job, as before: a draft of 515,800 changes published without review in 77 s.
+  "Preparing publish…" no longer covers the screen.
+- **Opening a large draft no longer logs a 409.** `GET …/diff-vs-main?payloads=changes` past the
+  tree's cap answers `{added: [], removed: [], modified: [], tooLarge: {changed, limit}}`. With
+  `payloads=all` it still answers 409 `too_large_for_tree`.
+- **Every wait on a change list is bounded.** The Changes tab's tree summary, a review's summary
+  and its decisions answered only once the draft's change list was built, however long that took.
+  They now answer within `GRAPHVER_CHANGE_LIST_ANSWER_SECS` (20 s) as the change list does, and
+  the browser asks again for up to three minutes, then says so, with Try again.
+- **A large draft's top level and type lists are ordered once.** Each page used to read the whole
+  draft: about 2.3 s a page at 516,000 changes. Its first 20,000 rows are now kept per draft head
+  and shared by every page: 7 pages of the top level take 2.8 s instead of 16.2 s, and a type's
+  later pages 0.01 s instead of 1.5 s.
+- **The freshness poll counts a draft's changes no further than it needs** (10,001).
+
+### Fixed
+
+- **"Still preparing these changes" no longer repeats for ever.** A change list is built under a
+  limit of `GRAPHVER_CHANGE_INDEX_BUILD_STATEMENT_TIMEOUT_MS` (2 minutes) a statement, not the
+  15 s readers have. A build that still runs past it is logged, with the statement and how long it
+  took, and answered `503 change_list_failed`: the screen says the changes couldn't be prepared,
+  with Try again. A statement past 15 s used to be cancelled, answered "still preparing", logged
+  nowhere and started again on every ask.
+- **The canvas no longer reloads while it learns what a large draft did.** Past
+  `GRAPHVER_CHANGE_LIST_MAX`, the canvas asks what the draft did to the nodes it has loaded,
+  2,000 at a time. Each answer that found new entities reloaded the whole canvas, which loaded more
+  nodes to ask about. It now loads once, and marks the answers as they come.
+
+### Upgrading
+
+- One setting, read at start: `GRAPHVER_CHANGE_INDEX_BUILD_STATEMENT_TIMEOUT_MS` (default
+  120,000). Nothing else to do.
+
+### Known limitations
+
+- **"+N new" isn't shown for a draft past `GRAPHVER_CHANGE_LIST_MAX`.** Only what the draft did
+  to loaded nodes is known there, so it can't say how many new entities aren't drawn. The overview
+  counts every new one.
+
 ## [Unreleased] — A draft of a million changes opens on the canvas
 
 A draft that an import of half a million rows left unpublished never opened. Every web process
@@ -284,9 +525,35 @@ five times the changes.
   history shows, on the step that brought it, the draft ("Promote: Finance lineage v7 from dev")
   and what it says of where the data came from. The history API gives both on each published
   version (`source_draft_name`, `source_draft_note`).
+- **A fix brought back to where its data came from keeps the edits made there.** NDJSON, JSON and
+  Excel exports, as View packages already did, list the versions of each item that arrived with an
+  import (`priorVersions`, from the 20 newest published imports). Excel keeps them in a hidden
+  column; CSV and TSV leave them out. An import merges from the newest it holds, so bringing UAT's
+  or prod's fixes back to dev, as a package or as a data file edited offline or not, keeps dev's own
+  edits, field by field. Before, such a file's values overwrote every field of an item both had
+  changed. Only an item changed since it arrived carries any, so an export grows by nothing where
+  nothing was imported, and an import reads at most 50 of a row's versions.
+- **Reviews and published revisions say which draft they came from.** A review's page names its
+  draft ("From draft “Promote: Finance lineage v7 from dev”") with what the draft says of itself,
+  where its title doesn't already say it; Review Center rows give that note on one line under the
+  draft's name, and the review drawer's overview gives it in full. Each published revision in a
+  View's History tab does the same. Every review read gives the note (`sourceBranchNote`), and the
+  lists give the draft's name (`sourceBranchName`) as the single read did, both in one read a page.
 
 ### Changed
 
+- **A relationship opened in a review says what each end is and where it sits.** The change open
+  on a review page showed a relationship's ends without where they sit; it now asks for them, and
+  that change list's ends card and a revision's tree give each end's entity type too. A revision's
+  tree takes its ends' names from the server rather than from its label, so a relationship whose
+  ends' names hold "→" keeps its From / To card. Change-list rows and tree leaves give each end's
+  type (`sourceType`, `targetType`), and leaves each end's name (`sourceName`, `targetName`).
+- **The import preview says when it can't merge.** It counts the items that share no earlier
+  version with the file ("3 entities share no earlier version with this file"), whose values the
+  file then replaces, so they can be checked in the draft first. A dry run gives the count beside
+  its summary (`unshared`). A clash between two environments reads the same for any file: "changed
+  both here and where this file was made, since the last version they shared: description —
+  change it here, or there and export again".
 - **Where an entity sits is looked up once.** Every drawer, tip, list and canvas asks for the
   containers above an entity through one shared lookup per data source, batched, instead of each
   asking again: hovering a line or reopening a drawer no longer sends a request each time. Saving

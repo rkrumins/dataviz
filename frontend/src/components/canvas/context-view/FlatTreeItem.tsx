@@ -19,6 +19,8 @@ import { useEntityDecoration } from '@/features/versioning/canvas/useDiffDecorat
 import { ChangePeek } from '../ChangePeek'
 import { useBranchStore } from '@/store/branchStore'
 import type { ChangeSet } from '@/features/versioning/model/changeModel'
+import { useChangesInsideStore } from '@/features/versioning/hooks/useChangesInside'
+import { ChangesInsideBadge } from './ChangesInsideBadge'
 import { usePreferencesStore } from '@/store/preferences'
 import { usePersonaMode } from '@/store/persona'
 import { resolveEntityName, technicalIdentity } from '@/lib/entityDisplayName'
@@ -274,6 +276,12 @@ export const FlatTreeItem = React.memo(function FlatTreeItem({
     return false
   })
 
+  // Saved changes the server counts beneath this row, at any depth — loaded or not, so a row the
+  // reader has not opened says what it holds (useChangesInside; none while switched off or hidden).
+  const inside = useChangesInsideStore(s => s.byName.get(node.urn ?? node.id))
+  const insideSteppable = useChangesInsideStore(s => s.steppable)
+  const holdsSaved = hasDescendantCommitted || !!inside
+
   // Pulse-on-arrival from a jump-to-node reveal. Backed by a Set so
   // multi-locate flows can pulse many nodes concurrently. Auto-clears
   // per-id via the store's setTimeout (~900ms).
@@ -293,11 +301,11 @@ export const FlatTreeItem = React.memo(function FlatTreeItem({
     ?? (directDeco?.state === 'committed' ? `${directDeco.status} vs main` : undefined)
     ?? (directDeco?.state === 'staged' ? `${directDeco.status} · unsaved` : undefined)
     ?? (hasDescendantChange ? 'Contains staged changes' : undefined)
-    ?? (hasDescendantCommitted ? 'Contains changes saved on this draft' : undefined)
+    ?? (holdsSaved ? 'Contains changes saved on this draft' : undefined)
   const stagedRowClass = directDeco
     ? FLAT_ROW_STYLE[`${directDeco.state}-${directDeco.status}`]
     : hasDescendantChange ? 'border-l-[3px] border-l-amber-400/50'
-    : hasDescendantCommitted ? 'border-l-[3px] border-l-emerald-500/45' : ''
+    : holdsSaved ? 'border-l-[3px] border-l-emerald-500/45' : ''
   const entityType = useViewEntityType(node.typeId)
   const visual = entityType?.visual
   const nodeColor = visual?.color ?? layer.color
@@ -327,6 +335,8 @@ export const FlatTreeItem = React.memo(function FlatTreeItem({
   // ``useSearchHighlight`` so GraphCanvas + HierarchyCanvas can light
   // up identically with a single hook call.
   const urnOrId = node.urn ?? node.id
+  // The changes-inside badge: on a container the reader has not opened.
+  const showsInside = !!inside && !isExpanded && hasChildren && !isTracing && !isContext
   // Note: FlatTreeItem receives ``isSearchResult`` from its parent
   // (ContextViewCanvas merges quick-search + advanced-search hits),
   // which already drives the pulse class — so we don't destructure
@@ -1075,6 +1085,15 @@ export const FlatTreeItem = React.memo(function FlatTreeItem({
             schema={schema}
           />
         )}
+        {showsInside && inside && (
+          <ChangesInsideBadge
+            name={urnOrId}
+            label={displayName}
+            counts={inside}
+            steppable={insideSteppable}
+            onOpen={() => onToggle(node.id)}
+          />
+        )}
         {isContext && !isExpanded && (contextOf?.matches ?? 0) > 0 && (
           <span className="flex-none ml-1.5 inline-flex items-center h-5 px-1.5 rounded-full text-[10.5px] font-medium tabular-nums text-ink-secondary bg-black/[0.05] dark:bg-white/[0.08]"
             title={`${(contextOf?.matches ?? 0).toLocaleString()} ${contextOf?.matches === 1 ? 'match' : 'matches'} inside`}>
@@ -1123,9 +1142,15 @@ export const FlatTreeItem = React.memo(function FlatTreeItem({
           "group-hover/item:opacity-100 group-hover/item:translate-x-0 group-hover/item:pointer-events-auto",
           "bg-gradient-to-l from-canvas-elevated via-canvas-elevated via-75% to-transparent",
           "dark:from-canvas-elevated dark:via-canvas-elevated dark:to-transparent",
-          (ancestorMatchCount > 0 && !isExpanded && hasChildren)
-            ? "right-[3.125rem]"
-            : "right-2",
+          // Clear of the badges a folded row keeps while pointed at: a search match count
+          // (3.125rem) and the changes inside it (its 3.75rem and margin).
+          (ancestorMatchCount > 0 && !isExpanded && hasChildren) && showsInside
+            ? "right-[7.75rem]"
+            : showsInside
+              ? "right-[4.625rem]"
+              : (ancestorMatchCount > 0 && !isExpanded && hasChildren)
+                ? "right-[3.125rem]"
+                : "right-2",
         )}
       >
         {/* Focus/Drill button */}

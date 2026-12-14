@@ -27,6 +27,7 @@ import { actorName, ownerName } from '../model/branchVocab'
 import { NodeDiffBadge } from './NodeDiffBadge'
 import { ChangeTreePanel } from './ChangeTreePanel'
 import { CommitProvenance } from './CommitProvenance'
+import { FromDraft } from './FromDraft'
 
 /** What a revision of Published offers from its row (the revision viewer on). */
 export interface RevisionRowActions {
@@ -155,6 +156,11 @@ export function CommitRow({
   const stats = (commit.stats ?? {}) as Record<string, unknown>
   const kind = kindMeta(commit.kind)
   const isGenesis = commit.kind === 'genesis'
+  // A published revision's draft, when it says more than the message already does: its name, and
+  // its note (a promotion's says where its data came from).
+  const draftName = (commit.source_draft_name as string | null | undefined)?.trim() || null
+  const draftNote = (commit.source_draft_note as string | null | undefined)?.trim() || null
+  const fromDraft = draftName && draftName !== commit.message ? draftName : null
   const showRollbackMenu = Boolean(onRestore || (onRevert && !isGenesis))
   const seq = typeof commit.commit_seq === 'number' ? commit.commit_seq : null
   const atHead = !!revision && seq != null && seq >= revision.headSeq
@@ -326,6 +332,7 @@ export function CommitRow({
           )}
         </p>
       </button>
+      {(fromDraft || draftNote) && <div className="pl-5"><FromDraft name={fromDraft} note={draftNote} /></div>}
       {expanded && (
         <div className="mt-2 pl-5">
           {revision && !atHead && (
