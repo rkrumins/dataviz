@@ -9,6 +9,43 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — What a merged draft changed, commit by commit
+
+After a draft was merged, opening any of its commits under "merged N commits" said "No changes in
+this commit", whatever its counts said. An imported entity's History was empty, and opening an
+entity on a draft that hadn't changed it answered 404.
+
+### Fixed
+
+- **A merged draft's commits show what each changed.** Each change is read against the value it
+  replaced, which every version row records. It used to be read against Published where the
+  draft branched off, and a merge moves that point to the merge itself, where every change is
+  already in: each change read as no change. Drafts merged before this release show their
+  changes too, with no migration.
+- **An open draft's earlier commits after a pull** read against what they replaced too, not
+  Published after the pull, which showed changes the draft never made.
+- **A pull shows what it brought in from Published**, as those revisions do. It used to show
+  nothing: its own rows are only the draft's rewritten edits.
+- **A commit of links alone lists them** ("Sales DB → orders"), as a large import's later
+  commits are: a containment link whose child the commit didn't change is a row of its own,
+  counted as a relationship. One whose child changed too stays under that child, as before. The
+  same holds in the Changes tab and a Published revision's tree.
+- **History, the summary and an entity's revisions open by the name the canvas uses**, its urn
+  or `gv:<id>`. An imported entity's id is not its urn, so its History said "No history for this
+  entity yet" and hid "See history". A deleted entity's History opens by its urn too.
+- **Opening an entity on a draft that hadn't changed it** reads it as unchanged instead of
+  answering 404 "not in this change list".
+
+### Known limitations
+
+- A commit's tree places each change where the entity sits now, on the draft or Published:
+  a table created in one commit and filed under a schema in a later one shows under that schema
+  in both.
+- A draft's commit on a fork reads a value only the fork's parent holds from where the draft
+  branched off, as before.
+- A closed draft's commits are removed after `drafts.keepClosedDays` (30 by default). Opening
+  one then answers 410 `draft_pruned`, as before.
+
 ## [Unreleased] — The app works behind a transaction pooler
 
 Behind a transaction-mode pooler (PgBouncer, or Cloud SQL's managed pooling, with

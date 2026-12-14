@@ -33,6 +33,9 @@ class _RecordingVersioning:
     async def assert_branch_readable(self, *, graph_id, branch_id, viewer):
         self.calls.append(("readable", branch_id))
 
+    async def entity_id_named(self, *, graph_id, branch_id, name, kind=None):
+        return name
+
 
 @pytest.fixture
 async def client(test_client: AsyncClient, monkeypatch):
