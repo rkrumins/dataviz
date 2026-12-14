@@ -109,6 +109,7 @@ async def _run_ends() -> None:
     assert f1["path"] == ["warehouse", "sales", "orders"]          # where it sits: under its source
     assert f1["sourcePath"] == ["warehouse", "sales"]
     assert f1["targetPath"] == ["lake", "raw"]
+    assert (f1["sourceName"], f1["sourceType"], f1["targetName"], f1["targetType"]) == ("orders", "Table", "events", "Table")
     # The target's containers are not rows: only the source's side is laid out, and counted.
     top = await svc.change_tree_level(graph_id=gid, origin=origin, containment_edge_types=CONT)
     assert [i["id"] for i in top["items"]] == ["DB"]

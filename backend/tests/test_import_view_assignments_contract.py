@@ -149,6 +149,7 @@ async def test_worker_derives_the_row_facts(monkeypatch):
     results = [[("ent_1", "urn:x", "l1", "table", "X", ["pii"],
                  {"owner": "finance", "gone": PROP_DELETE})],    # node rows,
                [("ent_1", "urn:uuid:stored")],                    # their stored urns,
+               [],                                                 # the containers it ensured,
                []]                                                 # then edge ids
 
     class _Session:
@@ -166,6 +167,33 @@ async def test_worker_derives_the_row_facts(monkeypatch):
     assert worker.created_node_facts == [{
         "eid": "ent_1", "urn": "urn:uuid:stored", "layer_signal": "l1", "entity_type": "table",
         "display_name": "X", "tags": ["pii"], "properties": {"owner": "finance"}}]
+
+
+async def test_a_view_packages_containers_are_never_its_roots(monkeypatch):
+    """The containers a view package carries above its entities (``_op: ensure``) are no root of
+    the view, made here or already here, nor a parent that makes one of its entities a child: the
+    view's top entity, held in one, is still a root."""
+    results = [[("ctr", "urn:ctr", None, "database", "Sales DB", None, {}),
+                ("top", "urn:top", None, "schema", "Public", None, {})],   # node rows,
+               [("ctr", "urn:ctr"), ("top", "urn:top")],                   # their stored urns,
+               ["ctr", "old"],                                             # the containers it ensured,
+               ["e1", "e2"],                                               # edge ids,
+               [("ctr", "top", "CONTAINS"), ("old", "ctr", "CONTAINS")]]   # then their ends
+
+    class _Session:
+        async def execute(self, _stmt):
+            rows = results.pop(0)
+            return SimpleNamespace(all=lambda: rows, scalars=lambda: SimpleNamespace(all=lambda: rows))
+
+    @contextlib.asynccontextmanager
+    async def _session():
+        yield _Session()
+
+    monkeypatch.setattr(import_worker.db, "graphver_session", _session)
+    worker = ImportWorker(versioning=None, store=None)
+    await worker._derive_facts("vjob_1", "g1", "br1")
+    assert [n["eid"] for n in worker.created_node_facts] == ["top"]
+    assert worker.batch_edge_facts == []
 
 
 # ── the ontology's directions, best-effort ──────────────────────────────

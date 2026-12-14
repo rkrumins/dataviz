@@ -65,6 +65,9 @@ export interface ChangeSet {
   byEntityId: Map<string, GraphChange>
   counts: ChangeCounts
   origin: ChangeOrigin['source'] | 'mixed' | 'empty'
+  /** Built from what a draft too large to list did to the nodes the canvas has loaded: what it
+   *  created is drawn already, so finding more of it is no reason to load the canvas again. */
+  visibleOnly?: boolean
 }
 
 export const EMPTY_CHANGE_SET: ChangeSet = {

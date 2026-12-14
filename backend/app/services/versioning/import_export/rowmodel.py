@@ -8,7 +8,8 @@ One shared column schema across every format (xlsx/csv/tsv/ndjson/json):
     edge core       : edgeType, sourceQualifiedName, targetQualifiedName, sourceUrn, targetUrn,
                       source_entity_id, target_entity_id, confidence
     properties      : dynamic ``prop.<name>`` columns + a ``properties_json`` overflow
-    op              : ``_op`` (blank = upsert, ``delete`` = delete)
+    op              : ``_op`` (blank = upsert, ``delete`` = delete, ``ensure`` = create only if
+                      absent: what is already there is left exactly as it is)
     informational   : parentUrn, parentName, parentType, path, pathUrns — where a node sits, as an
                       export may write it; never read
 
@@ -73,6 +74,10 @@ def _is_scalar_or_flat_list(v: Any) -> bool:
 # a ``null`` value in properties_json.
 _DELETE_TOKENS = {"\\n", "\\N", "\\NULL"}
 
+#: How many of a row's ``priorVersions`` an import reads: more than an export writes (its imports'
+#: and its view's packages', 20 each), so a damaged or oversized list costs no more than that.
+PRIORS_READ = 50
+
 
 def _assemble_properties(raw: Dict[str, Any]) -> Dict[str, Any]:
     props: Dict[str, Any] = {}
@@ -98,7 +103,7 @@ def normalize(raw: Dict[str, Any], kind: str, *, native: bool = False) -> Dict[s
     comes from a view package, whose lines may be format 2 (an object ``payload``) — only there:
     in a plain NDJSON import a ``payload`` key is the user's own column, not a format."""
     out: Dict[str, Any] = {"kind": kind}
-    # ``_op`` accepts only blank/'upsert' or 'delete'. An unexpected value almost always means the
+    # ``_op`` accepts only blank/'upsert', 'delete' or 'ensure'. An unexpected value almost always means the
     # user's columns are shifted (e.g. a property value that fell into the _op slot) — flag it as
     # invalid rather than silently swallowing it as an upsert (which would drop their edit).
     _op = str(raw.get("_op") or "").strip().lower()
@@ -106,16 +111,25 @@ def normalize(raw: Dict[str, Any], kind: str, *, native: bool = False) -> Dict[s
         out["op"] = "upsert"
     elif _op == "delete":
         out["op"] = "delete"
+    elif _op == "ensure":
+        out["op"] = "ensure"
     else:
         out["op"] = "invalid"
         out["op_error"] = (
             f"unexpected _op value {str(raw.get('_op')).strip()!r} — the _op column only accepts "
-            "blank or 'delete'; a property value here usually means your columns are shifted")
+            "blank, 'delete' or 'ensure'; a property value here usually means your columns are shifted")
     # Identity is always carried (empty string for a brand-new row) so the resolver can tell
     # "no id supplied → create" from "id supplied → match".
     out["entity_id"] = str(raw.get("entity_id") or "").strip()
     if not _blank(raw.get("baseVersion")):
         out["baseVersion"] = _clean(raw["baseVersion"])
+    priors = raw.get("priorVersions")
+    if isinstance(priors, str):                         # a spreadsheet's cell: the list as JSON
+        priors = _list_in(priors)
+    if isinstance(priors, list):
+        priors = [str(h).strip() for h in priors[:PRIORS_READ] if isinstance(h, str) and h.strip()]
+        if priors:
+            out["priorVersions"] = priors
     if native and isinstance(raw.get("payload"), dict):
         _expand_payload(out, raw, kind)
         return out
@@ -324,6 +338,8 @@ def column_order(records: List[Dict[str, Any]], schema_props: Optional[Dict[str,
     has_edge = any(r.get("kind") == "edge" for r in records)
     schema_props = schema_props or {}
     cols: List[str] = ["kind"] + list(_NODE_COL_ORDER)
+    if any("priorVersions" in r for r in records):      # after baseVersion: hidden in a workbook
+        cols.append("priorVersions")
     cols += [c for c in INFORMATIONAL_COLUMNS if any(c in r for r in records)]
     if has_edge:
         cols += [c for c in _EDGE_COL_ORDER if c not in cols]

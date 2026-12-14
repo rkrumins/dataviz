@@ -87,6 +87,64 @@ into a partition many graphs share"), before → after:
 
 ---
 
+## [Unreleased] — Large drafts open, list and publish at any size
+
+A draft of 70,000 to 500,000 changes could show "Still preparing these changes" for ever in
+Changes and Reviews, log a 409 on opening, offer nothing to publish, and keep reloading the canvas
+without drawing it.
+
+### Added
+
+- **An overview of a large draft, above the canvas.** Past `GRAPHVER_DIFF_TREE_MAX_CHANGES`
+  (20,000 changes) the canvas draws what is in view, and a band under the versioning bar says what
+  the draft changes. It shows the total at once, then new, edited and removed, entities and
+  relationships, and the four largest types. Each count opens the Changes list narrowed to it.
+  The band can be hidden until the draft is opened again.
+
+### Changed
+
+- **Publishing a large draft doesn't wait for its counts.** The bar, the Publish dialog and Review
+  & Save take the draft's total from the slim diff, so Publish and Submit for review are offered
+  while the breakdown by type is counted. Past the request's limit, publishing (with or without
+  review) runs as a job, as before: a draft of 515,800 changes published without review in 77 s.
+  "Preparing publish…" no longer covers the screen.
+- **Opening a large draft no longer logs a 409.** `GET …/diff-vs-main?payloads=changes` past the
+  tree's cap answers `{added: [], removed: [], modified: [], tooLarge: {changed, limit}}`. With
+  `payloads=all` it still answers 409 `too_large_for_tree`.
+- **Every wait on a change list is bounded.** The Changes tab's tree summary, a review's summary
+  and its decisions answered only once the draft's change list was built, however long that took.
+  They now answer within `GRAPHVER_CHANGE_LIST_ANSWER_SECS` (20 s) as the change list does, and
+  the browser asks again for up to three minutes, then says so, with Try again.
+- **A large draft's top level and type lists are ordered once.** Each page used to read the whole
+  draft: about 2.3 s a page at 516,000 changes. Its first 20,000 rows are now kept per draft head
+  and shared by every page: 7 pages of the top level take 2.8 s instead of 16.2 s, and a type's
+  later pages 0.01 s instead of 1.5 s.
+- **The freshness poll counts a draft's changes no further than it needs** (10,001).
+
+### Fixed
+
+- **"Still preparing these changes" no longer repeats for ever.** A change list is built under a
+  limit of `GRAPHVER_CHANGE_INDEX_BUILD_STATEMENT_TIMEOUT_MS` (2 minutes) a statement, not the
+  15 s readers have. A build that still runs past it is logged, with the statement and how long it
+  took, and answered `503 change_list_failed`: the screen says the changes couldn't be prepared,
+  with Try again. A statement past 15 s used to be cancelled, answered "still preparing", logged
+  nowhere and started again on every ask.
+- **The canvas no longer reloads while it learns what a large draft did.** Past
+  `GRAPHVER_CHANGE_LIST_MAX`, the canvas asks what the draft did to the nodes it has loaded,
+  2,000 at a time. Each answer that found new entities reloaded the whole canvas, which loaded more
+  nodes to ask about. It now loads once, and marks the answers as they come.
+
+### Upgrading
+
+- One setting, read at start: `GRAPHVER_CHANGE_INDEX_BUILD_STATEMENT_TIMEOUT_MS` (default
+  120,000). Nothing else to do.
+
+### Known limitations
+
+- **"+N new" isn't shown for a draft past `GRAPHVER_CHANGE_LIST_MAX`.** Only what the draft did
+  to loaded nodes is known there, so it can't say how many new entities aren't drawn. The overview
+  counts every new one.
+
 ## [Unreleased] — A draft of a million changes opens on the canvas
 
 A draft that an import of half a million rows left unpublished never opened. Every web process
@@ -299,9 +357,72 @@ five times the changes.
   comparisons, a review's page and the change tree, and on a held connection in the enable
   review. The Business view shows none, and names an end the copy holds no item for by the
   readable end of its id (`users`, not `urn:li:dataset:users`), the whole id on hover.
+- **See what an import will do before it starts.** The Data step of a View package's import, and
+  the Import dialog for a file of up to 8 MiB, say in one sentence what the import will do where it
+  goes ("In UAT · Sales, this adds 12, updates 40 and removes 3. It leaves 512 as they are."), with
+  a tile for each count, what it removes by name (a relationship by its ends), what goes with
+  those, and the rows that won't apply and why. The Technical view adds each removal's ID with a
+  copy button. A larger file says it is too large to preview: its draft's review is its preview.
+  Changing a choice asks again, and reads as loading until the new answer comes. The dry run
+  (`POST …/imports/validate`) now takes `reconcileMode`, `replaceScope` and `viewId` and counts
+  what it would remove; `POST /views/transfer/packages/{uploadId}/data/preview` asks it of a
+  package.
+- **Carry dev's removals to UAT and prod.** A View's package now carries what its source deleted of
+  what the View held when it was last exported as a package. On the Data step, **Also remove what
+  was deleted in dev** (off by default; it names the package's environment) removes those in the
+  target too, with what they contain and their relationships, and asks to confirm at 25 or more.
+  It never removes what dev only took out of the View, what exists only in the target, or what the
+  target changed since it was promoted: that one is listed under Needs fixing and kept. A whole
+  data source's package still only adds and updates.
+- **A View's package carries the containers above its entities.** The target creates any it is
+  missing, and leaves one it already has as it is, with its own properties and place. They travel
+  as rows with a new `_op`, `ensure`: create the entity if the target has none, otherwise change
+  nothing. They are never pinned to the View as its roots.
+- **A promotion records where it came from.** Its draft is named for what it brings ("Promote:
+  Finance lineage v7 from dev"), and its description gives the environment, the View and version,
+  the package file, who exported it and when, and the removals it carries. The data source's
+  history shows, under each published revision, the draft it came from and that draft's
+  description, opening a long one in full. The revision log gives both
+  (`source_draft_name`, `source_draft_note`).
+- **A promotion keeps what the target changed since the last one.** A View's package names each
+  item's versions at the View's earlier packages (`priorVersions`). Where UAT changed an item
+  after it was promoted, the next promotion merges from the version UAT took: dev's changes since
+  apply, and UAT's own stay, field by field. A field both changed is listed under Needs fixing,
+  naming it, and kept as UAT has it. The preview says so beforehand. Before, dev's values
+  overwrote every field of an item both had changed.
+- **An entity's history says which draft each published step came from.** A promoted entity's
+  history shows, on the step that brought it, the draft ("Promote: Finance lineage v7 from dev")
+  and what it says of where the data came from. The history API gives both on each published
+  version (`source_draft_name`, `source_draft_note`).
+- **A fix brought back to where its data came from keeps the edits made there.** NDJSON, JSON and
+  Excel exports, as View packages already did, list the versions of each item that arrived with an
+  import (`priorVersions`, from the 20 newest published imports). Excel keeps them in a hidden
+  column; CSV and TSV leave them out. An import merges from the newest it holds, so bringing UAT's
+  or prod's fixes back to dev, as a package or as a data file edited offline or not, keeps dev's own
+  edits, field by field. Before, such a file's values overwrote every field of an item both had
+  changed. Only an item changed since it arrived carries any, so an export grows by nothing where
+  nothing was imported, and an import reads at most 50 of a row's versions.
+- **Reviews and published revisions say which draft they came from.** A review's page names its
+  draft ("From draft “Promote: Finance lineage v7 from dev”") with what the draft says of itself,
+  where its title doesn't already say it; Review Center rows give that note on one line under the
+  draft's name, and the review drawer's overview gives it in full. Each published revision in a
+  View's History tab does the same. Every review read gives the note (`sourceBranchNote`), and the
+  lists give the draft's name (`sourceBranchName`) as the single read did, both in one read a page.
 
 ### Changed
 
+- **A relationship opened in a review says what each end is and where it sits.** The change open
+  on a review page showed a relationship's ends without where they sit; it now asks for them, and
+  that change list's ends card and a revision's tree give each end's entity type too. A revision's
+  tree takes its ends' names from the server rather than from its label, so a relationship whose
+  ends' names hold "→" keeps its From / To card. Change-list rows and tree leaves give each end's
+  type (`sourceType`, `targetType`), and leaves each end's name (`sourceName`, `targetName`).
+- **The import preview says when it can't merge.** It counts the items that share no earlier
+  version with the file ("3 entities share no earlier version with this file"), whose values the
+  file then replaces, so they can be checked in the draft first. A dry run gives the count beside
+  its summary (`unshared`). A clash between two environments reads the same for any file: "changed
+  both here and where this file was made, since the last version they shared: description —
+  change it here, or there and export again".
 - **Where an entity sits is looked up once.** Every drawer, tip, list and canvas asks for the
   containers above an entity through one shared lookup per data source, batched, instead of each
   asking again: hovering a line or reopening a drawer no longer sends a request each time. Saving
@@ -397,6 +518,11 @@ five times the changes.
 
 ### Fixed
 
+- **A delete row from another environment no longer removes what the target changed since.** A
+  row's `baseVersion` is checked only against versions the target holds, so a delete exported
+  from dev removed the entity in UAT whatever UAT had done to it. Where the target never held that
+  version, the row's values are now compared with the target's: if they differ, the row is
+  refused as `changed_since_export` and the entity kept.
 - **A view editor's column changes are saved.** Reordering, renaming, resizing or grouping a
   column in a draft was saved only for someone who could also manage the data source, though the
   server accepts the layout from anyone who may edit the view. A view editor's change showed on
@@ -591,6 +717,13 @@ five times the changes.
   every containment link's target as the child** (`_containment_ancestors`,
   `_containment_descendants`). In a `BELONGS_TO` hierarchy they read the containment upside down;
   writes and imports judge it by direction.
+- **A target older than this version refuses a package's container rows.** It doesn't know
+  `_op: ensure`, lists those rows under Needs fixing, and imports the rest.
+- **Removals are carried only from a View's earlier package exports of the same data source**, the
+  last 20. A deletion made before the View was first exported as a package isn't carried; delete
+  it in the target by hand.
+- **The forecast is of the target as published.** A draft opened there meanwhile isn't counted,
+  and a package past 10,000 rows, or a file past 8 MiB, isn't previewed.
 
 ## [Unreleased] — A place to start, people to ask, and data you can trust
 

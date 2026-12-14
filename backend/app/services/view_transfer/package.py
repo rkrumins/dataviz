@@ -32,7 +32,7 @@ import zipfile
 import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Optional, Tuple
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from backend.app.services.versioning.import_export import uploads
 from backend.app.services.versioning.import_export.stream import TypeStats
@@ -49,6 +49,10 @@ READ_FORMAT_VERSION = 2
 MANIFEST = "package.json"
 BUNDLE_PART = "view-bundle.json"
 DATA_PART = "data/graph.ndjson"
+#: What the source deleted since an earlier package of the view held it: delete rows, read only by
+#: an import that asks to carry them (``uploads.with_removals``). A platform that predates it never
+#: reads it, so it never applies them unasked.
+REMOVALS_PART = "data/removals.ndjson"
 
 #: The package's name in the object store, beside its export job's other artifacts.
 PACKAGE_ARTIFACT = "view-package.zip"
@@ -112,11 +116,12 @@ def _write_hashed(part, digest, chunk: bytes) -> None:
 
 async def write_package(bundle: bytes, data: AsyncIterator[bytes],
                         manifest_of: Callable[[Dict[str, Dict[str, Any]]], Dict[str, Any]],
-                        ) -> AsyncIterator[bytes]:
+                        removals: bytes = b"") -> AsyncIterator[bytes]:
     """The package's bytes as they are produced: the bundle, then ``data`` deflated into the data
-    part as it arrives (zip64: no size limit), then the manifest, which
-    ``manifest_of({part: {sha256, bytes}})`` builds once both parts are written. The deflating and
-    hashing run in worker threads; only finished bytes reach the event loop."""
+    part as it arrives (zip64: no size limit), then ``removals`` (its removals part, when it has
+    any), then the manifest, which ``manifest_of({part: {sha256, bytes}})`` builds once the parts
+    are written. The deflating and hashing run in worker threads; only finished bytes reach the
+    event loop."""
     sink = _Sink()
     archive = zipfile.ZipFile(sink, "w", zipfile.ZIP_DEFLATED)
     part = None
@@ -134,8 +139,12 @@ async def write_package(bundle: bytes, data: AsyncIterator[bytes],
                     yield out
         await asyncio.to_thread(part.close)
         part = None
-        manifest = manifest_of({BUNDLE_PART: {"sha256": _sha256(bundle), "bytes": len(bundle)},
-                                DATA_PART: {"sha256": f"{HASH_PREFIX}{digest.hexdigest()}", "bytes": size}})
+        found = {BUNDLE_PART: {"sha256": _sha256(bundle), "bytes": len(bundle)},
+                 DATA_PART: {"sha256": f"{HASH_PREFIX}{digest.hexdigest()}", "bytes": size}}
+        if removals:
+            await asyncio.to_thread(archive.writestr, REMOVALS_PART, removals)
+            found[REMOVALS_PART] = {"sha256": _sha256(removals), "bytes": len(removals)}
+        manifest = manifest_of(found)
         await asyncio.to_thread(archive.writestr, MANIFEST,
                                 json.dumps(manifest, indent=2, ensure_ascii=False))
         await asyncio.to_thread(archive.close)
@@ -205,6 +214,118 @@ async def _no_phase(name: str, **values) -> None:
     pass
 
 
+#: How many of a view's earlier packages its next one reads for what was deleted since.
+EARLIER_PACKAGES = 20
+_REMOVALS_CHUNK = 1000
+
+
+async def _earlier_scopes(job_id: str, graph_id: str, view_id: str, workspace_id: Optional[str],
+                          data_source_id: Optional[str]) -> List[Tuple[int, Dict[str, Any]]]:
+    """``(commit seq, data scope)`` of this view's earlier packages of its data from this graph,
+    newest first: each the published commit it was pinned to, with the scope the version it held
+    gave (:func:`_version_scopes`). One whose version or design is gone is left out."""
+    from sqlalchemy import select
+
+    from backend.app.services.versioning import db as graphver_db
+    from backend.app.services.versioning.models import JobORM
+
+    async with graphver_db.graphver_session() as s:
+        me = await s.get(JobORM, job_id)
+        if me is None:
+            return []
+        rows = (await s.execute(
+            select(JobORM.as_of_seq, JobORM.field_scope)
+            .where(JobORM.job_type == "export", JobORM.graph_id == graph_id,
+                   JobORM.scope_view_id == view_id, JobORM.status == "completed",
+                   JobORM.as_of_seq.is_not(None), JobORM.id != job_id,
+                   JobORM.created_at < me.created_at)
+            .order_by(JobORM.created_at.desc()).limit(EARLIER_PACKAGES))).all()
+    earlier: List[Tuple[int, int]] = []
+    for seq, fs in rows:
+        package = fs.get("package") if isinstance(fs, dict) else None
+        if not isinstance(package, dict) or package.get("scope") != "view":
+            continue
+        ref = next((v for v in package.get("views") or [] if v.get("viewId") == view_id), None)
+        if (ref or {}).get("version") is not None:
+            earlier.append((seq, ref["version"]))
+    if not earlier:
+        return []
+    scopes = await _version_scopes(view_id, {n for _seq, n in earlier}, workspace_id, data_source_id)
+    return [(seq, scopes[n]) for seq, n in earlier if scopes.get(n)]
+
+
+async def _version_scopes(view_id: str, numbers, workspace_id: Optional[str],
+                          data_source_id: Optional[str]) -> Dict[int, Optional[Dict[str, Any]]]:
+    """The data scope each of the view's versions ``numbers`` gives (:func:`package_design`);
+    ``None`` for one that is gone or places nothing."""
+    from backend.app.api.v1.endpoints.versioning import _live_containment_types, export_scope_of
+    from backend.app.db.engine import get_async_session
+    from backend.app.db.models import ViewORM
+    from backend.app.db.repositories import view_version_repo
+
+    out: Dict[int, Optional[Dict[str, Any]]] = {}
+    async with get_async_session() as session:
+        row = await session.get(ViewORM, view_id)
+        if row is None:
+            return out
+        containment = await _live_containment_types(session, workspace_id, data_source_id)
+        for number in sorted(numbers):
+            version = await view_version_repo.get_version(session, view_id, number)
+            if version is None:
+                out[number] = None
+                continue
+            design = await package_design(session, await asyncio.to_thread(
+                view_version_repo.parse_definition, version.definition), row)
+            out[number] = await asyncio.to_thread(export_scope_of, design, containment)
+    return out
+
+
+async def _made_at(graph_id: str, main_branch_id: str,
+                   alive: Dict[str, Dict[str, Any]]) -> Dict[str, int]:
+    """The commit on this graph's ``main`` that made each ``alive`` entity's version now (its
+    winner's), where that is where it was made; left out where it isn't known (a fork's base made
+    it, or a draft): what an earlier package may have held differently is then read."""
+    from sqlalchemy import select
+
+    from backend.app.services.versioning import db as graphver_db
+    from backend.app.services.versioning.models import EdgeVersionORM, NodeVersionORM
+
+    out: Dict[str, int] = {}
+    async with graphver_db.graphver_session() as s:
+        for kind, model in (("node", NodeVersionORM), ("edge", EdgeVersionORM)):
+            of = {w.version_id: eid for eid, w in alive[kind].items()
+                  if w.version_id and w.graph_id == graph_id}
+            ids = list(of)
+            for i in range(0, len(ids), _REMOVALS_CHUNK):
+                for vid, seq, branch in (await s.execute(
+                        select(model.id, model.commit_seq, model.branch_id)
+                        .where(model.graph_id == graph_id, model.id.in_(ids[i:i + _REMOVALS_CHUNK])))).all():
+                    if branch == main_branch_id:
+                        out[of[vid]] = seq
+    return out
+
+
+async def _priors(graph_id: str, now, scopes: List[Tuple[int, Dict[str, Any]]], snaps: Dict[int, Any],
+                  held_at: Dict[int, Dict[str, List[str]]],
+                  alive: Dict[str, Dict[str, Any]]) -> Dict[str, List[str]]:
+    """``{entity id: [content hash, …]}``: each live entity's versions at the view's earlier
+    packages (``scopes``, newest first), other than the one it has now, newest first. An entity
+    whose version now was made at or before a package's commit had that version then, so each
+    package is read only for what changed after it."""
+    made = await _made_at(graph_id, now.main_branch_id, alive)
+    priors: Dict[str, List[str]] = {}
+    for seq, _scope in scopes:
+        for kind in ("node", "edge"):
+            ids = [e for e in held_at[seq][kind] if e in alive[kind] and made.get(e, seq + 1) > seq]
+            for i in range(0, len(ids), _REMOVALS_CHUNK):
+                for eid, w in (await snaps[seq].lookup_live(kind, ids[i:i + _REMOVALS_CHUNK])).items():
+                    if w.content_hash and w.content_hash != alive[kind][eid].content_hash:
+                        seen = priors.setdefault(eid, [])
+                        if w.content_hash not in seen:
+                            seen.append(w.content_hash)
+    return priors
+
+
 class PackageExport:
     """A view package's export job, around the data ``ExportWorker`` writes: the views first (phase
     ``bundle``), then the data, streamed into the package as it is read (phase ``data``)."""
@@ -234,30 +355,119 @@ class PackageExport:
         """Where the package goes: beside the job's other artifacts, in place of its data file."""
         return f"{result_uri.rsplit('/', 1)[0]}/{PACKAGE_ARTIFACT}"
 
-    def write(self, data: AsyncIterator[bytes], tally: Dict[str, int], stats: TypeStats) -> AsyncIterator[bytes]:
+    def write(self, data: AsyncIterator[bytes], tally: Dict[str, int], stats: TypeStats,
+              removals: bytes = b"", removed: Optional[Dict[str, int]] = None) -> AsyncIterator[bytes]:
         """The package around ``data`` (the export's NDJSON), its manifest from what the data
-        held (``tally``: per kind; ``stats``: per type), counted as it streamed."""
+        held (``tally``: per kind; ``stats``: per type), counted as it streamed. ``removals``: the
+        removals part's NDJSON (``removed``: how many of each kind it names)."""
         options = self._options
 
         def manifest_of(found: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
             counts = {"nodes": tally.get("node", 0), "edges": tally.get("edge", 0)}
+            data = {"version": options.get("dataVersion") or "published", **counts,
+                    "typeStats": stats.as_dict()}
+            parts = {
+                BUNDLE_PART: {"views": len(options.get("views") or []), "bundleHash": self._bundle_hash,
+                              **found[BUNDLE_PART]},
+                DATA_PART: {**found[DATA_PART], **counts},
+            }
+            if REMOVALS_PART in found:
+                gone = {"nodes": (removed or {}).get("node", 0), "edges": (removed or {}).get("edge", 0)}
+                data["removals"] = gone
+                parts[REMOVALS_PART] = {**found[REMOVALS_PART], **gone}
             return {
                 "format": PACKAGE_FORMAT, "formatVersion": PACKAGE_FORMAT_VERSION,
                 "createdAt": datetime.now(timezone.utc).isoformat(),
                 "scope": options.get("scope") or "view",
-                "data": {"version": options.get("dataVersion") or "published", **counts,
-                         "typeStats": stats.as_dict()},
-                "parts": {
-                    BUNDLE_PART: {"views": len(options.get("views") or []), "bundleHash": self._bundle_hash,
-                                  **found[BUNDLE_PART]},
-                    DATA_PART: {**found[DATA_PART], **counts},
-                },
+                "data": data,
+                "parts": parts,
             }
 
-        return write_package(self._bundle, data, manifest_of)
+        return write_package(self._bundle, data, manifest_of, removals)
 
     def summary(self, size: int) -> Dict[str, Any]:
         return {"fileName": self._options.get("fileName"), "bytes": size, "bundleHash": self._bundle_hash}
+
+    async def earlier(self, job_id: str, graph_id: str,
+                      now) -> Tuple[bytes, Dict[str, int], Dict[str, List[str]]]:
+        """What this view's earlier packages from this graph tell this one, read in one pass:
+        ``(removals, their counts, priors)``.
+
+        Removals: what those packages held that ``now`` (the state this one exports) no longer
+        holds alive: deleted since. Each as a delete row, as the newest of those packages wrote it
+        (``baseVersion`` included, so an import refuses to remove what its target changed since),
+        for the removals part. What the view only stopped holding, but the graph still has, is
+        never among them; nor is a relationship one of whose ends is (it goes with that end).
+
+        Priors: ``{entity id: [content hash, …]}``, newest first, each entity's version at those
+        packages: what a target that imported one of them holds, so an import there can merge from
+        it and keep the target's own edits (``priorVersions``).
+
+        Only a one-view package of its view's data; ``(b"", {}, {})`` for any other, or before its
+        view's first package. The :data:`EARLIER_PACKAGES` newest earlier packages are read, each
+        at the commit it was pinned to, with the scope its version gave."""
+        views = self._options.get("views") or []
+        if self._options.get("scope") != "view" or len(views) != 1:
+            return b"", {}, {}
+        scopes = await _earlier_scopes(job_id, graph_id, views[0]["viewId"], self._ws, self._ds)
+        if not scopes:
+            return b"", {}, {}
+        from backend.app.services.versioning.import_export import stream
+        from backend.app.services.versioning.import_export.snapshot import open_snapshot
+
+        held: Dict[str, Tuple[str, int]] = {}          # entity id -> (kind, the newest seq that held it)
+        snaps: Dict[int, Any] = {}
+        held_at: Dict[int, Dict[str, List[str]]] = {}  # seq -> what the view held then, by kind
+        for seq, scope in scopes:                     # newest first
+            then = snaps[seq] = await open_snapshot(graph_id=graph_id, as_of_seq=seq)
+            keep = (await stream.view_entities(then, scope))["keep"]
+            held_at[seq] = {"node": list(keep), "edge": list(await then.edge_ids_between(keep, keep))}
+            for kind, ids in held_at[seq].items():
+                for eid in ids:
+                    held.setdefault(eid, (kind, seq))
+        alive: Dict[str, Dict[str, Any]] = {"node": {}, "edge": {}}
+        for kind in ("node", "edge"):
+            ids = [e for e, (k, _) in held.items() if k == kind]
+            for i in range(0, len(ids), _REMOVALS_CHUNK):
+                alive[kind].update(await now.lookup_live(kind, ids[i:i + _REMOVALS_CHUNK]))
+        priors = await _priors(graph_id, now, scopes, snaps, held_at, alive)
+        removals, counts = await self._removals(graph_id, held, alive)
+        return removals, counts, priors
+
+    async def _removals(self, graph_id: str, held: Dict[str, Tuple[str, int]],
+                        alive: Dict[str, Dict[str, Any]]) -> Tuple[bytes, Dict[str, int]]:
+        """The removals part: what ``held`` names that isn't ``alive`` now (:meth:`earlier`)."""
+        from backend.app.services.versioning.import_export import stream
+        from backend.app.services.versioning.import_export.snapshot import open_snapshot
+
+        gone: Dict[str, List[str]] = {
+            kind: [e for e, (k, _) in held.items() if k == kind and e not in alive[kind]]
+            for kind in ("node", "edge")}
+        if not gone["node"] and not gone["edge"]:
+            return b"", {}
+        gone_nodes = set(gone["node"])
+        lines: List[str] = []
+        counts = {"node": 0, "edge": 0}
+        for seq in dict.fromkeys(seq for _s, seq in held.values()):
+            then = None
+            for kind in ("node", "edge"):
+                ids = [e for e in gone[kind] if held[e][1] == seq]
+                if not ids:
+                    continue
+                then = then or await open_snapshot(graph_id=graph_id, as_of_seq=seq)
+                live = await then.lookup_live(kind, ids, payload=True)
+                page = [live[e] for e in ids if e in live]
+                if kind == "edge":
+                    page = [w for w in page if w.source_id not in gone_nodes and w.target_id not in gone_nodes]
+                    ends = await then.lookup_live("node", {e for w in page for e in (w.source_id, w.target_id)})
+                    records = await asyncio.to_thread(stream._edge_records, page, ends)
+                else:
+                    records = await asyncio.to_thread(stream._node_records, page)
+                for record in records:
+                    record.pop("parentUrn", None)
+                    lines.append(json.dumps({**record, "_op": "delete"}, ensure_ascii=False))
+                counts[kind] += len(records)
+        return ("\n".join(lines) + "\n").encode("utf-8") if lines else b"", counts
 
 
 # ── Reading ──────────────────────────────────────────────────────────────────
@@ -378,6 +588,9 @@ def _read(archive: zipfile.ZipFile) -> ParsedPackage:
     declared = manifest.get("parts") if isinstance(manifest.get("parts"), dict) else {}
     found = {BUNDLE_PART: (_sha256(bundle), len(bundle)),
              DATA_PART: (f"{HASH_PREFIX}{digest.hexdigest()}", size)}
+    if REMOVALS_PART in names:
+        removals = _read_capped(archive, REMOVALS_PART, limits.MAX_PACKAGE_DATA_BYTES)
+        found[REMOVALS_PART] = (_sha256(removals), len(removals))
     parts = {}
     for name, (sha, nbytes) in found.items():
         claim = declared.get(name) if isinstance(declared.get(name), dict) else {}
@@ -450,6 +663,9 @@ async def inspect_upload(store, source_uri: str,
     await uploads.save(store, {
         **record, "views": [(v.raw.get("metadata") or {}).get("name") for v in parsed.views],
         "archive": {"member": DATA_PART, "bytes": found["bytes"], "sha256": found["sha256"]},
+        **({"removals": {"member": REMOVALS_PART, "bytes": checked.parts[REMOVALS_PART]["bytes"],
+                         "sha256": checked.parts[REMOVALS_PART]["sha256"]}}
+           if REMOVALS_PART in checked.parts else {}),
     })
     return {"views": len(parsed.views), "integrity": integrity, "bytes": found["bytes"]}
 
@@ -468,6 +684,7 @@ async def prune_uploads(store=None, *, older_than_seconds: int = UPLOAD_TTL_SECO
 
 __all__ = [
     "PACKAGE_FORMAT", "PACKAGE_FORMAT_VERSION", "READ_FORMAT_VERSION", "MANIFEST", "BUNDLE_PART", "DATA_PART",
+    "REMOVALS_PART",
     "PACKAGE_ARTIFACT", "UPLOADS_PREFIX", "UPLOAD_RECORD", "INSPECTION", "UPLOAD_BUNDLE", "UPLOAD_TTL_SECONDS",
     "NO_PLACEMENTS", "PackageError", "PackageExport", "ParsedPackage", "build_bundle", "inspect_upload",
     "prune_uploads", "read_package", "write_package",

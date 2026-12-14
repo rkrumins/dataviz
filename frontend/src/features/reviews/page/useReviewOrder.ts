@@ -6,6 +6,7 @@
 import { useCallback, useMemo } from 'react'
 import type { ChangeListOrigin, ChangeListRow } from '@/services/versioningApiService'
 import { useChangeEntries } from '@/features/versioning/hooks/useVersioning'
+import { useEndPathsShown } from '@/hooks/useEndPathsShown'
 import { useReviewChanges } from '../decisions/useReviewDecisions'
 
 export function useReviewOrder({ wsId, prId, source, withDecisions }: {
@@ -16,8 +17,10 @@ export function useReviewOrder({ wsId, prId, source, withDecisions }: {
   /** List them with their decisions (a draft's review, open). */
   withDecisions: boolean
 }) {
-  const reviewQ = useReviewChanges(wsId, prId, {}, !!source && withDecisions, true)
-  const plainQ = useChangeEntries(wsId, source?.graphId, source?.origin, {}, { enabled: !!source && !withDecisions, summary: true })
+  // Where each sits, for the change open — a relationship's ends among them.
+  const paths = useEndPathsShown()
+  const reviewQ = useReviewChanges(wsId, prId, {}, !!source && withDecisions, true, paths)
+  const plainQ = useChangeEntries(wsId, source?.graphId, source?.origin, {}, { enabled: !!source && !withDecisions, summary: true, paths })
   // The same rows either way; a review's carry their decisions (`ReviewChangeRow`).
   const q = (withDecisions ? reviewQ : plainQ) as unknown as typeof plainQ
   const rows = useMemo(() => q.data?.pages.flatMap((p) => p.entries) ?? [], [q.data])

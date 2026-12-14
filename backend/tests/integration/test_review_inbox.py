@@ -107,6 +107,18 @@ async def _service_run() -> None:
     assert (await inbox("ana", "open", q="R3"))[1] == [r3]
     assert (await inbox("ana", "open", author="carol"))[1] == [r4]
 
+    # Each review names its draft and what that draft says of itself (a promotion's origin), in
+    # the inbox, the list and the single read alike.
+    await svc.update_branch(graph_id=gid, branch_id=r3d, actor="ana",
+                            name="Promote: Finance v7 from dev", description="From dev, exported by ana")
+    named = {"source_branch_name": "Promote: Finance v7 from dev", "source_branch_note": "From dev, exported by ana"}
+    by_id = {i["pr_id"]: i for i in (await inbox("ana", "open"))[0]["items"]}
+    assert {k: by_id[r3][k] for k in named} == named
+    assert by_id[r4]["source_branch_note"] is None
+    listed = {p["pr_id"]: p for p in await svc.list_pulls(target_graph_id=gid)}
+    assert {k: listed[r3][k] for k in named} == named
+    assert {k: (await svc.get_pr(r3))[k] for k in named} == named
+
     # A fixed number of reads, however many reviews (counts only).
     stmts = []
     eng = db.get_engine().sync_engine

@@ -70,6 +70,30 @@ describe('EntityHistory', () => {
     expect(screen.getByText('created')).toBeInTheDocument()
   })
 
+  it('says which draft a published step came from, and what that draft says, outside the row’s button', () => {
+    h.pages = [{
+      versions: [rev({ commit_id: 'm3', branch_id: 'main', op: 'update', actor: 'bob@x', created_at: '2024-03-01T00:00:00Z',
+        commit_kind: 'squash_publish', commit_message: 'Promote v7',
+        source_draft_name: 'Promote: Finance lineage v7 from dev',
+        source_draft_note: 'Promoted from dev: Finance lineage v7. Exported by alice on 2024-02-28.' })],
+      userNames: {}, hasMore: false,
+    }]
+    render(<EntityHistory wsId="w" graphId="g" entityId="n" mainBranchId="main" branchId="main" />)
+    const name = screen.getByText('From draft “Promote: Finance lineage v7 from dev”')
+    expect(screen.getByText(/Promoted from dev: Finance lineage v7/)).toBeInTheDocument()
+    expect(name.closest('button')).toBeNull()
+  })
+
+  it('names no draft when the message already does, and shows nothing for a step with none', () => {
+    h.pages = [{
+      versions: [rev({ commit_id: 'm4', branch_id: 'main', op: 'update', actor: 'bob@x', created_at: '2024-03-01T00:00:00Z',
+        commit_kind: 'squash_publish', commit_message: 'Sales fixes', source_draft_name: 'Sales fixes', source_draft_note: null })],
+      userNames: {}, hasMore: false,
+    }]
+    render(<EntityHistory wsId="w" graphId="g" entityId="n" mainBranchId="main" branchId="main" />)
+    expect(screen.queryByText(/From draft/)).toBeNull()
+  })
+
   it('asks for main alone when not on a draft', () => {
     render(<EntityHistory wsId="w" graphId="g" entityId="n" mainBranchId="main" branchId="main" />)
     expect(h.lastOpts?.branchId).toBeNull()

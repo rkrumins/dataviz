@@ -51,6 +51,12 @@ SLOT_WAIT_S = float(os.getenv("GRAPH_EXPORT_SLOT_WAIT_SECS", "900"))
 PLAN_BUDGET_S = float(os.getenv("GRAPH_EXPORT_PLAN_BUDGET_SECS", "5"))
 
 SPREADSHEET_FORMATS = ("csv", "tsv", "xlsx")
+#: The formats whose records carry ``priorVersions`` (:attr:`Selection.history`): every one but the
+#: plain-text tables, where a column of version hashes would sit in the way of the edits.
+PRIOR_FORMATS = ("ndjson", "json", "xlsx")
+#: How many of the graph's newest published imports an export reads what arrived with
+#: (:meth:`Snapshot.import_points`), for ``priorVersions``.
+IMPORT_POINTS = 20
 
 MEDIA_TYPES = {
     "ndjson": "application/x-ndjson",
@@ -90,12 +96,21 @@ class Selection:
     ids: Set[str] = field(default_factory=set)
     #: Entity types to export only (lower-cased).
     types: Set[str] = field(default_factory=set)
+    #: What a view's package carries above its entities (:func:`context_above`), after them.
+    context: Dict[str, Set[str]] = field(default_factory=dict)
+    #: A view's package: each entity's versions at the view's earlier packages, newest first
+    #: (``PackageExport.earlier``), written as its record's ``priorVersions``.
+    priors: Dict[str, List[str]] = field(default_factory=dict)
+    #: Each record carries the versions of its entity that arrived here with an import as
+    #: ``priorVersions`` (:data:`PRIOR_FORMATS`), so an import where they came from merges from one.
+    history: bool = False
 
     @classmethod
     def of(cls, *, keep: Optional[Set[str]] = None, ids: Iterable[str] = (),
-           types: Iterable[str] = ()) -> "Selection":
+           types: Iterable[str] = (), context: Optional[Dict[str, Set[str]]] = None) -> "Selection":
         return cls(keep=keep, ids={str(i) for i in ids if str(i).strip()},
-                   types={str(t).strip().lower() for t in types if str(t).strip()})
+                   types={str(t).strip().lower() for t in types if str(t).strip()},
+                   context=context or {})
 
     @property
     def selects(self) -> bool:
@@ -167,6 +182,52 @@ async def view_entities(snap: Snapshot, scope: Dict[str, Any], *,
             raise
         return None
     return {"keep": keep, "placed": len(placed), "found": len(eid_of)}
+
+
+async def context_above(snap: Snapshot, scope: Dict[str, Any], keep: Set[str]) -> Dict[str, Set[str]]:
+    """What a view's package carries above its entities (``keep``), so they sit where they sat:
+    ``nodes``, the containers the view doesn't hold itself, up to the top of the graph; ``links``,
+    the containment edges that hold each of them in the next; ``own``, the edge that holds each of
+    the view's top entities in its container. The first two travel as ``_op: ensure`` (made only
+    where the target has none: its own containers stay as they are), the last as the view's
+    content. Up each placement's chain, the first container (by id) where it has several; one the
+    view holds ends the chain (it travels already)."""
+    from backend.app.services.view_placement import containment_directions
+
+    dirs = containment_directions(scope.get("containment_types"))
+    empty: Dict[str, Set[str]] = {"nodes": set(), "links": set(), "own": set()}
+    if not dirs or not keep:
+        return empty
+    tops = list(dict.fromkeys((await resolve_placements(snap, scope.get("assigned_urns") or [])).values()))
+    chains = await snap.containment_ancestors(tops, set(dirs), {t for t, up in dirs.items() if up})
+    nodes: Set[str] = set()
+    pairs: Set[Tuple[str, str]] = set()               # (child, parent)
+    for top, chain in chains.items():
+        child = top
+        for parent in chain:
+            if parent in keep:
+                break
+            nodes.add(parent)
+            pairs.add((child, parent))
+            child = parent
+    if not pairs:
+        return empty
+    children, parents = {c for c, _ in pairs}, {p for _, p in pairs}
+    ids: Set[str] = set()
+    if not all(dirs.values()):                        # parent -> child types
+        ids.update(await snap.edge_ids_between(parents, children))
+    if any(dirs.values()):                            # child -> parent types
+        ids.update(await snap.edge_ids_between(children, parents))
+    links: Set[str] = set()
+    own: Set[str] = set()
+    for eid, w in (await snap.lookup_live("edge", ids)).items():
+        kind = str(w.edge_type or "").upper()
+        if kind not in dirs:
+            continue
+        child, parent = (w.source_id, w.target_id) if dirs[kind] else (w.target_id, w.source_id)
+        if (child, parent) in pairs:
+            (own if child in keep else links).add(eid)
+    return {"nodes": nodes, "links": links, "own": own}
 
 
 # ── Records ──────────────────────────────────────────────────────────────────
@@ -334,6 +395,55 @@ async def _node_pages(snap: Snapshot, sel: Selection, place: Optional[Placer]) -
                 yield records
 
 
+async def _context_pages(snap: Snapshot, sel: Selection, kind: str,
+                         place: Optional[Placer]) -> AsyncIterator[List[Dict[str, Any]]]:
+    """The records of what a view's package carries above its entities (:func:`context_above`),
+    a page at a time: its containers (``kind`` node), or its links and its top entities' own
+    (edge). What travels only to be there is marked ``_op: ensure``."""
+    ids = sorted(sel.context.get("nodes", ()) if kind == "node"
+                 else sel.context.get("links", set()) | sel.context.get("own", set()))
+    ensure = sel.context.get("nodes", set()) | sel.context.get("links", set())
+    for i in range(0, len(ids), snap.page_size):
+        chunk = ids[i:i + snap.page_size]
+        live = await snap.lookup_live(kind, chunk, payload=True)
+        page = [live[eid] for eid in chunk if eid in live]
+        if not page:
+            continue
+        if kind == "node":
+            records = await asyncio.to_thread(_node_records, page)
+            if place is not None:
+                await place(records)
+        else:
+            ends = await snap.lookup_live("node", {e for w in page for e in (w.source_id, w.target_id) if e})
+            records = await asyncio.to_thread(_edge_records, page, ends)
+        for w, record in zip([w for w in page if w.payload is not None], records):
+            if w.entity_id in ensure:
+                record["_op"] = "ensure"
+        yield records
+
+
+async def _with_priors(snap: Snapshot, sel: Selection, kind: str, records: List[Dict[str, Any]],
+                       points: Dict[str, List[int]]) -> List[Dict[str, Any]]:
+    """Each record with ``priorVersions``, newest first, never the version it is exported at: its
+    entity's versions that arrived here with an import (``points``,
+    :meth:`Snapshot.arrived_versions`), then its versions at the view's earlier packages
+    (``sel.priors``). An import where the file is taken merges from the newest it holds. A record
+    with none is left as it is; with neither, nothing is read."""
+    if not points and not sel.priors:
+        return records
+    arrived = (await snap.arrived_versions(kind, [r.get("entity_id") for r in records], points)
+               if points else {})
+    for r in records:
+        eid = r.get("entity_id") or ""
+        earlier: List[str] = []
+        for h in (*arrived.get(eid, ()), *sel.priors.get(eid, ())):
+            if h and h != r.get("baseVersion") and h not in earlier:
+                earlier.append(h)
+        if earlier:
+            r["priorVersions"] = earlier
+    return records
+
+
 async def record_pages(snap: Snapshot, sel: Selection, tally: Optional[Dict[str, int]] = None,
                        stats: Optional[TypeStats] = None,
                        place: Optional[Placer] = None) -> AsyncIterator[List[Dict[str, Any]]]:
@@ -344,7 +454,13 @@ async def record_pages(snap: Snapshot, sel: Selection, tally: Optional[Dict[str,
     tally.update(node=0, edge=0, passes=tally.get("passes", 0) + 1)
     if stats is not None:
         stats.clear()
+    points = await snap.import_points(IMPORT_POINTS) if sel.history else {}
     async for records in _read_ahead(_node_pages(snap, sel, place)):
+        tally["node"] += len(records)
+        if stats is not None:
+            stats.add("node", (r.get("entityType") for r in records))
+        yield await _with_priors(snap, sel, "node", records, points)
+    async for records in _context_pages(snap, sel, "node", place):
         tally["node"] += len(records)
         if stats is not None:
             stats.add("node", (r.get("entityType") for r in records))
@@ -355,7 +471,12 @@ async def record_pages(snap: Snapshot, sel: Selection, tally: Optional[Dict[str,
             tally["edge"] += len(records)
             if stats is not None:
                 stats.add("edge", (r.get("edgeType") for r in records))
-            yield records
+            yield await _with_priors(snap, sel, "edge", records, points)
+    async for records in _context_pages(snap, sel, "edge", None):
+        tally["edge"] += len(records)
+        if stats is not None:
+            stats.add("edge", (r.get("edgeType") for r in records))
+        yield records
 
 
 def _native_lines(kind: str, page: List[Winner], ends: Dict[str, Winner]) -> bytes:

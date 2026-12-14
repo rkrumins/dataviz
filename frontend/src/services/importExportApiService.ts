@@ -260,6 +260,66 @@ export interface ImportPreviewRow {
   targetType?: string | null
 }
 
+/** One thing an import would remove, as its dry run names it: an entity by its name and type, a
+ *  relationship by its ends. */
+export interface ForecastRemoval {
+  kind: 'node' | 'edge'
+  entityId: string
+  urn?: string | null
+  name?: string | null
+  entityType?: string | null
+  edgeType?: string | null
+  source?: string | null
+  target?: string | null
+  sourceName?: string | null
+  sourceType?: string | null
+  targetName?: string | null
+  targetType?: string | null
+}
+
+/** What an import would do, from its dry run against the target as published: nothing written. */
+export interface ImportForecast {
+  summary: {
+    new: number
+    updated: number
+    unchanged: number
+    deleted: number
+    invalid: number
+    skipped?: number
+  }
+  /** The first rows that change something, or are refused (`op: 'invalid'`). */
+  rows?: ImportPreviewRow[]
+  /** The first of what it removes. */
+  removals?: ForecastRemoval[]
+  removalsTruncated?: boolean
+  /** What goes with what it removes: a removed entity's relationships, and what it contains. */
+  removedWith?: { nodes: number; edges: number }
+  /** Its updates exported in another environment that share no earlier version with the target:
+   *  nothing to merge from, so the file's values replace what's there. */
+  unshared?: number
+  /** More rows than a dry run reads: its import, into a draft, is its preview. */
+  tooLarge?: boolean
+}
+
+/** The dry run of importing `file` (up to 8 MiB) into the graph: what it would add, update,
+ *  remove and refuse, against what is published. 413 past the size; 422 for a file it can't
+ *  read or one past the rows a dry run reads. */
+export function validateImport(
+  wsId: string,
+  graphId: string,
+  file: Blob,
+  opts: { format: ImportFormat; reconcileMode?: ReconcileMode; replaceScope?: 'all' | 'keyed'; viewId?: string; identifier?: string; signal?: AbortSignal },
+): Promise<ImportForecast> {
+  const q = new URLSearchParams({ format: opts.format })
+  if (opts.reconcileMode) q.set('reconcileMode', opts.reconcileMode)
+  if (opts.replaceScope) q.set('replaceScope', opts.replaceScope)
+  if (opts.viewId) q.set('viewId', opts.viewId)
+  if (opts.identifier) q.set('identifier', opts.identifier)
+  return authFetch<ImportForecast>(`${base(wsId)}/graphs/${graphId}/imports/validate?${q}`, {
+    method: 'POST', body: file, signal: opts.signal, timeoutMs: 120_000,
+  })
+}
+
 export interface ImportPreview {
   job: Job
   summary?: ImportSummary | null

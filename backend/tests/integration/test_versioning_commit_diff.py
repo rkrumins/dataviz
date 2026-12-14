@@ -17,6 +17,9 @@ from backend.app.services.versioning.service import GraphVersioningService
 CONT = ["CONTAINS"]
 
 
+ENDS = ("sourceName", "targetName", "sourceType", "targetType")
+
+
 def _n(eid, name=None, etype="Table"):
     return {"op": "create", "entity_kind": "node", "entity_id": eid,
             "payload": {"urn": eid, "entityType": etype, "displayName": name or eid}}
@@ -113,6 +116,9 @@ async def _run() -> None:
     assert lgrp["lin1"]["entityKind"] == "edge" and "→" in lgrp["lin1"]["label"], lgrp
     # …and says where each of its ends sits, top down.
     assert (lgrp["lin1"]["sourcePath"], lgrp["lin1"]["targetPath"]) == (["Domain"], ["Domain"]), lgrp["lin1"]
+    # …and names each end, with its type: not read back out of its label.
+    assert {k: lgrp["lin1"][k] for k in ENDS} == {
+        "sourceName": "t1", "targetName": "t2", "sourceType": "Table", "targetType": "Table"}, lgrp["lin1"]
 
     # ---- a DRAFT commit: the invariant holds for drafts too, and the head skeleton nests the
     # change under its base-resident container. An EDIT of a base-inherited entity reads as
@@ -138,6 +144,8 @@ async def _run() -> None:
     dl = _grp(await svc.diff_commit_summary(graph_id=gid, commit_id=c_dlin, containment_edge_types=CONT))
     assert dl["lin2"]["label"] == "c1_renamed → t2", dl["lin2"]
     assert (dl["lin2"]["sourcePath"], dl["lin2"]["targetPath"]) == (["Domain", "t1"], ["Domain"]), dl["lin2"]
+    assert {k: dl["lin2"][k] for k in ENDS} == {
+        "sourceName": "c1_renamed", "targetName": "t2", "sourceType": "Column", "targetType": "Table"}, dl["lin2"]
 
     # ---- a DRAFT DELETE of a base-inherited node must show as REMOVED, not an empty diff. This is
     # the reported bug: 'before' was read only from the draft branch, so a base entity's delete

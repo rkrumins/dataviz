@@ -155,6 +155,18 @@ Whichever identifier an import names:
   `prop.<name>` cell removes that property.
 - **A row an export wrote carries `baseVersion`**, and is merged three ways with what changed since
   the export: only the cells you changed apply.
+- **An NDJSON, JSON, Excel or view package export's row also carries `priorVersions`**: the
+  item's versions that arrived where it was exported, with its 20 newest published imports, and a
+  package's versions of it at the View's earlier packages; newest first. Excel keeps them in a
+  hidden column; CSV and TSV leave them out. Where the target doesn't hold the row's `baseVersion`
+  but holds one of these (the newest it holds is the last version both shared) and has changed the
+  item since, the row merges from it the same way: the source's changes apply, and the target's own
+  are kept. That's what lets a file brought back to where its data came from, such as a fix from
+  UAT to dev, merge there. An import reads the first 50. A plain data file remembers no earlier
+  sending: promoted again, its rows set their values, and the dry run counts them (`unshared`).
+- **A dry run counts the updates that share nothing** (`unshared`, beside `summary`): rows exported
+  elsewhere whose `baseVersion` and `priorVersions` the target holds none of. They apply as they
+  stand, their values replacing the target's.
 - **A row that changes nothing writes nothing**: no version, no commit.
 
 An **edge** is matched by its own `entity_id` (an export's) or by its two ends and its type. A
@@ -229,13 +241,14 @@ object, one per node or edge. CSV and TSV files start with a UTF-8 byte-order ma
 | `entity_id` | both | The item's platform id. It is the item: leave it as exported |
 | `urn` | node | The node's urn: its name in the system it came from, or its id when it was given none |
 | `baseVersion` | both | The version the export wrote the row at (a content hash): the base of the three-way merge |
+| `priorVersions` | both | The item's versions that arrived where it was exported (content hashes), newest first: with its 20 newest published imports, and a package's at the View's earlier packages. Where the target holds one of them, not the `baseVersion`, and changed the item since, the base of the merge in place of `baseVersion`. Written by NDJSON, JSON, Excel (a hidden column) and view package exports, not CSV or TSV; an import reads the first 50 from any format, a cell holding them as a JSON list |
 | `entityType`, `displayName`, `qualifiedName`, `description`, `sourceSystem`, `layerAssignment`, `tags` | node | The node's own fields. `tags` is a list, or one comma-separated cell |
 | `edgeType`, `confidence` | edge | The edge's type, and an optional confidence from 0 to 1 |
 | `source_entity_id`, `target_entity_id` | edge | Its ends' entity ids |
 | `sourceUrn`, `targetUrn`, `sourceQualifiedName`, `targetQualifiedName` | edge | Its ends' urns and qualified names |
 | `prop.<name>` | both | One property per column. The data source's name property, `prop.name` unless it names another, is kept in step with `displayName`: edit either |
 | `properties_json` | both | Properties too nested for a column, as a JSON object |
-| `_op` | both | Blank to create or update; `delete` to delete |
+| `_op` | both | Blank to create or update; `delete` to delete; `ensure` to create only if the target has none, leaving one it has exactly as it is (a view package writes it on the containers above the View's entities) |
 | `parentUrn`, `parentName`, `parentType`, `path`, `pathUrns` | node | **Informational**, only in an export asked `withPath=true`: where the node sits. Its direct container, then every container from the top of the graph down to it, by name and by urn. Empty at the top of the graph and on an edge row. Lists in NDJSON and JSON; in CSV, TSV and Excel `path` reads `A / B` and `pathUrns` `a; b`. **An import ignores them**: they never become properties, and the graph's containment edges stay what says where a node sits. A file with them imports exactly as the same file without them, in every format, an edge row that carries them too |
 
 An Excel workbook has a **Nodes** and an **Edges** sheet instead of the `kind` column, with the
@@ -1060,6 +1073,7 @@ dropped in silence. The reasons below are the ones the API gives.
 | A qualified name several items carry, a key field several hold, or a unique field's value another holds | Refused | `duplicate_value` |
 | The item changed since the export, in a cell you changed too | Refused; your other rows apply | `changed_since_export`: *"changed since you exported it: description — export again, or clear baseVersion to overwrite"* |
 | A delete row of an item changed since the export | Refused | `changed_since_export`: *"changed since you exported it — export again, or clear baseVersion to delete it anyway"* |
+| A row from another environment whose item the target and the source both changed since the last version they shared, in the same field | Refused; the target keeps its value | `changed_since_export`: *"changed both here and where this file was made, since the last version they shared: description — change it here, or there and export again"* |
 | A delete row that names nothing the identifier reads: by `prop.external_id`, one with only a urn | Refused: what it would delete can't be told | `no_key` |
 | An edge end that names no node | Refused | `end_not_found`: *"its target urn:svc:ledger_v2 names no node the graph holds or the file makes"* |
 | An edge row kept in a file that deletes one of its nodes | Refused when the import runs. The dry run doesn't catch it | `end_not_found`, as above |

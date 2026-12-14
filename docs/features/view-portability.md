@@ -372,8 +372,18 @@ download is named for the package.
    caller may read them (`newSources`); 409 until the check is done. Each suggested target says
    whether it is under version control (`versioned`).
 2. `POST /api/v1/views/transfer/packages/{uploadId}/data` brings the data into a **new draft** of
-   the target data source, through the data source's own import job, adding and updating only
-   (a package never deletes). For an update, name the view (`viewId`): the draft is opened for it.
+   the target data source, through the data source's own import job, adding and updating. It
+   removes only with `carryRemovals`: what the package's source deleted of what its view held at
+   an earlier package export (the package's `data/removals.ndjson`), each refused as
+   `changed_since_export` where the target changed it since. For an update, name the view
+   (`viewId`): the draft is opened for it. The draft is named for the promotion ("Promote: Sales
+   v7 from dev") and its description records where the data came from. Before it,
+   `POST …/packages/{uploadId}/data/preview`, with the same body, answers what the import would do
+   there (the dry run of `…/imports/validate`), writing nothing; past one window of rows it answers
+   `{tooLarge: true}`. A view's package also carries the containers above the view's entities, as
+   `_op: "ensure"` rows: the target creates one it lacks and leaves one it has as it is. Each of
+   its rows names the item's versions at the view's earlier packages (`priorVersions`), so a
+   target that took one and changed the item since merges from it and keeps its own changes.
    The job reads the data from the upload where it is. Each target gets its own draft and job;
    asking again for the same target returns its job, or, when that job failed, queues it again to
    resume into the same draft. 409 until the package is checked; 410 `upload_expired` once the
@@ -429,7 +439,8 @@ description, icon and tags, never visibility, and says the graph data isn't affe
 | `POST /api/v1/views/transfer/packages/uploads` · `PUT …/{uploadId}/parts/{n}` · `POST …/complete` | a zip in parts → **202**, checked by a `package_inspect` job | `viewImportEnabled`; version control on; sign-in |
 | `POST /api/v1/views/transfer/packages/inspect` | a raw zip of at most 100 MB → **202** `{uploadId, jobId}`, checked the same way | `viewImportEnabled`; version control on; sign-in |
 | `GET /api/v1/views/transfer/packages/{uploadId}` | the checked package: as inspect, plus the package, `ontologyMatch` and `newSources` | `viewImportEnabled`; the uploader |
-| `POST /api/v1/views/transfer/packages/{uploadId}/data` | target → the data's draft and import job | `viewImportEnabled`; version control on; the uploader; `workspace:datasource:manage` |
+| `POST /api/v1/views/transfer/packages/{uploadId}/data` | target (+ `carryRemovals?`) → the data's draft and import job | `viewImportEnabled`; version control on; the uploader; `workspace:datasource:manage` |
+| `POST /api/v1/views/transfer/packages/{uploadId}/data/preview` | target (+ `carryRemovals?`) → what the import would do, writing nothing (`tooLarge` past one window) | as `/data` |
 | `POST /api/v1/views/transfer/packages/{uploadId}/new-source` | provider, label, graph name, semantic layer → **202**, a new data source and the job that copies the data into it | `viewImportEnabled`; version control on; the uploader; `workspace:datasource:manage` |
 | `GET /api/v1/views/{viewId}/versions` | a page of versions + the working copy | read access |
 | `GET …/versions/status` | head version, dirty, identity, origin | read access |

@@ -50,10 +50,11 @@ from backend.common.property_patch import apply_patch, compose_patches, strip_de
 from backend.common.service_accounts import is_service_account
 from .entity_serde import edge_payload_from_parts
 from . import change_sets
-from .change_index import (ROOT, ChangeEntry, ChangeIndex, ChangeIndexBuilder, ChangeOrigin, ChangeTree, IndexCache,
+from .change_index import (ROOT, ChangeEntry, ChangeIndex, ChangeIndexBuilder, ChangeOrigin, ChangeTree, EndNames, IndexCache,
                            TreeHierarchy, classify, compact_entries, entry_dict, restore_closure, review_closure,
                            review_requirements, stat_changes)
 from .errors import (ChangesRequested, DraftMoved, AccessDenied, AmbiguousSpelling, AmbiguousUrn, BranchNotOpen, ChangeListBusy,
+                     ChangeListFailed, GraphReadBusy,
                      ContentionExhausted, CrossesUpdate, CurationAtRisk, DraftNotReadable, DraftPruned,
                      EdgeEndsMissing, EntityExists, FieldViolation, StagedChangesUnsaved, UniqueViolation,
                      DraftRoleRequired, ForkLimit, ForkNotRestorable, ForkNotUpToDate,
@@ -1143,6 +1144,21 @@ def _move_not_made(ps) -> None:
     key = ps.candidate_graph_name
     _forget_build(ps)
     ps.last_error = f"the move to '{key}' was not made: another graph projects into it"
+
+
+async def source_drafts(s, commits: Sequence[Any]) -> Dict[str, Dict[str, Optional[str]]]:
+    """``{commit id: {source_draft_name, source_draft_note}}`` for the published revisions among
+    ``commits`` (each with ``id``, ``kind`` and ``source_branch_id``): the draft each came from, and
+    what that draft says of itself — a promotion's says where its data came from. Drafts are never
+    deleted, so a revision keeps its origin after the draft's changes are pruned."""
+    of = {c.id: c.source_branch_id for c in commits if c.kind == "squash_publish" and c.source_branch_id}
+    if not of:
+        return {}
+    said = {b.id: b for b in (await s.execute(
+        select(BranchORM.id, BranchORM.name, BranchORM.description)
+        .where(BranchORM.id.in_(set(of.values()))))).all()}
+    return {cid: {"source_draft_name": said[bid].name, "source_draft_note": said[bid].description}
+            for cid, bid in of.items() if bid in said}
 
 
 class GraphVersioningService:
@@ -5282,11 +5298,12 @@ class GraphVersioningService:
             draft, changed, listing = big
             if draft is not None:
                 index = await self._change_index(pr.target_graph_id, ChangeOrigin(branch_id=draft.id),
-                                                 containment_edge_types, viewer=None)
+                                                 containment_edge_types, viewer=None,
+                                                 answer_within=config.CHANGE_LIST_ANSWER_SECS)
             else:
                 index = await self._change_index(
                     listing["graphId"], ChangeOrigin(from_seq=listing["fromSeq"], to_seq=listing["toSeq"]),
-                    containment_edge_types, viewer=None)
+                    containment_edge_types, viewer=None, answer_within=config.CHANGE_LIST_ANSWER_SECS)
                 # Where the panel lists them: that window of the fork's main.
                 return {**_counted_tree_summary(index, changed), "list": listing}
             return _counted_tree_summary(index, changed)
@@ -5515,9 +5532,12 @@ class GraphVersioningService:
     # ------------------------------------------------------------------ #
     # A draft's review decided change by change; merging what is accepted  #
     # ------------------------------------------------------------------ #
-    async def _decidable(self, pr_id: str, containment_edge_types, *, live: bool = True):
+    async def _decidable(self, pr_id: str, containment_edge_types, *, live: bool = True,
+                         answer_within: Optional[float] = None):
         """``(pr, draft, index)`` for deciding a review's changes: a draft's review (a fork's
-        merges committed history whole), still live, whose changes are listed."""
+        merges committed history whole), still live, whose changes are listed. ``answer_within``
+        as for :meth:`_change_index`: a person reading or deciding them is told the list is still
+        being prepared; a merge waits for it."""
         async with self._session() as s:
             pr = await s.get(MergeRequestORM, pr_id)
             if pr is None:
@@ -5530,7 +5550,8 @@ class GraphVersioningService:
                 raise ValueError(f"merge request {pr_id} is {pr.status}")
             draft = await s.get(BranchORM, pr.source_branch_id)
             s.expunge_all()
-        index = await self._change_index(pr.graph_id, ChangeOrigin(branch_id=draft.id), containment_edge_types, None)
+        index = await self._change_index(pr.graph_id, ChangeOrigin(branch_id=draft.id), containment_edge_types,
+                                         None, answer_within=answer_within)
         if index.too_large is not None:
             raise PartialMergeUnsupported(
                 "too_large", f"This review changes more than {config.CHANGE_LIST_MAX:,} entities — too "
@@ -5588,7 +5609,8 @@ class GraphVersioningService:
         (:class:`HeadMoved` when it moved on). ``dry_run``: what it would decide, deciding nothing."""
         if verdict not in (None, "accepted", "rejected"):
             raise ValueError("verdict is accepted, rejected or null")
-        pr, draft, index = await self._decidable(pr_id, containment_edge_types)
+        pr, draft, index = await self._decidable(pr_id, containment_edge_types,
+                                                 answer_within=config.CHANGE_LIST_ANSWER_SECS)
         if expected_head_commit_id is not None and expected_head_commit_id != draft.head_commit_id:
             raise HeadMoved(pr_id, draft.head_commit_id)
         by_id, requires = await self._review_rules(index)
@@ -5668,7 +5690,8 @@ class GraphVersioningService:
     async def review_decision_summary(self, *, pr_id: str, containment_edge_types) -> Dict[str, object]:
         """A review's decisions, counted: accepted, rejected, undecided, changed since decided —
         and what *Merge accepted* would need first (``missing``)."""
-        pr, draft, index = await self._decidable(pr_id, containment_edge_types, live=False)
+        pr, draft, index = await self._decidable(pr_id, containment_edge_types, live=False,
+                                                 answer_within=config.CHANGE_LIST_ANSWER_SECS)
         t = await self._review_tally(pr, draft, index)
         decided = len(t["accepted"]) + len(t["rejected"])
         return {"total": t["total"], "accepted": len(t["accepted"]), "rejected": len(t["rejected"]),
@@ -5685,7 +5708,8 @@ class GraphVersioningService:
         """:meth:`change_entries` of a draft's review, each with its decision (verdict, reason, who,
         when, what it came with, and ``stale`` once the change was edited since), narrowed by
         ``decision`` too: ``undecided`` (none that still holds), ``accepted``, ``rejected``, ``stale``."""
-        pr, draft, index = await self._decidable(pr_id, containment_edge_types, live=False)
+        pr, draft, index = await self._decidable(pr_id, containment_edge_types, live=False,
+                                                 answer_within=config.CHANGE_LIST_ANSWER_SECS)
         positions = await asyncio.to_thread(index.view, kind=kind, statuses=statuses, type_=type_, q=q)
         async with self._session() as s:
             states = await self._decision_states(s, pr, draft.id)
@@ -6024,7 +6048,20 @@ class GraphVersioningService:
                 meta = await self._pr_meta(s, pr, rows=(requests[pr.id], events[pr.id]), threads=threads)
                 meta.update(flags[pr.id], target_data_source_id=ds_of.get(pr.id))
                 out["items"].append(meta)
+            await self._name_drafts(s, out["items"])
             return out
+
+    @staticmethod
+    async def _name_drafts(s, metas: List[dict]) -> List[dict]:
+        """Each review's draft name and note (what the draft says of itself, a promotion's origin
+        among them), in one read for the page."""
+        ids = {m["source_branch_id"] for m in metas if m.get("source_branch_id")}
+        named = {bid: (name, note) for bid, name, note in (await s.execute(
+            select(BranchORM.id, BranchORM.name, BranchORM.description)
+            .where(BranchORM.id.in_(ids)))).all()} if ids else {}
+        for m in metas:
+            m["source_branch_name"], m["source_branch_note"] = named.get(m.get("source_branch_id"), (None, None))
+        return metas
 
     async def mark_review_seen(self, *, pr_id: str, user_id: str) -> str:
         """``user_id`` looked at a review now: what others did on it until now is read."""
@@ -7493,9 +7530,18 @@ class GraphVersioningService:
             main_id = await self._main_branch_id(s, graph_id)
             d = await draft_heads.draft_of(s, graph_id, branch_id, main_id, as_of_seq)
             if d is not None:
-                # A draft's page, found through its head pointers: the values of that page only.
-                ids = await draft_heads.node_page(s, d, types=type_set, urns=urn_set, q=q,
-                                                  offset=offset, limit=limit)
+                # A draft's page, found through its head pointers: the values of that page only. Of
+                # some types, a slice of their order, found once a version of the draft.
+                ids = None
+                if type_set is not None and urn_set is None and not q:
+                    kept, complete = await self._draft_order(
+                        d, ("type", tuple(sorted(type_set))),
+                        lambda s2: draft_heads.node_page(s2, d, types=type_set, limit=draft_heads.KEPT + 1))
+                    if complete or offset + limit <= len(kept):
+                        ids = kept[offset:offset + limit]
+                if ids is None:
+                    ids = await draft_heads.node_page(s, d, types=type_set, urns=urn_set, q=q,
+                                                      offset=offset, limit=limit)
                 vals = await self._current_values(s, graph_id, branch_id, ids)
                 page = [_graphnode_dict(eid, p.get("urn") or f"gv:{eid}", p)
                         for eid in ids if (p := vals.get(eid)) is not None]
@@ -7936,9 +7982,22 @@ class GraphVersioningService:
                                include_child_count: bool) -> Dict[str, object]:
         """:meth:`top_level_from_state` of a draft its heads answer: the page found through them,
         then the values of that page only. Paged by (name, id), so a run of equal names is never
-        cut short; a name alone, as the log's reader pages, is still read as a cursor."""
-        rows = await draft_heads.top_level_page(s, d, cset=cset, types=type_set, q=q, cursor=cursor,
-                                                limit=limit)
+        cut short; a name alone, as the log's reader pages, is still read as a cursor. Unsearched, a
+        slice of the top level's order, found once a version of the draft."""
+        rows = None
+        if not q:
+            async def find(s2):
+                return [(n, e) for e, n in await draft_heads.top_level_page(
+                    s2, d, cset=cset, types=type_set, limit=draft_heads.KEPT)]
+            kept, complete = await self._draft_order(
+                d, ("top", tuple(sorted(cset)), tuple(sorted(type_set)) if type_set is not None else None),
+                find)
+            at = draft_heads.page_after(kept, cursor)
+            if complete or at + limit + 1 <= len(kept):
+                rows = [(e, n) for n, e in kept[at:at + limit + 1]]
+        if rows is None:
+            rows = await draft_heads.top_level_page(s, d, cset=cset, types=type_set, q=q, cursor=cursor,
+                                                    limit=limit)
         has_more = len(rows) > limit
         rows = rows[:limit]
         vals = await self._current_values(s, d.graph_id, d.draft_id, [e for e, _n in rows])
@@ -7965,6 +8024,22 @@ class GraphVersioningService:
             "rootTypeCount": root_count,
             "orphanCount": orphan_count,
         }
+
+    async def _draft_order(self, d: draft_heads.Draft, listing: tuple,
+                           find: Callable[[Any], Awaitable[list]]) -> Tuple[list, bool]:
+        """:data:`draft_heads.ORDERS`' rows of ``listing`` for this version of the draft, found on a
+        session of their own whose statements run under the build limit, since every reader after
+        this one slices them. This reader waits ``CHANGE_LIST_ANSWER_SECS`` for them, then is told
+        to try again (:class:`GraphReadBusy`) while they are found."""
+        async def build():
+            async with self._session() as s:
+                await s.execute(_STATEMENT_TIMEOUT, {"ms": str(config.CHANGE_INDEX_BUILD_STATEMENT_TIMEOUT_MS)})
+                return await find(s)
+        try:
+            return await draft_heads.ORDERS.get((d.graph_id, d.draft_id, d.head, d.base, *listing), build,
+                                                config.CHANGE_LIST_ANSWER_SECS)
+        except asyncio.TimeoutError:
+            raise GraphReadBusy(retry_after=3) from None
 
     async def _containment_ancestors(
         self, s, graph_id: str, branch_id: str, node_ids: set,
@@ -8653,7 +8728,14 @@ class GraphVersioningService:
             if viewer is not None and originating_view_id is not None and not published_only:
                 ok = await self._readable_branch_ids(s, [r.branch_id for r in rows], viewer)
                 rows = [r for r in rows if r.branch_id in ok]
-            return [self._commit_meta(r) for r in rows], has_more
+            # A published revision names the draft it came from (source_drafts).
+            drafts = await source_drafts(s, rows)
+            out = []
+            for r in rows:
+                meta = self._commit_meta(r)
+                meta.update(drafts.get(r.id, {}))
+                out.append(meta)
+            return out, has_more
 
     async def squashed_commits(
         self, *, graph_id: str, commit_id: str, limit: int = 100, offset: int = 0,
@@ -8723,15 +8805,21 @@ class GraphVersioningService:
         added and removed entries keep the payload the canvas draws them from. It is what the
         draft bar needs — counts and which nodes to ring — up to ``DIFF_TREE_MAX_CHANGES`` changes.
 
-        A draft past it is :class:`DiffTooLarge` in either mode, before anything is read: a payload
-        per added and removed entity is tens of megabytes at 100,000. Its readers use its change
-        list (:meth:`change_summary`, :meth:`change_index_compact`) instead."""
+        A draft past it lists nothing, before anything is read: a payload per added and removed
+        entity is tens of megabytes at 100,000. Its readers use its change list
+        (:meth:`change_summary`, :meth:`change_index_compact`) instead. ``payloads="changes"``
+        answers how many it changed (``tooLarge: {changed, limit}``, the lists empty), which is how
+        the draft bar learns to: one indexed count, so the bar shows the total at once.
+        ``payloads="all"`` is :class:`DiffTooLarge`."""
         async with self._session() as s:
             branch = await self._get_branch(s, graph_id, branch_id)
             await self._assert_branch_readable(s, branch, viewer)
             self._require_changes(branch)
             changed_n = await self._change_count(s, graph_id, branch_id)
             if changed_n > config.DIFF_TREE_MAX_CHANGES:
+                if payloads == "changes":
+                    return {"added": [], "removed": [], "modified": [],
+                            "tooLarge": {"changed": changed_n, "limit": config.DIFF_TREE_MAX_CHANGES}}
                 raise DiffTooLarge(changed_n, config.DIFF_TREE_MAX_CHANGES)
             main_id = await self._main_branch_id(s, graph_id)
             base_seq = branch.base_commit_seq or 0
@@ -9436,7 +9524,8 @@ class GraphVersioningService:
             # Counted from the draft's change index — built once per version of the draft and
             # kept, on a bounded session — not by re-reading every head per request: a 100k
             # draft's Changes tab opens on its counts at once and lists them a page at a time.
-            index = await self._change_index(graph_id, origin, containment_edge_types, viewer=viewer)
+            index = await self._change_index(graph_id, origin, containment_edge_types, viewer=viewer,
+                                             answer_within=config.CHANGE_LIST_ANSWER_SECS)
             return _counted_tree_summary(index, changed)
         return await self._grouped_summary(graph_id, origin, containment_edge_types, limit, viewer)
 
@@ -9478,9 +9567,14 @@ class GraphVersioningService:
             return squash or ""
 
     @staticmethod
-    async def _change_count(s, graph_id: str, branch_id: str) -> int:
-        return await s.scalar(select(func.count()).select_from(EntityHeadORM).where(
-            EntityHeadORM.graph_id == graph_id, EntityHeadORM.branch_id == branch_id)) or 0
+    async def _change_count(s, graph_id: str, branch_id: str, most: Optional[int] = None) -> int:
+        """How many entities a draft changes: counted no further than past ``most``, when given."""
+        if most is None:
+            return await s.scalar(select(func.count()).select_from(EntityHeadORM).where(
+                EntityHeadORM.graph_id == graph_id, EntityHeadORM.branch_id == branch_id)) or 0
+        ids = select(EntityHeadORM.entity_id).where(
+            EntityHeadORM.graph_id == graph_id, EntityHeadORM.branch_id == branch_id).limit(most + 1)
+        return int(await s.scalar(select(func.count()).select_from(ids.subquery())) or 0)
 
     async def _too_large_count(self, s, graph_id, branch_id, viewer) -> Optional[int]:
         """How many entities a draft past ``DIFF_TREE_MAX_CHANGES`` changes — or ``None`` for one
@@ -9675,7 +9769,7 @@ class GraphVersioningService:
         state (from version-row columns, never a payload — one batched read a level), else, for
         what the origin removed, where it was. O(changed × depth)."""
         cset = {(t or "").upper() for t in (containment_edge_types or [])}
-        async with self._bounded_session() as s:
+        async with self._bounded_session(build=f"the change tree of {graph_id} {origin.as_dict()}") as s:
             main_id = await self._main_branch_id(s, graph_id)
             if origin.branch_id is not None:
                 branch = await self._get_branch(s, graph_id, origin.branch_id)
@@ -10160,16 +10254,28 @@ class GraphVersioningService:
         return await self._main_branch_id(s, graph_id)
 
     @contextlib.asynccontextmanager
-    async def _bounded_session(self):
+    async def _bounded_session(self, *, build: Optional[str] = None):
         """A session whose every statement Postgres cancels past
         ``CHANGE_INDEX_STATEMENT_TIMEOUT_MS``, answered as :class:`ChangeListBusy`: for the reads a
-        person waits on that a bad plan could otherwise stretch to minutes on a pooled connection."""
+        person waits on that a bad plan could otherwise stretch to minutes on a pooled connection.
+
+        ``build``: what the session builds and keeps for every reader, said in the log. Nobody
+        waits on a build (its readers are answered within ``CHANGE_LIST_ANSWER_SECS``), so its
+        statements run under ``CHANGE_INDEX_BUILD_STATEMENT_TIMEOUT_MS``; one cancelled there fails
+        the build (:class:`ChangeListFailed`), logged, rather than reading as still being prepared."""
+        ms = config.CHANGE_INDEX_BUILD_STATEMENT_TIMEOUT_MS if build else config.CHANGE_INDEX_STATEMENT_TIMEOUT_MS
+        began = time.monotonic()
         try:
             async with self._session() as s:
-                await s.execute(_STATEMENT_TIMEOUT, {"ms": str(config.CHANGE_INDEX_STATEMENT_TIMEOUT_MS)})
+                await s.execute(_STATEMENT_TIMEOUT, {"ms": str(ms)})
                 yield s
         except DBAPIError as exc:
             if getattr(exc.orig, "sqlstate", None) == _QUERY_CANCELED:
+                if build:
+                    logger.warning("building %s failed after %.1f s: a statement ran past %d ms: %s",
+                                   build, time.monotonic() - began, ms,
+                                   " ".join(str(exc.statement or "").split())[:200])
+                    raise ChangeListFailed() from exc
                 raise ChangeListBusy() from exc
             raise
 
@@ -10177,7 +10283,7 @@ class GraphVersioningService:
         """A draft's changes against ``main`` at its branch point — its heads a page at a time,
         each classified against main's value there from content hashes. Holds the entries of a
         draft up to ``CHANGE_LIST_MAX``; past it, counts them a page at a time and keeps none."""
-        async with self._bounded_session() as s:
+        async with self._bounded_session(build=f"the change list of draft {branch_id}") as s:
             branch = await self._get_branch(s, graph_id, branch_id)
             main_id = await self._main_branch_id(s, graph_id)
             base = branch.base_commit_seq or 0
@@ -10202,7 +10308,7 @@ class GraphVersioningService:
         time. A window past ``CHANGE_LIST_MAX`` entities is counted from what its revisions
         recorded of themselves instead, without reading its entities."""
         cap = config.CHANGE_LIST_MAX
-        async with self._bounded_session() as s:
+        async with self._bounded_session(build=f"the changes of {graph_id} in ({lo}, {hi}]") as s:
             window, stats = await self._window_commits(s, graph_id, main_id, lo, hi)
             ids: Optional[set] = None
             pairs: Optional[list] = None
@@ -10276,7 +10382,7 @@ class GraphVersioningService:
         for one past ``CHANGE_LIST_MAX`` entities, which is not kept."""
         async def build() -> Optional[List[list]]:
             cap = config.CHANGE_LIST_MAX
-            async with self._bounded_session() as s:
+            async with self._bounded_session(build=f"revision {seq} of {graph_id}") as s:
                 if await self._own_change_count(s, graph_id, main_id, seq - 1, seq, cap) > cap:
                     return None
                 ids = sorted(await self._changed_in_window(s, graph_id, main_id, seq - 1, seq))
@@ -10409,17 +10515,18 @@ class GraphVersioningService:
         return window, (create, update, delete)
 
     async def _end_names(self, graph_id: str, origin: ChangeOrigin, index: ChangeIndex,
-                         page: Sequence) -> Dict[str, Optional[str]]:
-        """Display names of the ends of a page's edges: from the index where the origin changed
-        the node (as it is now, or as it was if removed), else from ``main`` where the origin
-        left it (a draft's branch point, a window's end) — one lookup for the page."""
+                         page: Sequence) -> EndNames:
+        """Display names, and types, of the ends of a page's edges: from the index where the
+        origin changed the node (as it is now, or as it was if removed), else from ``main`` where
+        the origin left it (a draft's branch point, a window's end) — one lookup for the page."""
         ends = {x for e in page if e.kind == "edge" for x in (e.src, e.tgt) if x}
-        names: Dict[str, Optional[str]] = {}
+        names = EndNames()
         rest: List[str] = []
         for eid in ends:
             i = index.by_id.get(eid)
             if i is not None and index.entries[i].kind == "node":
                 names[eid] = index.entries[i].name or index.entries[i].urn
+                names.types[eid] = index.entries[i].type
             else:
                 rest.append(eid)
         if rest and origin.branch_id is not None and index.too_large is not None:
@@ -10428,6 +10535,7 @@ class GraphVersioningService:
             async with self._session() as s:
                 stored = await self._hashes_at(s, graph_id, origin.branch_id, rest, 1 << 62)
             names.update({eid: v.name or v.urn for eid, v in stored.items() if v.kind == "node"})
+            names.types.update({eid: v.type for eid, v in stored.items() if v.kind == "node"})
             rest = [eid for eid in rest if eid not in names]
         if rest:
             async with self._session() as s:
@@ -10438,6 +10546,7 @@ class GraphVersioningService:
                     seq = origin.to_seq
                 stored = await self._hashes_at(s, graph_id, main_id, rest, seq)
             names.update({eid: v.name or v.urn for eid, v in stored.items() if v.kind == "node"})
+            names.types.update({eid: v.type for eid, v in stored.items() if v.kind == "node"})
         return names
 
     async def history_months(
@@ -11113,12 +11222,13 @@ class GraphVersioningService:
             if pr is None:
                 return None
             meta = await self._pr_meta(s, pr)
-            # Enrich with the SOURCE branch's owner/name so the review drawer can show who owns the
-            # draft (one PK lookup; only on the single-PR read, not the list, to avoid an N+1).
+            # Enrich with the SOURCE branch's owner so the review drawer can show who owns the
+            # draft (one PK lookup; the lists name the draft, and give its note, in one read a page).
             src = await s.get(BranchORM, pr.source_branch_id) if pr.source_branch_id else None
             if src is not None:
                 meta["source_branch_owner"] = src.owner
                 meta["source_branch_name"] = src.name
+                meta["source_branch_note"] = src.description
                 meta["originating_view_id"] = src.originating_view_id   # for "back to the view" nav
             # A merged draft review's commit on main, by seq: what its change list pages through
             # (main between seq - 1 and seq) when it is too large for one diff, its draft's own
@@ -11187,8 +11297,9 @@ class GraphVersioningService:
             ids = [pr.id for pr in rows]
             requests, events = await self._review_rows(s, ids)
             threads = await self._open_threads(s, ids)
-            return [await self._pr_meta(s, pr, rows=(requests[pr.id], events[pr.id]), threads=threads)
-                    for pr in rows]
+            return await self._name_drafts(s, [
+                await self._pr_meta(s, pr, rows=(requests[pr.id], events[pr.id]), threads=threads)
+                for pr in rows])
 
     async def count_pulls(
         self, *, target_graph_id: Optional[str] = None, data_source_id: Optional[str] = None,
@@ -11265,7 +11376,7 @@ class GraphVersioningService:
             # finds out when it publishes (``reason: overlap``).
             reason = PULL_PEOPLE if people else None
             if behind_by and not people and \
-                    await self._change_count(s, graph_id, branch_id) <= _FRESHNESS_OVERLAP_MAX:
+                    await self._change_count(s, graph_id, branch_id, _FRESHNESS_OVERLAP_MAX) <= _FRESHNESS_OVERLAP_MAX:
                 reason = await self._pull_needed(s, graph_id, main_id, branch, main_head)
             out = {
                 "behind": behind_by > 0,
@@ -16128,12 +16239,16 @@ def _build_diff_hierarchy(
         if is_edge(eid):                                  # edge change → "source → target" + edgeType
             src = p.get("sourceEntityId") or p.get("source_entity_id") or "?"
             tgt = p.get("targetEntityId") or p.get("target_entity_id") or "?"
-            label = f"{payload_of(src).get('displayName') or src} → {payload_of(tgt).get('displayName') or tgt}"
+            src_name = payload_of(src).get('displayName') or src
+            tgt_name = payload_of(tgt).get('displayName') or tgt
+            label = f"{src_name} → {tgt_name}"
             entity_type = p.get("edgeType")
-            # Where each end sits: its containers' names, top down.
+            # Each end named and typed, and where each sits: its containers' names, top down.
             named = lambda ids: [payload_of(a).get("displayName") or payload_of(a).get("urn") or a  # noqa: E731
                                  for a in reversed(ids)]
-            ends = {"sourcePath": named(ancestors(src)), "targetPath": named(ancestors(tgt))}
+            ends = {"sourceName": src_name, "targetName": tgt_name,
+                    "sourceType": payload_of(src).get("entityType"), "targetType": payload_of(tgt).get("entityType"),
+                    "sourcePath": named(ancestors(src)), "targetPath": named(ancestors(tgt))}
         else:
             label = p.get("displayName") or p.get("urn") or eid
             entity_type = p.get("entityType")

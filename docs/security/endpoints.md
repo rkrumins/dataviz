@@ -561,6 +561,7 @@
 | `PUT` | `/api/v1/views/transfer/packages/uploads/{upload_id}/parts/{part}` | viewPortabilityEnabled + viewImportEnabled + versioningEnabled + sign-in as the uploader (in handler) | enforced | refused |
 | `GET` | `/api/v1/views/transfer/packages/{upload_id}` | viewPortabilityEnabled + viewImportEnabled + versioningEnabled + sign-in as the uploader (in handler) | n/a | refused |
 | `POST` | `/api/v1/views/transfer/packages/{upload_id}/data` | viewPortabilityEnabled + viewImportEnabled + versioningEnabled + sign-in as the uploader + workspace:datasource:manage (in handler) | enforced | refused |
+| `POST` | `/api/v1/views/transfer/packages/{upload_id}/data/preview` | viewPortabilityEnabled + viewImportEnabled + versioningEnabled + sign-in as the uploader + workspace:datasource:manage; writes nothing (in handler) | enforced | refused |
 | `POST` | `/api/v1/views/transfer/packages/{upload_id}/new-source` | viewPortabilityEnabled + viewImportEnabled + versioningEnabled + sign-in as the uploader + workspace:datasource:manage in the target workspace (in handler) | enforced | refused |
 | `POST` | `/api/v1/views/transfer/reconcile` | viewPortabilityEnabled + viewImportEnabled + workspace:view:create in the target workspace, or edit access to the target view (in handler) | enforced | refused |
 | `GET` | `/api/v1/views/workspace/{workspace_id}/activity` | **NONE — unauthenticated** | n/a | workspace |

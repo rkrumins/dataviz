@@ -80,11 +80,14 @@ export interface PublishFlowOptions {
   initialTitle?: string
   /** The draft's counts are being read again (right after a save): nothing is offered yet. */
   changesLoading?: boolean
+  /** How many entities and relationships the draft changes ({@link useDraftChangedTotal}), known at
+   *  once at any size: what is offered while `changeSet`'s counts are still being made, or failed. */
+  changedTotal?: number
 }
 
 export function usePublishFlow({
   workspaceId, graphId, branchId, changeSet, onClose, onLeave, onPublished, canPublishDraft = true, dataSourceId,
-  initialTitle = '', changesLoading = false, canPublish: serverSays,
+  initialTitle = '', changesLoading = false, canPublish: serverSays, changedTotal,
 }: PublishFlowOptions) {
   // Seeded once: a title the person has started editing is theirs.
   const [message, setMessage] = useState(initialTitle)
@@ -125,8 +128,10 @@ export function usePublishFlow({
   const viewChangesQ = useBranchViewChanges(workspaceId, graphId, branchId)
   const viewChanges = viewChangesQ.data
   const viewChangeCount = (viewChanges?.views.length ?? 0) + (viewChanges?.hidden ?? 0)
-  // Counted, not listed: the dialog is handed a draft's counts, whatever its size.
-  const changeCount = changeSet.counts.added + changeSet.counts.modified + changeSet.counts.removed
+  // Counted, not listed: the dialog is handed a draft's counts, whatever its size — or, while a
+  // large draft's are still being made, how many it changes.
+  const counted = changeSet.counts.added + changeSet.counts.modified + changeSet.counts.removed
+  const changeCount = counted || changedTotal || 0
   // Right after a save, the draft's counts are being read again: nothing is offered until they are.
   const hasChanges = !changesLoading && (changeCount > 0 || viewChangeCount > 0)
   // Edits still staged on the canvas are not on the draft: publishing would leave them behind. A
@@ -218,7 +223,7 @@ export function usePublishFlow({
     workspaceId, branchId, dataSourceId, changeSet, onClose, onLeave, canPublishDraft, changesLoading,
     message, setMessage, description, setDescription, reviewers, setReviewers, reviewerGroups, setReviewerGroups,
     conflicts, notUpToDate, unique, fieldRefusal, confirmBypass, canManage, canPublish, reviewOnly,
-    publish, openMr, prPending, busy, viewChanges, viewChangesQ, viewChangeCount, changeCount, hasChanges, unsaved,
+    publish, openMr, prPending, busy, viewChanges, viewChangesQ, viewChangeCount, changeCount, counted, hasChanges, unsaved,
     existingPr, inReview, goToReview, handleOpenMr, handlePublish,
   }
 }
@@ -234,7 +239,7 @@ export function PublishBody({ flow, offerSave = true }: {
   const {
     branchId, changeSet, onClose, onLeave, changesLoading, message, setMessage, description, setDescription,
     reviewers, setReviewers, reviewerGroups, setReviewerGroups, conflicts, notUpToDate, unique, fieldRefusal, confirmBypass, viewChanges, viewChangesQ,
-    viewChangeCount, changeCount, hasChanges, unsaved, existingPr, inReview, goToReview, workspaceId, dataSourceId,
+    viewChangeCount, changeCount, counted, hasChanges, unsaved, existingPr, inReview, goToReview, workspaceId, dataSourceId,
   } = flow
   // A required field left empty is filled on the entities refused by one bulk change — offered on
   // the draft open on the canvas, which the bulk dialog writes to.
@@ -245,7 +250,12 @@ export function PublishBody({ flow, offerSave = true }: {
       {changeCount > 0 && (
         <div className="flex items-center gap-2">
           <span className="text-xs text-ink-muted">This draft changes</span>
-          <ChangeCountChips changeSet={changeSet} />
+          {counted > 0 ? <ChangeCountChips changeSet={changeSet} /> : (
+            // Its counts by kind are still being made: how many, which is what publishing needs.
+            <span className="text-xs font-semibold text-ink tabular-nums">
+              {changeCount.toLocaleString()} {changeCount === 1 ? 'entity or relationship' : 'entities and relationships'}
+            </span>
+          )}
         </div>
       )}
       {viewChanges && viewChangeCount > 0 && (

@@ -746,10 +746,18 @@ NOTES: dict[str, tuple[str, str | None]] = {
         None,
     ),
     "GRAPHVER_CHANGE_INDEX_STATEMENT_TIMEOUT_MS": (
-        "Longest, in milliseconds, one statement building a change list or the history calendar "
-        "may run before Postgres cancels it and the reader is told to try again (503 "
-        "`change_list_busy`). Each is an index range that finishes well inside a second at "
-        "100,000 changes.",
+        "Longest, in milliseconds, one statement reading a page of a change list too large to keep, "
+        "or the history calendar, may run before Postgres cancels it and the reader is told to try "
+        "again (503 `change_list_busy`). Each is an index range that finishes well inside a second "
+        "at 100,000 changes.",
+        None,
+    ),
+    "GRAPHVER_CHANGE_INDEX_BUILD_STATEMENT_TIMEOUT_MS": (
+        "Longest, in milliseconds, one statement building a change list that is then kept for every "
+        "reader may run. Nobody waits on it: readers are answered within "
+        "`GRAPHVER_CHANGE_LIST_ANSWER_SECS` while the build carries on. A statement cancelled here "
+        "fails the build, logged with the statement, and its readers are told the changes couldn't "
+        "be prepared (503 `change_list_failed`) instead of being asked to wait again.",
         None,
     ),
     "GRAPHVER_CHANGE_LIST_ANSWER_SECS": (

@@ -138,7 +138,16 @@ export interface ChangeListProps {
   restore?: { branchId: string }
   /** Changes open beside the list (a review page's), not in it: the one open, and opening one. */
   pick?: { selected: string | null; onPick: (row: ChangeListRow) => void }
+  /** Narrowed from the start (an overview line opened it): listed, not laid out as a tree. */
+  initialFilter?: ChangeListInitialFilter | null
   className?: string
+}
+
+/** What a list opens narrowed to. */
+export interface ChangeListInitialFilter {
+  kind?: ChangeListKind
+  statuses?: ChangeListStatus[]
+  type?: string
 }
 
 /** A draft's review, decided change by change. */
@@ -152,7 +161,8 @@ export interface ReviewDecisions {
 }
 
 export function ChangeList({
-  wsId, graphId, origin, summary, emptyHint = 'No changes.', maxHeight = '60vh', review, restore: restoreProp, pick, className,
+  wsId, graphId, origin, summary, emptyHint = 'No changes.', maxHeight = '60vh', review, restore: restoreProp, pick,
+  initialFilter, className,
 }: ChangeListProps) {
   const commentCounts = useReviewCommentCounts(wsId, review?.prId).data?.entities
   const summaryQ = useChangeSummary(wsId, graphId, summary ? null : origin)
@@ -166,10 +176,10 @@ export function ChangeList({
     () => (s ? (['node', 'edge', 'structure'] as const).filter((k) => total(kindCounts(s, k)) > 0) : []),
     [s],
   )
-  const [kind, setKind] = useState<ChangeListKind | null>(null)
+  const [kind, setKind] = useState<ChangeListKind | null>(initialFilter?.kind ?? null)
   const activeKind: ChangeListKind | undefined = kind && kinds.includes(kind) ? kind : kinds[0]
-  const [statuses, setStatuses] = useState<ChangeListStatus[]>([])
-  const [type, setType] = useState('')
+  const [statuses, setStatuses] = useState<ChangeListStatus[]>(initialFilter?.statuses ?? [])
+  const [type, setType] = useState(initialFilter?.type ?? '')
   const [text, setText] = useState('')
   const q = useDebouncedValue(text, 250)
   // Narrowing to another kind starts its type afresh.
@@ -181,8 +191,10 @@ export function ChangeList({
   // Top-down, the tree holds every kind: no kind or type to pick. Narrowed, it lists what matches
   // across the whole list, each row with where it sits.
   const [layout, setLayout] = useChangeListLayout()
-  const tree = layout === 'tree' && !flat
-  const chooseLayout = (l: ChangeListLayout) => { setLayout(l); if (l === 'tree') setType('') }
+  // Opened on a kind or a type, it is listed until the reader picks a layout.
+  const [listFirst, setListFirst] = useState(!!(initialFilter?.kind || initialFilter?.type))
+  const tree = layout === 'tree' && !flat && !listFirst
+  const chooseLayout = (l: ChangeListLayout) => { setLayout(l); setListFirst(false); if (l === 'tree') setType('') }
   const narrowed = statuses.length > 0 || (!tree && !!type) || !!q.trim()
   const showTree = tree && !narrowed && !decision
   const [reveal, setReveal] = useState<{ entityId: string; nonce: number } | null>(null)
@@ -390,7 +402,7 @@ export function ChangeList({
   return (
     <div className={cn('flex flex-col gap-2.5 min-h-0', className)}>
       <div className="flex flex-wrap items-center gap-2">
-        {!flat && <Segmented label="Lay the changes out" options={LAYOUTS} value={layout} onChange={chooseLayout} />}
+        {!flat && <Segmented label="Lay the changes out" options={LAYOUTS} value={tree ? 'tree' : 'list'} onChange={chooseLayout} />}
         {!tree && kindOptions.length > 1 && activeKind && (
           <Segmented label="What changed" options={kindOptions} value={activeKind} onChange={chooseKind} />
         )}
@@ -743,16 +755,18 @@ function Row({
  *  paths, where the list asked for them). */
 export function RowEnds({ row }: { row: ChangeListRow }) {
   const shown = useEndPathsShown()
-  const end = (id: string | null | undefined, name: string | null | undefined, path: string[] | null | undefined) => ({
+  const end = (id: string | null | undefined, name: string | null | undefined, type: string | null | undefined,
+    path: string[] | null | undefined) => ({
     name: name || formatUrnLabel(id ?? ''),
     id,
+    type: type ?? undefined,
     // Not asked for, or turned off: say nothing of where it sits, rather than "…".
     path: shown && path ? path : null,
   })
   return (
     <RelationshipEnds edgeType={row.type ?? ''}
-      from={end(row.sourceEntityId, row.sourceName, row.sourcePath)}
-      to={end(row.targetEntityId, row.targetName, row.targetPath)} />
+      from={end(row.sourceEntityId, row.sourceName, row.sourceType, row.sourcePath)}
+      to={end(row.targetEntityId, row.targetName, row.targetType, row.targetPath)} />
   )
 }
 

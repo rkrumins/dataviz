@@ -60,12 +60,23 @@ class _Record(BaseModel):
         None, description="The entity's content hash, as an export writes it. If the entity has "
         "changed since, only the cells you changed apply, and a row whose cell someone else also "
         "changed is refused, naming it. Leave it out to set what the row carries.")
+    priorVersions: Optional[List[str]] = Field(
+        None, description="The entity's earlier content hashes where the file was exported, newest "
+        "first: the versions that arrived there with an import, and its versions at the view's "
+        "earlier packages (a view package's). The first 50 are read. Where the target doesn't hold "
+        "the row's `baseVersion` but holds "
+        "one of these (the newest it holds is the version both last shared) and has changed the "
+        "entity since, the row merges from it as from a `baseVersion`: the target's own changes "
+        "are kept, and a field both changed differently is refused, naming it. An Excel export "
+        "keeps it in a hidden column; a CSV export leaves it out.")
     properties_json: Optional[Union[Dict[str, Any], str]] = Field(
         None, description="Properties too nested for a column, as a JSON object. A `null` value "
         "removes the property.")
-    op: Optional[Literal["", "upsert", "delete"]] = Field(
+    op: Optional[Literal["", "upsert", "delete", "ensure"]] = Field(
         None, alias="_op", description="Blank or `upsert` creates or updates; `delete` deletes the "
-        "entity the row names.")
+        "entity the row names; `ensure` creates it only where there is none, and leaves one that is "
+        "there exactly as it is (a relationship too, and a node it would move: a view package's "
+        "containers above its entities).")
     parentUrn: _InfoText = Field(None, description=f"The node's direct container, by urn; empty "
                                  f"at the top of the graph. {_INFORMATIONAL}")
     parentName: _InfoText = Field(None, description=f"Its direct container's name. {_INFORMATIONAL}")

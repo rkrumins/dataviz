@@ -25,6 +25,11 @@ class _Versioning:
     async def diff_branch_children(self, **_kw):
         raise DiffTooLarge(5, 3)
 
+    async def diff_branch_vs_base(self, **kw):
+        if kw["payloads"] == "all":
+            raise DiffTooLarge(5, 3)
+        return {"added": [], "removed": [], "modified": [], "tooLarge": {"changed": 5, "limit": 3}}
+
 
 @pytest.fixture
 def versioning():
@@ -41,6 +46,14 @@ async def test_a_draft_too_large_for_the_tree_is_counted(test_client, versioning
     body = r.json()
     assert body["tooLarge"] == {"changed": 5, "limit": 3}
     assert body["groups"] == [] and body["counts"]["modified"] == 5
+
+
+async def test_opening_it_says_how_many_it_changed_without_a_refusal(test_client, versioning):
+    r = await test_client.get(BASE, params={"payloads": "changes"})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"added": [], "removed": [], "modified": [], "tooLarge": {"changed": 5, "limit": 3}}
+    r = await test_client.get(BASE)                       # every payload: still refused
+    assert r.status_code == 409 and r.json()["detail"]["type"] == "too_large_for_tree", r.text
 
 
 async def test_its_tree_has_no_children_to_page(test_client, versioning):

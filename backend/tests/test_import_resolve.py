@@ -710,6 +710,57 @@ def test_a_row_from_elsewhere_or_without_a_base_sets_what_it_carries():
     assert ops[0]["payload"] == {"description": "mine", "properties": {"owner": "alice"}}
 
 
+# ── A promotion keeps what the target changed since the last one ───────────────────────────────
+# A view package's row carries ``priorVersions``: its entity's versions at the view's earlier
+# packages. Its ``baseVersion`` (``h3``, dev's version now) is one the target never held; where the
+# target holds a prior (``h1``, what it imported last time) and has changed the entity since
+# (``h2``), the row merges from that prior: only what dev changed applies.
+
+def _promoted_run(row, now, *, head="h2", priors=("h1",), bases=None):
+    return _pointer_run([_node_row(0, entity_id=_X, urn=_X, baseVersion="h3",
+                                   priorVersions=list(priors), **row)],
+                        node_eids={_X}, urn_to_eid={_X: _X}, current={_X: now}, hash_of={_X: head},
+                        bases={(_X, "h1"): _AT_EXPORT} if bases is None else bases)
+
+
+def test_a_promotion_keeps_the_targets_own_edit_and_applies_the_sources():
+    now = {**_AT_EXPORT, "properties": {"owner": "bob", "tier": "gold"}}   # edited in UAT
+    ops, res = _promoted_run(_exported(description="dev's"), now)
+    assert res[0]["resolved_op"] == "update", res[0]
+    assert ops[0]["payload"] == {"description": "dev's"}, "UAT's owner is not overwritten"
+
+
+def test_a_field_both_sides_changed_since_the_last_promotion_is_refused_naming_it():
+    now = {**_AT_EXPORT, "description": "uat's"}
+    ops, res = _promoted_run(_exported(description="dev's"), now)
+    assert ops == [] and res[0]["resolved_op"] == "invalid"
+    assert res[0]["code"] == "changed_since_export"
+    assert res[0]["reasons"][0] == (
+        "changed both here and where this file was made, since the last version they shared: "
+        "description — change it here, or there and export again")
+
+
+def test_a_promotion_onto_what_the_target_left_alone_applies_as_it_stands():
+    ops, res = _promoted_run(_exported(description="dev's"), _AT_EXPORT, head="h1", bases={})
+    assert res[0]["resolved_op"] == "update" and ops[0]["payload"] == {"description": "dev's"}
+
+
+def test_a_promotion_the_target_never_took_sets_what_it_carries():
+    now = {**_AT_EXPORT, "properties": {"owner": "bob", "tier": "gold"}}
+    ops, _res = _promoted_run(_exported(description="dev's"), now, bases={})
+    assert ops[0]["payload"] == {"description": "dev's", "properties": {"owner": "alice"}}
+
+
+def test_a_target_that_skipped_a_package_merges_from_the_newest_it_took():
+    now = {**_AT_EXPORT, "properties": {"owner": "bob", "tier": "gold"}}
+    ops, _res = _promoted_run(_exported(description="dev's"), now, priors=("h5", "h1"))
+    assert ops[0]["payload"] == {"description": "dev's"}, "h5 isn't held here: h1 is the base"
+    later = {**_AT_EXPORT, "description": "dev's", "properties": {"owner": "alice", "tier": "silver"}}
+    ops, _res = _promoted_run(_exported(description="dev's", properties={"tier": "silver"}), now,
+                              priors=("h5", "h1"), bases={(_X, "h1"): _AT_EXPORT, (_X, "h5"): later})
+    assert ops == [], "from h5, dev changed nothing; UAT's owner stays"
+
+
 def test_a_urn_edit_is_reported_and_a_urn_of_another_node_refuses_the_row():
     held = {"urn": _X, "entityType": "Table", "displayName": "x"}
     ops, res = _pointer_run([_node_row(0, entity_id=_X, urn="urn:li:renamed", displayName="x2"),
@@ -724,6 +775,53 @@ def test_a_urn_edit_is_reported_and_a_urn_of_another_node_refuses_the_row():
 
 def _edge_row(i, **kw):
     return {"_row_index": i, "kind": "edge", "op": "upsert", "edgeType": "FLOWS", **kw}
+
+
+def test_a_promoted_edge_keeps_the_targets_own_edit():
+    was = {"edgeType": "FLOWS", "sourceEntityId": "N1", "targetEntityId": "N2", "confidence": 0.5,
+           "properties": {"owner": "alice"}}
+    now = {**was, "properties": {"owner": "bob"}}                         # edited in UAT
+    row = _edge_row(0, entity_id="E1", source_entity_id="N1", target_entity_id="N2", confidence=0.7,
+                    properties={"owner": "alice"}, baseVersion="h3", priorVersions=["h1"])
+    ops, res = _pointer_run([row], node_eids={"N1", "N2"}, edge_eids={"E1"}, current={"E1": now},
+                            hash_of={"E1": "h2"}, bases={("E1", "h1"): was})
+    assert res[0]["resolved_op"] == "update", res[0]
+    assert ops[0]["payload"] == {"confidence": 0.7}, "UAT's owner is not overwritten"
+    clash = {**now, "confidence": 0.9}
+    ops, res = _pointer_run([row], node_eids={"N1", "N2"}, edge_eids={"E1"}, current={"E1": clash},
+                            hash_of={"E1": "h2"}, bases={("E1", "h1"): was})
+    assert ops == [] and "changed both here" in res[0]["reasons"][0]
+
+
+# ── The preview counts the updates with nothing to merge from ───────────────────────────────
+# A row exported in another environment whose baseVersion and priorVersions this graph holds none
+# of applies as it stands: its values replace what's here. Its resolution says so (``unshared``).
+
+def test_an_update_that_shares_no_version_with_the_target_is_marked_unshared():
+    now = {**_AT_EXPORT, "properties": {"owner": "bob", "tier": "gold"}}
+    _ops, res = _promoted_run(_exported(description="dev's"), now, bases={})
+    assert res[0]["resolved_op"] == "update" and res[0].get("unshared") is True
+
+
+def test_an_update_with_a_version_in_common_is_not_unshared():
+    now = {**_AT_EXPORT, "properties": {"owner": "bob", "tier": "gold"}}
+    for res in (_promoted_run(_exported(description="dev's"), now)[1],        # a prior held here
+                _promoted_run(_exported(description="dev's"), _AT_EXPORT,   # left alone since
+                              head="h1", bases={})[1],
+                _stale_run(_exported(description="mine"), now)[1],           # this graph's own
+                _pointer_run([_node_row(0, entity_id=_X, urn=_X, **_exported(description="mine"))],
+                             node_eids={_X}, current={_X: now}, hash_of={_X: "h2"})[1]):  # by hand
+        assert res[0]["resolved_op"] == "update" and "unshared" not in res[0], res[0]
+
+
+def test_an_edge_that_shares_no_version_with_the_target_is_marked_unshared():
+    now = {"edgeType": "FLOWS", "sourceEntityId": "N1", "targetEntityId": "N2", "confidence": 0.5}
+    row = _edge_row(0, entity_id="E1", source_entity_id="N1", target_entity_id="N2", confidence=0.7,
+                    baseVersion="h3", priorVersions=["h1"])
+    for bases, unshared in (({}, True), ({("E1", "h1"): now}, False)):
+        _ops, res = _pointer_run([row], node_eids={"N1", "N2"}, edge_eids={"E1"}, current={"E1": now},
+                                 hash_of={"E1": "h2"}, bases=bases)
+        assert res[0]["resolved_op"] == "update" and bool(res[0].get("unshared")) is unshared, res[0]
 
 
 def test_an_exported_edge_with_a_new_end_is_refused_not_doubled():
@@ -1063,3 +1161,18 @@ def test_in_one_pass_an_edge_whose_node_row_was_refused_above_says_so():
     assert res[2]["code"] == "end_refused" and res[2]["reasons"] == [
         "its source urn:svc:domain is the node of the file's line 1, which was refused (no_key): fix "
         "that row, and this edge finds it"], res[2]
+
+
+def test_an_ensure_node_row_leaves_the_node_the_target_has_exactly_as_it_is():
+    """A view package's container (``_op: ensure``): made where the target has none, and one it
+    has is left as it is — its name, type and properties are the target's own."""
+    ops, res = resolve_rows([
+        {"_row_index": 0, "kind": "node", "op": "ensure", "entity_id": "", "urn": "urn:A",
+         "entityType": "Table", "displayName": "Renamed in dev", "properties": {"owner": "dev"}},
+        {"_row_index": 1, "kind": "node", "op": "ensure", "entity_id": "", "urn": "urn:NEW",
+         "entityType": "Table", "displayName": "New"},
+    ], _indexes(), mint_id=lambda: "ent_NEW")
+    by_row = {r["_row_index"]: r for r in res}
+    assert (by_row[0]["resolved_op"], by_row[0]["matched_entity_id"]) == ("unchanged", "ent_A")
+    assert (by_row[1]["resolved_op"], by_row[1]["matched_entity_id"]) == ("create", "ent_NEW")
+    assert [(o["op"], o["entity_id"]) for o in ops] == [("create", "ent_NEW")]

@@ -177,6 +177,13 @@ row's `baseVersion` and import the row again. Two rows for one item, or an edge
 whose ends you changed, are refused the same way. To point an edge somewhere
 else, delete its row (set `_op` to `delete`) and add a new one.
 
+The same works back where the data came from. An Excel, JSON or NDJSON export
+also lists the versions of each item that arrived with an import (in Excel, in
+a hidden column), so a file exported in UAT, edited offline or not, merges in
+dev, which sent them: see
+[Working across environments](#working-across-environments). A CSV doesn't
+carry them: it merges only in the environment it was exported from.
+
 #### Dates and times
 
 Dates and times are stored one way, however they were entered. A date is
@@ -540,10 +547,14 @@ them as you choose, as it does for any View.
 Drop a `.view-package.zip` in the same place. The journey is the same, with one
 more step:
 
-- **Data.** The package's data goes into a **new draft** of the data source you
-  chose — it only adds and updates, never deletes, and nothing is live yet. You
-  see how many entities are new, updated or unchanged, and anything that couldn't
-  be applied.
+- **Data.** Before anything is written, the step says what the data will do in
+  the data source you chose: how many entities and relationships it adds,
+  updates, removes and leaves as they are, what it removes by name, and any row
+  that won't apply. The data then goes into a **new draft** of that data source,
+  so nothing is live yet. It adds and updates; it removes something only when
+  you carry the removals made where the package came from (see below). You see
+  how many entities are new, updated, removed or unchanged, and anything that
+  couldn't be applied.
 - **Match** then checks the View against that draft, so the entities the data just
   brought count as found, and the View goes into the **same draft**. Publish the
   draft, or send it for review, and the View and its data go live together.
@@ -569,18 +580,65 @@ keeps its own id, so importing it again updates it rather than making a copy.
 To promote:
 
 1. In dev, export the View with its data.
-2. In UAT, import the package into the data source with **Update**. Review the
-   draft it makes, then publish it.
-3. Export from UAT and import into prod the same way.
+2. In UAT, import the package into the data source that already has the View.
+   The **Data** step says what it will do there before you start.
+3. If dev deleted something the View held, turn on **Also remove what was
+   deleted in dev** to remove it in UAT too. The switch names the environment
+   the package came from. The step lists what goes, and asks you to confirm when
+   it is a lot.
+4. Review the draft it makes, then publish it, or send it for review.
+5. Export from UAT and import into prod the same way.
 
-Importing the same package again changes only what changed. Some things don't
-travel:
+Importing the same package again changes only what changed.
 
-- **Deletions.** A package only adds and updates. Delete in UAT or prod what
-  you deleted in dev.
-- **What sits above a View's entities.** A package of one View carries what the
-  View places. The containers above them come only with a package of the whole
-  data source.
+**Edits made in the target are kept.** Someone may change an entity in UAT
+after it was promoted. The next promotion then merges instead of overwriting:
+dev's changes since the last promotion apply, and UAT's own changes stay, field
+by field and property by property. If dev and UAT changed the same field
+differently, the entity is listed under **Needs fixing**, naming the field, and
+kept as UAT has it. Change it in UAT, or change it in dev and promote again.
+It merges from the last version the two share: the one the target took with an
+earlier package of the View, or one that arrived in dev from the target. If
+they share none, the package's values are set as they are, and the **Data**
+step says how many entities that applies to.
+
+**Dev's changes arrive as one step.** A promotion is squashed, like
+`git merge --squash`. However many times dev changed an entity, UAT gets one
+step, from its own value to dev's latest, and the whole promotion is one
+published revision. Dev's in-between values, and who made each one and when,
+stay in dev's history.
+
+**What dev deleted.** A package of one View carries what dev deleted of what
+the View held when it was last exported as a package. **Also remove what was
+deleted in dev** is off by default. Turned on, it removes those in the target, with what they
+contain and their relationships, as in dev. It never removes:
+
+- what dev only took out of the View but still has, which other Views may show;
+- what exists only in the target, such as entities added in UAT;
+- anything the target changed since it was promoted. That one is listed under
+  **Needs fixing** and kept, for you to decide.
+
+Every removal is a version, so a draft or a past revision can bring it back.
+
+**The containers above a View's entities.** A package of one View carries the
+containers its entities sit in, up to the top. The target creates any it is
+missing, and leaves alone any it already has, with their own properties and
+place. A target older than this version can't read those rows: it lists them
+under **Needs fixing** and imports the rest.
+
+**Where it came from.** The promotion's draft is named for what it brings, such
+as *Promote: Finance lineage v7 from dev*, and its description says where the
+data came from: the environment, the View and its version, the package file,
+who exported it and when, and the removals it carries. The revision it
+publishes keeps that: the data source's history, and each entity's own history,
+show the draft each published revision came from, with its description. The
+View's own version history
+travels in the package, with each version's author and message.
+
+Some things don't travel:
+
+- **A whole data source's package** only adds and updates. Delete in the
+  target what you deleted in the source.
 - **References to other Views.** A View that reads another View's entities
   needs that View imported too.
 
@@ -588,6 +646,35 @@ To bring in just the View — for example where the data is already there —
 choose **View only** on the File step. Into a data source here, a package of
 several Views brings its data with one of them; import the others from the same
 file with **View only**.
+
+#### Working across environments
+
+An import merges from the last version both sides share. Each exported row
+carries the version its item had when it was exported. Excel, JSON, NDJSON and
+View-package files also carry the versions that arrived with an import where
+the file was made, and a View package carries what the View's earlier packages
+sent. The environment importing it finds the newest it holds. The changes made
+where the file came from apply, the changes made here stay, and a field both
+changed is listed under **Needs fixing**, naming it. Nothing is lost when the
+version found is older than it could be: at worst, a field shows under **Needs
+fixing** that a newer one would have merged.
+
+| How you work | What the import merges from |
+| --- | --- |
+| In one environment, editing exports offline | The version you exported. |
+| Dev to UAT to prod, round after round, as View packages | The version the target took with the View's last package. |
+| On UAT for weeks, then UAT to prod, as a View package | The version prod took with UAT's last package, however many times UAT changed the item since. |
+| Starting over: bringing UAT's or prod's fixes back to dev, as anything but a CSV | The version that last arrived there from dev, however many times it changed since. |
+| Items made separately in each environment, a CSV from elsewhere, or a data file promoted again | Nothing. The file's values are set, and the preview says how many items that applies to. |
+
+Promote with View packages: they remember what they sent. A data file (Excel,
+JSON or NDJSON) merges back where its data came from, but not when sent the same
+way again.
+
+To start a new round, first bring the fixes made in UAT and prod back to dev:
+export the View with its data (or the data alone) there, and import it into dev
+the same way. Dev then holds everything, and the next promotion carries only
+what changes after it.
 
 > **Note:** Moving Views between environments is a preview. If **Export** or
 > **Import view** is missing, your administrator hasn't turned it on

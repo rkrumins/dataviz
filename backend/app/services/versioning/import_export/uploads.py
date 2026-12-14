@@ -34,7 +34,7 @@ import tempfile
 import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Set
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy import and_, or_, select
 
@@ -189,6 +189,23 @@ def record_key(record: Dict[str, Any]) -> str:
     return upload_key(record, RECORD)
 
 
+#: On a package's source, after its record's key: the job reads the package's removals part after
+#: its data (``view_transfer.package.REMOVALS_PART``), as delete rows.
+WITH_REMOVALS = "#removals"
+
+
+def with_removals(source_uri: str) -> str:
+    """``source_uri`` (a package upload's record) read with the package's removals after its data."""
+    return source_uri + WITH_REMOVALS
+
+
+def _split(source_uri: str) -> Tuple[str, bool]:
+    """``(the source's key, whether its removals are read too)``."""
+    if source_uri.endswith(WITH_REMOVALS):
+        return source_uri[:-len(WITH_REMOVALS)], True
+    return source_uri, False
+
+
 def part_size(record: Dict[str, Any], n: int) -> int:
     """How many bytes part ``n`` holds: ``partBytes``, but the last holds what remains."""
     return record["size"] - record["partBytes"] * (record["parts"] - 1) if n == record["parts"] - 1 \
@@ -326,6 +343,7 @@ def expires_at(record: Dict[str, Any]) -> datetime:
 
 def is_archive_source(source_uri: str) -> bool:
     """Whether a job's source is a view package upload: its data is read out of the archive."""
+    source_uri = _split(source_uri)[0]
     return source_uri.startswith(PACKAGE_PREFIX + "/") and source_uri.endswith("/" + RECORD)
 
 
@@ -491,26 +509,30 @@ def _inflate(member, digest) -> bytes:
     return chunk
 
 
-async def _archive_member(store, record: Dict[str, Any]) -> AsyncIterator[bytes]:
-    """An inspected package's data part, inflated as it is read and checked against the checksum
-    and size its inspection recorded: a part changed since (or a damaged copy) fails at the end
-    rather than importing as something else. Its spool goes when the stream ends or is closed."""
-    archive = record["archive"]
+async def _archive_member(store, record: Dict[str, Any], removals: bool = False) -> AsyncIterator[bytes]:
+    """An inspected package's data part — then, with ``removals``, its removals part, on a line
+    of its own — inflated as it is read and checked against the checksum and size its inspection
+    recorded: a part changed since (or a damaged copy) fails at the end rather than importing as
+    something else. Its spool goes when the stream ends or is closed."""
+    members = [record["archive"]] + ([record["removals"]] if removals and record.get("removals") else [])
     path = await spool(store, record)
     try:
         zf = await asyncio.to_thread(zipfile.ZipFile, path)
         try:
-            member = await asyncio.to_thread(zf.open, archive["member"])
-            try:
-                digest, size = hashlib.sha256(), 0
-                while chunk := await asyncio.to_thread(_inflate, member, digest):
-                    size += len(chunk)
-                    yield chunk
-            finally:
-                await asyncio.to_thread(member.close)
-            if (f"{HASH_PREFIX}{digest.hexdigest()}", size) != (archive["sha256"], archive["bytes"]):
-                raise ValueError("The package's data isn't what was checked when it was uploaded. "
-                                 "Upload the file again.")
+            for n, archive in enumerate(members):
+                if n:
+                    yield b"\n"                 # the data's last line may have no line end
+                member = await asyncio.to_thread(zf.open, archive["member"])
+                try:
+                    digest, size = hashlib.sha256(), 0
+                    while chunk := await asyncio.to_thread(_inflate, member, digest):
+                        size += len(chunk)
+                        yield chunk
+                finally:
+                    await asyncio.to_thread(member.close)
+                if (f"{HASH_PREFIX}{digest.hexdigest()}", size) != (archive["sha256"], archive["bytes"]):
+                    raise ValueError("The package's data isn't what was checked when it was uploaded. "
+                                     "Upload the file again.")
         finally:
             await asyncio.to_thread(zf.close)
     finally:
@@ -520,13 +542,15 @@ async def _archive_member(store, record: Dict[str, Any]) -> AsyncIterator[bytes]
 async def open_source(store, source_uri: str) -> AsyncIterator[bytes]:
     """An import's file as one stream: a single object, a completed upload's parts in order, or an
     inspected package upload's data part. Close it (``contextlib.aclosing``) when stopping early:
-    a package's spool goes then, not whenever the stream is collected."""
+    a package's spool goes then, not whenever the stream is collected. A package's source read
+    :func:`with_removals` yields its removals part after its data."""
+    source_uri, removals = _split(source_uri)
     if not source_uri.endswith("/" + RECORD):
         async for chunk in store.open_stream(source_uri):
             yield chunk
         return
     record = await read_record(store, source_uri)
-    chunks = _archive_member(store, record) if record.get("archive") else _parts(store, record)
+    chunks = _archive_member(store, record, removals) if record.get("archive") else _parts(store, record)
     async with contextlib.aclosing(chunks):
         async for chunk in chunks:
             yield chunk
@@ -534,9 +558,11 @@ async def open_source(store, source_uri: str) -> AsyncIterator[bytes]:
 
 async def source_size(store, source_uri: str) -> int:
     """How many bytes :func:`open_source` will yield."""
+    source_uri, removals = _split(source_uri)
     if source_uri.endswith("/" + RECORD):
         record = await _json(store, source_uri) or {}
-        return int((record.get("archive") or {}).get("bytes") or record.get("size") or 0)
+        extra = int((record.get("removals") or {}).get("bytes") or 0) + 1 if removals and record.get("removals") else 0
+        return int((record.get("archive") or {}).get("bytes") or record.get("size") or 0) + extra
     return (await store.stat(source_uri)).size
 
 
