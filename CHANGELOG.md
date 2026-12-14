@@ -9,6 +9,51 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — The app works behind a transaction pooler
+
+Behind a transaction-mode pooler (PgBouncer, or Cloud SQL's managed pooling, with
+`DB_POOLER_MODE=transaction`), some of the app's connections were refused, and some left a lock or
+a setting on a pooled server connection for other clients to find. Each case was reproduced
+through PgBouncer 1.22 in transaction mode before its fix.
+
+### Fixed
+
+- **Reads of a versioned graph connect.** The route engine, which every such read goes through,
+  set its 2 s statement limit at connect, and PgBouncer refuses that (`unsupported startup
+  parameter: statement_timeout`). Behind a pooler it now sets the limit inside each transaction.
+- **The read-only pools connect, and with them the readiness probe.** They set
+  `default_transaction_read_only` at connect, which PgBouncer refuses too, so a pod behind a
+  default PgBouncer never became ready. Behind a pooler each of their transactions now begins
+  read only.
+- **Job lease renewals from several workers don't collide.** The lease keeper kept asyncpg's
+  prepared statements. With three workers renewing at once, two failed with `prepared statement
+  "__asyncpg_stmt_…" already exists`, one of them on every renewal.
+- **The change-list build lock is released.** It was a session's lock, taken and released in
+  different transactions, so the release could go to another server connection: 6 of 20 locks
+  stayed held, and the next build of that change list waited up to 90 s. It is now held in a
+  transaction kept open until the build ends.
+- **The heads-identity upkeep leaves no setting behind.** It set a session lock timeout of 5 s,
+  which stayed on the server connection: 2,067 of 2,432 other sessions ran with it during the
+  upkeep. Behind a pooler, each statement that needs the limit sets it for its own transaction.
+
+CI's versioning end-to-end job runs these cases through a PgBouncer in transaction mode.
+
+### Upgrading
+
+- **Run migrations on a direct connection,** not through the pooler. The upgrade job holds a
+  session-level advisory lock for the whole upgrade, and one migration sets a session lock
+  timeout. The Helm upgrade job reads the app's `MANAGEMENT_DB_URL`, so point it at the
+  instance's direct address ([scaling guide](docs/SCALING_CONCURRENT_USERS.md) §4.8).
+
+### Known limitations
+
+- **A graph request holds up to three of the pooler's server connections at once.** It holds its
+  data-source read's transaction for the whole request, and takes connections from other pools
+  while it does. Behind PgBouncer with a pool of 20, 40 concurrent canvas reads took 32 s at the
+  median, and some failed with 503; on direct connections the same reads took 0.4 s. Size the
+  pooler's pool for three server connections per concurrent graph request (scaling guide §4.5).
+- **Tested against PgBouncer only,** not against Cloud SQL Managed Connection Pooling.
+
 ## [Unreleased] — An import window's reads stay fast in a partition many graphs share
 
 An import's read of each window's current heads took 5 to 10 s, where it takes well under a

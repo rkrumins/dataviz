@@ -65,6 +65,16 @@ def get_engine() -> AsyncEngine:
     return _engine
 
 
+def behind_pooler() -> bool:
+    """Whether the store is reached through a transaction or statement pooler (``DB_POOLER_MODE``,
+    as the app's own engine reads it). Such a pooler lends a server connection for one transaction
+    at a time, so nothing may outlive a transaction on one (a kept statement, a session's setting or
+    lock), and it may refuse a setting sent at connect."""
+    from backend.app.db.engine import _pooler_disables_prepared_statements
+
+    return _pooler_disables_prepared_statements()
+
+
 def _planning_args(url: str) -> dict:
     """The connect arguments that have each run of a statement planned for its values.
 
@@ -73,14 +83,11 @@ def _planning_args(url: str) -> dict:
     takes every graph for their average, a few rows: it read a big graph's heads for a window's ids
     as a walk of the branch's every head, 5–10 s a window. So each connection sets
     ``plan_cache_mode`` (``GRAPHVER_PLAN_CACHE_MODE``; ``auto`` leaves it to Postgres). Behind a
-    transaction or statement pooler (``DB_POOLER_MODE``, as the app's own engine reads it), asyncpg
-    keeps no statement instead: each run is parsed and planned anew, and the pooler, which may
-    refuse a setting at connect, is sent none."""
-    from backend.app.db.engine import _pooler_disables_prepared_statements
-
+    pooler (:func:`behind_pooler`), asyncpg keeps no statement instead: each run is parsed and
+    planned anew, and the pooler is sent no setting."""
     if not url.startswith("postgresql+asyncpg"):
         return {}
-    if _pooler_disables_prepared_statements():
+    if behind_pooler():
         return {"statement_cache_size": 0}
     if config.PLAN_CACHE_MODE == "auto":
         return {}
@@ -135,17 +142,27 @@ async def graphver_session() -> AsyncGenerator[AsyncSession, None]:
             logger.warning("%d after-commit step(s) skipped: the task was cancelled", len(committed))
 
 
+#: How long a statement on the route engine may run, in milliseconds.
+_ROUTE_STATEMENT_MS = "2000"
+
+
 def get_route_engine() -> AsyncEngine:
     """The small engine of its own for the lookups that route every read of a versioned graph — its
     pin, its watermark, its main branch: apart from the pool that reads and writes graphs
     (:func:`get_engine`), so reads that fill that pool (a large graph read from Postgres) can't take
     routing, and so every other graph's reads, down with them. Each statement on it is cut off past
-    two seconds: a lookup that slow fails fast rather than queue requests behind it."""
+    two seconds: a lookup that slow fails fast rather than queue requests behind it. Behind a pooler,
+    which refuses that setting at connect, each session sets it for its own transaction instead
+    (:func:`graphver_route_session`)."""
     global _route_engine
     if _route_engine is None:
         url = config.graphver_db_url()
-        connect_args = ({"server_settings": {"statement_timeout": "2000"}}
-                        if url.startswith("postgresql+asyncpg") else {})
+        if not url.startswith("postgresql+asyncpg"):
+            connect_args = {}
+        elif behind_pooler():
+            connect_args = {"statement_cache_size": 0}
+        else:
+            connect_args = {"server_settings": {"statement_timeout": _ROUTE_STATEMENT_MS}}
         _route_engine = create_async_engine(
             url,
             pool_size=config.ROUTE_POOL_SIZE,
@@ -170,6 +187,8 @@ async def graphver_route_session() -> AsyncGenerator[AsyncSession, None]:
             autoflush=False, autocommit=False)
     session = _route_session_factory()
     try:
+        if behind_pooler():
+            await session.execute(_SET_STATEMENT_TIMEOUT, {"ms": _ROUTE_STATEMENT_MS})
         yield session
         await asyncio.shield(session.commit())
     except BaseException:
