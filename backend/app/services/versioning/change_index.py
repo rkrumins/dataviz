@@ -645,8 +645,9 @@ class TreeHierarchy:
     """An origin's changes grouped as the Changes tree shows them (``DiffSummaryResponse`` and its
     children), from its :class:`ChangeTree` — no payload. Changed entities nest under their
     containers, up to a top-level one; a change with no container is bucketed by its type, and a
-    relationship by its type (a bucket of one shows as that entity); containment links are
-    structure, counted but not rows. A container counts the changed entities under it. The rows
+    relationship by its type (a bucket of one shows as that entity); a containment link is
+    structure, counted but not a row, when its child changed too — one whose child did not is a
+    row, as a relationship is. A container counts the changed entities under it. The rows
     carry no before and after: the caller reads those for the page it serves."""
 
     def __init__(self, tree: ChangeTree):
@@ -676,7 +677,9 @@ class TreeHierarchy:
             else:
                 self.buckets.setdefault("type:" + (self.type_of(eid) or "Other"), []).append(eid)
         for e in index.entries:
-            if e.kind == "edge" and not e.structural:
+            # A containment link is structure when its child changed too; one whose child did not
+            # (links filed alone, a move) is a row, as the commit tree shows it.
+            if e.kind == "edge" and not (e.structural and e.tgt in self.changed):
                 self.buckets.setdefault("edge:" + (e.type or "Relationship"), []).append(e.entity_id)
         for key in list(self.buckets):
             if len(self.buckets[key]) == 1:

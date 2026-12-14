@@ -52,6 +52,9 @@ class _Versioning:
                        "actor": "u1", "createdAt": "2026-10-31T17:42:00+00:00"}})
         return _summary(origin)
 
+    async def entity_id_named(self, *, graph_id, branch_id, name, kind=None):
+        return {"urn:li:n7": "n7"}.get(name, name)        # an imported node: its id is not its urn
+
     async def changes_inside(self, **kw):
         _Versioning.calls.append(("inside", kw))
         if _Versioning.busy:
@@ -197,6 +200,12 @@ async def test_one_entry_before_and_after(test_client, versioning):
     assert r.status_code == 200, r.text
     assert r.json() == {"entityId": "n7", "kind": "node", "status": "modified",
                         "before": {"name": "a"}, "after": {"name": "b"}}
+    assert versioning.calls[0][1]["entity_id"] == "n7"
+
+
+async def test_an_entry_asked_by_the_name_the_canvas_uses(test_client, versioning):
+    r = await test_client.get(f"{BASE}/diff/entries/urn:li:n7", params={"branchId": "br_d"})
+    assert r.status_code == 200, r.text
     assert versioning.calls[0][1]["entity_id"] == "n7"
 
 

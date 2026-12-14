@@ -3488,6 +3488,7 @@ async def get_entity_history(
     being viewed, never another user's. Each says what it changed, property by property."""
     await _assert_line_readable(svc, graph_id, branch_id, viewer)
     with _domain_errors():
+        entity_id = await svc.entity_id_named(graph_id=graph_id, branch_id=branch_id, name=entity_id, kind=kind)
         try:
             page = await entity_history_page(
                 svc, graph_id=graph_id, entity_id=entity_id, branch_id=branch_id, scope=scope,
@@ -3519,6 +3520,7 @@ async def get_entity_revision(
     draft being viewed."""
     await _assert_line_readable(svc, graph_id, branch_id, viewer)
     with _domain_errors():
+        entity_id = await svc.entity_id_named(graph_id=graph_id, branch_id=branch_id, name=entity_id, kind=kind)
         revision = await entity_revision(svc, graph_id=graph_id, entity_id=entity_id,
                                          version_id=version_id, branch_id=branch_id, kind=kind)
     if revision is None:
@@ -3544,6 +3546,7 @@ async def get_entity_summary(
     and optimistic-concurrency token. Bounded: a few index lookups, never the whole history."""
     await _assert_line_readable(svc, graph_id, branch_id, viewer)
     with _domain_errors():
+        entity_id = await svc.entity_id_named(graph_id=graph_id, branch_id=branch_id, name=entity_id, kind=kind)
         summary = await entity_summary(svc, graph_id=graph_id, entity_id=entity_id, branch_id=branch_id,
                                        kind=kind, include_value=include == "value")
     await _attach_user_names(session, [e for e in (summary["created"], summary["updated"]) if e],
@@ -3959,6 +3962,7 @@ async def get_change_entry(
     person opened."""
     origin = _change_origin(branch_id, from_seq, to_seq)
     with _domain_errors():
+        entity_id = await svc.entity_id_named(graph_id=graph_id, branch_id=origin.branch_id, name=entity_id)
         return await svc.change_entry(graph_id=graph_id, origin=origin, entity_id=entity_id,
                                       viewer=viewer)
 
