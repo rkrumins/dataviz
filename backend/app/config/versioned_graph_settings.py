@@ -1216,6 +1216,135 @@ _UPDATES = (
                      "GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE"),
         ),
     ),
+    Setting(
+        key="updates.loadMethod",
+        category="updates",
+        label="Load whole versions with",
+        kind="choice",
+        default=Default("bulk_then_cypher", "GRAPHVER_PROJECTION_LOAD_METHOD",
+                        "PROJECTION_LOAD_METHOD"),
+        scopes=_P,
+        takes_effect=("next_pass", "Loads started after the change, once the worker reads its "
+                                   "settings again, which it does within seconds."),
+        question="How should a graph's whole version be written into a new copy?",
+        section="large",
+        choices=(
+            Choice(
+                id="bulk_then_cypher", title="GRAPH.BULK, then Cypher",
+                short="Fastest, with a fallback",
+                promise=("Writes the whole version into a new, empty copy with the graph store's "
+                         "bulk loader. If the graph store refuses the bulk loader, writes the same "
+                         "copy with ordinary statements instead."),
+                effects={"update_speed": ("better", "The fastest way to load a whole version."),
+                         "availability": ("better", "The graph store is busy for under a second "
+                                                    "of the load, so other graphs barely notice "
+                                                    "it.")},
+                good_for="Most platforms: the fastest load the graph store accepts.",
+            ),
+            Choice(
+                id="bulk", title="GRAPH.BULK only", short="Bulk loader, else merge",
+                promise=("Writes with the graph store's bulk loader only. If the graph store "
+                         "refuses it, that version is merged in item by item, as before, and the "
+                         "graph shows why."),
+                effects={"update_speed": ("same", "As fast as the first choice while the bulk "
+                                                  "loader is accepted; a refused load merges, "
+                                                  "the slowest way.")},
+                good_for="Seeing at once when the graph store stops accepting the bulk loader.",
+            ),
+            Choice(
+                id="cypher", title="Cypher only", short="Statements into a new copy",
+                promise=("Writes the whole version into a new, empty copy with ordinary statements, "
+                         "never the bulk loader."),
+                effects={"update_speed": ("worse", "Slower than the bulk loader, faster than "
+                                                   "merging."),
+                         "availability": ("worse", "The graph store is busy for about a fifth of "
+                                                   "the load.")},
+                good_for="Graph stores that don't accept the bulk loader.",
+            ),
+            Choice(
+                id="merge", title="Merge as before", short="Item by item",
+                promise=("Merges a whole version into the copy item by item, as every smaller "
+                         "update is merged: the slowest way, and how whole versions were loaded "
+                         "before this setting."),
+                effects={"update_speed": ("worse", "The slowest way to load a whole version."),
+                         "availability": ("worse", "The graph store is busy for about a quarter "
+                                                   "of the load, the longest of the four.")},
+                good_for="Turning the faster loads off while a problem with them is looked into.",
+            ),
+        ),
+        guidance=Guidance(
+            summary=("How the worker writes a graph's whole version into a new copy: with the graph "
+                     "store's bulk loader, with ordinary statements, or by merging item by item."),
+            means=("When a graph's copy holds nothing readers can use (its first load, a reload "
+                   "after unloading, or a copy holding only the graph's empty first version), or a "
+                   "new-version build makes its copy from the database, the worker writes the "
+                   "graph's whole published version into a new, empty copy. The bulk loader sends "
+                   "the version in large batches and is the fastest; ordinary statements are "
+                   "slower, but every graph store accepts them; merging item by item is the "
+                   "slowest. Readers read from the database until the copy is written, then from "
+                   "the graph store. Copies that readers are using are still updated by merging "
+                   "only what changed. A load that fails is dropped, and the next attempt starts "
+                   "again; after two failed attempts the graph's whole version is merged instead."),
+            effects=(
+                Effect("update_speed", "GRAPH.BULK, then Cypher, and GRAPH.BULK only: a whole "
+                                       "version lands in about a third of the time merging "
+                                       "takes; Cypher only, in about two thirds.",
+                       "Merge as before: a whole version is merged item by item, the slowest "
+                       "way.", "high", "better"),
+                Effect("availability", "The bulk loader keeps the graph store busy for under a "
+                                       "second of a load, so other graphs on it barely notice it.",
+                       "Cypher only keeps it busy for about a fifth of the load, and Merge as "
+                       "before for about a quarter of a load three times as long.", "medium",
+                       "better"),
+            ),
+            change_when=(
+                "Graphs read from the database for long after a first load, a reload or a large "
+                "update: keep GRAPH.BULK, then Cypher.",
+                "The graph store doesn't accept the bulk loader: choose Cypher only, so loads stop "
+                "trying it first.",
+                "A loaded copy differs from the database: choose Merge as before while it's looked "
+                "into.",
+            ),
+            recommended=Recommendation(
+                "bulk_then_cypher", "The fastest load the graph store accepts: the bulk loader, "
+                                    "else ordinary statements."),
+            risk="low",
+            risk_note=("Merge as before is several times slower for a whole version, and readers "
+                       "read from the database until it lands. GRAPH.BULK only merges a version "
+                       "the graph store refuses to load in bulk."),
+            symptoms=("Graphs read from the database for long after a large update",
+                      "Loading a graph takes too long"),
+            example=lambda values, facts: {
+                "bulk": ("A whole version is written into a new copy with the graph store's bulk "
+                         "loader; if the graph store refuses it, the version is merged item by "
+                         "item."),
+                "cypher": ("A whole version is written into a new copy with ordinary statements."),
+                "merge": "A whole version is merged into the copy item by item.",
+            }.get(_v(values, "updates.loadMethod"),
+                  "A whole version is written into a new copy with the graph store's bulk loader, "
+                  "or with ordinary statements if the graph store refuses it."),
+            evidence=(
+                "bulk_load.load_main reads main's head in one REPEATABLE READ snapshot (the "
+                "entity_heads join), builds items with the seed's builders and rules, and writes a "
+                "fresh key with GRAPH.BULK (calls of about 32 MB) or Cypher CREATE (batches of "
+                "5,000), then makes the urn indexes and waits for them. projection."
+                "_project_graph_locked loads in bulk only where the key serves no reader "
+                "(_may_load: from <= 1, holding <= 1 version, nothing quarantined, fewer than 2 "
+                "failed passes), and _build_seed loads a beside build's raw phase. Under 'bulk' a "
+                "refused load merges the version, with a note in the key's meta so a resumed merge "
+                "isn't restarted; 'merge' keeps the seed and catch-up paths. Only the projection "
+                "worker loads in bulk (FalkorProjector(bulk_loads=True)); a web process's inline "
+                "pass leaves the load to it. Measured at 1M nodes + 1M "
+                "relationships on 4 CPUs, a key holding only genesis to serving the version "
+                "(bulk_bench, one pass each): GRAPH.BULK 98.8 s (FalkorDB busy 0.5 s, worker CPU "
+                "73 s, peak 539 MB), Cypher CREATE 189.1 s (37.7 s, 90 s, 335 MB), merging 284.6 s "
+                "(69.2 s, 155 s, 225 MB); every key matched Postgres. One load runs at a time in a "
+                "worker process (_take_load_slot); another waits about 15 s, not counted a "
+                "failure."),
+            aliases=("bulk load", "GRAPH.BULK", "Cypher", "hydration", "load method",
+                     "first load", "GRAPHVER_PROJECTION_LOAD_METHOD"),
+        ),
+    ),
 )
 
 # ---------------------------------------------------------------------------------------------

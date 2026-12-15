@@ -312,6 +312,10 @@ NOTES: dict[str, tuple[str, str | None]] = {
         "Rows each page of a full seed's deep verify, and of an on-demand reconcile's, reads from FalkorDB, from 1,000 to 100,000. Each page sorts the whole key again, so larger pages finish the verify sooner and hold more rows in memory.",
         None,
     ),
+    "GRAPHVER_PROJECTION_LOAD_METHOD": (
+        "How the projection worker writes a graph's whole published version into a fresh FalkorDB key, where the key serves no reader (a first load, a reload, a key holding only genesis) or a beside build seeds from Postgres: `bulk_then_cypher` (GRAPH.BULK, then Cypher CREATE if FalkorDB refuses it), `bulk` (GRAPH.BULK; a refusal merges the version), `cypher` (Cypher CREATE only) or `merge` (the seed and catch-up paths, item by item). A system administrator overrides it live: Admin → Versioned graphs → Settings → Updates & loading (`updates.loadMethod`).",
+        None,
+    ),
     "GRAPHVER_READ_STATEMENT_TIMEOUT_MS": (
         "The most one read of a versioned graph from Postgres may take (while FalkorDB holds no version of it); past it the read answers 503 and is retried. A system administrator overrides it live: Admin → Versioned graphs → Settings → Database reads (`database.readTimeoutMs`).",
         None,
@@ -795,6 +799,7 @@ PROMOTED: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "GRAPHVER_PROJECTION_LOOKAHEAD": ("updates.readAhead", "Updates & loading", ("platform",)),
     "GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE": ("updates.checkPageSize", "Updates & loading",
                                              ("platform",)),
+    "GRAPHVER_PROJECTION_LOAD_METHOD": ("updates.loadMethod", "Updates & loading", ("platform",)),
 }
 
 

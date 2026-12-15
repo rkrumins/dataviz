@@ -1579,6 +1579,8 @@ async def lifespan(_app: FastAPI):
                     on_rollups_stale=make_rollup_rebuild_hook(
                         lambda: getattr(_app.state, "aggregation_service", None)),
                     on_projected=after_projection,
+                    # The worker's projector: loads a key that serves no reader in bulk.
+                    bulk_loads=True,
                 ),
                 make_registry_graph_factory(),
                 lanes=_vcfg.worker_lanes(),

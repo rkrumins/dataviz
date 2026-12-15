@@ -486,6 +486,79 @@ def _phase_of(from_seq: int, status: str, served: Optional[int], published: bool
 #: the SET always mutates and a WAIT always has a fresh write to wait for.
 _MARKER_WRITE = "MERGE (m:_GVProjMeta {id: 'meta'}) SET m.seq = $seq, m.epoch = $epoch"
 
+#: A load refused under ``updates.loadMethod`` "GRAPH.BULK only" is merged as before, from nothing,
+#: a page at a time. The version it was refused for is written into the key's metadata first, so a
+#: pass that resumes that merge carries it on rather than load again, which would drop what it
+#: wrote. Cleared once the merge publishes.
+_LOAD_REFUSED_WRITE = "MERGE (m:_GVProjMeta {id: 'meta'}) SET m.loadRefused = $to"
+_LOAD_REFUSED_READ = "MATCH (m:_GVProjMeta {id: 'meta'}) RETURN m.loadRefused"
+_LOAD_REFUSED_CLEAR = "MATCH (m:_GVProjMeta {id: 'meta'}) SET m.loadRefused = NULL"
+#: Failed passes in a row (``failed_attempts``) after which a key is merged rather than loaded.
+_LOAD_TRIES = 2
+#: One load at a time in a process (:func:`_take_load_slot`): a load is Python's work, on one core
+#: whatever runs beside it, and holds its graph's node map and the call it builds — about 420 MB
+#: at a million nodes and a million relationships (doc 09). A second at the same time would finish
+#: no sooner and need as much memory again. The pass holding the slot, by its task; given back as
+#: it ends.
+_LOAD_HOLDER: Optional["asyncio.Task"] = None
+#: How soon a pass, or a build, whose load waits for the slot is asked again.
+_LOAD_WAIT_SECS = 15
+_LOAD_WAITING = "Waiting for another graph's load in this worker to finish"
+
+
+def _take_load_slot() -> bool:
+    """Whether this pass may load now: True once it holds its process's load slot, taking it when
+    free (or held by a pass that has ended)."""
+    global _LOAD_HOLDER
+    me = asyncio.current_task()
+    if _LOAD_HOLDER is None or _LOAD_HOLDER is me or _LOAD_HOLDER.done():
+        _LOAD_HOLDER = me
+        return True
+    return False
+
+
+def _give_load_slot() -> None:
+    """The load slot back, if this pass holds it."""
+    global _LOAD_HOLDER
+    if _LOAD_HOLDER is not None and _LOAD_HOLDER is asyncio.current_task():
+        _LOAD_HOLDER = None
+
+
+def _load_wait_until() -> str:
+    return (datetime.now(timezone.utc) + timedelta(seconds=_LOAD_WAIT_SECS)).isoformat()
+
+
+def _may_load(*, owned: bool, from_seq: int, to_seq: int, holds: Optional[int],
+              quarantined: bool, failed: int) -> bool:
+    """Whether a pass may load its key in bulk rather than merge into it: a key the platform owns
+    that no reader reads — it holds no version past the empty first one (``holds``: the version it
+    serves; a first load, a copy holding only genesis, one unloaded or lost) — with a version to
+    load, nothing quarantined to retry, and fewer than ``_LOAD_TRIES`` failed passes in a row,
+    after which it merges, as before."""
+    return (owned and to_seq > 1 and from_seq <= 1 and (holds or 0) <= 1 and not quarantined
+            and failed < _LOAD_TRIES)
+
+
+async def load_method() -> str:
+    """How whole versions are loaded (``updates.loadMethod`` as saved now; ``bulk_load.METHODS``)."""
+    from backend.app.services.settings import effective as settings_now
+
+    from . import bulk_load
+
+    await settings_now.refresh()
+    method = settings_now.value("updates.loadMethod")
+    return method if method in bulk_load.METHODS else "merge"
+
+
+async def _load_refused(client) -> Optional[int]:
+    """The version a load was refused for, as the key's metadata records it."""
+    try:
+        res = await _q(client, _LOAD_REFUSED_READ, timeout_ms=_READ_TIMEOUT_MS, read_only=True)
+    except Exception:                                    # a key out of reach or not there: none
+        return None
+    rows = getattr(res, "result_set", None) or []
+    return int(rows[0][0]) if rows and rows[0][0] is not None else None
+
 
 async def _write_marker(client, seq: int, epoch: int) -> Optional[str]:
     """Write a publishing pass's marker. With ``PROJECTION_WAIT_REPLICAS`` set, WAIT for it on
@@ -1319,8 +1392,13 @@ class FalkorProjector:
         ] = None,
         on_rollups_stale: Optional[Callable[[str], Awaitable[None]]] = None,
         on_projected: Optional[Callable[[str], Awaitable[None]]] = None,
+        bulk_loads: bool = False,
     ):
         self._client = graph_client_factory
+        # Whether this projector loads a key that serves no reader in bulk (``bulk_load``,
+        # ``updates.loadMethod``): the versioning worker's does; a web process's inline passes
+        # merge, and leave such a load to the worker (``loads_in_bulk``).
+        self._bulk_loads = bulk_loads
         self._session = session_factory
         self._svc = GraphVersioningService(session_factory)
         self._batch = batch_size or config.PROJECTION_BATCH_SIZE
@@ -1377,6 +1455,105 @@ class FalkorProjector:
         # long-lived reader must drop its old one (graph_generation).
         from backend.app.providers.graph_generation import bump_graph_generation
         await bump_graph_generation(name, reason="projection cache drop")
+
+    async def _drop_for_load(self, client, name: str, provider_id: Optional[str]) -> None:
+        """``GRAPH.DELETE`` a key no reader reads, for a load into it (as :meth:`drop_graph`); a
+        key that isn't there is already what the load needs."""
+        try:
+            await client.delete()
+        except Exception as exc:
+            if "empty key" not in str(exc).lower():
+                raise
+        _URN_INDEXED.difference_update(
+            {k for k in _URN_INDEXED if k[0] == provider_id and k[1] == name})
+        from backend.app.providers.graph_generation import bump_graph_generation
+        await bump_graph_generation(name, reason="projection load")
+
+    async def _load_method(self) -> str:
+        """``updates.loadMethod`` for this projector's passes: ``merge`` when it doesn't load in
+        bulk (``bulk_loads``)."""
+        return await load_method() if self._bulk_loads else "merge"
+
+    async def loads_in_bulk(self, graph_id: str) -> bool:
+        """Whether the graph's next pass would load its key in bulk in the versioning worker,
+        whose projector does (``bulk_loads``): a web process leaves that pass to the worker
+        rather than merge the whole version itself."""
+        if await load_method() == "merge":
+            return False
+        async with self._session() as s:
+            ps = await s.get(ProjectionStateORM, graph_id)
+            graph = await s.get(GraphORM, graph_id)
+        if ps is None or graph is None:
+            return False
+        return _may_load(owned=bool(ps.owns_falkor_graph), from_seq=ps.projected_commit_seq,
+                         to_seq=max(ps.target_commit_seq, graph.main_head_commit_seq),
+                         holds=getattr(ps, "served_commit_seq", None),
+                         quarantined=getattr(ps, "quarantine_next_at", None) is not None,
+                         failed=int(getattr(ps, "failed_attempts", 0) or 0))
+
+    async def _wait_for_load_slot(self, graph_id: str, epoch: int, from_seq: int,
+                                  method: str) -> Dict[str, object]:
+        """A pass whose load waits for another graph's, running in this process
+        (:func:`_take_load_slot`): it writes nothing, isn't counted a failure, and is asked again
+        shortly (``next_retry_at``), its place among the worker's passes free meanwhile."""
+        from backend.app.jobs.metrics import increment
+
+        retry_at = _load_wait_until()
+        async with self._session() as s:
+            await s.execute(
+                update(ProjectionStateORM)
+                .where(ProjectionStateORM.graph_id == graph_id, ProjectionStateORM.epoch == epoch)
+                .values(next_retry_at=retry_at)
+                .execution_options(synchronize_session=False))
+        increment("graphver_projection_loads_total", method=method, outcome="waiting")
+        return {"projected": from_seq, "applied": 0, "noop": True, "skipped": "load_waiting",
+                "retryAt": retry_at}
+
+    async def _load(self, client, graph_id: str, main_id: str, name: str,
+                    provider_id: Optional[str], method: str, level_map):
+        """Load main's head into ``name`` in bulk (``bulk_load.load_main``, by ``method``): the
+        key dropped first, and again by the load if it stops, so nothing half-written is left;
+        then its urn indexes, made and waited on until FalkorDB uses them. Returns what it
+        loaded and None, or None and why the load was refused: the caller merges as before."""
+        from backend.app.jobs.metrics import increment
+
+        from . import bulk_load
+
+        async def drop() -> None:
+            await self._drop_for_load(client, name, provider_id)
+
+        await drop()
+        async with self._session() as s:
+            total = await self._live_count(s, graph_id, main_id)
+        progress = self._progress_writer(graph_id, total) if total else None
+        try:
+            loaded = await bulk_load.load_main(
+                client, self._session, name=name, graph_id=graph_id, main_id=main_id,
+                level_map=level_map, method=method, drop=drop, progress=progress)
+        except bulk_load.LoadRefused as exc:
+            increment("graphver_projection_loads_total", method=method, outcome="refused")
+            logger.warning("projection of %s: the load was refused (%s); merging as before",
+                           graph_id, exc)
+            return None, f"The load was refused, so the version was merged instead: {exc}"[:500]
+        except BaseException:
+            increment("graphver_projection_loads_total", method=method, outcome="failed")
+            raise
+        labels = sorted(loaded.labels)
+        try:
+            await ensure_urn_indexes(client, labels, strict=True, wait=True)
+        except BaseException:
+            # A key whose indexes can't be made serves no one: drop it rather than hold the
+            # graph's memory until the next pass, which loads again.
+            increment("graphver_projection_loads_total", method=loaded.method, outcome="failed")
+            await bulk_load._shielded(drop)
+            raise
+        _URN_INDEXED.update((provider_id, name, lbl) for lbl in labels)
+        increment("graphver_projection_loads_total", method=loaded.method, outcome="loaded")
+        logger.info("projection of %s: loaded version %d into '%s' with %s in %.1f s: %d node(s), "
+                    "%d relationship(s), %d call(s)%s", graph_id, loaded.seq, name, loaded.method,
+                    loaded.seconds, loaded.nodes, loaded.edges, loaded.calls,
+                    f"; GRAPH.BULK refused: {loaded.fallback}" if loaded.fallback else "")
+        return loaded, None
 
     async def forget_cursor(self, graph_id: str) -> None:
         """Clear the pass cursor in a graph's key, so its next pass projects from the start: an
@@ -1682,6 +1859,7 @@ class FalkorProjector:
             try:
                 return await self._project_graph_locked(graph_id, respect_backoff=respect_backoff)
             finally:
+                _give_load_slot()        # however the pass ended, its load is done
                 _end_open_update()       # failed, cancelled, held back or superseded: no progress
                 _PASS_UPDATE.reset(update)
                 _PASS_HELD.reset(held)
@@ -1965,6 +2143,8 @@ class FalkorProjector:
             served = getattr(ps, "served_commit_seq", None)
             # The passes before this one that failed in a row under pressure (the escalation's).
             pressure_failures = getattr(ps, "pressure_failures", 0)
+            # Failed passes in a row: a key a load keeps failing on is merged instead.
+            failed_before = int(getattr(ps, "failed_attempts", 0) or 0)
             name = ps.falkor_graph_name or self.default_graph_name(graph_id)
             provider_id = ps.falkor_provider    # pinned instance; None → env default
             owned = bool(ps.owns_falkor_graph)  # how the verify counts it (falkor_counts)
@@ -2026,10 +2206,18 @@ class FalkorProjector:
                 return {"projected": from_seq, "applied": 0, "noop": True, "skipped": "bootstrapping"}
         if build is not None:
             return await self._advance_candidate(graph_id)
+        # A key that serves no reader is loaded in bulk, in place (``_may_load``): with nothing to
+        # keep serving, no second key either.
+        method = await self._load_method()
+        may_load = method != "merge" and _may_load(
+            owned=owned, from_seq=from_seq, to_seq=to_seq, holds=served,
+            quarantined=quarantine_next_at is not None, failed=failed_before)
+        if may_load and not _take_load_slot():
+            return await self._wait_for_load_slot(graph_id, seen_epoch, from_seq, method)
         # A large window of a graph that reads ``beside`` is built in a second key while this one
         # keeps serving its version whole (``candidates.wanted``); a smaller one, or one already
         # part-written in place, is written here as it always was.
-        if (from_seq > 0 and owned and idle and not window_in_flight
+        if (from_seq > 0 and owned and idle and not window_in_flight and not may_load
                 and await self._queue_build(graph_id, graph, own_mode, seen_epoch, name,
                                             provider_id, from_seq, to_seq)):
             return await self._advance_candidate(graph_id)
@@ -2079,6 +2267,12 @@ class FalkorProjector:
         cursor: Optional[_Cursor] = None
         changes, structural, retypes, rekeys, rollup_pairs = ([], [], [], []), False, [], [], None
         superseded = False
+        # The whole version written into the key, by a load (``bulk``) or by a merge from nothing
+        # (a full replay, or a merge that took over from a refused load): verified whole, and its
+        # summaries handed to the batch job, as a full replay's are.
+        full, bulk = from_seq <= 0, False
+        load_info: Optional[Dict[str, object]] = None
+        load_note: Optional[str] = None
         try:
             # Inside the try: the factory does a real Postgres provider lookup + FalkorDB handle
             # build (a genuine suspension point), so a cancellation here must ALSO reset the
@@ -2089,18 +2283,30 @@ class FalkorProjector:
             # Read first, before any GRAPH.QUERY below makes the key again. A key that last
             # published before served_commit_seq existed holds the version its marker names: the
             # rebuild serves that meanwhile, not Postgres.
+            holds = served                             # the version the key holds whole, if any
             if from_seq <= 0:
                 exists, marker_seq = await read_projection_marker(client)
                 if exists is False:
                     await self._forget_served(graph_id, mine)
+                    holds = None
                 elif served is None and marker_seq is not None and marker_seq > 1:
                     await self._restore_served(graph_id, mine, marker_seq, via="full_pass")
+                    holds = marker_seq
             if unspelled:
                 await self._learn_spelling(client, graph_id)
             # What earlier passes quarantined goes first, so this pass's own writes land after it. A
             # full replay that resumes writes nothing again where its earlier passes were, so it
             # retries what they held, as a window does, rather than clearing it.
-            found = await _read_cursor(client) if from_seq <= 0 else None
+            found = await _read_cursor(client) if from_seq <= 1 else None
+            # A merge that took over from a refused load is carried on where it stopped, as a full
+            # replay: loading again would drop what it wrote. Asked whatever this projector loads
+            # with, so a window never takes that merge's cursor for its own.
+            carry_on = (from_seq <= 1 and _resumes(found, from_seq, to_seq)
+                        and await _load_refused(client) == found[1])
+            bulk = may_load and not carry_on and attempts < _LOAD_TRIES and (holds or 0) <= 1
+            full = from_seq <= 0 or bulk or carry_on
+            if bulk and from_seq > 0:
+                update.enter("seeding")                # the whole version, not a window of it
             cleared = False
             if quarantine_next_at is not None:
                 cleared = await self._retry_quarantined(
@@ -2115,20 +2321,21 @@ class FalkorProjector:
                 # too large to hold is computed a page at a time as it is written (_apply_paged).
                 paged = False
                 starts: Dict[Tuple[str, str], Optional[_Start]] = {}
-                if from_seq > 0:
+                if not full:
                     changes = await self._compute_changes(
                         s, graph, main_id, from_seq, to_seq, starts=starts,
                         names=self._start_names(owned, quarantine_next_at is None))
                     paged = changes is None
                     changes = changes or ([], [], [], [])
-                if paged or from_seq <= 0:
+                if paged or full:
                     # Only these write a cursor (a long pass's resume point): one that stopped at
                     # a page boundary is finished first, from the same watermark, to its own
-                    # ``pTo``, where it stopped. The window after it is the next pass's.
+                    # ``pTo``, where it stopped. The window after it is the next pass's. A load
+                    # starts afresh: it drops the key, a merge's cursor with it.
                     if paged:
                         found = await _read_cursor(client)
                     resume, before = None, (False, 0, 0, None, None)
-                    if _resumes(found, from_seq, to_seq):
+                    if not bulk and _resumes(found, from_seq, to_seq):
                         to_seq, resume, before = found[1], (found[2], found[3]), found[4:]
                         update.target_seq = to_seq
                         logger.info("projection of %s resumes (%d, %d] at %s after %s", graph_id,
@@ -2139,7 +2346,7 @@ class FalkorProjector:
                                      structural=before[0], dropped=before[1], carried=before[2:])
                 total_items = sum(len(c) for c in changes)
                 prior = before = None
-                if from_seq > 0 and not paged:
+                if not full and not paged:
                     update.count(total_items)          # its size, while it reads what it needs
                     structural, retypes, rekeys = await self._window_meta(
                         s, graph, main_id, from_seq, changes, starts=starts)
@@ -2152,7 +2359,28 @@ class FalkorProjector:
             level_map = await self._resolve_level_map(graph_id)
             reconciled: Optional[Dict[str, object]] = None
             dropped = paged_writes = 0
-            if from_seq <= 0:
+            loaded = None
+            if bulk:
+                # The proof a full replay makes (below) that the node takes writes, then the load,
+                # into the key dropped first (``_load``). Refused, the version is merged as
+                # before, from nothing, the refusal noted in the key for a pass that resumes it.
+                await _q(client, "RETURN 1", timeout_ms=_READ_TIMEOUT_MS)
+                loaded, load_note = await self._load(client, graph_id, main_id, name,
+                                                     provider_id, method, level_map)
+                if loaded is None:
+                    load_info = {"method": method, "refused": load_note}
+                    await _q(client, _LOAD_REFUSED_WRITE, params={"to": to_seq})
+                else:
+                    load_info = loaded.as_dict()
+                    # What the load read: a version published since the pass began is in it too.
+                    to_seq = update.target_seq = loaded.seq
+                    # Written whole: its summaries are the batch job's, and every reader's caches
+                    # of the key start again (graph_generation), as after a rebuild.
+                    reconciled = {"rollups": "stale", "structural": True,
+                                  "writes": loaded.nodes + loaded.edges}
+            if loaded is not None:
+                pass                                   # written whole by the load, above
+            elif full:
                 # Probe BEFORE writing anything. Deliberately NOT ``read_only``: it is a proof
                 # that this node takes the writes below — under ``min-replicas-to-write`` a read
                 # is answered while a write is refused — and ``GRAPH.RO_QUERY`` raises on a key
@@ -2196,7 +2424,7 @@ class FalkorProjector:
             # have landed: a pass that stops part-way computes none. A full replay's rollups are
             # moved by the reconcile's own diff instead. A failure here must NEVER wedge raw-edge
             # projection — degrade to the rebuild.
-            if from_seq > 0 and self._edge_types_resolver is not None:
+            if not full and self._edge_types_resolver is not None:
                 try:
                     async with self._session() as s:
                         rollup_pairs = await self._compute_rollup_deltas(
@@ -2239,11 +2467,12 @@ class FalkorProjector:
             # While the graph holds quarantined entities its counts cannot match: it publishes
             # unverified (and Data health says why), and verifies again once they have landed.
             verify = (config.PROJECTION_VERIFY_ENABLED and not quarantined
-                      and self._verify_due(graph_id, from_seq, dropped, drift))
+                      and self._verify_due(graph_id, 0 if full else from_seq, dropped, drift))
             if quarantined:
                 heal_outcome["unverified"] = True
             verify_error, healed = (
-                await self._verify_and_heal(client, graph_id, main_id, from_seq, to_seq,
+                await self._verify_and_heal(client, graph_id, main_id, 0 if full else from_seq,
+                                            to_seq,
                                             level_map=level_map, heal_outcome=heal_outcome,
                                             rollups_moved=window_rollups_applied, owned=owned,
                                             provider_id=provider_id, dropped=dropped, drift=drift)
@@ -2266,13 +2495,15 @@ class FalkorProjector:
                 # Its pages are done, whatever the verify found: a pass after this one projects
                 # the window from the start, rather than resuming past its last page.
                 await _q(client, _CURSOR_CLEAR)
+            if carry_on or (load_info is not None and "refused" in load_info):
+                await _q(client, _LOAD_REFUSED_CLEAR)  # the merge it began is done
             if published:
                 # The marker is the pass's LAST FalkorDB write, after the verify and before the
                 # watermark: a replica that confirmed it holds everything the pass wrote.
                 verify_error = await _write_marker(client, to_seq, mine)
                 published = verify_error is None
             if not await self._finish(graph_id, mine, published=published, to_seq=to_seq,
-                                      error=verify_error, attempts=attempts,
+                                      error=verify_error or load_note, attempts=attempts,
                                       surplus=heal_outcome.get("surplus", _UNCOUNTED)):
                 # Something reset the watermark while this pass wrote (an evict, a rebuild, a
                 # repin, another pass): it wins. This pass's writes may have landed after the
@@ -2315,7 +2546,8 @@ class FalkorProjector:
                 update.hold()                        # as it stands, for the pass that resumes it
             await nudge_projection(graph_id)
             return {"projected": from_seq, "applied": stop.written, "noop": False,
-                    "partial": True, "target": to_seq}
+                    "partial": True, "target": to_seq,
+                    **({"load": load_info} if load_info is not None else {})}
         except (Exception, asyncio.CancelledError) as exc:
             # Reset the "projecting" row committed above so it is not stranded — a stranded row
             # spins the UI's "Refreshing…" badge forever AND blocks the manual rebuild escape
@@ -2362,7 +2594,7 @@ class FalkorProjector:
             # The same window failed under pressure the ladder could not absorb, pass after pass
             # with nothing else in between (``pressure_failures``): rebuild in place instead of
             # retrying it for good.
-            if (not cancelled and not ambiguous and config.PROJECTION_ESCALATE and from_seq > 0
+            if (not cancelled and not ambiguous and config.PROJECTION_ESCALATE and not full
                     and pressure and pressure_failures + 1 >= config.PROJECTION_ESCALATE_AFTER):
                 try:
                     await asyncio.shield(self._escalate(
@@ -2430,7 +2662,7 @@ class FalkorProjector:
             # the TTL lapses. Bump the ontology generation so every pod re-introspects the reseeded graph
             # and rebuilds a correct alias (and drop this pod's L1 entry immediately). Best-effort;
             # scoped to full-seed/heal so incremental publishes don't re-incur the resolve/DDL tax.
-            if published and (from_seq <= 0 or healed) and workspace_id and data_source_id:
+            if published and (full or healed) and workspace_id and data_source_id:
                 try:
                     from backend.app.services.resolved_ontology_cache import bump_ontology_generation
                     await bump_ontology_generation(workspace_id, data_source_id)
@@ -2447,6 +2679,8 @@ class FalkorProjector:
         # (the watermark did not advance — reads stay on Postgres).
         result = {"projected": to_seq if published else from_seq, "applied": applied,
                   "noop": False, "verify_error": verify_error}
+        if load_info is not None:
+            result["load"] = load_info
         if heal_outcome.get("unverified"):
             result["unverified"] = True
         if quarantined:
@@ -2889,17 +3123,46 @@ class FalkorProjector:
             # A proof the node takes the writes below, which also makes a fresh key.
             await _q(client, "RETURN 1", timeout_ms=_READ_TIMEOUT_MS)
             found = await _read_cursor(client)
-            resume, before = None, (False, 0, 0, None, None)
-            if _resumes(found, 0, seq):
-                resume, before = (found[2], found[3]), found[4:]
-            cursor = _Cursor(client, 0, seq, resume, deadline, structural=before[0],
-                             dropped=before[1], carried=before[2:])
-            await self._reconcile_in_place(
-                client, graph_id, main_id, seq, await self._resolve_level_map(graph_id),
-                track_progress=True, rollups_moved_this_pass=True, provider_id=provider,
-                owned=True, cursor=cursor)
-            if cursor.used or cursor.resume is not None:
-                await _q(client, _CURSOR_CLEAR)
+            level_map = await self._resolve_level_map(graph_id)
+            method = await self._load_method()
+            # The build's key serves no reader: it is loaded in bulk, unless a merge that took
+            # over from a refused load is under way in it, or loads keep failing (the build's
+            # attempts). The load reads main's head, at or past the seed's version: the catch-up
+            # from that version writes again what the key already holds, which leaves it as it
+            # is, and moves the summaries carried over below by every window since.
+            loaded, noted = None, False                # noted: a refused load's note is in the key
+            if method != "merge" and int(state.get("attempts") or 0) < _LOAD_TRIES:
+                if _resumes(found, 0, seq) and await _load_refused(client) == found[1]:
+                    noted = True                       # the merge a refused load began, carried on
+                elif not _take_load_slot():
+                    # Another graph's load runs in this process: not a failure, asked again.
+                    retry_at = _load_wait_until()
+                    await self._svc.update_candidate(graph_id, build_id, waiting=_LOAD_WAITING,
+                                                     retryAt=retry_at)
+                    return {**noop, "skipped": "build_waiting", "retryAt": retry_at}
+                else:
+                    if state.get("waiting"):
+                        await self._svc.update_candidate(graph_id, build_id, waiting=None,
+                                                         retryAt=None)
+                    loaded, _note = await self._load(client, graph_id, main_id, name, provider,
+                                                     method, level_map)
+                    if loaded is None:                 # refused: merged as before, from nothing
+                        found, noted = None, True
+                        await _q(client, _LOAD_REFUSED_WRITE, params={"to": seq})
+            if loaded is None:
+                resume, before = None, (False, 0, 0, None, None)
+                if _resumes(found, 0, seq):
+                    resume, before = (found[2], found[3]), found[4:]
+                cursor = _Cursor(client, 0, seq, resume, deadline, structural=before[0],
+                                 dropped=before[1], carried=before[2:])
+                await self._reconcile_in_place(
+                    client, graph_id, main_id, seq, level_map,
+                    track_progress=True, rollups_moved_this_pass=True, provider_id=provider,
+                    owned=True, cursor=cursor)
+                if cursor.used or cursor.resume is not None:
+                    await _q(client, _CURSOR_CLEAR)
+                if noted:
+                    await _q(client, _LOAD_REFUSED_CLEAR)  # the merge it began is done
             await _q(client, _SEED_DONE_WRITE, params={"build": build_id})
             if not await self._svc.update_candidate(graph_id, build_id, seedPhase="summaries",
                                                     summariesAt=0, progress=None):

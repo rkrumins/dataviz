@@ -191,6 +191,7 @@ How new data is written into the graph store without slowing reads.
 | [Keep the previous copy for](#updates-retiregracesecs) | 15 minutes | Platform |
 | [Read ahead while writing](#updates-readahead) | On | Platform |
 | [Items per check step](#updates-checkpagesize) | 25,000 items | Platform |
+| [Load whole versions with](#updates-loadmethod) | GRAPH.BULK, then Cypher | Platform |
 
 ### `updates-statementTargetMs`
 
@@ -473,6 +474,54 @@ After a copy of a graph is built from the database in full, the worker checks ev
 **Problems it answers:** New copies take long to be ready; The worker runs short of memory.
 
 **Also searched as:** verify page, scan page, deep verify, check step, GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE.
+
+### `updates-loadMethod`
+
+**Load whole versions with.** How the worker writes a graph's whole version into a new copy: with the graph store's bulk loader, with ordinary statements, or by merging item by item.
+
+*Asked as:* How should a graph's whole version be written into a new copy?
+
+| Fact | Value |
+|---|---|
+| Key | `updates.loadMethod` |
+| Kind | One of: GRAPH.BULK, then Cypher (`bulk_then_cypher`); GRAPH.BULK only (`bulk`); Cypher only (`cypher`); Merge as before (`merge`) |
+| Default | GRAPH.BULK, then Cypher · environment variable `GRAPHVER_PROJECTION_LOAD_METHOD` |
+| Set at | Platform (system administrators) |
+| Takes effect | Loads started after the change, once the worker reads its settings again, which it does within seconds. |
+
+When a graph's copy holds nothing readers can use (its first load, a reload after unloading, or a copy holding only the graph's empty first version), or a new-version build makes its copy from the database, the worker writes the graph's whole published version into a new, empty copy. The bulk loader sends the version in large batches and is the fastest; ordinary statements are slower, but every graph store accepts them; merging item by item is the slowest. Readers read from the database until the copy is written, then from the graph store. Copies that readers are using are still updated by merging only what changed. A load that fails is dropped, and the next attempt starts again; after two failed attempts the graph's whole version is merged instead.
+
+**The choices**
+
+- **GRAPH.BULK, then Cypher** (`bulk_then_cypher`): Writes the whole version into a new, empty copy with the graph store's bulk loader. If the graph store refuses the bulk loader, writes the same copy with ordinary statements instead. *Good for:* Most platforms: the fastest load the graph store accepts.
+- **GRAPH.BULK only** (`bulk`): Writes with the graph store's bulk loader only. If the graph store refuses it, that version is merged in item by item, as before, and the graph shows why. *Good for:* Seeing at once when the graph store stops accepting the bulk loader.
+- **Cypher only** (`cypher`): Writes the whole version into a new, empty copy with ordinary statements, never the bulk loader. *Good for:* Graph stores that don't accept the bulk loader.
+- **Merge as before** (`merge`): Merges a whole version into the copy item by item, as every smaller update is merged: the slowest way, and how whole versions were loaded before this setting. *Good for:* Turning the faster loads off while a problem with them is looked into.
+
+**What it changes**
+
+| Dimension | Better with | Worse with | Weight |
+|---|---|---|---|
+| Update speed | GRAPH.BULK, then Cypher, and GRAPH.BULK only: a whole version lands in about a third of the time merging takes; Cypher only, in about two thirds. | Merge as before: a whole version is merged item by item, the slowest way. | High |
+| Availability | The bulk loader keeps the graph store busy for under a second of a load, so other graphs on it barely notice it. | Cypher only keeps it busy for about a fifth of the load, and Merge as before for about a quarter of a load three times as long. | Medium |
+
+**When to change it**
+
+- Graphs read from the database for long after a first load, a reload or a large update: keep GRAPH.BULK, then Cypher.
+- The graph store doesn't accept the bulk loader: choose Cypher only, so loads stop trying it first.
+- A loaded copy differs from the database: choose Merge as before while it's looked into.
+
+**Recommended:** GRAPH.BULK, then Cypher. The fastest load the graph store accepts: the bulk loader, else ordinary statements.
+
+**Risk:** Low. Merge as before is several times slower for a whole version, and readers read from the database until it lands. GRAPH.BULK only merges a version the graph store refuses to load in bulk.
+
+**Example:** A whole version is written into a new copy with the graph store's bulk loader, or with ordinary statements if the graph store refuses it.
+
+**Evidence:** bulk_load.load_main reads main's head in one REPEATABLE READ snapshot (the entity_heads join), builds items with the seed's builders and rules, and writes a fresh key with GRAPH.BULK (calls of about 32 MB) or Cypher CREATE (batches of 5,000), then makes the urn indexes and waits for them. projection.\_project_graph_locked loads in bulk only where the key serves no reader (\_may_load: from \<= 1, holding \<= 1 version, nothing quarantined, fewer than 2 failed passes), and \_build_seed loads a beside build's raw phase. Under 'bulk' a refused load merges the version, with a note in the key's meta so a resumed merge isn't restarted; 'merge' keeps the seed and catch-up paths. Only the projection worker loads in bulk (FalkorProjector(bulk_loads=True)); a web process's inline pass leaves the load to it. Measured at 1M nodes + 1M relationships on 4 CPUs, a key holding only genesis to serving the version (bulk_bench, one pass each): GRAPH.BULK 98.8 s (FalkorDB busy 0.5 s, worker CPU 73 s, peak 539 MB), Cypher CREATE 189.1 s (37.7 s, 90 s, 335 MB), merging 284.6 s (69.2 s, 155 s, 225 MB); every key matched Postgres. One load runs at a time in a worker process (\_take_load_slot); another waits about 15 s, not counted a failure.
+
+**Problems it answers:** Graphs read from the database for long after a large update; Loading a graph takes too long.
+
+**Also searched as:** bulk load, GRAPH.BULK, Cypher, hydration, load method, first load, GRAPHVER_PROJECTION_LOAD_METHOD.
 
 ## New-version builds
 
