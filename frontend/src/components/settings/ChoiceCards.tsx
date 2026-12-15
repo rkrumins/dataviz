@@ -8,8 +8,9 @@
  * and the promise.
  *
  * Only the choices allowed at this scope are offered. A value already chosen that is no longer
- * allowed stays visible and selected, and says so; the others are named in a note, not hidden
- * without a word. Below the platform, a first option inherits ("Use the workspace's choice").
+ * allowed stays visible and selected, and says so; the others are named in a note, with why (the
+ * platform's limits) and who may widen them, not hidden without a word. Below the platform, a
+ * first option inherits ("Use the workspace's choice").
  *
  * Keyboard: one tab stop; the arrow keys move the choice (`onRadioGroupKeyDown`).
  */
@@ -241,7 +242,11 @@ export function ChoiceCards({
                 </div>
             </div>
             {withheld.length > 0 && (
-                <p className="text-[12.5px] text-ink-secondary">Not offered here: {withheld.map((c) => c.title).join(', ')}.</p>
+                <p className="text-[12.5px] text-ink-secondary">
+                    Not offered here: {withheld.map((c) => c.title).join(', ')}.{' '}
+                    {withheld.length === 1 ? 'It’s' : 'They’re'} outside what the platform allows here; a system admin can
+                    allow {withheld.length === 1 ? 'it' : 'them'} under Admin → Versioned graphs → Settings.
+                </p>
             )}
         </div>
     )

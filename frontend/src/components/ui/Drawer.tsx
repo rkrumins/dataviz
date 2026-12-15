@@ -17,6 +17,7 @@ import * as RadixDialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { IconButton } from './Button'
+import { Layer, useLayer } from './layer'
 import { useReturnFocus } from './returnFocus'
 
 const WIDTH = { md: 'sm:max-w-md', lg: 'sm:max-w-xl', xl: 'sm:max-w-3xl' } as const
@@ -52,10 +53,13 @@ export function Drawer({
         onDismissAttempt?.()
     }
     const focus = useReturnFocus()
+    // Above whatever opened it (a data source's panel), never below its own 60.
+    const z = useLayer(60)
     return (
         <RadixDialog.Root open={open} onOpenChange={(next) => { if (next || dismissible) onOpenChange(next) }}>
             <RadixDialog.Portal>
-                <RadixDialog.Overlay className="fixed inset-0 z-[60] bg-black/40 data-[state=open]:animate-in data-[state=open]:fade-in-0 duration-200" />
+                <Layer value={z}>
+                <RadixDialog.Overlay style={{ zIndex: z }} className="fixed inset-0 bg-black/40 data-[state=open]:animate-in data-[state=open]:fade-in-0 duration-200" />
                 <RadixDialog.Content
                     {...(description ? {} : { 'aria-describedby': undefined })}
                     onOpenAutoFocus={focus.onOpenAutoFocus}
@@ -63,8 +67,9 @@ export function Drawer({
                     onEscapeKeyDown={ask}
                     onPointerDownOutside={ask}
                     onInteractOutside={hold}
+                    style={{ zIndex: z }}
                     className={cn(
-                        'fixed inset-y-0 z-[60] flex h-full w-full flex-col bg-canvas-elevated text-ink outline-none',
+                        'fixed inset-y-0 flex h-full w-full flex-col bg-canvas-elevated text-ink outline-none',
                         'shadow-[0_0_0_1px_rgba(15,23,42,0.06),0_24px_64px_-12px_rgba(15,23,42,0.35)]',
                         'dark:shadow-[0_0_0_1px_rgba(255,255,255,0.06),0_24px_64px_-12px_rgba(0,0,0,0.9)]',
                         'data-[state=open]:animate-in duration-200 ease-out',
@@ -101,6 +106,7 @@ export function Drawer({
                         </div>
                     )}
                 </RadixDialog.Content>
+                </Layer>
             </RadixDialog.Portal>
         </RadixDialog.Root>
     )

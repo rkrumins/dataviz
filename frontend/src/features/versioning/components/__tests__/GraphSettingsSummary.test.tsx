@@ -4,7 +4,8 @@
  * (this graph, this workspace, the platform…); one held back says what was chosen there and why;
  * how many values the graph sets itself, and the properties its imports match by. A fork says it
  * follows its root, with what its imports match by. "Open settings" opens the graph's settings
- * drawer from the data source. Each tile is headed by the setting's question in the Business view,
+ * drawer from the data source, above the data source's panel it sits in, where the graph's own read
+ * mode can be set over the workspace's and the platform's. Each tile is headed by the setting's question in the Business view,
  * and its label in the Technical view. Loading, an error with a retry. Labels come from the
  * registry's generated catalogue.
  */
@@ -13,6 +14,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CATALOGUE, STATUS_META } from '@/components/settings'
 import { formatValue } from '@/components/settings/format'
+import { Layer } from '@/components/ui/layer'
 import { DEFAULT_FEATURES, useFeaturesStore } from '@/store/features'
 import { usePersonaStore } from '@/store/persona'
 import { GRAPH, WS, graphValues } from '@/components/admin/AdminVersionedGraphs/__fixtures__/api'
@@ -24,8 +26,9 @@ const S = Object.fromEntries(CATALOGUE.settings.map((s) => [s.key, s]))
 const title = (key: string, id: string) => S[key].choices.find((c) => c.id === id)!.title
 const SETTINGS = `/${WS}/versioning/graphs/${GRAPH}/settings`
 
-const renderCard = () => renderWithApi(<GraphSettingsSummary wsId={WS} graphId={GRAPH} label="Sales lineage" />,
-    { path: `/workspaces/${WS}?ds=ds_sales&dstab=versioning`, route: '/workspaces/:wsId' })
+const renderCard = (wrap = (card: React.ReactNode) => card) =>
+    renderWithApi(wrap(<GraphSettingsSummary wsId={WS} graphId={GRAPH} label="Sales lineage" />),
+        { path: `/workspaces/${WS}?ds=ds_sales&dstab=versioning`, route: '/workspaces/:wsId' })
 /** A setting's entry in the card: its name, and what is said of it. */
 const item = (key: string) => within(screen.getByText(S[key].label, { selector: 'dt' }).parentElement!)
 
@@ -90,6 +93,31 @@ describe('GraphSettingsSummary', () => {
         await userEvent.click(screen.getByRole('button', { name: 'Open settings' }))
         const drawer = await screen.findByRole('dialog', { name: 'Sales lineage' })
         expect(await within(drawer).findByRole('article', { name: S['reads.mode'].label })).toBeInTheDocument()
+    })
+
+    it('opens above the data source’s panel, and sets the graph’s own read mode over its workspace’s', async () => {
+        const sent = mockApi('workspace-admin')
+        // As in the data source's panel: a hand-rolled layer at 61.
+        renderCard((card) => <Layer value={61}>{card}</Layer>)
+        await screen.findByText(S['reads.mode'].label, { selector: 'dt' })
+        await userEvent.click(screen.getByRole('button', { name: 'Open settings' }))
+        const drawer = await screen.findByRole('dialog', { name: 'Sales lineage' })
+        expect(Number(drawer.style.zIndex)).toBe(62)
+
+        const reads = within(await within(drawer).findByRole('article', { name: S['reads.mode'].label }))
+        await userEvent.click(reads.getByRole('radio', { name: title('reads.mode', 'latest') }))
+        await userEvent.click(within(await screen.findByRole('region', { name: 'Unsaved changes' })).getByRole('button', { name: 'Review changes' }))
+        // The review opened from the drawer stacks above it in turn.
+        const review = await screen.findByRole('dialog', { name: 'Review 1 change to Sales lineage' })
+        expect(Number(review.parentElement?.style.zIndex)).toBe(63)
+        await userEvent.type(within(review).getByLabelText(/Why are you making this change/), 'Sales reads the newest version')
+        await waitFor(() => expect(within(review).getByRole('button', { name: 'Save change' })).toBeEnabled())
+        await userEvent.click(within(review).getByRole('button', { name: 'Save change' }))
+
+        await waitFor(() => expect(calls(sent, 'PATCH', SETTINGS)).toHaveLength(1))
+        expect(calls(sent, 'PATCH', SETTINGS)[0].body).toEqual({
+            changes: [{ key: 'reads.mode', value: 'latest', expectedVersion: 3 }], reason: 'Sales reads the newest version',
+        })
     })
 
     it('says a fork has no settings of its own, and what its imports match by', async () => {
