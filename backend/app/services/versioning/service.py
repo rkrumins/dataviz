@@ -8003,19 +8003,30 @@ class GraphVersioningService:
         then the values of that page only. Paged by (name, id), so a run of equal names is never
         cut short; a name alone, as the log's reader pages, is still read as a cursor. Unsearched, a
         slice of the top level's order, found once a version of the draft."""
-        rows = None
+        rows, walk_from = None, cursor
         if not q and (not d.main or (d.names and not (cursor or "").startswith(draft_heads.ID_CURSOR))):
             async def find(s2):
                 return [(n, e) for e, n in await draft_heads.top_level_page(
                     s2, d, cset=cset, types=type_set, limit=draft_heads.KEPT)]
-            kept, complete = await self._draft_order(
-                d, ("top", tuple(sorted(cset)), tuple(sorted(type_set)) if type_set is not None else None),
-                find)
-            at = draft_heads.page_after(kept, cursor)
-            if complete or at + limit + 1 <= len(kept):
-                rows = [(e, n) for n, e in kept[at:at + limit + 1]]
+            first = d.main and cursor is None
+            try:
+                kept, complete = await self._draft_order(
+                    d, ("top", tuple(sorted(cset)), tuple(sorted(type_set)) if type_set is not None else None),
+                    find, wait=draft_heads.MAIN_ORDER_WAIT_SECS if first else None,
+                    retry_failed_after=draft_heads.MAIN_ORDER_RETRY_SECS if d.main else 0.0)
+            except Exception:
+                if not first:
+                    raise
+                # Main's name order is still being found (at millions of nodes, a pass over them
+                # all), or finding it failed: its first page in id order rather than a wait, and
+                # the pages after it in id order too.
+                kept, complete, walk_from = None, False, draft_heads.ID_CURSOR
+            if kept is not None:
+                at = draft_heads.page_after(kept, cursor)
+                if complete or at + limit + 1 <= len(kept):
+                    rows = [(e, n) for n, e in kept[at:at + limit + 1]]
         if rows is None:
-            rows = await draft_heads.top_level_page(s, d, cset=cset, types=type_set, q=q, cursor=cursor,
+            rows = await draft_heads.top_level_page(s, d, cset=cset, types=type_set, q=q, cursor=walk_from,
                                                     limit=limit)
         has_more = len(rows) > limit
         rows = rows[:limit]
@@ -8045,19 +8056,22 @@ class GraphVersioningService:
         }
 
     async def _draft_order(self, d: draft_heads.Draft, listing: tuple,
-                           find: Callable[[Any], Awaitable[list]]) -> Tuple[list, bool]:
+                           find: Callable[[Any], Awaitable[list]], *, wait: Optional[float] = None,
+                           retry_failed_after: float = 0.0) -> Tuple[list, bool]:
         """:data:`draft_heads.ORDERS`' rows of ``listing`` for this version of the draft, found on a
         session of their own whose statements run under the build limit, since every reader after
-        this one slices them. This reader waits ``CHANGE_LIST_ANSWER_SECS`` for them, then is told
-        to try again (:class:`GraphReadBusy`) while they are found."""
+        this one slices them. This reader waits ``wait`` (``CHANGE_LIST_ANSWER_SECS`` unless given)
+        for them, then is told to try again (:class:`GraphReadBusy`) while they are found, or while
+        a failed finding of them isn't tried again (``retry_failed_after``)."""
         async def build():
             async with self._session() as s:
                 await s.execute(_STATEMENT_TIMEOUT, {"ms": str(config.CHANGE_INDEX_BUILD_STATEMENT_TIMEOUT_MS)})
                 return await find(s)
         try:
-            return await draft_heads.ORDERS.get((d.graph_id, d.draft_id, d.head, d.base, d.names, *listing),
-                                                build, config.CHANGE_LIST_ANSWER_SECS)
-        except asyncio.TimeoutError:
+            return await draft_heads.ORDERS.get(
+                (d.graph_id, d.draft_id, d.head, d.base, d.names, *listing), build,
+                config.CHANGE_LIST_ANSWER_SECS if wait is None else wait, retry_failed_after)
+        except (asyncio.TimeoutError, draft_heads.OrderFailed):
             raise GraphReadBusy(retry_after=3) from None
 
     async def _containment_ancestors(

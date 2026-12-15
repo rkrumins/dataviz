@@ -40,6 +40,7 @@ import bisect
 import json
 import logging
 import re
+import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Collection, Dict, List, Optional, Sequence, Set, Tuple
@@ -57,7 +58,8 @@ _EV = EdgeVersionORM.__table__.fullname
 _VERSIONS = {"node": _NV, "edge": _EV}
 #: The top level's cursor: a page's last (name, id), so a run of equal names is never cut short.
 CURSOR = "~pg:"
-#: Main's top level's cursor while its heads aren't named: a page's last id.
+#: Main's top level's cursor while its heads aren't named, or while its name order is still being
+#: found: a page's last id.
 ID_CURSOR = "~id:"
 #: Past this many types, a page of main's nodes in name order is one sorted pass, not a walk a type.
 WALKED_TYPES = 200
@@ -65,6 +67,13 @@ WALKED_TYPES = 200
 #: order once a version of the draft (:class:`Orders`): its pages are slices of them. Past them a
 #: page is found as before. As many as a view's health check reads of a top level.
 KEPT = 20_000
+#: How long the first page of main's top level waits for its name order (:class:`Orders`), a pass
+#: over every node once a version, before it answers in id order instead (:data:`ID_CURSOR`): at
+#: millions of nodes the pass takes longer than a reader should wait.
+MAIN_ORDER_WAIT_SECS = 5.0
+#: How long after finding main's name order failed it isn't tried again; its first pages are in id
+#: order meanwhile.
+MAIN_ORDER_RETRY_SECS = 300.0
 
 logger = logging.getLogger(__name__)
 
@@ -129,12 +138,20 @@ class Orders:
         self._held = held
         self._items: "OrderedDict[tuple, Tuple[list, bool]]" = OrderedDict()
         self._building: Dict[tuple, asyncio.Task] = {}
+        self._failed: "OrderedDict[tuple, float]" = OrderedDict()
 
-    async def get(self, key: tuple, build: Callable[[], Awaitable[list]], wait: float) -> Tuple[list, bool]:
+    async def get(self, key: tuple, build: Callable[[], Awaitable[list]], wait: float,
+                  retry_failed_after: float = 0.0) -> Tuple[list, bool]:
+        """``key``'s rows, found by ``build`` unless they are kept or being found, waiting ``wait``
+        for them (:class:`asyncio.TimeoutError` past it). Within ``retry_failed_after`` of the last
+        finding of them failing, :class:`OrderFailed` at once rather than another try."""
         hit = self._items.get(key)
         if hit is not None:
             self._items.move_to_end(key)
             return hit
+        failed = self._failed.get(key)
+        if failed is not None and time.monotonic() - failed < retry_failed_after:
+            raise OrderFailed(key)
         task = self._building.get(key)
         if task is None or task.get_loop() is not asyncio.get_running_loop():
             task = asyncio.ensure_future(self._kept(build))
@@ -154,13 +171,23 @@ class Orders:
             return
         if task.exception() is not None:
             logger.warning("ordering %s failed: %r", key, task.exception())
+            self._failed[key] = time.monotonic()
+            self._failed.move_to_end(key)
+            while len(self._failed) > self._held:
+                self._failed.popitem(last=False)
             return
+        self._failed.pop(key, None)
         self._items[key] = task.result()
         while len(self._items) > self._held:
             self._items.popitem(last=False)
 
     def clear(self) -> None:
         self._items.clear()
+        self._failed.clear()
+
+
+class OrderFailed(Exception):
+    """Finding these rows failed too recently to try again (``Orders.get``'s ``retry_failed_after``)."""
 
 
 ORDERS = Orders()
@@ -440,10 +467,15 @@ async def _main_page(s, d: Draft, *, types=None, urns=None, q: str = "", cset=No
     if not types:
         return []
     conds = _by_type(sorted(set(types), key=lambda t: (t is None, t or "")), params)
+    # Each type's walk is ordered and cut short on its own, then the few rows they give are sorted:
+    # Postgres can't merge walks of a partitioned table in their index's order, so the walks alone
+    # would be a sort of every node of every type.
+    params["ko"] = limit + offset
     walks = " UNION ALL ".join(
-        f"(SELECT h.entity_id AS eid, h.display_name COLLATE \"C\" AS nm FROM {_main_nodes()} "
-        f"AND {c}{''.join(' AND ' + w for w in where)})" for c in conds)
-    sql = f'SELECT eid, nm FROM ({walks}) t ORDER BY nm, eid COLLATE "C" LIMIT :k OFFSET :o'
+        f"(SELECT h.entity_id AS eid, h.display_name AS nm FROM {_main_nodes()} "
+        f"AND {c}{''.join(' AND ' + w for w in where)} "
+        f'ORDER BY h.display_name COLLATE "C", h.entity_id COLLATE "C" LIMIT :ko)' for c in conds)
+    sql = f'SELECT eid, nm FROM ({walks}) t ORDER BY nm COLLATE "C", eid COLLATE "C" LIMIT :k OFFSET :o'
     return [(r[0], r[1]) for r in await _rows(s, d, sql, **params)]
 
 

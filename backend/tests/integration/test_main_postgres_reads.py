@@ -12,6 +12,9 @@ and names that tie, differ only in case, are empty or missing, or sort past ASCI
 
 * every read answers what the same read answers from the version log (heads reads off) — node for
   node, edge for edge, page for page, in the same order — without scanning the log for its ids;
+* while the top level's name order is still being found (at millions of nodes, a pass over them all,
+  once a version), or after finding it failed, its first page comes at once in id order, and pages
+  on in id order, rather than telling the canvas to try again;
 * a search finds the names that start with the text, whatever their case, and exact urns and
   qualified names; matches inside a name come back once FalkorDB serves the graph;
 * a graph whose heads aren't named yet lists in id order and searches exact urns and qualified names
@@ -25,7 +28,7 @@ import pytest
 from sqlalchemy import event, text
 
 from backend.app.providers.versioned_branch_provider import VersionedBranchProvider
-from backend.app.services.versioning import db, models
+from backend.app.services.versioning import config, db, draft_heads, models
 from backend.app.services.versioning.service import GraphVersioningService
 from backend.common.models.graph import EdgeQuery, NodeQuery
 from backend.tests.integration.test_draft_postgres_reads import (
@@ -143,6 +146,12 @@ async def _run() -> None:
             want = await call()
         return got, want
 
+    async def in_id_order(urns):
+        """``urns`` (each node's id, here) as the database orders ids: its own collation's order."""
+        async with db.graphver_session() as s:
+            return [r[0] for r in (await s.execute(
+                text("SELECT u FROM unnest(CAST(:u AS text[])) u ORDER BY u"), {"u": list(urns)})).all()]
+
     # ── the top level, page by page with its own cursor, against the log's in one page ──
     with _from_the_log():
         everything = (await pg.get_top_level_or_orphan_nodes(limit=1000)).nodes
@@ -162,6 +171,58 @@ async def _run() -> None:
     tops = {n.urn for n in top}
     assert "P3" not in tops and {f"P3.m{c}" for c in range(6)} <= tops
     assert {"loner", "R000", "R004", "R010", "R011", "R030"} <= tops and "H" not in tops
+
+    # ── the top level while its name order is still being found (at millions of nodes, a pass over
+    # them all, once a version), and after finding it failed: its first page comes at once, in id
+    # order, and pages on in id order, rather than telling the canvas to try again ──
+    by_urn = {n.urn: n for n in everything}
+    id_order = await in_id_order(by_urn)
+    walk, wait, ordered = draft_heads.top_level_page, getattr(draft_heads, "MAIN_ORDER_WAIT_SECS", None), []
+    answer = config.CHANGE_LIST_ANSWER_SECS
+    held = asyncio.Event()
+
+    async def ordering(s, d, **k):
+        if k.get("limit") == draft_heads.KEPT:          # the name order's own pass
+            ordered.append(d.head)
+            await held.wait()
+        return await walk(s, d, **k)
+
+    async def failing(s, d, **k):
+        if k.get("limit") == draft_heads.KEPT:
+            ordered.append(d.head)
+            raise RuntimeError("the pass ran out of time")
+        return await walk(s, d, **k)
+
+    draft_heads.ORDERS.clear()
+    draft_heads.top_level_page, draft_heads.MAIN_ORDER_WAIT_SECS = ordering, 0.2
+    config.CHANGE_LIST_ANSWER_SECS = 1.0
+    try:
+        first = await heads(lambda: pg.get_top_level_or_orphan_nodes(limit=7), most=7 * 3)
+        assert [_node_view(n) for n in first.nodes] == [_node_view(by_urn[u]) for u in id_order[:7]]
+        assert first.has_more and first.next_cursor.startswith(draft_heads.ID_CURSOR)
+        second = await heads(lambda: pg.get_top_level_or_orphan_nodes(limit=7, cursor=first.next_cursor),
+                             most=7 * 3)
+        assert [n.urn for n in second.nodes] == id_order[7:14]
+        held.set()                                       # found: the next first page is in name order
+        draft_heads.MAIN_ORDER_WAIT_SECS = 30.0
+        again = await heads(lambda: pg.get_top_level_or_orphan_nodes(limit=7), most=7 * 3)
+        assert [_node_view(n) for n in again.nodes] == [_node_view(n) for n in everything[:7]]
+        assert len(ordered) == 1, ordered                # found once, for every reader of the version
+
+        draft_heads.ORDERS.clear()
+        ordered.clear()
+        draft_heads.top_level_page, draft_heads.MAIN_ORDER_WAIT_SECS = failing, 0.2
+        for _ in range(3):
+            got = await heads(lambda: pg.get_top_level_or_orphan_nodes(limit=7), most=7 * 3)
+            assert [n.urn for n in got.nodes] == id_order[:7]
+        assert len(ordered) == 1, ordered                # not tried again at once
+    finally:
+        draft_heads.top_level_page, config.CHANGE_LIST_ANSWER_SECS = walk, answer
+        if wait is None:
+            del draft_heads.MAIN_ORDER_WAIT_SECS
+        else:
+            draft_heads.MAIN_ORDER_WAIT_SECS = wait
+        draft_heads.ORDERS.clear()
 
     # ── nodes by type, of every type, and by urn ──
     for types in (["Table"], ["View"], ["Dataset"], ["Schema"], ["Table", "View"], None):
@@ -249,12 +310,6 @@ async def _run() -> None:
                         {"g": gid})
         await s.execute(text("UPDATE graphver.graphs SET heads_names_at = NULL WHERE id = :g"), {"g": gid})
 
-    async def in_id_order(urns):
-        """``urns`` (each node's id, here) as the database orders ids: its own collation's order."""
-        async with db.graphver_session() as s:
-            return [r[0] for r in (await s.execute(
-                text("SELECT u FROM unnest(CAST(:u AS text[])) u ORDER BY u"), {"u": list(urns)})).all()]
-
     listed, cursor = [], None
     for _ in range(40):
         page = await heads(lambda: pg.get_top_level_or_orphan_nodes(limit=7, cursor=cursor), most=7 * 3)
@@ -262,8 +317,7 @@ async def _run() -> None:
         if not page.has_more:
             break
         cursor = page.next_cursor
-    by_urn = {n.urn: n for n in everything}
-    assert [_node_view(n) for n in listed] == [_node_view(by_urn[u]) for u in await in_id_order(by_urn)]
+    assert [_node_view(n) for n in listed] == [_node_view(by_urn[u]) for u in id_order]
     with _from_the_log():
         tables = await in_id_order(
             n.urn for n in await pg.get_nodes(NodeQuery(entity_types=["Table"], limit=1000)))
