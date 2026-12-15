@@ -30,8 +30,9 @@ its own heads are its whole state, one layer. Once they carry their names too
 (:func:`heads_identity.names_usable`), a page of its nodes in name order is a walk of
 ``ix_heads_names`` a type, merged, and a search finds the names that start with the text through
 ``ix_heads_name_prefix``, plus exact urns and qualified names; a page of the top level, the first
-:data:`KEPT` of which are kept a version, as a draft's are. Until then, its nodes come in id order
-(the primary key's), and a search finds exact urns and qualified names only.
+:data:`KEPT` of which are kept a version, as a draft's are, its first page in id order while they
+are still being found past :data:`MAIN_ORDER_WAIT_SECS`. Until its heads are named, its nodes come
+in id order (the primary key's), and a search finds exact urns and qualified names only.
 """
 from __future__ import annotations
 

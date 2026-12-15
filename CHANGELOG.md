@@ -9,6 +9,56 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — A published graph of millions opens while FalkorDB loads it
+
+While FalkorDB can't serve a published graph, the canvas reads it from Postgres. That happens on
+its first load, while its copy holds only its empty first version, on a reload after unloading,
+and during a move. Those reads composed the graph from every version of every entity, so a graph
+of 5,000,000 entities never opened: each read ran past its 15 s, and the canvas kept trying again.
+
+### Changed
+
+- **The published graph is read from Postgres a page at a time, through its head pointers,** as a
+  large draft is. At 1,000,000 nodes and 1,000,000 relationships, on 4 CPUs:
+  - the first view takes 3.2 s instead of 7.7 s;
+  - a page of one type takes 0.02 s instead of 6.2 s;
+  - a search takes under 0.01 s instead of 3.0 s.
+- **Its nodes are listed by name, sorted as FalkorDB sorts names,** through a new index of each
+  node head's name.
+- **A search finds the names that start with the text,** whatever their case, and exact urns and
+  qualified names. Names that only contain the text are found again once FalkorDB serves the graph.
+- **The top level's first page comes within 5 s, in id order,** while its alphabetical order
+  is still being found (once a version in each web process: 3.4 s at 1,000,000 nodes).
+
+See [09](docs/versioning/09-scale-limits-and-roadmap.md) §2, "Opening a published graph of
+millions from Postgres".
+
+### Upgrading
+
+- **Migration `20261215_1000_gv_heads_names`** adds a name to each row of `graphver.entity_heads`
+  and a trigger that fills it for older writers, then builds two indexes online for up to two
+  minutes. The versioning worker finishes the indexes, and names the heads of existing graphs, in
+  the background: about 4 minutes per million nodes on 4 CPUs. Until a graph is named, its reads
+  from Postgres list its nodes in id order and find exact matches only. A rollback can keep
+  the migration. See [MIGRATIONS.md](docs/MIGRATIONS.md#the-heads-names).
+- **`GRAPHVER_HEADS_INDEX_READS=0`** turns every read through the heads off, back to composing the
+  graph from the version log.
+
+### Known limitations
+
+- **The canvas's search panel still waits for FalkorDB.** It runs deep search, which only FalkorDB
+  answers, so while a graph is read from Postgres the panel says search isn't available until the
+  graph catches up, as before. The faster search is the name search (`POST /graph/search`), which
+  the view-transfer entity picker and API clients use.
+- **Each node head written costs two more index entries.** A first import of 200,000 nodes and
+  200,000 relationships took 3% longer (145 s against 141 s, two runs each), and its publish took
+  no longer. The indexes take about 0.85 GB of disk per million nodes.
+- **A large draft still reads each name from its version row,** not from its heads: only the
+  published graph's reads use the new indexes.
+- **An earlier version and a fork's main** are still composed from the version log.
+
+---
+
 ## [Unreleased] — What a merged draft changed, commit by commit
 
 After a draft was merged, opening any of its commits under "merged N commits" said "No changes in
