@@ -77,6 +77,7 @@ tests/integration/test_graph_residency.py
 tests/integration/test_graph_store_placement_by_graph.py
 tests/integration/test_graph_store_versioned_overlay_live.py
 tests/integration/test_heads_identity.py
+tests/integration/test_heads_names.py
 tests/integration/test_heads_reads_match_log.py
 tests/integration/test_import_ancestry_matrix.py
 tests/integration/test_import_auto_publish_e2e.py
@@ -106,6 +107,7 @@ tests/integration/test_jsonb_number_spellings.py
 tests/integration/test_landed_revision.py
 tests/integration/test_layered_lineage_schema_ingest.py
 tests/integration/test_main_activity.py
+tests/integration/test_main_postgres_reads.py
 tests/integration/test_merged_draft_overlay.py
 tests/integration/test_moments_roundtrip_e2e.py
 tests/integration/test_move_op.py

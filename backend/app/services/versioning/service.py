@@ -361,9 +361,10 @@ _HEAD_BATCH = 5000
 
 #: The arrays a batch of heads is written from: the pointer, then what its version says the entity
 #: is (``models.HEADS_IDENTITY_COLUMNS``: a node's urn, qualified name and type; an edge's ends and
-#: type), so the heads' identity indexes answer reads of current state (``heads_identity.py``).
+#: type), so the heads' identity indexes answer reads of current state (``heads_identity.py``), then
+#: a node's name (:func:`_head_name`), so its names indexes do.
 _HEAD_ARRAYS = ("eids", "vids", "hashes", "tombs", "kinds", "urns", "qnames", "etypes", "srcs", "tgts",
-                "rtypes")
+                "rtypes", "names")
 
 
 def _head_arrays():
@@ -373,17 +374,18 @@ def _head_arrays():
 _INTO_HEADS = (
     f"INSERT INTO {EntityHeadORM.__table__.fullname} (graph_id, branch_id, entity_id, entity_kind, "
     "head_version_id, content_hash, is_tombstone, updated_at, urn, qualified_name, entity_type, "
-    "source_entity_id, target_entity_id, edge_type) ")
+    "source_entity_id, target_entity_id, edge_type, display_name) ")
 _INSERT_HEADS = (
     _INTO_HEADS
     + "SELECT :graph_id, :branch_id, v.entity_id, v.kind, v.vid, v.hash, v.tomb, :now, v.urn, v.qname, "
-    "v.etype, v.src, v.tgt, v.rtype "
-    "FROM unnest(:eids, :vids, :hashes, :tombs, :kinds, :urns, :qnames, :etypes, :srcs, :tgts, :rtypes) "
-    "AS v(entity_id, vid, hash, tomb, kind, urn, qname, etype, src, tgt, rtype) "
+    "v.etype, v.src, v.tgt, v.rtype, v.name "
+    "FROM unnest(:eids, :vids, :hashes, :tombs, :kinds, :urns, :qnames, :etypes, :srcs, :tgts, :rtypes, "
+    ":names) AS v(entity_id, vid, hash, tomb, kind, urn, qname, etype, src, tgt, rtype, name) "
     "ON CONFLICT (graph_id, branch_id, entity_id) ")
 _SET_IDENTITY = ("urn = EXCLUDED.urn, qualified_name = EXCLUDED.qualified_name, "
                  "entity_type = EXCLUDED.entity_type, source_entity_id = EXCLUDED.source_entity_id, "
-                 "target_entity_id = EXCLUDED.target_entity_id, edge_type = EXCLUDED.edge_type")
+                 "target_entity_id = EXCLUDED.target_entity_id, edge_type = EXCLUDED.edge_type, "
+                 "display_name = EXCLUDED.display_name")
 _ADVANCE_TO_EXCLUDED = (
     "DO UPDATE SET head_version_id = EXCLUDED.head_version_id, "
     "content_hash = EXCLUDED.content_hash, is_tombstone = EXCLUDED.is_tombstone, "
@@ -405,9 +407,11 @@ _CAS_HEADS = text(
     f"OR ((:pres ->> EXCLUDED.entity_id) = :absent AND {EntityHeadORM.__tablename__}.content_hash "
     "= :empty) RETURNING entity_id",
 ).bindparams(*_head_arrays(), bindparam("pres", type_=JSONB))
-# Every head this transaction writes carries its identity, set by the statement that writes it:
-# ``trg_heads_identity`` need not read each one's version row (models.ensure_heads_identity).
-_VOUCH_HEADS = text("SELECT set_config('graphver.heads_vouched', 'on', true)")
+# Every head this transaction writes carries its identity and name, set by the statement that
+# writes it: ``trg_heads_identity`` and ``trg_heads_names`` need not read each one's version row
+# (models.ensure_heads_identity, ensure_heads_names).
+_VOUCH_HEADS = text("SELECT set_config('graphver.heads_vouched', 'on', true), "
+                    "set_config('graphver.heads_named', 'on', true)")
 
 
 #: The columns a commit's version rows go as, an array each (unnest), ``_HEAD_BATCH`` rows a
@@ -453,6 +457,15 @@ def _head_identity(kind: str, payload: Optional[Mapping]) -> Tuple[Optional[str]
     return p.get("urn"), p.get("qualifiedName"), p.get("entityType"), None, None, None
 
 
+def _head_name(kind: str, payload: Optional[Mapping]) -> Optional[str]:
+    """A head pointer's ``display_name`` (``_HEAD_ARRAYS``' last): a node's name as its version row
+    is written with it (``_NODE_DENORM``), '' where it has none — a delete's too; None for an edge."""
+    if kind == "edge":
+        return None
+    name = (payload or {}).get("displayName")
+    return name if isinstance(name, str) else ""
+
+
 def _live_heads_sql(model, kind: str, join: str = "") -> str:
     """``FROM … WHERE`` of a branch's live head versions of one kind: its head pointers joined to
     the version rows they name (and to ``join``), the tombstones left out."""
@@ -483,15 +496,17 @@ def _copy_versions_sql(model, columns: str) -> "TextClause":
     narrow squash; a fork's merge copies from the fork). Each copy keeps its row's own ``actor`` —
     who made that change, not who published it (the commit names the publisher); ``:actor`` only
     for a row that names nobody. In the same statement each copy's entity's head on the branch is
-    pointed at it, with the copy's hash and the identity a head carries (:func:`_head_identity`'s,
-    as the copy holds it) — :data:`_UPSERT_HEADS`, without the copies read out and sent back.
+    pointed at it, with the copy's hash and the identity and name a head carries
+    (:func:`_head_identity`'s and :func:`_head_name`'s, as the copy holds them) —
+    :data:`_UPSERT_HEADS`, without the copies read out and sent back.
     Returns how many heads it wrote: one a copy, so fewer than ``:src`` names only where a source
     row is missing."""
     table = model.__table__.fullname
     kind = "node" if model is NodeVersionORM else "edge"
-    identity = ("urn, qualified_name, entity_type, NULL::text, NULL::text, NULL::text" if kind == "node"
+    identity = ("urn, qualified_name, entity_type, NULL::text, NULL::text, NULL::text, "
+                "coalesce(display_name, '')" if kind == "node"
                 else "NULL::text, NULL::text, NULL::text, NULLIF(source_entity_id, ''), "
-                     "NULLIF(target_entity_id, ''), coalesce(edge_type, payload ->> 'edge_type')")
+                     "NULLIF(target_entity_id, ''), coalesce(edge_type, payload ->> 'edge_type'), NULL::text")
     return text(
         f"WITH copied AS (INSERT INTO {table} (graph_id, id, entity_id, commit_id, commit_seq, "
         f"branch_id, op, content_hash, prev_content_hash, payload, actor, change_reason, created_at, "
@@ -503,8 +518,8 @@ def _copy_versions_sql(model, columns: str) -> "TextClause":
         f"JOIN {table} AS s ON s.graph_id = :src_graph AND s.id = v.src "
         f"RETURNING entity_id, id, content_hash, {identity}), "
         f"headed AS ({_INTO_HEADS}SELECT :graph_id, :branch_id, c.entity_id, '{kind}', c.id, "
-        "c.content_hash, false, :now, c.urn, c.qname, c.etype, c.src, c.tgt, c.rtype "
-        "FROM copied AS c(entity_id, id, content_hash, urn, qname, etype, src, tgt, rtype) "
+        "c.content_hash, false, :now, c.urn, c.qname, c.etype, c.src, c.tgt, c.rtype, c.name "
+        "FROM copied AS c(entity_id, id, content_hash, urn, qname, etype, src, tgt, rtype, name) "
         f"ON CONFLICT (graph_id, branch_id, entity_id) {_ADVANCE_TO_EXCLUDED} RETURNING 1) "
         "SELECT count(*) FROM headed",
     ).bindparams(*(bindparam(name, type_=ARRAY(Text)) for name in ("src", "ids", "ops", "prevs")))
@@ -13956,7 +13971,7 @@ class GraphVersioningService:
             ))
             head_rows.append(dict(graph_id=graph_id, branch_id=branch_id, entity_id=d.entity_id,
                                   entity_kind="node", head_version_id=vid, content_hash=d.content_hash,
-                                  is_tombstone=False, updated_at=now,
+                                  is_tombstone=False, updated_at=now, display_name=_head_name("node", p),
                                   **dict(zip(HEADS_IDENTITY_COLUMNS, _head_identity("node", p)))))
         edge_dicts: List[dict] = []
         for d in edge_deltas:
@@ -13971,7 +13986,7 @@ class GraphVersioningService:
             ))
             head_rows.append(dict(graph_id=graph_id, branch_id=branch_id, entity_id=d.entity_id,
                                   entity_kind="edge", head_version_id=vid, content_hash=d.content_hash,
-                                  is_tombstone=False, updated_at=now,
+                                  is_tombstone=False, updated_at=now, display_name=None,
                                   **dict(zip(HEADS_IDENTITY_COLUMNS, _head_identity("edge", p)))))
         # PostgreSQL caps bind parameters at 65535 PER statement. A multi-row INSERT
         # uses rows × columns params, so chunking purely by row count (e.g. 5000 rows ×
@@ -13982,7 +13997,7 @@ class GraphVersioningService:
         for batch in _chunks(edge_dicts, _rows_per_insert(edge_dicts)):
             await s.execute(pg_insert(EdgeVersionORM).values(batch))
         if head_rows:
-            await s.execute(_VOUCH_HEADS)         # every head below carries its identity
+            await s.execute(_VOUCH_HEADS)         # every head below carries its identity and name
         for batch in _chunks(head_rows, _rows_per_insert(head_rows)):
             stmt = pg_insert(EntityHeadORM).values(batch)
             await s.execute(stmt.on_conflict_do_update(
@@ -13992,6 +14007,7 @@ class GraphVersioningService:
                       "is_tombstone": stmt.excluded.is_tombstone,
                       "entity_kind": stmt.excluded.entity_kind,
                       "updated_at": stmt.excluded.updated_at,
+                      "display_name": stmt.excluded.display_name,
                       **{c: getattr(stmt.excluded, c) for c in HEADS_IDENTITY_COLUMNS}},
             ))
 
@@ -14077,7 +14093,8 @@ class GraphVersioningService:
             heads.append({"entity_id": d.entity_id, "entity_kind": kind, "head_version_id": vid,
                           "content_hash": d.content_hash, "is_tombstone": d.op == "delete",
                           "pre_image": d.prev_content_hash or _HASH_NONE,
-                          "identity": _head_identity(kind, d.payload)})
+                          "identity": _head_identity(kind, d.payload),
+                          "name": _head_name(kind, d.payload)})
         # The version rows, an array a column and a statement a batch (``_VERSION_ARRAYS``).
         for kind, rows in (("node", node_rows), ("edge", edge_rows)):
             for chunk in _chunks(rows, _HEAD_BATCH):
@@ -14117,7 +14134,8 @@ class GraphVersioningService:
             return {"eids": [h["entity_id"] for h in hs], "vids": [h["head_version_id"] for h in hs],
                     "hashes": [h["content_hash"] for h in hs], "tombs": [h["is_tombstone"] for h in hs],
                     "kinds": [h["entity_kind"] for h in hs],
-                    **{name: [i[n] for i in idents] for n, name in enumerate(_HEAD_ARRAYS[5:])}}
+                    **{name: [i[n] for i in idents] for n, name in enumerate(_HEAD_ARRAYS[5:-1])},
+                    "names": [h["name"] for h in hs]}
         scalars = {"graph_id": graph_id, "branch_id": branch_id, "now": _now()}
         await s.execute(_VOUCH_HEADS)
         if not occ_guard:
