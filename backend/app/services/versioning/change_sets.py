@@ -160,47 +160,51 @@ class ChangeSetStore:
             return False
 
     async def lock(self, key: str, wait: float = WAIT_S) -> Optional["_Lock"]:
-        """Hold the build of ``key`` across processes: a session advisory lock on its digest, on a
-        connection of its own, until :meth:`_Lock.release`. Another process holding it is waited
-        for, up to ``wait`` seconds — then None, and the caller builds it alongside, as it does
-        when the store can't lock at all."""
+        """Hold the build of ``key`` across processes: an advisory lock on its digest, taken by a
+        transaction on a connection of its own and held until :meth:`_Lock.release` ends it. A lock
+        of the session's would outlive the transaction, and behind a transaction pooler stay on a
+        server connection that others are then lent. Another process holding it is waited for, up
+        to ``wait`` seconds, each try's transaction ended so that a wait holds no server connection —
+        then None, and the caller builds it alongside, as it does when the store can't lock at
+        all."""
         lock_id = int.from_bytes(bytes.fromhex(key[:16]), "big", signed=True)
         conn = None
         try:
             conn = await db.get_engine().connect()
             deadline = time.monotonic() + wait
             while True:
-                held = bool(await conn.scalar(text("SELECT pg_try_advisory_lock(:k)"), {"k": lock_id}))
-                await conn.commit()
-                if held:
-                    return _Lock(conn, lock_id)
+                if await conn.scalar(text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": lock_id}):
+                    return _Lock(conn)
+                await conn.rollback()
                 if time.monotonic() >= deadline:
                     break
                 await asyncio.sleep(0.25)
         except Exception:  # noqa: BLE001 — no lock: the caller builds it, as before
             logger.warning("change set lock %s unavailable", key[:12], exc_info=True)
         if conn is not None:
-            await _Lock(conn, None).release()
+            await _Lock(conn).release()
         return None
 
 
 class _Lock:
-    def __init__(self, conn, lock_id: Optional[int]):
-        self._conn, self._id = conn, lock_id
+    def __init__(self, conn):
+        self._conn = conn
 
     async def release(self) -> None:
         conn, self._conn = self._conn, None
         if conn is None:
             return
         try:
-            if self._id is not None:
-                await asyncio.shield(conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": self._id}))
-                await asyncio.shield(conn.commit())
+            await asyncio.shield(conn.rollback())       # ends the transaction, and its lock with it
             await asyncio.shield(conn.close())
-        except BaseException:  # noqa: BLE001 — a connection that can't be unlocked is dropped, its lock with it
+        except (Exception, asyncio.CancelledError) as exc:
+            # A connection that can't be ended is dropped, its lock with it; so is one whose
+            # release was cancelled, which stays cancelled.
             with contextlib.suppress(Exception):
                 await conn.invalidate()
                 await conn.close()
+            if isinstance(exc, asyncio.CancelledError):
+                raise
 
 
 async def shared(store: ChangeSetStore, graph_id: str, key: str, origin: str, *, build, dump, load,

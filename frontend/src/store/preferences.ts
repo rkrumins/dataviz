@@ -275,6 +275,10 @@ interface PreferencesState {
   /** …and in the tip on a hovered line, too (only while `showEndPaths` is on). */
   showEndPathsOnHover: boolean
   toggleEndPathsOnHover: () => void
+  /** On a draft, how many of its saved changes a row the reader has not opened holds — a badge on
+   *  the Context View's collapsed rows (Display › Canvas). A person's own, like every reading aid. */
+  showChangesInside: boolean
+  toggleChangesInside: () => void
   /** Incoming (upstream) and outgoing (downstream) lineage colours — one pair
    *  for every surface (lib/lineageDirectionColors.ts). */
   lineageDirectionColors: LineageDirectionColors
@@ -627,6 +631,8 @@ export const usePreferencesStore = create<PreferencesState>()(
       toggleEndPaths: () => set((state) => ({ showEndPaths: !(state.showEndPaths ?? true) })),
       showEndPathsOnHover: true,
       toggleEndPathsOnHover: () => set((state) => ({ showEndPathsOnHover: !(state.showEndPathsOnHover ?? true) })),
+      showChangesInside: true,
+      toggleChangesInside: () => set((state) => ({ showChangesInside: !(state.showChangesInside ?? true) })),
       lineageDirectionColors: DEFAULT_LINEAGE_DIRECTION_COLORS,
       setLineageDirectionColors: (lineageDirectionColors) => set({ lineageDirectionColors }),
       lineagePortSides: 'direction',

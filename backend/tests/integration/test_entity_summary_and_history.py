@@ -149,6 +149,54 @@ async def _run() -> None:
     await db.dispose_engine()
 
 
+async def _run_named() -> None:
+    """The drawer asks by the name the canvas uses — the urn, or ``gv:<id>`` — and an imported
+    entity's id is not its urn: asked by urn, its history was empty and its draft baseline a 404."""
+    from backend.app.services.versioning.change_index import ChangeOrigin
+
+    await models.create_schema_and_partitions()
+    svc = GraphVersioningService()
+    g = await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws_audit", actor="ana")
+    gid = g["graph_id"]
+    urn = "urn:li:dataset:orders"
+    imported = {"op": "create", "entity_kind": "node", "entity_id": "urn:uuid:7f3e", "payload": {
+        "urn": urn, "entityType": "dataset", "displayName": "orders", "properties": {"v": 0}}}
+    await svc.apply_ops(graph_id=gid, actor="ana", message="import", ops=[imported, _node("B", v=0)])
+    await svc.apply_ops(graph_id=gid, actor="bo", message="bo edits orders", ops=[_set("urn:uuid:7f3e", v=1)])
+    d = await svc.open_draft(graph_id=gid, owner="cy")
+    await svc.apply_ops(graph_id=gid, branch_id=d, actor="cy", message="cy edits B", ops=[_set("B", v=1)])
+
+    async def named(name, branch=None, kind=None):
+        return await svc.entity_id_named(graph_id=gid, branch_id=branch, name=name, kind=kind)
+
+    assert await named(urn) == await named(urn, d) == await named("gv:urn:uuid:7f3e") == "urn:uuid:7f3e"
+    assert await named("B") == "B" and await named("B", d) == "B"           # an id that is its urn
+    assert await named("e1|FLOWS_TO|e2", kind="edge") == "e1|FLOWS_TO|e2"   # an edge's id, as asked
+    assert await named("not-here") == "not-here"
+
+    eid = await named(urn, d)
+    page = await entity_history_page(svc, graph_id=gid, entity_id=eid, branch_id=d)
+    assert [v["actor"] for v in page["versions"]] == ["bo", "ana"], page
+    assert (await entity_summary(svc, graph_id=gid, entity_id=eid, branch_id=d))["exists"] is True
+    # The draft's baseline for an entity it didn't touch: unchanged, not "not in this change list".
+    entry = await svc.change_entry(graph_id=gid, origin=ChangeOrigin(branch_id=d), entity_id=eid)
+    assert entry["status"] == "unchanged" and entry["after"]["displayName"] == "orders", entry
+
+    # Deleted on main: still found by its urn, so its history still opens.
+    await svc.apply_ops(graph_id=gid, actor="dee", message="drop orders", ops=[
+        {"op": "delete", "entity_kind": "node", "entity_id": "urn:uuid:7f3e", "payload": None}])
+    assert await named(urn) == "urn:uuid:7f3e"
+    page = await entity_history_page(svc, graph_id=gid, entity_id=await named(urn))
+    assert [v["op"] for v in page["versions"]] == ["delete", "update", "create"], page
+
+    await db.dispose_engine()
+
+
 @pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"), reason="set GRAPHVER_E2E=1 + a live Postgres to run")
 def test_entity_summary_and_history_e2e():
     asyncio.run(_run())
+
+
+@pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"), reason="set GRAPHVER_E2E=1 + a live Postgres to run")
+def test_entities_asked_by_the_name_the_canvas_uses():
+    asyncio.run(_run_named())

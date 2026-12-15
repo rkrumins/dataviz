@@ -21,11 +21,17 @@ the store is :class:`GraphVersioningService`'s (``change_summary`` and its sibli
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
+import time
 from array import array
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple
+
+from .errors import ChangeListFailed
+
+logger = logging.getLogger(__name__)
 
 STATUSES = ("added", "modified", "removed")
 #: What a list can be narrowed to: entities, relationships, or the containment links that say
@@ -250,16 +256,31 @@ class ChangeIndex:
         return self.entries[i].status if i is not None else None
 
 
+class EndNames(dict):
+    """The display names of a page's relationship ends (entity id → name), with ``types``: each
+    end's entity type, where known."""
+
+    def __init__(self, *args: Any) -> None:
+        super().__init__(*args)
+        self.types: Dict[str, Optional[str]] = {}
+
+
+def _end_types(names: Mapping[str, Optional[str]]) -> Mapping[str, Optional[str]]:
+    return getattr(names, "types", {})
+
+
 def entry_dict(e: ChangeEntry, names: Mapping[str, Optional[str]]) -> Dict[str, Any]:
-    """An entry as the list's rows read it. An edge's ends are named from ``names`` (entity id →
-    display name), looked up for the page it is on."""
+    """An entry as the list's rows read it. An edge's ends are named, and typed, from ``names``
+    (an :class:`EndNames`), looked up for the page it is on."""
     out: Dict[str, Any] = {"entityId": e.entity_id, "kind": e.kind, "status": e.status,
                            "type": e.type, "structural": e.structural}
     if e.kind == "node":
         out.update({"displayName": e.name, "qualifiedName": e.qname, "urn": e.urn})
     else:
+        types = _end_types(names)
         out.update({"sourceEntityId": e.src, "targetEntityId": e.tgt,
-                    "sourceName": names.get(e.src or ""), "targetName": names.get(e.tgt or "")})
+                    "sourceName": names.get(e.src or ""), "targetName": names.get(e.tgt or ""),
+                    "sourceType": types.get(e.src or ""), "targetType": types.get(e.tgt or "")})
     return out
 
 
@@ -319,13 +340,22 @@ class IndexCache:
         if task is None or task.get_loop() is not asyncio.get_running_loop():
             task = asyncio.ensure_future(build())
             self._building[key] = task
-            task.add_done_callback(lambda t, k=key: self._settle(k, t))
+            began = time.monotonic()
+            task.add_done_callback(lambda t, k=key: self._settle(k, t, began))
         return await asyncio.shield(task)
 
-    def _settle(self, key: tuple, task: asyncio.Task) -> None:
+    def _settle(self, key: tuple, task: asyncio.Task, began: float) -> None:
         if self._building.get(key) is task:
             del self._building[key]
-        if task.cancelled() or task.exception() is not None:
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            # Its readers may all have been answered "still preparing" and gone: said here, or nowhere.
+            # A build its statement limit cancelled is logged where that is known, with the statement.
+            if not isinstance(exc, ChangeListFailed):
+                logger.warning("building the change list %s failed after %.1f s: %r",
+                               key, time.monotonic() - began, exc)
             return
         index = task.result()
         old = self._items.pop(key, None)
@@ -458,6 +488,41 @@ def restore_closure(entries: Mapping[str, ChangeEntry], requires: Mapping[str, S
 # --------------------------------------------------------------------------- #
 ROOT = ""
 
+#: How far a count climbs: a cycle in bad data never loops forever.
+_CLIMB_MAX = 64
+
+
+def container_of(e: ChangeEntry, parent_of: Callable[[str], Optional[str]]) -> str:
+    """Where a change counts: an entity under its container, a relationship or a containment link
+    under its source (``ROOT`` when it has none)."""
+    if e.kind == "node":
+        return parent_of(e.entity_id) or ROOT
+    return e.src or ROOT
+
+
+def count_up(rollup: Dict[str, List[int]], start: str, status: str,
+             parent_of: Callable[[str], Optional[str]]) -> None:
+    """Count one change of ``status`` at ``start`` and every container above it: ``rollup`` holds
+    ``[added, modified, removed]`` under each — the changes beneath it, at any depth."""
+    k = _STATUS_SLOT[status]
+    seen = 0
+    at: Optional[str] = start
+    while at and seen < _CLIMB_MAX:
+        rollup.setdefault(at, [0, 0, 0])[k] += 1
+        at = parent_of(at)
+        seen += 1
+
+
+class InsideCounts:
+    """A draft's changes beneath each container, ``[added, modified, removed]`` at any depth, as
+    its :class:`ChangeTree`'s ``rollup`` counts them (:func:`count_up`) — counted a page of heads at
+    a time without holding the changes: what a draft too large to list (past ``CHANGE_LIST_MAX``)
+    has in place of a tree. ``size`` is what :class:`IndexCache` weighs it by."""
+
+    def __init__(self, rollup: Dict[str, List[int]]):
+        self.rollup = rollup
+        self.size = len(rollup)
+
 
 class ChangeTree:
     """An origin's changes in the containment tree they sit in, built once per version of its
@@ -482,23 +547,11 @@ class ChangeTree:
         rollup: Dict[str, List[int]] = {}
         kids: Dict[str, List[str]] = {}
 
-        def container_of(e: ChangeEntry) -> str:
-            if e.kind == "node":
-                return self.parent_of.get(e.entity_id) or ROOT
-            return e.src or ROOT
-
-        def count_up(start: str, status: str) -> None:
-            k = _STATUS_SLOT[status]
-            seen = 0
-            at: Optional[str] = start
-            while at and seen < 64:                     # a cycle in bad data never loops forever
-                rollup.setdefault(at, [0, 0, 0])[k] += 1
-                at = self.parent_of.get(at)
-                seen += 1
-
+        up = self.parent_of.get
         for e in index.entries:
-            kids.setdefault(container_of(e), []).append(e.entity_id)
-            count_up(container_of(e), e.status)
+            at = container_of(e, up)
+            kids.setdefault(at, []).append(e.entity_id)
+            count_up(rollup, at, e.status, up)
         # Unchanged ancestors under their own containers, so every level can be walked down to.
         for eid, parent in self.parent_of.items():
             if eid not in self.position:
@@ -518,6 +571,39 @@ class ChangeTree:
     def entry(self, eid: str) -> Optional[ChangeEntry]:
         i = self.position.get(eid)
         return self.index.entries[i] if i is not None else None
+
+    _UNDER_KEPT = 16
+
+    def under(self, eid: str, *, kind: Optional[str] = None, statuses: Iterable[str] = (),
+              type_: Optional[str] = None, q: Optional[str] = None) -> array:
+        """The positions of the changes beneath ``eid``, at any depth, in the tree's own order —
+        each level most-changed first, a container's changes before its next sibling's — narrowed
+        as :meth:`ChangeIndex.view` narrows. O(what is beneath it) the first time; the last few
+        asked for are kept. Run it in a thread."""
+        wanted = frozenset(statuses or ())
+        needle = (q or "").strip().casefold() or None
+        key = (eid, kind, wanted, type_, needle)
+        kept = self.__dict__.setdefault("_under", OrderedDict())
+        hit = kept.get(key)
+        if hit is not None:
+            kept.move_to_end(key)
+            return hit
+        out = array("I")
+        seen: Set[str] = {eid}
+        stack = list(reversed(self.children.get(eid, [])))
+        while stack:
+            x = stack.pop()
+            if x in seen:
+                continue
+            seen.add(x)
+            i = self.position.get(x)
+            if i is not None and _matches(self.index.entries[i], kind, wanted, type_, needle):
+                out.append(i)
+            stack.extend(reversed(self.children.get(x, [])))
+        kept[key] = out
+        while len(kept) > self._UNDER_KEPT:
+            kept.popitem(last=False)
+        return out
 
     def _up(self, eid: str) -> Optional[str]:
         if eid in self.parent_of:
@@ -559,8 +645,9 @@ class TreeHierarchy:
     """An origin's changes grouped as the Changes tree shows them (``DiffSummaryResponse`` and its
     children), from its :class:`ChangeTree` — no payload. Changed entities nest under their
     containers, up to a top-level one; a change with no container is bucketed by its type, and a
-    relationship by its type (a bucket of one shows as that entity); containment links are
-    structure, counted but not rows. A container counts the changed entities under it. The rows
+    relationship by its type (a bucket of one shows as that entity); a containment link is
+    structure, counted but not a row, when its child changed too — one whose child did not is a
+    row, as a relationship is. A container counts the changed entities under it. The rows
     carry no before and after: the caller reads those for the page it serves."""
 
     def __init__(self, tree: ChangeTree):
@@ -590,7 +677,9 @@ class TreeHierarchy:
             else:
                 self.buckets.setdefault("type:" + (self.type_of(eid) or "Other"), []).append(eid)
         for e in index.entries:
-            if e.kind == "edge" and not e.structural:
+            # A containment link is structure when its child changed too; one whose child did not
+            # (links filed alone, a move) is a row, as the commit tree shows it.
+            if e.kind == "edge" and not (e.structural and e.tgt in self.changed):
                 self.buckets.setdefault("edge:" + (e.type or "Relationship"), []).append(e.entity_id)
         for key in list(self.buckets):
             if len(self.buckets[key]) == 1:
@@ -634,10 +723,15 @@ class TreeHierarchy:
             single[e.status] += 1
         ends: Dict[str, Any] = {}
         if e is not None and e.kind == "edge":
-            label = f"{names.get(e.src or '') or e.src or '?'} → {names.get(e.tgt or '') or e.tgt or '?'}"
-            # Where each end sits: its containers' names, top down.
+            src = names.get(e.src or '') or e.src or '?'
+            tgt = names.get(e.tgt or '') or e.tgt or '?'
+            label = f"{src} → {tgt}"
+            # Each end named and typed, and where each sits: its containers' names, top down.
             named = lambda x: [self.tree.name_of(a) or a for a in self.tree.ancestors_of(x)] if x else []  # noqa: E731
-            ends = {"sourcePath": named(e.src), "targetPath": named(e.tgt)}
+            types = _end_types(names)
+            ends = {"sourceName": src, "targetName": tgt,
+                    "sourceType": types.get(e.src or ""), "targetType": types.get(e.tgt or ""),
+                    "sourcePath": named(e.src), "targetPath": named(e.tgt)}
         else:
             label = self.tree.name_of(eid) or eid
         return {**ends, "key": eid, "kind": "container" if kids else "leaf",

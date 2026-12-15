@@ -733,6 +733,130 @@ What it costs, and what doesn't scale yet:
   rule membership and property catalog are the published graph's own, so the commits of an import
   still running into the draft never make them count again.
 
+### An import into a partition many graphs share
+
+Every versioned table is split into 64 partitions by graph, so in production each partition holds
+a 64th of all graphs. On Dec 11 an import's read of each window's current heads took 5 to 10 s,
+where it takes well under a second. Postgres had kept a generic plan for it: from a prepared
+statement's sixth run, it may keep one plan made for no graph in particular. That plan takes every
+graph for the partition's average, a few rows, and a branch for under one. So it walked the
+branch's every head through the `(graph_id, branch_id, entity_kind)` index and tested each against
+the window's 10,000 ids one by one. A generic plan's array is a parameter, and Postgres hashes an
+array only in a plan made for its values.
+
+**Each run is planned for its values.** The versioned store now plans each run of a statement for
+its values (`GRAPHVER_PLAN_CACHE_MODE`, §9), on the pool's connections and on those of their own
+that long-held locks use, through one of which an export of a draft reads all of it
+(`snapshot.pinned_reads`). The window's ids are then a constant, which Postgres hashes, and the
+graph is known, so only its partition is read. Planning every run costs far less than the generic
+plans did. On a draft of 200,000 changes in the crowded database below, with Postgres' own choice
+and then with this:
+
+- **Building the draft's change list** stopped at its 300 s limit, and took 3.7 s.
+- **Loading the 100k + 100k graph into FalkorDB** took 577 s, and 29 s.
+- **No read of the draft got slower.** Reads while changes landed took the same: 63 ms at the
+  99th percentile, against 67 ms.
+
+**The statistics keep up with the draft.** A plan made for a statement's values is only as good as
+the statistics it's made from, and those lag a branch an import grows. Autovacuum analyzes a
+partition again once a tenth of its rows have changed, which in a partition many graphs share can
+take millions of changes. Until then:
+
+- **A draft they don't know at all is a row at most to them,** where they list every branch the
+  partition holds: a draft opened after its partition was last analyzed, in a partition of a few
+  graphs (a new or small deployment). Every index of the heads then costs the same for one key, and
+  Postgres may take `(graph_id, branch_id, entity_kind)`, which walks the whole draft for each key.
+  An edge window's lookup of its rows' ends (`Snapshot.edges_by_pairs`) probes the heads a pair at
+  a time, so it walked the draft once a pair. In a new database of 60,000 nodes and 60,000
+  relationships, an import changing every relationship took 15.1 s for its second window, against
+  2.7 to 3.2 s for the others.
+- **A graph or branch they saw at a fraction of its size is read whole for a window's keys,** where
+  finding the keys would cost less. A 500,000 + 500,000 import into a new graph in the crowded
+  database spent 39.9 s reading the versions behind its windows' relationship heads
+  (`_heads_from_rows`) and 27.2 s finding the relationships that end at a window's nodes
+  (`_incident_from_heads`), and its last tenth of windows took twice as long as its first.
+
+So the import refreshes the graph's statistics as it grows its branch
+(`ImportWorker._refresh_statistics`):
+
+- **The heads** after its first window of nodes, and of relationships, that writes rows, then each
+  time its windows of that kind have written as many rows again, and at least a window's worth.
+  That's six refreshes for 500,000 rows of a kind, and the statistics never see less than half of
+  the heads the import has written.
+- **That kind's versions,** a wider table, on the same schedule, but only while the planner gives
+  the graph fewer rows there than half of what the windows wrote, which the import reads with
+  `EXPLAIN`: a new graph, or one the import more than doubles. Where the statistics already know
+  the graph, as in a round trip's import, analyzing its versions takes about half a second a time
+  and buys nothing. In the crowded round trip below, refreshing all three tables every time took
+  11.5 s of each 90 s import and sped up none of its reads.
+- **All three tables once the node windows are in,** as before.
+
+Each refresh waits at most five seconds for another ANALYZE of the same partitions. With the
+refreshes:
+
+- **The new database's second window above** took 2.7 s, and the import 24.2 s against
+  35.6 s.
+- **The crowded 500,000 + 500,000 import** spent 5.4 s finding the relationships that end at a
+  window's nodes, and the read of the versions behind its relationship heads no longer ranks among
+  its costly statements. Its last tenth of windows took at most 28 % longer than its first, and it
+  took 318 s against 405 s (334 s when every refresh analyzed all three tables).
+- **Each import of the crowded round trip** spent about 2.6 s in the refreshes, all of it the
+  heads', and took 1.5 to 1.9 s longer than without them, run back to back. Per statement, its
+  reads took what they took without the refreshes.
+
+Other bulk writes, a publish or a large write through the API, still leave the statistics to
+autovacuum.
+
+**An entity's version as of an earlier commit** (`_latest_versions`, which a projection window and
+a read at an earlier commit use) stays one probe of the entity's history a key, stopping at the
+first version found; reading the keys as a set would read their whole history. Its branch is now
+written so that no index can use it, as the digest's probes already were. In the crowded test,
+`ix_nv_branch_changeset` cost Postgres the same as the entity's own index, was taken, and read 404
+rows a key.
+
+Tried and dropped:
+
+- **Looking up each key on its own, everywhere:** an index probe a key (`unnest(:ids) … CROSS
+  JOIN LATERAL (… OFFSET 0)`). It reads only what the window names while Postgres puts the graph
+  and branch at two rows or more, and imported 500,000 + 500,000 rows into the crowded database in
+  381 s. Where its statistics don't know them, it puts them under one row: a new draft, or the
+  published branch right after a graph's first publish, in a partition that one or a few graphs
+  hold. Each key then walks the whole branch. On a branch of 30,000 heads, 200 keys took 660 to
+  700 ms that way, against 6 ms as one set. In a database where the graph had its partition to
+  itself, one read of a round trip ran for over 4 minutes 40 seconds before it was stopped. The
+  import's refreshes would not reach the published branch after a publish.
+- **Looking up an edge window's pairs as one set,** by whichever end a chunk names more of. Where
+  Postgres takes the draft for smaller than it is, that reads the draft's live relationships once a
+  chunk: the 500,000 + 500,000 import into the crowded database took 474 s that way, 56 s of it in
+  the lookup, against 405 s probing each pair.
+
+Measured on 4 CPUs with Postgres 16, `main` against planning each run for its values alone, and
+against both that and the refreshes. 100k is 100,000 nodes and 100,000 relationships; a round
+trip is three cycles of export, change every row, import and publish. The crowded database's
+planning-only and refresh round trips ran back to back; the other runs, hours apart, varied by
+about 5 % in what the change doesn't touch.
+
+| | `main` | Planning only | With the refreshes |
+|---|---|---|---|
+| **Crowded database** (300 small graphs in each partition): first import, 100k | 902.6 s | 56.2 s | 58.1 s |
+| Round trip, 100k | 9,057 s | 391.1 s | 391.8 s |
+| Each import of the round trip | 1,800–1,951 s | 71.3–75.1 s | 72.9–76.5 s |
+| First import, 500k + 500k | not run | 404.7 s | 317.9 s |
+| **New database** (the graph alone in its partition): first import, 100k | 54.4 s | 57.0 s | 57.8 s |
+| Round trip, 100k | 375.2 s | 383.8 s | 391.5 s |
+| Edges-only import of 60k into a draft the statistics don't know | not run | 35.6 s | 24.2 s |
+
+`tests/integration/test_batch_statements_bounded.py` grows a graph in a partition that 1,500 small
+graphs fill, after its statistics were taken. Every read an import window makes by a list of keys,
+run six times as the store runs it, must handle at most six times its keys and twice the graph's
+rows in a table; a row a filter tests against an array parameter counts once for each element. An
+import of 330 relationships in windows of 40 must refresh the statistics when its draft holds 0,
+40, 80, 160 and 320 of them: the heads each time, and the edge versions with them only while the
+planner gives the graph fewer than half the edges written. What the planner gives a graph grown
+after its partition was analyzed must be the partition's average, and what the graph holds once
+it's analyzed again. A statement run ten times on a pool connection, and on a lock connection,
+must be planned for its values each time.
+
 ## 3. Complexity reference
 
 | Operation | Cost | Notes |
@@ -927,6 +1051,7 @@ and the pacing, build, residency, database-read and import ones) give only their
 | Env var | Default | Purpose |
 |---------|---------|---------|
 | `GRAPHVER_DB_URL` | falls back to `MANAGEMENT_DB_URL` | decouple the store onto its own instance |
+| `GRAPHVER_PLAN_CACHE_MODE` | `force_custom_plan` | how Postgres plans the store's statements, read when a process starts: each run for its values, or with `auto` Postgres' own choice, which from a statement's sixth run may keep one plan made for no graph in particular (§2, "An import into a partition many graphs share"). Behind a transaction or statement pooler (`DB_POOLER_MODE`), statements are never kept, so each run is planned for its values whatever it says |
 | ⚠ `GRAPHVER_PARTITIONS` | `64` | HASH partition count for append-only tables |
 | ⚠ `GRAPHVER_MERKLE_DEPTH` | `4` | Merkle trie depth (16^depth buckets) |
 | ⚠ `GRAPHVER_HASH_ALGO` / `_DIGEST_SIZE` | `blake2b` / `32` | content + Merkle hash |

@@ -5,7 +5,7 @@
  * (cyan feeds in / amber flows out / violet both), resume fires by stack
  * index, and an empty history is an invitation, never a blank.
  */
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, act, cleanup } from '@testing-library/react'
 import { describe, it, expect, vi } from 'vitest'
 import { createRef } from 'react'
 import { TraceHistoryPanel, type TraceHistoryPanelEntry } from '../TraceHistoryPanel'
@@ -61,6 +61,29 @@ describe('TraceHistoryPanel', () => {
     expect(props.onClear).toHaveBeenCalledTimes(1)
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(props.onClose).toHaveBeenCalled()
+  })
+
+  // The "Link copied" confirmation clears itself after a moment: closing the
+  // panel first must take that timer with it, not leave it to fire on nothing.
+  it('closing the panel stops the copy confirmation\'s timer', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: vi.fn().mockResolvedValue(undefined) }, configurable: true,
+    })
+    const set = vi.spyOn(window, 'setTimeout')
+    const clear = vi.spyOn(window, 'clearTimeout')
+    try {
+      renderPanel({ onCopyLink: i => `https://example.test/?trace=${i}` })
+      const button = document.querySelector<HTMLButtonElement>('[data-history-share]')!
+      await act(async () => { fireEvent.click(button) })
+      const at = set.mock.calls.findIndex(([, ms]) => ms === 1800)
+      expect(at).toBeGreaterThanOrEqual(0)
+      const timer = set.mock.results[at]!.value
+      cleanup()
+      expect(clear).toHaveBeenCalledWith(timer)
+    } finally {
+      set.mockRestore()
+      clear.mockRestore()
+    }
   })
 
   it('an empty history is an invitation to act, not a blank', () => {

@@ -121,6 +121,8 @@ class ExportWorker:
         context = (await stream.context_above(snap, self._scope, keep)
                    if self._package is not None and keep is not None else None)
         selection = stream.Selection.of(keep=keep, ids=ids, types=self._select_types, context=context)
+        # Each row's entity's recent versions, so the file merges wherever it is imported.
+        selection.history = fmt in stream.PRIOR_FORMATS
         removals, removed = b"", {}
         if self._package is not None and self._scope is not None:
             # What its view held at its earlier packages: deleted since, and each entity's version

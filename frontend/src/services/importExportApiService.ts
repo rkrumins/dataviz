@@ -294,6 +294,9 @@ export interface ImportForecast {
   removalsTruncated?: boolean
   /** What goes with what it removes: a removed entity's relationships, and what it contains. */
   removedWith?: { nodes: number; edges: number }
+  /** Its updates exported in another environment that share no earlier version with the target:
+   *  nothing to merge from, so the file's values replace what's there. */
+  unshared?: number
   /** More rows than a dry run reads: its import, into a draft, is its preview. */
   tooLarge?: boolean
 }

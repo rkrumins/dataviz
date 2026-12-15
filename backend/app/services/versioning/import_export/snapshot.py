@@ -32,14 +32,15 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
-from sqlalchemy import Text, any_, bindparam, cast, func, select, text
+from sqlalchemy import Text, any_, bindparam, cast, func, select, text, true
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.expression import ClauseElement, Executable
 
 from .. import db
-from ..models import BranchORM, EdgeVersionORM, EntityHeadORM, GraphORM, NodeVersionORM
+from ..models import (BranchORM, CommitORM, EdgeVersionORM, EntityHeadORM, GraphORM, JobORM,
+                      NodeVersionORM)
 from ..service import _latest_versions, fork_base_at
 
 #: Rows per page. Big enough that per-page overhead is noise, small enough to hold comfortably.
@@ -476,6 +477,68 @@ class Snapshot:
                 if w.live:
                     out[eid] = w
             remaining -= found.keys()
+        return out
+
+    async def import_points(self, limit: int) -> Dict[str, List[int]]:
+        """``{branch id: [commit seq, …]}``: the commits that published an import (a ``squash_publish``
+        of an ``ingest`` job's draft), the ``limit`` newest on each published layer, at or before its
+        seq. What another environment may hold of an entity is a version that arrived here from it
+        (``priorVersions``), or one a view's package sent (``Selection.priors``). One read per
+        layer, on the branch's commits."""
+        out: Dict[str, List[int]] = {}
+        async with _session() as s:
+            for layer in self.layers:
+                if not isinstance(layer, VersionLayer):
+                    continue
+                drafts = select(JobORM.branch_id).where(
+                    JobORM.job_type == "ingest", JobORM.graph_id == layer.graph_id,
+                    JobORM.branch_id.is_not(None))
+                seqs = (await s.execute(
+                    select(CommitORM.commit_seq)
+                    .where(CommitORM.graph_id == layer.graph_id, CommitORM.branch_id == layer.branch_id,
+                           CommitORM.kind == "squash_publish", CommitORM.commit_seq <= layer.seq,
+                           CommitORM.source_branch_id.in_(drafts))
+                    .order_by(CommitORM.commit_seq.desc()).limit(limit))).scalars().all()
+                if seqs:
+                    out[layer.branch_id] = list(seqs)
+        return out
+
+    async def arrived_versions(self, kind: str, entity_ids: Iterable[str],
+                               points: Mapping[str, Sequence[int]]) -> Dict[str, List[str]]:
+        """``{entity id: [content hash, …]}``, newest first: the versions of ``entity_ids`` that
+        published imports made (:meth:`import_points`), top layer first. A deletion is no version to
+        hold. One read per layer: a backward probe of ``ix_*_entity_hist`` per id over the seqs its
+        imports span (as :func:`~..service._latest_versions`), so it costs what those ids hold
+        there, never what the rest of the graph, or another graph, made then."""
+        ids = [e for e in dict.fromkeys(entity_ids) if e]
+        out: Dict[str, List[str]] = {}
+        if not ids:
+            return out
+        model = _model(kind)
+        each = func.unnest(bindparam("ids", type_=ARRAY(Text))).table_valued("e").render_derived(name="i")
+        async with _session() as s:
+            for layer in reversed(self.layers):
+                seqs = points.get(layer.branch_id) if isinstance(layer, VersionLayer) else None
+                if not seqs:
+                    continue
+                wanted = set(seqs)
+                came = (select(model.content_hash.label("h"), model.commit_seq.label("seq"))
+                        .where(model.graph_id == layer.graph_id, model.branch_id == layer.branch_id,
+                               model.entity_id == each.c.e, model.op != "delete",
+                               model.commit_seq.between(min(seqs), max(seqs)))
+                        .order_by(model.commit_seq.desc())
+                        .lateral("v"))
+                stmt = select(each.c.e, came.c.h, came.c.seq).select_from(each.join(came, true()))
+                for chunk in _chunks(ids, _LOOKUP_CHUNK):
+                    found: Dict[str, List[Tuple[int, str]]] = {}
+                    for eid, h, seq in (await s.execute(stmt, {"ids": list(chunk)})).all():
+                        if seq in wanted:
+                            found.setdefault(eid, []).append((seq, h))
+                    for eid, made in found.items():
+                        seen = out.setdefault(eid, [])
+                        for _seq, h in sorted(made, reverse=True):
+                            if h not in seen:
+                                seen.append(h)
         return out
 
     def _branches(self) -> Dict[str, List[str]]:

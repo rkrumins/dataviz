@@ -228,6 +228,11 @@ def _pooler_disables_prepared_statements() -> bool:
     )
 
 
+def _read_only(role: PoolRole) -> bool:
+    """Whether *role*'s pool only reads, guarded so that a write on it errors."""
+    return role in (PoolRole.READONLY, PoolRole.PROVIDER_PROBE)
+
+
 def _asyncpg_connect_args(role: PoolRole) -> dict:
     """Per-connection knobs passed through to asyncpg.
 
@@ -246,13 +251,16 @@ def _asyncpg_connect_args(role: PoolRole) -> dict:
     session-level ``default_transaction_read_only`` so that any stray
     write attempt on a readonly-pool connection errors at the protocol
     boundary rather than silently mutating data. This is a cheap guard
-    that catches "wrong pool" bugs at the wire.
+    that catches "wrong pool" bugs at the wire. A transaction pooler
+    refuses that setting at connect (PgBouncer: ``unsupported startup
+    parameter``), so behind one :func:`get_engine` begins each of the
+    pool's transactions read only instead.
     """
     args: dict = {
         "timeout": float(os.getenv("DB_CONNECT_TIMEOUT_SECS", "5")),
         "command_timeout": float(os.getenv("DB_COMMAND_TIMEOUT_SECS", "30")),
     }
-    if role in (PoolRole.READONLY, PoolRole.PROVIDER_PROBE):
+    if _read_only(role) and not _pooler_disables_prepared_statements():
         # PROVIDER_PROBE only reads provider config rows — guard at the
         # protocol layer the same way READONLY does.
         args["server_settings"] = {"default_transaction_read_only": "on"}
@@ -280,6 +288,9 @@ def get_engine(role: PoolRole = PoolRole.WEB) -> AsyncEngine:
         DATABASE_URL,
         echo=os.getenv("DB_ECHO", "false").lower() == "true",
         connect_args=connect_args,
+        # Behind a pooler, which refuses the read-only setting at connect: BEGIN READ ONLY.
+        execution_options=({"postgresql_readonly": True}
+                           if _read_only(role) and _pooler_disables_prepared_statements() else {}),
         **kw,
     )
     _engines[role] = engine
@@ -293,7 +304,7 @@ def get_engine(role: PoolRole = PoolRole.WEB) -> AsyncEngine:
         kw["pool_size"], kw["max_overflow"], kw["pool_timeout"],
         kw["pool_recycle"], kw["pool_pre_ping"],
         connect_args["timeout"], connect_args["command_timeout"],
-        " (read_only)" if role in (PoolRole.READONLY, PoolRole.PROVIDER_PROBE) else "",
+        " (read_only)" if _read_only(role) else "",
     )
     return engine
 

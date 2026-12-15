@@ -1444,6 +1444,9 @@ class DiffVsMainResponse(_ApiModel):
     added: List[DiffEntry]
     removed: List[DiffEntry]
     modified: List[DiffEntry]
+    # ``payloads=changes`` of a draft past ``GRAPHVER_DIFF_TREE_MAX_CHANGES``: how many it changed,
+    # the lists empty (its change list lists them).
+    too_large: Optional[Dict[str, int]] = Field(default=None, alias="tooLarge")
 
 
 class DiffTreeNode(_ApiModel):
@@ -1757,10 +1760,11 @@ class PrResponse(_ApiModel):
     pr_id: str = Field(alias="prId")
     graph_id: str = Field(alias="graphId")
     source_branch_id: str = Field(alias="sourceBranchId")
-    # The source draft's owner/name — surfaced on the single-PR read so the review drawer can show
-    # who owns the draft (only populated by GET /…/{pr_id}, not the list endpoints).
+    # The source draft's owner (only on GET /…/{pr_id}, for the review drawer), and its name and
+    # note (what it says of itself, a promotion's origin among them) on every read.
     source_branch_owner: Optional[str] = Field(default=None, alias="sourceBranchOwner")
     source_branch_name: Optional[str] = Field(default=None, alias="sourceBranchName")
+    source_branch_note: Optional[str] = Field(default=None, alias="sourceBranchNote")
     # The source's head now: approve sends it back as expectedHeadCommitId (409 head_moved if it moved).
     head_commit_id: Optional[str] = Field(default=None, alias="headCommitId")
     originating_view_id: Optional[str] = Field(default=None, alias="originatingViewId")
@@ -3542,6 +3546,7 @@ async def get_entity_history(
     being viewed, never another user's. Each says what it changed, property by property."""
     await _assert_line_readable(svc, graph_id, branch_id, viewer)
     with _domain_errors():
+        entity_id = await svc.entity_id_named(graph_id=graph_id, branch_id=branch_id, name=entity_id, kind=kind)
         try:
             page = await entity_history_page(
                 svc, graph_id=graph_id, entity_id=entity_id, branch_id=branch_id, scope=scope,
@@ -3573,6 +3578,7 @@ async def get_entity_revision(
     draft being viewed."""
     await _assert_line_readable(svc, graph_id, branch_id, viewer)
     with _domain_errors():
+        entity_id = await svc.entity_id_named(graph_id=graph_id, branch_id=branch_id, name=entity_id, kind=kind)
         revision = await entity_revision(svc, graph_id=graph_id, entity_id=entity_id,
                                          version_id=version_id, branch_id=branch_id, kind=kind)
     if revision is None:
@@ -3598,6 +3604,7 @@ async def get_entity_summary(
     and optimistic-concurrency token. Bounded: a few index lookups, never the whole history."""
     await _assert_line_readable(svc, graph_id, branch_id, viewer)
     with _domain_errors():
+        entity_id = await svc.entity_id_named(graph_id=graph_id, branch_id=branch_id, name=entity_id, kind=kind)
         summary = await entity_summary(svc, graph_id=graph_id, entity_id=entity_id, branch_id=branch_id,
                                        kind=kind, include_value=include == "value")
     await _attach_user_names(session, [e for e in (summary["created"], summary["updated"]) if e],
@@ -3896,6 +3903,9 @@ async def get_change_entries(
                                   "where the page before stopped (its ``cursor``)"),
     summary: bool = Query(False, description="Each row also says what it changed (at most 200 rows a page)"),
     paths: bool = Query(False, description="Each row also says where it sits: its containers, top down"),
+    under: Optional[str] = Query(None, max_length=600, description="Only the changes beneath this "
+                                 "container, at any depth, in the Changes tree's order: an entity "
+                                 "id, an urn or gv:<id>. Not for a list too large to hold (409)"),
     _user: User = Depends(requires(_READ, workspace="ws_id")),
     _meta: dict = Depends(graph_in_workspace),
     viewer: Viewer = Depends(viewer_ctx),
@@ -3916,11 +3926,14 @@ async def get_change_entries(
     statuses = _change_statuses(status)
     cset = await _live_containment_types(session, ws_id, _meta.get("data_source_id"))
     with _domain_errors():
-        return await svc.change_entries(
-            graph_id=graph_id, origin=origin, containment_edge_types=cset, viewer=viewer,
-            kind=kind, statuses=statuses, type_=entity_type, q=q, offset=offset,
-            limit=min(limit, _SUMMARY_PAGE_MAX) if summary or paths else limit, summary=summary, paths=paths,
-            cursor=cursor)
+        try:
+            return await svc.change_entries(
+                graph_id=graph_id, origin=origin, containment_edge_types=cset, viewer=viewer,
+                kind=kind, statuses=statuses, type_=entity_type, q=q, offset=offset,
+                limit=min(limit, _SUMMARY_PAGE_MAX) if summary or paths else limit, summary=summary, paths=paths,
+                cursor=cursor, under=under)
+        except ChangeListTooLarge as exc:     # ``under`` on a list too large to hold
+            raise HTTPException(status_code=409, detail={"type": "too_large_to_list", **exc.too_large})
 
 
 # A page of change rows that each say what they changed reads both sides of every row: at most this many.
@@ -4007,6 +4020,7 @@ async def get_change_entry(
     person opened."""
     origin = _change_origin(branch_id, from_seq, to_seq)
     with _domain_errors():
+        entity_id = await svc.entity_id_named(graph_id=graph_id, branch_id=origin.branch_id, name=entity_id)
         return await svc.change_entry(graph_id=graph_id, origin=origin, entity_id=entity_id,
                                       viewer=viewer)
 
@@ -4058,6 +4072,33 @@ async def get_change_statuses(
     with _domain_errors():
         return await svc.change_statuses(graph_id=graph_id, branch_id=body.branch_id,
                                          urns=body.urns, containment_edge_types=cset, viewer=viewer)
+
+
+class ChangesInsideResponse(_ApiModel):
+    # name -> [added, modified, removed]: a draft's changes beneath that container, at any depth.
+    inside: Dict[str, List[int]]
+    steppable: bool
+
+
+@router.post("/graphs/{graph_id}/diff/inside", response_model=ChangesInsideResponse)
+async def get_changes_inside(
+    ws_id: str, graph_id: str, body: ChangeStatusesRequest,
+    _user: User = Depends(requires(_READ, workspace="ws_id")),
+    _meta: dict = Depends(graph_in_workspace),
+    viewer: Viewer = Depends(viewer_ctx),
+    svc: GraphVersioningService = Depends(get_versioning_service),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """How many of a draft's changes sit beneath each container named — ``[added, modified,
+    removed]`` at any depth, as the Changes tree counts them — so a canvas can say what a row it
+    has not opened holds. Only containers with any are listed. At any size: a draft past
+    ``GRAPHVER_CHANGE_LIST_MAX`` is counted a page at a time, once per version of it.
+    ``steppable``: whether ``/diff/entries?under=`` can list them (only for a listed draft).
+    503 ``change_list_busy`` while the counts are being made; ask again."""
+    cset = await _live_containment_types(session, ws_id, _meta.get("data_source_id"))
+    with _domain_errors():
+        return await svc.changes_inside(graph_id=graph_id, branch_id=body.branch_id,
+                                        names=body.urns, containment_edge_types=cset, viewer=viewer)
 
 
 @router.get("/graphs/{graph_id}/history/months", response_model=HistoryMonthsResponse)
@@ -5822,6 +5863,7 @@ async def stream_export(
         ws_id, graph_id, meta, branch_id=branch_id, as_of_seq=as_of_seq, view_id=view_id,
         ids=_split_list(ids), types=types, viewer=viewer, user=user, claims=claims, session=session,
         svc=svc, with_children=with_children)
+    selection.history = fmt in stream.PRIOR_FORMATS     # so the file merges wherever it's imported
     place = (stream.Placer(snap, await _live_containment_map(session, ws_id, meta.get("data_source_id")))
              if with_path else None)
     turn = await take_turn()

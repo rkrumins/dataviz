@@ -92,6 +92,7 @@ export function PrListRow({
   onOpen: () => void
 }) {
   const branchName = pr.sourceBranchName?.trim() || (isDraftMr(pr) ? 'draft' : pr.sourceBranchId?.slice(0, 8)) || 'fork'
+  const draftNote = pr.sourceBranchNote?.trim()
   const author = ownerName(pr.actor, pr.userNames)
   const behind = (pr.pullRequired ?? pr.behind) && (pr.behindBy ?? 0) > 0
   const openThreads = pr.review?.threads.open ?? 0
@@ -169,6 +170,12 @@ export function PrListRow({
           <span className="text-ink-muted/40">·</span>
           <DateTime at={pr.lastActivityAt ?? pr.createdAt} prefix={pr.lastActivityAt ? 'active ' : 'opened '} />
         </div>
+        {/* What its draft says of itself (a promotion's origin among them), on one line */}
+        {draftNote && (
+          <HoverTip label={draftNote} width="data" className="flex min-w-0 mt-1">
+            <span className="truncate text-[11.5px] text-ink-muted">{draftNote}</span>
+          </HoverTip>
+        )}
       </div>
 
       {openThreads > 0 && (

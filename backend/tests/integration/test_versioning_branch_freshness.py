@@ -52,6 +52,27 @@ def test_versioning_branch_freshness():
     asyncio.run(_run())
 
 
+async def _capped() -> None:
+    """The poll counts a draft's changes no further than it needs: past its limit, the answer is
+    the same, and a draft of 500,000 changes costs it no more than one of 10,001."""
+    await models.create_schema_and_partitions()
+    svc = GraphVersioningService()
+    G = await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws1", actor="u")
+    gid = G["graph_id"]
+    d = await svc.open_draft(graph_id=gid, owner="alice")
+    await svc.apply_ops(graph_id=gid, branch_id=d, actor="alice", ops=[_node(f"N{i}") for i in range(5)])
+    async with db.graphver_session() as s:
+        assert await svc._change_count(s, gid, d) == 5
+        assert await svc._change_count(s, gid, d, 2) == 3        # past 2: enough to say so
+        assert await svc._change_count(s, gid, d, 10) == 5
+    await db.dispose_engine()
+
+
+@pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"), reason="set GRAPHVER_E2E=1 + a live Postgres")
+def test_the_poll_counts_a_draft_no_further_than_it_needs():
+    asyncio.run(_capped())
+
+
 if __name__ == "__main__":
     asyncio.run(_run())
     print("branch freshness signal: OK")

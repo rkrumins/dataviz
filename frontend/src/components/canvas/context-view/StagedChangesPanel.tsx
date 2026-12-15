@@ -43,7 +43,7 @@ import {
 } from '@/features/versioning/model/reviewIndex'
 import { fromChangeCounts } from '@/features/versioning/model/changeAdapters'
 import { EMPTY_CHANGE_SET, type ChangeSet, type ChangeStatus } from '@/features/versioning/model/changeModel'
-import { useChangeSummary, useDataSourceDraftsPolicy } from '@/features/versioning/hooks/useVersioning'
+import { useChangeSummary, useDataSourceDraftsPolicy, useDraftChangedTotal } from '@/features/versioning/hooks/useVersioning'
 import { useActiveDraftAccess } from '@/features/versioning/hooks/useActiveDraftAccess'
 import { ChangesPanel, ChangeCountChips } from '@/features/versioning/components/ChangesPanel'
 import { ChangeList } from '@/features/versioning/components/ChangeList'
@@ -89,9 +89,13 @@ export interface SaveConfirmationModalProps {
   onReveal?: (nodeId: string) => void
   /** Who a data change reaches beyond this view (the other views on its data source). */
   reach?: DataReach
+  /** How many changes the draft already holds, known before their breakdown by type is counted. */
+  draftTotal?: number
 }
 
-export function StagedChangesPanel({ onConfirm, describe, wsId, graphId, dataSourceId, viewId, onReveal, reach = NO_REACH }: SaveConfirmationModalProps) {
+export function StagedChangesPanel({
+  onConfirm, describe, wsId, graphId, dataSourceId, viewId, onReveal, reach = NO_REACH, draftTotal = 0,
+}: SaveConfirmationModalProps) {
   const isOpen = useStagedChangesStore(s => s.isReviewPanelOpen)
   const close = useStagedChangesStore(s => s.closeReviewPanel)
   const intent = useStagedChangesStore(s => s.reviewIntent)
@@ -117,7 +121,10 @@ export function StagedChangesPanel({ onConfirm, describe, wsId, graphId, dataSou
     else s.discardMany(ids)
   }
 
-  const draftCount = draftChanges ? draftChanges.counts.added + draftChanges.counts.modified + draftChanges.counts.removed : 0
+  // What the draft holds: its breakdown by type, or — while a large draft's is counted, or if that
+  // count failed — its total, known at once. Either way it can be looked at and published.
+  const draftBreakdown = draftChanges ? draftChanges.counts.added + draftChanges.counts.modified + draftChanges.counts.removed : 0
+  const draftCount = Math.max(draftBreakdown, draftTotal)
   // Publishing needs the draft's graph; a host that gives none (or Published) only saves here.
   const canPublishHere = !!(wsId && graphId && branchId)
 
@@ -430,9 +437,10 @@ export function StagedChangesPanel({ onConfirm, describe, wsId, graphId, dataSou
                     />
                   )}
 
-                  {draftChanges && draftCount > 0 && view === 'list' && (
+                  {draftCount > 0 && view === 'list' && (
                     <DraftSavedSection
-                      changeSet={draftChanges}
+                      changeSet={draftChanges ?? EMPTY_CHANGE_SET}
+                      total={draftCount}
                       list={wsId && graphId && branchId ? { wsId, graphId, branchId } : null}
                       defaultOpen={total === 0 || lookAtSaved}
                     />
@@ -630,8 +638,10 @@ function UndoRedoCluster({ canUndo, canRedo, onUndo, onRedo, undoShortcut, redoS
 
 /** What the draft already holds from earlier saves and imports — what publishing takes along too:
  *  read from the server a page at a time (an import of 100,000 entities opens as fast as one). */
-function DraftSavedSection({ changeSet, list, defaultOpen = false }: {
+function DraftSavedSection({ changeSet, total, list, defaultOpen = false }: {
   changeSet: ChangeSet
+  /** How many changes the draft holds, shown until the breakdown by type is in. */
+  total: number
   list: { wsId: string; graphId: string; branchId: string } | null
   defaultOpen?: boolean
 }) {
@@ -649,7 +659,11 @@ function DraftSavedSection({ changeSet, list, defaultOpen = false }: {
         <CheckCircle2 className="w-4 h-4 text-emerald-500" aria-hidden />
         <span className="text-[12.5px] font-semibold text-ink">Already saved on this draft</span>
         <span className="text-[11px] text-ink-muted hidden sm:inline">earlier saves and imports — published with it</span>
-        <span className="ml-auto"><ChangeCountChips changeSet={changeSet} /></span>
+        <span className="ml-auto">
+          {changeSet.counts.added + changeSet.counts.modified + changeSet.counts.removed > 0
+            ? <ChangeCountChips changeSet={changeSet} />
+            : <span className="text-[11.5px] font-semibold text-ink tabular-nums">{total.toLocaleString()} {total === 1 ? 'change' : 'changes'}</span>}
+        </span>
       </button>
       {open && (
         <div className="px-4 pb-4">
@@ -754,12 +768,18 @@ function PublishStep({ wsId, graphId, branchId, dataSourceId, viewId, destinatio
   // The whole draft's counts — just refetched by the save — not only what this save carried.
   const origin = useMemo(() => ({ branchId }), [branchId])
   const summaryQ = useChangeSummary(wsId, graphId, origin)
-  const changeSet = useMemo(() => (summaryQ.data ? fromChangeCounts(summaryQ.data.counts) : EMPTY_CHANGE_SET), [summaryQ.data])
+  // Counts read before the save would say less than the draft now holds: none until they are read again.
+  const fresh = summaryQ.data && !summaryQ.isFetching ? summaryQ.data : null
+  const changeSet = useMemo(() => (fresh ? fromChangeCounts(fresh.counts) : EMPTY_CHANGE_SET), [fresh])
+  // How many it changes: one count, read again by the save at once at any size — what is offered on,
+  // rather than waiting for the counts by kind, which a large draft takes a while to make again.
+  const changed = useDraftChangedTotal(wsId, graphId, branchId)
   const access = useActiveDraftAccess(wsId, graphId, viewId, branchId)
   const flow = usePublishFlow({
     workspaceId: wsId, graphId, branchId, changeSet, onClose, dataSourceId,
     canPublishDraft: access.canManage, canPublish: access.canPublish, initialTitle,
-    changesLoading: summaryQ.isLoading || summaryQ.isFetching,
+    changedTotal: changed.isFetching ? undefined : changed.total,
+    changesLoading: changed.isFetching || (changed.total == null && (summaryQ.isLoading || summaryQ.isFetching)),
   })
   // A publish in flight holds the dialog, as a save does.
   useEffect(() => {
