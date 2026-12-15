@@ -8772,16 +8772,8 @@ class GraphVersioningService:
                 return {"added": [], "removed": [], "modified": {}}
             a = await self._values_at(s, graph_id, branch_id, changed, from_seq)
             b = await self._values_at(s, graph_id, branch_id, changed, to_seq)
-            # Draft: entities inherited from main have no row on the branch at ``from_seq``; resolve
-            # their 'before' from main@base_commit_seq so deletes/modifies of base entities diff
-            # correctly (else a base-delete collapses to None→None and is dropped). Mirrors
-            # :meth:`_commit_diff_states` — keeps the per-commit summary == flat diff invariant.
-            if branch.kind != "main" and branch.base_commit_seq:
-                main_id = await self._main_branch_id(s, graph_id)
-                inherit = {eid for eid in changed if eid not in a}
-                if inherit:
-                    base_a = await self._values_at(s, graph_id, main_id, inherit, branch.base_commit_seq)
-                    a.update({eid: v for eid, v in base_a.items() if v is not None})
+            # As :meth:`_commit_diff_states` reads it: the per-commit summary == the flat diff.
+            await self._inherited_before(s, graph_id, branch, changed, a, from_seq, to_seq)
             return diff_states(a, b)
 
     async def diff_branch_vs_base(
@@ -10237,6 +10229,30 @@ class GraphVersioningService:
         except asyncio.TimeoutError:
             raise ChangeListBusy(retry_after=3) from None
 
+    async def entity_id_named(self, *, graph_id: str, branch_id: Optional[str], name: str,
+                              kind: Optional[str] = None) -> str:
+        """The id of the entity a reader names as the canvas does: ``gv:<id>``, or its urn — a live
+        head of that urn on the draft, else on ``main``; else the newest version row with that urn
+        on either, so a deleted entity's history still opens; else the name itself (an id already,
+        as an edge's is). An imported entity's id is not its urn, so its history, summary and
+        baseline asked by urn found nothing. A few indexed reads (``ix_heads_urn``, ``ix_nv_urn``)."""
+        if name.startswith("gv:"):
+            return name[3:]
+        if kind == "edge":
+            return name
+        async with self._bounded_session() as s:
+            main_id = await self._main_branch_id(s, graph_id)
+        eid = (await self._entity_ids_named(graph_id, branch_id or main_id, [name]))[name]
+        if eid != name:
+            return eid
+        async with self._bounded_session() as s:
+            gone = (await s.execute(
+                select(NodeVersionORM.entity_id).where(
+                    NodeVersionORM.graph_id == graph_id, NodeVersionORM.urn == name,
+                    NodeVersionORM.branch_id.in_([b for b in (branch_id, main_id) if b]))
+                .order_by(NodeVersionORM.created_at.desc()).limit(1))).scalar_one_or_none()
+        return gone or name
+
     async def _entity_ids_named(self, graph_id: str, branch_id: str, names: Sequence[str]) -> Dict[str, str]:
         """Each canvas name's entity id: ``gv:<id>`` names it; an urn, by the draft's head of that
         urn, else ``main``'s (a container the draft never touched has no head of its own); else
@@ -10752,19 +10768,19 @@ class GraphVersioningService:
         containment tree as the draft/PR diff, scoped to exactly the rows this commit wrote; the
         global counts equal the flat ``diff_commits`` tally for the commit's window."""
         async with self._session() as s:
-            big = await self._commit_too_large(s, graph_id, commit_id, viewer)
-            window = await self._commit_window(s, graph_id, commit_id) if big is None else None
+            window = await self._commit_window(s, graph_id, commit_id)
+            big = await self._commit_too_large(s, graph_id, commit_id, viewer, window)
             if big is None and window is None:
                 merged, theirs = await self._commit_diff_states(s, graph_id, commit_id, containment_edge_types, viewer=viewer)
-        if window is not None:
-            # A revision of main: grouped from its kept change tree, its values read per row served.
+        if big is None and window is not None:
+            # A window of main: grouped from its kept change tree, its values read per row served.
             return await self._grouped_summary(graph_id, window, containment_edge_types, limit, None)
         if big is not None:
             commit, branch, changed = big
-            if branch.kind == "main":
-                # Counted by type from the revision's change index, which lists it a page at a time.
+            if window is not None or branch.kind == "main":
+                # Counted by type from the window's change index, which lists it a page at a time.
                 index = await self._change_index(
-                    graph_id, ChangeOrigin(from_seq=commit.commit_seq - 1, to_seq=commit.commit_seq),
+                    graph_id, window or ChangeOrigin(from_seq=commit.commit_seq - 1, to_seq=commit.commit_seq),
                     containment_edge_types, viewer=None)
                 return _counted_tree_summary(index, changed)
             create, update, delete = stat_changes(commit.stats)
@@ -10782,10 +10798,10 @@ class GraphVersioningService:
         """One container's direct children in a commit's hierarchical diff (lazy-load step).
         :class:`DiffTooLarge` for a commit the tree doesn't lay out."""
         async with self._session() as s:
-            big = await self._commit_too_large(s, graph_id, commit_id, viewer)
+            window = await self._commit_window(s, graph_id, commit_id)
+            big = await self._commit_too_large(s, graph_id, commit_id, viewer, window)
             if big is not None:
                 raise DiffTooLarge(big[2], config.DIFF_TREE_MAX_CHANGES)
-            window = await self._commit_window(s, graph_id, commit_id)
             if window is None:
                 merged, theirs = await self._commit_diff_states(s, graph_id, commit_id, containment_edge_types, viewer=viewer)
         if window is not None:
@@ -10795,16 +10811,24 @@ class GraphVersioningService:
         return _hierarchy_children_view(index, container_key, limit, offset)
 
     async def _commit_window(self, s, graph_id: str, commit_id: str) -> Optional[ChangeOrigin]:
-        """A commit of ``main`` as the window of revisions it is, ``(seq - 1, seq]`` — what its
-        changes are listed and grouped from — or None for a draft's commit (or a fork's main,
-        whose window composes its parent too: listed the way it always was)."""
+        """The window of ``main`` a commit's changes are listed and grouped from: a commit of
+        ``main``'s own, ``(seq - 1, seq]``; a draft's pull, the revisions it brought in
+        (``stats.from_seq``/``to_seq``) — its own rows are only its rebased edits, so they show
+        nothing of what came in. None for any other commit of a draft, and on a fork, whose
+        windows compose its parent too (listed the way they always were)."""
         commit = await s.get(CommitORM, (graph_id, commit_id))
         if commit is None or commit.commit_seq < 1:
             return None
         graph = await s.get(GraphORM, graph_id)
-        if graph is None or graph.fork_parent_graph_id or commit.branch_id != await self._main_branch_id(s, graph_id):
+        if graph is None or graph.fork_parent_graph_id:
             return None
-        return ChangeOrigin(from_seq=commit.commit_seq - 1, to_seq=commit.commit_seq)
+        if commit.branch_id == await self._main_branch_id(s, graph_id):
+            return ChangeOrigin(from_seq=commit.commit_seq - 1, to_seq=commit.commit_seq)
+        stats = commit.stats if commit.kind == "pull" and isinstance(commit.stats, Mapping) else {}
+        lo, hi = stats.get("from_seq"), stats.get("to_seq")
+        if isinstance(lo, int) and isinstance(hi, int) and lo < hi:
+            return ChangeOrigin(from_seq=lo, to_seq=hi)
+        return None
 
     async def _grouped(self, graph_id: str, origin: ChangeOrigin, containment_edge_types,
                        viewer: Optional[Viewer]) -> TreeHierarchy:
@@ -10853,20 +10877,26 @@ class GraphVersioningService:
         page = await self._with_values(graph_id, origin, rows[offset:offset + max(0, limit)], viewer)
         return {"entries": page, "total": len(rows)}
 
-    async def _commit_too_large(self, s, graph_id: str, commit_id: str,
-                                viewer: Optional[Viewer]) -> Optional[Tuple[CommitORM, BranchORM, int]]:
+    async def _commit_too_large(self, s, graph_id: str, commit_id: str, viewer: Optional[Viewer],
+                                window: Optional[ChangeOrigin] = None,
+                                ) -> Optional[Tuple[CommitORM, BranchORM, int]]:
         """A commit too large for its tree — ``(commit, branch, at least how many)`` past
         ``DIFF_TREE_MAX_CHANGES`` entities written (a fork's Update from parent counts its
         parent's window too) — else None. The tree reads every payload the commit wrote at both
-        ends; a publish of a large import is the whole import."""
+        ends; a publish of a large import is the whole import. With ``window`` (its
+        :meth:`_commit_window`), what is counted is that window of ``main``."""
         commit = await s.get(CommitORM, (graph_id, commit_id))
         if commit is None:
             raise ValueError(f"unknown commit {commit_id}")
         branch = await self._get_branch(s, graph_id, commit.branch_id)
         await self._assert_branch_readable(s, branch, viewer)
         self._require_changes(branch)
-        changed = await self._window_too_large(s, graph_id, commit.branch_id,
-                                               commit.commit_seq - 1, commit.commit_seq)
+        if window is not None:
+            changed = await self._window_too_large(s, graph_id, await self._main_branch_id(s, graph_id),
+                                                   window.from_seq, window.to_seq)
+        else:
+            changed = await self._window_too_large(s, graph_id, commit.branch_id,
+                                                   commit.commit_seq - 1, commit.commit_seq)
         return None if changed is None else (commit, branch, changed)
 
     async def _window_too_large(self, s, graph_id: str, branch_id: str, lo: int,
@@ -10895,13 +10925,17 @@ class GraphVersioningService:
         if not cset:
             return
         # A changed relationship's ends, named and placed: their own values where the states lack
-        # them, and the containers above them — for saying where each end sits, not as rows.
+        # them, and the containers above them — for saying where each end sits, not as rows. A
+        # containment link whose child did not change is shown as a relationship (:func:`_build_diff_hierarchy`).
         ends: set = set()
         for eid in changed:
             for p in (after.get(eid), theirs.get(eid)):
-                if p and _is_edge_payload(p) and (p.get("edgeType") or "").upper() not in cset:
-                    ends |= {x for x in (p.get("sourceEntityId") or p.get("source_entity_id"),
-                                         p.get("targetEntityId") or p.get("target_entity_id")) if x}
+                if not p or not _is_edge_payload(p):
+                    continue
+                src = p.get("sourceEntityId") or p.get("source_entity_id")
+                tgt = p.get("targetEntityId") or p.get("target_entity_id")
+                if (p.get("edgeType") or "").upper() not in cset or tgt not in changed:
+                    ends |= {x for x in (src, tgt) if x}
         absent = {x for x in ends if x not in changed and merged.get(x) is None and theirs.get(x) is None}
         if absent:
             for eid, p in (await self._current_values(s, graph_id, branch_id, absent)).items():
@@ -10949,16 +10983,7 @@ class GraphVersioningService:
             return {}, {}
         before = await self._values_at(s, graph_id, branch_id, changed, seq - 1)
         after = await self._values_at(s, graph_id, branch_id, changed, seq)
-        # A draft inherits unchanged entities from main: a commit that deletes/modifies a
-        # base-inherited entity has NO row on the draft before ``seq``, so its 'before' is missing
-        # and a delete would collapse to None→None (dropped by net_delta → empty diff despite real
-        # stats). Resolve those from main@base_commit_seq, as a draft's change list reads them.
-        if branch.kind != "main" and branch.base_commit_seq:
-            main_id = await self._main_branch_id(s, graph_id)
-            inherit = {eid for eid in changed if eid not in before}
-            if inherit:
-                base_before = await self._values_at(s, graph_id, main_id, inherit, branch.base_commit_seq)
-                before.update({eid: v for eid, v in base_before.items() if v is not None})
+        await self._inherited_before(s, graph_id, branch, changed, before, seq - 1, seq)
         theirs: Dict[str, Optional[dict]] = {eid: before.get(eid) for eid in changed}
         merged: Dict[str, Optional[dict]] = {eid: after.get(eid) for eid in changed}
         cset = {t.upper() for t in (containment_edge_types or [])}
@@ -14414,6 +14439,57 @@ class GraphVersioningService:
                 break
         return out
 
+    async def _inherited_before(self, s, graph_id: str, branch, changed, before: Dict[str, Optional[dict]],
+                                lo: int, hi: int) -> None:
+        """Fill in ``before`` — a draft's values at ``lo`` — for the ``changed`` entities the draft
+        had no row of by then, which it inherited from Published: the value each one's first row in
+        ``(lo, hi]`` was written over (:meth:`_replaced_values`). Without them an edit or delete of an
+        inherited entity reads from nothing, and a delete None → None is dropped: the commit shows
+        no change. Not Published at the draft's base: a pull moves that base past the commit, and a
+        merge to the merge itself, where every change the commit made is already in. Only an id whose
+        replaced value no version here holds (a fork's parent's) still reads Published at the base."""
+        if branch.kind == "main":
+            return
+        inherit = [eid for eid in changed if eid not in before]
+        if not inherit:
+            return
+        replaced = await self._replaced_values(s, graph_id, branch.id, inherit, lo, hi)
+        before.update({eid: v for eid, v in replaced.items() if v is not None})
+        rest = [eid for eid in inherit if eid not in replaced]
+        if rest and branch.base_commit_seq:
+            main_id = await self._main_branch_id(s, graph_id)
+            base = await self._values_at(s, graph_id, main_id, rest, branch.base_commit_seq)
+            before.update({eid: v for eid, v in base.items() if v is not None})
+
+    async def _replaced_values(self, s, graph_id: str, branch_id: str, ids, lo: int,
+                               hi: int) -> Dict[str, Optional[dict]]:
+        """What each of ``ids`` held just before the branch's first row for it in ``(lo, hi]``: the
+        value that row was written over, by its ``prev_content_hash`` — None for a create (or a
+        re-create of what was deleted), else the payload of any version of the entity in this graph
+        with that hash (a content hash names one payload). Omitted: ids with no row in the window,
+        and those whose hash no version here holds. One scan of the window's rows, then one
+        indexed probe per id whose replaced value is asked for, a chunk at a time."""
+        out: Dict[str, Optional[dict]] = {}
+        asked = set(ids)
+        for model in (NodeVersionORM, EdgeVersionORM):
+            # The window's rows, one range scan of ``ix_*_branch_changeset`` as
+            # :meth:`_changed_in_window` reads them — never a probe per id, which on a partition an
+            # import has just filled the planner runs as that same scan once per id.
+            first: Dict[str, Tuple[int, Any, Optional[str]]] = {}
+            rows = await s.execute(
+                select(model.entity_id, model.commit_seq, model.created_at, model.prev_content_hash)
+                .where(model.graph_id == graph_id, model.branch_id == branch_id,
+                       model.commit_seq > lo, model.commit_seq <= hi))
+            for eid, seq, at, prev in rows:
+                if eid in asked and (eid not in first or (seq, at) < first[eid][:2]):
+                    first[eid] = (seq, at, prev)
+            wanted = {eid: f[2] for eid, f in first.items() if f[2] not in (None, _HASH_NONE)}
+            out.update({eid: None for eid in first if eid not in wanted})
+            for chunk in _chunks(list(wanted), _IN_LIST_MAX):
+                out.update((await s.execute(_payloads_by_hash(model, graph_id), {
+                    "ids": chunk, "hashes": [wanted[e] for e in chunk]})).all())
+        return out
+
     async def _hashes_at(self, s, graph_id, branch_id, ids, seq) -> Dict[str, "_Stored"]:
         """:meth:`_values_at` without the payloads: a :class:`_Stored` per id live at ``seq``
         (deleted, absent, empty- and null-payload ids omitted) — whether a value changed, what it
@@ -16050,6 +16126,20 @@ def _latest_versions(model, columns: Sequence[Any], graph_id: str, branch_id: st
               .lateral("l"))
     return select(ids.c.e, *[latest.c[f"c{n}"] for n in range(len(cols))]).select_from(
         ids.join(latest, true()))
+def _payloads_by_hash(model, graph_id: str):
+    """The payload of each id bound as ``ids`` with the content hash at the same place in
+    ``hashes``, from any of its versions in the graph: rows ``(entity_id, payload)``, none for a
+    pair no version holds. One probe of ``ix_*_entity_hist`` per id."""
+    pairs = func.unnest(bindparam("ids", type_=ARRAY(Text)), bindparam("hashes", type_=ARRAY(Text))
+                        ).table_valued("e", "h").render_derived(name="w")
+    hit = (select(model.payload.label("p"))
+           .where(model.graph_id == graph_id, model.entity_id == pairs.c.e,
+                  model.content_hash == pairs.c.h, model.payload.is_not(None))
+           .limit(1)
+           .lateral("v"))
+    return select(pairs.c.e, hit.c.p).select_from(pairs.join(hit, true()))
+
+
 # Nodes, by id, whose names :meth:`GraphVersioningService.schema_counts` samples per type.
 _SCHEMA_SAMPLE_ROWS = 50_000
 # Graphs whose schema counts this process keeps, for their head at the time (least recent out first).
@@ -16281,8 +16371,10 @@ def _build_diff_hierarchy(
     Changed nodes nest under their real containment parent, walked up to a root; a change with
     no containment parent appears as its OWN top-level row (consistently named, whether or not it
     has changed descendants); a non-containment edge change is bucketed by edgeType.
-    Containment-edge changes are *structural* — implied by their child node's
-    create/delete — so they count toward the global totals but never get their own row. The PR
+    A containment-edge change is *structural* when its child node changed too — implied by that
+    create/delete, it counts toward the global totals but never gets its own row. One whose child
+    did not change (a commit of links alone, as a large import's later windows are; a move) is
+    shown as itself, bucketed by edgeType like a relationship. The PR
     path passes full merge states (every container present); the branch path passes its changes
     plus the unchanged ancestor skeleton. O(changed + containment edges in the states).
 
@@ -16316,6 +16408,11 @@ def _build_diff_hierarchy(
     changed_nodes = [eid for eid in delta_by_eid if not is_edge(eid)]
     changed_edges = [eid for eid in delta_by_eid if is_edge(eid)]
 
+    def structural(eid: str) -> bool:
+        p = payload_of(eid)
+        return ((p.get("edgeType") or "").upper() in cset
+                and (p.get("targetEntityId") or p.get("target_entity_id")) in delta_by_eid)
+
     def ancestors(eid: str) -> List[str]:
         chain: List[str] = []
         cur = parent_of.get(eid)
@@ -16345,10 +16442,9 @@ def _build_diff_hierarchy(
         else:                                            # parent-less changed leaf → type bucket (scale)
             buckets.setdefault("type:" + (payload_of(eid).get("entityType") or "Other"), []).append(eid)
     for eid in changed_edges:
-        p = payload_of(eid)
-        if (p.get("edgeType") or "").upper() in cset:
-            continue                                     # structural containment edge — suppressed
-        buckets.setdefault("edge:" + (p.get("edgeType") or "Relationship"), []).append(eid)
+        if structural(eid):
+            continue                                     # implied by its child's own change
+        buckets.setdefault("edge:" + (payload_of(eid).get("edgeType") or "Relationship"), []).append(eid)
 
     # A SINGLE-member bucket reads better as that entity by name — so a lone changed domain shows
     # by name (consistent with a changed container that has children), while only genuinely large
@@ -16436,9 +16532,9 @@ def _build_diff_hierarchy(
     )
     bucket_views = sorted((bucket_view(k) for k in buckets), key=lambda g: g["label"].lower())
 
-    # Split the change tally into entities (nodes) vs relationships (non-containment edges) so the
-    # UI can show both dimensions clearly. Containment edges are structural (suppressed in the tree)
-    # and counted only in the grand total. ``impact`` stays an entityType rollup for the entity line.
+    # Split the change tally into entities (nodes) vs relationships (the edges shown as rows) so the
+    # UI can show both dimensions clearly. Structural containment edges (suppressed in the tree)
+    # are counted only in the grand total. ``impact`` stays an entityType rollup for the entity line.
     counts = {"added": 0, "modified": 0, "removed": 0}
     entity_counts = {"added": 0, "modified": 0, "removed": 0}
     edge_counts = {"added": 0, "modified": 0, "removed": 0}
@@ -16446,8 +16542,8 @@ def _build_diff_hierarchy(
         st = _OP_STATUS[d.op]
         counts[st] += 1
         if is_edge(d.entity_id):
-            if (payload_of(d.entity_id).get("edgeType") or "").upper() not in cset:
-                edge_counts[st] += 1                       # relationship (non-containment) edge
+            if not structural(d.entity_id):
+                edge_counts[st] += 1                       # an edge with its own row
         else:
             entity_counts[st] += 1
     impact: Dict[str, int] = {}

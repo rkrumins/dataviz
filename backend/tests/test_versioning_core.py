@@ -162,3 +162,34 @@ def test_field_diff_and_diff_states():
     d = diff_states({"a": {"n": "A"}, "b": {"n": "B"}}, {"a": None, "b": {"n": "B2"}, "c": {"n": "C"}})
     assert d["added"] == ["c"] and d["removed"] == ["a"]
     assert d["modified"] == {"b": {"n": ("B", "B2")}}
+
+
+# --------------------------------------------------------------------------- #
+# A commit's change tree                                                       #
+# --------------------------------------------------------------------------- #
+def _node(eid, name):
+    return {"urn": eid, "entityType": "Table", "displayName": name}
+
+
+def _contains(src, tgt):
+    return {"edgeType": "CONTAINS", "sourceEntityId": src, "targetEntityId": tgt}
+
+
+def test_a_link_whose_child_did_not_change_shows_as_itself():
+    """A commit of containment links alone (a large import's later windows) lists them; a link
+    whose child changed in the same commit stays structure, under its parent."""
+    from backend.app.services.versioning.service import (_build_diff_hierarchy,
+                                                         _hierarchy_summary_view)
+
+    db, t1, t2 = _node("DB", "Sales DB"), _node("T1", "orders"), _node("T2", "refunds")
+    # Before: DB and T1 exist, unlinked; T2 does not. After: T1 filed under DB (a link alone),
+    # and T2 created under DB with its link (structure).
+    theirs = {"DB": db, "T1": t1, "T2": None, "l1": None, "l2": None}
+    merged = {"DB": db, "T1": t1, "T2": t2, "l1": _contains("DB", "T1"), "l2": _contains("DB", "T2")}
+    view = _hierarchy_summary_view(_build_diff_hierarchy(merged, theirs, ["CONTAINS"]), 50)
+
+    rows = {g["key"]: g for g in view["groups"]}
+    assert rows["l1"]["entityKind"] == "edge" and rows["l1"]["status"] == "added", rows
+    assert rows["l1"]["label"] == "Sales DB → orders", rows["l1"]
+    assert "l2" not in rows and rows["DB"]["counts"]["added"] == 1, rows   # T2, under DB
+    assert view["counts"]["added"] == 3 and view["edgeCounts"]["added"] == 1, view
