@@ -223,7 +223,7 @@ async def _live(run, *names) -> None:
             try:
                 await g.delete()
             except Exception:
-                pass
+                pass                    # cleanup only: the graph may be gone already
         await graph_clients().aclose()      # the factory's pools are bound to this loop
         await db.dispose_engine()
 
@@ -482,7 +482,7 @@ def test_a_rebuild_built_beside_is_loaded_in_bulk_while_the_serving_key_serves(
                 try:
                     await (await factory(built)).delete()
                 except Exception:
-                    pass
+                    pass                # cleanup only: the build's key may be gone already
 
     asyncio.run(_live(run, *_names(1)))
 
@@ -585,7 +585,7 @@ def test_a_build_beside_waits_for_the_load_running(builds_on, monkeypatch):  # n
                 try:
                     await (await factory(built)).delete()
                 except Exception:
-                    pass
+                    pass                # cleanup only: the build's key may be gone already
 
     asyncio.run(_live(run, *_names(2)))
 

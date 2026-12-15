@@ -211,7 +211,7 @@ class _BulkSink:
             await self._send("n")
 
     async def edge(self, rel: str, src: str, tgt: str, props: Dict[str, object],
-                   ends: tuple = ()) -> None:
+                   ends: tuple) -> None:
         a, b = self._ids.get(src), self._ids.get(tgt)
         if a is None or b is None:
             self.dangling += 1
@@ -310,7 +310,7 @@ class _CypherSink:
             await self._send(("n", label))
 
     async def edge(self, rel: str, src: str, tgt: str, props: Dict[str, object],
-                   ends: tuple = ()) -> None:
+                   ends: tuple) -> None:
         sl, su, tl, tu = ends
         if su is None or tu is None:
             self.dangling += 1
@@ -509,7 +509,7 @@ async def _load_into(sink, conn, *, client, name: str, graph_id: str, main_id: s
             await sink.node(eid, label, props)
         if progress is not None:
             await progress(len(rows))
-    keys = set()
+    keys.clear()
     await sink.nodes_done()
     async for rows in _edge_pages(conn, graph_id, main_id, ends=sink.ends_in_rows):
         # The edge stream's filters (``_live_head_pages``): a stored hash with nothing to write,
