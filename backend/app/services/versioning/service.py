@@ -7543,20 +7543,23 @@ class GraphVersioningService:
             if branch_id is None:
                 branch_id = await self._main_branch_id(s, graph_id)
             main_id = await self._main_branch_id(s, graph_id)
-            d = await draft_heads.draft_of(s, graph_id, branch_id, main_id, as_of_seq)
+            d = await draft_heads.reader_of(s, graph_id, branch_id, main_id, as_of_seq)
             if d is not None:
-                # A draft's page, found through its head pointers: the values of that page only. Of
-                # some types, a slice of their order, found once a version of the draft.
+                # A draft's page, or main's, found through its head pointers: the values of that
+                # page only. A draft's of some types, a slice of their order, found once a version
+                # of the draft; main's are a walk of them in order. Main is searched as typed: by
+                # how names start, whatever their case, and exact urns and qualified names.
                 ids = None
-                if type_set is not None and urn_set is None and not q:
+                if not d.main and type_set is not None and urn_set is None and not q:
                     kept, complete = await self._draft_order(
                         d, ("type", tuple(sorted(type_set))),
                         lambda s2: draft_heads.node_page(s2, d, types=type_set, limit=draft_heads.KEPT + 1))
                     if complete or offset + limit <= len(kept):
                         ids = kept[offset:offset + limit]
                 if ids is None:
-                    ids = await draft_heads.node_page(s, d, types=type_set, urns=urn_set, q=q,
-                                                      offset=offset, limit=limit)
+                    ids = await draft_heads.node_page(
+                        s, d, types=type_set, urns=urn_set,
+                        q=(search_query or "").strip() if d.main else q, offset=offset, limit=limit)
                 vals = await self._current_values(s, graph_id, branch_id, ids)
                 page = [_graphnode_dict(eid, p.get("urn") or f"gv:{eid}", p)
                         for eid in ids if (p := vals.get(eid)) is not None]
@@ -7624,7 +7627,7 @@ class GraphVersioningService:
             if branch_id is None:
                 branch_id = await self._main_branch_id(s, graph_id)
             main_id = await self._main_branch_id(s, graph_id)
-            d = await draft_heads.draft_of(s, graph_id, branch_id, main_id, as_of_seq)
+            d = await draft_heads.reader_of(s, graph_id, branch_id, main_id, as_of_seq)
             if d is not None:
                 return await self._draft_edge_page(
                     s, d, source_urns=source_urns, target_urns=target_urns, any_urns=any_urns,
@@ -7832,10 +7835,11 @@ class GraphVersioningService:
             if branch_id is None:
                 branch_id = await self._main_branch_id(s, graph_id)
             main_id = await self._main_branch_id(s, graph_id)
-            d = await draft_heads.draft_of(s, graph_id, branch_id, main_id, as_of_seq)
+            d = await draft_heads.reader_of(s, graph_id, branch_id, main_id, as_of_seq)
             if d is not None:
                 return await self._draft_top_level(
-                    s, d, cset=cset, rset=rset, type_set=type_set, q=q, cursor=cursor, limit=limit,
+                    s, d, cset=cset, rset=rset, type_set=type_set,
+                    q=(search_query or "").strip() if d.main else q, cursor=cursor, limit=limit,
                     include_child_count=include_child_count)
             base_seq, overlay_seq = await self._branch_read_seqs(
                 s, graph_id, branch_id, main_id, as_of_seq)
@@ -7916,10 +7920,10 @@ class GraphVersioningService:
 
     async def _draft_heads(self, s, graph_id: str, branch_id: str,
                            as_of_seq: Optional[int]) -> Optional[draft_heads.Draft]:
-        """The draft ``branch_id`` when its head pointers answer its reads a page at a time
-        (:mod:`.draft_heads`); ``None``: the log answers them."""
-        return await draft_heads.draft_of(s, graph_id, branch_id,
-                                          await self._main_branch_id(s, graph_id), as_of_seq)
+        """The draft ``branch_id``, or main, when its head pointers answer its reads a page at a
+        time (:func:`draft_heads.reader_of`); ``None``: the log answers them."""
+        return await draft_heads.reader_of(s, graph_id, branch_id,
+                                           await self._main_branch_id(s, graph_id), as_of_seq)
 
     @staticmethod
     def _urns_of(values: Mapping[str, Optional[dict]]) -> Dict[str, str]:
@@ -8000,7 +8004,7 @@ class GraphVersioningService:
         cut short; a name alone, as the log's reader pages, is still read as a cursor. Unsearched, a
         slice of the top level's order, found once a version of the draft."""
         rows = None
-        if not q:
+        if not q and (not d.main or (d.names and not (cursor or "").startswith(draft_heads.ID_CURSOR))):
             async def find(s2):
                 return [(n, e) for e, n in await draft_heads.top_level_page(
                     s2, d, cset=cset, types=type_set, limit=draft_heads.KEPT)]
@@ -8051,8 +8055,8 @@ class GraphVersioningService:
                 await s.execute(_STATEMENT_TIMEOUT, {"ms": str(config.CHANGE_INDEX_BUILD_STATEMENT_TIMEOUT_MS)})
                 return await find(s)
         try:
-            return await draft_heads.ORDERS.get((d.graph_id, d.draft_id, d.head, d.base, *listing), build,
-                                                config.CHANGE_LIST_ANSWER_SECS)
+            return await draft_heads.ORDERS.get((d.graph_id, d.draft_id, d.head, d.base, d.names, *listing),
+                                                build, config.CHANGE_LIST_ANSWER_SECS)
         except asyncio.TimeoutError:
             raise GraphReadBusy(retry_after=3) from None
 

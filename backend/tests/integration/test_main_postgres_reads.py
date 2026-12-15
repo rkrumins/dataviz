@@ -248,6 +248,13 @@ async def _run() -> None:
         await s.execute(text("UPDATE graphver.entity_heads SET display_name = NULL WHERE graph_id = :g"),
                         {"g": gid})
         await s.execute(text("UPDATE graphver.graphs SET heads_names_at = NULL WHERE id = :g"), {"g": gid})
+
+    async def in_id_order(urns):
+        """``urns`` (each node's id, here) as the database orders ids: its own collation's order."""
+        async with db.graphver_session() as s:
+            return [r[0] for r in (await s.execute(
+                text("SELECT u FROM unnest(CAST(:u AS text[])) u ORDER BY u"), {"u": list(urns)})).all()]
+
     listed, cursor = [], None
     for _ in range(40):
         page = await heads(lambda: pg.get_top_level_or_orphan_nodes(limit=7, cursor=cursor), most=7 * 3)
@@ -255,9 +262,11 @@ async def _run() -> None:
         if not page.has_more:
             break
         cursor = page.next_cursor
-    assert [_node_view(n) for n in listed] == [_node_view(n) for n in sorted(everything, key=lambda n: n.urn)]
+    by_urn = {n.urn: n for n in everything}
+    assert [_node_view(n) for n in listed] == [_node_view(by_urn[u]) for u in await in_id_order(by_urn)]
     with _from_the_log():
-        tables = sorted(n.urn for n in await pg.get_nodes(NodeQuery(entity_types=["Table"], limit=1000)))
+        tables = await in_id_order(
+            n.urn for n in await pg.get_nodes(NodeQuery(entity_types=["Table"], limit=1000)))
     got = await heads(lambda: pg.get_nodes(NodeQuery(entity_types=["Table"], limit=13, offset=13)), most=13 * 3)
     assert [n.urn for n in got] == tables[13:26]
     assert await found("alp") == []
