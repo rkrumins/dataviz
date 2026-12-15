@@ -1481,6 +1481,12 @@ Every new capability ships behind its own switch, off by default.
     a card back only when the board, as big as when the card was last in view, would still show it,
     and a narrowing that leaves the card in view resets that size. Found by the visual fixtures
     (`where:flow`); two tests hold it.
+  - **A large draft on the new Graph canvas says what it holds at once (R9):** on a draft too
+    large to list, the new canvas's Review & Save said "Nothing pending" until the draft's
+    breakdown by type had been counted — up to a minute at 500,000 changes, or never if that count
+    failed — so it offered neither the draft's saved list nor **Publish this draft…**, and the
+    change navigator offered no Unsaved / Saved / All. Both now go by the draft's total, known at
+    once, as the Context View's do.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

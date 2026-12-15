@@ -72,7 +72,7 @@ import { useLibraryCanEdit } from '@/store/viewLibraryStore'
 import { updateViewArrangement, viewToViewConfig } from '@/services/viewApiService'
 import type { GraphArrangement } from '@/types/schema'
 import { remapIdSet } from '@/features/versioning/canvas/useDraftSave'
-import { useResolveGraph } from '@/features/versioning/hooks/useVersioning'
+import { useDraftChangedTotal, useResolveGraph } from '@/features/versioning/hooks/useVersioning'
 import { ensureDraftOpen } from '@/features/versioning/model/ensureDraftOpen'
 import { useAppNotifications } from '@/components/ui/notifications'
 import { EntityDrawer } from '@/components/panels/entity/EntityDrawer'
@@ -2327,6 +2327,10 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // shows its first steps in its draft. The resolve is the versioning bar's (one query).
   const resolved = useResolveGraph(draft.scopeWsId ?? undefined, draft.dataSourceId, draft.viewId)
   const isBlankModel = resolved.data?.kind === 'blank'
+  // How many changes the draft holds, known at once at any size (the slim diff the versioning bar
+  // reads; one query). Review & Save and the change navigator go by it while a large draft's
+  // breakdown by type is still being counted, or if that count failed — as the Context View's do.
+  const draftTotal = useDraftChangedTotal(draft.scopeWsId ?? undefined, draft.graphId, draft.branchId).total ?? 0
   const canManage = usePermission('workspace:datasource:manage', draft.scopeWsId ?? undefined)
   // A move made below the board (the drawer's "Choose a new parent…") asks the board.
   useBoardMoveHost({
@@ -3281,12 +3285,12 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         onOpenManager={() => setPropertyManagerOpen(true)}
       />
       {/* Steps through what changed, on the board, when Review & Save or the version bar starts it. */}
-      <ChangeNavigator reveal={revealStep} />
+      <ChangeNavigator reveal={revealStep} savedTotal={draftTotal} />
       {/* Review & Save: the draft's staged edits, saved as one commit. Not while a trace holds the
           board — a save re-keys what it draws. */}
       <StagedChangesPanel
         wsId={draft.scopeWsId} graphId={draft.graphId} dataSourceId={draft.dataSourceId} viewId={draft.viewId}
-        reach={draft.reach}
+        reach={draft.reach} draftTotal={draftTotal}
         onReveal={(id) => {
           useCanvasStore.getState().openNodeDrawer(id)
           void reveal(id)

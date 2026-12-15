@@ -56,6 +56,9 @@ export type Answers = (estate: ReturnType<typeof estateProvider>) => Record<stri
 let answers: Answers | null = null
 /** What the server adds to its resolve of the view's graph (`kind: 'blank'`). */
 let resolved: Record<string, unknown> = {}
+/** The versioning API's other answers, by request (undefined: not found, as before). */
+export type VersioningAnswers = (url: string, body: unknown) => unknown
+let versioning: VersioningAnswers | null = null
 const plainInstanceOf = Function.prototype[Symbol.hasInstance]
 
 function seed(draft: boolean, edges: LineageEdge[] = [], status: HydrationStatus = 'ready') {
@@ -114,6 +117,9 @@ function stubFetch(assigned: Record<string, string>) {
     }
     // What a delete takes with it: nothing past what the board holds.
     if (url.includes('/delete-impact')) return json({ nodes: [], edges: [], nodeTotal: 0, edgeTotal: 0 })
+    const answered = url.includes('/versioning/') && versioning
+      ? versioning(url, init?.body ? JSON.parse(String(init.body)) : null) : undefined
+    if (answered !== undefined) return json(answered)
     if (url.includes('/versioning/')) return url.includes('/versioning/resolve') ? json({ graphId: 'g1', mainBranchId: 'main', mainHeadCommitSeq: 1, ...resolved }) : json({}, 404)
     return json(url.includes('/library') ? { viewId: 'v1', displayRules: rules?.library ?? [], savedQueries: [], canEdit: true } : {})
   }) as typeof globalThis.fetch
@@ -183,9 +189,12 @@ export function board() {
   )
 }
 
-export async function mount({ draft, assigned = {}, more, rules: given, edges, answer, pill, status, resolve }: {
+export async function mount({ draft, assigned = {}, more, rules: given, edges, answer, pill, status, resolve, versions }: {
   draft: boolean; assigned?: Record<string, string>; more?: Partial<EstateShape>; rules?: BoardRules; edges?: LineageEdge[]
   answer?: Answers
+  /** The versioning API's answers beyond the view's graph (a large draft's total, what folded
+   *  containers hold). */
+  versions?: VersioningAnswers
   /** What CanvasRouter hands the board to show in its status stack. */
   pill?: ReactNode
   /** How the view's load ended (ready unless said). */
@@ -197,6 +206,7 @@ export async function mount({ draft, assigned = {}, more, rules: given, edges, a
   rules = given ?? null
   answers = answer ?? null
   resolved = resolve ?? {}
+  versioning = versions ?? null
   // The rule engine asks only the live API: with rules, this provider passes for it.
   if (rules) {
     Object.defineProperty(RemoteGraphProvider, Symbol.hasInstance, {
@@ -247,6 +257,7 @@ export async function openDomain(id: string) {
 export function resetBoard() {
   restoreFetch()
   answers = null
+  versioning = null
   if (rules) {
     Object.defineProperty(RemoteGraphProvider, Symbol.hasInstance, { configurable: true, value: plainInstanceOf })
     rules = null
