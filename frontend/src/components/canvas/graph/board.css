@@ -300,6 +300,16 @@
 .gx-board:is([data-lod='mid'], [data-lod='far']) .gx-changed-inside {
   transform: scale(min(2.2, max(1, var(--gx-inv-zoom, 1) * 0.8)));
 }
+/* The server's count of the saved changes a closed card holds, beside its pill (the Context View's
+   badge, flush with the pill here). It steps back with the pill's own count zoomed out, where the
+   card's "changed inside" on its edge says it instead — that one reads at any zoom. */
+.gx-board .gx-saved-inside [data-changes-inside] {
+  margin-right: 0;
+}
+.gx-board:is([data-lod='mid'], [data-lod='far']) .gx-saved-inside,
+.gx-board:not([data-lod='mid']):not([data-lod='far']) .gx-changed-inside--zoomed-out {
+  display: none;
+}
 
 /* ── Search ─────────────────────────────────────────────────────── */
 

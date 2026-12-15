@@ -21,7 +21,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { createPortal } from 'react-dom'
 import { motion } from 'framer-motion'
 import {
-  ChevronDown, Eye, EyeOff, FolderTree, Grid3X3, Map as MapIcon, MemoryStick, Minus, MousePointer2, MoveRight, Plus,
+  ChevronDown, Diff, Eye, EyeOff, FolderTree, Grid3X3, Map as MapIcon, MemoryStick, Minus, MousePointer2, MoveRight, Plus,
   RotateCcw, Settings2, Sliders, SlidersHorizontal, Spline, Unlink, Wrench, ZoomIn,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -401,10 +401,13 @@ export function CanvasDisplayMenu({ zoom, mapAndGrid = false, lines, board = fal
   const toggleMemoryUsage = usePreferencesStore((s) => s.toggleMemoryUsage)
   const showArrows = usePreferencesStore((s) => s.showEdgeDirection) ?? true
   const toggleArrows = usePreferencesStore((s) => s.toggleEdgeDirection)
+  // A person's switch, the Context View's too: Reset leaves it alone.
+  const showChangesInside = usePreferencesStore((s) => s.showChangesInside) ?? true
+  const toggleChangesInside = usePreferencesStore((s) => s.toggleChangesInside)
   const resetBoard = usePreferencesStore((s) => s.resetBoardDisplaySettings)
   const custom = usePreferencesStore((s) => board && !boardAtDefaults(s, technical))
   const switchesOn = [technical && showEntityIds, showTypeBadge, board && showEntityIcons, mapAndGrid && showMinimap, mapAndGrid && showGrid,
-    board && showMemoryUsage].filter(Boolean).length
+    board && showMemoryUsage, board && showChangesInside].filter(Boolean).length
 
   return (
     <DisplayPopover label={board
@@ -522,6 +525,18 @@ export function CanvasDisplayMenu({ zoom, mapAndGrid = false, lines, board = fal
                     accent="purple"
                   />
                 </>
+              )}
+              {board && (
+                <ToggleRow
+                  label="Count changes inside cards"
+                  description={showChangesInside
+                    ? 'On a draft, how many saved changes a closed card holds — click the count to step through them'
+                    : 'No count on closed cards — a changed card still shows its own change'}
+                  icon={Diff}
+                  active={showChangesInside}
+                  onClick={toggleChangesInside}
+                  accent="cyan"
+                />
               )}
               {/* The tab's memory, bottom right: the Technical view's, or anyone's while it is on (as
                   on the Context View). */}

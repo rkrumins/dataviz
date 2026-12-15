@@ -1487,6 +1487,18 @@ Every new capability ships behind its own switch, off by default.
     failed — so it offered neither the draft's saved list nor **Publish this draft…**, and the
     change navigator offered no Unsaved / Saved / All. Both now go by the draft's total, known at
     once, as the Context View's do.
+  - **A closed card on the new Graph canvas says how many saved changes it holds (R9):** on a
+    draft, a closed card shows beside its pill how many of the changes saved on the draft sit
+    inside it, at any depth, over a bar split new / edited / removed — the server's count, as the
+    Context View's folded rows have shown it since #735. A click steps through those changes on the
+    board, or opens the card where the draft is too large to list them. The board asks only about
+    the closed cards it draws, so its asks follow what is drawn, never what is loaded. Zoomed out,
+    where the count steps back with the pill's, the card says "Changed inside" on its edge; an edit
+    staged inside a card, which the server's count doesn't hold, still says so beside it. The
+    board's Display menu has the Context View's switch, "Count changes inside cards"; nothing is
+    counted in a trace or at a past revision. And a canvas that closes while it is still asking
+    asks no more: an answer that came late could put a closed view's counts in place of the next
+    view's, on the Context View too.
   - **Go to any entity, however deep:** the drawer's Locate, the selection trail and "Show on
     canvas" reach an entity no page has loaded — thirty levels down, the 50,000th child of a
     container, a top-level entity past the first page, inside a containment cycle — in about a

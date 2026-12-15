@@ -98,6 +98,7 @@ describe('the board’s Display menu', () => {
     expect(within(menu).getByRole('switch', { name: /frosted cards/i })).toBeInTheDocument()
     expect(within(menu).getByRole('switch', { name: /arrow markers/i })).toBeInTheDocument()
     expect(within(menu).getByRole('switch', { name: /show memory usage/i })).toBeInTheDocument()
+    expect(within(menu).getByRole('switch', { name: /count changes inside cards/i })).toBeInTheDocument()
     // What the board has none of is not offered.
     expect(within(menu).queryByText('Off-screen partners')).toBeNull()
     expect(within(menu).queryByText(/tree lines/i)).toBeNull()
@@ -110,6 +111,7 @@ describe('the board’s Display menu', () => {
     expect(within(menu).getByRole('switch', { name: /show entity icons/i })).toBeInTheDocument()
     expect(within(menu).getByRole('radiogroup', { name: 'Line weight' })).toBeInTheDocument()
     expect(within(menu).getByRole('radiogroup', { name: 'Lineage colours' })).toBeInTheDocument()
+    expect(within(menu).getByRole('switch', { name: /count changes inside cards/i })).toBeInTheDocument()
     expect(within(menu).queryByRole('radiogroup', { name: 'Line motion' })).toBeNull()
     expect(within(menu).queryByRole('switch', { name: /frosted cards/i })).toBeNull()
     expect(within(menu).queryByRole('switch', { name: /arrow markers/i })).toBeNull()
@@ -129,6 +131,7 @@ describe('the board’s Display menu', () => {
     expect(within(menu).queryByRole('radiogroup', { name: 'Line weight' })).toBeNull()
     expect(within(menu).queryByRole('switch', { name: /arrow markers/i })).toBeNull()
     expect(within(menu).queryByRole('switch', { name: /show memory usage/i })).toBeNull()
+    expect(within(menu).queryByRole('switch', { name: /count changes inside/i })).toBeNull()
     expect(within(menu).queryByRole('button', { name: /reset/i })).toBeNull()
   })
 
@@ -141,6 +144,20 @@ describe('the board’s Display menu', () => {
     expect(usePreferencesStore.getState().canvasDensity).toBe('compact')
     fireEvent.click(within(menu).getByRole('switch', { name: /arrow markers/i }))
     expect(usePreferencesStore.getState().showEdgeDirection).toBe(false)
+  })
+
+  it('counting changes inside is a person’s switch, as on the Context View: Reset leaves it alone', () => {
+    persona('technical')
+    const was = usePreferencesStore.getState().showChangesInside
+    act(() => { usePreferencesStore.setState({ showChangesInside: true }) })
+    const menu = openMenu()
+    fireEvent.click(within(menu).getByRole('switch', { name: /count changes inside cards/i }))
+    expect(usePreferencesStore.getState().showChangesInside).toBe(false)
+    // Off, it gives no reason to offer Reset, and Reset doesn't put it back.
+    expect(within(menu).queryByRole('button', { name: /reset/i })).toBeNull()
+    act(() => { usePreferencesStore.getState().resetBoardDisplaySettings() })
+    expect(usePreferencesStore.getState().showChangesInside).toBe(false)
+    act(() => { usePreferencesStore.setState({ showChangesInside: was }) })
   })
 
   it('Reset puts back what the menu shows, and is offered only when something differs', async () => {

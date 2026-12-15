@@ -154,6 +154,10 @@ describe('describeCard', () => {
     expect(describeCard({ ...base, matchesInside: 1, trace: 'up', change: 'added:staged' }))
       .toBe('System, closed, 6 applications, 1 match inside, upstream in the trace, new in this draft, not saved yet')
     expect(describeCard({ ...base, changedInside: true, flows: { in: 3, out: 2 } })).toBe('System, closed, 6 applications, changed inside, 3 flows in, 2 out')
+    // The server's count of what it holds, saved on the draft: beside a staged edit's "changed inside".
+    expect(describeCard({ ...base, savedInside: 1203 })).toBe('System, closed, 6 applications, 1,203 saved changes inside')
+    expect(describeCard({ ...base, changedInside: true, savedInside: 1 }))
+      .toBe('System, closed, 6 applications, changed inside, 1 saved change inside')
     expect(describeCard({ ...base, flows: { in: 0, out: 1 } })).toBe('System, closed, 6 applications, 1 flow out')
     expect(describeCard({ ...base, flows: { in: 0, out: 0 } })).toBe('System, closed, 6 applications')
   })

@@ -32,6 +32,7 @@ import { useViewEntityType } from '@/hooks/useViewSchema'
 import { resolveEntityName, technicalIdentity } from '@/lib/entityDisplayName'
 import { generateColorFromType, generateIconFallback } from '@/lib/type-visuals'
 import { useCanvasStore, type LineageNode } from '@/store/canvas'
+import { useChangesInsideStore } from '@/features/versioning/hooks/useChangesInside'
 import { usePersonaMode } from '@/store/persona'
 import { usePreferencesStore } from '@/store/preferences'
 import { useBoardActions, useBoardTokens, useBoardWritable } from '../boardContext'
@@ -40,11 +41,11 @@ import { frameChrome, KPI_ROW_H } from '../layout/tokens'
 import type { VisibleEntity } from '../model/types'
 import { lightClass, pathClass, useEntityLight, useInsideHere, useIsPointedAt, usePathLight } from '../state/boardFocus'
 import { usePorts } from '../state/boardPorts'
-import { useChangeBehind, useChangedInside } from '../state/boardChanges'
+import { useChangeBehind, useChangedInside, useStagedInside } from '../state/boardChanges'
 import { useBoardEntity, useBoardEntityReader, useTraceMark, useTracing } from '../state/boardTrace'
 import { useColumnFilter, useEditingColumns } from '../state/columnFilters'
 import { sameBoardNode, type BoardNode, type EntityNodeData } from '../toFlow'
-import { ChangedInside, ColumnRow, ConnectHandle, ExpandPill, FactsLine, LinkHandle } from './CardParts'
+import { ChangedInside, ColumnRow, ConnectHandle, ExpandPill, FactsLine, LinkHandle, SavedInside } from './CardParts'
 import { ColumnFilterBox, ColumnFilterChip } from './ColumnFilter'
 import { cardFacts, type CardFacts } from './cardFacts'
 import { PortRails } from './PortRails'
@@ -535,6 +536,15 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
   const lineage = useLineageNote(id, entity.expanded)
   const change = useChangeMark(id, node?.data?.isPending)
   const changedInside = useChangedInside(id)
+  // The server's count of what a closed card holds, saved on the draft; staged edits beneath it,
+  // which that count doesn't hold, still say "changed inside" beside it.
+  const urn = node?.data?.urn ?? id
+  // The server's count of the saved changes it holds, at any depth (undefined while none is in).
+  const counted = useChangesInsideStore((s) => s.byName.get(urn))
+  const stagedInside = useStagedInside(id)
+  const saved = entity.isContainer && !entity.expanded ? counted : undefined
+  const savedTotal = saved ? saved[0] + saved[1] + saved[2] : 0
+  const marksInside = changedInside && (savedTotal === 0 || stagedInside)
   const rule = useRuleLook(id, change !== undefined)
   const painted = ruleAttributes(rule.look)
   return (
@@ -557,9 +567,11 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
       {...painted.attrs}
     >
       {rule.look.frameKind && <span className="gx-rule-frame" aria-hidden />}
-      <CardA11y id={id} name={look.name} {...a11yState(entity, look, noun)} selected={selected} match={mark.match} matchesInside={mark.below} trace={traced?.role} change={change} changedInside={changedInside} />
+      <CardA11y id={id} name={look.name} {...a11yState(entity, look, noun)} selected={selected} match={mark.match} matchesInside={mark.below} trace={traced?.role} change={change} changedInside={marksInside} savedInside={savedTotal} />
       {mark.below > 0 && <MatchBadge id={id} count={mark.below} className="gx-match-corner" />}
-      {changedInside && <ChangedInside />}
+      {/* Zoomed out, where the count beside the pill steps back, a card holding saved changes says so
+          on its edge, as one holding staged ones always does. */}
+      {(marksInside || savedTotal > 0) && <ChangedInside className={marksInside ? undefined : 'gx-changed-inside--zoomed-out'} />}
       {look.showsIcon && <IconTile icon={look.icon} color={look.color} />}
       <CardText
         look={look}
@@ -571,6 +583,7 @@ function CardView({ id, data, selected }: { id: string; data: EntityNodeData; se
         note={entity.expanded && (entity.empty || (entity.failed && entity.loadedChildren === 0)) ? <CardNote id={id} entity={entity} /> : undefined}
         lineage={lineage}
       />
+      {saved && savedTotal > 0 && <SavedInside id={id} urn={urn} name={look.name} counts={saved} />}
       <ExpandPill id={id} name={look.name} entity={entity} noun={noun} />
       <HoverTools id={id} name={look.name} deep={entity.deep} holds={entity.isContainer} editable={!change?.startsWith('removed')} />
       <PortRails end={id} />

@@ -16,6 +16,8 @@ import { useCanvasStore } from '@/store/canvas'
 import { usePersonaMode } from '@/store/persona'
 import { useIsMatch } from '@/store/searchStore'
 import { NodeConnectionHandle } from '../../context-view/NodeConnectionHandle'
+import { ChangesInsideBadge } from '../../context-view/ChangesInsideBadge'
+import { useChangesInsideStore, type InsideCounts } from '@/features/versioning/hooks/useChangesInside'
 import { useBoardActions, useBoardTokens, useBoardWritable } from '../boardContext'
 import { formatCount } from '../lines/geometry'
 import { rowSlot } from '../model/lines'
@@ -248,6 +250,20 @@ function KeyedLinkHandle({ id }: { id: string }) {
   const pointed = useIsPointedAt(id)
   const keyed = useCardKeyed()
   return pointed || keyed ? <ConnectHandle id={id} /> : null
+}
+
+/** The server's count of the saved changes a closed card holds: the Context View's badge, beside the
+ *  card's pill. Its click steps through them on the board (the change navigator, under this card),
+ *  or opens the card where they can't be listed. One tab stop with the card's other controls;
+ *  `nodrag`, so a press that wanders a pixel never drags the card. */
+export function SavedInside({ id, urn, name, counts }: { id: string; urn: string; name: string; counts: InsideCounts }) {
+  const tab = useCardTab()
+  const actions = useBoardActions()
+  const steppable = useChangesInsideStore((s) => s.steppable)
+  return (
+    <ChangesInsideBadge name={urn} label={name} counts={counts} steppable={steppable}
+      onOpen={() => actions.toggle(id)} tabIndex={tab} className="nodrag nopan gx-saved-inside" />
+  )
 }
 
 /** A container holding a change of the draft that it doesn't show — closed, or past its window: on

@@ -72,7 +72,8 @@ import { useLibraryCanEdit } from '@/store/viewLibraryStore'
 import { updateViewArrangement, viewToViewConfig } from '@/services/viewApiService'
 import type { GraphArrangement } from '@/types/schema'
 import { remapIdSet } from '@/features/versioning/canvas/useDraftSave'
-import { useDraftChangedTotal, useResolveGraph } from '@/features/versioning/hooks/useVersioning'
+import { useBranchFreshness, useDraftChangedTotal, useResolveGraph } from '@/features/versioning/hooks/useVersioning'
+import { useChangesInside } from '@/features/versioning/hooks/useChangesInside'
 import { ensureDraftOpen } from '@/features/versioning/model/ensureDraftOpen'
 import { useAppNotifications } from '@/components/ui/notifications'
 import { EntityDrawer } from '@/components/panels/entity/EntityDrawer'
@@ -641,15 +642,22 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
     if (gained.size === 0) return changedAncestors(ids, parentOf)
     return changedAncestors([...ids, ...gained.keys()], (id) => gained.get(id) ?? parentOf(id))
   }, [stagedList, changeSet, containment, parentOf, isContainment])
+  // The staged edits alone: the server's count of what a closed card holds (below) is of the changes
+  // saved on the draft, so a card holding a staged one still says "changed inside" beside it.
+  const stagedAbove = useMemo(() => {
+    const ids: string[] = []
+    for (const c of stagedList) if (ENTITY_CHANGES.has(c.type)) ids.push(c.targetUrn ?? c.targetId)
+    return changedAncestors(ids, parentOf)
+  }, [stagedList, parentOf])
   const [boardChanges] = useState(() => new BoardChanges())
   useEffect(() => {
     // A trace draws a frame of its own: nothing in it says "changed inside".
     if (traceOn) boardChanges.set(EMPTY_SET, EMPTY_SET)
     else {
       const { inside, behind } = changeMarks(browseVisible, changedAbove)
-      boardChanges.set(inside, behind)
+      boardChanges.set(inside, behind, changeMarks(browseVisible, stagedAbove).inside)
     }
-  }, [boardChanges, browseVisible, changedAbove, traceOn])
+  }, [boardChanges, browseVisible, changedAbove, stagedAbove, traceOn])
   // A trace's lines are its wires, where their ends are drawn.
   const projection = trace.lines ?? browseProjection
   // The top level arrives without relationships (its pages carry entities alone): the links between
@@ -2331,6 +2339,27 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
   // reads; one query). Review & Save and the change navigator go by it while a large draft's
   // breakdown by type is still being counted, or if that count failed — as the Context View's do.
   const draftTotal = useDraftChangedTotal(draft.scopeWsId ?? undefined, draft.graphId, draft.branchId).total ?? 0
+  // On a draft, how many saved changes each closed card holds, at any depth: the server's count, as
+  // the Context View's folded rows say it. Asked about the closed containers drawn — so the asks
+  // follow what is drawn, never what is loaded — each once per version of the draft. A person's
+  // switch (Display); not in a trace, at a past revision, or while the saved changes are hidden.
+  const showChangesInside = usePreferencesStore((s) => s.showChangesInside) ?? true
+  const savedChangesHidden = useBranchStore((s) => s.committedDiffHidden)
+  const versioningOn = useFeature('versioningEnabled')
+  const draftFreshness = useBranchFreshness(draft.scopeWsId ?? undefined, draft.graphId, draft.branchId)
+  const insideContainers = useMemo(() => {
+    const names: string[] = []
+    for (const item of browseVisible.items.values()) {
+      if (item.kind !== 'entity' || !item.isContainer || item.expanded || item.childCount === 0) continue
+      names.push(nodeIndex.get(item.id)?.data?.urn ?? item.id)
+    }
+    return names
+  }, [browseVisible, nodeIndex])
+  useChangesInside(draft.scopeWsId ?? undefined, draft.graphId, draft.branchId, {
+    enabled: draft.isDraft && versioningOn && showChangesInside && !savedChangesHidden && !atRevision && !traceOn,
+    version: draftFreshness.data?.headCommitSeq,
+    containers: insideContainers,
+  })
   const canManage = usePermission('workspace:datasource:manage', draft.scopeWsId ?? undefined)
   // A move made below the board (the drawer's "Choose a new parent…") asks the board.
   useBoardMoveHost({

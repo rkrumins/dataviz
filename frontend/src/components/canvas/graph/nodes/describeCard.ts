@@ -28,6 +28,8 @@ export interface CardState {
   /** What this draft did to it, and whether something inside it changed. */
   change?: ChangeMark
   changedInside?: boolean
+  /** How many changes saved on the draft it holds, at any depth (the server's count). */
+  savedInside?: number
   /** The flows the board draws into and out of it. */
   flows?: { in: number; out: number }
 }
@@ -65,6 +67,7 @@ export function describeCard(s: CardState): string {
   if (s.trace) parts.push(TRACE[s.trace])
   if (s.change) parts.push(CHANGE[s.change])
   else if (s.changedInside) parts.push('changed inside')
+  if (s.savedInside) parts.push(`${s.savedInside.toLocaleString()} saved ${s.savedInside === 1 ? 'change' : 'changes'} inside`)
   if (s.flows && (s.flows.in > 0 || s.flows.out > 0)) {
     parts.push(s.flows.in > 0 && s.flows.out > 0
       ? `${flows(s.flows.in)} in, ${s.flows.out.toLocaleString()} out`
