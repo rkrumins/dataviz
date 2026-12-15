@@ -19,7 +19,6 @@ import { useBranchStore } from '@/store/branchStore'
 import { useCanvasStore } from '@/store/canvas'
 import { useChangeNavigatorStore } from '@/store/changeNavigatorStore'
 import { usePreferencesStore } from '@/store/preferences'
-import { useStagedChangesStore } from '@/store/stagedChangesStore'
 import { useChangesInsideStore } from '@/features/versioning/hooks/useChangesInside'
 import { buildChangeSet } from '@/features/versioning/model/changeModel'
 import { chevronOf, mount, nodeEl, openDomain, press, resetBoard, settled, stageSystem, type VersioningAnswers } from './boardEditKit'
@@ -66,7 +65,10 @@ afterEach(() => {
 describe('the board on a large draft', () => {
   it('Review & Save shows what the draft holds by its total, and offers to publish it, before its breakdown is counted', async () => {
     await mount({ draft: true, versions: large })
-    act(() => useStagedChangesStore.getState().openReviewPanel())
+    // Nothing is staged: the tool row's Review & Save still opens, as the draft holds changes.
+    const review = screen.getByRole('button', { name: /^Review & Save/ })
+    await waitFor(() => expect(review).toBeEnabled())
+    await act(async () => { fireEvent.click(review) })
     expect(await screen.findByText('Nothing new to save — here’s what this draft already holds.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Already saved on this draft/ })).toHaveTextContent('250,000 changes')
     expect(screen.getByRole('button', { name: /Publish this draft…/ })).toBeInTheDocument()

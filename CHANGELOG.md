@@ -1484,9 +1484,9 @@ Every new capability ships behind its own switch, off by default.
   - **A large draft on the new Graph canvas says what it holds at once (R9):** on a draft too
     large to list, the new canvas's Review & Save said "Nothing pending" until the draft's
     breakdown by type had been counted — up to a minute at 500,000 changes, or never if that count
-    failed — so it offered neither the draft's saved list nor **Publish this draft…**, and the
-    change navigator offered no Unsaved / Saved / All. Both now go by the draft's total, known at
-    once, as the Context View's do.
+    failed — so it offered neither the draft's saved list nor **Publish this draft…**, its button
+    stayed disabled with nothing staged, and the change navigator offered no Unsaved / Saved /
+    All. All three now go by the draft's total, known at once, as the Context View's do.
   - **A closed card on the new Graph canvas says how many saved changes it holds (R9):** on a
     draft, a closed card shows beside its pill how many of the changes saved on the draft sit
     inside it, at any depth, over a bar split new / edited / removed — the server's count, as the

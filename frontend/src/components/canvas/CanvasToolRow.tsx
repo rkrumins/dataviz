@@ -85,6 +85,9 @@ export interface CanvasToolRowProps {
   lens?: { onTrace?: (nodeId: string) => void; onShowPath?: (nodeIds: string[]) => void }
   /** Opens the Focus Lens on an entity from outside the row — a key, a card's menu. */
   lensRef?: Ref<LensOpener>
+  /** What the draft holds, by its total: a large draft's, known before its breakdown by type is
+   *  counted — so Review & Save offers to publish it with nothing staged. */
+  draftTotal?: number
 }
 
 /** Opens the tool row's Focus Lens on an entity. */
@@ -95,7 +98,7 @@ export interface LensOpener {
 export function CanvasToolRow({
   lead, search, display, children, showLineageFlow, onToggleLineageFlow, traceActive, onStartTrace,
   onExitTrace, trace, multiSelectArmed, onToggleMultiSelect, propertyManagerOpen, onTogglePropertyManager,
-  onRevealOnCanvas, lens, lensRef,
+  onRevealOnCanvas, lens, lensRef, draftTotal,
 }: CanvasToolRowProps) {
   const selectedNodeIds = useCanvasStore((s) => s.selectedNodeIds)
   // Trace and the Lens each walk from one entity on these canvases.
@@ -197,7 +200,7 @@ export function CanvasToolRow({
               {isDraft ? (
                 <>
                   <div className="w-px h-6 bg-gradient-to-b from-transparent via-black/15 dark:via-white/10 to-transparent" />
-                  <DraftSaveControls />
+                  <DraftSaveControls draftTotal={draftTotal} />
                 </>
               ) : (
                 <EditEntry canManage={canManage} canEnterEdit={canEnterEdit} onEnterEdit={() => setStartEditing(true)} />

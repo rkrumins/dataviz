@@ -2993,6 +2993,7 @@ function ExplorerCanvas({ className, start, userId }: { className?: string; star
         // walked — not while a trace holds the board (it would load into it).
         lens={{ onTrace: (id) => startTrace([id]), onShowPath: tracing ? undefined : (ids) => void showOnBoard(ids) }}
         lensRef={lensOpener}
+        draftTotal={draftTotal}
       />
       <div className="flex-1 min-h-0 flex">
         {/* The search's results: grouped by the type of the top-level entity a hit sits in, then by
