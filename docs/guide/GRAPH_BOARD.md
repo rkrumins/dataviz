@@ -210,6 +210,16 @@ A plain drag only arranges the board. Only the grip changes the data.
 Staged changes are marked on their cards: new, edited or deleted; a closed
 card holding a change says so.
 
+Changes already saved on the draft are counted on closed cards: beside its
+pill, a closed card says how many sit inside it, at any depth, over a bar of
+new, edited and removed. Click the count to step through them on the board, or,
+where the draft holds too many to list, to open the card. **Display** ›
+**Count changes inside cards** turns the counts off.
+
+On a draft with a very large number of changes, **Review & Save** says how many
+it holds and offers **Publish this draft…** at once, while its changes are
+still being counted by type.
+
 ## Use the keyboard
 
 Press `?` on the board, or the keyboard button beside the zoom, for every key.

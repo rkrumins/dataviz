@@ -116,12 +116,12 @@ const FIXTURES = process.argv.slice(2).length ? process.argv.slice(2)
     'focus:dark', 'arrange', 'restore', 'where', 'where:tree', 'where:flow', 'where:dark', 'reveal', 'search', 'search:dark', 'types', 'types:dark',
     'navigator', 'navigator:dark', 'navigator:business', 'morph', 'overview', 'overview:tree', 'overview:flow', 'overview:dark', 'trace', 'trace:dark',
     'edit', 'edit:dark', 'grip', 'connect', 'review', 'rules', 'rules:dark', 'status', 'empty', 'empty:failed', 'filter', 'isolate',
-    'shortcuts', 'keyboard', 'alias', 'alias:dark', 'pause', 'map', 'map:dark']
+    'shortcuts', 'keyboard', 'alias', 'alias:dark', 'pause', 'map', 'map:dark', 'large-draft', 'large-draft:dark']
 /** The board's Edge density per fixture (Display › Lines); the rest keep its default, Adaptive. */
 const LINE_MODE = { lines: 'auto', system: 'auto', columns: 'auto', focus: 'auto', arrange: 'auto', flow: 'auto', 'flow-columns': 'auto', hover: 'stubs' }
 
 /** The fixtures that edit: the harness opens a draft on the view for them (`draft=1`). */
-const EDITING = ['edit', 'grip', 'connect', 'review', 'status']
+const EDITING = ['edit', 'grip', 'connect', 'review', 'status', 'large-draft']
 
 /** Budgets: the slowest single layout (ms) and the longest main-thread task (ms) while stepping. */
 const BUDGET = { layoutMs: 20, longTaskMs: 200 }
@@ -423,6 +423,8 @@ try {
       ...(LINE_MODE[name] ? { lines: LINE_MODE[name] } : {}),
       ...(name === 'morph' ? { motion: 'on' } : {}),
       ...(EDITING.includes(name) ? { draft: '1' } : {}),
+      // A draft past the change tree's cap: its total known at once, its containers' counts asked.
+      ...(name === 'large-draft' ? { large: '1' } : {}),
       ...(name === 'rules' ? { rules: '1' } : {}),
       ...(name === 'status' ? { status: '1' } : {}),
       // An estate with nothing in it, a blank model's — its load failed, for `empty:failed`.
@@ -1389,6 +1391,43 @@ try {
       await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-open.png` })
       await page.keyboard.press('Escape')
       await panel.waitFor({ state: 'hidden', timeout: 5000 }).then(() => ok('Esc closes it'), () => fail(spec, 'Esc did not close the panel'))
+    }
+
+    if (name === 'large-draft') {
+      // Closed cards count what they hold saved on the draft: the server's counts, asked about the
+      // closed cards drawn (the harness's: each container shares its count out among its children).
+      const counts = () => page.$$eval('.react-flow__node[data-id] [data-changes-inside]', (els) => els.map((el) => {
+        const node = el.closest('.react-flow__node')
+        return { id: node.getAttribute('data-id'), text: el.textContent.trim(), open: node.querySelector('.gx-chevron')?.getAttribute('aria-expanded') === 'true' }
+      }))
+      await settled(page)
+      await page.waitForSelector('.react-flow__node [data-changes-inside]', { timeout: 10_000 })
+        .then(() => ok('closed cards say how many saved changes they hold'), () => fail(spec, 'no closed card shows the changes inside it'))
+      const top = await counts()
+      const tenth = top.find((c) => c.id === 'd:10')
+      if (tenth?.text !== '1.7K') fail(spec, `Domain 10's count reads ${JSON.stringify(tenth)}, not 1.7K`)
+      else ok(`${top.length} closed cards at the top count theirs, past a thousand shortly (1.7K)`)
+      await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-top.png` })
+      // Opened, a domain's count goes, and the systems it draws say theirs.
+      await openDomains(page, ['d:7'], spec)
+      await page.waitForSelector('.react-flow__node[data-id^="d:7/"] [data-changes-inside]', { timeout: 10_000 })
+        .then(() => ok('the systems drawn inside an opened card count theirs'), () => fail(spec, 'no system inside the opened domain shows its count'))
+      if ((await counts()).some((c) => c.open)) fail(spec, 'an open card still shows a count of the changes inside it')
+      // The pointer off the board, so nothing is lit over the rest.
+      await page.mouse.move(2, 2)
+      await page.waitForTimeout(300)
+      await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-open.png` })
+      // Review & Save with nothing staged: what the draft holds, by its total, and Publish.
+      await page.getByRole('button', { name: /^Review & Save/ }).click({ timeout: 5000 })
+        .catch(() => fail(spec, 'Review & Save cannot be pressed with nothing staged on a draft that holds changes'))
+      const panel = page.getByRole('dialog', { name: 'Review & Save Changes' })
+      await panel.waitFor({ timeout: 5000 }).then(() => ok('Review & Save opens with nothing staged'), () => fail(spec, 'Review & Save opened no panel'))
+      if (!(await panel.getByText(/250,000 changes/).first().isVisible().catch(() => false))) fail(spec, 'the panel does not say the draft holds 250,000 changes')
+      else ok('it says what the draft holds, by its total')
+      if (!(await panel.getByRole('button', { name: /Publish this draft/ }).isVisible().catch(() => false))) fail(spec, 'the panel offers no Publish')
+      else ok('and offers to publish it')
+      await page.screenshot({ path: `${OUT}/graph-${spec.replaceAll(':', '-')}-review.png` })
+      await page.keyboard.press('Escape')
     }
 
     if (name === 'rules') {

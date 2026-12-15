@@ -13,6 +13,9 @@
  *   density   minimal | compact | comfortable | spacious
  *   motion    `on` to keep animations (off by default, for stable screenshots)
  *   draft     `1`: a draft open on the view, to edit in (the editing fixtures)
+ *   large     `1` (with `draft`): the draft is past the change tree's cap — its total known at once,
+ *             its breakdown by type not yet counted — and the server says how many saved changes
+ *             each closed container holds (the large-draft fixture)
  *   blank     `1`: the view's graph is a blank (hand-built) model, which the reader may build
  *   load      how the view's load ended (default `ready`; `unavailable`: it failed)
  *   status    `1`: the roll-ups come back short under the graph store's memory limit, and the
@@ -81,6 +84,36 @@ const estate = params.get('estate') === 'scale' ? scaleEstate() : defaultEstate(
 // `draft=1`: a draft is open on the view, so the board takes edits.
 const draft = params.get('draft') === '1'
 const DRAFT = 'harness-draft'
+// `large=1`: the draft has a versioned graph, past the change tree's cap.
+const large = draft && params.get('large') === '1'
+/** With `large=1`: what a container holds saved on the draft — added, modified, removed, at any
+ *  depth. Two top-level entities in three hold some, and each shares what it holds out among its
+ *  children (one in four holding none), so an opened card's children hold what it said it held. */
+const insideHeld = new Map<string, [number, number, number] | null>()
+const fnv = (text: string) => {
+  let h = 2166136261
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619) >>> 0
+  return h
+}
+function heldInside(urn: string): [number, number, number] | null {
+  if (insideHeld.has(urn)) return insideHeld.get(urn)!
+  const cut = urn.lastIndexOf('/')
+  let held: [number, number, number] | null
+  if (cut < 0) {
+    const h = fnv(urn)
+    held = h % 3 === 0 ? null
+      : [(h >>> 4) % 4 === 0 ? (h >>> 6) % 40 : 0, (h >>> 9) % (h % 5 === 0 ? 2400 : 90) + 1, (h >>> 14) % 6 === 0 ? (h >>> 17) % 9 + 1 : 0]
+  } else {
+    const parent = urn.slice(0, cut)
+    const above = heldInside(parent)
+    const weight = (kid: string) => fnv(kid) % 4
+    const total = above ? estate.childrenOf(parent).reduce((n, kid) => n + weight(kid), 0) : 0
+    const share = above && total ? above.map((n) => Math.floor(n * weight(urn) / total)) as [number, number, number] : null
+    held = share?.some((n) => n > 0) ? share : null
+  }
+  insideHeld.set(urn, held)
+  return held
+}
 // `blank=1`: the view's graph is a blank model — the view has a data source, so its graph is asked
 // after, and the answer says `blank`.
 const blank = params.get('blank') === '1'
@@ -204,6 +237,13 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return json(ESTATE_PEOPLE.filter((p) => ids.includes(p.id)))
   }
   if (url.includes('/versioning/')) {
+    if (large && url.includes('/diff-vs-main')) {
+      return json({ added: [], removed: [], modified: [], tooLarge: { changed: 250_000, limit: 100_000 } })
+    }
+    if (large && url.includes('/diff/inside')) {
+      const urns: string[] = JSON.parse(String(init?.body ?? '{}')).urns ?? []
+      return json({ inside: Object.fromEntries(urns.flatMap((u) => { const held = heldInside(u); return held ? [[u, held]] : [] })), steppable: false })
+    }
     return url.includes('/versioning/resolve')
       ? json({ graphId: 'g1', mainBranchId: 'main', mainHeadCommitSeq: 1, ...(blank ? { kind: 'blank' } : {}) })
       : json({ detail: 'not found' }, 404)
@@ -219,10 +259,11 @@ if (blank) {
   } as never)
 }
 useFeaturesStore.setState({ values: { ...DEFAULT_FEATURES, graphExplorerEnabled: true, ...(draft ? { editModeEnabled: true } : {}) } } as never)
-// A draft is the view's (its workspace and id). No data source and no versioned graph, so nothing is
-// ever asked of a server: the fixtures stage changes, they never save them.
+// A draft is the view's (its workspace and id). No data source, and no versioned graph but with
+// `large=1` (whose total and containers the stub above answers): the fixtures stage changes, they
+// never save them.
 useBranchStore.setState((draft
-  ? { workspaceId: 'harness-ws', dataSourceId: null, viewId: 'harness-view', currentBranchId: DRAFT }
+  ? { workspaceId: 'harness-ws', dataSourceId: null, viewId: 'harness-view', currentBranchId: DRAFT, ...(large ? { graphId: 'g1' } : {}) }
   : { workspaceId: null, dataSourceId: null, viewId: null, currentBranchId: null }) as never)
 const density = params.get('density') as CanvasDensity | null
 if (density) usePreferencesStore.setState({ canvasDensity: density } as never)
